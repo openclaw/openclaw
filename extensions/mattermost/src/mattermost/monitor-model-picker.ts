@@ -86,19 +86,19 @@ export function createMattermostModelPickerInteractionHandler(
         ? `interaction:${params.payload.post_id}:select:${normalizeLowercaseStringOrEmpty(pickerState.provider)}/${normalizeLowercaseStringOrEmpty(pickerState.model)}`
         : interactionId;
     const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
-      cfg,
+      cfg: monitor.cfg,
       surface: "mattermost",
     });
     const auth = await authorizeMattermostCommandInvocation({
       account,
-      cfg,
+      cfg: monitor.cfg,
       senderId: params.payload.user_id,
       senderName: params.userName,
       channelId: params.payload.channel_id,
       channelInfo,
       readStoreAllowFrom: pairing.readAllowFromStore,
       allowTextCommands,
-      hasControlCommand: core.channel.text.hasControlCommand(pickerCommandText, cfg),
+      hasControlCommand: core.channel.text.hasControlCommand(pickerCommandText, monitor.cfg),
       turn: eventPlan.turn(messageSid),
     });
     if (!auth.ok) {

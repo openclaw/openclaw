@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createMockIncomingRequest, createMockServerResponse } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, expect, it, vi } from "vitest";
 import { resolveMattermostAccount } from "./accounts.js";
+import type { MattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
 
 const resolveOptionMock = vi.hoisted(() => vi.fn());
 const authorizeMock = vi.hoisted(() => vi.fn());
@@ -47,13 +48,16 @@ const QUESTION_ID = "ask_0123456789abcdef0123456789abcdef";
 const resolveChannelInfoMock = vi.fn(async () => ({ id: "chan-1", type: "O" }));
 
 const error = vi.fn();
-const picker = vi.fn(async (): Promise<{ ephemeral_text: string } | null> => null);
+const picker = vi.fn<MattermostModelPickerInteractionHandler>(async () => null);
 const denied = { ok: false, denyReason: "channel-no-allowlist", roomLabel: "#town-square" };
 function captureHandlers(readConfig?: () => OpenClawConfig) {
+  const policyCfg: OpenClawConfig = {
+    channels: { mattermost: { accounts: { main: {} } } },
+  };
   registerMattermostInteractions({
     monitor: {
       account: { accountId: "main", config: {} },
-      cfg: { channels: { mattermost: { accounts: { main: {} } } } },
+      cfg: policyCfg,
       readConfig,
       client: { baseUrl: "https://receiving.example.test", token: "receiving-token" },
       core: {
@@ -94,7 +98,7 @@ function captureHandlers(readConfig?: () => OpenClawConfig) {
       click: options.dispatchButtonClick,
     };
   };
-  return { ...nextRequest(), nextRequest };
+  return { ...nextRequest(), nextRequest, policyCfg };
 }
 let handlers: ReturnType<typeof captureHandlers>;
 function expectPrompt(response: Awaited<ReturnType<typeof handlers.dispatch>>, text: string) {
@@ -122,7 +126,7 @@ const questionContext = {
 };
 
 it.each(["question", "model picker"])(
-  "keeps the authorized snapshot for a %s and refreshes the next request",
+  "keeps startup policy and captures routing once for a %s request",
   async (kind) => {
     const admitted: OpenClawConfig = {
       session: { dmScope: "per-channel-peer" },
@@ -136,22 +140,27 @@ it.each(["question", "model picker"])(
     };
     const replacement: OpenClawConfig = { ...admitted, session: { dmScope: "main" } };
     let published = admitted;
-    const request = captureHandlers(() => published);
+    const readConfig = vi.fn(() => published);
+    const request = captureHandlers(readConfig);
     const click = {
       payload: { channel_id: "chan-1", post_id: "post-1", user_id: "user-1" },
       post: { id: "post-1" },
       actionId: "question-1",
     };
     await request.authorize(click);
-    const eventCfg = authorizeMock.mock.calls.at(-1)![0].cfg;
+    expect(authorizeMock.mock.calls.at(-1)![0].cfg).toBe(request.policyCfg);
+    published = replacement;
+    const interaction = questionInteraction(kind === "question" ? questionContext : {});
+    await request.dispatch(interaction);
+    const eventCfg: OpenClawConfig =
+      kind === "question"
+        ? resolveOptionMock.mock.calls.at(-1)![0].cfg
+        : picker.mock.calls.at(-1)![1]!;
     expect(eventCfg.session).toBe(admitted.session);
     expect(resolveMattermostAccount({ cfg: eventCfg, accountId: "main" })).toMatchObject({
       baseUrl: "https://receiving.example.test",
       botToken: "receiving-token",
     });
-    published = replacement;
-    const interaction = questionInteraction(kind === "question" ? questionContext : {});
-    await request.dispatch(interaction);
     if (kind === "question") {
       expect(resolveOptionMock).toHaveBeenLastCalledWith(
         expect.objectContaining({ cfg: eventCfg }),
@@ -159,17 +168,25 @@ it.each(["question", "model picker"])(
     } else {
       expect(picker).toHaveBeenLastCalledWith(interaction, eventCfg);
     }
-    expect(authorizeMock.mock.calls.every(([params]) => params.cfg === eventCfg)).toBe(true);
+    expect(readConfig).toHaveBeenCalledOnce();
     const next = request.nextRequest();
     await next.authorize(click);
-    const nextCfg = authorizeMock.mock.calls.at(-1)![0].cfg;
-    expect(nextCfg.session).toBe(replacement.session);
     await next.dispatch(interaction);
+    const nextCfg: OpenClawConfig =
+      kind === "question"
+        ? resolveOptionMock.mock.calls.at(-1)![0].cfg
+        : picker.mock.calls.at(-1)![1]!;
+    expect(nextCfg.session).toBe(replacement.session);
+    expect(nextCfg).not.toBe(eventCfg);
     if (kind === "question") {
       expect(resolveOptionMock).toHaveBeenLastCalledWith(expect.objectContaining({ cfg: nextCfg }));
     } else {
       expect(picker).toHaveBeenLastCalledWith(interaction, nextCfg);
     }
+    expect(readConfig).toHaveBeenCalledTimes(2);
+    expect(authorizeMock.mock.calls.every(([params]) => params.cfg === request.policyCfg)).toBe(
+      true,
+    );
   },
 );
 

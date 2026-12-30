@@ -70,7 +70,7 @@ export function createMattermostReactionHandler(monitor: MattermostMonitorContex
     const { kind, thread } = eventPlan;
     const reactionAccess = await resolveMattermostMonitorInboundAccess({
       account,
-      cfg,
+      cfg: monitor.cfg,
       senderId: userId,
       senderName,
       channelId,

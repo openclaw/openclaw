@@ -921,6 +921,7 @@ describe("mattermost inbound user posts", () => {
   ] as const)(
     "preserves denied history policy over authenticated Mattermost HTTP and WebSocket with $name",
     async ({ contextVisibility, expectedHistory }) => {
+      onTestFinished(clearRuntimeConfigSnapshot);
       const token = "mattermost-loopback-proof-token";
       const requests: Array<{ path: string; authorization?: string }> = [];
       const server = createServer((request, response) => {
@@ -957,11 +958,14 @@ describe("mattermost inbound user posts", () => {
           baseUrl,
           botToken: token,
           groupPolicy: "allowlist",
-          groupAllowFrom: ["allowed-user"],
+          groupAllowFrom: ["accessGroup:operators"],
           network: { dangerouslyAllowPrivateNetwork: true },
         },
         {
           agents: { defaults: { userTimezone: "Asia/Jakarta" } },
+          accessGroups: {
+            operators: { type: "message.senders", members: { mattermost: ["allowed-user"] } },
+          },
           messages: { groupChat: { historyLimit: 2 } },
           channels: contextVisibility ? { defaults: { contextVisibility } } : {},
         },
@@ -983,6 +987,7 @@ describe("mattermost inbound user posts", () => {
         return await actualClient.fetchMattermostChannel(client, channelId);
       });
 
+      setRuntimeConfigSnapshot(config, config);
       const connection = once(websocket, "connection");
       let monitor: Promise<void> | undefined;
       try {
@@ -1002,7 +1007,28 @@ describe("mattermost inbound user posts", () => {
           socket.send(JSON.stringify(mattermostPostEvent(post)));
         };
 
-        for (const [index, message] of ["/reset", "denied second", "denied third"].entries()) {
+        for (const [index, message] of [
+          "/reset",
+          "@openclaw denied second",
+          "@openclaw denied third",
+        ].entries()) {
+          if (index === 1) {
+            const current: OpenClawConfig = {
+              ...config,
+              accessGroups: {
+                operators: { type: "message.senders", members: { mattermost: ["denied-user"] } },
+              },
+              channels: {
+                ...config.channels,
+                mattermost: {
+                  ...config.channels?.mattermost,
+                  groupPolicy: "disabled",
+                  contextVisibility: expectedHistory ? "allowlist" : "all",
+                },
+              },
+            };
+            setRuntimeConfigSnapshot(current, current);
+          }
           sendPost({
             id: `loopback-denied-${index}`,
             message,
@@ -1012,9 +1038,16 @@ describe("mattermost inbound user posts", () => {
             const drops = verboseDebug.mock.calls.filter(([line]) =>
               String(line).includes("drop group sender=denied-user"),
             );
-            expect(drops).toHaveLength(index + 1);
+            expect(drops.length + mockState.dispatchInboundMessage.mock.calls.length).toBe(
+              index + 1,
+            );
           });
           expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
+          expect(
+            verboseDebug.mock.calls.filter(([line]) =>
+              String(line).includes("drop group sender=denied-user"),
+            ),
+          ).toHaveLength(index + 1);
           expect(runtimeCore.channel.session.recordInboundSession).not.toHaveBeenCalled();
           expect(mockState.sendMessageMattermost).not.toHaveBeenCalled();
           expect(mockState.createReplyDispatcherWithTyping).not.toHaveBeenCalled();
@@ -1034,18 +1067,9 @@ describe("mattermost inbound user posts", () => {
         expect(ctx?.SenderId).toBe("allowed-user");
         expect(ctx?.BodyForAgent).toBe("summarize the conversation");
         expect(ctx?.InboundHistory?.map((entry: { body: string }) => entry.body) ?? []).toEqual(
-          expectedHistory ? ["denied second", "denied third"] : [],
+          expectedHistory ? ["@openclaw denied second", "@openclaw denied third"] : [],
         );
-        expect(isControlCommandMessage).toHaveBeenCalledWith("/reset", {
-          ...config,
-          channels: {
-            ...config.channels,
-            mattermost: {
-              ...config.channels?.mattermost,
-              accounts: { default: { ...config.channels?.mattermost } },
-            },
-          },
-        });
+        expect(isControlCommandMessage).toHaveBeenCalledWith("/reset", config);
         expect(ctx?.CommandSource).toBeUndefined();
         expect(ctx?.Body).not.toContain("/reset");
         expect(ctx?.Body).toContain("Thu 2024-04-25 07:06:40");

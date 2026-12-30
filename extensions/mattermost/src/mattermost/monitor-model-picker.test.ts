@@ -373,6 +373,7 @@ it("records a DM picker against its conversation's agent", async () => {
     },
     cfg,
   );
+  expect(mocks.authorize).toHaveBeenCalledWith(expect.objectContaining({ cfg: wrongAgentCfg }));
   expect(mocks.recordDeliveredCommandExchange).toHaveBeenCalledWith(
     expect.objectContaining({
       agentId: "chat",

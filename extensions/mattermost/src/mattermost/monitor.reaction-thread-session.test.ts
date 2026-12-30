@@ -47,6 +47,7 @@ async function withLoopbackMattermost(
       type: "O",
     },
     "/api/v4/users/user-1": { id: "user-1", username: "alice", update_at: 1 },
+    "/api/v4/users/user-2": { id: "user-2", username: "bob", update_at: 1 },
   };
   if (post) {
     payloads[`/api/v4/posts/${post.id}`] = { channel_id: CHANNEL_ID, ...post };
@@ -119,12 +120,12 @@ async function runReactionThroughMonitor(params: {
 
   setRuntimeConfigSnapshot(cfg, cfg);
   const handler = createMattermostReactionHandler(monitor);
-  const receive = () =>
-    handler({
+  const receive = (senderId = "user-1", receiver = handler) =>
+    receiver({
       event: "reaction_added",
       data: {
         reaction: JSON.stringify({
-          user_id: "user-1",
+          user_id: senderId,
           post_id: params.postId,
           emoji_name: "thumbsup",
         }),
@@ -133,10 +134,77 @@ async function runReactionThroughMonitor(params: {
       broadcast: params.broadcast ? { channel_id: CHANNEL_ID } : undefined,
     });
   await receive();
-  return { cfg, receive };
+  return { cfg, receive, monitor };
 }
 
 describe("mattermost reaction thread placement", () => {
+  it("keeps reaction admission on startup policy while access groups change", async () => {
+    await withLoopbackMattermost({ id: "post-policy" }, async (baseUrl) => {
+      const { cfg, receive, monitor } = await runReactionThroughMonitor({
+        baseUrl,
+        postId: "post-policy",
+        broadcast: true,
+      });
+      expect(loopbackState.enqueueSystemEvent).toHaveBeenCalledOnce();
+      const policyCfg: MattermostMonitorContext["cfg"] = {
+        ...cfg,
+        accessGroups: {
+          operators: { type: "message.senders", members: { mattermost: ["user-1"] } },
+        },
+        channels: {
+          mattermost: {
+            ...cfg.channels?.mattermost,
+            groupPolicy: "allowlist",
+            groupAllowFrom: ["accessGroup:operators"],
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(policyCfg, policyCfg);
+      const handler = createMattermostReactionHandler({
+        ...monitor,
+        cfg: policyCfg,
+        account: resolveMattermostAccount({ cfg: policyCfg }),
+        groupPolicy: "allowlist",
+      });
+      await receive("user-2", handler);
+      expect(loopbackState.enqueueSystemEvent).toHaveBeenCalledOnce();
+
+      const current: MattermostMonitorContext["cfg"] = {
+        ...policyCfg,
+        accessGroups: {
+          operators: { type: "message.senders", members: { mattermost: ["user-2"] } },
+        },
+        channels: { mattermost: { ...policyCfg.channels?.mattermost, groupPolicy: "disabled" } },
+      };
+      setRuntimeConfigSnapshot(current, current);
+      await receive("user-2", handler);
+      expect(loopbackState.enqueueSystemEvent).toHaveBeenCalledOnce();
+
+      const open: MattermostMonitorContext["cfg"] = {
+        ...current,
+        channels: { mattermost: { ...current.channels?.mattermost, groupPolicy: "open" } },
+      };
+      setRuntimeConfigSnapshot(open, open);
+      await receive(
+        "user-2",
+        createMattermostReactionHandler({
+          ...monitor,
+          cfg: open,
+          account: resolveMattermostAccount({ cfg: open }),
+          groupPolicy: "open",
+        }),
+      );
+      expect(loopbackState.enqueueSystemEvent).toHaveBeenCalledTimes(2);
+      expect(loopbackState.enqueueSystemEvent).toHaveBeenLastCalledWith(
+        "Mattermost reaction added: :thumbsup: by @bob on post post-policy in channel chan-1",
+        {
+          sessionKey: BASE_SESSION_KEY,
+          contextKey: "mattermost:reaction:post-policy:thumbsup:user-2:added",
+        },
+      );
+    });
+  });
+
   it.each([
     {
       post: { id: "post-reply", root_id: "root-1" },
