@@ -70,7 +70,7 @@ function resolveOpenAIPromptCacheLifetimeParams(
 }
 
 function isOpenAIPromptCacheOptionsModel(model: Pick<Model, "id">): boolean {
-  const version = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(model.id);
+  const version = /^(?:openai\/)?gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(model.id);
   return Boolean(
     version && (Number(version[1]) > 5 || (Number(version[1]) === 5 && Number(version[2]) >= 6)),
   );

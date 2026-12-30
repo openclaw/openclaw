@@ -546,7 +546,13 @@ function buildRoutedModel(
     modelId: upstream,
   });
   const nativeFacts = NATIVE_MODEL_FACT_PROVIDERS.has(provider.id) ? identityFacts : undefined;
+  const supportsPromptCache =
+    provider.id === "openai" &&
+    api === "openai-responses" &&
+    id.startsWith("openai/gpt-") &&
+    rootUrl === normalizeClawRouterRootUrl(undefined);
   const compat = {
+    ...(supportsPromptCache ? { supportsPromptCacheKey: true } : {}),
     ...nativeFacts?.compat,
     ...(thinkingLevels ? { thinkingLevels } : {}),
     ...(provider.id === "mistral" && api === "openai-completions"

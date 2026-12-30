@@ -11,9 +11,13 @@ import {
 beforeEach(clearLiveCatalogCacheForTests);
 afterEach(() => vi.restoreAllMocks());
 
-it.each(["gpt-6.2-astra", "gpt-6.2-sol"])(
-  "keeps %s's native request contract on its admitted router route",
-  async (upstream) => {
+it.each([
+  ["gpt-6.2-astra", "https://clawrouter.example"],
+  ["gpt-6.2-sol", "https://clawrouter.example"],
+  ["gpt-6.2-sol", "https://clawrouter.openclaw.ai"],
+])(
+  "keeps %s's native request contract and respects prompt cache support on %s",
+  async (upstream, baseUrl) => {
     vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(async () => ({
       response: Response.json({
         providers: [
@@ -35,12 +39,12 @@ it.each(["gpt-6.2-astra", "gpt-6.2-sol"])(
           },
         ],
       }),
-      finalUrl: "https://clawrouter.example/v1/catalog",
+      finalUrl: `${baseUrl}/v1/catalog`,
       release: async () => undefined,
     }));
     const catalog = await buildClawRouterProviderConfig({
       apiKey: "synthetic-key",
-      baseUrl: "https://clawrouter.example",
+      baseUrl,
     });
     const row = catalog.models[0];
     if (!row) {
@@ -88,12 +92,14 @@ it.each(["gpt-6.2-astra", "gpt-6.2-sol"])(
           reasoning: "low",
           temperature: 0.3,
           cacheRetention: "long",
+          promptCacheKey: "synthetic-affinity",
+          promptCacheTtl: "12h",
         },
       )
     ).result();
     expect(row.input).toEqual(["text", "image"]);
     expect(row.compat).toMatchObject({ supportsTemperature: false });
-    expect(urls).toEqual(["https://clawrouter.example/v1/responses"]);
+    expect(urls).toEqual([`${baseUrl}/v1/responses`]);
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toMatchObject({
       model: "openai/" + upstream,
@@ -102,6 +108,14 @@ it.each(["gpt-6.2-astra", "gpt-6.2-sol"])(
     });
     expect(bodies[0]).not.toHaveProperty("temperature");
     expect(bodies[0]).not.toHaveProperty("prompt_cache_retention");
-    expect(bodies[0]).not.toHaveProperty("prompt_cache_options");
+    if (baseUrl === "https://clawrouter.example") {
+      expect(bodies[0]).not.toHaveProperty("prompt_cache_options");
+      expect(bodies[0]).not.toHaveProperty("prompt_cache_key");
+    } else {
+      expect(bodies[0]).toMatchObject({
+        prompt_cache_key: "synthetic-affinity",
+        prompt_cache_options: { ttl: "12h" },
+      });
+    }
   },
 );
