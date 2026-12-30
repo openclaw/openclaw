@@ -85,7 +85,8 @@ export function currentPushDevice(
   let tokenScopes: readonly string[] | undefined;
   let isLocalOwner = false;
   if (binding.openclawIdPrincipal) {
-    principal = admitRecordedOpenClawIdPrincipal(binding.openclawIdPrincipal) ?? undefined;
+    principal =
+      admitRecordedOpenClawIdPrincipal(binding.openclawIdPrincipal, "device") ?? undefined;
     if (!principal) {
       return undefined;
     }
@@ -396,7 +397,7 @@ export function pushDeviceClient(
 ): GatewayClient {
   const version = `${platform}-push`;
   const internal = target.principal
-    ? { openclawIdPrincipal: target.principal }
+    ? { openclawIdPrincipal: target.principal, verifiedPushRecipient: true as const }
     : target.localOwner
       ? { operatorRoleActor: { kind: "system" as const } }
       : undefined;

@@ -198,11 +198,16 @@ export async function buildReplyPayloads(params: {
   const shouldCheckMessagingToolDedupe =
     messagingToolSentTexts.length > 0 ||
     (params.messagingToolSentMediaUrls?.length ?? 0) > 0 ||
-    messagingToolSentTargets.length > 0;
+    messagingToolSentTargets.length > 0 ||
+    threadedPayloads.some((payload) => {
+      const metadata = getReplyPayloadMetadata(payload);
+      return metadata?.precedingInputSends || metadata?.carriedMediaSends?.length;
+    });
   let dedupedPayloads = threadedPayloads;
   if (shouldCheckMessagingToolDedupe) {
     const dedupeRuntime = await replyPayloadsDedupeRuntimeLoader.load();
     const originatingTo = params.originatingTo;
+    const unchangedSent = await dedupeRuntime.omitRewrittenSentMedia(params, threadedPayloads);
     dedupedPayloads = [];
     for (const payload of threadedPayloads) {
       if (getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror) {
@@ -214,11 +219,10 @@ export async function buildReplyPayloads(params: {
           payload,
           config: params.config,
           messageProvider,
-          messagingToolSentTargets,
+          ...unchangedSent,
           originatingTo,
           originatingThreadId: params.originatingThreadId,
           accountId,
-          sentMediaUrls: params.messagingToolSentMediaUrls,
           sentTexts: messagingToolSentTexts,
           onDeliveredTerminalDuplicate: params.onDeliveredTerminalDuplicate,
           normalizeSentMediaUrls: (sentMediaUrls) =>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { prepareThinkingAttemptFixture } from "../model-profile-thinking.test-support.js";
 import { resolveExtraParams } from "./extra-params.js";
 import { createRunEntryCandidatePlanner } from "./run-entry-runtime.js";
 
@@ -16,7 +17,7 @@ describe("central candidate planner profile selection", () => {
   it.each(["glm-5.2", "GLM-5.2"])(
     "preserves named thinking through the admitted wire row for %s",
     async (modelId) => {
-      const { resolveInitialThinkLevel } = await import("./run/runtime-resolution.js");
+      const { resolveAttemptThinkLevel } = await import("./run/runtime-resolution.js");
       const provider = "zai";
       const cfg = { agents: { defaults: { modelProfile: "openclaw/zai-glm-5-3" } } };
       const row = { provider, id: "glm-5.2", reasoning: true };
@@ -39,11 +40,57 @@ describe("central candidate planner profile selection", () => {
         agentRuntime: "openclaw",
         preparedModelProfile: result.preparedModelProfile,
       };
-      expect(resolveInitialThinkLevel(input)).toBe("max");
-      expect(resolveInitialThinkLevel({ ...input, requested: "low" })).toBe("low");
+      expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(input))).toBe("max");
+      expect(
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({ ...input, admittedLevel: result.thinkLevel }),
+        ),
+      ).toBe("max");
+      expect(
+        resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...input, requested: "low" })),
+      ).toBe("low");
       expect(result.thinkLevel).toBe("max");
     },
   );
+
+  it("restores persistent after a fallback that only accepts a fixed effort", async () => {
+    const fallback = { provider: "fixture", model: "fixed" };
+    const plan = createRunEntryCandidatePlanner({
+      cfg: {},
+      requested,
+      agentId: "main",
+      thinking: {
+        pinnedLevel: "persistent",
+        catalog: [
+          {
+            provider: requested.provider,
+            id: requested.model,
+            api: "openai-responses",
+            baseUrl: "https://api.openai.com/v1",
+            reasoning: true,
+            compat: {
+              thinkingLevels: ["medium", "persistent"],
+              supportedReasoningEfforts: ["medium", "persistent"],
+            },
+          },
+          {
+            provider: fallback.provider,
+            id: fallback.model,
+            reasoning: true,
+            compat: { thinkingLevels: ["low"], defaultThinkingLevel: "low" },
+          },
+        ],
+      },
+    });
+    const selected = [];
+    for (const { provider, model } of [requested, fallback, requested]) {
+      const attempt = await plan(provider, model, "openclaw");
+      expect(attempt.requestedThinkLevel).toBe("persistent");
+      expect(attempt.thinkingExplicit).toBe(true);
+      selected.push(attempt.thinkLevel);
+    }
+    expect(selected).toEqual(["persistent", "low", "persistent"]);
+  });
 
   it("keeps automatic provider policy without configured selection", async () => {
     const result = await planner({})(requested.provider, requested.model, "openclaw");

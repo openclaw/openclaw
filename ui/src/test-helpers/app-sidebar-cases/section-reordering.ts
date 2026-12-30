@@ -119,7 +119,7 @@ describe("AppSidebar section reordering", () => {
       });
       onTestFinished(installTitleTooltips(document));
 
-      for (const id of ["work", "category:Alpha", "catalog:codex"]) {
+      for (const id of ["ungrouped", "category:Alpha", "catalog:codex"]) {
         const source = header(id);
         const toggle = source.querySelector<HTMLButtonElement>(".sidebar-session-group-toggle")!;
         if (input === "hover") {
@@ -265,13 +265,13 @@ describe("AppSidebar section reordering", () => {
       const { harness, moveSection } = await mountWithGroups([], withCatalog ? [] : order, {
         withCatalog,
       });
-      moveSection(withCatalog ? "catalog:codex" : "work", withCatalog ? "work" : "ungrouped");
+      moveSection(withCatalog ? "catalog:codex" : "groups", "ungrouped");
       await waitForFast(() =>
         expect(harness.groupsPut).toHaveBeenCalledWith(
           [],
           withCatalog
-            ? ["ungrouped", "groups", "catalog:codex", "work"]
-            : ["work", "ungrouped", "groups", "catalog:codex"],
+            ? ["catalog:codex", "ungrouped", "groups", "work"]
+            : ["groups", "ungrouped", "work", "catalog:codex"],
         ),
       );
     },

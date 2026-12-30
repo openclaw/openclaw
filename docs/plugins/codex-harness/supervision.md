@@ -14,7 +14,7 @@ Settings for the native session list in the sidebar and for agent access to thos
 
 ### Session catalog
 
-The sidebar lists non-archived Codex sessions from the Gateway computer and eligible paired nodes. It covers the Gateway's Codex home (`CODEX_HOME` or `~/.codex`) and the home of each agent. To turn it off:
+The sidebar lists non-archived Codex sessions from the Gateway computer and eligible paired nodes. It covers the Gateway's Codex home (`CODEX_HOME` or `~/.codex`) and the home of each agent. New installs start with it off; turn it on in [Session sources](/web/control-ui/settings#session-sources) or set `enabled: true`. To turn it off:
 
 ```json5
 {
@@ -57,7 +57,7 @@ To add a Codex home that OpenClaw doesn't know about:
 - Changes apply without a Gateway restart in the default hybrid reload mode.
 - [New terminal sessions](/web/control-ui/sessions-and-sidebar#start-a-native-coding-cli) use the primary `Local Codex` home or a paired node, not an added home.
 
-The catalog and its chats use a separate supervision connection. Without explicit `appServer` connection settings, that is managed stdio with your user Codex home. Explicit settings apply to it too. `homeScope: "user"` changes the harness, not the catalog. If that connection changes or is disabled, existing supervised chats stop with an error instead of moving to the agent's own Codex home.
+The catalog and its chats use a separate supervision connection. Without explicit `appServer` connection settings, that is managed stdio with your user Codex home. Explicit settings apply to it too. If that connection changes or is disabled, existing supervised chats stop with an error.
 
 ### Agent tools
 

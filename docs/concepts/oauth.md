@@ -41,15 +41,11 @@ OpenClaw does not read credentials from `auth-profiles.json`, `auth-state.json`,
 
 `AUTH_PROFILE_MIGRATION_REQUIRED` means that a provider's credentials are still in an old file. Run `openclaw doctor --fix`.
 
-Doctor no longer imports the older `credentials/oauth.json`. To keep those sign-ins, first [upgrade through `2026.9.5`](/install/updating#upgrading-very-old-versions).
+`openclaw doctor --fix` also imports the older `credentials/oauth.json`.
 
 ## Anthropic Claude CLI reuse
 
-If you are signed in to the Claude CLI on the same machine, onboarding can reuse that login. OpenClaw prefers this when it is available. A setup-token also works.
-
-<Warning>
-Anthropic staff told us that this use is allowed again, so OpenClaw supports it unless Anthropic publishes a new policy. For plan limits, see [Using Claude Code with your Pro or Max plan](https://support.claude.com/en/articles/11145838-using-claude-code-with-your-pro-or-max-plan) and [Using Claude Code with your Team or Enterprise plan](https://support.anthropic.com/en/articles/11845131-using-claude-code-with-your-team-or-enterprise-plan/).
-</Warning>
+If you are signed in to the Claude CLI on the same machine, onboarding can reuse that login. OpenClaw prefers this when it is available. A setup-token also works. See [Claude CLI billing](/providers/anthropic#billing-and-claude-p) for plan limits and extra usage.
 
 Other providers with subscription plans: [OpenAI Codex](/providers/openai), [Qwen Cloud Coding Plan](/providers/qwen), [MiniMax Coding Plan](/providers/minimax), and [Z.AI / GLM Coding Plan](/providers/zai).
 

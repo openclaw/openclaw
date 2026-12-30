@@ -47,14 +47,14 @@ When a tool times out, Codex gets an error and the turn continues. Stop and the 
 
 ### Session catalog reads
 
-If the session list times out, the sidebar keeps showing the last list. After two failures, OpenClaw waits 5 seconds before the next try, doubling up to 60 seconds. A successful read or a config reload resets this. A timeout doesn't mean that native work stopped.
+If the session list times out, the sidebar keeps showing the last list and OpenClaw tries again. A timeout doesn't mean that native work stopped.
 
 ### Turn execution and settlement
 
 Progress doesn't extend the turn limit. An unlimited turn ends only when Codex finishes or fails, or when you use Stop. A quiet turn isn't treated as finished or failed.
 
-- If Codex finished but OpenClaw can't save everything within two minutes, you still get the complete final answer. The trajectory records `turn.settlement_warning`, or `turn.settlement_persistence_unavailable` if the answer couldn't be saved. Without a complete answer, the turn counts as timed out.
-- If Stop can't confirm that Codex stopped, the debug log says whether the request was not sent, rejected, acknowledged, or unconfirmed. Check the original work before you repeat a tool with side effects.
+- If Codex finished but OpenClaw can't save everything within two minutes, you still get the complete final answer. Without a complete answer, the turn counts as timed out.
+- If Stop can't confirm that Codex stopped, check the original work before you repeat a tool with side effects.
 - OpenClaw retries a failed turn once, only on local stdio and only if nothing was sent or changed. Otherwise it reports the failure. Check the current state before you retry.
 
 These settings are retired: `appServer.turnCompletionIdleTimeoutMs`, `appServer.turnAssistantCompletionIdleTimeoutMs`, and `appServer.postToolRawAssistantCompletionIdleTimeoutMs`. `openclaw doctor --fix` removes them and doesn't convert them to a turn limit.

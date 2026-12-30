@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { CONTROL_UI_INTERACTIONS_METHOD } from "../app/interaction-timing.ts";
+import { paneDomId } from "../pages/chat/components/chat-composer-dom.ts";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
@@ -19,10 +20,12 @@ suite.define(() => {
     const page = await context.newPage();
     const canaryMessage = "PRIVATE_CANARY_FIELD_TIMING_9981";
     const canaryTitle = "Private Session Title 9981";
+    const canarySessionKey = "agent:main:canary-session";
     const gateway = await installMockGateway(
       page,
       {
         featureMethods: [...defaultControlUiFeatureMethods, CONTROL_UI_INTERACTIONS_METHOD],
+        methodDelays: { "chat.send": 250 },
         operatorScopes: ["operator.read", "operator.write"],
         sessions: [
           {
@@ -32,7 +35,7 @@ suite.define(() => {
             updatedAt: Date.now() - 10_000,
           },
           {
-            key: "agent:main:canary-session",
+            key: canarySessionKey,
             displayName: canaryTitle,
             label: canaryTitle,
             updatedAt: Date.now() - 5_000,
@@ -50,33 +53,30 @@ suite.define(() => {
       const response = await page.goto(`${suite.server.baseUrl}chat/main`);
       expect(response?.status()).toBe(200);
 
-      const composer = page.locator('textarea[aria-label="Chat composer"]:visible').first();
+      const composer = page
+        .locator("openclaw-chat-pane:not([inert])")
+        .getByRole("textbox", { name: "Chat composer", exact: true });
       await composer.waitFor({ state: "visible", timeout: 15_000 });
       const secondSession = page.getByRole("link", { name: canaryTitle }).first();
       await secondSession.waitFor({ state: "visible", timeout: 15_000 });
 
       await secondSession.click();
       await page.waitForURL(/canary-session/u, { timeout: 10_000 });
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve) => {
-            requestAnimationFrame(() => {
-              resolve();
-            });
-          }),
-      );
-
-      const activeComposer = page.locator('textarea[aria-label="Chat composer"]:visible').first();
-      await activeComposer.waitFor({ state: "visible", timeout: 10_000 });
-      await activeComposer.fill(canaryMessage);
-      await activeComposer.press("Enter");
-      await page.waitForFunction(
-        (text) => (document.body.textContent ?? "").includes(text),
-        canaryMessage,
-        {
-          timeout: 10_000,
-        },
-      );
+      const destinationInputId = paneDomId(JSON.stringify(["p1", canarySessionKey]), "input");
+      const destinationComposer = composer.and(page.locator(`[id="${destinationInputId}"]`));
+      await destinationComposer.waitFor({ state: "visible", timeout: 10_000 });
+      await destinationComposer.fill(canaryMessage);
+      await destinationComposer.press("Enter");
+      const send = await gateway.waitForRequest("chat.send");
+      expect(send.params).toMatchObject({ sessionKey: canarySessionKey, message: canaryMessage });
+      await Promise.all([
+        page
+          .locator(".chat-group.user .chat-bubble", { hasText: canaryMessage })
+          .waitFor({ state: "visible", timeout: 10_000 }),
+        page
+          .getByRole("button", { name: "Stop", exact: true })
+          .waitFor({ state: "visible", timeout: 10_000 }),
+      ]);
       await page.evaluate(
         () =>
           new Promise<void>((resolve) => {

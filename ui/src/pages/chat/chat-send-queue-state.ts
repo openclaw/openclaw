@@ -7,6 +7,7 @@ import {
   hasValidQueuedRoutingSessionKey,
   sameQueuedDeliveryDestination,
 } from "../../lib/chat/outbox-store-codec.ts";
+import { isSessionAwaitingResult } from "../../lib/session-run-state.ts";
 import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
@@ -50,7 +51,7 @@ import {
   getPendingStoredChatPickerPatch,
 } from "./chat-settings-patches.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
-import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
+import { hasDirectSessionRun, hasOpenSessionTurn, isChatBusy } from "./run-lifecycle.ts";
 
 registerChatMessageMetadataEnglish();
 
@@ -105,6 +106,27 @@ export function resolveQueuedChatLeaf(
     )
     ? resolveDisplayedLeafEntryId(host)
     : undefined;
+}
+
+function historyAwaitsResult(host: ChatHost): boolean {
+  const accepted = getAcceptedChatHistorySession(host);
+  if (!accepted || !isSessionAwaitingResult(accepted)) {
+    return false;
+  }
+  const row = chatProviderReviewRow(host);
+  const readAt = ({ snapshotAt, updatedAt }: typeof accepted) =>
+    Math.max(snapshotAt ?? 0, updatedAt ?? 0);
+  return !row || readAt(accepted) > readAt(row);
+}
+
+export function canSteerSessionTurn(host: ChatHost): boolean {
+  return hasOpenSessionTurn(host) || historyAwaitsResult(host);
+}
+
+export function canJoinSessionTurn(host: ChatHost, mode: string | undefined): boolean {
+  return mode === "steer" || mode === "interrupt"
+    ? canSteerSessionTurn(host)
+    : hasDirectSessionRun(host);
 }
 
 export function waitForQueuedChatHistory(
@@ -190,7 +212,7 @@ export function waitForQueuedChatHistory(
       current.sendState !== "failed" &&
       !current.sendAttempts &&
       session?.hasActiveRun === false &&
-      !hasDirectSessionRun(host)
+      !canJoinSessionTurn(host, current.queueMode)
         ? updateQueuedSendItem(host, options?.storageMode ?? "durable", current.id, (entry) => ({
             ...entry,
             queueMode: undefined,
@@ -346,7 +368,7 @@ export function finishChatDeliveryAdmission(
       (!current.sendAttempts || options?.retryAbortedAttempt) &&
       routeVisible(current.agentId) &&
       (isChatBusy(host) ||
-        hasDirectSessionRun(host) ||
+        (options?.idleConfirmed ? hasDirectSessionRun(host) : canSteerSessionTurn(host)) ||
         (refresh && getAcceptedChatHistorySession(host)?.hasActiveRun)))
   ) {
     if (
@@ -479,7 +501,11 @@ export async function settleDeliverySettings(
       }
       const restored =
         routeVisible(current.agentId) && restoreRejectedChatDelivery(host, current, options);
-      if (!restored && !setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
+      if (restored) {
+        if (!host.chatError) {
+          setChatError(host, INTERRUPTED_SETTINGS_WAIT_ERROR);
+        }
+      } else if (!setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
         return reportStorageFailure();
       }
       return barrierWriteFailed ? "storage-failed" : "failed";

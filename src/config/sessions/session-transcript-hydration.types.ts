@@ -57,6 +57,7 @@ export type SessionTranscriptMaintenanceFacts = {
   previous?: TranscriptEvent;
   seq?: number;
   version?: SessionTranscriptContextVersion;
+  rewrittenAt?: number;
   appendParentId?: string | null;
   lifecycleRevision?: SessionTranscriptWriteScope["expectedLifecycleRevision"];
   events?: TranscriptEvent[];
@@ -122,11 +123,17 @@ export type SessionTranscriptHydrationWorkerInput = {
   transcript?: SessionEntryCohortRequest["transcript"];
   preparedEntry?: SessionTranscriptAnchorEntry;
   admission?: UserTurnTranscriptAdmissionReceipt;
+  held?: HeldTranscriptEntries;
+};
+
+export type HeldTranscriptEntries = {
+  version: SessionTranscriptContextVersion;
+  ranges: Array<[first: number, last: number]>;
 };
 
 type SessionTranscriptRuntimeHydrationInput = Omit<
   SessionTranscriptHydrationWorkerInput,
-  "kind" | "caller" | "limits" | "target" | "expectedIdentity"
+  "kind" | "caller" | "limits" | "target" | "expectedIdentity" | "held"
 > & { target: SessionTranscriptRuntimeTarget & { env?: NodeJS.ProcessEnv } };
 
 export type SessionTranscriptCurrentTurnEntryWorkerInput = SessionTranscriptRuntimeHydrationInput &

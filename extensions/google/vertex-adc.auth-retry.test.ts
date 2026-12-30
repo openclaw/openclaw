@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetGoogleVertexAdcState } from "./google-oauth.test-support.js";
 
-const { getAccessTokenMock, googleAuthMock } = vi.hoisted(() => {
+const { getAccessTokenMock, googleAuthMock, resetIsAvailableCacheMock } = vi.hoisted(() => {
   const getAccessTokenMockLocal = vi.fn();
   return {
     getAccessTokenMock: getAccessTokenMockLocal,
@@ -13,11 +13,13 @@ const { getAccessTokenMock, googleAuthMock } = vi.hoisted(() => {
         getAccessToken: getAccessTokenMockLocal,
       };
     }),
+    resetIsAvailableCacheMock: vi.fn(),
   };
 });
 
 vi.mock("google-auth-library", () => ({
   GoogleAuth: googleAuthMock,
+  gcpMetadata: { resetIsAvailableCache: resetIsAvailableCacheMock },
 }));
 
 let resolveGoogleVertexAuthorizedUserHeaders: typeof import("./vertex-adc.js").resolveGoogleVertexAuthorizedUserHeaders;
@@ -39,6 +41,7 @@ describe("google vertex ADC google-auth-library failure recovery", () => {
     vi.stubEnv("GOOGLE_CLOUD_QUOTA_PROJECT", "");
     getAccessTokenMock.mockReset();
     googleAuthMock.mockClear();
+    resetIsAvailableCacheMock.mockReset();
     resetGoogleVertexAdcState();
     vi.useFakeTimers();
   });
@@ -68,6 +71,32 @@ describe("google vertex ADC google-auth-library failure recovery", () => {
     await expect(headers).resolves.toEqual({ Authorization: "Bearer ya29.recovered-token" });
     expect(googleAuthMock).toHaveBeenCalledTimes(2);
     expect(getAccessTokenMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers after an outage even though the library remembers the missed lookup", async () => {
+    let metadataUp = false;
+    let remembered: boolean | undefined;
+    resetIsAvailableCacheMock.mockImplementation(() => {
+      remembered = undefined;
+    });
+    getAccessTokenMock.mockImplementation(async () => {
+      remembered ??= metadataUp;
+      if (!remembered) {
+        throw new Error("Could not load the default credentials");
+      }
+      return "ya29.after-outage";
+    });
+
+    const failed = expect(resolveGoogleVertexAuthorizedUserHeaders()).rejects.toThrow(
+      "Could not load the default credentials",
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    await failed;
+
+    metadataUp = true;
+    await expect(resolveGoogleVertexAuthorizedUserHeaders()).resolves.toEqual({
+      Authorization: "Bearer ya29.after-outage",
+    });
   });
 
   it("does not keep a failed GoogleAuth cached for later calls", async () => {

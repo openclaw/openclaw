@@ -2,6 +2,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import { loadDragPreview } from "../../app/drag-preview.ts";
+import { releaseChatAttachmentPayload } from "./attachment-payload-store.ts";
 import {
   createComposerContainer,
   createComposerProps,
@@ -14,6 +15,7 @@ import {
 } from "./components/chat-composer-dom.ts";
 import { prepareComposerWidthEdge } from "./components/chat-composer-width-ref.tsx";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
+import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
 import baseStyles from "../../styles/base.css?inline";
 import surfaceStyles from "../../styles/chat/composer-surface.css?inline";
 import composerStyles from "../../styles/chat/composer.css?inline";
@@ -144,6 +146,31 @@ describe("composer layout", () => {
           .getBoundingClientRect();
         expect(attach.left - input.left).toBeCloseTo(input.right - send.right, 0);
       }
+    });
+
+    it("keeps an attached Dashboard draft above the toolbar when the keyboard opens", async () => {
+      await page.viewport(402, 742);
+      const f = fixture();
+      container.closest(".chat")!.setAttribute("data-dashboard-dock", "");
+      const attachment = createChatWorkContextAttachment({
+        page: "switchboard",
+        title: "Which day should I book our team lunch?",
+      });
+      onTestFinished(() => releaseChatAttachmentPayload(attachment.id));
+      f.props.attachments = [attachment];
+      f.props.draft = "Could we do Friday instead?";
+      f.draw();
+      await settled();
+      f.editor().focus();
+      await page.viewport(402, 355);
+      await settled();
+      const editor = f.editor().getBoundingClientRect();
+      const footer = f
+        .input()
+        .querySelector<HTMLElement>(".agent-chat__composer-footer")!
+        .getBoundingClientRect();
+      expect(editor.bottom).toBeLessThanOrEqual(footer.top + 1);
+      expect(footer.bottom).toBeLessThanOrEqual(window.innerHeight + 1);
     });
 
     it.each(["wrapped", "compact"] as const)(

@@ -30,7 +30,10 @@ import {
   type AgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
 import { scopeOperatorAccessDecisions } from "../infra/operator-access-decision.js";
-import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
+import {
+  isOperatorAuthorityUnavailable,
+  OperatorAccessProgramDeniedError,
+} from "../infra/operator-authority-error.js";
 import { prepareGatewayContextBindingOwner } from "../plugins/runtime/gateway-context-binding-owner.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
@@ -63,6 +66,8 @@ export type AdmittedRunContext = Readonly<{
 
 /** The permission mode and root a run executes under, fixed when the run is admitted. */
 export type ExecutionGrant = Readonly<{
+  /** The scheduler's restriction survives destination permission changes for this turn. */
+  scheduledOwnerReadOnly?: true;
   permissionMode?: SessionPermissionMode;
   sessionRoot?: string;
   /** Narrower mode of the session that sent this request; enforced per call, not in the tool list. */
@@ -141,9 +146,11 @@ export function createAdmittedRunOperatorAuthority(
     openclawIdPrincipal: source.openclawIdPrincipal
       ? snapshotTunnelPrincipal(source.openclawIdPrincipal)
       : undefined,
+    openclawIdDeviceId: source.openclawIdDeviceId,
     device: source.device && Object.freeze({ ...source.device }),
     deviceScopeCeiling: source.deviceScopeCeiling && Object.freeze([...source.deviceScopeCeiling]),
     authPolicy: source.authPolicy && Object.freeze({ ...source.authPolicy }),
+    roleOnly: source.roleOnly,
     sharedGeneration: source.sharedGeneration,
     ingress:
       source.ingress &&
@@ -255,7 +262,7 @@ export function assertOperatorAccessProgramAllowed(
   assertAdmittedRunOperatorAuthority(authority);
   if (program && !isOperatorAccessProgramAllowed(authority, program)) {
     const level = accessProgramLabels[program];
-    throw new Error(
+    throw new OperatorAccessProgramDeniedError(
       context === "model-change"
         ? `Changing the model would keep this session’s ${level} access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you ${level}.`
         : `Your role doesn’t allow ${level}. Choose Standard, or ask an admin to grant you ${level}.`,
@@ -433,7 +440,7 @@ export function getAdmittedRunOperatorProfileId(
   return readAdmittedRunOperatorAuthority(context)?.profileId;
 }
 
-export class InactiveAdmittedRunError extends Error {
+class InactiveAdmittedRunError extends Error {
   constructor(
     options?: ErrorOptions,
     message = "This agent run is no longer active. Start a new turn to retry.",

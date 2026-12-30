@@ -64,15 +64,13 @@ openclaw doctor --lint --only codex/managed-app-server --json
 
 **Model discovery is slow.** Check that the app-server can reach its model catalog. Keep `discovery.timeoutMs` at 10 seconds or more. See [Model discovery](/plugins/codex-harness/model-discovery#model-discovery).
 
-**A redacted warning says that an app-server message can't be parsed.** OpenClaw skips the broken part and continues with the next message.
-
 ### Tools are blocked
 
 **Native shell or patch tools fail with `Native hook relay unavailable`.** The thread uses a hook connection that no longer exists. Start a new session with `/new` or `/reset` and retry a harmless command. If it fails again, restart the Codex app-server or the Gateway, then continue in a new session.
 
 **Computer Use is installed but its tools don't run.** Check `/codex computer-use status` in a new session. See [Codex Computer Use](/plugins/codex-computer-use#troubleshooting).
 
-**Many short hook processes start.** OpenClaw adds the `PreToolUse` hook only for `before_tool_call` hooks, trusted-tool policy, and native execution tracking. The old `appServer.loopDetectionPreToolUseRelay` setting does nothing; `openclaw doctor --fix` removes it.
+**`appServer.loopDetectionPreToolUseRelay` is in your config.** The setting does nothing. Run `openclaw doctor --fix` to remove it.
 
 ### Codex uses too much memory
 

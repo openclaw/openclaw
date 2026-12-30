@@ -388,7 +388,10 @@ a class, not the sum of all lanes. `openclaw_queue_lane_wait_seconds` combines a
 wait observations in that class. Existing metric names and budgets are unchanged.
 
 Outcome totals aggregate by phase and outcome without a
-method dimension. Each method with all four timings, both byte histograms, and the exclusive-sample counter occupies eight aggregate
+method dimension. `openclaw_gateway_rpc_failures_total{method,error_code}` is a
+separate counter, so a method adds series only after it sends an error
+response. `error_code` is one of the protocol `ErrorCodes` or `other`, and the
+family keeps its own limit of 256 series. Each method with all four timings, both byte histograms, and the exclusive-sample counter occupies eight aggregate
 samples in the shared 16,576-sample cap. An RPC duration histogram occupies one sample
 but expands into 44 scrape series (41 finite buckets, `+Inf`, sum, and count).
 The four timing histograms therefore use 176 scrape series per method, compared

@@ -35,7 +35,8 @@ Run `openclaw doctor --fix` before you move SQLite stores to PostgreSQL. The mov
     | --- | --- | --- |
     | Pre-June `tasks/runs.sqlite`, `flows/registry.sqlite`, `plugin-state/state.sqlite` | [`2026.9.5`](/install/updating#upgrading-very-old-versions) | Old records are not imported. |
     | Session rows needing the `room` → `groupChannel` conversion | `2026.9.5` | Doctor refuses the rows. |
-    | JSON files under `delivery-queue/` and `session-delivery-queue/` (last written before July 1, 2026) | `2026.9.7` | Doctor and startup stop. Include queue-owned media in the backup. |
+
+    Doctor archives old JSON files under `delivery-queue/` and `session-delivery-queue/` without sending them, because they may already have been sent. Resend a message yourself if it is still needed.
 
     The JSON plugin index at `plugins/installs.json` is also retired. Doctor archives it and reports the path; reinstall a missing plugin using its archived package spec.
 
@@ -88,7 +89,7 @@ Run `openclaw doctor --fix` before you move SQLite stores to PostgreSQL. The mov
   <Accordion title="3b. Legacy cron store migrations">
     Doctor updates old field names in stored cron jobs, such as `jobId`, `schedule.cron`, and top-level `message`, `model`, `deliver`, `channel`, and `to`. It also imports `jobs-quarantine.json`.
 
-    - `jobs.json`, `jobs-state.json`, and `runs/*.jsonl` need an upgrade through `2026.9.7` first. Doctor keeps them and stops the cron repair. See the [retention policy](/gateway/doctor/config-migrations#retention-policy).
+    - `openclaw doctor --fix` imports old `jobs.json` and `jobs-state.json` files and archives `runs/*.jsonl` history.
     - Jobs with `notify: true` get webhook delivery from the old `cron.webhook` value. Without a valid webhook, they keep their current delivery.
     - A job without an owner does not run until you run `openclaw doctor --fix`, which assigns the old default agent.
     - The Gateway skips malformed jobs and runs the valid ones. Doctor lists the malformed ones.
@@ -128,7 +129,7 @@ Run `openclaw doctor --fix` before you move SQLite stores to PostgreSQL. The mov
 
     - `--fix` imports old generated provider catalogs into the database. Correct a null or non-numeric cost at the provider and refresh the catalog.
     - `--fix` removes outdated copies of a plugin's catalog from `models.json`. These could show paid models as free. The previous file is saved as `models.json.bak-<timestamp>`.
-    - If an old `auth-profiles.json` still references a separate OAuth credential file, Doctor refuses the migration. Upgrade through `2026.9.7` and run `openclaw doctor --fix` from an interactive terminal on the original host before retrying. See [retention policy](/gateway/doctor/config-migrations#retention-policy).
+    - If an old `auth-profiles.json` references a separate OAuth credential file, Doctor imports it. If it cannot decrypt the file, sign in again with `openclaw models auth login --provider openai`.
     - If an auth file cannot be read or is not valid UTF-8, Doctor names it and leaves it alone. Restore valid JSON from a backup, then retry.
 
   </Accordion>

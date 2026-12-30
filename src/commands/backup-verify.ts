@@ -473,10 +473,7 @@ async function verifyResolvedBackupArchive(
     archiveStat = await fs.stat(archivePath);
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) {
-      throw new Error(
-        "Archive does not exist. Check the path and run `openclaw backup verify <archive>` again.",
-        { cause: error },
-      );
+      throw new Error("Archive does not exist. Check the path and try again.", { cause: error });
     }
     throw new Error(
       `Archive could not be inspected. ${formatErrorMessage(error)} Check the path and file permissions, then try again.`,
@@ -740,9 +737,7 @@ export async function backupVerifyCommand(
   runtime: RuntimeEnv,
   opts: { archive: string; json?: boolean },
 ): Promise<BackupVerifyResult> {
-  const onProgress = createBackupProgressLogger((message) =>
-    opts.json ? runtime.error(message) : runtime.log(message),
-  );
+  const onProgress = createBackupProgressLogger((message) => runtime.log(message));
   let result: BackupVerifyResult;
   try {
     result = await verifyBackupArchive(opts.archive, [], onProgress);

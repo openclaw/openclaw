@@ -37,6 +37,7 @@ import { createContextEngine } from "../../harness/context-engine-lifecycle.test
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import type { RuntimeContextFragment } from "../../internal-runtime-context.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
+import { REMINDER_OFFERS_OFF, REMINDER_OFFERS_ON } from "../../runtime-facts-prompt.js";
 import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import * as runtimePrompt from "../../runtime-prompt.js";
 import type { AgentTool } from "../../runtime/index.js";
@@ -1255,6 +1256,33 @@ describe("embedded session prompt delivery", () => {
     const guidance = prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n");
     expect(guidance).toMatch(/final response/);
     expect(guidance).not.toMatch(/message\(action=|target required|final=true|user gets nothing/);
+  });
+
+  it("turns reminder offers on only for a message typed in a chat window", async () => {
+    const turnText = async (
+      attemptOverrides: Partial<EmbeddedRunAttemptParams>,
+      additionalToolNames = ["ask_user", "automations"],
+    ) => {
+      const { prepared } = await preparePermissionPrompt({
+        additionalToolNames,
+        attemptOverrides: { messageChannel: "webchat", ...attemptOverrides },
+      });
+      const texts = (prepared.runtimeContextFragments ?? []).map((fragment) => fragment.text);
+      expect(prepared.offersReminders).toBe(texts.includes(REMINDER_OFFERS_ON));
+      return texts;
+    };
+    const typed = { typedInChatWindow: true as const };
+    expect(await turnText(typed)).toContain(REMINDER_OFFERS_ON);
+    for (const off of [
+      await turnText({}),
+      await turnText(typed, ["ask_user"]),
+      await turnText(typed, ["automations"]),
+      await turnText({ ...typed, messageChannel: "telegram" }),
+      await turnText({ ...typed, sessionKey: "agent:main:dashboard:incognito-private" }),
+    ]) {
+      expect(off).toContain(REMINDER_OFFERS_OFF);
+      expect(off).not.toContain(REMINDER_OFFERS_ON);
+    }
   });
 
   it("overrides a saved group's message-tool policy for an automatic CLI reply", async () => {

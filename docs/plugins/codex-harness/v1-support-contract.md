@@ -48,7 +48,7 @@ When `before_tool_call` rewrites MCP arguments, OpenClaw sends the whole argumen
 | Keys for each object | 512     |
 | Each string or key   | 64 KiB  |
 
-It also denies a rewrite that contains a number JavaScript changed when it read the original arguments: an integer above 2^53 - 1, a decimal beyond double precision, or a form such as `1.0`, `-0.0`, or `1e3`. Moving such a number, or using the same value elsewhere, is denied too. You can replace it with a different value.
+It also denies a rewrite that contains a number JavaScript can't represent exactly as written: an integer above 2^53 - 1, a decimal beyond double precision, or a form such as `1.0`, `-0.0`, or `1e3`. You can replace it with a different value.
 
 <Warning>
 Plugins receive the changed number. OpenClaw can't detect a value that your plugin derives from it, such as a string copy.

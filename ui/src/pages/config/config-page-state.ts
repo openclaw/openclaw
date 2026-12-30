@@ -581,6 +581,8 @@ export function createConfigPage(
       chatMessageMaxWidth: settings().chatMessageMaxWidth,
       chatShowTaskProgress:
         settings().chatShowTaskProgress ?? UI_APPEARANCE_DEFAULTS.chatShowTaskProgress,
+      openGitHubLinksExternally:
+        settings().openGitHubLinksExternally ?? settings().openLinksExternally === true,
       openLinksExternally: settings().openLinksExternally === true,
       openLinksInControlUiBrowser: settings().openLinksInControlUiBrowser === true,
       chatCollapseTaskProgress: settings().chatCollapseTaskProgress === true,

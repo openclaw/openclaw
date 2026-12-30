@@ -125,3 +125,5 @@ function matchesNormalizedText(candidate: string, query: string): boolean {
     ? candidate.includes(query)
     : Boolean(query) && settingsSearchHasWordPrefix(candidate, query);
 }
+
+export const accessPageBack: { go?: () => void } = {};

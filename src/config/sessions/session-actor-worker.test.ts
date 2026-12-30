@@ -518,7 +518,7 @@ it.each([
       expect(committed.receipt.postimage).toEqual(f.read(target));
       expect(committed.receipt.postimage).toMatchObject({
         entry: { sessionId, startedAt: 2 },
-        pendingInputs: [],
+        hasUnconsumedInputs: false,
       });
       expect(f.read(target)?.entry?.status).toBeUndefined();
       expect(
@@ -585,8 +585,62 @@ it("stages queued custody without rewriting the active session lifecycle", () =>
         },
       }),
     );
-    expect(f.read().pendingInputs).toMatchObject([{ input_id: "queued-input" }]);
+    expect(f.read().hasUnconsumedInputs).toBe(true);
     expect(f.nativeEntry()).toEqual(before.entry);
+  }));
+it("keeps evicted append receipts independent of unconsumed inputs and flips on the last one", () =>
+  withActor(async (f) => {
+    seedConversation(f, {}, userEvent("event-0", "question"));
+    let count = 0;
+    const appendEvicted = async () => {
+      f.restartActor();
+      const parentId = `event-${count++}`;
+      const command: Mutation = {
+        type: "session.actor.appendTranscriptEvent",
+        input: {
+          target: f.target,
+          commandId: `append-${count}`,
+          phaseId: "model",
+          sessionId: f.scope.sessionId,
+          lifecycleRevision: null,
+          eventJson: JSON.stringify({
+            type: "model_change",
+            id: `event-${count}`,
+            parentId,
+            timestamp: "2026-01-01T00:00:02Z",
+            provider: "synthetic",
+            modelId: "test-model",
+          }),
+        },
+      };
+      await f.prepare(command);
+      const { postimage } = expectCommitted(f.mutate(command)).receipt;
+      return { bytes: serialize(postimage).byteLength, open: postimage.hasUnconsumedInputs };
+    };
+    const consume = (where: string) =>
+      f.database.db.exec(
+        `UPDATE session_pending_inputs SET consumed_event_id = 'event-0' WHERE ${where}`,
+      );
+
+    const empty = await appendEvicted();
+    f.database.db
+      .prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1800)
+         INSERT INTO session_pending_inputs
+           (input_id, session_key, session_id, idempotency_key, run_id, request_hash,
+            message_json, lifecycle_generation, state, accepted_at)
+         SELECT 'input-' || i, ?, ?, 'key-' || i, 'run-' || i, 'hash-' || i, '{}', 'generation',
+           CASE WHEN i % 4 = 0 THEN 'queued' ELSE 'cancelled' END, i FROM n`,
+      )
+      .run(f.target.sessionKey, f.scope.sessionId);
+    const full = await appendEvicted();
+    expect(Math.abs(full.bytes - empty.bytes)).toBeLessThan(64);
+    expect([empty.open, full.open]).toEqual([false, true]);
+
+    consume("input_id <> 'input-1'");
+    expect((await appendEvicted()).open).toBe(true);
+    consume("input_id = 'input-1'");
+    expect((await appendEvicted()).open).toBe(false);
   }));
 it("rejects bookkeeping from a superseded writer without changing durable state", () =>
   withActor((f) => {

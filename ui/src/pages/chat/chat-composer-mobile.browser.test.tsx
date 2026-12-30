@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import {
   renderComposer as renderNewSession,
@@ -14,6 +14,8 @@ import {
 import { makeCapabilities } from "./components/chat-composer-menu.test-support.ts";
 import "../../styles/base.css";
 import "../../styles/chat/composer.css";
+
+beforeAll(() => import("./components/chat-attachment-preview-strip.tsx"));
 
 let viewport: { width: number; height: number };
 beforeEach(() => {

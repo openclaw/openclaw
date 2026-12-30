@@ -513,8 +513,11 @@ export async function runSessionSideFork(
           explicitModel: _explicitModel,
           ...hostAttempt
         } = params;
+        // Native tools cannot be narrowed to a limited policy, so such a chat gets a tool-free answer.
         const toolCalls =
-          params.readOnly || (params.tools.length === 0 && !params.optionalTools?.length)
+          params.readOnly ||
+          toolsAllow?.length === 0 ||
+          (params.tools.length === 0 && !params.optionalTools?.length)
             ? ("deny" as const)
             : undefined;
         const host = createAgentHarnessHostCapabilities({

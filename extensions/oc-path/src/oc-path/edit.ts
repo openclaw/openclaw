@@ -21,6 +21,7 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
     const source = ast.raw.slice(offset, sourceLineOffset(ast.raw, ast.frontmatterEndLine));
     const prefix = /^[^:\r\n]*:[ \t]*/.exec(source)?.[0];
     const { contents, errors } = parseDocument(source.replace(/\r(?!\n)/g, "\n"), {
+      keepSourceTokens: true,
       prettyErrors: false,
       logLevel: "silent",
     });
@@ -41,15 +42,39 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
     if (invalidValue || wouldDropComment) {
       throw new OcPathEditError("unresolved");
     }
+    const props = value.srcToken?.type === "block-scalar" ? value.srcToken.props : undefined;
+    const header = props?.[0];
+    const comment = props?.find((token) => token.type === "comment");
+    const headerComment =
+      header?.type === "block-scalar-header" && comment && "source" in comment
+        ? source.slice(header.offset + header.source.length, comment.offset + comment.source.length)
+        : "";
     const separator =
       source.slice(0, end).match(/(?:\r\n|\r|\n)$/)?.[0] ?? (source[end] === "#" ? " " : "");
-    const anchor = !isAlias(value) && value.anchor ? `&${value.anchor} ` : "";
+    let leading = prefix.endsWith(":") ? " " : "";
+    const sep = pair.srcToken?.sep;
+    if (sep?.some((token) => token.type === "comment" && token.offset < start)) {
+      leading = source.slice(prefix.length, start);
+      const tag = sep.find((token) => token.type === "tag");
+      if (tag && "source" in tag) {
+        leading =
+          source.slice(prefix.length, tag.offset) +
+          source.slice(tag.offset + tag.source.length, start).replace(/^[ \t]*/, "");
+      }
+      if (/[\r\n]$/.test(leading)) {
+        leading += "  ";
+      } else if (start === end && !/[ \t]$/.test(leading)) {
+        leading += " ";
+      }
+    } else if (!isAlias(value) && value.anchor) {
+      leading += `&${value.anchor} `;
+    }
     const idx = ast.frontmatter.indexOf(existing);
     return replaceMdSource(
       ast,
       offset + prefix.length,
       offset + end,
-      (prefix.endsWith(":") ? " " : "") + anchor + formatFrontmatterValue(newValue) + separator,
+      leading + formatFrontmatterValue(newValue) + headerComment + separator,
       (shifted) => ({
         ...shifted,
         frontmatter: shifted.frontmatter.map((entry, index) =>

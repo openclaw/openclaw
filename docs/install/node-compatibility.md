@@ -66,7 +66,7 @@ On RPM-based distributions, the installer preserves a supported distro-owned Nod
 | Windows         | `install.ps1`: Chocolatey, Scoop, or winget | LTS package; no exact patch pinned, validated after installation.                          |
 | Windows         | `install.ps1`: portable fallback            | Latest 26.x Windows zip.                                                                   |
 
-See [Installer internals](/install/installer) for provisioning details.
+See [Installer](/install/installer) for provisioning details.
 
 ## Check your runtime
 
@@ -81,7 +81,7 @@ Use a supported Node release for the recommended installation path. A broken TEX
 ## Related
 
 - [Bun](/install/bun)
-- [Installer internals](/install/installer)
+- [Installer](/install/installer)
 - [Linux](/platforms/linux)
 - [macOS](/platforms/macos)
 - [Node.js](/install/node)

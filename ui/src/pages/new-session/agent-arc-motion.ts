@@ -371,7 +371,13 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     wake();
   }
 
+  function clearTimers() {
+    timers.forEach((timer) => view.clearTimeout(timer));
+    timers = [];
+  }
+
   function selectTouch(i: number) {
+    clearTimers();
     const k = offOf(i);
     const dir = Math.sign(k);
     const prev = faces.map((n) => n.off);
@@ -674,7 +680,7 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     },
     dispose() {
       stops.forEach((stop) => stop());
-      timers.forEach((timer) => view.clearTimeout(timer));
+      clearTimers();
       view.clearTimeout(closeT);
       view.clearTimeout(openT);
       if (raf) {

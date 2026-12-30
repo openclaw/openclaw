@@ -8,6 +8,13 @@ public enum OpenClawChatSessionListVisibility {
     }
 
     static func isSystemCreatedSessionRow(_ session: OpenClawChatSessionEntry) -> Bool {
+        // Active Memory recall helpers use a reserved key, with or without a parent session.
+        if session.key.trimmingCharacters(in: .whitespacesAndNewlines).range(
+            of: #"^agent:[^:]+:(?:.+:)?active-memory:[a-f0-9]{12}$"#,
+            options: [.regularExpression, .caseInsensitive]) != nil
+        {
+            return true
+        }
         let named = [session.label, session.displayName, session.subject]
             .contains { ChatPayloadDecoding.trimmedNonEmptyString($0) != nil }
         // A named heartbeat remains conversational even with system provenance.

@@ -246,6 +246,29 @@ describe("subagent fork context through SQLite and tool boundaries", () => {
     await expectParentUnchanged();
   });
 
+  it("copies compacted history that a plugin context engine can still read", async () => {
+    config = { ...config, plugins: { slots: { contextEngine: "example-engine" } } };
+    prepareSubagentSpawn.mockResolvedValue(undefined);
+    const answer = (await history()).at(-1) as { id: string };
+    await sessions.appendTranscriptEvent(parentScope(), {
+      type: "compaction",
+      id: "cut",
+      parentId: answer.id,
+      timestamp: "2026-06-27T00:00:01.000Z",
+      summary: "earlier work",
+      firstKeptEntryId: answer.id,
+      tokensBefore: 10,
+    });
+
+    const result = await spawn({ task: "inspect parent history", context: "fork" });
+
+    expect(result.status).toBe("accepted");
+    const child = expectDefined(forkedEntry, "forked child entry");
+    expectCopiedHistory(
+      await history(expectDefined(result.childSessionKey, "child key"), child.sessionId),
+    );
+  });
+
   it("cleans up the provisional child when fork parent lookup rejects", async () => {
     const runtime = await import("./subagent-spawn.runtime.js");
     const resolveTarget = runtime.resolveGatewaySessionStoreTargetInWorker;

@@ -7,18 +7,14 @@ read_when:
 title: "Moonshot AI"
 ---
 
-Moonshot provides the Kimi API with OpenAI-compatible endpoints. Fresh Moonshot
-onboarding selects `moonshot/kimi-k3`; use `kimi/kimi-for-coding` for the
-separate Kimi Coding provider.
+Moonshot provides the Kimi API with OpenAI-compatible endpoints. Kimi Coding is a
+separate service.
 
 <Warning>
-Moonshot and Kimi Coding are **separate providers**, each shipped as a separate external plugin. Keys are not interchangeable, endpoints differ, and model refs differ (`moonshot/...` vs `kimi/...`).
+Moonshot and Kimi Coding are **separate providers** with separate plugins. Keys are not interchangeable, and endpoints and model refs differ (`moonshot/...` vs `kimi/...`).
 </Warning>
 
 ## Built-in model catalog
-
-Moonshot and Kimi Coding setup save connection settings and aliases without copying generated catalog rows into your config.
-Explicit `models.mode: "replace"` keeps catalog seeding enabled; custom model rows stay intact.
 
 [//]: # "moonshot-kimi-k2-ids:start"
 
@@ -32,28 +28,22 @@ Explicit `models.mode: "replace"` keeps catalog seeding enabled; custom model ro
 
 [//]: # "moonshot-kimi-k2-ids:end"
 
-Catalog cost estimates use Moonshot's published pay-as-you-go rates. Check the
-live vendor pages for [Kimi K3](https://platform.kimi.ai/docs/pricing/chat-k3)
-and [Kimi K2.7 Code](https://platform.kimi.ai/docs/pricing/chat-k27-code)
+Cost estimates use Moonshot's published pay-as-you-go rates. Check
+[Kimi K3](https://platform.kimi.ai/docs/pricing/chat-k3) and
+[Kimi K2.7 Code](https://platform.kimi.ai/docs/pricing/chat-k27-code) pricing
 before making cost decisions.
 
-Kimi K3 always reasons and accepts `reasoning_effort` values `low`, `high`,
-and `max` (the default). On the direct Moonshot route OpenClaw exposes only
-`/think max` and always sends `reasoning_effort: "max"`. It omits the K2-only
-`thinking` field and removes sampling overrides (`temperature`, `top_p`, `n`, `presence_penalty`, and
-`frequency_penalty`) that K3 fixes to provider defaults. Kimi K2.7 Code also
-always uses native thinking but requires both `thinking` and
-`reasoning_effort` to be omitted; the HighSpeed variant uses the same contract.
-Kimi K3.1 Pro and K3.1 Pro Highspeed use the same contract as K3, including
-native video input; Highspeed is a faster variant of K3.1 Pro.
-Kimi K3 is the onboarding default.
+All these models always reason. On the Moonshot API, OpenClaw offers only
+`/think max` for K3 and K3.1 Pro. OpenClaw does not send `temperature`, `top_p`,
+`n`, `presence_penalty`, or `frequency_penalty` to these models, because Moonshot
+fixes them. K3.1 Pro Highspeed is a faster variant of K3.1 Pro.
+
 See Moonshot's [Kimi K3 quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-quickstart)
 and [Kimi K3.1 Pro quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart).
 
 ## Getting started
 
-Both Moonshot and Kimi Coding are external plugins - install one before
-onboarding.
+Install the plugin for your provider before onboarding.
 
 <Tabs>
   <Tab title="Moonshot API">
@@ -86,7 +76,7 @@ onboarding.
         ```
       </Step>
       <Step title="Confirm the Kimi K3 default">
-        Fresh onboarding selects Kimi K3. Existing installations can switch explicitly:
+        New setups select Kimi K3. To switch an existing setup:
 
         ```bash
         openclaw models set moonshot/kimi-k3
@@ -96,25 +86,6 @@ onboarding.
         ```bash
         openclaw models list --provider moonshot
         ```
-      </Step>
-      <Step title="Run a live smoke test">
-        Use an isolated state dir when you want to verify model access and cost
-        tracking without touching your normal sessions:
-
-        ```bash
-        OPENCLAW_CONFIG_PATH=/tmp/openclaw-kimi/openclaw.json \
-        OPENCLAW_STATE_DIR=/tmp/openclaw-kimi \
-        openclaw agent --local \
-          --session-id live-kimi-cost \
-          --message 'Reply exactly: KIMI_LIVE_OK' \
-          --thinking max \
-          --json
-        ```
-
-        The JSON response should report `provider: "moonshot"` and
-        `model: "kimi-k3"`. The assistant transcript entry stores normalized
-        token usage plus estimated cost under `usage.cost` when Moonshot returns
-        usage metadata.
       </Step>
     </Steps>
 
@@ -193,16 +164,10 @@ onboarding.
   <Tab title="Kimi Coding">
     **Best for:** code-focused tasks via the Kimi Coding endpoint.
 
-    <Note>
-    Kimi Coding uses a different API key and provider prefix (`kimi/...`) than Moonshot (`moonshot/...`). Current refs are `kimi/k3.2-flash`, `kimi/k3.1-pro` and `kimi/k3.1-pro-highspeed`, `kimi/k3` for up to 1M context (tier-gated), `kimi/k3-256k` for 256K context with lower quota use, `kimi/kimi-for-coding`, and `kimi/kimi-for-coding-highspeed`. Legacy refs `kimi/kimi-code` and `kimi/k2p5` normalize to `kimi/kimi-for-coding`; legacy `kimi/k3[1m]` normalizes to `kimi/k3`.
-    </Note>
-
-    The coding service accepts both OpenAI-compatible
-    `https://api.kimi.com/coding/v1` and Anthropic-compatible
-    `https://api.kimi.com/coding/` clients. This plugin uses Anthropic Messages.
-    Create membership keys in the
-    [Kimi Code Console](https://www.kimi.com/code/console); current membership
-    pricing lives on [Kimi's pricing page](https://www.kimi.com/membership/pricing).
+    Kimi Coding uses its own API key and the `kimi/` prefix. Create keys in the
+    [Kimi Code Console](https://www.kimi.com/code/console). See
+    [membership pricing](https://www.kimi.com/membership/pricing) and
+    [plan availability](https://www.kimi.com/code/docs/en/kimi-code/models.html).
 
     | Model ref | Name | Reasoning | Input | Context | Max output |
     | --- | --- | --- | --- | --- | --- |
@@ -214,14 +179,19 @@ onboarding.
     | `kimi/kimi-for-coding` | Kimi K2.8 Preview | always on; low / high / max effort | text, image | 1,048,576 | 32,768 |
     | `kimi/kimi-for-coding-highspeed` | Kimi K2.7 Code HighSpeed | always on | text, image | 262,144 | 32,768 |
 
-    The K3 catalog estimates $3/MTok input, $15/MTok output, $0.30/MTok
-    cache reads, and $0/MTok cache writes. The catalog reports K3's maximum
-    context; your Kimi membership may enforce a lower live limit.
+    Your Kimi membership can enforce a lower context limit than the table shows.
+    `kimi/k3-256k` uses less quota than `kimi/k3`. K3.2 Flash is available only
+    through Kimi Coding.
 
-    K3.2 Flash is available through Kimi Coding only; Moonshot has not opened it
-    on the Moonshot API yet. Its catalog estimate uses Moonshot's
-    [published rates](https://platform.kimi.ai/docs/pricing/chat): $0.30/MTok input,
-    $1.20/MTok output, $0.006/MTok cache reads, and $0.30/MTok cache writes.
+    Cost estimates per million tokens:
+
+    | Model | Input | Output | Cache read | Cache write |
+    | --- | --- | --- | --- | --- |
+    | Kimi K3 | $3 | $15 | $0.30 | $0 |
+    | Kimi K3.2 Flash | $0.30 | $1.20 | $0.006 | $0.30 |
+
+    The older refs `kimi/kimi-code` and `kimi/k2p5` still select
+    `kimi/kimi-for-coding`, and `kimi/k3[1m]` selects `kimi/k3`.
 
     <Steps>
       <Step title="Install the plugin">
@@ -255,22 +225,9 @@ onboarding.
       </Step>
     </Steps>
 
-    Kimi Coding's default model, `kimi/kimi-for-coding`, serves Kimi K2.8 Preview.
-    It uses the same effort levels as K3 and defaults to high.
-    `kimi/kimi-for-coding-highspeed` serves K2.7 Code, which has no effort levels:
-    it exposes only `/think on` (level `low`) with a 1024-token budget.
-
-    Neither model offers `off`, because disabling thinking can put raw reasoning
-    into visible replies. Stored `off` preferences resolve to an enabled level
-    without failing the turn. An explicit `params.thinking: "off"` is still
-    honored for these two models.
-
-    Kimi Coding K3 always uses adaptive thinking when reasoning is enabled and
-    defaults to high effort. `/think minimal|low` maps to low effort,
-    `/think medium|high|adaptive` maps to high effort, and `/think xhigh|max`
-    maps to max effort. `/think off` sends `thinking.type: "disabled"`.
-
-    See the official [Kimi Code model table](https://www.kimi.com/code/docs/en/kimi-code/models.html) for current plan availability.
+    Only K3 offers `/think off`.
+    `kimi/kimi-for-coding-highspeed` offers only `/think on`. See
+    [Native thinking mode](#advanced-configuration) for the effort levels.
 
     ### Config example
 
@@ -293,30 +250,14 @@ onboarding.
 
 ## Kimi web search
 
-The Moonshot plugin also registers **Kimi** as a `web_search` provider, backed by Moonshot web search.
+The Moonshot plugin also provides **Kimi** as a `web_search` provider. Run setup
+and choose **Kimi**, then the API region:
 
-<Steps>
-  <Step title="Run interactive web search setup">
-    ```bash
-    openclaw configure --section web
-    ```
+```bash
+openclaw configure --section web
+```
 
-    Choose **Kimi** in the web-search section to store
-    `plugins.entries.moonshot.config.webSearch.*`.
-
-  </Step>
-  <Step title="Configure the web search region and model">
-    Interactive setup prompts for:
-
-    | Setting             | Options                                                              |
-    | ------------------- | -------------------------------------------------------------------- |
-    | API region          | `https://api.moonshot.ai/v1` (international) or `https://api.moonshot.cn/v1` (China) |
-    | Web search model    | Defaults to `kimi-k2.6`                                             |
-
-  </Step>
-</Steps>
-
-Config lives under `plugins.entries.moonshot.config.webSearch`:
+Or configure it yourself:
 
 ```json5
 {
@@ -327,7 +268,6 @@ Config lives under `plugins.entries.moonshot.config.webSearch`:
           webSearch: {
             apiKey: "sk-...", // or use KIMI_API_KEY / MOONSHOT_API_KEY
             baseUrl: "https://api.moonshot.ai/v1",
-            model: "kimi-k2.6",
           },
         },
       },
@@ -345,57 +285,31 @@ Config lives under `plugins.entries.moonshot.config.webSearch`:
 
 ## Advanced configuration
 
-Moonshot automatically caches matching prompt prefixes. Kimi K3 uses a five-minute
-cache by default and reports cache writes separately from cache reads. OpenClaw's
-default cost estimate prices those writes at $3 per million tokens and cache reads
-at $0.30 per million tokens. See
-[Kimi context caching](https://platform.kimi.ai/docs/guide/context-caching).
+Moonshot caches matching prompt prefixes automatically. On the Moonshot API,
+OpenClaw estimates K3 cache writes at $3 and cache reads at $0.30 per million
+tokens. See [Kimi context caching](https://platform.kimi.ai/docs/guide/context-caching).
 
 <AccordionGroup>
   <Accordion title="Native thinking mode">
-    Moonshot API Kimi K3, K3.1 Pro and K3.1 Pro Highspeed always reason at maximum effort. OpenClaw exposes only
-    `/think max`, sends `reasoning_effort: "max"`, and ignores stale lower or
-    `off` settings.
+    **Moonshot API:** Kimi K3, K3.1 Pro, and K3.1 Pro Highspeed always reason at
+    maximum effort and offer only `/think max`. Kimi K2.7 Code offers only `on`.
 
-    Kimi Coding K3 exposes `/think off|minimal|low|medium|high|adaptive|xhigh|max`.
-    Its Anthropic-compatible endpoint receives `thinking.type: "disabled"` for
-    off. Every enabled level uses adaptive thinking; minimal/low maps to low
-    effort, medium/high/adaptive maps to high effort, and xhigh/max maps to max
-    effort. This applies to `kimi/k3`, `kimi/k3-256k`, `kimi/k3.1-pro`,
-    `kimi/k3.1-pro-highspeed`, `kimi/k3.2-flash` and `kimi/kimi-for-coding`,
-    except that only K3 offers `off`. Kimi Code rejects disabled
-    thinking for K3.1 Pro and K3.2 Flash, so those refs do not offer `off`,
-    default to `high`, and ignore `params.thinking: "off"`. Legacy
-    `kimi/k3[1m]` normalizes to `kimi/k3`.
+    **Kimi Coding:** K3, K3.1 Pro, K3.2 Flash, and `kimi/kimi-for-coding` default to
+    `high`:
 
-    Self-hosted K3 registrations under `kimi` with model ID `kimi-k3` or
-    `Kimi-K3` and `api: "openai-completions"` expose the same thinking choices.
-    They stay off by default, including existing configurations without an
-    explicit thinking preference. Enabled levels use the mapping above and
-    send top-level `reasoning_effort`; off sends `thinking: { type: "disabled" }`
-    without an effort. Explicit model mappings and `params.extra_body` overrides
-    remain effective. A configured `params.chat_template_kwargs.reasoning_effort`
-    is not shadowed by a generated top-level effort. Whether a self-hosted
-    endpoint honors disabling depends on its serving configuration; this does
-    not change the hosted Moonshot API's always-on policy.
+    | `/think` level               | Effort                |
+    | ---------------------------- | --------------------- |
+    | `off`                        | Thinking off (K3 only) |
+    | `minimal`, `low`             | Low                   |
+    | `medium`, `high`, `adaptive` | High                  |
+    | `xhigh`, `max`               | Max                   |
 
-    Moonshot API K3 supports `auto`, `none`, `required`, and pinned tool choices,
-    so OpenClaw preserves the requested `tool_choice`. For multi-turn tool use,
-    OpenClaw preserves the assistant reasoning content required by Moonshot's
-    replay contract.
+    **Self-hosted K3** under the `kimi` provider, with model ID `kimi-k3` or
+    `Kimi-K3` and `api: "openai-completions"`, offers the same levels but stays off
+    by default. Whether `off` works depends on how you serve the model.
 
-    Kimi K2.7 Code always uses native thinking. Moonshot requires clients to
-    omit the `thinking` field for this model, so OpenClaw exposes only `on` and
-    ignores stale `off` settings. K2.7 also fixes `temperature`, `top_p`, `n`,
-    `presence_penalty`, and `frequency_penalty`; OpenClaw omits configured
-    overrides for those fields.
-
-    Other Moonshot Kimi models support binary native thinking:
-
-    - `thinking: { type: "enabled" }`
-    - `thinking: { type: "disabled" }`
-
-    Configure it per model via `agents.defaults.models.<provider/model>.params`:
+    Other Moonshot Kimi models have thinking on or off. `/think off` turns it off and
+    every other level turns it on. To set it per model:
 
     ```json5
     {
@@ -413,24 +327,12 @@ at $0.30 per million tokens. See
     }
     ```
 
-    OpenClaw maps runtime `/think` levels for those models:
-
-    | `/think` level       | Moonshot behavior          |
-    | -------------------- | -------------------------- |
-    | `/think off`         | `thinking.type=disabled`   |
-    | Any non-off level    | `thinking.type=enabled`    |
-
     <Warning>
-    When Moonshot K2 thinking is enabled, `tool_choice` must be `auto` or `none`. A pinned tool choice (`type: "tool"` or `type: "function"`) forces thinking back to `disabled` instead, so the requested tool still runs; `tool_choice: "required"` is normalized to `auto` instead. Kimi K2.7 Code cannot disable thinking, so its incompatible `tool_choice` is normalized to `auto`. Kimi K3 uses its separate reasoning-effort contract and preserves supported tool choices.
+    When Moonshot K2 thinking is on, `tool_choice` must be `auto` or `none`. A pinned tool choice turns thinking off so the tool can run, and `tool_choice: "required"` becomes `auto`. Kimi K2.7 Code cannot turn thinking off, so a pinned choice also becomes `auto`. Kimi K3 supports all tool choices.
     </Warning>
 
-    Kimi K2.6 also accepts an optional `thinking.keep` field that controls
-    multi-turn retention of `reasoning_content`. Set it to `"all"` to keep full
-    reasoning across turns; omit it (or leave it `null`) to use the server
-    default strategy. OpenClaw only forwards `thinking.keep` for
-    `moonshot/kimi-k2.6` and strips it from other models. Kimi K2.7 Code
-    preserves full reasoning history by default while OpenClaw omits the entire
-    `thinking` field.
+    Kimi K2.6 also accepts `thinking.keep: "all"`, which keeps full reasoning across
+    turns. OpenClaw sends it only for `moonshot/kimi-k2.6`.
 
     ```json5
     {
@@ -450,32 +352,6 @@ at $0.30 per million tokens. See
 
   </Accordion>
 
-  <Accordion title="Tool schema compatibility">
-    On Moonshot-family OpenAI-compatible routes, OpenClaw adds missing `type`
-    fields to `anyOf` and `oneOf` tool-schema branches when their literal values
-    or constraints identify a single type. This prevents Moonshot from rejecting
-    common MCP schemas with untyped branches. Explicit types and ambiguous
-    branches are left unchanged; other providers do not receive this rewrite.
-  </Accordion>
-
-  <Accordion title="Tool call id sanitization">
-    Moonshot Kimi serves native tool_call ids shaped like `functions.<name>:<index>`. OpenClaw preserves the first occurrence of each native Kimi id and rewrites later duplicates to stable OpenAI-style `call_*` ids. Matching tool results are remapped with the same id so replay remains unique without stripping Kimi's first native id. This behavior is wired into the bundled Moonshot provider and is not a user-configurable setting.
-  </Accordion>
-
-  <Accordion title="Streaming usage compatibility">
-    Native Moonshot endpoints (`https://api.moonshot.ai/v1` and
-    `https://api.moonshot.cn/v1`) advertise streaming usage compatibility.
-    OpenClaw keys this off the endpoint host, not the provider id, so a custom
-    provider id pointed at the same native Moonshot host inherits the same
-    streaming-usage behavior.
-
-    With the catalog K3 pricing, streamed usage that includes input, output,
-    and cache-read tokens is also converted into local estimated USD cost for
-    `/status`, `/usage full`, `/usage cost`, and transcript-backed session
-    accounting.
-
-  </Accordion>
-
   <Accordion title="Endpoint and model ref reference">
     | Provider   | Model ref prefix | Endpoint                      | Auth env var        |
     | ---------- | ---------------- | ------------------------------ | ------------------- |
@@ -484,9 +360,7 @@ at $0.30 per million tokens. See
     | Kimi Coding| `kimi/`          | Kimi Coding endpoint           | `KIMI_API_KEY`      |
     | Web search | N/A              | Same as Moonshot API region    | `KIMI_API_KEY` or `MOONSHOT_API_KEY` |
 
-    - Kimi web search uses `KIMI_API_KEY` or `MOONSHOT_API_KEY` with `POST /tools/search`, defaulting to `https://api.moonshot.ai/v1`. It returns structured results without a chat model; `plugins.entries.moonshot.config.webSearch.model` is deprecated and ignored. See [Kimi search](/tools/kimi-search).
-    - Override pricing and context metadata in `models.providers` if needed.
-    - If Moonshot publishes different context limits for a model, adjust `contextWindow` accordingly.
+    You can override pricing and context metadata in `models.providers`. For search details, see [Kimi search](/tools/kimi-search).
 
   </Accordion>
 </AccordionGroup>

@@ -1,8 +1,8 @@
 import type { ScopeUpgradeState } from "../app/device-scope-upgrade-availability.ts";
-import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
+import { registerProfileEnglish } from "../i18n/locales/en-profile.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 
-registerEnglishCatalog(registerSidebarAttentionEnglish);
+registerEnglishCatalog(registerProfileEnglish);
 
 export function scopeUpgradeText(state: Exclude<ScopeUpgradeState, { phase: "hidden" }>): string {
   switch (state.phase) {

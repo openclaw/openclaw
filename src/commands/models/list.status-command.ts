@@ -43,12 +43,14 @@ import {
   resolveProviderEnvAuthLookupMaps,
 } from "../../agents/model-auth-env-vars.js";
 import { resolveEnvApiKey } from "../../agents/model-auth.js";
+import { resolveIndependentFallbackRoutes } from "../../agents/model-fallback-routes.js";
 import { resolveNativeCommandAuthRoute } from "../../agents/model-native-command-auth.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-shared.js";
 import {
   buildModelAliasIndex,
   isCliProvider,
+  type ModelRef,
   normalizeProviderId,
   resolveConfiguredModelRef,
   resolveModelRefFromString,
@@ -290,12 +292,12 @@ async function runModelsStatusCommand(
   return withPluginMetadataSnapshotScope(
     metadataSnapshot,
     async () => {
-      const resolved = resolveConfiguredModelRef({
+      const modelOptions = {
         cfg,
-        agentId,
         defaultProvider: DEFAULT_PROVIDER,
         ...DISPLAY_MODEL_PARSE_OPTIONS,
-      });
+      };
+      const resolved = resolveConfiguredModelRef({ ...modelOptions, agentId });
 
       type ModelConfigSource = "agent" | "defaults";
       const modelConfig:
@@ -312,7 +314,20 @@ async function runModelsStatusCommand(
       const defaultLabel = rawModel || resolvedLabel;
       const defaultsFallbacks = resolveAgentModelFallbackValues(cfg.agents?.defaults?.model);
       const fallbacks = agentFallbacksOverride ?? defaultsFallbacks;
-      const textModelRefs = [...(defaultLabel ? [defaultLabel] : []), ...fallbacks];
+      const implicitDefault =
+        opts.check && !agentId && !rawModel && !resolved
+          ? resolveConfiguredModelRef({ ...modelOptions, agentId: workspaceAgentId })
+          : undefined;
+      const textModelRefs = implicitDefault
+        ? [
+            implicitDefault,
+            ...resolveIndependentFallbackRoutes({
+              cfg,
+              agentId: workspaceAgentId,
+              ...DISPLAY_MODEL_PARSE_OPTIONS,
+            }),
+          ]
+        : [...(defaultLabel ? [defaultLabel] : []), ...fallbacks];
       const imageModel = resolveAgentModelPrimaryValue(cfg.agents?.defaults?.imageModel) ?? "";
       const imageFallbacks = resolveAgentModelFallbackValues(cfg.agents?.defaults?.imageModel);
       const utility = resolveStatusUtilityModel({ cfg, agentId: workspaceAgentId, gatewayCatalog });
@@ -333,8 +348,11 @@ async function runModelsStatusCommand(
           buildModelCatalogRef(match.ref.provider, match.ref.model),
         ]),
       );
-      const resolveStatusModelRef = (raw: string | undefined) => {
-        const modelRef = raw?.trim();
+      const resolveStatusModelRef = (raw: string | ModelRef | undefined) => {
+        if (typeof raw !== "string") {
+          return raw;
+        }
+        const modelRef = raw.trim();
         if (!modelRef) {
           return undefined;
         }
@@ -1032,6 +1050,7 @@ async function runModelsStatusCommand(
         };
         const routeAuthHealth = new Set(providerUses.map(resolveRouteAuthHealth));
         const hasExpiredOrMissing =
+          (!resolved && !implicitDefault) ||
           dedupedModelRouteIssues.some(
             (issue) => issue.kind === "incompatible" || issue.kind === "indeterminate",
           ) ||

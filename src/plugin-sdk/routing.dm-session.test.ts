@@ -27,8 +27,8 @@ const setup = fc.record({
 });
 
 describe.each(scopes)("resolveAgentRoute DM sessions: $dmScope", (scope) => {
-  it("should share sessions exactly along the configured scope boundaries", () => {
-    fc.assert(
+  it("should share sessions exactly along the configured scope boundaries", async () => {
+    await fc.assert(
       fc.property(setup, ({ id, peer, channels: [channel, otherChannel] }) => {
         const agentId = `support-${id}`;
         const otherAgentId = `review-${id}`;
@@ -76,8 +76,8 @@ describe.each(scopes)("resolveAgentRoute DM sessions: $dmScope", (scope) => {
     );
   });
 
-  it("should merge linked peers while preserving channel and account boundaries", () => {
-    fc.assert(
+  it("should merge linked peers while preserving channel and account boundaries", async () => {
+    await fc.assert(
       fc.property(setup, ({ id, peer, channels: [channel, otherChannel] }) => {
         const agentId = `support-${id}`;
         const input: RouteInput = {
@@ -137,8 +137,8 @@ describe.each(scopes)("resolveAgentRoute DM sessions: $dmScope", (scope) => {
 });
 
 describe("resolveAgentRoute DM scope precedence", () => {
-  it("should apply binding scope before caller scope before global scope", () => {
-    fc.assert(
+  it("should apply binding scope before caller scope before global scope", async () => {
+    await fc.assert(
       fc.property(setup, ({ id, peer, channels: [channel, otherChannel] }) => {
         const agentId = `support-${id}`;
         const input: RouteInput = {

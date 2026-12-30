@@ -9,6 +9,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
 import type { PluginModuleLoader } from "./plugin-cache-artifacts.js";
 import { withPluginCache, type PluginCache } from "./plugin-cache.js";
+import { getPluginInstanceOwner } from "./plugin-instance-scope.js";
 import type {
   PluginModuleLoaderOwner,
   PluginModuleLoaderRecovery,
@@ -18,8 +19,10 @@ import {
   type BundledPluginRuntimeIdentity,
 } from "./plugin-runtime-artifact-fingerprint.js";
 
+type LoadedEntry = { digest: string | undefined; packageVersion: string | undefined };
+
 const state = resolveGlobalSingleton(Symbol.for("openclaw.sharedPluginModuleIdentity"), () => ({
-  sources: new WeakMap<object, Map<string, string | undefined>>(),
+  sources: new WeakMap<object, Map<string, LoadedEntry>>(),
   warnings: new WeakMap<PluginModuleLoaderOwner, string>(),
 }));
 const log = createSubsystemLogger("plugins");
@@ -89,7 +92,14 @@ export function bindSharedPluginModuleLoader(params: {
   if (warning !== undefined) {
     log.warn(`Bundled plugin ${instance.pluginId} identity unavailable: ${warning}`);
   }
-  createSharedModuleBinding(cache, loader, root, digest, params.source)(instance);
+  createSharedModuleBinding(
+    cache,
+    loader,
+    root,
+    digest,
+    params.sourcePath,
+    params.source,
+  )(instance);
 }
 
 function createSharedModuleBinding(
@@ -97,6 +107,7 @@ function createSharedModuleBinding(
   loader: PluginModuleLoader,
   root: string,
   currentIdentity: string | undefined,
+  entryPath: string,
   sourceCustody?: Parameters<typeof bindSharedPluginModuleLoader>[0]["source"],
 ) {
   const load = (source: string) => withPluginCache(cache, () => loader(toSafeImportPath(source)));
@@ -111,12 +122,20 @@ function createSharedModuleBinding(
         exported && (typeof exported === "object" || typeof exported === "function")
           ? exported
           : value;
-      const identities = state.sources.get(identity) ?? new Map<string, string | undefined>();
+      const identities = state.sources.get(identity) ?? new Map<string, LoadedEntry>();
       state.sources.set(identity, identities);
-      if (!identities.has(root)) {
-        identities.set(root, currentIdentity);
+      const owner = getPluginInstanceOwner(target);
+      const loaded = identities.get(root);
+      if (!loaded) {
+        identities.set(root, {
+          digest: currentIdentity,
+          packageVersion: owner?.record.packageVersion,
+        });
       } else {
-        const loadedIdentity = identities.get(root);
+        if (owner && source === entryPath && loaded.packageVersion) {
+          owner.loadedPackageVersion = loaded.packageVersion;
+        }
+        const loadedIdentity = loaded.digest;
         if (!loadedIdentity || !currentIdentity || loadedIdentity !== currentIdentity) {
           state.warnings.set(
             target,

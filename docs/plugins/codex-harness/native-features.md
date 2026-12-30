@@ -95,8 +95,6 @@ An existing supervised chat keeps the web search setting it was created with. To
 - **A model-locked chat isn't locked to an account.** If you change the daemon's login, every chat and client on that daemon can change account. Check the account before you send more work.
 - For separate accounts, use ordinary agent-scoped sessions with explicit account selection. Shared profiles are still shared. See [Auth credential semantics](/auth-credential-semantics#agent-copy-portability) and [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
 
-This covers the Codex connection only. For commands that Codex runs, see [Auth and environment isolation](/plugins/codex-harness/auth).
-
 ## Supervise Codex sessions
 
 The plugin can list Codex sessions from the Gateway computer and paired nodes, and continue a stored or idle one in OpenClaw. See [Supervise Codex sessions](/plugins/codex-supervision) for setup and [Codex thread bindings](/plugins/codex-harness/threads) for the rules.

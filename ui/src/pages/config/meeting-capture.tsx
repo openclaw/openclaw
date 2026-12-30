@@ -71,6 +71,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
   const [editedProviderId, setEditedProviderId] = createSignal("");
   const [locatorRequirements, setLocatorRequirements] = createSignal<SourceProvider["autoStart"]>();
   let sourceEditorOpener: HTMLButtonElement | undefined;
+  let sourceProvider: HTMLSelectElement | undefined;
   let editedSource: unknown;
   let sourceDraft: Record<string, unknown> = {};
   let originalLocatorRequirements: SourceProvider["autoStart"];
@@ -108,6 +109,12 @@ export function MeetingCaptureSettings(props: SettingsProps) {
     return Array.isArray(value) ? value : [];
   }
   function editSource(index: number | "new" | null, opener?: HTMLButtonElement) {
+    if (opener) {
+      onSettled(() => {
+        sourceProvider?.form?.scrollIntoView({ block: "start" });
+        sourceProvider?.focus();
+      });
+    }
     if (editing() === index) {
       return;
     }
@@ -268,6 +275,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
               title={t("meetingCapture.fields.providerId")}
               control={
                 <SettingsSelect
+                  ref={(element) => (sourceProvider = element)}
                   name="providerId"
                   aria-label={t("meetingCapture.fields.providerId")}
                   required
