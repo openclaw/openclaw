@@ -163,6 +163,17 @@ See [Automations](/automation/cron-jobs#codex-apps-in-scheduled-automations).
 
 ## Review a fleet inventory before installation
 
+`/codex plugins install` applies to the selected Codex environment. It does not
+approve a release for other standalone CLI profiles. Leave installation on
+those profiles to the authorized fleet operator.
+
+Collect each account's marketplace offer and installed copy separately. On
+clients that support it, use `codex plugin list --json` in the intended profile
+to identify the plugin and source. Obtain the artifact digests independently;
+a version string or a staged directory alone does not verify the installed bytes.
+After rollout, collect a new inventory and check the expected skills in a fresh
+Codex session under each account. A matching artifact does not prove discovery.
+
 Use `openclaw codex plugin-plan inventory.json` to compare a release with the
 marketplace offers and installed copies reported by your inventory system.
 This local command does not contact hosts, verify artifacts, grant approval,
