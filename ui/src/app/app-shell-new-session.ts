@@ -41,9 +41,24 @@ export function openShellNewSession(
   ) {
     return false;
   }
-  host.shellNavigation.openNewSession(context.agentSelection.state.selectedId ?? "");
-  if (source === "shortcut") {
-    host.routeOutlet?.renderedElement?.("openclaw-new-session-page")?.focusComposer();
-  }
+  const previousFocus = document.activeElement;
+  const focusDraft = () => {
+    const outlet = host.routeOutlet;
+    void outlet?.settlePresentation().then((settled) => {
+      if (
+        settled &&
+        host.routeOutlet === outlet &&
+        host.context === context &&
+        (document.activeElement === previousFocus || document.activeElement === document.body)
+      ) {
+        outlet.renderedElement?.("openclaw-new-session-page")?.focusComposer();
+      }
+    });
+  };
+  host.shellNavigation.openNewSession(
+    context.agentSelection.state.selectedId ?? "",
+    undefined,
+    source === "shortcut" ? focusDraft : undefined,
+  );
   return true;
 }

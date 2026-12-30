@@ -80,6 +80,22 @@ suite.define(() => {
     });
   });
 
+  it("focuses a cold New Session opened by an iPad keyboard shortcut", async () => {
+    await suite.withPage(
+      { ...mobile, viewport: { width: 951, height: 585 }, isMobile: true, userAgent: "iPad" },
+      async ({ page }) => {
+        await page.addInitScript(() => {
+          Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+        });
+        await installScenario(page);
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:research:current"));
+        await page.locator(".agent-chat__composer-combobox textarea").waitFor();
+        await page.keyboard.press("Meta+Shift+o");
+        await page.locator(".new-session-page__message:focus").waitFor();
+      },
+    );
+  });
+
   it("docks the mobile New Session composer like the chat composer", async () => {
     await suite.withPage(mobile, async ({ page }) => {
       await installScenario(page, undefined, true);

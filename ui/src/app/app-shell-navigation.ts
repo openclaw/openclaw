@@ -116,6 +116,7 @@ export class ShellNavigationOwner {
     routeId: string,
     options?: ApplicationNavigationOptions,
     intent?: ShellNavigationIntent,
+    onNavigated?: () => void,
   ): void => {
     const context = this.host.context;
     if (!context || !isRouteId(routeId)) {
@@ -124,10 +125,14 @@ export class ShellNavigationOwner {
     this.closeAssistantSheet();
     // The synchronous history write retires the previous drawer focus request.
     // Close afterward so this destination's focus return remains pending.
-    context.navigate(
-      routeId,
-      isSessionRouteId(routeId) ? this.chatNavigationOptions(routeId, options) : options,
-    );
+    const target = isSessionRouteId(routeId)
+      ? this.chatNavigationOptions(routeId, options)
+      : options;
+    if (onNavigated) {
+      void context.navigateAndWait(routeId, target).then(onNavigated, () => undefined);
+    } else {
+      context.navigate(routeId, target);
+    }
     if (
       intent !== "sidebar-section" ||
       !isMobileNavLayout() ||
@@ -379,8 +384,13 @@ export class ShellNavigationOwner {
     );
   }
 
-  openNewSession(agentId: string, target?: NewSessionTarget): void {
-    this.navigate("new-session", { search: newSessionSearch(agentId, target) });
+  openNewSession(agentId: string, target?: NewSessionTarget, onNavigated?: () => void): void {
+    this.navigate(
+      "new-session",
+      { search: newSessionSearch(agentId, target) },
+      undefined,
+      onNavigated,
+    );
   }
 
   leaveSettingsLevel(): void {
