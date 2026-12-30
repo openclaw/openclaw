@@ -988,12 +988,12 @@ extension RootTabs {
     }
 
     private func selectSidebarDestination(_ destination: SidebarDestination) {
-        if self.appModel.completionLaunch == .deferred {
-            self.appModel.cancelCompletionLaunch()
-        }
         if let path = destination.settingsSheetPath {
             self.showSettings(path: path)
             return
+        }
+        if self.appModel.completionLaunch == .deferred {
+            self.appModel.cancelCompletionLaunch()
         }
         self.sidebarNavigationPath.removeAll()
         self.selectedSidebarDestination = destination

@@ -149,6 +149,9 @@ extension OpenClawChatViewModel {
         context.pendingRunIDs.subtract(self.runsHeldAcrossGap?.runIDs ?? [])
         let recoveryID = UUID()
         self.pendingTransportRecoveryID = recoveryID
+        #if os(iOS)
+        self.isRecoveringHistory = true
+        #endif
         self.transportRecoveryCount &+= 1
         let recoveryCount = self.transportRecoveryCount
         return Task { [context] in
@@ -169,7 +172,12 @@ extension OpenClawChatViewModel {
             }
             let history = await self.refreshHistoryOnOpen(
                 request: context, policy: HistoryRefreshPolicy(), openingPage: openingPage)
-            if self.pendingTransportRecoveryID == recoveryID { self.releaseRunsHeldAcrossGap() }
+            if self.pendingTransportRecoveryID == recoveryID {
+                #if os(iOS)
+                self.isRecoveringHistory = false
+                #endif
+                self.releaseRunsHeldAcrossGap()
+            }
             if let error = history.error, !history.cancelled {
                 await self.reportFailedRecovery(error, recoveryCount: recoveryCount, session: context.session)
             }

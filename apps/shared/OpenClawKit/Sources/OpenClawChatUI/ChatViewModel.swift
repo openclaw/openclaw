@@ -540,11 +540,10 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var historyInvalidationRefresh: (requestID: UInt64, task: Task<Void, Never>)?
     /// Set while a reconnect waits on transcript recovery before its catalog refreshes.
+    @ObservationIgnored
     var pendingTransportRecoveryID: UUID?
     #if os(iOS)
-    public var isRecoveringHistory: Bool {
-        self.pendingTransportRecoveryID != nil
-    }
+    public internal(set) var isRecoveringHistory = false
     #endif
 
     @ObservationIgnored
