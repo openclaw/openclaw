@@ -1247,6 +1247,77 @@ test("keeps same-agent refreshes owned by independent scopes", async ({
   expect(completed).toEqual(["first", "second"]);
 });
 
+test.for(["same", "separate"] as const)(
+  "repairs only stale files without an active publication at zero wait (%s scope)",
+  async (phase, { usage: { agentId, files, refresh, newScope, dirty } }) => {
+    const publisher = newScope();
+    const report = phase === "same" ? publisher : newScope();
+    refresh.mockResolvedValue("refreshed");
+    dirty(files[0], publisher);
+    const result = await report.track(() =>
+      loadSessions({
+        config,
+        agentId,
+        sessions: files.map((sessionFile) => ({ sessionFile })),
+        maxPublicationWaitMs: 0,
+      }),
+    );
+    expect(result.cacheStatus).toMatchObject({ status: "refreshing", staleFiles: 2 });
+    await tick(0, 1);
+    expect(refresh.mock.calls[0]?.[0].sessionFiles).toEqual([files[1]]);
+    await tick(29_999, 1);
+    await tick(1, 2);
+    expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual([files[0]]);
+  },
+);
+
+test("an aborted publisher cannot cover a report while its worker settles", async ({
+  usage: { agentId, files, refresh, newScope, dirty, hold },
+}) => {
+  const block = hold("refreshed");
+  refresh.mockResolvedValue("refreshed").mockReturnValueOnce(block.promise);
+  const publisher = newScope();
+  dirty(files[0], publisher);
+  await tick(30_000, 1);
+  publisher.beginClose();
+  await newScope().track(() => readSession(agentId, files[0], { maxPublicationWaitMs: 0 }));
+  block.resolve("refreshed");
+  await tick(0, 2);
+  expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual([files[0]]);
+});
+
+test("a failed partial publication cannot suppress repair behind unrelated pending work", async ({
+  usage: { agentId, files, refresh, newScope, dirty },
+}) => {
+  refresh.mockRejectedValueOnce(new Error("partial batch failed")).mockResolvedValue("refreshed");
+  dirty(files[0]);
+  await tick(1_000, 0);
+  dirty(files[1]);
+  await tick(29_000, 1);
+  await tick(1, 2);
+  expect(refresh.mock.calls[0]?.[0].sessionFiles).toEqual([files[0]]);
+  expect(refresh.mock.calls[1]?.[0].sessionFiles).toBeUndefined();
+  await newScope().track(() => readSession(agentId, files[0], { maxPublicationWaitMs: 0 }));
+  await tick(0, 3);
+  expect(refresh.mock.calls[2]?.[0].sessionFiles).toEqual([files[0]]);
+});
+
+it("reports an existing publication in another scope after the aggregate deadline", async () => {
+  await withRefreshFixture(
+    async ({ agentId, dirty, newScope, refresh }) => {
+      refresh.mockResolvedValue("refreshed");
+      dirty();
+      const summary = await newScope().track(() =>
+        loadSummary({ config, agentId, startMs: 0, endMs: Date.now(), publicationDeadline: 0 }),
+      );
+      expect(summary.cacheStatus).toMatchObject({ status: "refreshing", staleFiles: 1 });
+      await tick(29_999, 0);
+      await tick(1, 1);
+    },
+    { fileCount: 1 },
+  );
+});
+
 it.for([
   { response: "busy", append: "coalesced", due: 30_010 },
   { response: "busy", append: "immediate", due: 0 },
@@ -1284,7 +1355,7 @@ it.for([
           staleFiles: fresh ? 0 : task.sessions.length,
           pendingFiles: 0,
         },
-        staleSessionFiles: [],
+        staleSessionFiles: fresh ? [] : task.sessions.map(({ sessionFile }) => sessionFile),
         invalidRows: [],
       };
     });
@@ -1317,7 +1388,14 @@ it.for([
         }
       }
       const live = fixture.read(liveFile, { maxPublicationWaitMs: Infinity });
-      const expires = fixture.read(deferredFile, { maxPublicationWaitMs: 10 });
+      const expires = fixture.newScope().track(() =>
+        loadSessions({
+          config,
+          agentId,
+          sessions: [{ sessionFile: deferredFile }],
+          maxPublicationWaitMs: 10,
+        }),
+      );
       const sibling = append === "shared" ? fixture.read(deferredFile) : undefined;
       await tick(0, 1);
       expect(fixture.refresh.mock.lastCall?.[0].sessionFiles).toEqual([liveFile, deferredFile]);
@@ -1325,7 +1403,7 @@ it.for([
         release.resolve();
       }
       await tick(10, 1);
-      expect((await expires).cacheStatus.status).toBe("stale");
+      expect((await expires).cacheStatus).toMatchObject({ status: "refreshing", staleFiles: 1 });
       if (append !== "unchanged" && append !== "shared") {
         fixture.request({
           ...location,

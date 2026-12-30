@@ -383,6 +383,65 @@ async function loadAggregateCostUsageSummary(
   return summary;
 }
 
+function requestUsageReportRepair(
+  prepared: PreparedUsageCostWorker,
+  params: { config?: OpenClawConfig; agentId: string },
+  staleFiles: string[] | undefined,
+  rebuildRows: SessionCostUsageRollupRow[],
+): UsageCostRefreshState | undefined {
+  const { databasePath, storePath, env } = prepared.location;
+  // A stale report can outlive its priority wait. Keep a live append's deadline,
+  // but repair files left dirty without queued or running work after a failed batch.
+  let publisher: UsageCostRefreshState | undefined;
+  const sessionFiles = staleFiles?.filter((file) => {
+    for (const [signal, refreshes] of usageCostRefreshes) {
+      const state = refreshes.get(databasePath);
+      if (
+        !signal?.aborted &&
+        state?.dirtySessionFiles.has(file) &&
+        (state.pendingSessionFiles.has(file) ||
+          (state.runningSessionFiles !== "all" && state.runningSessionFiles.has(file)))
+      ) {
+        publisher = state;
+        return false;
+      }
+    }
+    return true;
+  });
+  if (sessionFiles?.length === 0 && !rebuildRows.length) {
+    return publisher;
+  }
+  return (
+    enqueueUsageCostCacheRefresh({
+      config: params.config,
+      agentId: params.agentId,
+      storePath,
+      databasePath,
+      env,
+      sessionFiles,
+      rebuildRows,
+      sessionActor: prepared.sessionActor,
+    }) ?? publisher
+  );
+}
+
+function markUsageReportRefreshing(
+  result: Extract<UsageCostWorkerResult, { kind: "summary" | "sessions" }>,
+) {
+  if (result.kind === "summary") {
+    if (result.summary.cacheStatus) {
+      result.summary.cacheStatus.status = "refreshing";
+    }
+    return;
+  }
+  result.cacheStatus.status = "refreshing";
+  for (const summary of result.summaries) {
+    if (summary?.staleSince !== undefined) {
+      summary.refreshing = true;
+    }
+  }
+}
+
 export async function runUsageReportAfterRefresh<
   T extends Extract<UsageCostWorkerResult, { kind: "summary" | "sessions" }>,
 >(
@@ -401,16 +460,12 @@ export async function runUsageReportAfterRefresh<
     if (!wholeActor && !result.staleSessionFiles.length && !result.invalidRows.length) {
       return undefined;
     }
-    return enqueueUsageCostCacheRefresh({
-      config: params.config,
-      agentId: params.agentId,
-      storePath: prepared.location.storePath,
-      sessionFiles: wholeActor ? undefined : result.staleSessionFiles,
-      rebuildRows: result.invalidRows,
-      databasePath: prepared.location.databasePath,
-      env: prepared.location.env,
-      sessionActor: prepared.sessionActor,
-    });
+    return requestUsageReportRepair(
+      prepared,
+      params,
+      wholeActor ? undefined : result.staleSessionFiles,
+      result.invalidRows,
+    );
   };
   const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   const read = async () => {
@@ -438,7 +493,9 @@ export async function runUsageReportAfterRefresh<
     return first;
   }
   const second = await read();
-  request(second);
+  if (request(second) && second.staleSessionFiles.length > 0) {
+    markUsageReportRefreshing(second);
+  }
   return second;
 }
 
@@ -483,7 +540,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
   params: SessionCostReadParams,
   prepared: PreparedUsageCostWorker,
 ): Promise<Extract<UsageCostWorkerResult, { kind: "sessions" }>> {
-  const { databasePath, storePath } = prepared.location;
+  const { databasePath } = prepared.location;
   const { missing, record } = collectMissingTranscripts();
   await flushPendingUsageCostRefresh(
     prepared,
@@ -515,16 +572,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
   const refreshRequested =
     params.requestRefresh !== false &&
     staleSessionFiles.length > 0 &&
-    enqueueUsageCostCacheRefresh({
-      config: params.config,
-      agentId: params.agentId,
-      storePath,
-      sessionFiles: staleSessionFiles,
-      rebuildRows: result.invalidRows,
-      databasePath,
-      env: prepared.location.env,
-      sessionActor: prepared.sessionActor,
-    });
+    requestUsageReportRepair(prepared, params, staleSessionFiles, result.invalidRows);
   if (
     staleSessionFiles.length > 0 &&
     (refreshRequested ||
@@ -532,12 +580,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
         ? isSessionActorUsageRefreshRunning(prepared.memory)
         : await isSessionCostUsageRefreshRunning(params.agentId, databasePath)))
   ) {
-    cacheStatus.status = "refreshing";
-    for (const summary of result.summaries) {
-      if (summary?.staleSince !== undefined) {
-        summary.refreshing = true;
-      }
-    }
+    markUsageReportRefreshing(result);
   }
   if (missing.size > 0) {
     cacheStatus.status = "partial";
