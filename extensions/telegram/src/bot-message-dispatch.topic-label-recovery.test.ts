@@ -1,4 +1,5 @@
 import { AsyncWorkScope, getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
+import * as replyPayload from "openclaw/plugin-sdk/reply-payload";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -9,6 +10,7 @@ import {
   dispatchReplyWithBufferedBlockDispatcher,
   generateTopicLabel,
   mockDefaultSessionEntry,
+  recordSessionMetaFromInbound,
 } from "./bot-message-dispatch.test-harness.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import {
@@ -33,7 +35,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
   const http = useTelegramHttpFixture();
   it("names from the first task after a greeting and model selection, outside the closed turn scope", async () => {
     replyWith("Done");
-    generateTopicLabel.mockImplementation(async () => {
+    generateTopicLabel.mockResolvedValueOnce('"no_topic".').mockImplementation(async () => {
       await new Promise(setImmediate);
       getAsyncWorkSignal()?.throwIfAborted();
       return "Invoice review";
@@ -41,11 +43,18 @@ describeTelegramDispatch("DM topic label recovery", () => {
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
     await dispatchWithContext({
-      context: topicContext("hey", "New Thread"),
+      context: topicContext("hello there!", "New Thread"),
       bot,
       streamMode: "off",
     });
-    expect(generateTopicLabel).not.toHaveBeenCalled();
+    expect(generateTopicLabel).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        userMessage: "hello there!",
+        prompt: expect.stringContaining("NO_TOPIC"),
+      }),
+    );
+    expect(edit).not.toHaveBeenCalled();
+    generateTopicLabel.mockClear();
     mockDefaultSessionEntry({ sessionId: "s1", systemSent: true });
     const command = topicContext("/model acp-antigravity/test-model", "New Thread", "default", {
       CommandSource: "text",
@@ -54,6 +63,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
     expect(generateTopicLabel).not.toHaveBeenCalled();
     mockDefaultSessionEntry({
       sessionId: "s1",
+      lifecycleRevision: "first-task",
       systemSent: true,
       providerOverride: "acp-antigravity",
       modelOverride: "test-model",
@@ -66,7 +76,132 @@ describeTelegramDispatch("DM topic label recovery", () => {
       expect.objectContaining({ userMessage: "/tmp/report.csv summarize" }),
     );
     await vi.waitFor(() => expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" }));
+    await vi.waitFor(() =>
+      expect(recordSessionMetaFromInbound).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expectedOccurrence: { sessionId: "s1", lifecycleRevision: "first-task" },
+          ctx: expect.objectContaining({ ThreadLabel: "Invoice review" }),
+        }),
+      ),
+    );
   });
+  it.each(["before", "after"])("does not adopt a reset %s reply delivery", async (when) => {
+    vi.spyOn(replyPayload, "hasReplyPayloadFinalDeliveryCapture").mockReturnValue(true);
+    mockDefaultSessionEntry({ sessionId: "same", lifecycleRevision: "invoice" });
+    const context = topicContext("Review an invoice", "New Thread");
+    const log = vi.spyOn(runtimeEnv, "logVerbose");
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    dispatchReplyWithBufferedBlockDispatcher.mockImplementation(async ({ dispatcherOptions }) => {
+      if (when === "before") {
+        mockDefaultSessionEntry({ sessionId: "same", lifecycleRevision: "reset" });
+      }
+      await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
+      if (when === "after") {
+        mockDefaultSessionEntry({ sessionId: "same", lifecycleRevision: "reset" });
+      }
+      return { queuedFinal: true };
+    });
+    await dispatchWithContext({ context, bot, streamMode: "off" });
+    await vi.waitFor(() =>
+      expect(log).toHaveBeenCalledWith("auto-topic-label: session changed, skipping rename"),
+    );
+    expect(edit).not.toHaveBeenCalled();
+    expect(recordSessionMetaFromInbound).not.toHaveBeenCalled();
+    expect(context.turn.recordInboundSession).toHaveBeenCalledTimes(1);
+  });
+  it("serializes overlapping automatic edits and mirrors only the accepted title", async () => {
+    mockDefaultSessionEntry();
+    replyWith("Done");
+    const log = vi.spyOn(runtimeEnv, "logVerbose");
+    const bot = createBot();
+    const first = topicContext("Review an invoice", "New Thread");
+    const second = topicContext("Check payment terms", "New Thread");
+    const scope = resolveTelegramDirectTopicNameCacheScope(first.turn.storePath, "default");
+    await updateTopicName(123, 777, { name: "New Thread", nameIsImplicit: true }, scope);
+    generateTopicLabel
+      .mockResolvedValueOnce("Invoice review")
+      .mockResolvedValueOnce("Payment terms");
+    const finishEdit = Promise.withResolvers<void>();
+    let nativeTitle = "New Thread";
+    const edit = vi
+      .spyOn(bot.api, "editForumTopic")
+      .mockImplementation(async (_chat, _thread, fields) => {
+        nativeTitle = fields?.name ?? nativeTitle;
+        await finishEdit.promise;
+        return true as const;
+      });
+    try {
+      await dispatchWithContext({ context: first, bot, streamMode: "off" });
+      await vi.waitFor(() => expect(edit).toHaveBeenCalledTimes(1));
+      await dispatchWithContext({ context: second, bot, streamMode: "off" });
+      await vi.waitFor(() => expect(generateTopicLabel).toHaveBeenCalledTimes(2));
+    } finally {
+      finishEdit.resolve();
+    }
+    await vi.waitFor(() =>
+      expect(log).toHaveBeenCalledWith("auto-topic-label: topic name changed, skipping rename"),
+    );
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(nativeTitle).toBe("Invoice review");
+    expect(await getTopicName(123, 777, scope)).toBe(nativeTitle);
+    expect(recordSessionMetaFromInbound).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ ctx: expect.objectContaining({ ThreadLabel: nativeTitle }) }),
+    );
+    expect(second.turn.recordInboundSession).toHaveBeenCalledTimes(1);
+  });
+  it.each(["manual label", "session replacement during edit"])(
+    "drops a delayed topic label on %s",
+    async (change) => {
+      replyWith("Done");
+      mockDefaultSessionEntry({ sessionId: "original" });
+      const pending = Promise.withResolvers<string>();
+      generateTopicLabel.mockReturnValueOnce(pending.promise);
+      const log = vi.spyOn(runtimeEnv, "logVerbose");
+      const bot = createBot();
+      let nativeTitle = "New Thread";
+      const edit = vi
+        .spyOn(bot.api, "editForumTopic")
+        .mockImplementationOnce(async (_chat, _thread, fields) => {
+          nativeTitle = fields?.name ?? nativeTitle;
+          mockDefaultSessionEntry({ sessionId: "replacement" });
+          return true as const;
+        });
+      const context = topicContext("Review an invoice", "New Thread");
+      const scope = resolveTelegramDirectTopicNameCacheScope(context.turn.storePath, "default");
+      await updateTopicName(123, 777, { name: "New Thread", nameIsImplicit: true }, scope);
+      await dispatchWithContext({ context, bot, streamMode: "off" });
+      if (change === "manual label") {
+        mockDefaultSessionEntry({ sessionId: "original", label: "Personal" });
+      }
+      pending.resolve("Invoice review");
+      await vi.waitFor(() =>
+        expect(log).toHaveBeenCalledWith("auto-topic-label: session changed, skipping rename"),
+      );
+      expect(edit).toHaveBeenCalledTimes(change === "manual label" ? 0 : 1);
+      expect(nativeTitle).toBe(change === "manual label" ? "New Thread" : "Invoice review");
+      expect(await getTopicName(123, 777, scope)).toBe(nativeTitle);
+      expect(recordSessionMetaFromInbound).not.toHaveBeenCalled();
+      expect(context.turn.recordInboundSession).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ ctx: expect.objectContaining({ ThreadLabel: "New Thread" }) }),
+      );
+    },
+  );
+  it.each(["Fix NO_TOPIC parser", "NO_TOPIC migration", "#NO_TOPIC"])(
+    "keeps a real title mentioning the sentinel: %s",
+    async (name) => {
+      replyWith("Done");
+      generateTopicLabel.mockResolvedValueOnce(name);
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic");
+      await dispatchWithContext({
+        context: topicContext(name, "New Thread"),
+        bot,
+        streamMode: "off",
+      });
+      await vi.waitFor(() => expect(edit).toHaveBeenCalledWith(123, 777, { name }));
+    },
+  );
   it("preserves an explicit topic-edit after failed labeling without a service-message echo", async () => {
     const cfg = {
       ...http.cfg,
