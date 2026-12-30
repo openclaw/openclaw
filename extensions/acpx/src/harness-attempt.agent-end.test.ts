@@ -725,7 +725,7 @@ it.each([
         };
       },
     ) => {
-      params.onPromptStarted?.({ authoritative: true });
+      await params.onPromptStarted?.({ authoritative: true });
       const { onOutputEvent, turn } = params;
       if (activity === "empty final") {
         return { sawOutput: false, terminalStatus: "completed" };
