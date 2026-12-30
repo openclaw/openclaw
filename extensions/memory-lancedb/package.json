@@ -13,7 +13,7 @@
     "typebox": "1.4.5"
   },
   "devDependencies": {
-    "@lancedb/lancedb": "0.41.0",
+    "@lancedb/lancedb": "0.42.1",
     "@openclaw/plugin-sdk": "workspace:*"
   },
   "optionalDependencies": {

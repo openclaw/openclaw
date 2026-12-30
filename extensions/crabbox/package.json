@@ -10,7 +10,7 @@
   "devDependencies": {
     "@openclaw/gateway-protocol": "workspace:*",
     "@openclaw/plugin-sdk": "workspace:*",
-    "@solidjs/compiler": "2.0.4",
+    "@solidjs/compiler": "2.0.5",
     "esbuild": "0.28.2"
   },
   "openclaw": {
