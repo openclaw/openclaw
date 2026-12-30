@@ -353,6 +353,7 @@ async function createMediaGenerationTaskRun(
       deliveryQueueContext,
       acceptedOperation: task,
       requesterTranscript,
+      requesterIncognito: entry?.incognito === true,
       requesterSettlement:
         detach && requesterTranscript
           ? captureSessionControllerSettlement({

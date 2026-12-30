@@ -83,6 +83,7 @@ export type MediaGenerationTaskHandle = {
   deliveryQueueContext?: OpenClawStateWorkerContext;
   acceptedOperation: Pick<MediaGenerationOperation, "superseded">;
   requesterTranscript?: SessionTranscriptTargetBinding & { lifecycleRevision: string | null };
+  requesterIncognito?: boolean;
   requesterSettlement?: Promise<void>;
   resolveGatewayContext?: GatewayContextResolver;
   taskLabel: string;
@@ -218,7 +219,7 @@ export async function retainBlockedMediaCompletion(params: {
     return;
   }
   const savedPaths = new Set(params.savedMediaPaths);
-  const savedUrls = mediaUrls.filter((url) => savedPaths.has(url));
+  const savedUrls = handle.requesterIncognito ? [] : mediaUrls.filter((url) => savedPaths.has(url));
   let result;
   if (savedUrls.length === 0) {
     result = await appendAssistantMessageToSessionTranscript({ ...retained, mediaUrls });
