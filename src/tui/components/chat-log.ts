@@ -126,7 +126,11 @@ export class ChatLog extends Container {
             run.streaming = undefined;
           }
           if (run.savedPrefix?.rows.delete(oldest) && run.savedPrefix.rows.size === 0) {
-            restoreFrozenPrefix(run);
+            if (run.frozen.size) {
+              restoreFrozenPrefix(run);
+            } else if (run.streaming && run.latestText) {
+              run.streaming.setText(run.latestText);
+            }
             run.savedPrefix = undefined;
           }
           run.frozen.delete(oldest);

@@ -1344,6 +1344,44 @@ describe("tui session actions", () => {
     },
   );
 
+  it.each(["error", "peer"])(
+    "keeps the live reply when the %s event evicts the saved row",
+    async (kind) => {
+      const { chatLog, events, prefix } = await loadBoundedHistory(1, 18);
+      const handlers = events();
+      const text = prefix + "\n\nNOTE-2";
+      const order = () =>
+        renderChat(chatLog).match(/NOTE-\d|provider failed|Peer message|probe\.txt/g);
+      try {
+        handlers.handleChatEvent(assistantEvent("active", mainSession.key, 1, "delta", text));
+        expect(order()).toEqual(["NOTE-1", "NOTE-2"]);
+        if (kind === "error") {
+          handlers.handleChatEvent({
+            runId: "active",
+            sessionKey: mainSession.key,
+            seq: 2,
+            state: "error",
+            errorMessage: "provider failed",
+          });
+          expect(order()).toEqual(["NOTE-1", "NOTE-2", "provider failed"]);
+        } else {
+          handlers.handleSessionMessageEvent({
+            sessionKey: mainSession.key,
+            message: userMessage("Peer message", "peer", 30),
+          });
+          expect(order()).toEqual(["NOTE-1", "NOTE-2", "Peer message"]);
+          chatLog.startTool("check", "read_file", { path: "probe.txt" }, "active");
+          handlers.handleChatEvent(
+            assistantEvent("active", mainSession.key, 2, "delta", text + "\n\nNOTE-3"),
+          );
+          expect(order()).toEqual(["NOTE-1", "NOTE-2", "Peer message", "probe.txt", "NOTE-3"]);
+        }
+      } finally {
+        handlers.dispose();
+      }
+    },
+  );
+
   it("keeps the full reply before its tool until a genuine rewrite replaces it", async () => {
     const { chatLog } = await loadBoundedHistory(1, 18);
     chatLog.updateAssistant("NOTE-1\n\nNOTE-2", "active");
