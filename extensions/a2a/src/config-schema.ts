@@ -42,7 +42,7 @@ export const a2aPluginConfigSchema = buildChannelConfigSchema(a2aChannelConfigSc
     exposeAgents: { label: "Exposed Agent IDs" },
     localIngressOnly: {
       label: "Direct Local Ingress Only",
-      help: "Reject non-loopback A2A requests and requests carrying forwarding headers.",
+      help: "Refuse A2A requests that are remote or arrive through a proxy. Off by default.",
       advanced: true,
     },
     "peers.*.token": { label: "Inbound Bearer Token", sensitive: true },

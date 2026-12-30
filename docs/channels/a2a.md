@@ -170,16 +170,11 @@ For agent bindings, use the configured peer name as the direct-peer ID, such as 
 
 ## Security
 
-By default, Agent Card discovery is intentionally public: anyone who can reach the gateway can read the instance description and exposed agent IDs. Use `exposeAgents` to limit disclosure, and expose the gateway through HTTPS when it is reachable over an untrusted network.
+Agent Card discovery is public by default: anyone who can reach the gateway can read the instance description and exposed agent IDs. Use `exposeAgents` to limit disclosure, and expose the gateway through HTTPS when it is reachable over an untrusted network.
 
-Set `channels.a2a.localIngressOnly: true` to restrict both discovery paths and
-`/a2a/v1` to direct loopback connections. The plugin checks the socket peer address,
-including IPv4, IPv6, and IPv4-mapped IPv6 loopback addresses. Non-loopback requests
-and requests carrying `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`,
-`X-Forwarded-Proto`, any other `X-Forwarded-*` header, or `X-Real-IP` return HTTP 403, even if the header is empty.
-This setting defaults to `false` and does not affect outbound peer requests.
-A local relay that strips these headers is indistinguishable from a direct local
-client; keep such relays from exposing these routes when using this restriction.
+To keep A2A on the gateway host while other gateway routes stay reachable, set `channels.a2a.localIngressOnly: true`. Both Agent Card paths and `/a2a/v1` then answer only direct loopback connections. Other requests get HTTP 403, including those that arrive through a trusted reverse proxy, Tailscale Serve, or Tailscale Funnel. Any forwarding header is enough to refuse a request, even an empty one. Outbound messages are not affected.
+
+A local relay that adds no forwarding headers, such as an SSH tunnel, looks like a direct local client. Do not expose these paths through one.
 
 Every JSON-RPC request requires a configured peer bearer token. There is no unauthenticated mode. Use a different strong token for each peer and keep tokens out of source control. To rotate one, update the gateway environment and restart.
 

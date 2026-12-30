@@ -550,6 +550,12 @@ api.registerService({
 });
 ```
 
+## Direct local requests
+
+In plugin-authenticated routes, `isGatewayDirectLocalRequest(req)` from
+`openclaw/plugin-sdk/gateway-runtime` reports whether the Gateway saw an unproxied
+loopback client. It does not authenticate the caller.
+
 ## Publication-reader device admission
 
 `openclaw/plugin-sdk/gateway-runtime` exports

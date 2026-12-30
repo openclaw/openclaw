@@ -17,7 +17,7 @@ import { isTrustedProxyAddress } from "openclaw/plugin-sdk/core";
 import {
   channelReadyPatch,
   channelStoppedPatch,
-  isLocalDirectRequest,
+  isGatewayDirectLocalRequest,
 } from "openclaw/plugin-sdk/gateway-runtime";
 import { sendJsonNoStore as writeJsonResponse } from "openclaw/plugin-sdk/http-response-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
@@ -460,10 +460,10 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
             request: IncomingMessage,
             response: ServerResponse,
           ): Promise<boolean> => {
-            if (a2aConfig.localIngressOnly === true && !isLocalDirectRequest(request)) {
+            if (a2aConfig.localIngressOnly && !isGatewayDirectLocalRequest(request)) {
               writeJsonResponse(response, 403, {
                 error:
-                  "A2A ingress is restricted to direct local traffic; connect directly from the Gateway host without a proxy",
+                  "A2A accepts only direct local requests; connect from the Gateway host without a proxy or change channels.a2a.localIngressOnly",
               });
               return true;
             }
