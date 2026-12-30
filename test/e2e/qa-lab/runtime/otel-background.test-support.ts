@@ -1,5 +1,6 @@
 import { observeIsolatedCompletionUsage } from "../../../../src/agents/isolated-completion-diagnostics.js";
 import { runUtilityCompletion } from "../../../../src/agents/utility-completion.js";
+import { noteDispatchProcessedOutcome } from "../../../../src/auto-reply/reply/dispatch-processed-outcome.js";
 import { finalizeInboundContext } from "../../../../src/auto-reply/reply/inbound-context.js";
 import { runPreparedChannelTurn } from "../../../../src/channels/turn/execution.js";
 import {
@@ -120,7 +121,7 @@ export function sendOtelCronAnnouncement() {
 
 export async function sendOtelChannelReply(
   channel: string,
-  phase: "early" | "late" | "resolver" | "sessionless" | "untracked" | "failed",
+  phase: "early" | "late" | "resolver" | "sessionless" | "untracked" | "failed" | "refused",
 ) {
   if (phase === "untracked") {
     await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
@@ -138,6 +139,12 @@ export async function sendOtelChannelReply(
     ctxPayload: finalizeInboundContext({ SessionKey: sessionKey, Provider: channel }),
     recordInboundSession: async () => {},
     runDispatch: async () => {
+      const result = { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+      if (phase === "refused") {
+        await deliverTestPayload(channel);
+        noteDispatchProcessedOutcome({ outcome: "error", reason: "operator-refused" });
+        return result;
+      }
       const lifecycle = createDiagnosticMessageLifecycle({
         enabled: true,
         channel,
@@ -163,7 +170,7 @@ export async function sendOtelChannelReply(
       if (!early || phase === "sessionless") {
         await deliverTestPayload(channel);
       }
-      return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+      return result;
     },
   });
   await waitForDiagnosticEventsDrained();

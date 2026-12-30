@@ -357,6 +357,7 @@ export function createDiagnosticsTraceRuntime(
         return;
       }
       if (failed) {
+        span.setAttribute("openclaw.outcome", "error");
         span.setStatus({ code: SpanStatusCode.ERROR });
       }
       completeTrackedLifecycleSpan(scope, span, Date.now());

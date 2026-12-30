@@ -843,6 +843,16 @@ test("ends a failed channel turn even when dispatch never reports completion", a
   ]);
 });
 
+test("links a delivered refusal to the error reported by dispatch", async () => {
+  await startOtelService({ traces: true });
+  await sendOtelChannelReply("telegram", "refused");
+  const spans = sdk.exporter.getFinishedSpans();
+  const turn = spans.find((span) => span.name === "openclaw.message.processed");
+  const delivery = spans.find((span) => span.name === "openclaw.message.delivery");
+  expect(turn?.status.code).toBe(SpanStatusCode.ERROR);
+  expect(delivery?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
+});
+
 test("keeps a propagated remote parent on delivery failure", async () => {
   const { service, ctx } = await startOtelService({ traces: true });
   const remote = parseDiagnosticTraceparent(`00-${TRACE_ID}-${SPAN_ID}-01`);
