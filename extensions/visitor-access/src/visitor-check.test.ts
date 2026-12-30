@@ -137,6 +137,57 @@ describe("visitor_check", () => {
     expect(fixture.mutations()).toEqual([]);
   });
 
+  it.each<[string, Partial<typeof guestRole>, string]>([
+    [
+      "sandbox is inherited",
+      { sandbox: "inherit" },
+      'Correct the existing guest role in place. Missing guest role requirements: Set sandbox to "required".',
+    ],
+    [
+      "no agent is allowed",
+      { agents: [] },
+      "Correct the existing guest role in place. Missing guest role requirements: Allow at least one agent in the role’s agents list.",
+    ],
+  ])(
+    "reports only the missing role requirement when %s",
+    async (_reason, invalidRole, expected) => {
+      const config = {
+        gateway: {
+          ...gateway,
+          roles: { default: "guest", definitions: { guest: { ...guestRole, ...invalidRole } } },
+          auth: { mode: "trusted-proxy" as const, trustedProxy },
+        },
+      };
+      const fixture = setup({ gatewayConfig: config });
+      const before = await fixture.store.entries();
+      const result = await fixture.check();
+      expect(result.details).toMatchObject({
+        email: "blocked",
+        github: "blocked",
+        roleError: expected,
+        sandbox: "unverified",
+      });
+      expect(result.details).not.toHaveProperty("role");
+      expect(result.details).not.toHaveProperty("githubMappingError");
+      expect(result.content[0]).toMatchObject({ text: expect.stringContaining(expected) });
+      expect(result.content[0]).toMatchObject({
+        text: expect.stringContaining("Sandbox runtime unverified."),
+      });
+
+      config.gateway.roles.definitions.guest = { ...guestRole };
+      const recovered = await fixture.check();
+      expect(recovered.details).toMatchObject({
+        email: "configured",
+        github: "configured",
+        role: "guest",
+        sandbox: "unverified",
+      });
+      expect(recovered.details).not.toHaveProperty("roleError");
+      expect(await fixture.store.entries()).toEqual(before);
+      expect(fixture.mutations()).toEqual([]);
+    },
+  );
+
   it("counts distinct recorded and policy targets without exposing or changing them", async () => {
     const grant = visitorGrant("existing@example.test");
     const fixture = setup({
