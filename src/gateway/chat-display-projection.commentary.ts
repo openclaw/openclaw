@@ -15,6 +15,7 @@ import {
   parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
 } from "../shared/chat-message-content.js";
+import { sanitizeAssistantVisibleText } from "../shared/text/assistant-visible-text.js";
 import { isToolHistoryBlockType } from "./chat-display-projection.canvas.js";
 import {
   isAssistantTextContentType,
@@ -188,12 +189,17 @@ export function projectAssistantCommentaryFallbacks(
       ) {
         return [];
       }
-      toolsBefore.push(toolCount);
       for (const block of sourceBlocks) {
         commentaryContent.add(block);
         projectedUnphasedText ||= isAssistantTextContentType(readRecord(block)?.type);
       }
-      const projected = truncateChatHistoryText(text.join("\n"), maxChars);
+      const source = text.join("\n");
+      const visible = sanitizeAssistantVisibleText(source);
+      if (!visible && !hasMedia) {
+        return [];
+      }
+      toolsBefore.push(toolCount);
+      const projected = truncateChatHistoryText(visible, maxChars);
       const projectedMeta = projected.truncated
         ? markChatHistoryDisplayTruncated(transcriptMeta)
         : transcriptMeta
@@ -202,7 +208,13 @@ export function projectAssistantCommentaryFallbacks(
       return [
         {
           role: "assistant",
-          content,
+          content:
+            source === visible
+              ? content
+              : [
+                  ...(visible ? [{ type: "text", text: projected.text }] : []),
+                  ...content.filter((block) => block.type !== "text"),
+                ],
           ...(typeof entry.timestamp === "number" ? { timestamp: entry.timestamp } : {}),
           openclawStreamFallback: {
             replacementText: projected.text,

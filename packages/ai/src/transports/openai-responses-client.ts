@@ -18,6 +18,7 @@ import {
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
 import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
+import { restoreSplitResponses } from "../replay-turn-classification.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import {
   createFirstStreamEventAbortController,
@@ -344,12 +345,17 @@ function createResponsesTransportExecutor(config: {
           !websocketMode &&
           !getAiTransportHost().requiresManagedTransport(model) &&
           (nativeEndpoint || resolveOpenAIResponsesPayloadPolicy(model).explicitContinuationOptIn);
+        const tail = context.messages.at(-1);
         const persistentClaim = persistent?.prepare({
           apiKey,
           baseUrl: model.baseUrl,
           headers: httpHeaders,
           request: params,
-          resumingTool: context.messages.at(-1)?.role === "toolResult",
+          resumingTool:
+            tail?.role === "toolResult" ||
+            (tail?.role === "assistant" &&
+              tail.openclawSplitAnswer === true &&
+              restoreSplitResponses(context.messages).at(-1)?.role === "toolResult"),
           missingDeadline: responsesOptions?.missingCompactedDeadline,
           cachePrewarm: responsesOptions?.cachePrewarm,
           messages: context.messages,

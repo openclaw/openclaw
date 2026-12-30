@@ -1823,7 +1823,7 @@ describe("native OpenAI Responses SSE continuation", () => {
   });
 
   it.each(
-    ["original", "replace", "prepend", "append", "remove", "hook"].flatMap((change) =>
+    ["original", "replace", "prepend", "append", "remove", "hook", "lost state"].flatMap((change) =>
       [
         { pathway: "direct", asyncLookup: false },
         { pathway: "agent", asyncLookup: false },
@@ -1939,6 +1939,9 @@ describe("native OpenAI Responses SSE continuation", () => {
       ];
       const snapshot = structuredClone(round);
       state.persistentReasoning?.recordCompaction(round);
+      if (change === "lost state") {
+        delete state.persistentReasoning;
+      }
       const messages = [userMessage("checkpoint"), ...round];
       const standardFields = (row: Context["messages"][number]): Context["messages"][number] => {
         if (row.role !== "assistant") {

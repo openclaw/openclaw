@@ -184,7 +184,13 @@ export async function settleFailedAnswer(
 }
 
 function providerReplay(messages: AgentMessage[]): AgentMessage[] {
-  if (!messages.some((message) => message.role === "assistant" && message.openclawSplitAnswer)) {
+  if (
+    !messages.some(
+      (message) =>
+        (message.role === "assistant" && message.openclawSplitAnswer) ||
+        toolRepeatGuidanceId(message),
+    )
+  ) {
     return messages;
   }
   const replay: AgentMessage[] = [];
@@ -203,7 +209,9 @@ function providerReplay(messages: AgentMessage[]): AgentMessage[] {
       response.push(message);
     } else {
       flush();
-      replay.push(message);
+      replay.push(
+        toolRepeatGuidanceId(message) ? (convertToLlm([message])[0] ?? message) : message,
+      );
     }
   }
   flush();
@@ -240,9 +248,6 @@ export async function streamAgentResponse(
       : messages;
     return config.convertToLlm(
       transformed.map<AgentMessage>((message) => {
-        if (toolRepeatGuidanceId(message)) {
-          return convertToLlm([message])[0] ?? message;
-        }
         if (message.role !== "custom" || message.customType !== "openclaw:turn-aborted") {
           return message;
         }

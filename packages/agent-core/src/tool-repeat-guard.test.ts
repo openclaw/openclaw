@@ -285,21 +285,20 @@ describe("agent loop repeat guard", () => {
     });
   });
 
-  it.each(["default", "model-roles"])(
+  it.each(["default", "model-roles", "transform"])(
     "recovers without replaying a blocked call after a different tool or a poll (%s)",
     async (converter) => {
       const executed: string[] = [];
+      const modelRoles = (messages: AgentMessage[]) =>
+        messages.filter(
+          (row) => row.role === "user" || row.role === "assistant" || row.role === "toolResult",
+        );
       const { agent, requests } = captureAgent(
         [makeTool("check", executed), { ...makeTool("wait", executed), repeatable: true }],
         {
-          convertToLlm:
-            converter === "model-roles"
-              ? (messages) =>
-                  messages.filter(
-                    (row) =>
-                      row.role === "user" || row.role === "assistant" || row.role === "toolResult",
-                  )
-              : undefined,
+          convertToLlm: converter === "model-roles" ? modelRoles : undefined,
+          transformContext:
+            converter === "transform" ? async (messages) => modelRoles(messages) : undefined,
         },
         [
           ...turns(20, (i) => makeCall("check", String(i))),

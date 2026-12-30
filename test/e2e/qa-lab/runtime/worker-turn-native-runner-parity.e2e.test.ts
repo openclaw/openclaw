@@ -236,9 +236,6 @@ it.skipIf(process.platform === "win32").for([false, true])(
             expect(dispatched.placement.state).toBe("active");
           }
           for (const kase of CASES) {
-            if (kase === "recovery" && !recovery) {
-              continue;
-            }
             const id = `${side}-${kase}`;
             const started = await operator.request<{ runId: string }>("chat.send", {
               sessionKey: key,
@@ -266,7 +263,13 @@ it.skipIf(process.platform === "win32").for([false, true])(
                 { timeoutMs: PROOF_TIMEOUT_MS + 5_000 },
               );
             } while (result.status === "pending");
-            expect.soft(result.status, id).toBe("ok");
+            if (kase === "recovery" && !recovery) {
+              expect
+                .soft((await visible(side)).at(-1), id)
+                .toContain("same arguments 20 times in a row");
+            } else {
+              expect.soft(result.status, id).toBe("ok");
+            }
           }
         }
 
@@ -278,17 +281,19 @@ it.skipIf(process.platform === "win32").for([false, true])(
           .soft(steps("paired"), "paired provider sequence matches local")
           .toEqual(steps("local"));
         expect(steps("local")).toEqual([
-          ...(recovery ? ["repeat:19", "repeat:1", "recovery:20:true", "fresh:true:true"] : []),
+          "repeat:19",
+          "repeat:1",
+          ...(recovery ? ["recovery:20:true", "fresh:true:true"] : []),
           "exec",
           "final:RUNNER-TOOL-OUT",
           "image:true",
         ]);
         if (recovery) {
           expect(before.paired).toContain("assistant: RECOVERED");
-          expect(before.paired.join("\n")).not.toContain("different approach");
-          for (const dir of [workspaceDir, folder]) {
-            expect(await readFile(path.join(dir, "repeated.txt"), "utf8")).toBe("x".repeat(19));
-          }
+        }
+        expect(before.paired.join("\n")).not.toContain("different approach");
+        for (const dir of [workspaceDir, folder]) {
+          expect(await readFile(path.join(dir, "repeated.txt"), "utf8")).toBe("x".repeat(19));
         }
         // Each side's tool ran in its own workspace: the paired one on the node's folder.
         expect(await readFile(path.join(workspaceDir, "out.txt"), "utf8")).toBe(

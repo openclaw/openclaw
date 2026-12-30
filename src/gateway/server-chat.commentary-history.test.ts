@@ -79,6 +79,33 @@ it.each(["marked", "unmarked", "unsigned"])(
   },
 );
 
+it.each(["Checking.", ""])("filters saved progress before a lookup (visible=%s)", (visible) => {
+  const pending = {
+    role: "assistant",
+    stopReason: "toolUse",
+    openclawSplitAnswer: true,
+    content: [
+      { type: "text", text: [visible, "Tool result: internal output"].filter(Boolean).join("\n") },
+      { type: "toolCall", id: "lookup-1", name: "lookup", arguments: {} },
+    ],
+    __openclaw: { id: "pending" },
+  };
+  const saved = structuredClone(pending);
+  const rows = projectChatDisplayMessages([pending], { includeCommentaryFallbacks: true });
+  expect(rows.at(-1)?.content).toMatchObject([{ type: "toolCall", id: "lookup-1" }]);
+  expect(rows.slice(0, -1)).toMatchObject(
+    visible
+      ? [
+          {
+            content: [{ type: "text", text: visible }],
+            openclawStreamFallback: { replacementText: visible },
+          },
+        ]
+      : [],
+  );
+  expect(pending).toEqual(saved);
+});
+
 it.each(["before", "after", "both", "between"] as const)(
   "keeps progress %s the lookup in saved order",
   (position) => {
