@@ -179,6 +179,63 @@ export function planSessionMessageCut(
   if (cut.status !== "cut") {
     return cut;
   }
+  const fork = prepareForkedMessageCut(currentEntry, params, {
+    cwd: readTranscriptHeaderCwd(events),
+    version: findSessionTranscriptHeader(events)?.version,
+    leafEventId: readLastEventId(cut.prefix),
+    message: cut.message,
+    degraded: () =>
+      hasDegradedCompaction
+        ? hasDegradedCompaction(cut.prefix)
+        : cut.prefix.some((event) => isDegradedCompactionEvent(event)),
+  });
+  return fork.status === "prepared" ? { ...fork, events: [fork.header, ...cut.prefix] } : fork;
+}
+
+export function planSharedSessionMessageCut(
+  currentEntry: SessionEntry,
+  reader: SessionMessageCutReader,
+  params: SessionMessageCutIntent & { mode: "fork" },
+  source: { header: TranscriptEvent; leafEventId: string },
+  sourceRepositoryWorkspaceId?: string,
+) {
+  const refusal = refuseUnselectableMessageCut(currentEntry, params, sourceRepositoryWorkspaceId);
+  if (refusal) {
+    return refusal;
+  }
+  const target = reader.readTarget(params.entryId);
+  const compactions = reader.selectedCompactions(source.leafEventId);
+  if (
+    target?.eventType !== "message" ||
+    target.messageRole !== "user" ||
+    !target.onActivePath ||
+    !compactions
+  ) {
+    return undefined;
+  }
+  const message = reader.readEditorMessage(params.entryId);
+  return message
+    ? prepareForkedMessageCut(currentEntry, params, {
+        cwd: readTranscriptHeaderCwd([source.header]),
+        version: findSessionTranscriptHeader([source.header])?.version,
+        leafEventId: source.leafEventId,
+        message,
+        degraded: () => compactions.degraded,
+      })
+    : undefined;
+}
+
+function prepareForkedMessageCut(
+  currentEntry: SessionEntry,
+  params: SessionMessageCutIntent,
+  source: {
+    cwd: string | undefined;
+    version: number | undefined;
+    leafEventId: string | null;
+    message: Record<string, unknown>;
+    degraded: () => boolean;
+  },
+) {
   if (
     currentEntry.repositoryWorkspaceId &&
     (!params.repositoryWorkspaceId ||
@@ -187,31 +244,22 @@ export function planSessionMessageCut(
     throw new Error("Repository session fork requires its own prepared workspace");
   }
   if (settledWorkspaceConflicts(currentEntry, params)) {
-    return { status: "conflict" };
+    return { status: "conflict" as const };
   }
-  const nextSessionId = randomUUID();
-  const header = createSessionTranscriptHeader({
-    cwd: readTranscriptHeaderCwd(events),
-    sessionId: nextSessionId,
-    version: findSessionTranscriptHeader(events)?.version ?? MIN_READABLE_SESSION_VERSION,
-    inheritedThrough: [readLastEventId(cut.prefix)].filter((id): id is string => id !== null),
-  });
+  const sessionId = randomUUID();
   return {
-    status: "prepared",
-    header,
-    events: [header, ...cut.prefix],
+    status: "prepared" as const,
+    header: createSessionTranscriptHeader({
+      cwd: source.cwd,
+      sessionId,
+      version: source.version ?? MIN_READABLE_SESSION_VERSION,
+      inheritedThrough: source.leafEventId === null ? [] : [source.leafEventId],
+    }),
     result: {
-      status: "created",
+      status: "created" as const,
       key: params.targetKey,
-      entry: buildMessageCutSessionEntry(
-        currentEntry,
-        params,
-        nextSessionId,
-        hasDegradedCompaction
-          ? hasDegradedCompaction(cut.prefix)
-          : cut.prefix.some((event) => isDegradedCompactionEvent(event)),
-      ),
-      ...readMessageCutEditorFields(cut.message),
+      entry: buildMessageCutSessionEntry(currentEntry, params, sessionId, source.degraded()),
+      ...readMessageCutEditorFields(source.message),
     },
   };
 }

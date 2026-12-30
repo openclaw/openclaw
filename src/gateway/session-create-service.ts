@@ -26,6 +26,7 @@ import { buildSessionParentLink } from "../config/sessions/session-entry-lineage
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { buildSessionCreationStamp } from "../config/sessions/session-entry-provenance.js";
 import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
+import { SessionForkTooLargeError } from "../config/sessions/session-mutation-conflict-error.js";
 import {
   createInternalHookEvent,
   hasInternalHookListeners,
@@ -1088,7 +1089,10 @@ async function createGatewaySessionInScope(
         ...(runtimeCwd ? { cwd: runtimeCwd } : {}),
       },
     ).catch((error: unknown) => {
-      if (error instanceof Error && error.name === "SessionLabelConflictError") {
+      if (
+        error instanceof SessionForkTooLargeError ||
+        (error instanceof Error && error.name === "SessionLabelConflictError")
+      ) {
         return { ...invalidSessionRequest(error.message), phase: "entry" as const };
       }
       throw error;

@@ -1,9 +1,5 @@
 import { statSync } from "node:fs";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  sqliteStringSet,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
@@ -14,6 +10,7 @@ import type { SessionStateDeletePlan } from "./session-accessor.sqlite-archive-t
 import type { SessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.types.js";
 import { readExactSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export function sqliteSessionStateDeleteSnapshotsEqual(
   left: SessionStateDeleteSnapshot,
@@ -45,7 +42,7 @@ function readSessionStateDeleteSnapshotRows(
   database: EngineConnection,
   target: import("kysely").AliasedSelectQueryBuilder<{ session_id: string }, "target">,
 ) {
-  const db = getNodeSqliteKysely<SessionStateDeleteSnapshotDatabase>(database);
+  const db = getTranscriptKysely<SessionStateDeleteSnapshotDatabase>(database);
   return executeSqliteQuerySync(
     database,
     db
@@ -128,7 +125,7 @@ export function readSessionStateDeleteSnapshot(
   sessionId: string,
   cold?: ReturnType<typeof readSessionColdTranscript> | null,
 ): SessionStateDeleteSnapshot {
-  const db = getNodeSqliteKysely<SessionStateDeleteSnapshotDatabase>(database);
+  const db = getTranscriptKysely<SessionStateDeleteSnapshotDatabase>(database);
   const target = db.selectNoFrom((eb) => eb.val(sessionId).as("session_id")).as("target");
   return toSessionStateDeleteSnapshot(
     database,
@@ -147,7 +144,7 @@ export function readSessionStateDeleteSnapshots(
   if (uniqueIds.length === 0) {
     return snapshots;
   }
-  const db = getNodeSqliteKysely<SessionStateDeleteSnapshotDatabase>(database);
+  const db = getTranscriptKysely<SessionStateDeleteSnapshotDatabase>(database);
   const target = db
     .selectFrom("session_windows")
     .select("session_id")
