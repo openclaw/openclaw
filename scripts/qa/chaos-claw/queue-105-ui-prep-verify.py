@@ -9,7 +9,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "queue-105-ui-prep"
-PARENT = "1777a6ae914d5d7cbdd6ae06f0f674229701475c"
+PARENT = "00b69c7e2dfa05466b4094343930d78979d29782"
+AUTH_FAILED_HEAD = "1777a6ae914d5d7cbdd6ae06f0f674229701475c"
 SUCCESS_HEAD = "4790f598207023473594334e672c242fb3ecbe05"
 PRODUCT = "1d192703af089e713df2414981e343d5f0578b05"
 TREE = "400dddbe6b38058dd77f82bb2daa14cbd61b638c"
@@ -89,6 +90,9 @@ def verify():
     sha, run = os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"]
     need(matches(r"[0-9a-f]{40}", sha) and matches(r"[1-9][0-9]{0,19}", run) and
          os.environ["GITHUB_RUN_ATTEMPT"] == "1", "invalid dispatch")
+    host = read(root / "host", 192).decode("ascii").splitlines()
+    need(host == ["github-hosted", "Linux", "X64", "ubuntu 26.04", "podman version 5.7.0", "--retry"],
+         "unqualified preparation host or pull client")
     images = {}
     for key, pin in IMAGES.items():
         ref, iid, platform = read(root / (key + ".image"), 512).decode("ascii").split()
@@ -149,7 +153,12 @@ def verify():
                   outputVerification=now-mono[7], preparationTotal=now-mono[3])
     result = dict(profile=PROFILE, qualification="preparation-only", harness=sha, signedParent=PARENT,
                   priorSuccessRun="52851767444", priorSuccessHead=SUCCESS_HEAD,
-                  failedRun="52855237173", failedHead=PARENT,
+                  failedRun="52855237173", failedHead=AUTH_FAILED_HEAD,
+                  priorPrepFailure={"run":"52856670903", "head":PARENT, "attempt":1,
+                                    "authorizationJob":"163627595353", "qualificationJob":"163627655747",
+                                    "qualificationStep":"failure", "receiptArtifacts":0},
+                  host={"kind":host[0], "os":host[1], "arch":host[2], "distribution":host[3],
+                        "client":host[4], "pullOption":host[5], "imageCopyRetries":0},
                   run=run, attempt=1, product=PRODUCT, tree=TREE, images=images,
                   tools={"node":build["node"], "pnpm":build["pnpm"], "playwright":browser["playwright"],
                          "chromium":browser["chromium"], "chromiumRevision":browser["revision"],

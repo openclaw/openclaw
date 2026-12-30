@@ -43,6 +43,20 @@ if [[ $# == 0 ]]; then
   mkdir -m 700 "$root" "$root/app" "$root/tool" "$root/out"
   cd "$RUNNER_TEMP"
   STOP_MS=$(( $(now) + 35000 ))
+  failure=hosted-linux-x64
+  [[ "${Q105_PREP_RUNNER_KIND:-}" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+  [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]]
+  failure=ubuntu-release
+  release=$(python3 -I -S -B -c 'import platform; r=platform.freedesktop_os_release(); print(r["ID"], r["VERSION_ID"])')
+  [[ "$release" == "ubuntu 26.04" ]]
+  failure=podman-client-version
+  version=$(timeout -k 2 "$(remaining)" "${pod[@]}" --version 3>&-)
+  [[ "$version" == "podman version 5.7.0" ]]
+  failure=podman-pull-retry-option
+  pull_help=$(timeout -k 2 "$(remaining)" "${pod[@]}" pull --help 3>&-)
+  grep -Eq '^[[:space:]]*--retry([[:space:]=]|$)' <<< "$pull_help"
+  printf '%s\n' "$Q105_PREP_RUNNER_KIND" "$RUNNER_OS" "$RUNNER_ARCH" "$release" "$version" '--retry' > "$root/host"
+  failure=rootless-preflight
   timeout -k 2 "$(remaining)" "${pod[@]}" info --format json 3>&- |
   python3 -I -S -B -c '
 import json, sys
@@ -86,7 +100,9 @@ if [[ "$1" == pull ]]; then
     failure="$kind image pull"
     value=$(timeout -k 2 "$(remaining)" "${pod[@]}" pull --retry=0 --quiet \
       --authfile="$root/anonymous.json" --platform=linux/amd64 "$ref" 3>&-)
+    failure="$kind image ID validation"
     value=${value#sha256:}; [[ "$value" =~ ^[a-f0-9]{64}$ ]]
+    failure="$kind image platform inspection"
     platform=$("${pod[@]}" image inspect --format '{{.Os}}/{{.Architecture}}' "$value" 3>&-)
     [[ "$platform" == linux/amd64 ]]
     printf '%s %s %s\n' "$ref" "$value" "$platform" > "$root/$kind.image"
