@@ -421,14 +421,15 @@ export async function readSessionHistoryPageInWorker(
         target,
         ...(admission ? { admission } : {}),
       };
-      const key = JSON.stringify(input);
+      const workerIncarnation = assertGenerationCurrent?.incarnation;
+      const key = JSON.stringify({ ...input, workerIncarnation });
       const metadataInput: SessionColdMetadataWorkerInput = {
         kind: "cold-metadata",
         database: currentSource,
         sessionId: preparedTarget.sessionId,
         env,
       };
-      const metadataKey = JSON.stringify(metadataInput);
+      const metadataKey = JSON.stringify({ ...metadataInput, workerIncarnation });
       const additionalBytes = (key.length + metadataKey.length) * 2 - inputBytes;
       if (pendingHistoryBytes + additionalBytes > DEFAULT_WORKER_PENDING_BYTES) {
         throw new WorkerTaskError("worker task capacity reached", "overloaded");

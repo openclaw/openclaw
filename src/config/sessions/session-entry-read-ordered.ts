@@ -112,7 +112,9 @@ export function createAdmittedSessionEntryCohortReader(params: {
     },
     captureGenerationAssertion() {
       const generation = currentGeneration();
-      return () => generation.assertCurrent();
+      return Object.assign(() => generation.assertCurrent(), {
+        incarnation: generation.incarnation,
+      });
     },
     async readEntry(assertCallerCurrent, projection) {
       const generation = currentGeneration();

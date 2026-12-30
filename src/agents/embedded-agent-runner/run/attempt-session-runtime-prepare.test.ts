@@ -1168,7 +1168,8 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         storePaths: [target.storePath],
         assertAdmitted: () => readerLifetime.signal.throwIfAborted(),
         assertCurrent: () => readerLifetime.signal.throwIfAborted(),
-        captureGenerationAssertion: () => () => readerLifetime.signal.throwIfAborted(),
+        captureGenerationAssertion: () =>
+          Object.assign(() => readerLifetime.signal.throwIfAborted(), { incarnation: "test" }),
         readEntry: async () => {
           throw new Error("Constructor propagation does not execute a database cohort");
         },

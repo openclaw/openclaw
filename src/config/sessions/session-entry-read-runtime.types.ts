@@ -83,6 +83,8 @@ export type SessionEntryCohortReadOptions = {
   ) => void;
 };
 
+export type SessionGenerationAssertion = (() => void) & { readonly incarnation: string };
+
 export type SessionEntryCohortReader = {
   readonly database: PreparedSessionEntryWorkerRead["database"];
   readonly identity: DatabasePathIdentity;
@@ -91,7 +93,7 @@ export type SessionEntryCohortReader = {
   readonly storePaths: readonly string[];
   assertAdmitted(): void;
   assertCurrent(): void;
-  captureGenerationAssertion(): () => void;
+  captureGenerationAssertion(): SessionGenerationAssertion;
   readEntry(
     assertCallerCurrent: () => void,
     projection?: SessionEntryReadScope["projection"],

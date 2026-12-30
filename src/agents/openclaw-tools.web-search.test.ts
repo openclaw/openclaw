@@ -189,7 +189,7 @@ it.each([true, false])(
       storePaths: [agentDir],
       assertAdmitted: () => {},
       assertCurrent: () => {},
-      captureGenerationAssertion: () => () => {},
+      captureGenerationAssertion: () => Object.assign(() => {}, { incarnation: "test" }),
       readEntry: unexpectedRead,
       withRead: unexpectedRead,
     };

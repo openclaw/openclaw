@@ -11,11 +11,18 @@ import {
 } from "../../test/helpers/promise.js";
 import { withWorkerPreload } from "../../test/helpers/runtime-preload.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { makeUserMessage } from "../../test/helpers/user-message.js";
 import { createModelOwnershipFixture } from "../agents/embedded-agent-runner/run/model-setup.ownership.test-support.js";
 import { assertAgentHarnessRunAdmission } from "../agents/embedded-agent-runner/run/session-bootstrap.js";
 import { resolveEmbeddedSandboxInfoExecPolicy } from "../agents/embedded-agent-runner/sandbox-info.js";
 import { withPreparedExecDefaults } from "../agents/exec-defaults.preparation.js";
 import * as harnessRuntime from "../agents/harness/runtime-plugin.js";
+import {
+  sessionManagerOpenTranscriptCohort,
+  sessionManagerReleaseTranscript,
+} from "../agents/sessions/session-manager-core.js";
+import { sessionManagerReadInitialContext } from "../agents/sessions/session-manager-current-turn.js";
+import { SessionManager } from "../agents/sessions/session-manager.js";
 import { withPreparedToolConstruction } from "../agents/tool-construction-preparation.js";
 import { createTestReplyOperation } from "../auto-reply/reply/reply-run-registry.test-helpers.js";
 import { bindReplyAdmissionRelease } from "../auto-reply/reply/reply-turn-admission-lifecycle.js";
@@ -752,9 +759,40 @@ it("guards skill persistence until commit and publishes the acknowledged write a
   expect(await read()).toMatchObject({ skillsSnapshot: snapshot, systemSent: true });
 });
 
-it("shares bounded hydration without sharing a released reader's failure", async ({ signal }) => {
+function holdTranscriptRevision(storePath: string, sessionId: string) {
+  const read = databaseAdmission.readSqliteDatabaseScopedWriteTokenForPath;
+  const tokens = new Map<string, string>();
+  const stable: typeof read = (...args) => {
+    const token = read(...args);
+    const [location, scopes] = args;
+    if (
+      !token ||
+      location !== storePath ||
+      !Array.isArray(scopes) ||
+      !scopes.some((scope) => isRecord(scope) && scope.sessionId === sessionId)
+    ) {
+      return token;
+    }
+    const key = JSON.stringify(scopes);
+    const first = tokens.get(key) ?? token;
+    tokens.set(key, first);
+    return first;
+  };
+  vi.spyOn(databaseAdmission, "readSqliteDatabaseScopedWriteTokenForPath").mockImplementation(
+    stable,
+  );
+  return stable;
+}
+
+it("shares bounded hydration without sharing a released reader's failure", ({ signal }) =>
+  checkOverlappingHydration("release", signal));
+
+it("starts a new bounded read when the previous worker retires during hydration", ({ signal }) =>
+  checkOverlappingHydration("retirement", signal));
+
+async function checkOverlappingHydration(change: "release" | "retirement", signal: AbortSignal) {
   await using cleanup = new AsyncDisposableStack();
-  const { session, reader, admission } = await retainSessionReader(cleanup);
+  const { session, reader, admission, execution } = await retainSessionReader(cleanup);
   const { databaseClaim: other } = await loadSessionEntryForAdmission(session);
   cleanup.use(releaseOnExit(other));
   const peer = "reader" in other && other.reader;
@@ -772,6 +810,10 @@ it("shares bounded hydration without sharing a released reader's failure", async
   const entered = createDeferred();
   const resume = createDeferred();
   const joined = createDeferred();
+  const revision =
+    change === "retirement"
+      ? holdTranscriptRevision(scope.storePath, scope.sessionId)
+      : databaseAdmission.readSqliteDatabaseScopedWriteTokenForPath;
   const create = historyReaders.createSessionHistoryWorkerReaders;
   let loads = 0;
   vi.spyOn(historyReaders, "createSessionHistoryWorkerReaders").mockImplementation((run) => {
@@ -792,7 +834,9 @@ it("shares bounded hydration without sharing a released reader's failure", async
       awaitGateBeforeSettlement(entered.promise, first, "first read did not start"),
       signal,
     );
-    const revision = databaseAdmission.readSqliteDatabaseScopedWriteTokenForPath;
+    if (change === "retirement") {
+      await replaceRetainedWorker(execution, session.sessionKey);
+    }
     vi.spyOn(databaseAdmission, "readSqliteDatabaseScopedWriteTokenForPath").mockImplementationOnce(
       (...args) => {
         const token = revision(...args);
@@ -806,18 +850,23 @@ it("shares bounded hydration without sharing a released reader's failure", async
         awaitGateBeforeSettlement(joined.promise, second, "peer did not join"),
         signal,
       );
-      await admission.release();
+      if (change === "release") {
+        await admission.release();
+      }
       resume.resolve();
       const [expired, fresh] = await Promise.allSettled([first, second]);
       expect(expired).toMatchObject({
         status: "rejected",
-        reason: expect.objectContaining({ message: expect.stringMatching(/released/u) }),
+        reason:
+          change === "release"
+            ? expect.objectContaining({ message: expect.stringMatching(/released/u) })
+            : { code: "unavailable" },
       });
       expect(fresh).toMatchObject({
         status: "fulfilled",
         value: { kind: "bounded", snapshot: { events: [] } },
       });
-      expect(loads).toBe(1);
+      expect(loads).toBe(change === "release" ? 1 : 2);
     } finally {
       resume.resolve();
       await Promise.allSettled([second]);
@@ -826,6 +875,39 @@ it("shares bounded hydration without sharing a released reader's failure", async
     resume.resolve();
     await Promise.allSettled([first]);
   }
+}
+
+it("rejects a prepared model branch after retirement and reads the same history afresh", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, reader, execution } = await retainSessionReader(cleanup);
+  const scope = { ...session, storePath: reader.database.path, sessionId: "retained" };
+  const writer = await SessionManager.openAsync(scope);
+  cleanup.defer(() => writer[sessionManagerReleaseTranscript]());
+  await writer.appendMessageAsync(makeUserMessage("original question", 1));
+  holdTranscriptRevision(scope.storePath, scope.sessionId);
+  await withOwnedSessionTranscriptWrites(
+    {
+      sessionTarget: scope,
+      sessionReader: reader,
+      withTranscriptWrite: async (write) => write(),
+    },
+    async () => {
+      const manager = await SessionManager[sessionManagerOpenTranscriptCohort](
+        scope,
+        { maxBytes: 8192, maxEvents: 20 },
+        { sessionKey: scope.sessionKey, entryIds: [] },
+        () => {},
+      );
+      cleanup.defer(() => manager[sessionManagerReleaseTranscript]());
+      await replaceRetainedWorker(execution, session.sessionKey);
+      await expect(manager[sessionManagerReadInitialContext]()).rejects.toMatchObject({
+        code: "unavailable",
+      });
+      await expect(manager[sessionManagerReadInitialContext]()).resolves.toMatchObject({
+        messages: [{ role: "user", content: "original question" }],
+      });
+    },
+  );
 });
 
 it("rejects retired transcript metadata before restore and hydrates on a fresh read", async () => {

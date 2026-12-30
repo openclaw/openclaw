@@ -18,6 +18,7 @@ import {
   type ResolvedSqliteScope,
   type ResolvedTranscriptReadScope,
 } from "./session-accessor.sqlite-scope-helpers.js";
+import type { SessionGenerationAssertion } from "./session-entry-read-runtime.types.js";
 import {
   prepareSqliteTargetFromSessionStorePath,
   resolveSqliteTargetFromSessionStorePath,
@@ -185,7 +186,7 @@ export function resolveSqliteTranscriptReadScope(
 export async function prepareSqliteTranscriptReadScope(
   scope: SessionTranscriptReadScope,
   signal?: AbortSignal,
-): Promise<ResolvedTranscriptReadScope & { assertGenerationCurrent?: () => void }> {
+): Promise<ResolvedTranscriptReadScope & { assertGenerationCurrent?: SessionGenerationAssertion }> {
   const readScope = {
     ...scope,
     sessionKey: scope.sessionKey ? normalizeStoreSessionKey(scope.sessionKey) : undefined,
