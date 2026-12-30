@@ -150,8 +150,8 @@ fn can_replace_legacy_command(
         return running.map_or(!live, |version| can_replace_version(named, version, live));
     }
     if product_image(path, product) {
-        // A legacy product name carries no date. Only a calendar release
-        // may take over a live copy. Check any saved version separately.
+        // Tauri can append an undated command after our saved version.
+        // Restoring the original still needs the version checks below.
         return !live || running.and_then(calendar_release_key).is_some();
     }
     // The package installs here. A missing user wrapper with the same
@@ -302,9 +302,8 @@ fn can_repair_target(
     match state {
         PreviousTarget::SameOrMissing => previous == target || product_image(previous, product),
         PreviousTarget::DisabledImage => product_image(previous, product),
-        PreviousTarget::RunnableImage => {
-            can_replace_legacy_command(previous, product, image_version, true)
-        }
+        // The product name alone cannot establish a forward upgrade.
+        PreviousTarget::RunnableImage => false,
     }
 }
 
@@ -913,12 +912,16 @@ pub(crate) fn register_linux(
         }
         entry.save_to_file(&file)?;
     }
+    // The saved desktop ID resolves directly. Adding it to the user
+    // index can displace a system router on every other desktop.
+    if matches!(action, Registration::Selected) {
+        return Ok(());
+    }
     let refresh = !cached || matches!(action, Registration::RecoverXdg);
     if refresh {
         refresh_association(&applications, &mime, &generated)?;
     }
-    let implicit_package = drops_url && !matches!(action, Registration::Selected);
-    let old_package_wins = implicit_package && current_id.as_deref() == Some(launcher.as_str());
+    let old_package_wins = drops_url && current_id.as_deref() == Some(launcher.as_str());
     let promote_to = match action {
         // Generic xdg-open tries only the first cached ID. An offline
         // first entry blocks delivery even if GIO can skip it.
@@ -940,7 +943,7 @@ pub(crate) fn register_linux(
     // GIO can skip an offline router and land on a package that drops
     // the URL. Keep that router ahead of us for when it returns.
     let position = promote_to.or_else(|| {
-        if !implicit_package {
+        if !drops_url {
             return None;
         }
         cached_before(&applications, &mime, &launcher, &generated)
@@ -1238,7 +1241,6 @@ mod tests {
         assert!(!restore(&wrapper, Some(current), false));
         assert!(restore(&prior, None, false));
         assert!(!restore(&prior, None, true));
-        assert!(restore(&dir.join("OpenClaw.AppImage"), Some(current), true));
         entry.set_string("Desktop Entry", "Exec", &quoted(&prior));
         entry.set_string("Desktop Entry", REGISTERED_EXEC, &original);
         entry.set_string("Desktop Entry", IMAGE_VERSION, current);
@@ -1250,17 +1252,22 @@ mod tests {
         assert!(repair(&target, current));
         entry.set_string("Desktop Entry", "Exec", &quoted(&wrapper));
         assert!(!repair(&wrapper, current));
+        std::fs::create_dir(&dir).unwrap();
         for name in ["OpenClaw.AppImage", "OpenClaw", "MyOpenClaw.AppImage"] {
             let renamed = dir.join(name);
             entry.set_string("Desktop Entry", "Exec", &quoted(&renamed));
             assert_eq!(repair(&renamed, current), name != "MyOpenClaw.AppImage");
             assert!(!repair(&renamed, "2026.12.22"));
+            std::fs::write(&renamed, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
+            make_executable(&renamed);
+            assert_eq!(repair(&renamed, current), name != "MyOpenClaw.AppImage");
+            assert!(!repair(&renamed, "2026.12.22"));
+            std::fs::remove_file(&renamed).unwrap();
         }
         entry.set_string("Desktop Entry", "Exec", &quoted(&prior));
         assert!(repair(&prior, current));
         assert!(!repair(&prior, "2026.12.22"));
         assert!(!repair(&prior, "0.1.0"));
-        std::fs::create_dir(&dir).unwrap();
         std::fs::write(&prior, b"#!/bin/sh\n").unwrap();
         let script = repair(&prior, current);
         std::fs::write(&prior, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
@@ -1400,6 +1407,7 @@ mod tests {
         let command = format!("\"{}\" %u", product.display());
         entry.set_string("Desktop Entry", "Exec", &command);
         let runnable = repair(&product, &target, "2026.12.23");
+        let same = repair(&product, &product, "2026.12.23");
         let local = repair(&product, &target, env!("CARGO_PKG_VERSION"));
         std::fs::set_permissions(&product, std::fs::Permissions::from_mode(0o600)).unwrap();
         let recover = repair(&product, &target, "2026.12.23");
@@ -1408,7 +1416,7 @@ mod tests {
         std::fs::remove_file(&product).unwrap();
         std::fs::remove_dir(dir).unwrap();
         assert!(!disabled && !competing && !disconnected && in_place);
-        assert!(runnable && !local && recover && !edited);
+        assert!(!runnable && same && !local && recover && !edited);
         assert!(!repair(&product, &target, "2026.12.23"));
         entry.set_boolean("Desktop Entry", "Terminal", false);
         assert!(repair(&product, &target, "2026.12.23"));

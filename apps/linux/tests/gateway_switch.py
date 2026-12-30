@@ -303,6 +303,33 @@ class GatewaySwitchFixture(GatewayFixture):
             if not result.endswith(" " + expected):
                 raise RuntimeError(f"Expected {expected} for openclaw://, got {result!r}")
 
+        def restart_for_registration():
+            from gi.repository import Gio, GLib
+
+            # Setup claims the panel bridge after synchronous registration.
+            # Match this process before checking the launcher. WebKit readiness
+            # only matters for the dashboard and storage tests below.
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            app = restart()
+
+            def owns_bridge():
+                if app.poll() is not None:
+                    raise RuntimeError("Desktop exited during link registration")
+                try:
+                    pid, = bus.call_sync(
+                        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                        "GetConnectionUnixProcessID", GLib.Variant("(s)", ("ai.openclaw.Desktop",)), None,
+                        Gio.DBusCallFlags.NONE, 1000, None,
+                    ).unpack()
+                    return pid == app.pid
+                except GLib.Error as error:
+                    if error.matches(Gio.dbus_error_quark(), Gio.DBusError.NAME_HAS_NO_OWNER):
+                        return False
+                    raise
+
+            self.chrome.until(owns_bridge, "link registration before panel startup")
+            return app
+
         applications = Path(os.environ["XDG_DATA_HOME"]) / "applications"
         generated = applications / f"{binary.name}-handler.desktop"
 
@@ -334,9 +361,7 @@ class GatewaySwitchFixture(GatewayFixture):
             cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{offline.name};{tail}\n")
             if self.chrome.command("xdg-mime", "query", "default", mime) != "deleted.desktop":
                 raise RuntimeError("The stale handler did not take precedence in the test cache")
-            app = restart()
-            wait("Studio Gateway", "heading")
-            wait("Selected: Studio Gateway")
+            app = restart_for_registration()
             expect_current_handler()
             if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("Repair left XDG pointing at a missing first handler")
@@ -347,9 +372,7 @@ class GatewaySwitchFixture(GatewayFixture):
         preferences.write_text(f"[Default Applications]\n{mime}=\n")
         cache.unlink(missing_ok=True)
         generated.unlink()
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         record("restart registers a handler when the saved default list is empty")
         preferences.unlink()
@@ -362,9 +385,7 @@ class GatewaySwitchFixture(GatewayFixture):
         opted_out = opted_out.replace(b" %u\n", b" --user-option %u\n", 1)
         generated.write_bytes(opted_out)
         expect_handler(generated.name)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         if generated.read_bytes() != opted_out or preferences.exists():
             raise RuntimeError("Restart restored an explicitly removed MIME type")
         if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
@@ -378,9 +399,7 @@ class GatewaySwitchFixture(GatewayFixture):
         generated.unlink()
         removed = f"[Removed Associations]\n{mime}={generated.name};\n".encode()
         preferences.write_bytes(removed)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         if preferences.read_bytes() != removed or generated.exists():
             raise RuntimeError("Restart reclaimed an explicitly removed association")
         preferences.unlink()
@@ -406,9 +425,7 @@ class GatewaySwitchFixture(GatewayFixture):
                 lower = applications / "mimeapps.list"
                 lower.write_bytes(single_default)
             invalid.write_bytes(value)
-            app = restart()
-            wait("Studio Gateway", "heading")
-            wait("Selected: Studio Gateway")
+            app = restart_for_registration()
             if not generated.is_file() or invalid.read_bytes() != value or (invalid != preferences and preferences.exists()):
                 raise RuntimeError("A malformed preference should block only a global default")
             expect_current_handler()
@@ -425,9 +442,7 @@ class GatewaySwitchFixture(GatewayFixture):
         # An interrupted registration can leave only the command on disk.
         if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
             raise RuntimeError("GIO still found an unindexed handler with no preference")
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         if inactive.read_bytes() != single_default:
             raise RuntimeError("First registration modified a matching desktop preference")
@@ -458,9 +473,7 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("XDG failed to discover the unindexed package")
         if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
             raise RuntimeError("GIO unexpectedly found the unindexed package")
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         if preferences.exists():
             raise RuntimeError("Restoring GIO created an explicit default")
@@ -479,9 +492,7 @@ class GatewaySwitchFixture(GatewayFixture):
             else:
                 cache.unlink(missing_ok=True)
             expect_handler(launcher.name)
-            app = restart()
-            wait("Studio Gateway", "heading")
-            wait("Selected: Studio Gateway")
+            app = restart_for_registration()
             expect_current_handler()
             if preferences.exists():
                 raise RuntimeError("Index repair beside an old package persisted a default")
@@ -491,9 +502,7 @@ class GatewaySwitchFixture(GatewayFixture):
         local_package = launcher.rename(applications / launcher.name)
         cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\ntext/plain=editor.desktop;\n")
         expect_handler(launcher.name)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
             raise RuntimeError("The legacy package still wins or repair persisted a default")
@@ -504,9 +513,7 @@ class GatewaySwitchFixture(GatewayFixture):
             old_default = f"[Default Applications]\n{mime}={launcher.name};\n".encode()
             legacy.write_bytes(old_default)
             expect_handler(launcher.name)
-            app = restart()
-            wait("Studio Gateway", "heading")
-            wait("Selected: Studio Gateway")
+            app = restart_for_registration()
             expect_handler(launcher.name)
             old_package = local_package.read_bytes()
             local_package.write_bytes(old_package.replace(f"Exec={binary.name}\n".encode(), f"Exec={binary.name} %u\n".encode()))
@@ -539,9 +546,7 @@ class GatewaySwitchFixture(GatewayFixture):
         cache.unlink(missing_ok=True)
         preferences.unlink(missing_ok=True)
         os.environ["XDG_DATA_DIRS"] = system_data
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         if preferences.exists() or attempted.exists():
             raise RuntimeError("A failed query was treated as an unassigned scheme")
@@ -549,9 +554,7 @@ class GatewaySwitchFixture(GatewayFixture):
         cache.unlink(missing_ok=True)
         generated.write_text(old_entry)
         preferences.write_bytes(single_default)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         if preferences.read_bytes() != single_default or attempted.exists():
             raise RuntimeError("Repair attempted a default write without a working query")
@@ -567,9 +570,7 @@ class GatewaySwitchFixture(GatewayFixture):
         )
         cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
         generated.write_text(old_entry)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         command = installed / "returning-router"
         command.symlink_to("/usr/bin/echo")
@@ -588,9 +589,7 @@ class GatewaySwitchFixture(GatewayFixture):
         generated.write_text(old_entry)
         cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
         expect_handler(launcher.name)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         command.symlink_to("/usr/bin/echo")
         expect_handler(router.name)
@@ -603,9 +602,7 @@ class GatewaySwitchFixture(GatewayFixture):
         local_package = launcher.rename(applications / launcher.name)
         cache.write_text(f"[MIME Cache]\n{mime}=offline.desktop;{launcher.name};{generated.name};\n")
         expect_handler(launcher.name)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         if f"{mime}=offline.desktop;{generated.name};{launcher.name};" not in cache.read_text().splitlines():
             raise RuntimeError("The offline router lost its priority")
@@ -619,9 +616,7 @@ class GatewaySwitchFixture(GatewayFixture):
             generated.write_text(old_entry)
             cache.write_text(f"[MIME Cache]\n{mime}={generated.name};{alternative.name};\n")
             expect_handler(alternative.name)
-            app = restart()
-            wait("Studio Gateway", "heading")
-            wait("Selected: Studio Gateway")
+            app = restart_for_registration()
             expect_current_handler()
             if preferences.exists() or attempted.exists():
                 raise RuntimeError("Repairing the missing first command attempted a default write")
@@ -634,9 +629,7 @@ class GatewaySwitchFixture(GatewayFixture):
         generated.write_bytes(opted_out)
         cache.write_text(f"[MIME Cache]\n{mime}={secondary.name};{other.name};{generated.name};\n")
         expect_handler(secondary.name)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_handler(secondary.name)
         if generated.read_bytes() != opted_out or preferences.exists() or attempted.exists():
             raise RuntimeError("A failed query overwrote a removed association or a preference")
@@ -656,9 +649,7 @@ class GatewaySwitchFixture(GatewayFixture):
         lower.write_bytes(generic)
         generated.write_text(old_entry)
         expect_handler(launcher.name)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_handler(launcher.name)
         if generated.read_text() != old_entry or attempted.exists() or preferences.read_bytes() != single_default:
             raise RuntimeError("Missing query backend displaced a working explicit fallback")
@@ -679,9 +670,7 @@ class GatewaySwitchFixture(GatewayFixture):
             expect_handler(launcher.name)
             if session == "XFCE" and self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
                 raise RuntimeError("XDG did not fall through to the generic default")
-            app = restart()
-            wait("Studio Gateway", "heading")
-            wait("Selected: Studio Gateway")
+            app = restart_for_registration()
             expect_current_handler()
             if session == "XFCE" and self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("XDG did not recover the desktop-specific first choice")
@@ -706,9 +695,7 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_handler(router.name)
         if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
             raise RuntimeError("XDG did not report the missing first launcher")
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         if preferences.exists() or f"{mime}={generated.name};{router.name};" not in cache.read_text().splitlines():
             raise RuntimeError("Recovering a deleted launcher changed fallback order or wrote a preference")
@@ -722,9 +709,7 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_handler(router.name)
         if self.chrome.command("xdg-mime", "query", "default", mime) != "deleted.desktop":
             raise RuntimeError("Expected a stale XDG entry ahead of the missing launcher")
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
             raise RuntimeError("Repair lost the original cache order or wrote a default")
@@ -735,9 +720,7 @@ class GatewaySwitchFixture(GatewayFixture):
         cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{generated.name};\n")
         if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
             raise RuntimeError("An unindexed router unexpectedly handled the URL")
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
             raise RuntimeError("A newly indexed router displaced the moved app")
@@ -749,32 +732,51 @@ class GatewaySwitchFixture(GatewayFixture):
         generated.write_text(old_entry)
         cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{router.name};{generated.name};\n")
         expect_handler(router.name)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         del os.environ["XDG_CURRENT_DESKTOP"]
         expect_handler(router.name)
         if preferences.exists() or desktop.read_bytes() != single_default:
             raise RuntimeError("Restoring an XFCE command changed a saved preference")
         record("restart repairs an XFCE selection without changing the shared fallback")
-        # XFCE can already resolve the saved ID while both routers are
-        # the only cached entries. Adding it must leave their order intact.
+        # A saved XFCE choice must not change discovery on another desktop.
         os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
-        cache.write_text(f"[MIME Cache]\n{mime}={router.name};{alternate_router.name};\n")
+        shared = f"[MIME Cache]\n{mime}={router.name};{alternate_router.name};\n".encode()
+        cache.write_bytes(shared)
         expect_current_handler()
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         del os.environ["XDG_CURRENT_DESKTOP"]
         expect_handler(router.name)
-        if f"{mime}={router.name};{alternate_router.name};{generated.name};" not in cache.read_text().splitlines():
-            raise RuntimeError("Indexing the desktop default displaced a shared router")
-        if preferences.exists() or desktop.read_bytes() != single_default:
-            raise RuntimeError("Indexing a saved command changed a preference")
-        record("restart adds a missing index entry behind both shared routers")
+        if cache.read_bytes() != shared:
+            raise RuntimeError("Resolving a desktop default changed the shared router index")
         alternate_router.unlink()
+
+        # An entry anywhere in the user index would outrank this system router.
+        os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
+        system_router = launcher.with_name("system-router.desktop")
+        system_router.write_bytes(router.read_bytes())
+        system_cache = launcher.with_name("mimeinfo.cache")
+        original = system_cache.read_bytes()
+        system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
+        cache.unlink()
+        for moved in (False, True):
+            if moved:
+                generated.write_text(old_entry)
+            expect_handler(system_router.name)
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            app = restart_for_registration()
+            expect_current_handler()
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            expect_handler(system_router.name)
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("The system router did not receive the link after XFCE startup")
+            if cache.exists() or preferences.exists() or desktop.read_bytes() != single_default:
+                raise RuntimeError("Resolving an XFCE default changed shared discovery")
+        system_router.unlink()
+        system_cache.write_bytes(original)
+        os.environ["XDG_DATA_DIRS"] = system_data
+        record("restart leaves user and system routers available outside XFCE")
 
         # A stale XDG lookup can hide an offline router. A lower XFCE
         # default can also mask the router with a legacy system package.
@@ -793,9 +795,7 @@ class GatewaySwitchFixture(GatewayFixture):
                 lower.write_bytes(generic)
                 cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
                 expect_handler(launcher.name)
-            app = restart()
-            wait("Studio Gateway", "heading")
-            wait("Selected: Studio Gateway")
+            app = restart_for_registration()
             expect_current_handler()
             if disconnected:
                 returning.symlink_to("/usr/bin/echo")
@@ -833,9 +833,7 @@ class GatewaySwitchFixture(GatewayFixture):
             unavailable = receiver.with_suffix(".offline")
             if offline is not None:
                 offline.rename(unavailable)
-            app = restart()
-            wait("Studio Gateway", "heading")
-            wait("Selected: Studio Gateway")
+            app = restart_for_registration()
             if offline is not None:
                 unavailable.rename(offline)
             if preferences.read_bytes() != selected or generated.read_bytes() != saved:
@@ -934,9 +932,7 @@ class GatewaySwitchFixture(GatewayFixture):
                 )
             stale_registration(fallback=fallback)
             original_cache = cache.read_bytes()
-            app = restart()
-            wait("Studio Gateway", "heading")
-            wait("Selected: Studio Gateway")
+            app = restart_for_registration()
             expect_current_handler()
             current_prefs = preferences.read_bytes() if preferences.exists() else None
             if current_prefs != saved or cache.read_bytes() != original_cache:
@@ -984,14 +980,15 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("The system cache did not retain the unavailable launcher")
             if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
                 raise RuntimeError("GIO still resolved the unavailable launcher")
-            app = restart()
-            wait("Studio Gateway", "heading")
-            wait("Selected: Studio Gateway")
+            app = restart_for_registration()
             expect_current_handler()
             if saved is not None and preferences.read_bytes() != saved:
                 raise RuntimeError("Restoring the missing handler replaced the fallback order")
-            if shutil.which("update-desktop-database") and f"{mime}={generated.name};" not in cache.read_text().splitlines():
-                raise RuntimeError("The restored handler was not indexed")
+            if saved is None:
+                if f"{mime}={generated.name};" not in cache.read_text().splitlines():
+                    raise RuntimeError("The implicit fallback was not indexed")
+            elif cache.exists():
+                raise RuntimeError("Repairing the selected handler created a shared index")
             if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("xdg-open still points to the unavailable package")
         (installed / binary.name).symlink_to(binary)
@@ -1006,9 +1003,7 @@ class GatewaySwitchFixture(GatewayFixture):
         preferences.write_bytes(two_offline)
         generated.write_text(old_entry)
         cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         (installed / binary.name).symlink_to(binary)
         write_launcher(f"{binary.name} %u")
@@ -1103,9 +1098,7 @@ class GatewaySwitchFixture(GatewayFixture):
         generated.write_text(legacy_native)
         cache.write_bytes(saved_cache)
         expect_handler(generated.name)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         expect_current_handler()
         if preferences.exists():
             raise RuntimeError("A cached OpenClaw entry became a generic default")
@@ -1126,9 +1119,7 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("XFCE did not find the cached package")
         if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
             raise RuntimeError("XFCE still has a working fallback")
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
+        app = restart_for_registration()
         os.environ["XDG_CURRENT_DESKTOP"] = "GNOME"
         expect_handler(handler.name)
         if preferences.read_bytes() != packaged or not generated.is_file():
@@ -1326,9 +1317,7 @@ class GatewaySwitchFixture(GatewayFixture):
                 os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
             router.unlink()
             stale_registration(handler.name if desktop in defaults else generated.name)
-            app = restart()
-            wait("Studio Gateway", "heading")
-            wait("Selected: Studio Gateway")
+            app = restart_for_registration()
             expect_current_handler()
             if any(path.read_bytes() != content for path, content in defaults.items()):
                 raise RuntimeError("Repair promoted the fallback over the user's preferred handler")
