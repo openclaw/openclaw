@@ -63,12 +63,10 @@ function activePlacement(id: string, remoteWorkspaceDir: string) {
 
 function readRecovery(page: Page) {
   return page.evaluate(() => {
-    const key = Object.keys(sessionStorage).find((candidate) =>
-      candidate.startsWith("openclaw.new-session.session-placement-recovery.v1:"),
+    const row = [...Object.entries(localStorage), ...Object.entries(sessionStorage)].find(([key]) =>
+      key.startsWith("openclaw.new-session.session-placement-recovery.v1:"),
     );
-    return key
-      ? (JSON.parse(sessionStorage.getItem(key) ?? "null") as SessionPlacementRecovery)
-      : null;
+    return row ? (JSON.parse(row[1]) as SessionPlacementRecovery) : null;
   });
 }
 
@@ -221,7 +219,12 @@ suite.define(() => {
         idempotencyKey: messageId,
       });
       await expect
-        .poll(() => page.evaluate((key) => sessionStorage.getItem(key), storageKey))
+        .poll(() =>
+          page.evaluate(
+            (key) => localStorage.getItem(key) ?? sessionStorage.getItem(key),
+            storageKey,
+          ),
+        )
         .toBeNull();
       await pollCount(alert).toBe(0);
       await pollCount(retry).toBe(0);

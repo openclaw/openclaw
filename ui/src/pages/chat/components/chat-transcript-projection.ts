@@ -421,7 +421,6 @@ export function projectChatTranscript(
       userName: props.userName ?? null,
       showOwnSenderName,
       userAvatar: props.userAvatar ?? null,
-      channelAvatar: props.channelAvatar,
       onRetryQueuedMessage: actions.onRetryQueuedMessage,
       connected: props.connected,
       onDiscardQueuedMessage: actions.onDiscardQueuedMessage,

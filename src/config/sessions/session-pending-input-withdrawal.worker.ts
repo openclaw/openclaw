@@ -15,6 +15,7 @@ import {
   ensureSessionPendingInputsSchema,
   hasSessionPendingInputsSchema,
 } from "../../state/openclaw-agent-pending-inputs-schema.js";
+import { decideRecording, type RecordingDecision } from "./recording-decision.worker.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
 import {
@@ -63,14 +64,21 @@ export type SessionPendingInputWithdrawal = {
   sessionId: string;
   endCause: SessionPendingInputEndCause;
   audience?: PendingInputAudience;
-} & ({ runId: string } | { inputIds: readonly string[] });
+} & (
+  | { runId: string }
+  | { inputIds: readonly string[] }
+  | { recordingKey: string; close: boolean | "retained" }
+);
 
 export type RetiredPendingInputDismissalOutcome =
   | { kind: "dismissed"; inputIds: string[]; runIds: string[]; missingIds: string[] }
   | { kind: "active"; inputIds: string[] }
   | { kind: "stale" };
 
-export type SessionPendingInputWithdrawalResult = boolean | RetiredPendingInputDismissalOutcome;
+export type SessionPendingInputWithdrawalResult =
+  | boolean
+  | RetiredPendingInputDismissalOutcome
+  | RecordingDecision;
 
 export function discardSessionPendingInputInWorker(
   database: OpenClawAgentDatabase,
@@ -93,6 +101,10 @@ export function discardSessionPendingInputInWorker(
         getPostgresPhysicalFacts(current.db) ?? getAdmittedSqliteSchemaFacts(current.db);
       if (!schema) {
         throw new Error("Pending input withdrawal requires admitted schema facts");
+      }
+      if ("recordingKey" in input) {
+        admit("transaction");
+        return commitResult(decideRecording(current, input, input.recordingKey, input.close));
       }
       if (!hasSessionPendingInputsSchema(current.db)) {
         admit("transaction");

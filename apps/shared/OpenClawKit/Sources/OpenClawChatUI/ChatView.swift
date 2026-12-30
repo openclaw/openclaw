@@ -366,12 +366,13 @@ extension OpenClawChatView {
                     .disabled(self.interactionsDisabled)
             }
         })
-        .overlayPreferenceValue(ChatSlashPanelAnchor.self) { panel in
-            if let panel {
+        .overlayPreferenceValue(ChatSlashPanelAnchor.self) { anchors in
+            if let panel = anchors.panel {
                 GeometryReader { proxy in
                     let editor = proxy[panel.editor]
+                    let bottom = anchors.pills.map { proxy[$0].minY } ?? editor.minY
                     panel.composer.slashCommandPanel
-                        .frame(width: editor.width, height: max(0, editor.minY - 8), alignment: .bottom)
+                        .frame(width: editor.width, height: max(0, bottom - 8), alignment: .bottom)
                         .offset(x: editor.minX)
                         .disabled(self.interactionsDisabled)
                 }
@@ -441,32 +442,14 @@ extension OpenClawChatView {
             }
             if self.showsComposer {
                 ChatActivityDock(
-                    self.viewModel,
-                    self.composerAccessory,
-                    column,
-                    self.$dismissedProgressCards,
-                    sheet: self.$activitySheet)
-                #if os(iOS)
-                ChatQueuedMessagesStrip(viewModel: self.viewModel) { self.composerFocusRequest += 1 }
-                    .chatColumn(column)
-                ChatTypingRow(viewModel: self.viewModel).chatColumn(column)
-                ChatMentionPickerList(viewModel: self.viewModel).chatColumn(column)
-                #endif
-                #if os(iOS)
-                if self.composerIsReplaced || self.viewModel.usesSuggestionComposer,
-                   self.talkControl?.isEnabled == true, let showCall = self.talkControl?.showCall
-                {
-                    Button(action: showCall) {
-                        Label("Return to call", systemImage: "phone.fill")
-                            .font(OpenClawChatTypography.body)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chat-show-talk")
-                    .chatColumn(column)
-                }
-                #endif
+                    viewModel: self.viewModel,
+                    accessory: self.composerAccessory,
+                    column: column,
+                    dismissedProgressCards: self.$dismissedProgressCards,
+                    sheet: self.$activitySheet,
+                    composerIsReplaced: self.composerIsReplaced,
+                    talkControl: self.talkControl,
+                    onEdit: { self.composerFocusRequest += 1 })
                 let inset = OpenClawChatComposer.surfaceInset(style: self.style, chrome: self.composerChrome)
                 if self.composerIsReplaced {
                     // Nothing to write into: the status strip above stands in the composer's place.
@@ -798,7 +781,7 @@ extension OpenClawChatView {
                 self.jumpToLatestButton
             }
         }
-        .onChange(of: self.viewModel.errorText) { _, text in
+        .onChange(of: self.viewModel.errorText, initial: self.viewModel.hasChatLoadFailure) { _, text in
             self.postErrorToast(text, transcriptHasContent: hasVisibleContent)
         }
         #if os(iOS)
@@ -1091,11 +1074,12 @@ extension OpenClawChatView {
         let bottom = spacing.bottom(cell)
         let working = cell.id == .live && self.showsWorkingIndicator
         return Group {
-            if cell.group.runID != nil {
+            if cell.group.runID != nil || cell.isTurnLine {
                 ChatAssistantRunFrame(
                     showsAssistantAvatar: self.showsAssistantAvatars,
                     joinsAbove: cell.joinsAbove,
-                    joinsBelow: cell.joinsBelow)
+                    joinsBelow: cell.joinsBelow,
+                    hidesIcon: cell.isTurnLine)
                 {
                     ChatTranscriptCellContent(chat: self, cell: cell, transcript: transcript, inputs: inputs)
                         .background(ChatReadingContentMarker())
@@ -1473,7 +1457,8 @@ extension OpenClawChatView {
                 ChatForwardedAttributionLine(
                     source: source,
                     sharingChanges: self.viewModel.forwardedSharingChanges,
-                    showsAssistantAvatar: isAssistant && self.showsAssistantAvatars)
+                    showsAssistantAvatar: isAssistant && self.showsAssistantAvatars &&
+                        inputs.forwarded[msg.presentationID] == nil)
             }
             #endif
             ChatReplyAttributionLine(

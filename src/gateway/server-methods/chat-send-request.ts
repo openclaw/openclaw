@@ -28,6 +28,7 @@ import {
   formatChatWorkContext,
   type AttachedChatWorkContext,
 } from "../../chat/work-context.js";
+import { recordingRevisionTag, recordingRunId } from "../../config/sessions/recording-attempt.js";
 import { captureSessionWorkTarget } from "../../config/sessions/session-work-start.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { loadChatRequestIdentityKeyAsync } from "../../infra/device-identity-async.js";
@@ -373,6 +374,49 @@ export function normalizeChatSendRequest(params: {
     !isBangCommandInput(rawMessage);
   if (p.retryAbortedAttempt && !p.requireIdle) {
     return reject("Retrying a stopped attempt requires idle admission.");
+  }
+  const tagged = normalizedAttachments.find(
+    (a) => a.type === "native-audio" && a.recordingRevision?.startsWith("rc1."),
+  );
+  if (!recoveredInput && (tagged || p.recordingAttempt || p.idempotencyKey.startsWith("rc1."))) {
+    const binding = p.recordingAttempt;
+    if (
+      !binding ||
+      !tagged ||
+      normalizedAttachments.length !== 1 ||
+      tagged.recordingRevision !== recordingRevisionTag(p.idempotencyKey, binding.destination) ||
+      !ordinaryChat ||
+      !p.sessionId ||
+      p.expectedSessionId !== p.sessionId ||
+      p.expectedLeafEntryId === undefined ||
+      !p.agentId ||
+      p.queueMode ||
+      p.intent ||
+      p.requireIdle ||
+      p.deliver ||
+      params.activeSteer ||
+      !client?.authenticatedUserProfile?.profileId ||
+      client.internal?.syntheticClient
+    ) {
+      return reject(
+        "Refresh this tab before sending this recording. Its original delivery details are required.",
+      );
+    }
+    if (
+      recordingRunId(
+        {
+          sessionId: p.sessionId,
+          sessionKey: p.sessionKey,
+          agentId: p.agentId,
+          recordingAttempt: binding,
+          expectedLeafEntryId: p.expectedLeafEntryId,
+        },
+        client.authenticatedUserProfile.profileId,
+      ) !== p.idempotencyKey
+    ) {
+      return reject("Refresh this tab before sending this recording. Its original target changed.");
+    }
+    tagged.recordingRevision = binding.destination;
   }
   const targetPrecondition = captureSessionWorkTarget(p);
   if (

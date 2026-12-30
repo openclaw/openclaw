@@ -16,6 +16,7 @@ import {
   SESSION_INPUT_COMPLETIONS_TABLE,
 } from "../../state/openclaw-agent-pending-inputs-schema.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
+import { assertFreshRecording } from "./recording-decision.worker.js";
 import {
   readSessionEntryIdentity,
   readSessionEntryRow,
@@ -203,6 +204,9 @@ export function mutatePendingInput(
         }
         withoutSqliteDatabaseWriteScope(current.db, () => admit("transaction", grant));
         if (input.kind === "stage") {
+          if (!row && input.idempotencyKey.startsWith("rc1.")) {
+            assertFreshRecording(current, input, input.idempotencyKey);
+          }
           ensureSessionPendingInputsSchema(current.db);
           if (input.trackCompletion && !tableExists(current.db, SESSION_INPUT_COMPLETIONS_TABLE)) {
             ensureSessionInputCompletionsSchema(current.db);

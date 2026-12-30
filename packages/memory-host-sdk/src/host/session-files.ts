@@ -18,6 +18,7 @@ import {
   parseUsageCountedSessionIdFromFileName,
   readRestoredSessionTranscript,
   readTranscriptStatsAsync,
+  assertTranscriptSyncAccess,
   readTranscriptStatsSync,
   resolveSessionTranscriptsDirForAgent,
   SessionTranscriptColdError,
@@ -312,6 +313,7 @@ export function statSessionEntrySync(
         "statSessionEntrySync",
         "statSessionEntry",
       );
+      assertTranscriptSyncAccess(sqliteIdentity, "statSessionEntrySync", "statSessionEntry");
     }
     const stats = transcriptStats ?? readTranscriptStatsSync(sqliteIdentity);
     return sqliteSessionFileState(absPath, sqliteIdentity, stats, opts.updatedAtMs);

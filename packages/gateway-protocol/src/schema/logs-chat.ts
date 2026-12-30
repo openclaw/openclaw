@@ -49,6 +49,11 @@ export const ChatHistoryParamsSchema = closedObject({
       pendingInputs: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
       sessionInfo: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
       commands: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+      messages: Type.Optional(
+        Type.Array(Type.String({ minLength: 1, maxLength: 64 }), {
+          maxItems: CHAT_HISTORY_MAX_ENTRIES,
+        }),
+      ),
     }),
   ),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: CHAT_HISTORY_MAX_ENTRIES })),
@@ -418,7 +423,25 @@ const ChatWorkContextSchema = closedObject({
   ),
 });
 
+const recordingAttempt = closedObject({
+  lifecycleRevision: Type.Union([NonEmptyString, Type.Null()]),
+  originalId: Type.String({ pattern: "^[a-f0-9]{32}$" }),
+  attempt: Type.Integer({ minimum: 0, maximum: 9999 }),
+  cursor: Type.Union([Type.String({ minLength: 1, maxLength: 4096 }), Type.Null()]),
+  destination: Type.String({ pattern: "^[A-Za-z0-9_-]{43}$" }),
+});
+
+export const ChatRecordingRecoverParamsSchema = closedObject({
+  sessionKey: ChatSendSessionKeyString,
+  sessionId: NonEmptyString,
+  agentId: NonEmptyString,
+  expectedLeafEntryId: Type.Union([NonEmptyString, Type.Null()]),
+  recordingAttempt,
+  idempotencyKey: NonEmptyString,
+});
+
 export const ChatSendParamsSchema = closedObject({
+  recordingAttempt: Type.Optional(recordingAttempt),
   sessionKey: ChatSendSessionKeyString,
   agentId: Type.Optional(NonEmptyString),
   sessionId: Type.Optional(NonEmptyString),

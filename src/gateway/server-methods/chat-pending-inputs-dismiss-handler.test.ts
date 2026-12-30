@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { recordingRevisionTag, recordingRunId } from "../../config/sessions/recording-attempt.js";
+import { recordingFixture } from "../../config/sessions/recording-decision.test-support.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import {
   listSessionPendingInputs,
@@ -116,6 +118,45 @@ async function withDismissTest(run: (f: Awaited<ReturnType<typeof fixture>>) => 
     }
   });
 }
+
+it("closes only the authenticated recording and never creates a pending message", () =>
+  withDismissTest(async (f) => {
+    await upsertSessionEntryCore(scope, {
+      sessionId: scope.sessionId,
+      lifecycleRevision: "life",
+      updatedAt: 2,
+    });
+    const original = { ...scope, expectedLeafEntryId: null, recordingAttempt: recordingFixture };
+    const idempotencyKey = recordingRunId(
+      original,
+      expectDefined(f.client.authenticatedUserProfile, "owner").profileId,
+    )!;
+    const params = { ...original, idempotencyKey };
+    const before = await f.retained();
+    const recover = (client = f.client) =>
+      chatRpc(f.context, client, "chat.recording.recover", params);
+    expect(await recover()).toMatchObject({ 0: true, 1: { status: "not-sent" } });
+    expect(await recover()).toMatchObject({ 0: true, 1: { status: "not-sent" } });
+    expect((await recover(roleClient("view", "other")))[0]).toBe(false);
+    const rejected = await chatRpc(f.context, f.client, "chat.send", {
+      ...params,
+      expectedSessionId: scope.sessionId,
+      message: "",
+      attachments: [
+        {
+          type: "native-audio",
+          mimeType: "audio/wav",
+          content: "YQ==",
+          recordingRevision: recordingRevisionTag(idempotencyKey, recordingFixture.destination),
+        },
+      ],
+    });
+    expect(rejected).toMatchObject({
+      0: false,
+      2: { code: "INVALID_REQUEST", message: expect.stringMatching(/check delivery/i) },
+    });
+    expect(await f.retained()).toEqual(before);
+  }));
 
 it("hides cancelled inputs and leaves legacy interrupted input inert", () =>
   withDismissTest(async (f) => {

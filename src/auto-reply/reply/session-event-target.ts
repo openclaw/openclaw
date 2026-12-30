@@ -10,6 +10,7 @@ import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-regist
 import { resolveAgentConfig, resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { readOperatorModelPolicyMembership } from "../../agents/operator-model-policy.js";
+import type { BoundParticipationCeiling } from "../../agents/participation-ceiling.js";
 import {
   captureRequesterOrigin,
   hasSameRequesterOrigin,
@@ -40,9 +41,13 @@ import {
 import { sessionToolOverridesEqual } from "../../config/sessions/session-tool-overrides.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { parseToolsBySenderTypedKey } from "../../config/types.tools.js";
-import type { ScheduledRequesterRef } from "../../cron/execution-context.js";
+import type {
+  SavedScheduledRequesterRef,
+  ScheduledRequesterRef,
+} from "../../cron/execution-context.js";
 import {
   admitScheduledRequesterGrant,
+  assertProfileSignInRemains,
   decideChannelOwnerPrincipal,
   prepareChannelSenderAdmission,
 } from "../../gateway/operator-admission.js";
@@ -157,6 +162,8 @@ const targetScopes = resolveGlobalSingleton(
         };
         interaction?: CapturedSessionEventInteraction;
         scheduledRequester?: SessionEventScheduledRequester;
+        scheduledFollowup?: boolean;
+        scheduledGuest?: SessionEventScheduledGuest;
         deletion?: { agentId: string; isBlocked: () => boolean };
       }
     >(),
@@ -263,6 +270,8 @@ export async function captureSessionEventTargetForHost(
     retainRequesterOwner?: true;
     retainScheduledOrigin?: true;
     scheduledRequester?: SessionEventScheduledRequester["requester"];
+    scheduledFollowup?: boolean;
+    scheduledGuest?: SessionEventScheduledGuest;
   } = {},
 ): Promise<SessionEventTarget> {
   const operatorAuthority = options.operatorAuthority;
@@ -411,7 +420,7 @@ export async function captureSessionEventTargetForHost(
       );
     assertCaptureCurrent();
     const inheritCallerRequester =
-      callerAgentMatches && !interaction && !options.scheduledRequester;
+      callerAgentMatches && !interaction && !options.scheduledRequester && !options.scheduledGuest;
     const requesterAuthority =
       inheritCallerRequester && !operatorAuthority && !options.operatorSource
         ? resolveGatewayToolOperatorSelection().operatorAuthority
@@ -495,6 +504,7 @@ export async function captureSessionEventTargetForHost(
       env,
       operatorAuthority,
       operatorSource: options.operatorSource,
+      scheduledGuest: options.scheduledGuest,
       queuedRequester,
       permissionCeiling: options.permissionCeiling,
       scheduledOrigin,
@@ -505,6 +515,7 @@ export async function captureSessionEventTargetForHost(
       interaction,
       ...(interaction ||
       options.scheduledRequester ||
+      options.scheduledGuest ||
       options.operatorSource ||
       (callerAgentMatches &&
         (resolveRequesterPrincipalKey(caller) ||
@@ -512,7 +523,10 @@ export async function captureSessionEventTargetForHost(
         ? { hasOriginatingCaller: true as const }
         : {}),
       ...(options.scheduledRequester
-        ? { scheduledRequester: { requester: options.scheduledRequester } }
+        ? {
+            scheduledRequester: { requester: options.scheduledRequester },
+            scheduledFollowup: options.scheduledFollowup,
+          }
         : {}),
       ...(requester?.messageProvider &&
       requester.senderId &&
@@ -568,6 +582,7 @@ export async function prepareSessionEventTargetForHost(
     createIfMissing?: true;
     assertAcceptanceCurrent?: () => void;
     recoveringScriptWake?: true;
+    scheduledRun?: boolean;
     recoveryGrant?: import("../../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef;
   } = {},
 ) {
@@ -666,14 +681,39 @@ export async function prepareSessionEventTargetForHost(
       });
       scope.operatorAuthority = restored.authority;
     }
+    if (scope?.scheduledGuest) {
+      const { admitCronGuest } = await import("../../gateway/operator-run-recovery.js");
+      const { ceiling, scopeLimit } = scope.scheduledGuest;
+      const context = getInProcessGatewayRequestContext(getGatewayContextResolver(target));
+      restored = await admitCronGuest(
+        target.agentId,
+        ceiling,
+        context,
+        "operator.cron",
+        scopeLimit,
+      );
+      assertAcceptance();
+      scope.operatorAuthority = restored.authority;
+    }
     if (scope?.scheduledRequester) {
       const { requester } = scope.scheduledRequester;
+      if (scope.scheduledFollowup && requester.kind === "profile") {
+        const context = getInProcessGatewayRequestContext(getGatewayContextResolver(target));
+        if (!context) {
+          throw new GatewayOperatorAccessUnavailableError();
+        }
+        await assertProfileSignInRemains(requester.profileId, context);
+      }
       const admission = await admitScheduledRequesterGrant(
         getSessionEventRuntimeConfig(),
         target.agentId,
         requester,
         options.recoveryGrant,
+        scope.scheduledFollowup === false ? null : "operator.cron",
       ).catch((error: unknown) => {
+        if (options.scheduledRun && error instanceof GatewayOperatorAccessUnavailableError) {
+          throw new Error(error.message, { cause: error });
+        }
         if (options.recoveringScriptWake) {
           if (error instanceof GatewayOperatorAccessUnavailableError) {
             throw error;
@@ -687,6 +727,11 @@ export async function prepareSessionEventTargetForHost(
           ) {
             throw new GatewayOperatorAccessUnavailableError();
           }
+        }
+        if (requester.kind === "profile") {
+          throw options.scheduledRun && error instanceof OperatorRefusalError
+            ? new Error(error.message, { cause: error })
+            : error;
         }
         return undefined;
       });
@@ -956,8 +1001,12 @@ export async function reauthorizeSessionEventInteraction(
 
 export function readSessionEventTargetScheduledRequesterRef(
   target: SessionEventTarget,
-): Exclude<ScheduledRequesterRef, { kind: "unknown" }> | undefined {
+): SavedScheduledRequesterRef | undefined {
   const scope = targetScopes.get(target);
+  if (scope?.scheduledGuest) {
+    const { ceiling, scopeLimit } = scope.scheduledGuest;
+    return { kind: "profile", profileId: ceiling.profileId, scopeLimit };
+  }
   return scope?.operatorSource
     ? { kind: "operator-source", source: scope.operatorSource }
     : scope?.scheduledRequester?.requester;
@@ -992,6 +1041,11 @@ export function readSessionEventTargetRuntimePolicySessionKey(
 ): string | undefined {
   return targetScopes.get(target)?.runtimePolicySessionKey;
 }
+
+type SessionEventScheduledGuest = Readonly<{
+  ceiling: BoundParticipationCeiling;
+  scopeLimit?: readonly string[];
+}>;
 
 export type SessionEventScheduledRequester = Readonly<{
   requester: Extract<ScheduledRequesterRef, { kind: "channel" | "profile" }>;
@@ -1082,6 +1136,7 @@ export function combineSessionEventTargetsForHost(
       target.chatType !== first.chatType ||
       targetScopes.get(target)?.interaction !== targetScopes.get(first)?.interaction ||
       targetScopes.get(target)?.operatorSource !== targetScopes.get(first)?.operatorSource ||
+      targetScopes.get(target)?.scheduledGuest !== targetScopes.get(first)?.scheduledGuest ||
       targetScopes.get(target)?.queuedRequester?.liveAuthority !==
         targetScopes.get(first)?.queuedRequester?.liveAuthority ||
       targetScopes.get(target)?.permissionCeiling !== targetScopes.get(first)?.permissionCeiling ||

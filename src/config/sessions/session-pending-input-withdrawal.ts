@@ -28,6 +28,7 @@ import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-
 
 type WithdrawalScope = SessionAccessScope & { agentId: string; sessionId: string };
 type WithdrawalSelection =
+  | { recordingKey: string; close: boolean | "retained" }
   | { runId: string }
   | {
       inputIds: readonly string[];
@@ -49,15 +50,19 @@ function readWithdrawalResult(
     receipt.kind !== "session-pending-input-withdrawal" ||
     receipt.sessionKey !== input.sessionKey ||
     receipt.sessionId !== input.sessionId ||
-    ("lifecycleGeneration" in input
-      ? receipt.lifecycleGeneration !== input.lifecycleGeneration ||
-        typeof receipt.outcome !== "boolean"
-      : "runId" in input
-        ? receipt.runId !== input.runId || typeof receipt.outcome !== "boolean"
-        : !Array.isArray(receipt.inputIds) ||
-          receipt.inputIds.length !== input.inputIds.length ||
-          JSON.stringify(receipt.inputIds) !== JSON.stringify(input.inputIds) ||
-          !isRecord(receipt.outcome))
+    ("recordingKey" in input
+      ? receipt.recordingKey !== input.recordingKey ||
+        receipt.close !== input.close ||
+        typeof receipt.outcome !== "string"
+      : "lifecycleGeneration" in input
+        ? receipt.lifecycleGeneration !== input.lifecycleGeneration ||
+          typeof receipt.outcome !== "boolean"
+        : "runId" in input
+          ? receipt.runId !== input.runId || typeof receipt.outcome !== "boolean"
+          : !Array.isArray(receipt.inputIds) ||
+            receipt.inputIds.length !== input.inputIds.length ||
+            JSON.stringify(receipt.inputIds) !== JSON.stringify(input.inputIds) ||
+            !isRecord(receipt.outcome))
   ) {
     return undefined;
   }
@@ -179,6 +184,21 @@ async function withdrawSessionPendingInputs(
     : withdraw();
 }
 
+export async function resolveRecordingDelivery(
+  scope: WithdrawalScope,
+  runId: string,
+  close: boolean | "retained",
+  assertCurrent: () => void,
+) {
+  const outcome = await withdrawSessionPendingInputs(
+    scope,
+    { recordingKey: runId + ":user", close },
+    assertCurrent,
+  );
+  assertCurrent();
+  return typeof outcome === "string" ? outcome : "local-only";
+}
+
 export async function discardSessionPendingInput(
   scope: WithdrawalScope,
   runId: string,
@@ -195,7 +215,7 @@ export async function dismissRetiredSessionPendingInputs(
   audience?: import("./session-pending-input-audience.js").PendingInputAudience,
 ): Promise<RetiredPendingInputDismissalOutcome> {
   const result = await withdrawSessionPendingInputs(scope, { inputIds, audience }, assertCurrent);
-  if (typeof result === "boolean") {
+  if (typeof result !== "object") {
     throw new Error("Retired input withdrawal returned a queued-input result");
   }
   return result;

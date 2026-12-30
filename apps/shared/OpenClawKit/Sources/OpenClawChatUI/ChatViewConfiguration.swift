@@ -48,12 +48,19 @@ struct ChatSlashPanelAnchor: PreferenceKey {
         let composer: OpenClawChatComposer
     }
 
-    static var defaultValue: Presentation? {
-        nil
+    struct Value {
+        var panel: Presentation?
+        var pills: Anchor<CGRect>?
     }
 
-    static func reduce(value: inout Presentation?, nextValue: () -> Presentation?) {
-        value = nextValue() ?? value
+    static var defaultValue: Value {
+        Value()
+    }
+
+    static func reduce(value: inout Value, nextValue: () -> Value) {
+        let next = nextValue()
+        value.panel = next.panel ?? value.panel
+        value.pills = next.pills ?? value.pills
     }
 }
 

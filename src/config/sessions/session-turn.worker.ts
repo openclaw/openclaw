@@ -12,6 +12,7 @@ import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
+import { assertFreshRecording } from "./recording-decision.worker.js";
 import {
   readQualifiedSessionEntryRow,
   readSessionKeyBySessionIdInDatabase,
@@ -282,6 +283,7 @@ function writeSessionTurn(
     messages,
     {
       scheduleProjectionReconcile: false,
+      assertFreshRecording,
       onProjectionReconcileNeeded: () => {
         projectionNeedsReconcile = true;
       },

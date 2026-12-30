@@ -221,7 +221,13 @@ non-executable file, no case collision, and no explicit read of that path.
 Selected symlinks keep the full directory in scope. An absent or stale digest
 keeps the full directory in the recovery comparison too.
 
-For renewal, record any nonstandard patch path outside `patches/` in `files`.
+When renewing the audit, check for implicit native builds and alternate
+manifests. pnpm can run `node-gyp` when `binding.gyp` exists and can read
+`package.json5` or `package.yaml`. The selector matches these names at any
+depth, ignoring case, and includes their descendants so a directory cannot
+change an existence check without changing the audit.
+
+Record any nonstandard patch path outside `patches/` in `files`.
 After tracing the install on the recorded runtime, start with the original Git
 rows. Remove only the eligible rows above that the trace proves unused. Pass
 the remaining rows to `projectDependencyInputs` and hash its `inputs` in Git
@@ -427,6 +433,15 @@ refresh, recovery, or cleanup authority. Scope the variable to the command;
 later invocations without it collect normally. No persistent setting is written.
 
 ## Qualify the workspace before review
+
+Before pushing or marking a trusted PR ready for ClawSweeper review, run
+`pnpm check:changed` (or `pnpm check:test-mock-exports --base origin/main` plus
+scoped `tsgo` covering changed test and fixture files, lint, and formatting) so
+cheap static-guard and test-typecheck failures stop locally before spending a
+review round. Note that `pnpm tsgo` (`tsgo:core`) and plain `pnpm check` skip
+`src/**/*.test.ts` and `extensions/**/*.test.ts` unless `--include-test-types`
+or `pnpm check:changed` is used; `scripts/pr prepare-gates` automatically adds
+`--include-test-types` when the PR changes test or test-helper files.
 
 Before the first `review-init`, run:
 

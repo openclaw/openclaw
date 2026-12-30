@@ -113,17 +113,17 @@ function serializePreparedMessageEvent(envelope: TranscriptMessageEnvelope, mess
   return `${JSON.stringify(envelope).slice(0, -1)},"message":${messageJson}}`;
 }
 
-function persistRequesterSettleRecovery(
+function persistRequesterRecovery(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
-  recovery: NonNullable<SessionPendingInputAppend["requesterSettleRecovery"]>,
+  recovery: NonNullable<SessionPendingInputAppend["requesterRecovery"]>,
 ): void {
   const { runId, originSourceJson } = recovery;
   const selected = readSessionEntryRow(database, scope.sessionKey);
   const entry = selected?.entry;
   if (
     entry?.sessionId !== scope.sessionId ||
-    entry.activeWriterRunId !== runId ||
+    (entry.activeWriterRunId !== runId && entry.lifecycleRunId !== runId) ||
     entry.lastRunId === runId ||
     restartResumeSkipReason(scope.sessionKey, entry)
   ) {
@@ -406,14 +406,19 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     scheduleProjectionReconcile?: boolean;
     onProjectionReconcileNeeded?: () => void;
     pathSelection?: TranscriptPathSelection;
+    assertFreshRecording?: (
+      database: OpenClawAgentDatabase,
+      scope: ResolvedTranscriptScope,
+      key: string,
+    ) => void;
   },
   turn?: TranscriptMessageTurnContext,
   deferMentionInvitations?: (commit: SessionMentionInvitationCommit) => void,
 ): TranscriptMessageCommit<TMessage> | undefined {
   const pending = resolveSessionPendingInputAppend(database, resolved, options.message);
   const consumePending = (input: SessionPendingInputAppend) => {
-    if (input.requesterSettleRecovery) {
-      persistRequesterSettleRecovery(database, resolved, input.requesterSettleRecovery);
+    if (input.requesterRecovery) {
+      persistRequesterRecovery(database, resolved, input.requesterRecovery);
     }
     consumeSessionPendingInput(database, input);
   };
@@ -499,6 +504,12 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     }
   }
 
+  if (!pending && idempotencyKey?.startsWith("rc1.") && idempotencyKey.endsWith(":user")) {
+    if (!projection?.assertFreshRecording) {
+      throw new Error("Recording admission requires the session writer.");
+    }
+    projection.assertFreshRecording(database, resolved, idempotencyKey);
+  }
   if (pending?.alreadyPromoted && !pending.stageRelocation) {
     const committed = readTranscriptMessageByEventId(database, resolved, pending.inputId);
     if (!committed) {

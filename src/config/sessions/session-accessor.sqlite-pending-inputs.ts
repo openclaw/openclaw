@@ -12,6 +12,7 @@ import {
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
+import { SESSION_CREATE_SOURCE_TOOL } from "../../sessions/input-provenance.js";
 import { AsyncContext } from "../../shared/async-context.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
@@ -349,7 +350,7 @@ export function readSessionInputCompletion(
 ): SessionInputCompletion | undefined {
   const actor = readSessionActorTransactionState(database, scope);
   let row = actor?.completions.get(scope.idempotencyKey);
-  if (!row && !actor?.completionsComplete) {
+  if (scope.idempotencyKey.startsWith("rc1.") || (!row && !actor?.completionsComplete)) {
     row = executeSqliteQueryTakeFirstSync(
       database.db,
       getSessionKysely(database.db)
@@ -362,6 +363,12 @@ export function readSessionInputCompletion(
   }
   if (!row) {
     return undefined;
+  }
+  if (
+    scope.idempotencyKey.startsWith("rc1.") &&
+    asOptionalRecord(JSON.parse(row.outcome_json))?.kind === "recording-refused"
+  ) {
+    throw new SessionPendingInputCustodyError("Recording admission is closed.");
   }
   // SAFETY: only writeSessionInputCompletion writes this feature-owned table with typed terminal outcomes.
   const outcome = JSON.parse(row.outcome_json) as AgentRunTerminalOutcome;
@@ -758,19 +765,21 @@ export function resolveSessionPendingInputAppend(
     row?.message_json ?? owner.messageJson,
     owner.redeliveredMedia,
   );
-  const requesterSettleRecovery =
+  const sourceTool =
+    input.provenance?.kind === "inter_session" ? input.provenance.sourceTool : undefined;
+  const requesterRecovery =
     row?.origin_source_json &&
-    row.run_id.startsWith("announce:requester-settle:") &&
     idempotencyKey === `${row.run_id}:user` &&
-    input.provenance?.kind === "inter_session" &&
-    input.provenance.sourceTool === "subagent_settle"
+    (sourceTool === "subagent_settle"
+      ? row.run_id.startsWith("announce:requester-settle:")
+      : sourceTool === "sessions_send" || sourceTool === SESSION_CREATE_SOURCE_TOOL)
       ? { runId: row.run_id, originSourceJson: row.origin_source_json }
       : undefined;
   return {
     inputId: transcriptInputId,
     message: input,
     alreadyPromoted: !row,
-    requesterSettleRecovery,
+    requesterRecovery,
     ...(row && owner.mentionInvitation ? { mentionInvitations: [owner.mentionInvitation] } : {}),
     ...(!row && stageRelocation ? { stageRelocation } : {}),
   };

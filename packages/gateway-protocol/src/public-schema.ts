@@ -496,6 +496,7 @@ export {
   ChatPredictParamsSchema,
   ChatPredictResultSchema,
   ChatPendingInputsOwnParamsSchema,
+  ChatRecordingRecoverParamsSchema,
   ChatPendingInputsDismissParamsSchema,
   ChatPendingInputsDismissResultSchema,
   ChatSteerNowParamsSchema,
