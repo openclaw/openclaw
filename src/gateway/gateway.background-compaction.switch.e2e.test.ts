@@ -209,7 +209,7 @@ it("has the previous model save notes and summarize a large chat it hands over",
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
-it.each(["known", "unknown"])(
+it.each(["known", "unknown", "added later"])(
   "asks the previous provider for a summary only on the account that served the chat (%s)",
   async (account) => {
     fx.contextWindow = 1_000_000;
@@ -219,19 +219,27 @@ it.each(["known", "unknown"])(
     await send(key, "Which provider is this?", 1_000);
     const provider = stored(key)!.modelProvider!;
     const agentDir = resolveAgentDir({}, "main");
-    for (const name of ["first", "work"]) {
-      upsertAuthProfile({
-        profileId: `${provider}:${name}`,
-        credential: { type: "api_key", provider, key: `key-${name}` },
-        agentDir,
-      });
+    const saveAccounts = () => {
+      for (const name of ["first", "work"]) {
+        upsertAuthProfile({
+          profileId: `${provider}:${name}`,
+          credential: { type: "api_key", provider, key: `key-${name}` },
+          agentDir,
+        });
+      }
+    };
+    if (account === "added later") {
+      await fillTasks(key, 300_000);
+      saveAccounts();
+    } else {
+      saveAccounts();
+      const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+      await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, () => ({
+        authProfileOverride: `${provider}:work`,
+        authProfileOverrideSource: "user" as const,
+      }));
+      await fillTasks(key, 300_000);
     }
-    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
-    await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, () => ({
-      authProfileOverride: `${provider}:work`,
-      authProfileOverrideSource: "user" as const,
-    }));
-    await fillTasks(key, 300_000);
     if (account === "unknown") {
       promptCacheKeepWarmState.served.clear();
     }
@@ -240,7 +248,7 @@ it.each(["known", "unknown"])(
     await send(key, "Asked on the new provider", account === "known" ? 20_000 : 300_000);
     expect(summaryKeys).toEqual(account === "known" ? ["key-work"] : []);
     expect(compactions(key)).toBe(account === "known" ? 1 : 0);
-    if (account === "unknown") {
+    if (account !== "known") {
       expect(missingTasks(answers.at(-1)!)).toEqual([]);
     }
   },
