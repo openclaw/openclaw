@@ -627,7 +627,7 @@ class GatewaySession(
     }
     val connection = readyConnection() ?: return
     if (!isLoopbackGatewayHost(connection.target.endpoint.host, allowEmulatorBridgeAlias = false)) {
-      connection.closeQuietly()
+      connection.cancelTransport()
     }
   }
 
@@ -1663,6 +1663,10 @@ class GatewaySession(
         if (socket == null && !socketCreationPending) closedDeferred.complete(Unit)
         socket
       }
+
+    fun cancelTransport() {
+      cancelSocket(synchronized(lifecycleLock) { socket })
+    }
 
     fun closeQuietly() {
       cancelSocket(retire())
