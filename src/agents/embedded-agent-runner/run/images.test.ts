@@ -796,6 +796,43 @@ describe("admitted media references", () => {
       release();
     }
   });
+  it("keeps a path-less staged managed URI on the Gateway reader", async () => {
+    const stateDir = await imageWorkspace({ "media/inbound/telegram-photo.png": undefined });
+    setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
+    const sandboxRoot = tempDirs.make("openclaw-native-image-staged-uri-");
+    const baseBridge = createHostSandboxFsBridge(sandboxRoot);
+    let sandboxReads = 0;
+    const bridge = {
+      ...baseBridge,
+      readFile: async (params: Parameters<typeof baseBridge.readFile>[0]) => {
+        sandboxReads++;
+        return baseBridge.readFile(params);
+      },
+    };
+    const release = registerAgentWorkspaceAccess(sandboxRoot, {
+      bridge,
+      prepareTurnAttachments: async () => undefined,
+    });
+    try {
+      const result = await loadImages({
+        prompt: "",
+        media: [
+          {
+            url: "media://inbound/telegram-photo.png",
+            staged: true,
+            contentType: "image/png",
+          },
+        ],
+        workspaceDir: sandboxRoot,
+        workspaceOnly: true,
+        sandbox: { root: sandboxRoot, bridge },
+      });
+      expect(result).toMatchObject({ images: [pngImage()], failedMediaCount: 0 });
+      expect(sandboxReads).toBe(0);
+    } finally {
+      release();
+    }
+  });
   it("hydrates Gateway remote-cache staged paths when the workspace binds turn attachment preparation", async () => {
     const configDir = tempDirs.make("openclaw-native-image-remote-cache-");
     setTestEnvValue("OPENCLAW_STATE_DIR", configDir);

@@ -228,7 +228,8 @@ async function loadMediaFromRef(
   attachment = false,
 ): Promise<WebMediaResult | null> {
   options.signal?.throwIfAborted();
-  const workspaceStaged = ref.staged === true && !path.isAbsolute(ref.resolved);
+  const workspaceStaged =
+    ref.type === "path" && ref.staged === true && !path.isAbsolute(ref.resolved);
   const gatewayAttachment =
     attachment &&
     !workspaceStaged &&
