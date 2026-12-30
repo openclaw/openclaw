@@ -1791,6 +1791,76 @@ describe("checkpoint inputs", () => {
     ]);
   });
 
+  it("keeps what a short reply answers", async () => {
+    const user = (content: string) => ({ role: "user", content, timestamp: 1 });
+    const says = (text: string, more: object[] = [], fields: object = {}) => ({
+      role: "assistant",
+      content: [{ type: "text", text }, ...more],
+      timestamp: 1,
+      ...fields,
+    });
+    const send = {
+      type: "toolCall",
+      id: "send",
+      name: "message",
+      arguments: { action: "send", message: "Wipe the disk?" },
+    };
+    const messages = [
+      user("x".repeat(300)),
+      says("Shall I put env=staging in each file?"),
+      user("Agreed, from now on."),
+      user("Next one."),
+      says("Delete the logs?"),
+      says("NO_REPLY"),
+      user("Yes"),
+      says("Use port 80?"),
+      says("Hidden note", [], { display: false }),
+      user("Sure"),
+      says("Use port 90?"),
+      user("y".repeat(201)),
+      says("Keep the backup?", [send]),
+      says("Sent."),
+      user("Go on"),
+    ] as AgentMessage[];
+    const entries = messages.map((message, index) => ({ id: `e${index}`, message }));
+
+    const collected = collectCheckpointMessages(
+      entries,
+      { messagesToSummarize: messages, turnPrefixMessages: [] },
+      (message) => entries.find((entry) => entry.message === message),
+    );
+
+    expect(collected.map(({ ref, answered }) => [ref, answered])).toEqual([
+      [1, undefined],
+      [3, "Shall I put env=staging in each file?"],
+      [4, undefined],
+      [7, "Delete the logs?"],
+      [10, "Use port 80?"],
+      [12, undefined],
+      [15, undefined],
+    ]);
+
+    const warm = async () => reply(checkpointText({ Constraints: "- env=staging [m:3]" }));
+    const quote =
+      "- env=staging [m:3]\n  > [m:3 User] Agreed, from now on.\n  >   (in reply to: Shall I put env=staging in each file?)\n";
+    const first = await run({ warm, messages: collected });
+    expect(first.summary).toContain(quote);
+    const second = await run({ warm, messages: [], previousSummary: first.summary });
+    expect(second.summary).toContain(quote);
+
+    const uncited = await run({
+      warm: async () => reply(checkpointText({})),
+      messages: ["Use port 80?", "Delete the logs?"].map((answered, index) => ({
+        ref: index + 1,
+        origin: "User",
+        text: "Yes",
+        answered,
+      })),
+    });
+    expect(uncited.summary).toContain("[m:1 User] Yes\n  (in reply to: Use port 80?)");
+    expect(uncited.summary).toContain("[m:2 User] Yes\n  (in reply to: Delete the logs?)");
+  });
+
   it("shortens every tool result before it stubs the oldest", () => {
     const ask = {
       id: "ask",
