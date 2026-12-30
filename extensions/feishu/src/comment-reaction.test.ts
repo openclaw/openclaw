@@ -80,7 +80,8 @@ describe("createCommentTypingReactionLifecycle", () => {
       const lifecycle = createTypingReactionLifecycle(cfg, "reply_1");
       await lifecycle.start();
       if (cleanup === "ambient") {
-        await cleanupAmbientReply(cfg);
+        expect.soft(await cleanupAmbientReply(cfg)).toBe(true);
+        expect.soft(request).toHaveBeenCalledTimes(2);
       }
       await lifecycle.cleanup();
       expect(request).toHaveBeenCalledTimes(2);
