@@ -632,22 +632,21 @@ internal fun ChatManagedImage(
   compact: Boolean = false,
   loadImage: suspend (String) -> GatewayLoadedImage?,
 ) {
-  var image by remember(artifactId) { mutableStateOf<ImageBitmap?>(null) }
+  val reloadPath = if (isInboundMediaSource(artifactId)) inboundMediaBasePath else null
+  var image by remember(artifactId, reloadPath) { mutableStateOf<ImageBitmap?>(null) }
   var failed by remember(artifactId) { mutableStateOf(false) }
   var retryGeneration by rememberSaveable(artifactId) { mutableStateOf(0) }
   val decodeDispatcher = LocalChatImageDecodeDispatcher.current
-  val reloadPath = if (isInboundMediaSource(artifactId)) inboundMediaBasePath else null
   var imageWidth by rememberSaveable(artifactId, reloadPath) { mutableIntStateOf(0) }
   var imageHeight by rememberSaveable(artifactId, reloadPath) { mutableIntStateOf(0) }
 
   LaunchedEffect(artifactId, resolverReady, retryGeneration, decodeDispatcher, reloadPath) {
+    if (image != null) return@LaunchedEffect
     if (!resolverReady) {
       failed = true
-      image = null
       return@LaunchedEffect
     }
     failed = false
-    image = null
     val loaded = runCatching { loadImage(artifactId) }.getOrNull()
     // A path change cancels the previous load; its late result must not replace the new image.
     currentCoroutineContext().ensureActive()
