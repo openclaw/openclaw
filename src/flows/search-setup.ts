@@ -571,27 +571,14 @@ export async function runSearchSetupFlow(
   }
 
   const search = config.tools?.web?.search;
-  const searchOff = search?.enabled === false;
-  const saveChoice = searchOff && !existingProvider;
-  const currentId = existingProvider ?? (codexRecommended ? undefined : defaultChoice);
-  const current = providerOptions.find((option) => option.id === currentId);
-  const status = saveChoice
-    ? "Your choice is saved, but web search is still off."
-    : searchOff
-      ? "Web search is still off."
-      : !current
-        ? "Your web search choice wasn’t saved."
-        : current.id !== choice &&
-          `Your web search provider is still ${current.label}${
-            providerIsReady(config, authStore, current)
-              ? "."
-              : `, but setup found no ${current.credentialLabel ?? "API key"} for it.`
-          }`;
+  const saveChoice = search?.enabled === false;
   await prompter.note(
     [
-      `No ${credentialLabel} entered, and setup found none. OpenClaw needs one to use ${entry.label} for web search.`,
-      ...(status ? [status] : []),
-      `Get your key at: ${entry.signupUrl}`,
+      `No ${credentialLabel} entered.`,
+      saveChoice
+        ? "Your choice is saved, but web search is still off."
+        : "Your web search provider setting wasn’t changed.",
+      `To add your ${credentialLabel} later, get it at: ${entry.signupUrl}`,
       `Then run: ${formatCliCommand("openclaw configure --section web")}`,
       "Docs: https://docs.openclaw.ai/tools/web",
     ].join("\n"),

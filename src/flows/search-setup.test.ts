@@ -222,54 +222,48 @@ const brave = {
 };
 type SearchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["search"];
 const withSearch = (search: SearchConfig): OpenClawConfig => ({ tools: { web: { search } } });
-const stillBrave = "Your web search provider is still Brave Search.";
-const notSaved = "Your web search choice wasn’t saved.";
-const braveNoKey =
-  "Your web search provider is still Brave Search, but setup found no Brave Search API key for it.";
-const stillOff = "Web search is still off.";
+const unchanged = "Your web search provider setting wasn’t changed.";
 const savedOff = "Your choice is saved, but web search is still off.";
 const grokOff: OpenClawConfig = {
   ...withSearch({ enabled: false, provider: "grok" }),
   plugins: { entries: { xai: { enabled: true } } },
 };
-const openaiModel = { agents: { defaults: { model: { primary: "openai/gpt-5.5" } } } };
 
-it.each<[string, OpenClawConfig, string | undefined, string[], OpenClawConfig?]>([
-  ["nothing set", {}, undefined, [notSaved]],
-  ["Codex recommended", openaiModel, "codex", [notSaved]],
-  ["another provider found by its key", {}, "brave", [stillBrave]],
-  ["another provider set", withSearch({ provider: "brave", enabled: true }), "brave", [stillBrave]],
+it.each<[string, OpenClawConfig, string, OpenClawConfig?]>([
+  ["nothing set", {}, unchanged],
   [
-    "another provider set without a key",
-    withSearch({ provider: "brave", enabled: true }),
-    undefined,
-    [braveNoKey],
+    "search built into the model, another provider's key found",
+    { agents: { defaults: { model: { primary: "anthropic/claude-haiku-5-5" } } } },
+    unchanged,
   ],
+  ["another provider set", withSearch({ provider: "brave", enabled: true }), unchanged],
   [
-    "unlisted provider set",
-    { ...openaiModel, ...withSearch({ provider: "openai" }) },
-    "codex",
-    [notSaved],
+    "same provider set, key under the model provider",
+    {
+      ...withSearch({ provider: "grok", enabled: true }),
+      models: { providers: { xai: { baseUrl: "https://api.x.ai/v1", apiKey: "key", models: [] } } },
+    },
+    unchanged,
   ],
-  ["same provider set", withSearch({ provider: "grok", enabled: true }), undefined, []],
-  ["search off", withSearch({ enabled: false }), undefined, [savedOff], grokOff],
+  ["search off", withSearch({ enabled: false }), savedOff, grokOff],
   [
     "search off, provider set",
     withSearch({ provider: "brave", enabled: false }),
-    undefined,
-    [stillOff],
+    savedOff,
+    grokOff,
   ],
 ])(
   "keeps web search usable when the key is left blank: %s",
-  async (_state, config, available, status, saved) => {
+  async (_state, config, status, saved) => {
     webSearchProviderMocks.resolvePluginWebSearchProviders.mockReturnValue([
       mockGrokProvider,
       brave,
-      ...(available === "codex" ? [mockCodexProvider] : []),
     ]);
     const env = {
       XAI_API_KEY: undefined,
-      BRAVE_API_KEY: available === "brave" ? "key" : undefined,
+      BRAVE_API_KEY: "key",
+      OPENCLAW_CONTAINER_HINT: undefined,
+      OPENCLAW_PROFILE: undefined,
     };
     await withEnvAsync(env, async () => {
       const original = structuredClone(config);
@@ -282,9 +276,9 @@ it.each<[string, OpenClawConfig, string | undefined, string[], OpenClawConfig?]>
         );
         expect(prompter.note).toHaveBeenLastCalledWith(
           [
-            "No xAI API key entered, and setup found none. OpenClaw needs one to use Grok for web search.",
-            ...status,
-            "Get your key at: https://x.ai/api",
+            "No xAI API key entered.",
+            status,
+            "To add your xAI API key later, get it at: https://x.ai/api",
             "Then run: openclaw configure --section web",
             "Docs: https://docs.openclaw.ai/tools/web",
           ].join("\n"),
