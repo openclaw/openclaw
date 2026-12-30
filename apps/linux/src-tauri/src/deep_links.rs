@@ -7,6 +7,7 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
     process::Command,
+    time::Instant,
 };
 use tauri::Url;
 
@@ -855,6 +856,19 @@ impl LegacyProfile {
 }
 
 #[cfg(target_os = "linux")]
+fn missing_default(
+    ids: &[glib::GStringPtr],
+    package: &str,
+    launcher: &PackageLauncher,
+    legacy: Option<&LegacyProfile>,
+) -> bool {
+    // The old profile's first choice is still ours with offline backups.
+    // A package ID alone cannot establish that ownership across a list.
+    matches!(ids, [first, ..] if legacy.is_some_and(|old| old.offline && old.id == first.as_str()))
+        || matches!(ids, [only] if only.as_str() == package && !matches!(launcher, PackageLauncher::Other))
+}
+
+#[cfg(target_os = "linux")]
 fn saved_registration(
     mime: &str,
     generated: &str,
@@ -1106,16 +1120,10 @@ fn saved_registration(
                     continue;
                 }
                 higher_default = true;
-                // An uninstalled package or the old shared Tauri profile
-                // can leave its ID in the user's file. Allow our own index
-                // fallback without assigning a default or repurposing that ID.
+                // Only fall back after checking the entire list for a
+                // working choice. Keep the file intact for returning apps.
                 if !offline_choice
-                    && rest.is_empty()
-                    && (legacy_profile
-                        .as_ref()
-                        .is_some_and(|old| old.offline && old.id == first.as_str())
-                        || (first.as_str() == package
-                            && !matches!(launcher, PackageLauncher::Other)))
+                    && missing_default(&ids, package, launcher, legacy_profile.as_ref())
                 {
                     others.retain(|id| *id != first.as_str());
                     continue;
@@ -1296,12 +1304,22 @@ fn saved_registration(
 }
 
 #[cfg(target_os = "linux")]
-fn xdg_default(mime: &str) -> Result<String, String> {
-    // The generic resolver recursively follows directory links. Bound its
-    // process group before panel startup. A timeout or a missing utility
-    // takes the same GIO path as any other unavailable XDG backend.
+fn xdg_default(mime: &str, deadline: Instant) -> Result<String, String> {
+    // Reserve two fifths for GIO and file lookup. The resolver gets
+    // two fifths and its process group one fifth to exit. GNU timeout
+    // interprets zero as unlimited, so never spawn after expiry.
+    let grace = deadline
+        .saturating_duration_since(Instant::now())
+        .as_secs_f64()
+        / 5.0;
+    if grace == 0.0 {
+        return Err("Desktop lookup budget exhausted".into());
+    }
     let output = Command::new("timeout")
-        .args(["-k", "1", "2", "xdg-mime", "query", "default", mime])
+        .arg("-k")
+        .arg(grace.to_string())
+        .arg((2.0 * grace).to_string())
+        .args(["xdg-mime", "query", "default", mime])
         .output()
         .map_err(|err| format!("xdg-mime query failed: {err}"))?;
     let id = std::str::from_utf8(&output.stdout)
@@ -1371,7 +1389,7 @@ fn legacy_test_target(path: &Path, binary: &OsStr, product: &str, mime: &str) ->
 
 #[cfg(target_os = "linux")]
 fn run_registration(
-    budget: std::time::Duration,
+    deadline: Instant,
     work: impl FnOnce(&dyn Fn() -> std::io::Result<()>) -> Result<(), Box<dyn std::error::Error>>
         + Send
         + 'static,
@@ -1385,7 +1403,7 @@ fn run_registration(
     let worker = std::thread::Builder::new().spawn(move || {
         let admitted = std::cell::OnceCell::new();
         work(&|| {
-            if *admitted.get_or_init(|| request.send(()).is_ok()) {
+            if *admitted.get_or_init(|| Instant::now() < deadline && request.send(()).is_ok()) {
                 Ok(())
             } else {
                 Err(std::io::Error::other("Desktop registration expired"))
@@ -1393,7 +1411,11 @@ fn run_registration(
         })
         .map_err(|error| error.to_string())
     })?;
-    if matches!(ready.recv_timeout(budget), Err(RecvTimeoutError::Timeout)) {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if matches!(
+        ready.recv_timeout(remaining),
+        Err(RecvTimeoutError::Timeout)
+    ) {
         return Err("Desktop lookup timed out. Link registration deferred.".into());
     }
     // No write was needed, or the first write was admitted in time.
@@ -1411,8 +1433,9 @@ pub(crate) fn register_linux(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let app = app.clone();
     let scheme = scheme.to_owned();
-    run_registration(std::time::Duration::from_secs(5), move |begin_write| {
-        register_handler(&app, &scheme, begin_write)
+    let deadline = Instant::now() + crate::operation_timeout("desktop.linux-link-lookup", 5_000);
+    run_registration(deadline, move |begin_write| {
+        register_handler(&app, &scheme, deadline, begin_write)
     })
 }
 
@@ -1420,6 +1443,7 @@ pub(crate) fn register_linux(
 fn register_handler(
     app: &tauri::AppHandle,
     scheme: &str,
+    deadline: Instant,
     begin_write: &dyn Fn() -> std::io::Result<()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gtk::gio::{prelude::AppInfoExt, AppInfo};
@@ -1429,8 +1453,8 @@ fn register_handler(
     // Tauri sets the default unconditionally. Its is_registered() cannot
     // distinguish an unassigned scheme from another app's selection.
     let mime = format!("x-scheme-handler/{scheme}");
-    let default =
-        xdg_default(&mime).inspect_err(|error| eprintln!("Deep-link lookup unavailable: {error}"));
+    let default = xdg_default(&mime, deadline)
+        .inspect_err(|error| eprintln!("Deep-link lookup unavailable: {error}"));
     // Older xdg-utils can miss a valid quoted Exec. GIO can skip a missing
     // AppImage that is still in the xdg-mime cache. Respect both lookups.
     let current = AppInfo::default_for_uri_scheme(scheme);
@@ -2117,6 +2141,30 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn offline_legacy_first_choice_allows_an_ordered_list_of_backups() {
+        let old = LegacyProfile {
+            id: "shared.desktop".into(),
+            offline: true,
+            live: false,
+            removal: None,
+        };
+        let recover = |list: &str, legacy| {
+            let entry = KeyFile::new();
+            let mime = "x-scheme-handler/openclaw-aot";
+            entry.set_value(DEFAULTS, mime, list);
+            let ids = entry.string_list(DEFAULTS, mime).unwrap();
+            missing_default(&ids, "package.desktop", &PackageLauncher::Missing, legacy)
+        };
+        let ordered = "shared.desktop;backup.desktop;other.desktop;";
+        assert!(recover(ordered, Some(&old)));
+        assert!(!recover(ordered, None));
+        assert!(!recover("backup.desktop;shared.desktop;", Some(&old)));
+        assert!(recover("package.desktop;", None));
+        assert!(!recover("package.desktop;backup.desktop;", Some(&old)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn isolated_selection_takes_precedence_over_a_legacy_removal() {
         let mut legacy = LegacyProfile {
             id: "shared.desktop".into(),
@@ -2228,21 +2276,24 @@ mod tests {
 
         let (release, ready) = channel();
         let (finished, worker) = channel();
-        let result = run_registration(Duration::from_millis(50), move |begin_write| {
-            ready.recv_timeout(Duration::from_secs(5))?;
-            finished.send(begin_write().is_err() && begin_write().is_err())?;
-            Ok(())
-        });
+        let result = run_registration(
+            Instant::now() + Duration::from_millis(50),
+            move |begin_write| {
+                ready.recv_timeout(Duration::from_secs(5))?;
+                finished.send(begin_write().is_err() && begin_write().is_err())?;
+                Ok(())
+            },
+        );
         assert!(result.unwrap_err().to_string().contains("timed out"));
         release.send(()).unwrap();
         assert!(worker.recv_timeout(Duration::from_secs(5)).unwrap());
-        run_registration(Duration::from_secs(5), |begin_write| {
+        run_registration(Instant::now() + Duration::from_secs(5), |begin_write| {
             begin_write()?;
             begin_write()?;
             Ok(())
         })
         .unwrap();
-        run_registration(Duration::from_secs(5), |_| Ok(())).unwrap();
+        run_registration(Instant::now() + Duration::from_secs(5), |_| Ok(())).unwrap();
     }
 
     #[cfg(target_os = "linux")]

@@ -48,6 +48,14 @@ moved it and links stopped working, put it back under its original filename,
 run it once, then move it and launch it again. Use a path without spaces if
 `xdg-open` cannot launch it.
 
+If link registration times out on a slow drive, allow more time at launch.
+For example, `OPENCLAW_TIMEOUTS='{"desktop.linux-link-lookup":15000}' openclaw-desktop`
+raises the lookup limit from 5 to 15 seconds. Use whole milliseconds from 1 to
+2147000000. The desktop app reads this value from its launch environment.
+`xdg-mime` gets 40% of the remaining time and another 20% to exit. The rest
+allows for GIO and file checks. After the limit, the app defers registration
+until the next launch. Writes already underway finish normally.
+
 The `.deb` does not add an APT repository, so install new versions yourself.
 Updating the app does not change an existing Gateway service.
 

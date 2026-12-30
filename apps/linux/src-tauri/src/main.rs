@@ -188,6 +188,20 @@ fn is_release_version(version: &str) -> bool {
     version != "0.1.0"
 }
 
+// Desktop startup can run without a configured Gateway. Use the existing
+// launch-time map and the same whole-millisecond range as the CLI.
+#[cfg(target_os = "linux")]
+fn operation_timeout(key: &str, fallback_ms: u64) -> Duration {
+    let ms = std::env::var("OPENCLAW_TIMEOUTS")
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|map| map.get(key)?.as_f64())
+        .filter(|ms| ms.fract() == 0.0 && (1.0..=2_147_000_000.0).contains(ms))
+        .map(|ms| ms as u64)
+        .unwrap_or(fallback_ms);
+    Duration::from_millis(ms)
+}
+
 fn deep_link_scheme() -> &'static str {
     if test_profile::enabled() {
         "openclaw-aot"

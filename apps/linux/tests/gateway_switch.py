@@ -683,17 +683,27 @@ class GatewaySwitchFixture(GatewayFixture):
         # A resolver trapped in cacheless discovery must not hold up the
         # panel. It can leave partial output before it stops responding.
         failed_query = unavailable.read_bytes()
-        unavailable.write_text(
-            '#!/bin/sh\ntouch "$HOME/installed/query-started"\necho stale.desktop\n'
-            'sleep 6\ntouch "$HOME/installed/query-finished"\n'
-        )
-        generated.unlink()
-        cache.unlink()
-        app = restart_for_registration()
-        expect_current_handler()
-        started = (installed / "query-started").exists()
-        if started != bool(shutil.which("timeout")) or (installed / "query-finished").exists() or preferences.exists():
-            raise RuntimeError("Startup did not bound the external resolver and keep GIO usable")
+        started = installed / "query-started"
+        finished = installed / "query-finished"
+        # With the shorter budget a one-second resolution must stop.
+        # The long budget lets a real child outlive the old fixed limit.
+        for ms, delay, completes in ((None, 6, False), (1000, 1, False), (10000, 2.5, True), (0, 1, True)):
+            if ms is not None:
+                os.environ["OPENCLAW_TIMEOUTS"] = json.dumps({"desktop.linux-link-lookup": ms})
+            started.unlink(missing_ok=True)
+            finished.unlink(missing_ok=True)
+            unavailable.write_text(
+                '#!/bin/sh\ntouch "$HOME/installed/query-started"\necho stale.desktop\n'
+                f'sleep {delay}\ntouch "$HOME/installed/query-finished"\nexit 3\n'
+            )
+            generated.unlink()
+            cache.unlink()
+            app = restart_for_registration()
+            expect_current_handler()
+            os.environ.pop("OPENCLAW_TIMEOUTS", None)
+            available = bool(shutil.which("timeout"))
+            if started.exists() != available or finished.exists() != (available and completes) or preferences.exists():
+                raise RuntimeError(f"Desktop lookup failed with a {ms!r} ms budget")
         unavailable.write_bytes(failed_query)
         os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
         cache.unlink(missing_ok=True)
