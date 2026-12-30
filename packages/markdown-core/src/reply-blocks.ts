@@ -225,6 +225,23 @@ export function assembleReplyBlocks(
   if (blocks !== source) {
     separators = replyBlockSeparators(blocks, remainingFromLast);
   }
+  return mergeReplyFragments(blocks, separators);
+}
+
+export function assembleReplyFences(parts: readonly string[]): readonly string[] {
+  if (!parts.some((part) => /[`~]$/.test(part))) {
+    return parts;
+  }
+  const separators = replyBlockSeparators(parts).map((separator, index) =>
+    /[`~]$/.test(parts[index - 1] ?? "") ? separator : "\n",
+  );
+  return mergeReplyFragments(parts, separators);
+}
+
+function mergeReplyFragments(
+  blocks: readonly string[],
+  separators: readonly string[],
+): readonly string[] {
   let assembled: string[] | undefined;
   let owner = 0;
   for (let index = 1; index < blocks.length; index++) {

@@ -519,6 +519,31 @@ describe("chat.history cursor catch-up", () => {
     },
   );
 
+  test("keeps the language on a split fence in ordinary saved replies", async () => {
+    const { context } = await createCursorSession(
+      [false, true].map((signed, index) =>
+        transcriptEvent(
+          "example-" + index,
+          index ? "example-0" : null,
+          "assistant",
+          ["~~~", "ts\nconst n = 1;\n~~~"].map((text) => ({
+            type: "text",
+            text,
+            textSignature: signed
+              ? JSON.stringify({ v: 1, phase: "final_answer", id: "code" })
+              : undefined,
+          })),
+        ),
+      ),
+    );
+    const history = await callChat<History>(context, "chat.history");
+    expect(history.ok).toBe(true);
+    expect(history.payload?.messages.map((row) => extractText(row))).toEqual([
+      "~~~ts\nconst n = 1;\n~~~",
+      "~~~ts\nconst n = 1;\n~~~",
+    ]);
+  });
+
   test.each([true, false])(
     "reopens held pre-call text as progress (async=%s)",
     async (asyncCall) => {

@@ -3,7 +3,10 @@ import {
   asOptionalObjectRecord as readObjectRecord,
   asOptionalRecord as readRecord,
 } from "@openclaw/normalization-core/record-coerce";
-import { assembleReplyBlocks } from "../../packages/markdown-core/src/reply-blocks.js";
+import {
+  assembleReplyBlocks,
+  assembleReplyFences,
+} from "../../packages/markdown-core/src/reply-blocks.js";
 import {
   assistantBlockPhase,
   inferSplitAnswerPhase,
@@ -30,7 +33,7 @@ export function sanitizeAssistantPhasedContentBlocks(
       entry && isAssistantTextContentType(entry.type) && assistantBlockPhase(inferFinal, entry)
     );
   });
-  if (!hasPhasedText) {
+  if (!hasPhasedText && content.length < 2) {
     return content;
   }
   const filtered: unknown[] = [];
@@ -39,7 +42,9 @@ export function sanitizeAssistantPhasedContentBlocks(
   const finishGroup = () => {
     if (parts.length > 1) {
       const start = filtered.length - parts.length;
-      for (const [offset, text] of assembleReplyBlocks(parts).entries()) {
+      const assembled =
+        openclawSplitAnswer === true ? assembleReplyBlocks(parts) : assembleReplyFences(parts);
+      for (const [offset, text] of assembled.entries()) {
         if (text !== parts[offset]) {
           filtered[start + offset] = { ...readObjectRecord(filtered[start + offset]), text };
           changed = true;
@@ -51,8 +56,9 @@ export function sanitizeAssistantPhasedContentBlocks(
   for (const block of content) {
     const entry = readObjectRecord(block);
     const isText = entry && isAssistantTextContentType(entry.type);
-    const selected = isText && assistantBlockPhase(inferFinal, entry) === "final_answer";
-    if (openclawSplitAnswer === true && selected && typeof entry.text === "string") {
+    const selected =
+      isText && (!hasPhasedText || assistantBlockPhase(inferFinal, entry) === "final_answer");
+    if (selected && typeof entry.text === "string") {
       parts.push(entry.text);
     } else if (parts.length) {
       finishGroup();

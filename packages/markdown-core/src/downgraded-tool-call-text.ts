@@ -191,19 +191,27 @@ export function stripBlockToolResults(
   if (!/\[Tool Result for ID/i.test(raw)) {
     return blocks;
   }
+  const spans: Array<{ start: number; end: number }> = [];
+  for (const match of raw.matchAll(TOOL_RESULT_HEADER)) {
+    if (match.index < (spans.at(-1)?.end ?? 0)) {
+      continue;
+    }
+    const headerEnd = match.index + match[0].length;
+    const payloadEnd = /^\s*[{["]/.test(raw.slice(headerEnd))
+      ? consumeJsonish(raw, headerEnd)
+      : null;
+    spans.push({ start: match.index, end: payloadEnd ?? headerEnd });
+  }
+  let spanIndex = 0;
   let rawOffset = 0;
   const gaps = blocks.map((block, index) => {
     const boundary = rawOffset;
     rawOffset += block.length;
-    const open = raw
-      .slice(Math.max(0, boundary - "[Tool Result for ID".length), boundary)
-      .lastIndexOf("[");
-    const position = Math.max(0, boundary - "[Tool Result for ID".length) + open;
-    return open >= 0 &&
-      boundary < position + "[Tool Result for ID".length &&
-      /^\[Tool Result for ID/i.test(raw.slice(position))
-      ? ""
-      : (separators[index] ?? "");
+    while ((spans[spanIndex]?.end ?? Infinity) <= boundary) {
+      spanIndex++;
+    }
+    const span = spans[spanIndex];
+    return span && boundary > span.start ? "" : (separators[index] ?? "");
   });
   const source = blocks.map((block, index) => (gaps[index] ?? "") + block).join("");
   const regions = findCodeRegions(source);

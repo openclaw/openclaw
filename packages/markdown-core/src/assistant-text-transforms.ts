@@ -276,7 +276,7 @@ export function stripAssistantInternalTraceLines(text: string, preserveClosers =
       }
     }
     cursor = offset + line.length;
-    const quoted = createQuotedStringScanner(line, 0);
+    const quoted = createQuotedStringScanner(line.replace(/(\p{L})'(?=\p{L})/gu, "$1 "), 0);
     let suffix = "";
     for (const close of line.matchAll(/<\s*\/\s*[^<>]+>/g)) {
       if (quoted(close.index) || isInsideCode(offset + close.index, regions)) {

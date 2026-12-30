@@ -1354,6 +1354,17 @@ it.each<{
   { text: "<final></final>", recover: true, delivered: [answer] },
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
+  ...["NO_REPLY", "Counter B."].map((reply) => ({
+    text: ['[Tool Result for ID lookup]\n{"output":"prefix\\', '"internal output"}', reply],
+    enforce: false,
+    recover: false,
+    delivered: reply === "NO_REPLY" ? [] : [reply],
+  })),
+  {
+    text: "<final>Counter B.\nTool result: couldn't read the file</final>\nOutside.",
+    recover: false,
+    delivered: ["Counter B."],
+  },
   {
     text: ['Tool result: {"content":"[Tool Result for ID old]"}', "Counter B."],
     enforce: false,
@@ -1564,6 +1575,7 @@ it.each<{
       "<final>Counter B.</final>",
     ],
     "Tool result: <think>\n<final>Counter B.</final>",
+    "<think>Checking.\nTool result: couldn't open file</think>\n<final>Counter B.</final>",
     "[TOOL_RESULT] output: couldn't read the file [/TOOL_RESULT]\n<final>Counter B.</final>",
     "Tool result: <output><think></output>\n<final>Counter B.</final>",
     "<final>Counter B.\nTool result: <think>quoted</think>\n</final>",
