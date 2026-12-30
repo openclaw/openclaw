@@ -253,6 +253,55 @@ describe("projectProviderError", () => {
     },
   );
 
+  it.each(
+    (["body", "data"] as const).flatMap((carrier) =>
+      [
+        { status: 503, diagnosticStatus: 503, expected: 75_000 },
+        { status: 503, diagnosticStatus: 429, expected: 2_000 },
+        { status: 429, diagnosticStatus: undefined, expected: 2_000 },
+      ].map((test) => Object.assign({ carrier }, test)),
+    ),
+  )(
+    "binds primary SDK response.$carrier to the active HTTP status ($status/$diagnosticStatus)",
+    ({ carrier, status, diagnosticStatus, expected }) => {
+      const message = "Provider temporarily unavailable";
+      const error = Object.assign(new Error(message), {
+        status: 503,
+        headers: { "retry-after": "2" },
+        response: {
+          status,
+          [carrier]: {
+            ...(diagnosticStatus !== undefined && { status: diagnosticStatus }),
+            error: {
+              message,
+              details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+            },
+          },
+        },
+      });
+      const projected = projectProviderError(error);
+      expect(projected.retryAfterMs).toBe(expected);
+      expect(projected.errorBody).toContain('"retryDelay":"75s"');
+    },
+  );
+
+  it("keeps timing from a separate primary body when the SDK response preview is stale", () => {
+    const message = "Provider temporarily unavailable";
+    const error = Object.assign(new Error(message), {
+      status: 503,
+      headers: { "retry-after": "2" },
+      errorBody: {
+        status: 503,
+        error: {
+          message,
+          details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+        },
+      },
+      response: { status: 429, data: { message } },
+    });
+    expect(projectProviderError(error).retryAfterMs).toBe(75_000);
+  });
+
   it("reserves room for retry timing after truncating a long SDK message", () => {
     const error = new APIError(
       429,

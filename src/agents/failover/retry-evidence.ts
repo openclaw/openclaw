@@ -16,6 +16,7 @@ import {
   retryEvidenceMessage,
   retryTimingText,
   withoutRejectedInput,
+  type ApiRejection,
 } from "../../../packages/ai/src/utils/provider-failure.js";
 import {
   formatZonedTimestamp,
@@ -187,7 +188,11 @@ function claudeResetSeconds(message: string | undefined, nowMs: number): number 
   return undefined;
 }
 
-function diagnosticRetryDelaySeconds(value: unknown, filter = retryTimingText) {
+function diagnosticRetryDelaySeconds(
+  value: unknown,
+  filter = retryTimingText,
+  excludePrimaryBody = false,
+) {
   if (typeof value === "string" && stripRetryTiming(value).endsWith(PROVIDER_TRUNCATION_SUFFIX)) {
     if (!value.includes('"retryDelay"')) {
       return undefined;
@@ -200,7 +205,7 @@ function diagnosticRetryDelaySeconds(value: unknown, filter = retryTimingText) {
     }
     return floor;
   }
-  return parseGoogleRetryDelaySeconds(value, filter);
+  return parseGoogleRetryDelaySeconds(value, filter, excludePrimaryBody);
 }
 
 function retryTextSeconds(raw: string | undefined, nowMs: number): number | undefined {
@@ -223,23 +228,41 @@ export function resolveRetryAfterMs(
   // rejection context, even when the caller already filtered the headline.
   const snapshot =
     errorBody && typeof errorBody === "object" ? projectDiagnosticValue(errorBody) : undefined;
-  const headline =
+  const sdkHeadline =
     snapshot &&
     typeof snapshot === "object" &&
     "message" in snapshot &&
     typeof snapshot.message === "string"
       ? snapshot.message
-      : message;
-  const selected = snapshot ? captureApiRejection(headline, snapshot).rejection : undefined;
+      : undefined;
+  const selected = snapshot
+    ? captureApiRejection(sdkHeadline ?? message, snapshot).rejection
+    : undefined;
   const filter = (text: string) => retryTimingText(text, selected);
+  const timing = providerTimingBody(snapshot);
+  const headline = timing.excludedPrimaryTiming ? sdkHeadline : message;
   const seconds =
     maxDefined(
       headers?.explicitSeconds,
-      retryTextSeconds(message && selected ? filter(message) : message, nowMs),
-      diagnosticRetryDelaySeconds(errorBody, filter),
-      nestedRetryInfoSeconds(providerTimingBody(snapshot).body),
+      retryTextSeconds(headline && selected ? filter(headline) : headline, nowMs),
+      diagnosticRetryDelaySeconds(errorBody, filter, timing.excludedPrimaryTiming),
+      nestedRetryInfoSeconds(timing.body),
     ) ?? headers?.resetSeconds;
   return seconds === undefined ? undefined : Math.ceil(seconds * 1000);
+}
+
+export function resolveProjectedRetryTextMs(
+  failure: ApiRejection | undefined,
+  fallbackMessage: () => string | undefined,
+  errorBody: string | undefined,
+  nowMs?: number,
+): number | undefined {
+  if (failure?.retryTimingResolved) {
+    return undefined;
+  }
+  return failure?.retryBodyExcluded
+    ? resolveRetryAfterMs(failure.retryDiagnostic, nowMs)
+    : resolveRetryAfterMs(fallbackMessage(), nowMs, errorBody);
 }
 
 export function readErrorRetrySignal(message: string, error: unknown, rawMessage = message) {
@@ -292,20 +315,21 @@ export function classifyRateLimitWindow(
   const failure = signal && readProviderFailure(signal, text);
   const resolved = failure?.retryTimingResolved;
   const raw = retryEvidenceMessage(text, failure);
-  const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(raw);
+  const timingText = failure?.retryBodyExcluded ? (failure.retryDiagnostic ?? "") : raw;
+  const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(timingText);
   const retryAfterMs = signal?.retryAfterMs;
   const retryAfterSeconds = resolved
     ? retryAfterMs === undefined
       ? undefined
       : retryAfterMs / 1000
-    : retryTextSeconds(raw, nowMs);
+    : retryTextSeconds(timingText, nowMs);
 
   if (retryAfterSeconds !== undefined) {
     return retryAfterSeconds > MAX_SHORT_WINDOW_RETRY_AFTER_SECONDS
       ? { kind: "long" }
       : { kind: "short", retryAfterSeconds };
   }
-  if (!resolved && RETRY_AFTER_VALUE_RE.test(raw) && !hasShortRateLimitUnit) {
+  if (!resolved && RETRY_AFTER_VALUE_RE.test(timingText) && !hasShortRateLimitUnit) {
     return { kind: "long" };
   }
   if (hasLongWindowRateLimitEvidence(raw)) {

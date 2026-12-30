@@ -1406,26 +1406,36 @@ describe("recoverEmbeddedRunAttempt", () => {
     });
   });
 
-  it.each([
-    { status: 503, projected: false, expected: 75_000 },
-    { status: 503, projected: true, expected: 75_000 },
-    { status: 429, projected: false, expected: 2_000 },
-    { status: 429, projected: true, expected: 2_000 },
-    { status: 429, projected: true, expected: 17_000, headlineDelay: "; retry after 17 seconds" },
-  ])(
-    "paces the primary SDK response.error (status $status, projected $projected, waits $expected ms)",
-    async ({ status, projected, expected, headlineDelay }) => {
+  it.each(
+    (["error", "body", "data"] as const).flatMap((carrier) =>
+      [
+        { status: 503, projected: false, expected: 75_000 },
+        { status: 503, projected: true, expected: 75_000 },
+        { status: 429, projected: false, expected: 2_000 },
+        { status: 429, projected: true, expected: 2_000 },
+        {
+          status: 429,
+          projected: true,
+          expected: 17_000,
+          headlineDelay: "; retry after 17 seconds",
+        },
+      ].map((test) => Object.assign({ carrier }, test)),
+    ),
+  )(
+    "paces primary SDK response.$carrier (status $status, projected $projected, waits $expected ms)",
+    async ({ carrier, status, projected, expected, headlineDelay }) => {
       const message = "Provider temporarily unavailable";
+      const diagnostic = {
+        status,
+        message,
+        details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+      };
       const error = Object.assign(new Error(message + (headlineDelay ?? "")), {
         status: 503,
         headers: { "retry-after": "2" },
         response: {
           status,
-          error: {
-            status,
-            message,
-            details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
-          },
+          [carrier]: carrier === "error" ? diagnostic : { error: diagnostic },
         },
       });
       const input = projected

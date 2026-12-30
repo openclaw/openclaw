@@ -136,6 +136,23 @@ describe("resolveRetryAfterMs", () => {
 });
 
 describe("classifyRateLimitWindow", () => {
+  it.each([
+    [503, "short"],
+    [429, "long"],
+  ])("uses active quota timing when the projection displays HTTP %i detail", (status, kind) => {
+    const error = Object.assign(new Error("429 status code (no body)"), {
+      status: 429,
+      response: {
+        status,
+        error: { status, message: "Too many requests", ...retryInfo("75s").error },
+      },
+    });
+    const projection = projectProviderError(error);
+    const signal = buildAssistantFailoverSignal(makeAssistantMessageFixture(projection));
+    expect(signal.message).toContain('"retryDelay":"75s"');
+    expect(classifyRateLimitWindow(signal, NOW_MS)).toEqual({ kind });
+  });
+
   it("uses the diagnostic text when resolved timing has no selected record", async () => {
     const error = await createProviderHttpError(
       new Response("Daily request limit reached", { status: 429 }),

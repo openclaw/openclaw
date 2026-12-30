@@ -363,21 +363,24 @@ export function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
 
 type FilterRetryText = (text: string) => string;
 
-export function providerErrorBody(error: unknown) {
+export function selectProviderErrorBody(error: unknown) {
   const response = ownDataValue(error, "response");
   const present = (value: unknown) =>
     typeof value === "string" && !value.trim() ? undefined : value;
-  return (
-    present(ownDataValue(error, "errorBody")) ??
-    present(ownDataValue(error, "body")) ??
-    present(ownDataValue(response, "body")) ??
-    present(ownDataValue(response, "data"))
-  );
+  const direct = present(ownDataValue(error, "errorBody")) ?? present(ownDataValue(error, "body"));
+  if (direct != null) {
+    return { body: direct, fromResponse: false };
+  }
+  return {
+    body: present(ownDataValue(response, "body")) ?? present(ownDataValue(response, "data")),
+    fromResponse: true,
+  };
 }
 
 export function parseGoogleRetryDelaySeconds(
   value: unknown,
   filterText?: FilterRetryText,
+  excludePrimaryBody = false,
 ): number | undefined {
   try {
     const delay = (candidate: unknown) =>
@@ -389,7 +392,9 @@ export function parseGoogleRetryDelaySeconds(
     if (typeof value === "string") {
       return delay(value);
     }
-    const body = providerErrorBody(value) ?? ownDataValue(value, "error");
+    const body = excludePrimaryBody
+      ? undefined
+      : (selectProviderErrorBody(value).body ?? ownDataValue(value, "error"));
     return maxDefined(
       delay(value),
       delay(ownDataValue(value, "message")),
@@ -406,12 +411,13 @@ export function resolveProviderErrorRetrySeconds(
   nowMs = Date.now(),
   filterText?: FilterRetryText,
   diagnosticSnapshot?: unknown,
+  excludePrimaryBody = false,
 ): number | undefined {
   try {
     const timing = parseRetryAfterErrorTiming(error, nowMs);
     const explicitSeconds = maxDefined(
       timing?.explicitSeconds,
-      parseGoogleRetryDelaySeconds(error, filterText),
+      parseGoogleRetryDelaySeconds(error, filterText, excludePrimaryBody),
       nestedRetryInfoSeconds(diagnosticSnapshot),
     );
     if (explicitSeconds !== undefined || timing?.resetSeconds === undefined) {
@@ -419,7 +425,7 @@ export function resolveProviderErrorRetrySeconds(
     }
     const textSources = [
       ownDataValue(error, "message"),
-      providerErrorBody(error),
+      excludePrimaryBody ? undefined : selectProviderErrorBody(error).body,
       ownDataValue(ownDataValue(error, "error"), "message"),
     ];
     return textSources.some((source) =>

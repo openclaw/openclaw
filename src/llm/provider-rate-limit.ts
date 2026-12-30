@@ -10,7 +10,7 @@ import { isRateLimitErrorMessage } from "../agents/failover/message-patterns.js"
 import {
   hasOrganizationTpmRateLimitEvidence,
   hasSharedRateLimitEvidence,
-  resolveRetryAfterMs,
+  resolveProjectedRetryTextMs,
 } from "../agents/failover/retry-evidence.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -501,9 +501,7 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   }
   const delay =
     message.retryAfterMs ??
-    (failure?.retryTimingResolved
-      ? undefined
-      : resolveRetryAfterMs(message.errorMessage, Date.now(), message.errorBody)) ??
+    resolveProjectedRetryTextMs(failure, () => message.errorMessage, message.errorBody) ??
     1_000;
   if (!Number.isFinite(delay) || (!sharedTpm && delay <= 60_000)) {
     return;

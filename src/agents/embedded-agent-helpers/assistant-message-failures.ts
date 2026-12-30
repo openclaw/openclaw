@@ -15,7 +15,7 @@ import {
   isRateLimitErrorMessage,
 } from "../failover/classify.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
-import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
+import { resolveProjectedRetryTextMs } from "../failover/retry-evidence.js";
 import { serviceFailures } from "../failover/service-failures.generated.js";
 import {
   extractFailoverClassificationDetails,
@@ -30,13 +30,12 @@ export function buildAssistantFailoverSignal(
   opts?: { provider?: string; nowMs?: number },
 ): FailoverSignal {
   const prepared = msg.errorMessage ? readProviderFailure(msg, msg.errorMessage) : undefined;
-  const textRetryAfterMs = prepared?.retryTimingResolved
-    ? undefined
-    : resolveRetryAfterMs(
-        prepared?.retryBodyExcluded ? prepared.retryDiagnostic : retryMessage(msg),
-        opts?.nowMs,
-        prepared?.retryBodyExcluded ? undefined : msg.errorBody,
-      );
+  const textRetryAfterMs = resolveProjectedRetryTextMs(
+    prepared,
+    () => retryMessage(msg),
+    msg.errorBody,
+    opts?.nowMs,
+  );
   const retryAfterMs =
     msg.retryAfterMs === null
       ? Infinity

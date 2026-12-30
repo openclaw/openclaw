@@ -590,6 +590,56 @@ it.each([
   },
 );
 
+it.each(
+  (["error", "body", "data"] as const).flatMap((carrier) =>
+    [
+      { status: 503, headline: "429 Too many requests", wait: 0 },
+      { status: 503, headline: "429 status code (no body)", wait: 0 },
+      { status: 429, headline: "429 Too many requests", wait: 75_000 },
+      { status: 503, headline: "429 Too many requests. Retry after 90 seconds", wait: 90_000 },
+    ].map((test) => Object.assign({ carrier }, test)),
+  ),
+)(
+  "admits the same account from the active projected response.$carrier ($status, $headline)",
+  async ({ carrier, status, headline, wait }) => {
+    const { message, providerStream, run } = createCompletionRuntime();
+    await run();
+    vi.useFakeTimers();
+    const options = {
+      apiKey: `synthetic-primary-admission-${carrier}-${status}-${wait}-${headline.length}`,
+      maxRetryDelayMs: 100_000,
+    };
+    const diagnostic = {
+      status,
+      message: "Too many requests",
+      details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+    };
+    const error = Object.assign(new Error(headline), {
+      status: 429,
+      response: { status, [carrier]: carrier === "error" ? diagnostic : { error: diagnostic } },
+    });
+    const decided = makeAgentAssistantMessage({ content: [], ...projectProviderError(error) });
+    expect(decided.retryAfterMs).toBe(status === 429 ? 75_000 : undefined);
+    expect(decided.errorBody).toContain('"retryDelay":"75s"');
+    providerStream.mockClear().mockImplementationOnce(() => responseStream(decided));
+    await expect(run(options)).resolves.toBe(decided);
+    const admitted = run(options);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect.soft(providerStream).toHaveBeenCalledTimes(wait ? 1 : 2);
+      if (wait) {
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        expect.soft(providerStream).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(1);
+        expect.soft(providerStream).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      await vi.advanceTimersByTimeAsync(150_001);
+    }
+    await expect(admitted).resolves.toEqual(message);
+  },
+);
+
 it("spends a targeted admission once and retires only the verified floor", async () => {
   const { model, message } = createCompletionRuntime();
   const options = { apiKey: "synthetic-targeted-key" };

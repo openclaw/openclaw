@@ -5,8 +5,8 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { ownDataValue } from "../internal/provider-attempt.js";
 import {
   httpTimingStatus,
-  providerErrorBody,
   resolveProviderErrorRetrySeconds,
+  selectProviderErrorBody,
 } from "../internal/retry-after.js";
 import {
   isRedactedDiagnosticJson,
@@ -139,16 +139,25 @@ function stringifyField(value: unknown, maxLength?: number): string | undefined 
 function projectionSource(snapshot: unknown) {
   const error = asOptionalRecord(snapshot);
   const response = asOptionalRecord(error?.response);
+  const responseError = asOptionalRecord(response?.error);
   const nestedError =
     asOptionalRecord(error?.error) ??
-    asOptionalRecord(response?.error) ??
+    responseError ??
     asOptionalRecord(asOptionalRecord(error?.payload)?.error);
-  const bodyValue = providerErrorBody(error) ?? nestedError;
-  return { error, response, nestedError, bodyValue };
+  const selected = selectProviderErrorBody(error);
+  const bodyValue = selected.body ?? nestedError;
+  const primaryFromResponse =
+    selected.body != null
+      ? selected.fromResponse
+      : responseError !== undefined && nestedError === responseError;
+  return { error, response, nestedError, bodyValue, primaryFromResponse };
 }
 
-export function providerTimingBody(snapshot: unknown) {
-  const { error, response, bodyValue } = projectionSource(snapshot);
+export function providerTimingBody(snapshot: unknown): {
+  body: unknown;
+  excludedPrimaryTiming?: true;
+} {
+  const { error, response, bodyValue, primaryFromResponse } = projectionSource(snapshot);
   const preview = asOptionalRecord(timingDetails(bodyValue));
   const body = preview ?? bodyValue ?? snapshot;
   const sdkCarriers = [
@@ -162,8 +171,7 @@ export function providerTimingBody(snapshot: unknown) {
   );
   const activeHttpStatus = httpTimingStatus(error) ?? httpTimingStatus(response);
   if (
-    bodyValue !== undefined &&
-    bodyValue === response?.error &&
+    primaryFromResponse &&
     activeHttpStatus !== undefined &&
     [response, preview, selectedAttempt ? undefined : record].some((carrier) => {
       const status = httpTimingStatus(carrier);
@@ -361,7 +369,7 @@ export function projectProviderError(
       return { ...replay, stopReason: signal?.aborted ? "aborted" : replay.stopReason };
     }
     let localSnapshot = projectDiagnosticValue(error);
-    const { body: timingBody, excludedPrimaryTiming } = providerTimingBody(localSnapshot);
+    const timing = providerTimingBody(localSnapshot);
     const ownedErrorCodes = new Set([
       LOCAL_SERVICE_ERROR_CODE,
       "openclaw.provider_headers_timeout",
@@ -405,7 +413,8 @@ export function projectProviderError(
           error,
           Date.now(),
           (text) => retryTimingText(text, failure.rejection),
-          timingBody,
+          timing.body,
+          timing.excludedPrimaryTiming,
         );
     if (ownedErrorCode) {
       projection.errorCode = ownedErrorCode;
@@ -427,7 +436,7 @@ export function projectProviderError(
           ? message
           : truncateField(message, limit - PROVIDER_TRUNCATION_SUFFIX.length)) + suffix;
     }
-    if (excludedPrimaryTiming) {
+    if (timing.excludedPrimaryTiming) {
       // Keep display diagnostics intact. Only the SDK headline can supply text timing.
       failure.retryBodyExcluded = true;
       failure.retryDiagnostic = redactDiagnosticText(
