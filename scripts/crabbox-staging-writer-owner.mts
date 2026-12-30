@@ -147,7 +147,7 @@ async function ownWriter() {
         : performance.now() >= cancelDeadline
           ? "SIGKILL"
           : "SIGTERM",
-      stopSignal === undefined ? child?.pid : signaledGroup,
+      signaledGroup,
     )
   ) {
     await delay(process.connected || cancelDeadline !== undefined ? 20 : 1_000);
