@@ -56,16 +56,21 @@ const unfenced = (chunks: string[], marker: string) =>
   chunks.flatMap((chunk) => chunk.split("\n").filter((line) => !line.startsWith(marker))).join("");
 
 describe("fenced block streaming", () => {
-  it.each(["```", "~~~"])(
-    "keeps the language on a split %s opener with recovery off",
-    async (marker) => {
+  it.each([
+    ["```", "ts", "const n = 1;"],
+    ["~~~", "ts", "const n = 1;"],
+    ["~~~", "xml", "<tool_call>{}</tool_call>"],
+  ])(
+    "keeps the language on a split %s opener with recovery off: %s",
+    async (marker, language, example) => {
       const { emit, subscription, chunks } = fenceHarness(true);
       const message = textAssistant("<final>\n" + marker);
-      message.content.push({ type: "text", text: "ts\nconst n = 1;\n" + marker + "\n</final>" });
+      const body = language + "\n" + example + "\n" + marker;
+      message.content.push({ type: "text", text: body + "\n</final>" });
       emit({ type: "message_start", message: { role: "assistant" } });
       emit({ type: "message_end", message });
       await subscription.waitForPendingEvents();
-      expect(chunks().join("").trim()).toBe(marker + "ts\nconst n = 1;\n" + marker);
+      expect(chunks().join("").trim()).toBe(marker + body);
     },
   );
 

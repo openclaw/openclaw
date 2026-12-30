@@ -23,8 +23,9 @@ const stripTools = (text: string, preserveUnclosed = false) =>
     preserveUnclosed,
   });
 
-export function beforeReasoningTags(source: string): string {
-  return source.includes("</") ? stripTools(source, true) : source;
+export function stripClosedToolPayloads(source: string): string {
+  const text = source.includes("</") ? stripTools(source, true) : source;
+  return text.includes("[/") ? stripLegacyBracketToolCallBlocks(text) : text;
 }
 
 const delivery = orderDeliveryStages<(text: string) => string>({
@@ -53,7 +54,10 @@ export function resolveReplyDisposition(
   enforceFinalTag: boolean,
 ): { disposition: "empty" | "silent" } | { disposition: "visible"; text: string } {
   const answer = source.includes("<")
-    ? stripReasoningTagsFromMarkdown(beforeReasoningTags(source), { mode: "strict", scope: "all" })
+    ? stripReasoningTagsFromMarkdown(stripClosedToolPayloads(source), {
+        mode: "strict",
+        scope: "all",
+      })
     : source;
   const text = filterDeliveryText(answer);
   const hasMarkup = text.includes("<");

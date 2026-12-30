@@ -1369,6 +1369,17 @@ it.each([
     delivered: ["Counter B."],
   },
   {
+    text: '[TOOL_RESULT] {"output":"<think>"} [/TOOL_RESULT]<final>Counter B.</final>',
+    recover: false,
+    delivered: ["Counter B."],
+  },
+  {
+    text: ["[Tool Result for ID lookup]\nHidden result", "Counter B."],
+    enforce: false,
+    recover: false,
+    delivered: ["Counter B."],
+  },
+  {
     text: "<think>I considered <tool_call>{}</think><final>Counter B.</final>",
     recover: false,
     delivered: ["Counter B."],

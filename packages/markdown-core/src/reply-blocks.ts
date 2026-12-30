@@ -1,4 +1,5 @@
 import { buildCodeSpanIndex } from "./code-spans.js";
+import { stripDowngradedToolCallText } from "./downgraded-tool-call-text.js";
 import {
   isMarkdownFenceOpener,
   scanFenceSpans,
@@ -72,12 +73,31 @@ export function splitTrailingFenceFragment(
   };
 }
 
+type ReplyBlockState = {
+  pendingTagFragment?: string;
+  pendingFenceFragment?: string;
+  fence?: FenceScanState;
+  inlineCode?: { open: boolean };
+  reasoningDepth?: number;
+};
+
+export function insideReplyBlock(state: ReplyBlockState): boolean {
+  return Boolean(
+    state.pendingFenceFragment ||
+    state.fence?.open ||
+    state.inlineCode?.open ||
+    state.reasoningDepth,
+  );
+}
+
+export function stripBlockResult(text: string): string {
+  return /\[Tool Result for ID/i.test(text)
+    ? stripDowngradedToolCallText(text, { preserveTrailingWhitespace: true })
+    : text;
+}
+
 export function replyBlockSeparator(
-  state: {
-    pendingTagFragment?: string;
-    pendingFenceFragment?: string;
-    fence?: FenceScanState;
-  },
+  state: ReplyBlockState,
   next: string,
   remaining?: () => string,
 ): string {
@@ -113,16 +133,24 @@ export function assembleReplyBlocks(
   let pendingTagFragment: string | undefined;
   let pendingFenceFragment: string | undefined;
   let code: ReturnType<typeof buildCodeSpanIndex> | undefined;
-  for (const [index, block] of blocks.entries()) {
+  for (const [index, raw] of blocks.entries()) {
+    const state = {
+      pendingTagFragment,
+      pendingFenceFragment,
+      fence: code?.fenceState,
+      inlineCode: code?.inlineState,
+    };
+    const block = insideReplyBlock(state) ? raw : stripBlockResult(raw);
+    if (block !== raw) {
+      assembled ??= blocks.slice();
+      assembled[index] = block;
+    }
     const separator =
       index > 0
-        ? replyBlockSeparator(
-            { pendingTagFragment, pendingFenceFragment, fence: code?.fenceState },
-            block,
-            () =>
-              remainingFromLast
-                ? [...blocks.slice(index, -1), remainingFromLast()].join("\n")
-                : blocks.slice(index).join("\n"),
+        ? replyBlockSeparator(state, block, () =>
+            remainingFromLast
+              ? [...blocks.slice(index, -1), remainingFromLast()].join("\n")
+              : blocks.slice(index).join("\n"),
           )
         : "";
     if (index > 0 && !separator) {

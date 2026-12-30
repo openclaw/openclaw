@@ -1,7 +1,11 @@
 import { stripAssistantInternalTraceLines } from "../../packages/markdown-core/src/assistant-text-transforms.js";
-import { replyBlockSeparator } from "../../packages/markdown-core/src/reply-blocks.js";
 import {
-  beforeReasoningTags,
+  insideReplyBlock,
+  replyBlockSeparator,
+  stripBlockResult,
+} from "../../packages/markdown-core/src/reply-blocks.js";
+import {
+  stripClosedToolPayloads,
   resolveReplyDisposition,
 } from "../../packages/markdown-core/src/reply-disposition.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
@@ -77,10 +81,9 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
       parts.push({ separator, index });
       rawText += part;
       const preparedStart = protocol.sourceText.length;
-      const source =
-        state.fence?.open || state.inlineCode?.open || state.reasoningDepth
-          ? part
-          : beforeReasoningTags(part);
+      const source = insideReplyBlock(state)
+        ? part
+        : stripClosedToolPayloads(stripBlockResult(part));
       protocol.consume(source, {
         final: final && options?.final !== false,
         textBlock: true,

@@ -92,9 +92,6 @@ export function inferSplitAnswerPhase(message: {
   if (message.openclawSplitAnswer !== true || !Array.isArray(message.content)) {
     return undefined;
   }
-  if (message.phase === "commentary") {
-    return "commentary";
-  }
   const hasFinal = message.content.some((value) => {
     const block = asOptionalRecord(value);
     return (
@@ -103,7 +100,7 @@ export function inferSplitAnswerPhase(message: {
       parseAssistantTextSignature(block)?.phase === "final_answer"
     );
   });
-  return hasFinal ? undefined : "final_answer";
+  return hasFinal ? undefined : message.phase === "commentary" ? "commentary" : "final_answer";
 }
 
 export function assistantBlockPhase(
