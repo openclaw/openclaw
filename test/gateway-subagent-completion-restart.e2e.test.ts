@@ -99,6 +99,9 @@ it
     let releasePreparation: (() => void) | undefined;
     let rootReceivedRecovery = false;
     let rootRecoveryRequests = 0;
+    let rootRequests = 0;
+    let settledRootRequests = 0;
+    let nestedReplies = 0;
     let rootReceivedChildError = false;
     let resumedChildRequests = 0;
     const reservation = await reserveTestPortListener({
@@ -152,11 +155,18 @@ it
               return;
             }
             if (text.includes("CUSTODY_ROOT_TASK")) {
-              const hasRecovery = text.includes(
-                "A running child resumes on its own only after a graceful restart.",
+              rootRequests++;
+              const lastResponse = input.findLastIndex(
+                (item) =>
+                  isRecord(item) &&
+                  (item.role === "assistant" ||
+                    item.type === "function_call" ||
+                    item.type === "function_call_output"),
               );
-              rootReceivedRecovery ||= hasRecovery;
-              if (hasRecovery && restarted) {
+              const currentInput = JSON.stringify(input.slice(lastResponse + 1));
+              const recovery = "A running child resumes on its own only after a graceful restart.";
+              rootReceivedRecovery ||= text.includes(recovery);
+              if (restarted && currentInput.includes(recovery)) {
                 rootRecoveryRequests++;
               }
               rootReceivedChildError ||= text.includes("Gateway stopped");
@@ -217,7 +227,18 @@ it
                 if (spawnedRequester) {
                   expect(capturedCompletionInputs).toHaveLength(1);
                 }
-                reply("HUB_RECEIVED_RESTART_COMPLETION");
+                if (
+                  checkSettleRecovery &&
+                  text.includes("HUB_RECEIVED_RESTART_COMPLETION") &&
+                  currentInput.includes("NESTED_CHILD_RECONCILED") &&
+                  !currentInput.includes("CAPTURED_CUSTODY_RESULT") &&
+                  !currentInput.includes(recovery)
+                ) {
+                  nestedReplies++;
+                  reply("HUB_RECEIVED_NESTED_COMPLETION");
+                } else {
+                  reply("HUB_RECEIVED_RESTART_COMPLETION");
+                }
               } else if (!childRunId) {
                 call("sessions_send", {
                   sessionKey: childKey,
@@ -972,6 +993,7 @@ it
             { timeout: 30_000 },
           );
         }
+        settledRootRequests = rootRequests;
         phase = "delivered receipt survives another restart";
         await instance.stopGateway();
         await client.stopAndWait();
@@ -1062,6 +1084,8 @@ it
       reservation.claim.release,
     );
     if (verifyRecoveryCount) {
+      expect(rootRequests).toBe(settledRootRequests);
+      expect(nestedReplies).toBeLessThanOrEqual(1);
       const drainedLogs = instance.logs();
       expect(drainedLogs).not.toContain("Restart resume discovery failed");
       expect(drainedLogs).not.toContain(
