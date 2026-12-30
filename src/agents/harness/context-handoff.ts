@@ -489,7 +489,6 @@ export function nextRequestView(params: {
 export type ModelSwitch = {
   /** The route that answered last. */
   previous: { provider: string; model: string; authProfileId?: string };
-  answeredAt: number;
 };
 
 /**
@@ -500,7 +499,7 @@ export type ModelSwitch = {
 export function readModelSwitch(
   recorded: readonly AgentMessage[],
   route: string,
-): ModelSwitch | undefined {
+): (ModelSwitch & { answeredAt: number }) | undefined {
   const answers = createReplayAnswerPredicate(recorded);
   const last = recorded.findLast(
     (message) => messageRoute(message) !== undefined && answers(message),

@@ -45,6 +45,7 @@ export async function prepareMemoryFlushAttempt(params: {
   storePath?: string;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   recoveryContextTokenBudget?: number;
+  onlyRoute?: boolean;
   sandboxToolPolicy?: SandboxToolPolicy;
   flushRunId: string;
   compactionCount: number;

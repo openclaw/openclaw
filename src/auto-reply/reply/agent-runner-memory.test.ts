@@ -433,23 +433,20 @@ describe("runMemoryFlushIfNeeded", () => {
   );
 
   it("saves a switched chat's notes on the previous model and account only", async () => {
-    const run = createTestFollowupRun({
-      authProfileId: "anthropic:work",
-      authProfileIdSource: "user",
-    });
-    await runDefaultMemoryFlush(createFlushSessionEntry(), {
-      cfg: {
-        agents: {
-          defaults: {
-            compaction: { memoryFlush: {} },
-            model: { primary: "anthropic/claude", fallbacks: ["openai/gpt-5.5"] },
-          },
-        },
-      },
-      followupRun: run,
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry();
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    const result = await runDefaultMemoryFlush(sessionEntry, {
+      storePath,
+      replyOperation: undefined,
+      followupRun: createTestFollowupRun({
+        authProfileId: "anthropic:work",
+        authProfileIdSource: "user",
+      }),
       recoveryContextTokenBudget: Number.POSITIVE_INFINITY,
       onlyRoute: true,
     });
+    expect(result.outcome).toBe("completed");
     expect(runWithModelFallbackMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ fallbacksOverride: [] }),
     );
