@@ -20,6 +20,7 @@ type RealtimeAudioQueueItem =
     }
   | {
       name: RealtimePlaybackMark;
+      onSent?: (sent: boolean) => void;
       type: "mark";
     };
 
@@ -122,11 +123,16 @@ export class RealtimeAudioPacer {
     }));
   }
 
-  sendMark(name: RealtimePlaybackMark): void {
+  getEstimatedCarrierBufferedMs(): number {
+    return Math.max(0, this.carrierAudioEndsAt - Date.now());
+  }
+
+  sendMark(name: RealtimePlaybackMark, onSent?: (sent: boolean) => void): void {
     if (this.closed || !name) {
+      onSent?.(false);
       return;
     }
-    this.queue.push({ type: "mark", name });
+    this.queue.push({ type: "mark", name, onSent });
     this.ensurePump();
   }
 
@@ -289,6 +295,9 @@ export class RealtimeAudioPacer {
       }
 
       const sent = item.type === "audio" ? this.sendAudioItem(item) : this.sendMarkItem(item.name);
+      if (item.type === "mark") {
+        item.onSent?.(sent);
+      }
       if (!sent) {
         this.resetQueue();
         this.queuedAudioBytes = 0;

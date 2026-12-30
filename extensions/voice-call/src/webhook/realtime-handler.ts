@@ -57,6 +57,10 @@ import {
   type RealtimeCallIdleState,
 } from "./realtime-call-session-control.js";
 import {
+  executeRealtimeEndCallTool,
+  type RealtimeEndCallDrainResult,
+} from "./realtime-end-call.js";
+import {
   appendTranscriptText,
   resolveFinalTranscriptText,
   limitPartialUserTranscript,
@@ -214,9 +218,11 @@ type RealtimeTelephonyBinding = {
   acknowledgeCarrierMark: (markName?: string) => void;
   sendDtmf: (digits: string) => Promise<void>;
   close: (cause?: RealtimeCallEndCause) => Promise<void>;
+  drainPlaybackBeforeEndCall: () => Promise<RealtimeEndCallDrainResult>;
   endCall: () => void;
   noteMediaActivity: () => void;
   playVoicemail?: (instructions: string) => Promise<void>;
+  resumeAfterEndCallDrain: () => void;
   retire: () => void;
 };
 
@@ -821,27 +827,34 @@ export class RealtimeCallHandler {
         ? providerConfig.interruptResponseOnInputAudio
         : undefined;
     let nativeConsultOwner: ActiveRealtimeVoiceBridge | undefined = undefined;
-    const { audioPacer, pendingMarkAcks, outboundGreeting, audioController, activity, hostSpeech } =
-      createRealtimeCallPlayback({
-        ws,
-        callRecord,
-        callSid,
-        adapter,
-        harness,
-        capabilities: capabilities ?? realtimeProvider.capabilities,
-        // Continuous providers greet on their own clock. Their silence must never
-        // claim the opening playback gate and mute the caller indefinitely.
-        initialGreetingInstructions,
-        hostOwnsOpening,
-        holdOpeningMaxMs: this.holdOpeningMaxMs,
-        idleHangupMs: this.config.idleHangupMs,
-        idleState,
-        getSession: () => nativeConsultOwner,
-        isClosed: () => sessionClosed,
-        closeForInactivity: () => {
-          void telephonyBinding.close("inactivity");
-        },
-      });
+    const {
+      audioPacer,
+      endCallDrain,
+      pendingMarkAcks,
+      outboundGreeting,
+      audioController,
+      activity,
+      hostSpeech,
+    } = createRealtimeCallPlayback({
+      ws,
+      callRecord,
+      callSid,
+      adapter,
+      harness,
+      capabilities: capabilities ?? realtimeProvider.capabilities,
+      // Continuous providers greet on their own clock. Their silence must never
+      // claim the opening playback gate and mute the caller indefinitely.
+      initialGreetingInstructions,
+      hostOwnsOpening,
+      holdOpeningMaxMs: this.holdOpeningMaxMs,
+      idleHangupMs: this.config.idleHangupMs,
+      idleState,
+      getSession: () => nativeConsultOwner,
+      isClosed: () => sessionClosed,
+      closeForInactivity: () => {
+        void telephonyBinding.close("inactivity");
+      },
+    });
     let sessionClosed = false;
     const userTranscriptOwner: UserTranscriptState = {};
     let transcriptStartedAt: Partial<Record<"user" | "assistant", number>> = {};
@@ -1464,6 +1477,7 @@ export class RealtimeCallHandler {
         }
       },
       close: (cause) => closeBinding(cause),
+      drainPlaybackBeforeEndCall: endCallDrain.drainPlaybackBeforeEndCall,
       endCall: () => {
         void closeBinding();
         if (ws.readyState === WebSocket.OPEN) {
@@ -1476,6 +1490,7 @@ export class RealtimeCallHandler {
         capabilities?.supportsPromptedSpeech === false
           ? undefined
           : (speechInstructions) => hostSpeech.speak(speechInstructions),
+      resumeAfterEndCallDrain: endCallDrain.resumeAfterEndCallDrain,
       retire: () => {
         void closeBinding();
       },
@@ -1588,48 +1603,16 @@ export class RealtimeCallHandler {
     delegation?: { signal?: AbortSignal },
   ): Promise<unknown> {
     if (name === REALTIME_VOICE_END_CALL_TOOL_NAME) {
-      const binding = this.activeTelephonyBindingsByCallId.get(callId);
-      if (!binding || binding.bridge !== bridge || !this.isActiveBridgeOwner(callId, bridge)) {
-        return undefined;
-      }
-
-      let result: { success: boolean; error?: string };
-      try {
-        result = await this.manager.endCall(callId);
-      } catch (error) {
-        result = { success: false, error: formatErrorMessage(error) };
-      }
-
-      if (
-        this.activeTelephonyBindingsByCallId.get(callId) !== binding ||
-        !this.isActiveBridgeOwner(callId, bridge)
-      ) {
-        return undefined;
-      }
-      if (!result.success) {
-        const detail = result.error?.trim() || "the telephony provider returned no reason";
-        const toolResult = {
-          error: `Could not end the current phone call: ${detail}. Tell the caller the call could not be ended and they can hang up or ask you to try again.`,
-        };
-        await bridge.submitToolResult(bridgeCallId, toolResult);
-        harness.emit({
-          type: "tool.error",
-          turnId,
-          callId: bridgeCallId,
-          payload: { name: REALTIME_VOICE_END_CALL_TOOL_NAME, result: toolResult },
-          final: true,
-        });
-        return undefined;
-      }
-
-      harness.emit({
-        type: "tool.result",
+      await executeRealtimeEndCallTool({
+        bridge,
+        bridgeCallId,
+        callId,
+        endCall: (id) => this.manager.endCall(id),
+        getActiveBinding: (id) => this.activeTelephonyBindingsByCallId.get(id),
+        harness,
+        isActiveBridgeOwner: (id, activeBridge) => this.isActiveBridgeOwner(id, activeBridge),
         turnId,
-        callId: bridgeCallId,
-        payload: { name: REALTIME_VOICE_END_CALL_TOOL_NAME, result: { success: true } },
-        final: true,
       });
-      binding.endCall();
       return undefined;
     }
     const handler = this.toolHandlers.get(name);

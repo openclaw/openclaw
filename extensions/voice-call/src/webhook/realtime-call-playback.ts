@@ -21,6 +21,7 @@ import {
   type RealtimeCallIdleState,
   type RealtimeCallCheckInDelivery,
 } from "./realtime-call-session-control.js";
+import { createRealtimeEndCallDrain } from "./realtime-end-call.js";
 import type { StreamFrameAdapter } from "./stream-frame-adapter.js";
 
 const MAX_REALTIME_WS_BUFFERED_BYTES = 1024 * 1024;
@@ -69,12 +70,18 @@ export function createRealtimeCallPlayback(params: {
     return checkBackpressure("after");
   };
   const pendingMarkAcks = new Map<string, () => void>();
+  const endCallDrain = createRealtimeEndCallDrain({
+    getEstimatedCarrierBufferedMs: () => audioPacer.getEstimatedCarrierBufferedMs(),
+    pendingMarkAcks,
+    sendMark: (name, onSent) => audioPacer.sendMark(name, onSent),
+  });
   const audioPacer = new RealtimeAudioPacer({
     getOutputAudioTargetMs: () => params.getSession()?.bridge.outputAudioTargetMs,
     onPlaybackReset: () => {
       pendingMarkAcks.clear();
       audioController.resetQuietOpening();
       hostSpeech.onPlaybackReset();
+      endCallDrain.onPlaybackReset();
     },
     onAudioSent: (audio) => {
       const audible = isAudible(audio);
@@ -307,7 +314,9 @@ export function createRealtimeCallPlayback(params: {
     callId,
     harness,
     isOpen: () => !params.isClosed() && ws.readyState === WebSocket.OPEN,
-    isBlocked: () => outboundGreeting.isBlocked() && !hostSpeech.isActive(),
+    // A pending end-call drain fences new model audio behind the terminal mark.
+    isBlocked: () =>
+      endCallDrain.isOutputFenced() || (outboundGreeting.isBlocked() && !hostSpeech.isActive()),
     isOpening: () => Boolean(initialGreetingInstructions) && !outboundGreeting.isBlocked(),
     // A short idle deadline must not hang up or replace an answer waiting
     // for the greeting to finish. Restart the clock when the gate opens.
@@ -379,6 +388,7 @@ export function createRealtimeCallPlayback(params: {
   });
   return {
     audioPacer,
+    endCallDrain,
     pendingMarkAcks,
     outboundGreeting,
     audioController,
