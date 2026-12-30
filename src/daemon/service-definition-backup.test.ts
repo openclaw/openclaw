@@ -7,11 +7,17 @@ import {
   runCliProcessChild,
   waitForCliProcessStderrMarker,
 } from "../cli/cli-process-child.test-helpers.js";
+import { sha256Hex } from "../infra/crypto-digest.js";
 import { restartLaunchAgent } from "./launchd-lifecycle.js";
 import { buildLaunchAgentPlist } from "./launchd-plist.js";
 import { readScheduledTaskCommand, resolveStartupEntryPaths } from "./schtasks-layout.js";
-import { restoreGatewayServiceDefinitionBackup } from "./service-definition-backup.js";
+import { setScheduledTaskXmlEnabled } from "./schtasks-xml-enabled.js";
+import {
+  captureGatewayServiceDefinitionBackup,
+  restoreGatewayServiceDefinitionBackup,
+} from "./service-definition-backup.js";
 import { fixture, native, readRetainedReceipt } from "./service-definition-backup.test-support.js";
+import { fingerprintGatewayServiceDefinition } from "./service-rebind.js";
 import {
   GatewayServiceDefinitionBackupReceiptSchema,
   publishServiceFile,
@@ -61,7 +67,6 @@ describe("service definition backup receipts", () => {
     async (bytes) => {
       const f = await fixture("win32");
       const replacement = `${f.sourcePath}.operator`;
-      // Allocate before publication can free the original inode for reuse.
       await fs.writeFile(replacement, f.original, { mode: 0o600 });
       const originalFile = await fs.stat(f.sourcePath);
       const operatorFile = await fs.stat(replacement);
@@ -307,6 +312,7 @@ describe("service definition backup receipts", () => {
         environmentValueSources: { OPERATOR_SETTING: "file" },
         definitionTransaction: f.capture.hooks,
       });
+      native.identity.mockClear();
       let receipt = await f.capture.finish();
       let loaded = await fs.readFile(f.sourcePath, "utf8");
       expect(loaded).toContain("EnvironmentFile=");
@@ -448,7 +454,6 @@ describe("service definition backup receipts", () => {
         })),
       );
       await f.install();
-      // v2026.10.2 stored numeric dev/ino in every retained service file state.
       const exactReceipt = await f.capture.finish();
       const serialized = JSON.stringify(exactReceipt, (key, value: unknown) => {
         if ((key === "dev" || key === "ino") && typeof value === "string") {
@@ -491,7 +496,6 @@ describe("service definition backup receipts", () => {
         expect(await fs.readFile(original.file)).toEqual(original.contents);
         const mode = (await fs.stat(original.file)).mode & 0o777;
         if (platform === "win32") {
-          // Windows chmod represents writability; service receipts do not retain DACLs.
           expect(mode).toBe(original.mode);
           expect(mode & 0o200).toBe(0o200);
           await fs.access(original.file, fs.constants.R_OK | fs.constants.W_OK);
@@ -547,6 +551,31 @@ describe("service definition backup receipts", () => {
     },
   );
 
+  it("restores after Task Scheduler exports the update's own disable in schema order", async () => {
+    let enabled = true;
+    const exported = (xml: string) =>
+      xml.replace(/<Settings>[\s\S]*?<\/Settings>/u, (settings) =>
+        settings
+          .replace(/\s*<Enabled>(?:true|false)<\/Enabled>/u, "")
+          .replace(
+            "</StopIfGoingOnBatteries>",
+            enabled
+              ? "</StopIfGoingOnBatteries>"
+              : "</StopIfGoingOnBatteries>\n    <Enabled>false</Enabled>",
+          ),
+      );
+    const f = await fixture("win32", false, undefined, undefined, exported);
+    await f.install();
+    const receipt = await f.capture.finish();
+    expect(receipt.task?.afterPolicySha256).toBe(
+      sha256Hex(setScheduledTaskXmlEnabled(exported(f.task()), false)),
+    );
+    enabled = false;
+    await restoreGatewayServiceDefinitionBackup({ ...f, receipt });
+    expect(await fs.readFile(f.sourcePath)).toEqual(f.original);
+    expect(f.task()).toContain("<Count>0</Count>");
+  });
+
   it.each([
     { platform: "linux", dropIn: false },
     { platform: "darwin", dropIn: false },
@@ -573,6 +602,27 @@ describe("service definition backup receipts", () => {
       if (dropIn) {
         expect(await fs.readFile(target, "utf8")).toContain("Nice=7");
       }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "guards a symlinked drop-in by its target without changing it",
+    async () => {
+      const f = await fixture("linux");
+      const link = `${f.sourcePath}.d/ssh-agent.conf`;
+      const target = path.join(path.dirname(f.sourcePath), "store.conf");
+      await fs.mkdir(path.dirname(link), { mode: 0o700 });
+      await fs.writeFile(target, "[Service]\nNice=7\n", { mode: 0o444 });
+      await fs.symlink(target, link);
+      f.command.definitionPaths!.push(link);
+      const capture = await captureGatewayServiceDefinitionBackup(f);
+      await capture.hooks.beforeWrite();
+      const fingerprint = await fingerprintGatewayServiceDefinition(f.command);
+      await fs.rm(link);
+      await fs.writeFile(link, "[Service]\nNice=9\n", { mode: 0o600 });
+      await expect(capture.hooks.beforeWrite()).rejects.toThrow("Service definition changed");
+      expect(await fingerprintGatewayServiceDefinition(f.command)).not.toBe(fingerprint);
+      expect(await fs.readFile(target, "utf8")).toContain("Nice=7");
     },
   );
 

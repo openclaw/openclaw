@@ -1,4 +1,3 @@
-// Registered Doctor diagnostics explain ACP/native model selection without proposing repairs.
 import { describe, expect, it } from "vitest";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";

@@ -170,7 +170,6 @@ describePosix("native auto-merge recovery", () => {
     const accepted = receipt(f);
     const original = f.record();
     const captures = f.captures();
-    // A collaborator can rewrite the head; retirement does not require ancestry.
     const selected = f.commit(f.tree("collaborator replacement\n"), [f.base]);
     update(f, { observations: settled }, { headRefOid: selected, autoMergeRequest: null });
     expectStatus(f.cancel(accepted, selected));
@@ -231,7 +230,6 @@ describePosix("native auto-merge recovery", () => {
       expectStatus(f.run(true), acknowledged ? 0 : 1);
       const attempt = receipt(f);
       if (!acknowledged) {
-        // The failed request drained, so the supervisor already released its lock.
         expect(f.recover()).toBe(false);
       }
       if (absent) {

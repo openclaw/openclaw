@@ -23,8 +23,6 @@ type NodeVersionPrefix = {
   version: string;
 };
 
-// Group 1 is the version directory. Group 2 is the version name inside it.
-// fnm publishes both ~/.fnm and ~/.local/share/fnm (and the macOS Application Support root).
 const VERSION_PREFIXES: Array<{
   manager: NodeVersionPrefix["manager"];
   re: RegExp;
@@ -55,7 +53,6 @@ const VERSION_PREFIXES: Array<{
   },
 ];
 
-/** Version directory of an nvm, fnm, Volta, asdf, mise, nodenv, or nodebrew path. */
 function resolveNodeVersionPrefix(filePath: string | undefined): NodeVersionPrefix | undefined {
   if (!filePath) {
     return undefined;
@@ -92,7 +89,6 @@ function formatGatewayNodePrefixSkew(
   return `Gateway Node ${node.version} (${node.root}) does not own this install (${installed.version} at ${installed.root}). Removing the install's Node version stops the gateway before OpenClaw can start.`;
 }
 
-/** Startup warning when the running Node and this package sit under different version directories. */
 function describeGatewayNodePrefixSkew(params: {
   nodePath: string;
   packageRoot: string;
@@ -106,19 +102,11 @@ function describeGatewayNodePrefixSkew(params: {
 }
 
 type GatewayNodeVersionRepair = {
-  /** True when the planned Node binary sits in the install's version directory. */
   resolvesSplit: boolean;
-  /** What Doctor keeps. Empty when the plan already selects the install's Node. */
   remains: string;
-  /** Managed-unit advice, including the command that addresses the finding. */
   action: string;
 };
 
-/**
- * Advice follows the install plan. A supported recorded Node and an explicit
- * runtime pin stay put, so Doctor reinstalls that same Node unless the plan
- * already selects the version that holds the package.
- */
 export function describeGatewayNodeVersionRepair(params: {
   code: string;
   entrypointPath?: string;
@@ -182,7 +170,6 @@ export function describeGatewayNodeVersionRepair(params: {
   };
 }
 
-/** Startup warning plus the repair that matches a retained or pinned service Node. */
 export function formatGatewayNodePrefixStartupWarning(params: {
   nodePath: string;
   packageRoot: string;
@@ -203,11 +190,6 @@ function formatInspectionError(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "unknown filesystem error";
 }
 
-/**
- * The service Node binary can survive after the version that holds the package is removed.
- * That is not a missing runtime: argv[0] still exists, so install-time Node replacement never runs.
- * Unreadable version directories stay inside this audit so Doctor and gateway status keep their other findings.
- */
 export async function auditGatewayNodeVersionChange(params: {
   nodePath: string | undefined;
   entrypointPath: string | undefined;

@@ -8,7 +8,13 @@ import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
 import type { FollowupRun } from "./queue/types.js";
 
-/** Internal continuations reuse the transcript, not the source turn's admission. */
+export function isAutomaticTranscriptFollowup(run: FollowupRun): boolean {
+  return (
+    run.run.inputProvenance?.kind === "internal_system" &&
+    run.run.suppressNextUserMessagePersistence === true
+  );
+}
+
 export function buildTranscriptFollowupRun(
   base: FollowupRun,
   params: { prompt: string; sourceTool: string; expiredSkillAuthoringMessage: string },
@@ -28,6 +34,7 @@ export function buildTranscriptFollowupRun(
     enqueuedAt: Date.now(),
     transcriptPrompt: undefined,
     userTurnTranscriptRecorder: undefined,
+    createPersonalCronEditor: undefined,
     sourceTurnId: undefined,
     currentInboundContext: undefined,
     images: undefined,
@@ -54,10 +61,6 @@ export function buildTranscriptFollowupRun(
   };
 }
 
-/**
- * The source grant cannot authorize a replacement turn. Keep a personal-only
- * expired grant so Workshop cannot fall back to wider workspace authoring.
- */
 export function expireSkillLibraryAuthoring(
   grant: FollowupRun["run"]["skillLibraryAuthoring"],
   message: string,
@@ -67,6 +70,7 @@ export function expireSkillLibraryAuthoring(
       target: "personal",
       defaultTarget: "personal",
       multipleProfiles: grant.multipleProfiles,
+      expired: true,
       bind: () => {},
       invoke: async () => {
         throw new SkillLibraryError("AUTHORITY_EXPIRED", message);

@@ -6,7 +6,7 @@ import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../../process/gateway-work-admission.js";
-import { gatewayRequest } from "../request-frame.test-support.js";
+import { gatewayHandlerRequest, gatewayRequest } from "../request-frame.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { restartHandlers } from "./restart.js";
@@ -42,9 +42,11 @@ async function invokeHandler(
 ) {
   const respond = vi.fn();
   const handler = expectDefined(restartHandlers[method], "restart handler");
-  await handler({ respond, params, sessionMutationCommitGuard } as unknown as Parameters<
-    typeof handler
-  >[0]);
+  await handler({
+    ...gatewayHandlerRequest(method, params),
+    respond,
+    sessionMutationCommitGuard,
+  } as unknown as Parameters<typeof handler>[0]);
   return respond;
 }
 
@@ -103,6 +105,28 @@ describe("gateway restart handlers", () => {
 
   afterEach(() => {
     resetGatewayWorkAdmission();
+  });
+
+  it("keeps the Gateway serving when a tagged update cannot relaunch Node", async () => {
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
+    vi.stubGlobal(
+      "process",
+      Object.create(process, {
+        argv0: { value: process.execPath + ".missing" },
+      }),
+    );
+    try {
+      const respond = await invokeRestartRequestThroughGateway({ reason: "update.run" });
+      expectNoRestart();
+      expect(respond).toHaveBeenCalledWith(true, {
+        ok: false,
+        message:
+          "The Gateway launcher's Node.js is missing or can't run OpenClaw. Restart the Gateway with a supported Node.js installation to finish the update.",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("refuses stale authority before targeted restart effects", async () => {

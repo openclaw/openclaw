@@ -12,7 +12,10 @@ import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-
 import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-completion.js";
 import type { ChannelDeliveryInfo } from "./types.js";
 
-type DirectPendingFinalCustody = Pick<ChannelDeliveryInfo, "bindPendingFinalDelivery"> & {
+type DirectPendingFinalCustody = Pick<
+  ChannelDeliveryInfo,
+  "bindPendingFinalDelivery" | "onPlatformSendRejected"
+> & {
   assertPlatformSendAuthorized: () => void;
   onPlatformSendDispatch: () => Promise<void>;
   release: () => void;
@@ -38,17 +41,6 @@ export function resolvePendingFinalCompletion(payload: ReplyPayload) {
   return identity ? { kind: "pending-final" as const, ...identity } : undefined;
 }
 
-const activeDeliveries = new Set<NonNullable<ReturnType<typeof resolvePendingFinalCompletion>>>();
-
-export function hasActiveDirectPendingFinalDelivery(sessionId: string, intentId: string): boolean {
-  for (const completion of activeDeliveries) {
-    if (completion.sessionId === sessionId && completion.intentId === intentId) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export async function createDirectPendingFinalCustody(
   payload: ReplyPayload,
   fallbackStorePath?: string,
@@ -71,20 +63,22 @@ export async function createDirectPendingFinalCustody(
         ...(authority ? { sessionWriterDeliveryAuthority: authority } : {}),
       }),
     assertPlatformSendAuthorized: () => assertSessionWriterDeliveryAuthorized(authority),
-    release: () => {
-      if (completion) {
-        activeDeliveries.delete(completion);
+    release,
+    onPlatformSendRejected: async () => {
+      const admitted = await admission?.then(
+        () => true,
+        () => false,
+      );
+      if (completion && admitted) {
+        await settlePendingFinalDelivery(completion, "prepared", ["unknown"]);
+        admission = undefined;
       }
-      release();
     },
     onPlatformSendDispatch: async () => {
-      // One logical delivery retains custody across all of its physical posts.
       await (admission ??= (async () => {
         if (!completion) {
           return;
         }
-        // Keep crash-safe debt, but defer its notice until this live send settles.
-        activeDeliveries.add(completion);
         const result = await settlePendingFinalDelivery(completion, "unknown", [
           "prepared",
           "queued",
@@ -107,5 +101,6 @@ export function toCoreManagedDeliveryInfo(info: ChannelDeliveryInfo, payload: Re
       ? {}
       : { assistantMessageIndex: info.assistantMessageIndex }),
     ...(blockSource ? { blockSourceRange: blockSource.sourceRange } : {}),
+    ...(info.adoptProgressDraft ? { adoptProgressDraft: info.adoptProgressDraft } : {}),
   };
 }

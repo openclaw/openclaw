@@ -1,4 +1,3 @@
-/** Tests reply payload sending through wired plugin hook flows. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {

@@ -10,14 +10,14 @@ import {
   setNativeGatewayTestState,
 } from "../../../test-helpers/native-gateways.ts";
 import "./chat-detail-panel.tsx";
-// Ownership tests start with preview code ready; chat-html-preview-loading.test.tsx covers cold imports.
 import "./chat-html-preview-element.tsx";
 import { restorePropertyDescriptor } from "../../../test-helpers/property-descriptor.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { setFileDraft } from "./chat-file-drafts.ts";
 import type { ChatHtmlPreviewElement } from "./chat-html-preview-element.tsx";
 import { resolveAssistantAttachmentAvailability } from "./chat-message-attachment-availability.ts";
-import type { SidebarContent } from "./chat-sidebar-content-types.ts";
+import type { ChatDetailPanelContent, SidebarContent } from "./chat-sidebar-content-types.ts";
+import type { ChatDetailPanelProps } from "./chat-sidebar-view-types.ts";
 import { createChatSidebarContainer } from "./chat-sidebar.test-support.ts";
 import type { FileEditorViewHandle } from "./file-editor-view.ts";
 
@@ -44,17 +44,26 @@ vi.mock("./file-editor-view.ts", () => ({
   },
 }));
 
-type DetailPanel = HTMLElement & {
-  content: unknown;
-  basePath?: string;
-  execNode: string | null;
-  updateComplete: Promise<unknown>;
-  onOpenWorkspaceFile?: (target: { path: string; line?: number | null }) => void;
-  onOpenSessionLink?: (target: { sessionKey: string; agentId: string }) => void;
-  onOpenImage?: (item: { src: string; title: string }) => void;
-  embedSandboxMode: "trusted";
-  canvasPluginSurfaceUrl: string;
-};
+async function mountPanel(
+  content: ChatDetailPanelContent,
+  props: Partial<ChatDetailPanelProps> = {},
+) {
+  const panel = document.createElement("openclaw-chat-detail-panel");
+  Object.assign(panel, props);
+  panel.content = content;
+  container.append(panel);
+  await panel.updateComplete;
+  return panel;
+}
+
+function activateLink(link: HTMLAnchorElement | null, action: "click" | "Enter") {
+  const event =
+    action === "click"
+      ? new MouseEvent("click", { bubbles: true, button: 0, cancelable: true })
+      : new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  link?.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+}
 
 let container: HTMLElement;
 beforeEach(() => {
@@ -100,17 +109,16 @@ describe("file sidebar editor locality", () => {
 
   it("removes editor controls when the native gateway switches to remote", async () => {
     setNativeGatewayTestState("local");
-    const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-    Object.assign(panel, { filePresentation: "mobile" });
-    panel.content = {
-      kind: "file",
-      path: "src/example.ts",
-      name: "example.ts",
-      root: "/workspace",
-      content: "const answer = 42;",
-    };
-    container.append(panel);
-    await panel.updateComplete;
+    const panel = await mountPanel(
+      {
+        kind: "file",
+        path: "src/example.ts",
+        name: "example.ts",
+        root: "/workspace",
+        content: "const answer = 42;",
+      },
+      { filePresentation: "mobile" },
+    );
     expect(panel.querySelector('[aria-label="Open in editor"]')).not.toBeNull();
     expect(panel.querySelectorAll(".sidebar-file-view__editor-item")).toHaveLength(4);
     expect(panel.querySelector(".sidebar-file-view__editor")).not.toBeNull();
@@ -128,15 +136,15 @@ describe("markdown sidebar", () => {
     const source = ["Intro", "", "```ts", "const x = 1;", "```", "", "**literal after**"].join(
       "\n",
     );
-    const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-    Object.assign(panel, { filePresentation: "mobile" });
+    const panel = document.createElement("openclaw-chat-detail-panel");
+    panel.filePresentation = "mobile";
     panel.content = { kind: "markdown", content: "Rendered summary", rawText: source };
     container.append(panel);
     const schedule = vi.spyOn(globalThis, "setTimeout");
     try {
       await panel.updateComplete;
       const rawButton = Array.from(panel.querySelectorAll<HTMLButtonElement>("button")).find(
-        (button) => button.textContent?.trim() === "View Raw Text",
+        (button) => button.textContent?.trim() === "View raw text",
       );
       expect(rawButton).toBeDefined();
       rawButton!.click();
@@ -155,7 +163,7 @@ describe("markdown sidebar", () => {
       const writeText = vi.fn().mockResolvedValue(undefined);
       vi.stubGlobal("navigator", { clipboard: { writeText } });
       copyButton!.click();
-      await vi.waitFor(() => expect(copyButton!.getAttribute("aria-label")).toBe("Copied!"));
+      await vi.waitFor(() => expect(copyButton!.getAttribute("aria-label")).toBe("Copied"));
       expect(writeText).toHaveBeenCalledOnce();
 
       expect.soft(reader?.querySelectorAll("pre code")).toHaveLength(1);
@@ -171,7 +179,7 @@ describe("markdown sidebar", () => {
       expect(panel.querySelector(".sidebar-markdown-reader h2")?.textContent).toBe("Fresh preview");
       expect(
         panel.querySelector(".sidebar-markdown-shell__toolbar button")?.textContent?.trim(),
-      ).toBe("View Raw Text");
+      ).toBe("View raw text");
     } finally {
       for (const [index, [, delay]] of schedule.mock.calls.entries()) {
         if (delay === 1_500) {
@@ -186,17 +194,15 @@ describe("markdown sidebar", () => {
   it.each([undefined, "agent:research:report"])(
     "opens workspace files from markdown previews owned by %s",
     async (sessionKey) => {
-      const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-      Object.assign(panel, { filePresentation: "mobile" });
       const onOpenWorkspaceFile = vi.fn();
-      panel.content = {
-        kind: "markdown",
-        content: "See `ui/src/pages/chat/chat-view.ts:362`",
-        fileLinkSessionKey: sessionKey,
-      };
-      panel.onOpenWorkspaceFile = onOpenWorkspaceFile;
-      container.append(panel);
-      await panel.updateComplete;
+      const panel = await mountPanel(
+        {
+          kind: "markdown",
+          content: "See `ui/src/pages/chat/chat-view.ts:362`",
+          fileLinkSessionKey: sessionKey,
+        },
+        { filePresentation: "mobile", onOpenWorkspaceFile },
+      );
 
       panel.querySelector<HTMLAnchorElement>("a.markdown-file-link")?.click();
 
@@ -205,97 +211,69 @@ describe("markdown sidebar", () => {
         line: 362,
         ...(sessionKey ? { sessionKey } : {}),
       });
-      panel.remove();
     },
   );
 
   it("opens focused markdown preview file links with Enter", async () => {
-    const key = "Enter";
-    const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-    Object.assign(panel, { filePresentation: "mobile" });
     const onOpenWorkspaceFile = vi.fn();
-    panel.content = { kind: "markdown", content: "See `ui/src/pages/chat/chat-view.ts:362`" };
-    panel.onOpenWorkspaceFile = onOpenWorkspaceFile;
-    container.append(panel);
-    await panel.updateComplete;
+    const panel = await mountPanel(
+      { kind: "markdown", content: "See `ui/src/pages/chat/chat-view.ts:362`" },
+      { filePresentation: "mobile", onOpenWorkspaceFile },
+    );
 
     const link = panel.querySelector<HTMLAnchorElement>("a.markdown-file-link");
     link?.focus();
     expect(document.activeElement).toBe(link);
-    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
-    link?.dispatchEvent(event);
-
-    expect(event.defaultPrevented).toBe(true);
+    activateLink(link, "Enter");
     expect(onOpenWorkspaceFile).toHaveBeenCalledOnce();
     expect(onOpenWorkspaceFile).toHaveBeenCalledWith({
       path: "ui/src/pages/chat/chat-view.ts",
       line: 362,
     });
-    panel.remove();
   });
 
   it("handles markdown preview session links with click", async () => {
-    const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-    Object.assign(panel, { filePresentation: "mobile" });
     const onOpenSessionLink = vi.fn();
-    const sessionKey = "agent:roboclaw:dashboard:2139bddb-3211-4641-b993-10f619f124e6";
-    panel.content = { kind: "markdown", content: `Open \`${sessionKey}\`` };
-    panel.onOpenSessionLink = onOpenSessionLink;
-    container.append(panel);
-    await panel.updateComplete;
+    const sessionKey = "agent:roboclaw:dashboard:2b3c4d5e-2222-4333-8444-555566667777";
+    const panel = await mountPanel(
+      { kind: "markdown", content: `Open \`${sessionKey}\`` },
+      { filePresentation: "mobile", onOpenSessionLink },
+    );
 
     const link = panel.querySelector<HTMLAnchorElement>("a.markdown-session-link");
-    link?.setAttribute("href", "/chat/roboclaw/2139bddb");
-    const event = new MouseEvent("click", {
-      bubbles: true,
-      button: 0,
-      cancelable: true,
-    });
-    link?.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(true);
+    link?.setAttribute("href", "/chat/roboclaw/2b3c4d5e");
+    activateLink(link, "click");
 
     expect(onOpenSessionLink).toHaveBeenCalledWith({ sessionKey, agentId: "roboclaw" });
-    panel.remove();
   });
 
-  it.each(["click", "Enter"])(
+  it.each(["click", "Enter"] as const)(
     "SPA-routes markdown preview session hrefs with %s",
     async (action) => {
-      const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-      Object.assign(panel, { filePresentation: "mobile" });
       const onOpenSessionLink = vi.fn();
       const literalUuid = "12345678-90ab-cdef-1234-567890abcdef";
       const href = `${window.location.origin}/control/dashboard/main/~key/${literalUuid}`;
-      panel.basePath = "/control";
-      panel.content = { kind: "markdown", content: `[Open session](${href})` };
-      panel.onOpenSessionLink = onOpenSessionLink;
-      container.append(panel);
-      await panel.updateComplete;
+      const panel = await mountPanel(
+        { kind: "markdown", content: `[Open session](${href})` },
+        { filePresentation: "mobile", onOpenSessionLink, basePath: "/control" },
+      );
 
       const link = panel.querySelector<HTMLAnchorElement>(`a[href^="${window.location.origin}"]`);
-      const event =
-        action === "click"
-          ? new MouseEvent("click", { bubbles: true, button: 0, cancelable: true })
-          : new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
-      link?.dispatchEvent(event);
-
-      expect(event.defaultPrevented).toBe(true);
+      activateLink(link, action);
       expect(onOpenSessionLink).toHaveBeenCalledWith({
         namespace: "dashboard",
         pathname: `/control/dashboard/main/~key/${literalUuid}`,
       });
-      panel.remove();
     },
   );
 
   it("activates Markdown images only when a chat owner opts in", async () => {
-    const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-    Object.assign(panel, { filePresentation: "mobile" });
     const onOpenImage = vi.fn();
-    panel.content = { kind: "markdown", content: "![Preview](data:image/png;base64,cG5n)" };
-    panel.onOpenImage = onOpenImage;
-    container.append(panel);
-    await panel.updateComplete;
+    const content = {
+      kind: "markdown",
+      content: "![Preview](data:image/png;base64,cG5n)",
+    } satisfies SidebarContent;
+    const panel = await mountPanel(content, { filePresentation: "mobile", onOpenImage });
 
     panel.querySelector<HTMLButtonElement>(".markdown-inline-image-button")?.click();
     expect(onOpenImage).toHaveBeenCalledWith({
@@ -304,29 +282,18 @@ describe("markdown sidebar", () => {
     });
     panel.remove();
 
-    const fallbackPanel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-    fallbackPanel.content = {
-      kind: "markdown",
-      content: "![Preview](data:image/png;base64,cG5n)",
-    };
-    container.append(fallbackPanel);
-    await fallbackPanel.updateComplete;
+    const fallbackPanel = await mountPanel(content);
     expect(fallbackPanel.querySelector(".markdown-inline-image-button")).toBeNull();
-    fallbackPanel.remove();
   });
 
   it("opens image artifacts through the shared lightbox callback", async () => {
-    const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-    Object.assign(panel, { filePresentation: "mobile" });
     const onOpenImage = vi.fn();
-    panel.content = {
+    const content = {
       kind: "image",
       title: "Artifact preview",
       src: "data:image/png;base64,cG5n",
-    };
-    panel.onOpenImage = onOpenImage;
-    container.append(panel);
-    await panel.updateComplete;
+    } satisfies SidebarContent;
+    const panel = await mountPanel(content, { filePresentation: "mobile", onOpenImage });
 
     panel.querySelector<HTMLButtonElement>(".chat-tool-card__preview-image-button")?.click();
 
@@ -336,14 +303,7 @@ describe("markdown sidebar", () => {
     });
     panel.remove();
 
-    const fallbackPanel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-    fallbackPanel.content = {
-      kind: "image",
-      title: "Artifact preview",
-      src: "data:image/png;base64,cG5n",
-    };
-    container.append(fallbackPanel);
-    await fallbackPanel.updateComplete;
+    const fallbackPanel = await mountPanel(content);
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
     fallbackPanel
       .querySelector<HTMLButtonElement>(".chat-tool-card__preview-image-button")
@@ -360,21 +320,20 @@ describe("markdown sidebar", () => {
   it("preserves authenticated transcoded video playback in Files", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-    Object.assign(panel, { filePresentation: "mobile" });
-    panel.content = {
-      kind: "attachment",
-      title: "clip.mov",
-      src: "/api/chat/media/outgoing/session/artifact/full?mediaTicket=ticket",
-      sourceIdentity: "artifact:clip",
-      mimeType: "video/quicktime",
-      playback: "transcode",
-      authToken: "session-token",
-      width: 9,
-      height: 16,
-    };
-    container.append(panel);
-    await panel.updateComplete;
+    const panel = await mountPanel(
+      {
+        kind: "attachment",
+        title: "clip.mov",
+        src: "/api/chat/media/outgoing/session/artifact/full?mediaTicket=ticket",
+        sourceIdentity: "artifact:clip",
+        mimeType: "video/quicktime",
+        playback: "transcode",
+        authToken: "session-token",
+        width: 9,
+        height: 16,
+      },
+      { filePresentation: "mobile" },
+    );
 
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
     const [url, init] = fetchMock.mock.calls[0] ?? [];
@@ -384,30 +343,27 @@ describe("markdown sidebar", () => {
     expect(player?.mediaWidth).toBe(9);
     expect(player?.mediaHeight).toBe(16);
     expect(panel.querySelector(":scope > video")).toBeNull();
-    panel.remove();
   });
 
   it.each(["mobile", "desktop"] as const)(
     "plays normalized base64 audio from Files on %s",
     async (presentation) => {
-      const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-      Object.assign(panel, { filePresentation: presentation });
-      panel.content = {
-        kind: "attachment",
-        attachmentKind: "audio",
-        title: "inline.wav",
-        src: "data:audio/wav;base64,UklGRg==",
-        mimeType: "audio/wav",
-        ...(presentation === "desktop"
-          ? { file: { path: "", artifactId: "inline-audio", download: async () => null } }
-          : {}),
-      };
-      container.append(panel);
-      await panel.updateComplete;
+      const panel = await mountPanel(
+        {
+          kind: "attachment",
+          attachmentKind: "audio",
+          title: "inline.wav",
+          src: "data:audio/wav;base64,UklGRg==",
+          mimeType: "audio/wav",
+          ...(presentation === "desktop"
+            ? { file: { path: "", artifactId: "inline-audio", download: async () => null } }
+            : {}),
+        },
+        { filePresentation: presentation },
+      );
 
       const player = panel.querySelector("openclaw-chat-audio-player");
       expect(player?.src).toBe("data:audio/wav;base64,UklGRg==");
-      panel.remove();
     },
   );
 
@@ -420,17 +376,16 @@ describe("markdown sidebar", () => {
     async (title, src, mimeType) => {
       const fetchMock = vi.fn();
       vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
-      const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-      Object.assign(panel, { filePresentation: "mobile" });
-      panel.content = {
-        kind: "attachment",
-        attachmentKind: "document",
-        title,
-        src,
-        mimeType,
-      };
-      container.append(panel);
-      await panel.updateComplete;
+      const panel = await mountPanel(
+        {
+          kind: "attachment",
+          attachmentKind: "document",
+          title,
+          src,
+          mimeType,
+        },
+        { filePresentation: "mobile" },
+      );
 
       expect(panel.querySelector("iframe, table, audio, video")).toBeNull();
       expect(panel.querySelector(".chat-assistant-attachment-card--compact")).not.toBeNull();
@@ -442,7 +397,6 @@ describe("markdown sidebar", () => {
       expect(download?.rel).toBe("noreferrer");
       expect(download?.textContent).toContain("Download");
       expect(fetchMock).not.toHaveBeenCalled();
-      panel.remove();
     },
   );
 
@@ -454,16 +408,12 @@ describe("markdown sidebar", () => {
           failDownload = reject;
         }),
     );
-    const panel = Object.assign(document.createElement("openclaw-chat-detail-panel"), {
-      content: {
-        kind: "attachment",
-        attachmentKind: "document",
-        title: "report.zip",
-        download,
-      } satisfies SidebarContent,
+    const panel = await mountPanel({
+      kind: "attachment",
+      attachmentKind: "document",
+      title: "report.zip",
+      download,
     });
-    container.append(panel);
-    await panel.updateComplete;
     const button = expectDefined(
       panel.querySelector<HTMLButtonElement>(".chat-assistant-attachment-card__download"),
       "Attachment download button",
@@ -482,7 +432,6 @@ describe("markdown sidebar", () => {
       expect(panel.querySelector('[role="alert"]')).toBeNull();
     });
     expect(download).toHaveBeenCalledTimes(2);
-    panel.remove();
   });
 
   it.each(["selection", "disconnection"])(
@@ -544,7 +493,7 @@ describe("markdown sidebar", () => {
     );
     let sourceChanged!: () => void;
     let resolutions = 0;
-    const contentFor = (source: string): SidebarContent => ({
+    const contentFor = (source: string): ChatDetailPanelContent => ({
       kind: "attachment",
       attachmentKind: "image",
       title: "Pending preview",
@@ -561,8 +510,8 @@ describe("markdown sidebar", () => {
           : { status: "pending" };
       },
     });
-    const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-    Object.assign(panel, { filePresentation: "mobile" });
+    const panel = document.createElement("openclaw-chat-detail-panel");
+    panel.filePresentation = "mobile";
     panel.content = contentFor(`/tmp/sidebar-first-${crypto.randomUUID()}.png`);
     container.append(panel);
     await waitForSolid(() => expect(requests).toHaveLength(1));
@@ -648,17 +597,16 @@ describe("markdown sidebar", () => {
   ])(
     "keeps external SVG attachments as Files cards with title $title and MIME $mimeType",
     async ({ title, mimeType, src }) => {
-      const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-      Object.assign(panel, { filePresentation: "mobile" });
-      panel.content = {
-        kind: "attachment",
-        attachmentKind: "image",
-        title,
-        src,
-        mimeType,
-      };
-      container.append(panel);
-      await panel.updateComplete;
+      const panel = await mountPanel(
+        {
+          kind: "attachment",
+          attachmentKind: "image",
+          title,
+          src,
+          mimeType,
+        },
+        { filePresentation: "mobile" },
+      );
 
       expect(panel.querySelector(".sidebar-attachment-preview__image")).toBeNull();
       expect(
@@ -666,7 +614,6 @@ describe("markdown sidebar", () => {
           .querySelector<HTMLAnchorElement>(".chat-assistant-attachment-card__download")
           ?.getAttribute("href"),
       ).toBe(src);
-      panel.remove();
     },
   );
 
@@ -688,8 +635,8 @@ describe("markdown sidebar", () => {
     });
     const canvasContainer = createChatSidebarContainer(gateway.gateway);
     container.append(canvasContainer);
-    const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
-    Object.assign(panel, { filePresentation: "mobile" });
+    const panel = document.createElement("openclaw-chat-detail-panel");
+    panel.filePresentation = "mobile";
     panel.embedSandboxMode = "trusted";
     panel.canvasPluginSurfaceUrl = "https://canvas.example";
     const content = {
@@ -716,32 +663,23 @@ describe("markdown sidebar", () => {
     await panel.updateComplete;
     expect(panel.querySelector("iframe")).not.toBe(frame);
     expect(panel.querySelector("iframe")?.getAttribute("sandbox")).toBe("");
-    panel.remove();
   });
 });
 
 describe("file sidebar clipboard feedback", () => {
+  const copyFailure = "Couldn’t copy. Try again.";
   const originalExecCommand = Object.getOwnPropertyDescriptor(document, "execCommand");
 
-  type FilePanel = HTMLElement & {
-    content: unknown;
-    updateComplete: Promise<unknown>;
-  };
-
-  async function mountFilePanel(): Promise<FilePanel> {
-    const panel = document.createElement("openclaw-chat-detail-panel") as FilePanel;
-    panel.content = {
+  function mountFilePanel() {
+    return mountPanel({
       kind: "file",
       path: "src/example.ts",
       name: "example.ts",
       content: "const answer = 42;",
-    };
-    container.append(panel);
-    await panel.updateComplete;
-    return panel;
+    });
   }
 
-  function findCopyButton(panel: FilePanel, label: string): HTMLButtonElement {
+  function findCopyButton(panel: HTMLElement, label: string): HTMLButtonElement {
     const button = Array.from(panel.querySelectorAll<HTMLButtonElement>("button")).find(
       (candidate) => candidate.getAttribute("aria-label") === label,
     );
@@ -751,7 +689,7 @@ describe("file sidebar clipboard feedback", () => {
     return button;
   }
 
-  async function openPathCopyAction(panel: FilePanel): Promise<HTMLButtonElement> {
+  async function openPathCopyAction(panel: HTMLElement): Promise<HTMLButtonElement> {
     const trigger = findCopyButton(panel, "File actions");
     trigger.click();
     await waitForSolid(() => expect(trigger.getAttribute("aria-expanded")).toBe("true"));
@@ -765,7 +703,7 @@ describe("file sidebar clipboard feedback", () => {
     );
   }
 
-  async function copyPathFromMenu(panel: FilePanel): Promise<HTMLButtonElement> {
+  async function copyPathFromMenu(panel: HTMLElement): Promise<HTMLButtonElement> {
     const action = await openPathCopyAction(panel);
     action.click();
     const trigger = findCopyButton(panel, "File actions");
@@ -821,18 +759,18 @@ describe("file sidebar clipboard feedback", () => {
     await copyPathFromMenu(panel);
     await copyPathFromMenu(panel);
     await vi.waitFor(() =>
-      expect(panel.querySelector('[role="alert"]')?.textContent).toContain("Copy failed"),
+      expect(panel.querySelector('[role="alert"]')?.textContent).toContain(copyFailure),
     );
     const currentAction = await openPathCopyAction(panel);
-    expect(currentAction.getAttribute("aria-label")).toBe("Copy failed");
+    expect(currentAction.getAttribute("aria-label")).toBe(copyFailure);
     finishFirstCopy();
     await Promise.resolve();
     await Promise.resolve();
     await panel.updateComplete;
 
     expect(writeText).toHaveBeenCalledTimes(2);
-    expect(currentAction.getAttribute("aria-label")).toBe("Copy failed");
-    expect(panel.querySelector('[role="alert"]')?.textContent).toContain("Copy failed");
+    expect(currentAction.getAttribute("aria-label")).toBe(copyFailure);
+    expect(panel.querySelector('[role="alert"]')?.textContent).toContain(copyFailure);
   });
 
   it("keeps path and contents feedback reset timers independent", async () => {
@@ -844,17 +782,17 @@ describe("file sidebar clipboard feedback", () => {
     await copyPathFromMenu(panel);
     contentsButton.click();
     await vi.waitFor(() => {
-      expect(panel.querySelector('[role="alert"]')?.textContent).toContain("Copy failed");
-      expect(contentsButton.getAttribute("aria-label")).toBe("Copy failed");
+      expect(panel.querySelector('[role="alert"]')?.textContent).toContain(copyFailure);
+      expect(contentsButton.getAttribute("aria-label")).toBe(copyFailure);
     });
 
     const pathButton = await openPathCopyAction(panel);
-    expect(pathButton.getAttribute("aria-label")).toBe("Copy failed");
+    expect(pathButton.getAttribute("aria-label")).toBe(copyFailure);
     timers.run(2_000, 1);
     await panel.updateComplete;
-    expect(pathButton.getAttribute("aria-label")).toBe("Copy failed");
+    expect(pathButton.getAttribute("aria-label")).toBe(copyFailure);
     expect(contentsButton.getAttribute("aria-label")).toBe("Copy file contents");
-    expect(panel.querySelector('[role="alert"]')?.textContent).toContain("Copy failed");
+    expect(panel.querySelector('[role="alert"]')?.textContent).toContain(copyFailure);
 
     timers.run(2_000);
     await panel.updateComplete;
@@ -910,10 +848,9 @@ describe("file sidebar clipboard feedback", () => {
     const button = findCopyButton(panel, label);
 
     button.click();
-    await vi.waitFor(() => expect(button.getAttribute("aria-label")).toBe("Copied!"));
+    await vi.waitFor(() => expect(button.getAttribute("aria-label")).toBe("Copied"));
 
     panel.remove();
-    // Let the bridge retire the disconnected root before reconnecting this host.
     await Promise.resolve();
     container.append(panel);
     await panel.updateComplete;

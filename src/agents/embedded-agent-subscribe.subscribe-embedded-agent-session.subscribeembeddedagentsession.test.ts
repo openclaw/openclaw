@@ -126,7 +126,6 @@ it.each<BlockReplyScenario>([
     minChars: 64,
     maxChars: 128,
     visible: ["ordinary block replies"],
-    // Markdown ownership can still change, so only settled or terminal delivery is promised.
   },
   {
     name: "next message after an unfinished hold",
@@ -775,10 +774,7 @@ it.each(Object.entries(documents))(
           },
         });
         await subscription.waitForPendingEvents();
-        // Source metadata excludes the chunker's synthetic close/reopen fences and retains
-        // separators consumed at message boundaries, so compare original visible bytes.
         if (["prose around a call", "leading and trailing whitespace"].includes(_name)) {
-          // Separate channel messages own their boundary whitespace.
           expect(blocks.map((text) => text.trim())).toEqual(expected.split(/\n+/u));
         } else {
           expect(sources.join("").trimEnd(), JSON.stringify({ chunks, blocks, sources })).toBe(
@@ -792,7 +788,6 @@ it.each(Object.entries(documents))(
           expect(targets).toContain("target");
         }
         if (_name === "unfinished payload") {
-          // A held candidate must not delay the next assistant message.
           blocks.length = 0;
           await streamReply({
             chunks: [ordinaryProse],

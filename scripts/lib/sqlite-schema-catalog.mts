@@ -10,7 +10,6 @@ import type {
 } from "../../src/infra/sqlite-schema-catalog-types.ts";
 import { normalizeSchemaSql, quoteSqliteIdentifier } from "../../src/infra/sqlite-schema-sql.ts";
 
-/** Build-time only: record the native catalog, including expression text and hidden columns. */
 export function readSqliteSchemaCatalog(db: DatabaseSync): SqliteSchemaCatalog {
   const objects = db
     .prepare("SELECT type, name, tbl_name, sql FROM main.sqlite_schema ORDER BY name")

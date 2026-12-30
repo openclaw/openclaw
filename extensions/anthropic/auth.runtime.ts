@@ -1,4 +1,3 @@
-/** Auth execution stays deferred until a setup or doctor hook is invoked. */
 import { formatCliCommand, parseDurationMs } from "openclaw/plugin-sdk/cli-runtime";
 import { resolveExpiresAtMsFromDurationMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
@@ -23,6 +22,44 @@ import * as claudeCliAuth from "./cli-auth-seam.js";
 import { buildAnthropicCliMigrationResult } from "./cli-migration.js";
 
 const PROVIDER_ID = "anthropic";
+
+export async function runAnthropicApiKeyAuth(
+  ctx: ProviderAuthContext,
+  runApiKeyAuth: ProviderAuthMethod["run"],
+): Promise<ProviderAuthResult> {
+  const result = await runApiKeyAuth(ctx);
+  const provider = ctx.config.models?.providers?.[PROVIDER_ID];
+  const hasWorkspace = [provider?.headers, provider?.request?.headers].some((headers) =>
+    Object.entries(headers ?? {}).some(
+      ([name, value]) =>
+        name.toLowerCase() === "anthropic-workspace-id" &&
+        (typeof value !== "string" || value.trim().length > 0),
+    ),
+  );
+  if (hasWorkspace) {
+    return result;
+  }
+  await ctx.prompter.note(
+    "API keys that are not scoped to a workspace require an Anthropic workspace ID from the Claude Console. This provider setting applies to all Anthropic API requests, not an agent's local workspace. Leave it blank for a workspace-scoped key.",
+    "Anthropic API workspace",
+  );
+  const workspaceId = (
+    await ctx.prompter.text({
+      message: "Anthropic workspace ID (optional for workspace-scoped keys)",
+      placeholder: "wrkspc_...",
+    })
+  ).trim();
+  return workspaceId
+    ? {
+        ...result,
+        configPatch: {
+          models: {
+            providers: { anthropic: { headers: { "anthropic-workspace-id": workspaceId } } },
+          },
+        },
+      }
+    : result;
+}
 
 type ProviderAuthMethodNonInteractiveValidationContext = Parameters<
   NonNullable<ProviderAuthMethod["validateNonInteractive"]>
@@ -62,7 +99,6 @@ function resolveAnthropicSetupTokenProfileId(
     ) {
       return profileId;
     }
-    // Profile declarations are global; preserve other agents' API-key profiles.
     profileId = buildTokenProfileId({
       provider: PROVIDER_ID,
       name: suffix === 1 ? "setup-token" : `setup-token-${suffix}`,
@@ -133,7 +169,7 @@ export function validateAnthropicSetupTokenNonInteractive(
   const tokenError = validateAnthropicSetupToken(rawToken);
   if (tokenError) {
     throw new Error(
-      ["Anthropic setup-token auth requires --token with a valid setup-token.", tokenError].join(
+      ["Anthropic setup-token auth requires a valid setup-token via --token.", tokenError].join(
         "\n",
       ),
     );

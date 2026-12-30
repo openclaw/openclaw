@@ -1,5 +1,9 @@
 import type { Command } from "commander";
-import { formatCliOperatorError, isExpectedCliError } from "./failure-output.js";
+import {
+  formatCliOperatorError,
+  isExpectedCliError,
+  ReportedCliCommandError,
+} from "./failure-output.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
 export { formatErrorMessage } from "../infra/errors.js";
 
@@ -39,21 +43,28 @@ export async function runCommandWithRuntime(
   try {
     await action();
   } catch (err) {
-    // Keep help imports lazy while completed commands reach the cleanup and output-drain owner.
     const { ExitError } = await import("../runtime.js");
-    if (
-      err instanceof ExitError ||
-      isJsonOutputModeActive(process.argv) ||
-      isExpectedCliError(err)
-    ) {
+    if (err instanceof ExitError || isExpectedCliError(err)) {
       throw err;
     }
-    if (onError) {
-      onError(err);
-      return;
+    const jsonOutput = isJsonOutputModeActive(process.argv);
+    try {
+      if (onError) {
+        onError(err);
+      } else {
+        runtime.error(formatCliOperatorError(err));
+        if (!jsonOutput) {
+          runtime.exit(1);
+        }
+      }
+    } catch (error) {
+      if (!jsonOutput || !(error instanceof ExitError)) {
+        throw error;
+      }
     }
-    runtime.error(formatCliOperatorError(err));
-    runtime.exit(1);
+    if (jsonOutput) {
+      throw new ReportedCliCommandError(err);
+    }
   }
 }
 

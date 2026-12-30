@@ -14,6 +14,8 @@ export type PostgresPhysicalFacts = {
   namespace: string;
   storeId: string;
   version: number;
+  minReader: number;
+  schemaHash?: string;
   capabilities: PostgresCapabilities;
   catalog: readonly PostgresCatalogFact[];
 };

@@ -3,7 +3,6 @@ import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { withSettledLocalWorkspace } from "./local-workspace-projection.js";
 
-/** Sandbox recreate recovers through the existing canonical projection owner, including after a controller crash. */
 export async function withSettledLocalWorkspaceProjectionPath<T>(
   params: {
     projectionPath: string;
@@ -21,16 +20,10 @@ export async function withSettledLocalWorkspaceProjectionPath<T>(
     { context, current: true },
   );
   params.assertCurrent?.();
-  if (!reply) {
-    if (params.requireProjection) {
-      throw new Error("Managed sandbox projection is missing; preserve its stopped custody.");
-    }
-    return await operation();
-  }
-  if (!reply.ok || reply.type !== "localWorkspace.byProjectionPath") {
+  if (reply && (!reply.ok || reply.type !== "localWorkspace.byProjectionPath")) {
     throw new Error("Unexpected local workspace projection lookup.");
   }
-  if (!reply.projection) {
+  if (!reply?.projection) {
     if (params.requireProjection) {
       throw new Error("Managed sandbox projection is missing; preserve its stopped custody.");
     }

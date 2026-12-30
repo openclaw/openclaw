@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../api.js";
 import { compileMemoryWikiVault } from "./compile.js";
 import type { MemoryWikiPluginConfig } from "./config.js";
-import { renderWikiMarkdown, type WikiClaim } from "./markdown.js";
+import type { WikiClaim } from "./markdown.js";
 import { getMemoryWikiPage, searchMemoryWiki } from "./query.js";
 import { registerSessionlessAgentScopeQueryTests } from "./query.session-scope.test-support.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
@@ -65,22 +65,6 @@ function relationship(kind: string, note: string) {
   return { targetId: "entity.alice", targetTitle: "Alice", kind, note };
 }
 
-function writeVaultPage(
-  rootDir: string,
-  relativePath: string,
-  title: string,
-  body: string,
-  fields: Record<string, unknown> = {},
-) {
-  const pageType = relativePath.startsWith("entities/") ? "entity" : "source";
-  const id = pageType + "." + path.basename(relativePath, ".md");
-  return fs.writeFile(
-    path.join(rootDir, relativePath),
-    renderWikiMarkdown({ frontmatter: { pageType, id, title, ...fields }, body }),
-    "utf8",
-  );
-}
-
 const { createVault } = createMemoryWikiTestHarness();
 
 function searchWiki(
@@ -112,7 +96,6 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ manager: null, error: "unavailable" });
   getActiveMemoryProviderMock.mockReset();
-  // Memory Core owns the slot unless a test selects a native provider.
   isActiveMemoryProviderNativeMock.mockReset().mockResolvedValue(false);
   loadMemorySearchSessionStoreMock
     .mockReset()
@@ -130,14 +113,24 @@ async function createQueryVault(options?: {
     initialize: options?.initialize ?? true,
     config: options?.config,
   });
+  function writePage(
+    relativePath: string,
+    title: string,
+    body: string,
+    fields: Record<string, unknown> = {},
+  ) {
+    const pageType = relativePath.startsWith("entities/") ? "entity" : "source";
+    const id = pageType + "." + path.basename(relativePath, ".md");
+    return vault.page(relativePath, { pageType, id, title, ...fields }, body);
+  }
   return {
     ...vault,
     search: (query: string, opts?: SearchOptions) => searchWiki(vault.config, query, opts),
     searchPaths: async (query: string, opts?: SearchOptions) =>
       (await searchWiki(vault.config, query, opts)).map((result) => result.path),
-    writePage: writeVaultPage.bind(null, vault.rootDir),
+    writePage,
     writeNote: (relativePath: string, title: string, text: string, fields = {}) =>
-      writeVaultPage(vault.rootDir, relativePath, title, `# ${title}\n\n${text}\n`, fields),
+      writePage(relativePath, title, `# ${title}\n\n${text}\n`, fields),
   };
 }
 
@@ -299,21 +292,21 @@ describe("searchMemoryWiki", () => {
     ]);
   });
 
-  it("matches non-ASCII query terms without an exact phrase", async () => {
+  it("matches non-ASCII and sentence-final query terms without an exact phrase", async () => {
     const { searchPaths, writeNote } = await createQueryVault();
     const pages = [
-      ["ru", "Альфа — это новый внутренний проект."],
-      ["ja", "会議は来週東京で開きます。"],
-      ["de", "Die Straße gehört Herrn Müller."],
-      ["controller", "The controller strategy is documented here."],
+      ["ru", "Альфа — это новый внутренний проект.", "проект альфа"],
+      ["ja", "会議は来週東京で開きます。", "東京 会議"],
+      ["de", "Die Straße gehört Herrn Müller.", "Müller Straße"],
+      ["controller", "The controller strategy is in config.yaml.", "config.yaml strategy."],
     ] as const;
     for (const [slug, body] of pages) {
       await writeNote(`entities/${slug}.md`, `Notes ${slug}`, body);
     }
 
-    expect(await searchPaths("проект альфа")).toEqual(["entities/ru.md"]);
-    expect(await searchPaths("東京 会議")).toEqual(["entities/ja.md"]);
-    expect(await searchPaths("Müller Straße")).toEqual(["entities/de.md"]);
+    for (const [slug, , query] of pages) {
+      expect(await searchPaths(query)).toEqual([`entities/${slug}.md`]);
+    }
   });
 
   it("routes people through cards and compiled relationships and exposes claim evidence", async () => {

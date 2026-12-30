@@ -1,14 +1,32 @@
 import { stripInboundMetadata } from "openclaw/plugin-sdk/qa-runtime";
+import { resolveCompactionRecoverySummary } from "./mock-openai-compaction-summaries.js";
 import {
   type MockAssistantMessageSpec,
+  type MockCompactionSummaryFaultMode,
   type StreamEvent,
   parseJsonObjectBody,
+  QA_TELEGRAM_PREPARED_DELIVERY_RE,
   QA_TELEGRAM_LONG_FINAL_THREE_CHUNK_PROMPT_RE,
   QA_TELEGRAM_LONG_FINAL_PROMPT_RE,
   QA_WHATSAPP_LONG_FINAL_PROMPT_RE,
 } from "./mock-openai-contracts.js";
 import { MockResponseStream } from "./mock-openai-stream.js";
 import { buildMockFunctionCall } from "./mock-openai-tooling.js";
+
+export function buildCompactionSummaryEvents(
+  inputText: string,
+  fault: MockCompactionSummaryFaultMode,
+) {
+  if (fault === "reasoning-only-output-once") {
+    return buildReasoningOnlyEvents(
+      "Compaction summary reasoning completed without final summary text.",
+      "reasoning_compaction_summary_fault",
+    );
+  }
+  return buildAssistantEvents(
+    fault === "empty-output-once" ? "" : resolveCompactionRecoverySummary(inputText),
+  );
+}
 
 export function buildRemoteCompactionV2Events(): StreamEvent[] {
   const stream = new MockResponseStream("resp_mock_compaction_1");
@@ -137,9 +155,7 @@ export function extractPlannedTool(events: StreamEvent[]) {
     try {
       const parsed: unknown = JSON.parse(argumentsItem.arguments);
       args = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined;
-    } catch {
-      // Malformed arguments remain unavailable in the debug projection.
-    }
+    } catch {}
   }
   return {
     name: typeof named?.name === "string" ? named.name : undefined,
@@ -179,11 +195,10 @@ function buildQaLongFinalText({
   return `${startMarker}\n${body}\n${endMarker}`;
 }
 
-const QA_TELEGRAM_PREPARED_DELIVERY_RE = /Telegram prepared delivery QA: (\{[^\n]+\})/u;
 const QA_TELEGRAM_POLICY_HOT_RELOAD_RE =
   /^Write (40|12) numbered plain-text lines\. Every line must contain (TG-RELOAD-(?:root|account)-[0-9a-f]{8}(?:-NEXT)?) and the words ((?:hot reload|new policy) keeps this conversation connected)\. Finish with a separate final line containing \2-END\. Do not use tools, Markdown, or explicit reply tags\.$/u;
 
-function readTelegramPolicyHotReloadPrompt(prompt: string) {
+export function readTelegramPolicyHotReloadPrompt(prompt: string) {
   const match = QA_TELEGRAM_POLICY_HOT_RELOAD_RE.exec(stripInboundMetadata(prompt));
   const lineCount = Number(match?.[1]);
   const marker = match?.[2];
@@ -209,11 +224,10 @@ function buildTelegramPolicyHotReloadEvents(prompt: string): StreamEvent[] | und
     (_, index) => `${index + 1}. ${marker} ${phrase}`,
   );
   const text = [...lines, `${marker}-END`].join("\n");
-  return buildStreamingFinalAnswerEvents(
-    "msg_mock_telegram_policy_hot_reload",
-    text,
-    lineCount === 40 ? lines[0] : text,
-  );
+  const id = "msg_mock_telegram_policy_hot_reload";
+  return lineCount === 40
+    ? buildAssistantEvents([{ id, phase: "final_answer", streamDeltas: lines.slice(0, 1), text }])
+    : buildStreamingFinalAnswerEvents(id, text);
 }
 
 export function resolveTelegramChannelStreamingPause(

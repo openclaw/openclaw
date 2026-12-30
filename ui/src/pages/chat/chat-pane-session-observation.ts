@@ -1,5 +1,7 @@
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
+import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
@@ -18,79 +20,31 @@ import {
   isUiSelectedGlobalSessionKey,
   resolveUiConfiguredMainKey,
   parseAgentSessionKey,
-  resolveUiSessionNavigationParentKey,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
+import { resolveUiSessionPlacementParentKey } from "../../lib/sessions/sidebar-placement.ts";
 import { commitCurrentChatHistorySnapshot } from "./chat-history-snapshot.ts";
 import { resolveChatPaneParentSession } from "./chat-pane-header-identity.ts";
 import { ChatPaneSessionCreation } from "./chat-pane-session-creation.ts";
-import { applySelectedSessionProjection } from "./chat-pane-state.ts";
+import {
+  applySelectedSessionProjection,
+  createSessionObservationRefresh,
+} from "./chat-pane-state.ts";
 import { holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
 import { stopChatRealtimeTalk } from "./chat-realtime.ts";
 import { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { syncChatSending } from "./chat-send-state.ts";
+import { readChatSessionCommands } from "./chat-session-commands.ts";
 import type { ChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
-import { handlePageGatewayEvent } from "./chat-state-events.ts";
+import {
+  handlePageGatewayEvent,
+  reconcileChatRunAfterSessionPublication,
+} from "./chat-state-events.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { getChatSessionProjection } from "./history-merge.ts";
-import {
-  reconcileChatRunAfterSessionStatePublication,
-  replayPendingChatAbort,
-} from "./run-lifecycle.ts";
+import { replayPendingChatAbort } from "./run-lifecycle.ts";
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
-
-function createSessionObservationRefresh(
-  sessions: Pick<SessionCapability, "describe" | "canonicalListRevision">,
-  target: { key: string; agentId: string },
-  client: GatewayBrowserClient,
-  current: () => boolean,
-  observation: () => SessionRowObservation | null,
-  retryAfterList = false,
-) {
-  let reading: Promise<void> | null = null;
-  let pending = false;
-  let failedListRevision: number | undefined;
-  const refresh = () => {
-    if (!current()) {
-      return;
-    }
-    pending = true;
-    const selected = observation();
-    if (reading || !selected?.isCurrent()) {
-      return;
-    }
-    pending = false;
-    failedListRevision = undefined;
-    const reconcile = selected.captureReconcile();
-    reading = sessions
-      .describe(target, { client })
-      .then(({ session }) => {
-        if (current()) {
-          reconcile(session ?? undefined);
-        }
-      })
-      .catch(() => {
-        failedListRevision = sessions.canonicalListRevision;
-      })
-      .finally(() => {
-        reading = null;
-        if (pending) {
-          refresh();
-        }
-      });
-  };
-  return {
-    refresh,
-    retryFailedRead: () => {
-      if (
-        failedListRevision !== undefined &&
-        (!retryAfterList || sessions.canonicalListRevision > failedListRevision)
-      ) {
-        refresh();
-      }
-    },
-  };
-}
 
 function applyObservedChatSessionRow(
   state: ChatPageHost,
@@ -100,7 +54,6 @@ function applyObservedChatSessionRow(
 ): void {
   const selectedAgentId = resolveChatAgentId(state);
   if (!row) {
-    // The row owner retired this target even if a list already projected its successor.
     retireSessionMutations();
     const result = state.sessionsResult;
     if (!result || state.sessionsResultAgentId !== selectedAgentId) {
@@ -132,7 +85,6 @@ function applyObservedChatSessionRow(
     existing && existing.key !== row.key
       ? state.sessions.inheritRow({ ...row, key: existing.key }, row)
       : row;
-  // The row owner already admitted this incarnation; do not reapply history's clock gate.
   const result =
     current && existing
       ? projectSessionResultRows(
@@ -165,7 +117,6 @@ function applyObservedChatSessionRow(
     visibleSessionMatches(state, candidate.key, candidate.agentId),
   );
   if (previous && previous.sessionId !== row.sessionId) {
-    // Release pending header presentation before publishing a replacement incarnation.
     retireSessionMutations();
   }
   state.sessionsResult = result;
@@ -198,7 +149,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     if (current || this.parentSessionObservation?.observation?.hasObserved) {
       return current;
     }
-    const cached = this.cachedSessionState()?.parentSession;
+    const cached =
+      resolveChatPaneParentSession(row, this.state?.sessionsResult?.sessions ?? []) ??
+      this.cachedSessionState()?.parentSession;
     if (
       cached &&
       this.context.sessions.deletionState(
@@ -208,8 +161,11 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     ) {
       return null;
     }
-    return this.cachedSessionStatePending() ||
-      resolveUiSessionNavigationParentKey(row) === cached?.key
+    return (this.cachedSessionStatePending() &&
+      !row?.sidebarRoot &&
+      !row?.sidebarParentHidden &&
+      !row?.sidebarParentKey) ||
+      resolveUiSessionPlacementParentKey(row) === cached?.key
       ? (cached ?? null)
       : null;
   }
@@ -233,7 +189,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       });
     }
   }
-  // Capability identity matters because a replacement restarts its canonical revision at zero.
   private canonicalSessionList?: {
     sessions: SessionCapability;
     revision: number;
@@ -247,18 +202,20 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     }
     const observation = this.resourceSessionObservation();
     const session = selectedSession ?? observation?.row ?? undefined;
+    const skillCommands = readChatSessionCommands(state);
     if (
       !this.ownsChatSnapshot({ sessionKey: state.sessionKey }) ||
       observation?.hasObserved ||
       (session && !state.sessions.state.resultCached)
     ) {
-      return { selectedSession: session };
+      return { selectedSession: session, skillCommands };
     }
     const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, {
       sessionKey: state.sessionKey,
     });
     return {
       selectedSession: session,
+      skillCommands,
       transcriptMetadata:
         snapshot?.sessionId === state.currentSessionId ? snapshot?.transcriptMetadata : undefined,
     };
@@ -278,10 +235,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       state.sessionKey,
       resolveChatAgentId(state),
     );
-    // Live rows retire on disconnect; the session owner retains same-identity
-    // presentation (including deferred metadata) until the next canonical list.
     const presentation = this.context.sessions.presentation;
-    // A list for another agent must not overwrite this pane's global history.
     if (
       !isUiSelectedGlobalSessionKey(state, state.sessionKey) ||
       presentation.agentId === resolveChatAgentId(state)
@@ -297,6 +251,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     }
     this.refreshSwarmRoster();
     const selectedSession = selectedChatSessionRow(state);
+    if (state.client && pendingReconnectReply(state.client)) {
+      this.synchronizeForegroundTranscript();
+    }
     if (
       (!stateValue.resultCached || this.resourceSessionObservation()?.hasObserved) &&
       selectedSession?.sessionId &&
@@ -327,8 +284,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
           : undefined,
     };
     if (applySelectedSessionProjection(state, selectedSession)) {
-      // Hidden retained panes keep this subscription alive; only the pane the
-      // user is actually looking at may clear unread/attention state.
       if (this.presented) {
         this.markSessionRead(selectedSession);
       }
@@ -353,14 +308,15 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       );
       return;
     }
-    const reconciledLocalCompletion = reconcileChatRunAfterSessionStatePublication(state);
+    const reconciledLocalCompletion = reconcileChatRunAfterSessionPublication(
+      state,
+      this.presented,
+    );
     this.reconcileWaitingApprovalSnapshot();
     if (reconciledLocalCompletion) {
       void resumeStoredChatOutboxes(state);
       return;
     }
-    // First canonical idle and changed run/branch identity can release a queue.
-    // Re-decoding an unchanged row after foreign activity is not new delivery intent.
     if (
       canonicalListPublished &&
       previousCanonical?.outboxState !== outboxState &&
@@ -410,6 +366,51 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       : null;
   }
 
+  private modelParentRevision?: string;
+
+  protected refreshInheritedModel(payload: unknown) {
+    const state = this.state;
+    const selected = this.resourceSessionObservation()?.row;
+    const key = selected?.parentSessionKey;
+    if (
+      !state?.connected ||
+      !state.client ||
+      !key ||
+      (selected.modelOverrideSource != null && selected.modelOverrideSource !== "inherited")
+    ) {
+      return;
+    }
+    const changed = readSessionChangedEvent(payload);
+    if (
+      !changed ||
+      !uiConversationMatches(
+        state,
+        key,
+        changed.key,
+        changed.agentId,
+        parseAgentSessionKey(key)?.agentId ?? resolveChatAgentId(state),
+      )
+    ) {
+      return;
+    }
+    const session = asNullableRecord(asNullableRecord(payload)?.session);
+    const revision =
+      typeof session?.sessionModelRevision === "string"
+        ? JSON.stringify([state.sessionKey, key, session.sessionModelRevision])
+        : undefined;
+    if (revision && revision === this.modelParentRevision) {
+      return;
+    }
+    this.modelParentRevision = revision;
+    invalidateChatMetadataStore(
+      state.client,
+      { sessionKey: state.sessionKey, agentId: resolveChatAgentId(state) ?? undefined },
+      undefined,
+      "refresh",
+      { commandsChanged: false, refreshSessionFacts: true },
+    );
+  }
+
   private retireParentSessionObservation() {
     const previous = this.parentSessionObservation;
     this.parentSessionObservation = null;
@@ -422,7 +423,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   private synchronizeParentSessionObservation() {
     const state = this.state;
     const selected = this.resourceSessionObservation();
-    const key = resolveUiSessionNavigationParentKey(selected?.row);
+    const key = resolveUiSessionPlacementParentKey(selected?.row);
     if (
       !state?.connected ||
       !selected ||
@@ -451,7 +452,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         state.connected &&
         state.client === client &&
         this.resourceSessionObservation() === selected &&
-        resolveUiSessionNavigationParentKey(selected.row) === key,
+        resolveUiSessionPlacementParentKey(selected.row) === key,
       observation: null,
     };
     const current = () => this.parentSessionObservation === binding && binding.matchesPane();
@@ -504,6 +505,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   }
 
   protected retireSessionObservation() {
+    this.modelParentRevision = undefined;
     this.retireParentSessionObservation();
     const previous = this.sessionObservation;
     this.sessionObservation = null;
@@ -512,6 +514,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
 
   protected synchronizeSessionObservation(options: { eventSessionId?: string | null } = {}) {
     const state = this.state;
+    if (state) {
+      syncChatSending(state);
+    }
     const sessions = this.context.sessions;
     if (!state?.connected || !state.sessionKey.trim() || parseCatalogSessionKey(state.sessionKey)) {
       this.retireSessionObservation();
@@ -533,7 +538,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     const previousObservationSessionId = previous?.matchesPane()
       ? previous.observation?.sessionId
       : null;
-    // Unidentified live content keeps its observed incarnation across metadata rebinding.
     const retainedTranscriptSessionId =
       state.chatRunId ||
       state.chatStream != null ||
@@ -566,7 +570,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       (row, notification) => {
         if (ownsPane() && (row !== null || binding.observation?.hasObserved)) {
           const pending = state.pendingAbort;
-          // A resolved absence retires this target; a row still loading keeps its intent.
           if (
             !row &&
             pending &&
@@ -582,7 +585,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
             void replayPendingChatAbort(state);
           }
         }
-        // Apply the retired row first so deletion cannot survive the replacement binding.
         if (
           !notification?.eventPending &&
           ownsPane() &&
@@ -634,12 +636,16 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
               incoming.sessionId === previousSessionId ||
               incoming.sessionId !== replacement.observation.sessionId ||
               incoming.sessionId !== replacement.observation.row?.sessionId ||
-              !visibleSessionMatches(state, incoming.key, incoming.agentId ?? undefined)
+              !uiConversationMatches(
+                state,
+                state.sessionKey,
+                incoming.key,
+                incoming.agentId ?? undefined,
+              )
             ) {
               void resumeStoredChatOutboxes(state, event);
               return;
             }
-            // The captured recipient can finish its frame; its retired row receipt cannot transfer.
             eventResult = { applied: false };
           }
           const observation = this.sessionObservation?.observation;
@@ -649,7 +655,12 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
             observation?.isCurrent() &&
             incoming.sessionId === observation.sessionId &&
             incoming.sessionId === observation.row?.sessionId &&
-            visibleSessionMatches(state, incoming.key, incoming.agentId ?? undefined) &&
+            uiConversationMatches(
+              state,
+              state.sessionKey,
+              incoming.key,
+              incoming.agentId ?? undefined,
+            ) &&
             transcriptSessionId &&
             transcriptSessionId !== incoming.sessionId &&
             (state.currentSessionId ||
@@ -657,8 +668,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
               state.chatStream != null ||
               getChatSessionProjection(state).entries.some((entry) => !entry.pending))
           ) {
-            // Row rebinding cannot transfer a predecessor's transcript or live work.
-            this.refreshHistory({ replaceSession: true });
+            void this.refreshHistory({ replaceSession: true });
             void resumeStoredChatOutboxes(state, event);
             return;
           }
@@ -672,7 +682,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     if (!ownsPane()) {
       binding.observation.dispose();
     } else {
-      // The owner can publish its first result synchronously before the handle returns.
       this.projectObservedSessionRow();
       const observation = binding.observation;
       const pendingAbort = state.pendingAbort;
@@ -681,8 +690,28 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         !observation.hasObserved &&
         uiConversationMatches(state, pendingAbort.sessionKey, key, agentId, pendingAbort.agentId)
       ) {
-        // A parked pane skips resource discovery, but its queued Stop needs current ownership.
         refreshRunner.refresh();
+      } else if (
+        this.presented &&
+        !observation.hasObserved &&
+        parseAgentSessionKey(key) &&
+        !isUiSelectedGlobalSessionKey(state, key)
+      ) {
+        const describe = async () => {
+          const reply = !options.eventSessionId && pendingReconnectReply(scope.client);
+          if (
+            reply &&
+            (!(await reply) || !ownsPane() || !observation.isCurrent() || observation.hasObserved)
+          ) {
+            return;
+          }
+          const reconcile = observation.captureReconcile();
+          const { session } = await sessions.describe({ key }, { client: scope.client });
+          if (session && ownsPane() && !observation.hasObserved) {
+            reconcile(session);
+          }
+        };
+        void describe().catch(() => {});
       }
       const transcriptSessionId = state.currentSessionId ?? retainedTranscriptSessionId;
       if (
@@ -695,8 +724,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         transcriptSessionId &&
         transcriptSessionId !== observation.sessionId
       ) {
-        // A canonical read can admit the successor after its event was fenced.
-        this.refreshHistory({ replaceSession: true });
+        void this.refreshHistory({ replaceSession: true });
       }
     }
   }

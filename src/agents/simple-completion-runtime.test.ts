@@ -1,6 +1,5 @@
-// Simple completion runtime tests cover model resolution, provider auth, and
-// one-shot completion wiring before requests reach the shared LLM stream path.
 import { createApiRegistry } from "@openclaw/ai";
+import { assignTransportErrorDetails } from "@openclaw/ai/transports";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -17,17 +16,14 @@ import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.js";
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
 import { completeWithAuthProfileFailover } from "./simple-completion-profile-failover.js";
 import type { SimpleCompletionModelResolver } from "./simple-completion-scope.js";
+import { assertPrepared } from "./simple-completion.test-support.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
-// Hoisted mocks keep Vitest module replacement stable while the implementation
-// under test imports auth, model resolution, and transport helpers at module load.
 const hoisted = vi.hoisted(() => ({
   acquireRuntimeLeaseMock: vi.fn(),
-  resolveModelMock: vi.fn(),
   resolveModelAsyncMock: vi.fn(),
   getApiKeyForModelMock: vi.fn(),
-  applyLocalNoAuthHeaderOverrideMock: vi.fn(),
   setRuntimeApiKeyMock: vi.fn(),
   prepareProviderRuntimeAuthMock: vi.fn(),
   ensureAuthProfileStoreMock: vi.fn(),
@@ -45,9 +41,13 @@ vi.mock("./prepared-model-runtime.js", () => ({
   acquireAgentRunPreparedModelRuntime: hoisted.acquireRuntimeLeaseMock,
 }));
 
+// mock-isolation: preparation has no retained generation registry.
+vi.mock("../plugins/runtime/generation-state.js", () => ({
+  getPluginRuntimeGenerationRegistry: () => undefined,
+}));
+
 // mock-isolation: preparation runs without a published plugin generation.
 vi.mock("../plugins/runtime/generation-scope.js", () => ({
-  getPluginRuntimeGenerationRegistry: () => undefined,
   runOutsidePluginRuntimeGenerationScope: (run: () => unknown) => run(),
   withPluginRuntimeGenerationScope: (_snapshot: unknown, run: () => unknown) => run(),
 }));
@@ -67,8 +67,8 @@ vi.mock("./sessions/model-registry-runtime.js", () => ({
   },
 }));
 
+// mock-isolation: resolve fixture models without discovering the host catalog.
 vi.mock("./embedded-agent-runner/model.js", () => ({
-  resolveModel: hoisted.resolveModelMock,
   resolveModelAsync: hoisted.resolveModelAsyncMock,
 }));
 
@@ -89,15 +89,13 @@ vi.mock("../plugins/current-plugin-metadata-snapshot.js", async (importOriginal)
   getCurrentPluginMetadataSnapshot: hoisted.getCurrentPluginMetadataSnapshotMock,
 }));
 
-vi.mock("./model-auth.js", () => ({
+// mock-isolation: use fixture credentials without reading host profiles or environment keys.
+vi.mock("./model-auth.js", async () => ({
   applySecretRefHeaderSentinels: (model: unknown) => model,
-  formatMissingAuthError: vi.fn(
-    (auth: { source: string; mode: string }, provider: string) =>
-      `No API key resolved for provider "${provider}" (auth mode: ${auth.mode}, checked: ${auth.source}).`,
-  ),
+  formatMissingAuthError: (await import("./model-auth-runtime-shared.js")).formatMissingAuthError,
   getApiKeyForModelCore: hoisted.getApiKeyForModelMock,
   resolveApiKeyForProviderCore: hoisted.getApiKeyForModelMock,
-  applyLocalNoAuthHeaderOverride: hoisted.applyLocalNoAuthHeaderOverrideMock,
+  applyLocalNoAuthHeaderOverride: (model: unknown) => model,
 }));
 
 vi.mock("../plugins/provider-runtime.runtime.js", () => ({
@@ -117,10 +115,8 @@ function modelStores() {
 
 beforeEach(() => {
   hoisted.acquireRuntimeLeaseMock.mockReset();
-  hoisted.resolveModelMock.mockReset();
   hoisted.resolveModelAsyncMock.mockReset();
   hoisted.getApiKeyForModelMock.mockReset();
-  hoisted.applyLocalNoAuthHeaderOverrideMock.mockReset();
   hoisted.setRuntimeApiKeyMock.mockReset();
   hoisted.prepareProviderRuntimeAuthMock.mockReset();
   hoisted.ensureAuthProfileStoreMock.mockReset();
@@ -138,7 +134,6 @@ beforeEach(() => {
       createStores: () => ({ authStorage, modelRegistry }),
     }),
     workspaceDir: "/tmp/runtime-workspace",
-    observationConfig: {},
   };
   hoisted.acquireRuntimeLeaseMock.mockResolvedValue({
     run: <T>(run: () => T): T => run(),
@@ -146,9 +141,7 @@ beforeEach(() => {
     [Symbol.asyncDispose]: vi.fn(async () => {}),
   });
 
-  hoisted.applyLocalNoAuthHeaderOverrideMock.mockImplementation((model: unknown) => model);
-
-  hoisted.resolveModelMock.mockReturnValue({
+  hoisted.resolveModelAsyncMock.mockResolvedValue({
     model: {
       provider: "anthropic",
       id: "claude-opus-4-6",
@@ -156,24 +149,11 @@ beforeEach(() => {
     },
     ...modelStores(),
   });
-  hoisted.resolveModelAsyncMock.mockImplementation((...args: unknown[]) =>
-    Promise.resolve(hoisted.resolveModelMock(...args)),
-  );
   hoisted.getApiKeyForModelMock.mockResolvedValue({
     apiKey: "sk-test",
     source: "env:TEST_API_KEY",
     mode: "api-key",
   });
-  hoisted.prepareProviderRuntimeAuthMock.mockImplementation(
-    async (params: { provider: string }) => {
-      return params.provider === "github-copilot"
-        ? {
-            apiKey: "copilot-runtime-token",
-            baseUrl: "https://api.individual.githubcopilot.com",
-          }
-        : undefined;
-    },
-  );
   hoisted.getCurrentPluginMetadataSnapshotMock.mockReturnValue(
     createPluginMetadataSnapshotFixture({
       plugins: [
@@ -192,23 +172,6 @@ beforeEach(() => {
     }),
   );
 });
-
-function expectPreparedModelResult<
-  T extends Awaited<ReturnType<typeof prepareSimpleCompletionModel>>,
->(result: T): asserts result is Exclude<T, { error: string }> {
-  expect(result).not.toHaveProperty("error");
-  if ("error" in result) {
-    throw new Error(result.error);
-  }
-}
-
-function callArg(mock: { mock: { calls: unknown[][] } }, index = 0): unknown {
-  const call = mock.mock.calls[index];
-  if (!call) {
-    throw new Error(`Expected mock call ${index}`);
-  }
-  return call[0];
-}
 
 function createOpenAIRouteModelResolver(params: {
   api: "openai-responses" | "openai-chatgpt-responses";
@@ -235,25 +198,22 @@ function createOpenAIRouteModelResolver(params: {
 }
 
 describe("prepareSimpleCompletionModel", () => {
-  it.each([{}])(
-    "blocks helper inference under the admitted required policy with caller config %j",
-    async (cfg) => {
-      preparedModelRuntime = {
-        ...preparedModelRuntime,
-        config: { cloudWorkers: { requiredProfile: "required" } },
-      };
-      const result = await prepareSimpleCompletionModel({
-        preparedModelRuntime,
-        cfg,
-        provider: "anthropic",
-        modelId: "claude-opus-4-6",
-        modelResolver: hoisted.resolveModelAsyncMock as SimpleCompletionModelResolver,
-      });
-      expect(result).toMatchObject({ error: expect.stringContaining("Sessionless model helpers") });
-      expect(hoisted.resolveModelAsyncMock).not.toHaveBeenCalled();
-      expect(hoisted.getApiKeyForModelMock).not.toHaveBeenCalled();
-    },
-  );
+  it("blocks helper inference under the admitted required policy", async () => {
+    preparedModelRuntime = {
+      ...preparedModelRuntime,
+      config: { cloudWorkers: { requiredProfile: "required" } },
+    };
+    const result = await prepareSimpleCompletionModel({
+      preparedModelRuntime,
+      cfg: {},
+      provider: "anthropic",
+      modelId: "claude-opus-4-6",
+      modelResolver: hoisted.resolveModelAsyncMock as SimpleCompletionModelResolver,
+    });
+    expect(result).toMatchObject({ error: expect.stringContaining("Sessionless model helpers") });
+    expect(hoisted.resolveModelAsyncMock).not.toHaveBeenCalled();
+    expect(hoisted.getApiKeyForModelMock).not.toHaveBeenCalled();
+  });
 
   it("captures the exact locked auth owner used by a bound completion", async () => {
     const credential = {
@@ -280,7 +240,7 @@ describe("prepareSimpleCompletionModel", () => {
       bindAuthOwner: true,
     });
 
-    expectPreparedModelResult(result);
+    assertPrepared(result);
     expect(result.sourceAuthFingerprint).toBe(
       fingerprintResolvedProviderAuth({
         apiKey: "sk-p2",
@@ -337,8 +297,8 @@ describe("prepareSimpleCompletionModel", () => {
     credential = { ...credential, access: "access-after-refresh", refresh: "refresh-after" };
     const after = await prepareSimpleCompletionModel({ ...params, preparedModelRuntime });
 
-    expectPreparedModelResult(before);
-    expectPreparedModelResult(after);
+    assertPrepared(before);
+    assertPrepared(after);
     expect(before.auth.apiKey).toBe("access-before-refresh");
     expect(after.auth.apiKey).toBe("access-after-refresh");
     expect(before.sourceAuthFingerprint).toBe(after.sourceAuthFingerprint);
@@ -348,7 +308,7 @@ describe("prepareSimpleCompletionModel", () => {
   });
 
   it("returns error when model resolution fails", async () => {
-    hoisted.resolveModelMock.mockReturnValueOnce({
+    hoisted.resolveModelAsyncMock.mockResolvedValueOnce({
       error: "Unknown model: anthropic/missing-model",
       ...modelStores(),
     });
@@ -391,7 +351,7 @@ describe("prepareSimpleCompletionModel", () => {
   });
 
   it("continues without api key when auth mode is allowlisted", async () => {
-    hoisted.resolveModelMock.mockReturnValueOnce({
+    hoisted.resolveModelAsyncMock.mockResolvedValueOnce({
       model: {
         provider: "amazon-bedrock",
         id: "anthropic.claude-sonnet-4-6",
@@ -412,7 +372,7 @@ describe("prepareSimpleCompletionModel", () => {
       allowMissingApiKeyModes: ["aws-sdk"],
     });
 
-    expectPreparedModelResult(result);
+    assertPrepared(result);
     expect(result.model.provider).toBe("amazon-bedrock");
     expect(result.model.id).toBe("anthropic.claude-sonnet-4-6");
     expect(result.auth).toEqual({
@@ -423,7 +383,7 @@ describe("prepareSimpleCompletionModel", () => {
   });
 
   it("applies provider runtime auth before storing simple-completion credentials", async () => {
-    hoisted.resolveModelMock.mockReturnValueOnce({
+    hoisted.resolveModelAsyncMock.mockResolvedValueOnce({
       model: {
         provider: "amazon-bedrock-mantle",
         id: "anthropic.claude-opus-4-7",
@@ -451,22 +411,16 @@ describe("prepareSimpleCompletionModel", () => {
       agentDir: "/tmp/openclaw-agent",
     });
 
-    const runtimeAuthInput = callArg(hoisted.prepareProviderRuntimeAuthMock) as {
-      provider?: string;
-      workspaceDir?: string;
-      context?: {
-        apiKey?: string;
-        authMode?: string;
-        modelId?: string;
-        profileId?: string;
-      };
-    };
-    expect(runtimeAuthInput.provider).toBe("amazon-bedrock-mantle");
-    expect(runtimeAuthInput.workspaceDir).toBe("/tmp/runtime-workspace");
-    expect(runtimeAuthInput.context?.apiKey).toBe("__amazon_bedrock_mantle_iam__");
-    expect(runtimeAuthInput.context?.authMode).toBe("api-key");
-    expect(runtimeAuthInput.context?.modelId).toBe("anthropic.claude-opus-4-7");
-    expect(runtimeAuthInput.context?.profileId).toBe("mantle");
+    expect(hoisted.prepareProviderRuntimeAuthMock.mock.calls[0]?.[0]).toMatchObject({
+      provider: "amazon-bedrock-mantle",
+      workspaceDir: "/tmp/runtime-workspace",
+      context: {
+        apiKey: "__amazon_bedrock_mantle_iam__",
+        authMode: "api-key",
+        modelId: "anthropic.claude-opus-4-7",
+        profileId: "mantle",
+      },
+    });
     const [storedProvider, storedKey] = hoisted.setRuntimeApiKeyMock.mock.calls[0] as [
       string,
       string,
@@ -475,7 +429,7 @@ describe("prepareSimpleCompletionModel", () => {
     expect(looksLikeSecretSentinel(storedKey)).toBe(true);
     expect(storedKey).not.toBe("bedrock-runtime-token");
     expect(resolveSecretSentinel(storedKey)).toBe("bedrock-runtime-token");
-    expectPreparedModelResult(result);
+    assertPrepared(result);
     expect(result.model.baseUrl).toBe("https://bedrock-mantle.us-east-1.api.aws/anthropic");
     expect(looksLikeSecretSentinel(result.auth.apiKey ?? "")).toBe(true);
     expect(resolveSecretSentinel(result.auth.apiKey ?? "")).toBe("bedrock-runtime-token");
@@ -526,7 +480,7 @@ describe("acquireSimpleCompletionModelForAgent", () => {
     });
 
     try {
-      expectPreparedModelResult(result);
+      assertPrepared(result);
       expect(result.selection.provider).toBe("openai");
       expect(result.selection.modelId).toBe("gpt-5.5");
       expect(result.model).toMatchObject({
@@ -535,16 +489,17 @@ describe("acquireSimpleCompletionModelForAgent", () => {
         baseUrl: "https://api.openai.com/v1",
       });
       expect(modelResolver).toHaveBeenCalledTimes(2);
-      expect(
-        (callArg(hoisted.getApiKeyForModelMock, 0) as { model?: { api?: string } }).model?.api,
-      ).toBe("openai-responses");
-      // Route materialization re-resolves the model on a multi-agent config; both
-      // calls must keep the authorized agentId or the second falls back to
-      // resolveDefaultAgentId, which throws on a multi-agent config.
+      expect(hoisted.getApiKeyForModelMock.mock.calls[0]?.[0]).toMatchObject({
+        model: { api: "openai-responses" },
+      });
       expect(modelResolver.mock.calls[0]?.[4]).toMatchObject({ agentId: "main" });
       expect(modelResolver.mock.calls[1]?.[4]).toMatchObject({ agentId: "main" });
       expect(modelResolver.mock.calls[0]?.[4]?.abortSignal).toBe(signal);
       expect(modelResolver.mock.calls[1]?.[4]?.abortSignal).toBe(signal);
+      const firstStores = modelResolver.mock.calls[0]?.[4];
+      const nextStores = modelResolver.mock.calls[1]?.[4];
+      expect(nextStores?.modelRegistry).toBe(firstStores?.modelRegistry);
+      expect(nextStores?.authStorage).toBe(firstStores?.authStorage);
     } finally {
       if (!("error" in result)) {
         await result[Symbol.asyncDispose]();
@@ -611,7 +566,7 @@ describe("acquireSimpleCompletionModelForAgent", () => {
             error: expect.stringContaining("Fixture refresh rejected"),
           });
         } else {
-          expectPreparedModelResult(result);
+          assertPrepared(result);
           expect(result.selection.modelId).toBe("gpt-5.5");
           expect(result.auth.profileId).toBe("openai:ready");
           expect(result.model).toMatchObject({
@@ -670,7 +625,7 @@ describe("acquireSimpleCompletionModelForAgent", () => {
     });
 
     try {
-      expectPreparedModelResult(result);
+      assertPrepared(result);
       expect(result.model).toMatchObject({
         api: "openai-responses",
         baseUrl: "https://relay.example/v1",
@@ -685,7 +640,6 @@ describe("acquireSimpleCompletionModelForAgent", () => {
 });
 
 describe("acquired simple completion profile failover", () => {
-  // Mock health writes; exercise real planning, classification, and advancement.
   beforeEach(() => {
     vi.spyOn(authProfileRecords, "markAuthProfileSuccess").mockImplementation(
       hoisted.markAuthProfileSuccessMock,
@@ -731,8 +685,38 @@ describe("acquired simple completion profile failover", () => {
         baseUrl: "https://api.openai.com/v1",
       }),
     });
-    expectPreparedModelResult(prepared);
+    assertPrepared(prepared);
     return { cfg, store, prepared };
+  }
+
+  async function expectBackupReply(
+    fixture: Awaited<ReturnType<typeof acquireProfiles>>,
+    failure: ReturnType<typeof makeAssistantMessageFixture>,
+  ) {
+    await using prepared = fixture.prepared;
+    const success = makeAssistantMessageFixture({
+      stopReason: "stop",
+      errorMessage: undefined,
+      content: [{ type: "text", text: "backup reply" }],
+    });
+    const complete = vi.fn<Parameters<typeof completeWithAuthProfileFailover>[0]["complete"]>(
+      async ({ auth }) => (auth.profileId === "openai:p1" ? failure : success),
+    );
+
+    const result = await completeWithAuthProfileFailover({
+      prepared,
+      cfg: fixture.cfg,
+      agentDir: prepared.selection.agentDir,
+      assertCurrent: () => {},
+      complete,
+      warn: vi.fn(),
+    });
+
+    expect(result).toBe(success);
+    expect(complete.mock.calls.map(([{ auth }]) => auth.profileId)).toEqual([
+      "openai:p1",
+      "openai:p2",
+    ]);
   }
 
   it.each([
@@ -743,31 +727,8 @@ describe("acquired simple completion profile failover", () => {
     "rotates and records %s failures before completing on the backup",
     async (reason, errorMessage, errorCode) => {
       const fixture = await acquireProfiles();
-      await using prepared = fixture.prepared;
       const failure = makeAssistantMessageFixture({ errorMessage, errorCode, content: [] });
-      const success = makeAssistantMessageFixture({
-        stopReason: "stop",
-        errorMessage: undefined,
-        content: [{ type: "text", text: "backup reply" }],
-      });
-      const complete = vi.fn<Parameters<typeof completeWithAuthProfileFailover>[0]["complete"]>(
-        async ({ auth }) => (auth.profileId === "openai:p1" ? failure : success),
-      );
-
-      const result = await completeWithAuthProfileFailover({
-        prepared,
-        cfg: fixture.cfg,
-        agentDir: prepared.selection.agentDir,
-        assertCurrent: () => {},
-        complete,
-        warn: vi.fn(),
-      });
-
-      expect(result).toBe(success);
-      expect(complete.mock.calls.map(([{ auth }]) => auth.profileId)).toEqual([
-        "openai:p1",
-        "openai:p2",
-      ]);
+      await expectBackupReply(fixture, failure);
       expect(hoisted.markAuthProfileFailureMock).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           store: fixture.store,
@@ -836,6 +797,69 @@ describe("acquired simple completion profile failover", () => {
     expect(hoisted.markAuthProfileSuccessMock).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledTimes(bookkeepingFails ? 2 : 0);
   });
+
+  it("rotates past a connection dropped before any response without cooling the profile", async () => {
+    const fixture = await acquireProfiles();
+    const socketClosed = Object.assign(new Error("other side closed"), {
+      name: "SocketError",
+      code: "UND_ERR_SOCKET",
+    });
+    const failure = makeAssistantMessageFixture({ content: [], errorMessage: undefined });
+    assignTransportErrorDetails(failure, new TypeError("fetch failed", { cause: socketClosed }));
+    await expectBackupReply(fixture, failure);
+    expect(failure.diagnostics?.map((entry) => entry.type)).toContain("provider_transport_failure");
+    expect(hoisted.markAuthProfileFailureMock).not.toHaveBeenCalled();
+    expect(hoisted.markAuthProfileSuccessMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ profileId: "openai:p2" }),
+    );
+  });
+
+  it.each([
+    { name: "after provider events", eventsEmitted: true, responseId: undefined },
+    { name: "after the response was created", eventsEmitted: false, responseId: "resp_fixture" },
+    {
+      name: "after a WebSocket leg fell back to SSE",
+      eventsEmitted: false,
+      responseId: undefined,
+      fallbackTransport: "sse",
+    },
+    { name: "after partial output", eventsEmitted: false, responseId: undefined, partial: true },
+  ])(
+    "still records a transport timeout $name",
+    async ({ eventsEmitted, responseId, fallbackTransport, partial }) => {
+      const fixture = await acquireProfiles(true);
+      await using prepared = fixture.prepared;
+      const failure = makeAssistantMessageFixture({
+        content: partial ? [{ type: "text", text: "partial" }] : [],
+        errorMessage: "fetch failed",
+        responseId,
+        diagnostics: [
+          {
+            type: "provider_transport_failure",
+            timestamp: 0,
+            details: {
+              eventsEmitted,
+              phase: eventsEmitted ? "after_message_stream_start" : "before_message_stream_start",
+              ...(fallbackTransport ? { fallbackTransport } : {}),
+            },
+          },
+        ],
+      });
+
+      await completeWithAuthProfileFailover({
+        prepared,
+        cfg: fixture.cfg,
+        agentDir: prepared.selection.agentDir,
+        assertCurrent: () => {},
+        complete: async () => failure,
+        warn: vi.fn(),
+      });
+
+      expect(hoisted.markAuthProfileFailureMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ profileId: "openai:p1", reason: "timeout" }),
+      );
+    },
+  );
 
   it("stops before preparing a backup when authority expires during bookkeeping", async () => {
     const fixture = await acquireProfiles();

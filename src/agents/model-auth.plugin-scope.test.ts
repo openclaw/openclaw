@@ -422,7 +422,10 @@ test(
 test.each(["literal", "SecretRef"])(
   "uses plugin auth over %s model keys and saved facts",
   async (_keyKind, f) => {
-    restorePreparedSyntheticAuthFacts(f.cfg, [{ providerRef: id, result: staleAuth }]);
+    restorePreparedSyntheticAuthFacts(
+      [{ providerRef: id, result: staleAuth }],
+      [{ config: f.cfg }],
+    );
     expect(await resolveApiKeyForProviderCore(f.params)).toMatchObject(pluginAuth);
     expect(authRuntime.hasRuntimeAvailableProviderAuth(f.params)).toBe(true);
     expect(await authRuntime.prepareRuntimeAvailableProviderAuth(f.params)).toBe(true);
@@ -579,7 +582,6 @@ test.each([false, true])(
       id,
     );
     expect(f.hook).not.toHaveBeenCalled();
-    // The owner path still resolves a live credential inside the plugin's scope.
     if (active) {
       expect(providerRuntime.resolveProviderSyntheticAuthWithPlugin(f.lookup)?.apiKey).toBe(
         pluginAuth.apiKey,

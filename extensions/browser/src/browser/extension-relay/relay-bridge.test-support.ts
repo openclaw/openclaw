@@ -1,8 +1,8 @@
 import type { ExtensionRelayBridge } from "./relay-bridge.js";
 import type { ExtensionToRelayMessage, RelayToExtensionMessage } from "./relay-protocol.js";
 
-/** In-memory socket capturing every frame the bridge sends. */
 export class FakeSocket {
+  bufferedAmount = 0;
   readonly sent: unknown[] = [];
   closed = false;
   closeCode?: number;
@@ -15,23 +15,17 @@ export class FakeSocket {
     this.closeCode = code;
     this.closeReason = reason;
   }
-  /** Frames of a given method (client CDP responses/events). */
   frames(): Array<Record<string, unknown>> {
     return this.sent as Array<Record<string, unknown>>;
   }
 }
 
-/**
- * Scripted extension: auto-answers relay commands so the bridge can complete
- * attach/CDP round-trips. Attach returns a deterministic targetId per tab.
- */
 export function wireExtension(
   bridge: ExtensionRelayBridge,
   reply: (msg: RelayToExtensionMessage) => ExtensionToRelayMessage | null = replyFor,
 ) {
   const socket = new FakeSocket();
   const handlers = bridge.attachExtensionSocket(socket);
-  // Auto-reply to commands the bridge issues to the extension.
   const originalSend = socket.send.bind(socket);
   socket.send = (data: string) => {
     originalSend(data);

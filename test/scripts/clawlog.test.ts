@@ -23,7 +23,7 @@ function runClawlog(args: string[] = [], options: MockLogOptions = {}) {
     sudoPath,
     `#!/bin/sh
 [ "$1" = "-n" ] && { printf "%s" "$MOCK_PREFLIGHT_STDERR" >&2; exit "$MOCK_PREFLIGHT_STATUS"; }
-printf "%s\\n" "$@" >> "$MOCK_LOG_CALLS"
+: >> "$MOCK_LOG_CALLS"
 printf "%s" "$MOCK_LOG_STDOUT"
 printf "%s" "$MOCK_LOG_STDERR" >&2
 exit "$MOCK_LOG_STATUS"

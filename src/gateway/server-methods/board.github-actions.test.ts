@@ -87,7 +87,6 @@ function observeSharedReadAdmission() {
   vi.spyOn(lazyPromise, "getOrCreatePromise").mockImplementation((cache, key, create, options) => {
     const pending = cache.get(key);
     const shared = getOrCreatePromise(cache, key, create, options);
-    // Credential verification precedes filesystem awaits; wait for actual singleflight admission.
     if (pending === shared) {
       joined.resolve();
     }

@@ -8,7 +8,6 @@ import {
   hasNativeHookRelayInvocation,
   invokeNativeHookRelay,
   resolveNativeHookRelayDeferredToolApproval,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type NativeHookRelayProcessResponse,
   type NativeHookRelayRegistrationHandle,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -20,6 +19,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson, sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatCodexDisplayText } from "../command-formatters.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   commandApprovalAllowedDecisions,
   commandApprovalCapabilities,
@@ -44,10 +44,19 @@ const PERMISSION_DESCRIPTION_MAX_LENGTH = 700;
 const PERMISSION_SAMPLE_LIMIT = 2;
 const PERMISSION_VALUE_MAX_LENGTH = 48;
 const COMMAND_PREVIEW_WITH_DETAILS_MAX_LENGTH = 80;
+const COMMAND_CWD_MAX_LENGTH = 80;
+// A long cwd keeps its root and its leaf; together they tell directories apart.
+const COMMAND_CWD_END_LENGTH = 38;
+// Characters the Gateway would escape or that render invisibly. Escaping them here keeps the
+// cwd line within its length cap after Gateway sanitizing.
+const COMMAND_CWD_HIDDEN_CHAR = String.raw`\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u00a0\u034f\u115f\u1160\u1680\u2000-\u200a\u202f\u205f\u3000\u3164\ufe00-\ufe0f\uffa0\u{e0100}-\u{e01ef}`;
+const COMMAND_CWD_NEEDS_QUOTING_RE = new RegExp(
+  String.raw`[${COMMAND_CWD_HIDDEN_CHAR}]|^["\s]|\s$|\s\s`,
+  "u",
+);
+const COMMAND_CWD_ESCAPED_CHAR_RE = new RegExp(String.raw`[ ${COMMAND_CWD_HIDDEN_CHAR}]`, "gu");
 const APPROVAL_PREVIEW_SCAN_MAX_LENGTH = 4096;
 const APPROVAL_PREVIEW_OMITTED = "[preview truncated or unsafe content omitted]";
-// Automatic approval is limited to concrete calls. A before_tool_call allow
-// covers the evaluated call, not future scope; new or grant-shaped methods stay human-gated.
 const CONCRETE_TOOL_AUTO_APPROVAL_METHODS = new Set([
   "item/commandExecution/requestApproval",
   "item/fileChange/requestApproval",
@@ -66,14 +75,27 @@ type SanitizedApprovalPreview = {
 type ApprovalNativeHookRelay = Pick<
   NativeHookRelayRegistrationHandle,
   "allowedEvents" | "generation" | "relayId"
->;
+> & { parentThreadId?: string };
+
+type ApprovalRun = Pick<CodexRunAttemptParams, "workspaceDir" | "onAgentEvent"> & {
+  hostCapabilities: Pick<
+    CodexRunAttemptParams["hostCapabilities"],
+    | "assertActive"
+    | "prepareMutableFileApproval"
+    | "runBeforeToolCall"
+    | "requestApproval"
+    | "waitForApproval"
+  >;
+};
 
 export async function handleCodexAppServerApprovalRequest(params: {
   method: string;
   requestParams: JsonValue | undefined;
-  paramsForRun: EmbeddedRunAttemptParams;
+  paramsForRun: ApprovalRun;
   threadId: string;
   turnId: string;
+  /** The turn cwd Codex resolves a command's `workdir` against. */
+  defaultCwd: string;
   nativeHookRelay?: ApprovalNativeHookRelay;
   autoApprove?: boolean;
   signal?: AbortSignal;
@@ -83,16 +105,30 @@ export async function handleCodexAppServerApprovalRequest(params: {
     approvalKind?: CodexApprovalKind,
   ) => void;
 }): Promise<JsonValue | undefined> {
-  const requestParams = isJsonObject(params.requestParams) ? params.requestParams : undefined;
+  const rawParams = isJsonObject(params.requestParams) ? params.requestParams : undefined;
   if (
-    readString(requestParams, "threadId") !== params.threadId ||
-    readString(requestParams, "turnId") !== params.turnId
+    !rawParams ||
+    readString(rawParams, "threadId") !== params.threadId ||
+    readString(rawParams, "turnId") !== params.turnId
   ) {
     return undefined;
+  }
+  let requestParams = rawParams;
+  if (params.nativeHookRelay?.parentThreadId) {
+    if (!commandApprovalCapabilities(rawParams).once) {
+      return { decision: "decline" };
+    }
+    requestParams = {
+      ...rawParams,
+      availableDecisions: ["accept", "decline"],
+      proposedExecpolicyAmendment: null,
+      proposedNetworkPolicyAmendments: null,
+    };
   }
   const context = buildApprovalContext({
     method: params.method,
     requestParams,
+    defaultCwd: params.defaultCwd,
   });
   const emitEvent = (data: Omit<AgentApprovalEventData, "kind" | "title">) => {
     void params.paramsForRun.onAgentEvent?.({
@@ -138,8 +174,6 @@ export async function handleCodexAppServerApprovalRequest(params: {
   ): Promise<JsonValue> => {
     let resolvedOutcome = outcome;
     let resolvedMessage = message;
-    // This is the last enforceable client boundary before Codex owns spawn.
-    // Releasing without this check would approve bytes changed during the wait.
     if (outcome !== "denied" && revalidateMutableFileApproval) {
       const binding = await revalidateMutableFileApproval();
       if (!binding.ok) {
@@ -164,8 +198,6 @@ export async function handleCodexAppServerApprovalRequest(params: {
           "Codex app-server approval granted; persistent policy amendment requested for future sessions.";
       }
     }
-    // Permission changes close this native turn while its outer run stays live.
-    // Recheck after byte revalidation before releasing a grant to Codex.
     params.signal?.throwIfAborted();
     if (resolvedOutcome !== "denied") {
       params.paramsForRun.hostCapabilities.assertActive();
@@ -185,8 +217,6 @@ export async function handleCodexAppServerApprovalRequest(params: {
     ) {
       const command = readPolicyCommand(requestParams);
       const cwd = readString(requestParams, "cwd") ?? params.paramsForRun.workspaceDir;
-      // Snapshot the executable file operands before policy or operator waits;
-      // an unbound or unreadable script could otherwise change under the prompt.
       const prepareMutableFileApproval =
         params.paramsForRun.hostCapabilities.prepareMutableFileApproval;
       if (!prepareMutableFileApproval) {
@@ -201,8 +231,6 @@ export async function handleCodexAppServerApprovalRequest(params: {
       });
       if (!prepared.ok) {
         params.signal?.throwIfAborted();
-        // Codex's decline carries no reason and reads as a user rejection, so
-        // record why no approval was offered where operators and clients see it.
         embeddedAgentLog.warn("codex app-server command approval could not bind the command", {
           itemId: context.itemId,
           reason: prepared.message,
@@ -218,7 +246,7 @@ export async function handleCodexAppServerApprovalRequest(params: {
     }
     const policyOutcome = await runOpenClawToolPolicyForApprovalRequest({
       method: params.method,
-      requestParams,
+      requestParams: rawParams,
       paramsForRun: params.paramsForRun,
       context,
       nativeHookRelay: params.nativeHookRelay,
@@ -242,8 +270,6 @@ export async function handleCodexAppServerApprovalRequest(params: {
         "Codex app-server approval auto-approved by runtime policy.",
       );
     }
-    // Codex app-server approval requests do not expose an enforceable resolved
-    // executable, so unresolved requests must stay on the human approval route.
     const allowedDecisions = nativeApprovalAllowedDecisions({
       method: params.method,
       requestParams,
@@ -357,9 +383,7 @@ function recordNativeToolFailureDisposition(
       resolvedDisposition,
       ...(resolvedDisposition === "timed_out" && approvalKind ? [approvalKind] : []),
     );
-  } catch {
-    // Audit projection must not alter the approval decision sent to Codex.
-  }
+  } catch {}
 }
 
 function buildApprovalResponse(
@@ -396,13 +420,15 @@ function buildApprovalResponse(
   };
 }
 
-function buildApprovalContext(params: { method: string; requestParams: JsonObject | undefined }) {
+function buildApprovalContext(params: {
+  method: string;
+  requestParams: JsonObject | undefined;
+  defaultCwd: string;
+}) {
   const itemId =
     readString(params.requestParams, "itemId") ??
     readString(params.requestParams, "callId") ??
     readString(params.requestParams, "approvalId");
-  // Codex gives every execve callback its own approvalId while retaining the
-  // parent itemId. Policy and relay dedupe must use the callback identity.
   const approvalId = readString(params.requestParams, "approvalId") ?? itemId;
   const commandDetailLines =
     params.method === "item/commandExecution/requestApproval"
@@ -448,7 +474,7 @@ function buildApprovalContext(params: { method: string; requestParams: JsonObjec
   const title = `Codex app-server ${approvalType ? `${approvalType} ` : ""}approval`;
   const subject =
     (networkApproval
-      ? `Network: ${sanitizeCodexApprovalVisibleText(networkApproval.protocol)}://${sanitizePermissionHostValue(networkApproval.host)}`
+      ? `Network: ${sanitizeCodexApprovalVisibleText(networkApproval.protocol)}://${sanitizeCodexApprovalVisibleText(networkApproval.host)}`
       : undefined) ??
     permissionLines[0] ??
     (command
@@ -460,10 +486,34 @@ function buildApprovalContext(params: { method: string; requestParams: JsonObjec
           : reasonPreview.omitted
             ? `Reason: ${APPROVAL_PREVIEW_OMITTED}`
             : `Request method: ${params.method}`);
+  // Codex sends cwd on every non-network command approval. Name it when the command does not
+  // run in the turn's own directory, ahead of the command so the length cap keeps it. The full
+  // path is shown; one with hidden characters or significant spaces is quoted with every space
+  // and hidden character escaped, so distinct directories never render alike.
+  const requestedCwd = kind === "exec" ? readString(params.requestParams, "cwd") : undefined;
+  const shownCwd =
+    !requestedCwd || requestedCwd === params.defaultCwd
+      ? undefined
+      : COMMAND_CWD_NEEDS_QUOTING_RE.test(requestedCwd)
+        ? `"${requestedCwd
+            .replace(/["\\]/g, "\\$&")
+            .replace(
+              COMMAND_CWD_ESCAPED_CHAR_RE,
+              (char) => `\\u{${char.codePointAt(0)?.toString(16).toUpperCase()}}`,
+            )}"`
+        : requestedCwd;
+  const cwdLines =
+    shownCwd === undefined
+      ? []
+      : shownCwd.length > COMMAND_CWD_MAX_LENGTH
+        ? [
+            `CWD: ${sliceUtf16Safe(shownCwd, 0, COMMAND_CWD_END_LENGTH)}...${sliceUtf16Safe(shownCwd, -COMMAND_CWD_END_LENGTH)}`,
+          ]
+        : [`CWD: ${shownCwd}`];
   const description =
     permissionLines.length > 0
       ? joinDescriptionLinesWithinLimit(permissionLines, PERMISSION_DESCRIPTION_MAX_LENGTH)
-      : [subject, ...commandDetailLines].join("\n");
+      : [...cwdLines, subject, ...commandDetailLines].join("\n");
   return {
     approvalKind,
     kind,
@@ -496,7 +546,7 @@ type ApprovalPolicyOutcome =
 async function runOpenClawToolPolicyForApprovalRequest(params: {
   method: string;
   requestParams: JsonObject | undefined;
-  paramsForRun: EmbeddedRunAttemptParams;
+  paramsForRun: ApprovalRun;
   context: ApprovalContext;
   nativeHookRelay?: ApprovalNativeHookRelay;
   autoApprove?: boolean;
@@ -514,6 +564,7 @@ async function runOpenClawToolPolicyForApprovalRequest(params: {
   }
   const outcome = await params.paramsForRun.hostCapabilities.runBeforeToolCall({
     toolName: policyRequest.toolName,
+    requiresUnchangedParams: true,
     params: policyRequest.params,
     ...(cwd ? { nativeOperation: { cwd } } : {}),
     ...(params.context.approvalId ? { toolCallId: params.context.approvalId } : {}),
@@ -537,8 +588,6 @@ async function runOpenClawToolPolicyForApprovalRequest(params: {
   }
   if (outcome.approvalResolution) {
     return {
-      // Generic plugin approval `allow-always` is plugin-owned durability, not
-      // Codex session trust. Keep the app-server request scoped to this item.
       outcome: "approved-once",
     };
   }
@@ -548,8 +597,6 @@ async function runOpenClawToolPolicyForApprovalRequest(params: {
     toolParams: JsonObject,
   ): Promise<ApprovalPolicyOutcome | undefined> {
     const nativeHookRelay = params.nativeHookRelay;
-    // Only command approvals correspond to Codex PreToolUse execution. File-change
-    // and permission approvals stay on the app-server approval route below.
     if (
       params.method !== "item/commandExecution/requestApproval" ||
       !nativeHookRelay?.allowedEvents.includes("pre_tool_use")
@@ -561,10 +608,13 @@ async function runOpenClawToolPolicyForApprovalRequest(params: {
       return undefined;
     }
     const turnId = readString(params.requestParams, "turnId");
+    const threadId = readString(params.requestParams, "threadId") ?? "";
     const payload: JsonObject = {
       hook_event_name: "PreToolUse",
+      session_id: nativeHookRelay.parentThreadId ?? threadId,
+      ...(nativeHookRelay.parentThreadId ? { agent_id: threadId } : {}),
       openclaw_approval_mode: "report",
-      tool_name: "exec_command",
+      tool_name: "Bash",
       ...(params.context.approvalId ? { tool_use_id: params.context.approvalId } : {}),
       ...(cwd ? { cwd } : {}),
       ...(turnId ? { turn_id: turnId } : {}),
@@ -614,8 +664,6 @@ async function runOpenClawToolPolicyForApprovalRequest(params: {
       }
       return await resolveDeferredApproval();
     } catch (error) {
-      // Only a relay that failed before invocation is unavailable. Once invoked,
-      // handler failures join explicit denials and malformed replies in failing closed.
       if (
         params.autoApprove === true &&
         !hasNativeHookRelayInvocation({
@@ -668,8 +716,6 @@ function readNativeRelayPreToolUseDenial(
       ...(response.failureDisposition ? { failureDisposition: response.failureDisposition } : {}),
     };
   }
-  // The app-server bridge invokes the relay in report mode, where the relay
-  // contract is deny-or-silent. Any other structured decision fails closed.
   return {
     outcome: "denied",
     reason: output
@@ -907,7 +953,9 @@ function sanitizePermissionHostValue(value: string): string {
   const withoutUserInfo = authority.includes("@")
     ? authority.slice(authority.lastIndexOf("@") + 1)
     : authority;
-  return truncate(withoutUserInfo, PERMISSION_VALUE_MAX_LENGTH);
+  return withoutUserInfo.length > PERMISSION_VALUE_MAX_LENGTH
+    ? `...${sliceUtf16Safe(withoutUserInfo, 3 - PERMISSION_VALUE_MAX_LENGTH)}`
+    : withoutUserInfo;
 }
 
 function sanitizePermissionPathValue(value: string): string {
@@ -1071,5 +1119,3 @@ function joinDescriptionLinesWithinLimit(lines: string[], maxLength: number): st
   }
   return description;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

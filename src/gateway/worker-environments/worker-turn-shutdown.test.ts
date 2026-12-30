@@ -7,23 +7,8 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
-import type { WorkerTurnTunnelHandle } from "./tunnel-contract.js";
+import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import * as fixture from "./worker-turn-launcher.test-support.js";
-
-const unexpected = (): never => {
-  throw new Error("Unexpected shutdown recovery operation");
-};
-function shutdownEnvironments(
-  tunnel: WorkerTurnTunnelHandle,
-  environment = fixture.attachedEnvironment,
-) {
-  return fixture.workerTurnEnvironments(tunnel, {
-    get: environment,
-    acknowledgeCredentialDelivery: async () => true,
-    stopTunnel: vi.fn(async () => {}),
-    destroy: vi.fn(async () => environment()),
-  });
-}
 
 beforeEach(fixture.setupWorkerTurnLauncherTest);
 afterEach(async () => {
@@ -31,50 +16,99 @@ afterEach(async () => {
   await fixture.cleanupWorkerTurnLauncherTest();
 });
 
-it("lets a worker turn that committed its terminal outcome finish through restart drain", async () => {
+it("lets a running remote-exec turn that committed its terminal outcome finish through restart drain", async () => {
   const { placements, SESSION_ID, SESSION_KEY } = fixture;
   await fixture.seedActivePlacement();
-  const launched = createDeferred();
+  const running = createDeferred();
   const finish = createDeferred();
-  let workerSignal: AbortSignal | undefined;
-  const launchTurn = vi.fn<WorkerTurnTunnelHandle["launchTurn"]>(async (request) => {
-    request.onDispatchReady?.();
-    workerSignal = request.signal;
-    launched.resolve();
-    await finish.promise;
-    const leafId = await fixture.appendWorkerReply("finished during drain", 41);
-    return fixture.acknowledgeCompletedWorkerTurn(request.turnClaim, leafId);
+  const tunnel = fixture.createRemoteExecTunnel();
+  const environment = fixture.attachedEnvironment;
+  const environments = fixture.workerTurnEnvironments(tunnel, {
+    get: environment,
+    stopTunnel: vi.fn(async () => {}),
+    destroy: vi.fn(async () => environment()),
   });
-  const environments = shutdownEnvironments(
-    fixture.createWorkerTurnTunnel({
-      launchTurn,
-      reconcileWorkspace: fixture.reconcileUnchangedLocalWorkspace,
-    }),
-  );
   const runId = "finishing-turn";
   const turn = fixture.turn(runId);
+  const reply = fixture.localReply("finished during drain", 41);
+  const runLocal = vi.fn(async () => {
+    running.resolve();
+    await finish.promise;
+    return await reply();
+  });
   const attempt = runWithGatewayIndependentRootWorkAdmission(() =>
     fixture
       .createWorkerSessionTurnPlacementProvider({ environments, placements })
-      .executeTurn(fixture.workerTurnRequest(runId), turn, unexpected),
+      .executeTurn(fixture.workerTurnRequest(runId), turn, runLocal),
   ).catch((error: unknown) => error);
   try {
-    await launched.promise;
+    await running.promise;
     const operation = getSessionControllerOperation(SESSION_KEY);
-    // The reply runner freezes cancellation once it accepts a terminal outcome.
+    expect(placements.get(SESSION_ID)?.turnClaim).toMatchObject({ owner: "local", runId });
     operation?.freezeAbort();
     markGatewayRestartDraining("stop (SIGTERM)");
-    expect(workerSignal?.aborted).toBe(false);
+    expect(operation?.abortSignal.aborted).toBe(false);
     expect(operation?.result).toBeNull();
 
     finish.resolve();
     expect(await attempt).toMatchObject({ payloads: [{ text: "finished during drain" }] });
     await expect(waitForSessionRunEnd(SESSION_ID)).resolves.toBe(true);
     expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
+    expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+    expect(tunnel.reconcileWorkspace).toHaveBeenCalledTimes(2);
+    expect(runLocal).toHaveBeenCalledOnce();
     expect(environments.destroy).not.toHaveBeenCalled();
   } finally {
     finish.resolve();
     await attempt;
+    await waitForSessionRunEnd(SESSION_ID);
+    turn.preparedRunAdmission.close();
+  }
+});
+
+it("keeps an unsaved remote-exec result for the next Gateway when restart drain cancels its save", async () => {
+  const { placements, SESSION_ID } = fixture;
+  await fixture.seedActivePlacement();
+  const cancelled = new Error("node invoke cancelled");
+  const tunnel = fixture.createRemoteExecTunnel({
+    reconcileWorkspace: vi
+      .fn<WorkerTunnelHandle["reconcileWorkspace"]>(async () => {
+        markGatewayRestartDraining("stop (SIGTERM)");
+        throw cancelled;
+      })
+      .mockImplementationOnce(fixture.reconcileUnchangedLocalWorkspace),
+  });
+  const environment = fixture.attachedEnvironment;
+  const environments = fixture.workerTurnEnvironments(tunnel, {
+    get: environment,
+    stopTunnel: vi.fn(async () => {}),
+    destroy: vi.fn(async () => environment()),
+  });
+  const runId = "interrupted-save";
+  const turn = fixture.turn(runId);
+  try {
+    await expect(
+      runWithGatewayIndependentRootWorkAdmission(() =>
+        fixture
+          .createWorkerSessionTurnPlacementProvider({
+            environments,
+            placements,
+            reconcileActivePlacement: async () => {},
+          })
+          .executeTurn(
+            fixture.workerTurnRequest(runId),
+            turn,
+            fixture.localReply("files written on the device", 41),
+          ),
+      ),
+    ).rejects.toMatchObject({ cause: cancelled });
+
+    expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", recoveryError: null });
+    expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([
+      expect.objectContaining({ sessionId: SESSION_ID, runId, workspaceAcceptedAtMs: null }),
+    ]);
+    expect(environments.destroy).not.toHaveBeenCalled();
+  } finally {
     await waitForSessionRunEnd(SESSION_ID);
     turn.preparedRunAdmission.close();
   }

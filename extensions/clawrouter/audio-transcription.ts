@@ -2,12 +2,12 @@ import type {
   AudioTranscriptionConfigContext,
   MediaUnderstandingProvider,
 } from "openclaw/plugin-sdk/media-understanding";
-import { transcribeOpenAiCompatibleAudio } from "openclaw/plugin-sdk/media-understanding";
 import {
   ensureAuthProfileStoreAsync,
   listProfilesForProvider,
 } from "openclaw/plugin-sdk/provider-auth";
 import { requireApiKey, resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
+import { transcribeOpenAiCompatibleAudio } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithRuntimeDispatcher } from "openclaw/plugin-sdk/runtime-fetch";
 import { normalizeClawRouterRootUrl } from "./base-url.js";
 
@@ -16,10 +16,6 @@ const MODEL = "gpt-4o-transcribe";
 async function prepare(context: AudioTranscriptionConfigContext & { signal?: AbortSignal }) {
   context.signal?.throwIfAborted();
   const model = context.model ?? MODEL;
-  if (model !== MODEL && model !== "openai/" + MODEL) {
-    throw new Error("ClawRouter transcription supports only gpt-4o-transcribe");
-  }
-  // These overrides would replace the credential selected by the canonical auth owner.
   if (context.request?.auth && context.request.auth.mode !== "provider-default") {
     throw new Error("ClawRouter transcription requires provider-default request auth");
   }
@@ -39,7 +35,6 @@ async function prepare(context: AudioTranscriptionConfigContext & { signal?: Abo
   }
   const configuredBaseUrl = context.baseUrl ?? context.cfg.models?.providers?.clawrouter?.baseUrl;
   const rootUrl = normalizeClawRouterRootUrl(configuredBaseUrl);
-  // Bare configured model identities belong to the native OpenAI route, not the unified route.
   const baseUrl = rootUrl.endsWith("/v1/native/openai")
     ? `${rootUrl}/v1`
     : `${rootUrl}/v1/native/openai/v1`;
@@ -50,7 +45,6 @@ async function prepare(context: AudioTranscriptionConfigContext & { signal?: Abo
       readOnly: true,
       allowKeychainPrompt: false,
     });
-    // A locked identity alone does not establish that its credential belongs to this provider.
     if (!listProfilesForProvider(store, "clawrouter").includes(context.profile)) {
       throw new Error("Selected transcription auth profile is unavailable for ClawRouter");
     }
@@ -92,7 +86,6 @@ export const clawrouterMediaUnderstandingProvider: MediaUnderstandingProvider = 
   inheritConfiguredImageCapability: true,
   sharedEntryCapabilities: ["image"],
   defaultModels: { audio: MODEL },
-  // Active/configured providers are automatically eligible; readiness is not a model grant or admission proof.
   async isAudioConfigured(context) {
     try {
       await prepare(context);
@@ -113,7 +106,6 @@ export const clawrouterMediaUnderstandingProvider: MediaUnderstandingProvider = 
       if (context.buffer.length === 0 || context.buffer.length > 25_000_000) {
         throw new Error("ClawRouter transcription requires 1-25000000 file bytes");
       }
-      // The shared helper normalizes paths/AAC names; reject unsupported names rather than silently relabeling bytes.
       if (
         !/^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,126}$/.test(context.fileName) ||
         context.fileName.includes("..") ||
@@ -134,7 +126,6 @@ export const clawrouterMediaUnderstandingProvider: MediaUnderstandingProvider = 
           defaultModel: MODEL,
           defaultBaseUrl: prepared.baseUrl,
           auth: { kind: "api-key", apiKey: prepared.apiKey, source: prepared.source },
-          // Keep the guard's dispatcher (native Bun fetch ignores it), but never replay this upload on redirect.
           fetchFn: (input, init) => {
             uploadStarted = true;
             return (context.fetchFn ?? fetchWithRuntimeDispatcher)(input, {
@@ -145,8 +136,6 @@ export const clawrouterMediaUnderstandingProvider: MediaUnderstandingProvider = 
         }),
       };
     } catch (error) {
-      // The shared guard may reject configuration or network policy before calling fetchFn.
-      // After dispatch, even an HTTP or transport failure must not disclose to another provider.
       if (uploadStarted) {
         throw error;
       }

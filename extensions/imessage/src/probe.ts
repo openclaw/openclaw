@@ -45,11 +45,7 @@ type RpcSupportResult = {
   fatal?: boolean;
 };
 
-// 5-minute TTL on the rpc-support cache lets us cope with `brew upgrade imsg`
-// happening mid-process without forcing a gateway restart.
 const RPC_SUPPORT_CACHE_TTL_MS = 5 * 60 * 1000;
-// 10-second negative TTL on the private-api status cache lets a flurry of
-// agent actions during a bridge outage avoid serializing on probe RPC.
 const PRIVATE_API_NEGATIVE_TTL_MS = 10 * 1000;
 
 type RpcSupportCacheEntry = { result: RpcSupportResult; expiresAt: number };
@@ -108,7 +104,6 @@ async function probeRpcSupport(cliPath: string, timeoutMs: number): Promise<RpcS
   }
 }
 
-// Inspect help without sending; failed probes leave the capability disabled.
 async function probeIMessageCliFlag(
   cliPath: string,
   timeoutMs: number,
@@ -182,11 +177,8 @@ export async function probeIMessagePrivateApi(
           payload = value as Record<string, unknown>;
           break;
         }
-      } catch {
-        // Continue scanning earlier JSONL records.
-      }
+      } catch {}
     }
-    // Preserve a bounded diagnostic when no status record can be read.
     const firstLineSnippet = !payload && lines[0] ? truncateUtf16Safe(lines[0], 120) : undefined;
     const rawSelectors = payload?.selectors;
     const selectors: Record<string, boolean> = {};
@@ -200,19 +192,13 @@ export async function probeIMessagePrivateApi(
     const rpcMethods = filterStringEntries(payload?.rpc_methods);
     const advancedFeatures = payload?.advanced_features === true;
     const v2Ready = payload?.v2_ready === true;
-    // imsg explains an unavailable bridge here (SIP, library validation, macOS
-    // 26 AMFI gate). Carry it forward so blocked actions can show the reason.
     const statusMessage = typeof payload?.message === "string" ? payload.message : undefined;
-    // CLI flags remain discoverable while the native bridge is unavailable.
     const sendRichSupportsAttachment = await probeIMessageCliFlag(
       key,
       timeoutMs,
       ["send-rich"],
       /(?:^|\s)--file\b/m,
     );
-    // Caption suppression is required for approval polls because OpenClaw
-    // renders the details first. Published imsg 0.13.1 lacks --no-comment, so
-    // probe the exact CLI contract instead of inferring it from poll selectors.
     const pollSendSupportsNoComment = await probeIMessageCliFlag(
       key,
       timeoutMs,

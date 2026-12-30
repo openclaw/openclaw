@@ -1,26 +1,26 @@
 import type { InternalSessionEntry as SessionEntry, PersistedSessionRunStatus } from "./types.js";
 
-/** `null` requires a revision-less row; omitting the field skips the revision fence. */
 export type SessionLifecycleRevisionExpectation = string | null;
 
-/** Authoritative lifecycle snapshot required for an atomic transcript admission. */
 export type SessionTranscriptTurnExpectedState = {
-  /** When supplied, fences exact pending-final custody; null requires its absence. */
+  pendingShellCall?: { runId: string; key: string };
   pendingFinalDelivery?: SessionEntry["pendingFinalDelivery"] | null;
-  /** Rejects a run-owned turn after another admitted run takes writer ownership. */
   expectedWriterRunId?: string;
   abortedLastRun: boolean | undefined;
   status: PersistedSessionRunStatus | undefined;
 };
 
-/** Lifecycle fields committed with an accepted transcript turn. */
 export type SessionTranscriptTurnLifecyclePatch = {
+  activeWriterRunId?: SessionEntry["activeWriterRunId"];
   abortedLastRun?: boolean;
   endedAt?: number;
   lifecycleRunId?: SessionEntry["lifecycleRunId"];
+  lifecycleRestartScope?: SessionEntry["lifecycleRestartScope"];
+  resumeAfterRestart?: SessionEntry["resumeAfterRestart"];
   lastRunId?: SessionEntry["lastRunId"];
   lastRunError?: SessionEntry["lastRunError"];
   lastInteractionAt?: number;
+  lastActivityAt?: number;
   pendingFinalDelivery?: SessionEntry["pendingFinalDelivery"];
   runtimeMs?: number;
   startedAt?: number;

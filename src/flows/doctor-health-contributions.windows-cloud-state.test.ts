@@ -107,14 +107,12 @@ it.skipIf(process.platform !== "win32").each([
           openOpenClawStateDatabase({ env }).path,
           openOpenClawAgentDatabase({ agentId: "main", env }).path,
         ];
-    // Keep the seeded owners open on both sides; read-only opens can create sidecars.
     const preservedFiles = [
       configPath,
       ...databases.flatMap((database) =>
         ["", "-wal", "-shm", "-journal"].map((suffix) => `${database}${suffix}`),
       ),
     ];
-    // SQLite SHM is mutable reader coordination, not DB content: sqlite.org/walformat.html.
     const sqliteShmFiles = new Set(databases.map((database) => `${database}-shm`));
     const before = readPreservedFiles(preservedFiles, sqliteShmFiles);
     const mode = missing ? undefined : fs.statSync(stateDir).mode;

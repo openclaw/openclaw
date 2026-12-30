@@ -16,14 +16,16 @@ export function resolveVoiceResponseModel(params: {
   provider: string;
   model: string;
 } {
-  if (!params.voiceConfig.responseModel) {
-    // An unset responseModel inherits the call agent's effective model like every
-    // other agent turn; the compiled-in runtime default is only the last resort.
+  const modelRef = params.voiceConfig.responseModel;
+  if (!modelRef) {
     const configured = resolveDefaultModelForAgent({ cfg: params.cfg, agentId: params.agentId });
+    if (!configured) {
+      throw new Error(
+        "No model configured for voice responses. Choose a model in Settings → Models or set the voice-call responseModel.",
+      );
+    }
     return { provider: configured.provider, model: configured.model };
   }
-  const modelRef = params.voiceConfig.responseModel;
-  // Configured aliases own their target; everything else keeps the legacy split.
   const selection = {
     cfg: params.cfg,
     agentId: params.agentId,

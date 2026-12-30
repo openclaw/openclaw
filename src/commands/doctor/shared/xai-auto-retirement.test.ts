@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { ModelDefinitionConfig } from "../../../config/types.models.js";
@@ -137,4 +138,36 @@ it("keeps a pinned session when its successor is outside the allowed models", as
   expect(repairSession(entry, "main", resolve, "xai/grok-4.7", warnings)).toBe(false);
   expect(entry).toMatchObject({ modelOverride: "auto", authProfileOverride: "xai:fixture" });
   expect(warnings).toEqual([expect.stringContaining("not permitted")]);
+  const profileWarnings: string[] = [];
+  const profileResolve = createResolver({
+    cfg,
+    env: { ...state.env, OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
+    warnings: profileWarnings,
+    checkModelPolicy: true,
+  });
+  expect(repairSession(entry, "main", profileResolve, "xai/grok-4.7", profileWarnings)).toBe(false);
+  profileResolve({
+    modelRef: "xai/auto",
+    agentId: "main",
+    authProfileId: "xai:missing",
+    authProfileSource: "user",
+  });
+  expect(profileWarnings).toHaveLength(2);
+  expect(
+    profileWarnings.every((line) => line.includes("openclaw --profile work doctor --fix")),
+  ).toBe(true);
+});
+
+it("removes a Decision selection its provider manifest retires", () => {
+  const subq = fileURLToPath(new URL("../../../../extensions/subq", import.meta.url));
+  const plugins = { load: { paths: [subq] }, entries: { subq: { enabled: true } } };
+  const decision = { agents: { defaults: { decisionModel: "subq/subq-snap-preview" } }, plugins };
+  const { config, changes } = repairConfig(
+    decision,
+    createResolver({ cfg: decision, env: state.env }),
+  );
+  expect(config.agents?.defaults).toEqual({});
+  expect(changes).toEqual([
+    'Removed retired agents.defaults.decisionModel "subq/subq-snap-preview"; decisions use the inherited Decision model, or stay off without one.',
+  ]);
 });

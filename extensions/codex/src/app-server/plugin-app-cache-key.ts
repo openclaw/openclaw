@@ -1,7 +1,3 @@
-/**
- * Builds stable Codex plugin/app inventory cache keys from app-server startup,
- * auth, account, and version inputs without storing secret material.
- */
 import { createRequire } from "node:module";
 import { OPENCLAW_VERSION } from "openclaw/plugin-sdk/agent-harness-registration";
 import { readPluginPackageVersion } from "openclaw/plugin-sdk/extension-shared";
@@ -62,7 +58,6 @@ type CodexConnectionFingerprintOptions = Pick<
   "start" | "connectionClass" | "remoteWorkspaceRoot"
 >;
 
-/** Builds a durable thread-binding fingerprint for one initialized app-server runtime. */
 export function buildCodexAppServerRuntimeFingerprint(params: {
   appServer: CodexConnectionFingerprintOptions;
   appServerVersion?: string;
@@ -77,7 +72,6 @@ export function buildCodexAppServerRuntimeFingerprint(params: {
   });
 }
 
-/** Fingerprints the configured connection that owns a supervised source thread. */
 export function buildCodexAppServerConnectionFingerprint(
   appServer: CodexConnectionFingerprintOptions,
   agentDir?: string,
@@ -112,7 +106,6 @@ function resolveCodexAppServerConnectionHome(
   return agentDir ? resolveCodexAppServerLocalHomeDir(start, agentDir) : null;
 }
 
-/** Serializes app-server endpoint identity, including credential fingerprints. */
 function resolveCodexPluginAppCacheEndpoint(
   appServer: Pick<CodexAppServerRuntimeOptions, "start">,
 ): string {
@@ -125,7 +118,6 @@ function resolveCodexPluginAppCacheEndpoint(
   });
 }
 
-/** Resolves the CODEX_HOME value that scopes local app-server inventory. */
 function resolveCodexPluginAppCacheCodexHome(
   appServer: Pick<CodexAppServerRuntimeOptions, "start">,
   agentDir?: string,

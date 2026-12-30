@@ -13,7 +13,6 @@ const { busyTimeoutByDatabase, trackedDatabases } = resolveGlobalSingleton(
   }),
 );
 
-/** Record policy applied by the native constructor, after schema tracking is installed. */
 export function rememberSqliteBusyTimeout(database: DatabaseSync, busyTimeoutMs: number): void {
   if (!trackedDatabases.has(database)) {
     trackedDatabases.add(database);
@@ -43,7 +42,6 @@ export function readSqliteBusyTimeout(database: DatabaseSync): number {
   return busyTimeoutMs;
 }
 
-/** All policy changes on a managed connection go through this owner. */
 export function setSqliteBusyTimeout(database: DatabaseSync, busyTimeoutMs: number): void {
   const normalizedTimeoutMs = normalizeSqliteNonNegativeInteger(busyTimeoutMs, "busyTimeoutMs");
   if (busyTimeoutByDatabase.get(database) === normalizedTimeoutMs) {
@@ -57,7 +55,6 @@ export function shouldReportSqliteLockFailure(database: DatabaseSync): boolean {
   return lockFailureReportingByDatabase.get(database) !== "suppress";
 }
 
-/** Run with a temporary busy policy; restore early when write admission finishes. */
 export function runWithSqliteBusyTimeout<T>(
   database: DatabaseSync,
   busyTimeoutMs: number,

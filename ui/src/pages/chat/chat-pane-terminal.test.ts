@@ -50,7 +50,7 @@ function createTerminalPane(client = gateway(), compact = false) {
     client,
     sessions: createSessionCapabilityFixture(),
   });
-  getPaneTestRuntime(pane).mergedChrome = compact;
+  getPaneTestRuntime(pane).viewport = { mergedChrome: compact };
   getPaneTestRuntime(pane).compact = compact;
   const container = document.body.appendChild(document.createElement("div"));
   onTestFinished(() => container.remove());
@@ -83,6 +83,7 @@ it.each(["session", "owner", "target", "client", "reconnect"] as const)(
 
     await runPaneHeaderAction(pane, { kind: "continue-in-terminal" }, row);
     paint(row);
+    await vi.dynamicImportSettled();
     const command = await waitForSolid(() => {
       const text =
         container.querySelector(".continue-in-terminal-dialog .login-gate__command code")
@@ -131,7 +132,6 @@ it("disables terminal continuation with query-specific guidance", async () => {
   paint(row);
 
   const menu = container.querySelector<HTMLElement>("openclaw-chat-header-session-menu")!;
-  await selectNativeMenu(menu, "submenu:advanced");
   await selectNativeMenu(menu, "submenu:open-in");
   const continuation = await waitForSolid(() => {
     const item = menu.querySelector<HTMLButtonElement>('[data-value="continue-in-terminal"]');
@@ -140,7 +140,7 @@ it("disables terminal continuation with query-specific guidance", async () => {
   });
   expect(continuation.disabled).toBe(true);
   expect(continuation.title).toBe(
-    "Query-routed Gateway URLs cannot create credential-free continuation commands because authentication and stored device scope are not query-aware. Use a manually authenticated CLI target or a queryless configured Gateway URL.",
+    "OpenClaw can’t create a terminal command for a Gateway address with a query string. Use the CLI or a Gateway address without one.",
   );
 });
 
@@ -227,7 +227,6 @@ it("keeps Browser reachable through the compact fallback", async () => {
   state.browserPanelAvailable = false;
   paint(session);
   await openPanelMenu(container);
-  expect(container.querySelector(".chat-browser-panel-toggle")).toBeNull();
   expect(panelActionIds()).not.toContain("browser");
 
   state.browserPanelAvailable = true;

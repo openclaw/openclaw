@@ -71,8 +71,6 @@ export default defineSingleProviderPluginEntry({
     ],
     catalog: {
       discoveryMode: "strict",
-      buildProvider: buildMoonshotProvider,
-      buildStaticProvider: buildMoonshotProvider,
       allowExplicitBaseUrl: true,
       liveModelDiscovery: true,
     },
@@ -101,6 +99,13 @@ export default defineSingleProviderPluginEntry({
     wrapStreamFn: wrapMoonshotStream,
     wrapSimpleCompletionStreamFn: (ctx) => wrapMoonshotStream(ctx, true),
     resolveThinkingProfile,
+    // Kimi's automatic cache: no documented lifetime; measured misses from 6 minutes idle, kept by
+    // reads every 4 minutes. Other hosts serving Kimi weights keep their own caches.
+    resolvePromptCacheLifetimeMs: ({ modelApi, baseUrl }) =>
+      modelApi === "openai-completions" &&
+      (baseUrl === MOONSHOT_BASE_URL || baseUrl === MOONSHOT_CN_BASE_URL)
+        ? 5 * 60_000
+        : undefined,
     isModernModelRef: ({ modelId }) => isMoonshotAlwaysThinkingModelId(modelId),
   },
   register(api) {

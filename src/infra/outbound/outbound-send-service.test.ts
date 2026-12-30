@@ -27,12 +27,13 @@ vi.mock("../../channels/plugins/message-action-dispatch.js", () => ({
 vi.mock("./message.js", () => ({ sendMessage: mocks.send, sendPoll: mocks.poll }));
 // mock-isolation: Use fixture-owned media access without reading host files.
 vi.mock("../../media/read-capability.js", () => ({
-  createAgentScopedHostMediaReadFile: () => mocks.access.readFile,
   resolveAgentScopedOutboundMediaAccess: mocks.resolveAccess,
 }));
 // mock-isolation: Capture destination history without a session store.
 vi.mock("../../sessions/confirmed-visible-message.js", () => ({
   commitConfirmedVisibleMessage: mocks.commit,
+  pluginActionSendRecorded: () => false,
+  runPluginActionHistoryScope: (_producer: unknown, run: () => Promise<unknown>) => run(),
 }));
 
 type Send = Parameters<typeof executeSendAction>[0];
@@ -160,6 +161,19 @@ it("forces durable core delivery and accepts the route before publishing its rec
   expect(onDeliveryResult).toHaveBeenCalledWith(evidence);
 });
 
+it("marks message-action controls once before core queue persistence", async () => {
+  const buttons = (value: string): ReplyPayload["presentation"] => ({
+    blocks: [{ type: "buttons", buttons: [{ label: "A", action: { type: "callback", value } }] }],
+  });
+  await send(
+    { input: { requireQueuePersistence: true } },
+    { message: "", payload: { text: "", presentation: buttons("::pick:a") } },
+  );
+  expectCall(mocks.send, {
+    payloads: [expect.objectContaining({ presentation: buttons("::::pick:a") })],
+  });
+});
+
 it.each([
   ["core", "source-account"],
   ["core", undefined],
@@ -176,23 +190,50 @@ it.each([
     params: { media: "/host.png" },
     input: { sessionKey: sourceSession, requesterAccountId: account, ...requester },
   });
-  expectCall(route === "core" ? mocks.send : mocks.resolveAccess, {
-    ...requester,
-    ...(route === "core"
+  expectCall(
+    route === "core" ? mocks.send : mocks.resolveAccess,
+    route === "core"
       ? {
           requesterSessionKey: sourceSession,
-          requesterAccountId: account ?? "destination-account",
           accountId: "destination-account",
           agentId: "work",
-          conversationType: "channel",
+          session: expect.objectContaining({
+            ...requester,
+            policyKey: sourceSession,
+            requesterAccountId: account ?? "destination-account",
+            conversationKind: "channel",
+          }),
         }
       : {
+          ...requester,
           sessionKey: sourceSession,
           accountId: account ?? "destination-account",
           messageProvider: undefined,
-        }),
-  });
+        },
+  );
 });
+
+it.each(["core", "plugin"] as const)(
+  "records a %s send under the run session while the policy key scopes media",
+  async (route) => {
+    if (route === "core") {
+      mocks.dispatch.mockResolvedValue(null);
+    }
+    const policySession = "agent:main:demo:direct:alice";
+    await send({
+      agentId: "main",
+      params: { media: "/host.png" },
+      transcriptRoute,
+      input: { sessionKey: policySession, sourceReplySessionKey: "agent:main:main" },
+    });
+    expectCall(mocks.resolveAccess, { sessionKey: policySession });
+    const producer = expect.objectContaining({ key: "agent:main:main", policyKey: policySession });
+    expectCall(
+      route === "core" ? mocks.send : mocks.commit,
+      route === "core" ? { session: producer } : { producer },
+    );
+  },
+);
 
 it.each([
   ["direct", "", presentation, ""],
@@ -322,15 +363,6 @@ it("keeps a confirmed plugin send when its history write fails", async () => {
   expect(mocks.send).not.toHaveBeenCalled();
 });
 
-it("leaves destination history to a delegating client on both send paths", async () => {
-  const input = { callerRecordsDestinationHistory: true };
-  await send({ input });
-  expect(mocks.commit).not.toHaveBeenCalled();
-  mocks.dispatch.mockResolvedValueOnce(null);
-  await send({ input });
-  expectCall(mocks.send, { skipDestinationHistory: true });
-});
-
 it("bypasses plugin sends during dry runs", async () => {
   await send({ dryRun: true, silent: true, gateway, idempotencyKey: "stable-send" });
   expect(mocks.dispatch).not.toHaveBeenCalled();
@@ -419,7 +451,11 @@ it.each([false, true])("forwards core polls (dryRun: %s)", async (dryRun) => {
     ? { dryRun, silent: true, gateway, idempotencyKey: "stable-poll" }
     : {
         accountId: "acc-1",
-        input: { sessionKey: transcriptRoute.sessionKey, inboundEventKind: "room_event" as const },
+        input: {
+          sessionKey: transcriptRoute.sessionKey,
+          sourceReplySessionKey: transcriptRoute.sessionKey,
+          inboundEventKind: "room_event" as const,
+        },
       };
   await executePollAction({ ctx: context(policy), resolveCorePoll: () => corePoll });
   if (dryRun) {
