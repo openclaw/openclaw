@@ -182,6 +182,7 @@ enum RemoteTunnelManagerFixture {
         await self.sandboxForwardRunsBesideTheGatewayTunnel()
         await self.quitDuringSandboxStartupEndsBothTunnelsPromptly()
         await self.sourceAdmissionCannotStopASuccessor()
+        await self.delayedFailureCannotStopASuccessor()
         await self.stopAndShutdownDrainOverlappingRetirement()
         await self.invalidSelectionCanDrainBothForwardOwners()
         await self.staleRetirementPreservesRestoredSelection()
@@ -747,6 +748,27 @@ enum RemoteTunnelManagerFixture {
         self.expect(controlTunnels.last?.isRunning == true, "queued admission stopped the successor tunnel")
         let current = try? await manager.controlTunnelRouteIfRunning()
         self.expect(current == successor, "queued admission changed the successor route")
+        await manager.shutdown()
+    }
+
+    private static func delayedFailureCannotStopASuccessor() async {
+        self.reset()
+        let manager = RemoteTunnelManager()
+        let original = try? await manager.ensureControlTunnelRoute()
+        await manager.stopAll()
+        let successor = try? await manager.ensureControlTunnelRoute()
+        if let original {
+            await manager.stopAll(matching: original.generation, ifCurrent: { true })
+        } else {
+            self.expect(false, "delayed failure fixture did not create its original route")
+        }
+        self.expect(controlTunnels.last?.isRunning == true, "delayed failure terminated the healthy successor")
+        let reused = try? await manager.controlTunnelRouteIfRunning()
+        self.expect(successor != nil && reused == successor, "delayed failure changed successor authority")
+        if let successor {
+            await manager.stopAll(matching: successor.generation, ifCurrent: { true })
+        }
+        self.expect(controlTunnels.last?.isRunning == false, "current failed authority no longer stops its route")
         await manager.shutdown()
     }
 

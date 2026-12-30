@@ -497,10 +497,12 @@ actor RemoteTunnelManager {
         await self.waitForRetirement()
     }
 
-    func stopAll(ifCurrent: @Sendable () async -> Bool) async {
+    func stopAll(matching routeAuthority: UInt64? = nil, ifCurrent: @Sendable () async -> Bool) async {
         // A queued reset cannot retire a successor selected before this actor admits it.
         let admittedLifecycle = self.lifecycleGeneration
-        guard await ifCurrent(), self.lifecycleGeneration == admittedLifecycle else {
+        guard await ifCurrent(), self.lifecycleGeneration == admittedLifecycle,
+              routeAuthority == nil || self.controlTunnel?.route.generation == routeAuthority
+        else {
             await self.waitForRetirement()
             return
         }

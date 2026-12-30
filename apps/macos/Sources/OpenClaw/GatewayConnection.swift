@@ -298,7 +298,7 @@ actor GatewayConnection: Observable {
         var mode: @Sendable () async -> AppState.ConnectionMode
         var activateLocal: @Sendable () async -> Void
         var fallbackToTailnet: @Sendable (URL) async -> EndpointSnapshot?
-        var recoverRemoteTunnel: @Sendable (GatewayEndpointStore.SourceSnapshot?) async throws -> Void
+        var recoverRemoteTunnel: @Sendable (EndpointSnapshot) async throws -> Void
 
         static let live = Self(
             mode: { await MainActor.run { AppStateStore.shared.connectionMode } },
@@ -306,9 +306,10 @@ actor GatewayConnection: Observable {
                 GatewayProcessManager.shared.setActive(true, source: .recovery)
             } },
             fallbackToTailnet: { await GatewayEndpointStore.shared.maybeFallbackToTailnet(from: $0) },
-            recoverRemoteTunnel: { source in
-                guard let source else { throw CancellationError() }
-                try await GatewayEndpointStore.shared.recoverRemoteControlTunnel(expectedSource: source)
+            recoverRemoteTunnel: { endpoint in
+                guard let source = endpoint.sourceSelection else { throw CancellationError() }
+                try await GatewayEndpointStore.shared.recoverRemoteControlTunnel(
+                    expectedSource: source, failedRouteAuthority: endpoint.routeAuthority)
             })
     }
 
@@ -700,7 +701,7 @@ actor GatewayConnection: Observable {
 
                 var lastError: Error = error
                 do {
-                    try await self.sharedEndpointRecovery.recoverRemoteTunnel(endpoint.sourceSelection)
+                    try await self.sharedEndpointRecovery.recoverRemoteTunnel(endpoint)
                     try requireCurrentShutdownGeneration(shutdownGeneration)
                 } catch {
                     try requireCurrentShutdownGeneration(shutdownGeneration)

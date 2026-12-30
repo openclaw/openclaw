@@ -338,9 +338,10 @@ struct GatewayCertificateRenewalTests {
                         replaceTransport()
                         return endpoint.value
                     },
-                    recoverRemoteTunnel: { capturedSource in
+                    recoverRemoteTunnel: { capturedEndpoint in
+                        #expect(capturedEndpoint.routeAuthority == 1)
                         let currentSource = source(selection, true)
-                        guard let capturedSource,
+                        guard let capturedSource = capturedEndpoint.sourceSelection,
                               capturedSource.hasSameConnectionIdentity(as: currentSource)
                         else {
                             throw CancellationError()
