@@ -130,6 +130,7 @@ export function classifyGatewayStorageFailure(error: unknown): GatewayStorageFai
 export function hasDiskFullCause(error: unknown): boolean {
   const pending = [error];
   const seen = new Set<unknown>();
+  let insideWrite = false;
   while (pending.length > 0) {
     const current = pending.pop();
     if (!(current instanceof Error) || seen.has(current)) {
@@ -139,9 +140,12 @@ export function hasDiskFullCause(error: unknown): boolean {
       return true;
     }
     seen.add(current);
+    insideWrite ||= hasSqliteWorkerErrorCode(current, "outcome-unknown");
     const cause = readOwnErrorDataProperty(current, "cause");
     const errors = readOwnErrorDataProperty(current, "errors");
-    pending.push(...(cause === undefined && Array.isArray(errors) ? errors : [cause]));
+    pending.push(
+      ...(insideWrite && cause === undefined && Array.isArray(errors) ? errors : [cause]),
+    );
   }
   return false;
 }

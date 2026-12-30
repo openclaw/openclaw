@@ -24,7 +24,7 @@ import {
 import { SessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { getAgentEventLifecycleGeneration, onAgentRuntimeEvent } from "../../infra/agent-events.js";
 import { createOperatorAuthorityInactiveError } from "../../infra/operator-authority-error.js";
-import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import { SqliteWorkerError, wrapSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import {
   GatewayDrainingError,
   markGatewayRestartDraining,
@@ -873,6 +873,60 @@ describe("createChatSendDispatchErrorLifecycle", () => {
         }),
         { sessionKeys: ["agent:main:main"] },
       );
+    },
+  );
+
+  it.each(["dispatch", "refusal settlement"] as const)(
+    "blames a full disk only for the write that hit it: %s",
+    async (failed) => {
+      const runId = "full-disk-refusal";
+      const registration = registerRpcSourceForTest({
+        runId,
+        sessionId: "sess-main",
+        sessionKey: "agent:main:main",
+        agentId: "main",
+      });
+      const diskFull = wrapSqliteWorkerError(
+        "PRIVATE_FULL_WRITE",
+        "outcome-unknown",
+        Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }),
+      );
+      const lostReply = new SqliteWorkerError("PRIVATE_LOST_REPLY", "outcome-unknown");
+      const [dispatchError, settlementError] =
+        failed === "dispatch" ? [diskFull, lostReply] : [lostReply, diskFull];
+      const dedupe = new Map();
+      using _persist = vi
+        .spyOn(sessionLifecycleState, "persistGatewaySessionLifecycleEvent")
+        .mockResolvedValue(undefined);
+      const lifecycle = createChatSendDispatchErrorLifecycle({
+        admission: {
+          activeRunAbort: registration,
+          cleanupAdmittedRun: vi.fn(),
+          lifecycleGeneration: "test-generation",
+        },
+        context: mainDispatchContext(vi.fn(), createChatRunState(), dedupe) as never,
+        isQueuedFollowupEnqueued: () => false,
+        isAgentRunStarted: () => false,
+        persistUserTurnTranscript: vi.fn(),
+        session: mainDispatchSession(registration, runId),
+        injectionDisposition: {
+          isRefused: () => true,
+          settleRefusal: () => Promise.reject(settlementError),
+        } as never,
+        userTurnRecorder: createUserTurnTranscriptRecorder({
+          target: createTestUserTurnTranscriptTarget(),
+          message: { role: "user", content: "Please continue.", timestamp: 1 },
+        }),
+      });
+      await lifecycle.handleError(dispatchError);
+      await lifecycle.finalize();
+      const { error } = dedupe.get(`chat:${runId}`);
+      expect(error).toMatchObject({
+        retryable: false,
+        details: { code: "session_actor_reconciliation" },
+      });
+      expect(error.message).toMatch(/check.*history.*before trying again/i);
+      expect(error.message.includes("disk is full")).toBe(failed === "dispatch");
     },
   );
 

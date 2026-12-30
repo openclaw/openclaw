@@ -106,7 +106,7 @@ const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
 };
 
 const UNCONFIRMED_DISK_FULL_COPY =
-  "OpenClaw couldn't confirm that this was saved because the disk is full. Free up space on the computer running OpenClaw, then check the conversation history or the automation list before trying again.";
+  "OpenClaw couldn't confirm this was saved because the disk is full. Free up space, then check the conversation history or automation list before trying again.";
 
 const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> = {
   PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED:
@@ -258,7 +258,7 @@ export function renderSharedProviderFailureCopy(params: {
 
 export function renderStorageFailureSummary(
   storageFailure: GatewayStorageFailure | undefined,
-  error: unknown,
+  error?: unknown,
 ): string | undefined {
   if (storageFailure === "session_actor_reconciliation" && hasDiskFullCause(error)) {
     return UNCONFIRMED_DISK_FULL_COPY;
@@ -852,6 +852,7 @@ export function renderRecordedAssistantFailureCopy(
     API_KEY_EXPIRED_USER_TEXT,
     MODEL_MEMORY_FAILURE_COPY,
     HISTORY_SUMMARY_FAILED_MESSAGE,
+    UNCONFIRMED_DISK_FULL_COPY,
     ...ASSISTANT_REQUEST_FAILURE_COPY,
   ]) {
     if (copy && (raw === copy || raw === `⚠️ ${copy}`)) {

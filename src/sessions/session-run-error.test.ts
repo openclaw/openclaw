@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { renderStorageFailureSummary } from "../agents/failover/assistant-request-failure-copy.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
 import {
@@ -498,6 +499,31 @@ it("keeps the update-required code and its instructions in the failure notice", 
     error: message,
     errorObservation: { provider: "openai", providerErrorCode: "harness_update_required" },
   });
+});
+
+it("keeps the full-disk cause and both recovery steps in the row and the saved notice", async () => {
+  const summary = renderStorageFailureSummary(
+    "session_actor_reconciliation",
+    Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }),
+  );
+  expect(summary).toMatch(/disk is full\. Free up space.*check.*history.*before trying again/);
+  expect(resolveSessionRunError({ error: summary }, "failed")).toBe(summary);
+  let notice: unknown;
+  vi.mocked(appendSessionTranscriptReport).mockImplementationOnce(async (_target, report) => {
+    notice = report.selectReport(undefined)?.content;
+    return { ok: true, value: undefined };
+  });
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "main",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:main:full-disk",
+      sessionId: "full-disk",
+    },
+    runId: "failed-run",
+    error: summary,
+  });
+  expect(notice).toBe(`⚠️ ${summary}`);
 });
 
 it.each([

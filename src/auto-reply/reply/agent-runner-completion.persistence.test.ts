@@ -81,7 +81,7 @@ function expectReconciliation(error: unknown) {
   const outcome = classifyGatewayStorageFailure(error);
   expect(outcome).toBe("session_actor_reconciliation");
   expect(renderStorageFailureSummary(outcome, error)).toMatch(
-    /check.*history.*before trying again/i,
+    /disk is full.*free up space.*check.*history.*before trying again/i,
   );
 }
 

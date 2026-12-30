@@ -199,7 +199,7 @@ it("preserves pre-execution admission-relay unavailability through the broker re
   expect(hasSqliteWorkerOutcomeUnknown(failure)).toBe(false);
   const storageFailure = classifyGatewayStorageFailure(failure);
   expect(storageFailure).toBe("unavailable");
-  expect(renderStorageFailureSummary(storageFailure, failure)).toBeTruthy();
+  expect(renderStorageFailureSummary(storageFailure)).toBeTruthy();
 });
 
 it.each([

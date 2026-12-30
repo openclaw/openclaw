@@ -170,12 +170,16 @@ it("names the full disk when a write on it could not be confirmed", () => {
     expectStorageFailure(result, "session_actor_reconciliation", false, [
       /disk is full/,
       /Free up space/,
-      /check the conversation history or the automation list before trying again/,
+      /check the conversation history or automation list before trying again/,
     ]);
     expect(result.message).not.toContain("restart OpenClaw");
   }
-  const unrelated = envelope(workerError("outcome-unknown"), diskError());
-  expect(errorShapeFromError(ErrorCodes.INVALID_REQUEST, unrelated).message).not.toMatch(/disk/);
+  const siblings = [workerError("outcome-unknown"), diskError()];
+  for (const cleanupOnly of [envelope(siblings[0], siblings[1]), new AggregateError(siblings)]) {
+    expect(errorShapeFromError(ErrorCodes.INVALID_REQUEST, cleanupOnly).message).not.toMatch(
+      /disk/,
+    );
+  }
 });
 
 it("serializes provider-authored recovery text instead of the raw provider diagnostic", () => {
