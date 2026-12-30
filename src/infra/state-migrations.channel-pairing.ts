@@ -175,7 +175,10 @@ function parseAllowFromFilename(
       targets.push({ channel: channel as PairingChannel, accountId: matchingAccountIds[0] });
     } else if (matchingAccountIds.length > 1) {
       hasAccountCollision = true;
-    } else if (accountKey === DEFAULT_ACCOUNT_ID && CHANNEL_IDS.includes(channel)) {
+    } else if (
+      accountKey === DEFAULT_ACCOUNT_ID &&
+      (CHANNEL_IDS.includes(channel) || accountIds[channel])
+    ) {
       targets.push({ channel: channel as PairingChannel, accountId: DEFAULT_ACCOUNT_ID });
     } else if (accountIds[channel]) {
       hasRemovedAccount = true;

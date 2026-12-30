@@ -208,6 +208,26 @@ it.each(
   },
 );
 
+it.each([{ accountIds: [] }, { accountIds: ["work"] }])(
+  "keeps default-account pairings of a configured external channel with accounts $accountIds",
+  async ({ accountIds }) => {
+    const state = await fixture(
+      {
+        "custom-channel-default-allowFrom.json": ["paired-user"],
+        "custom-channel-removed-allowFrom.json": ["former-user"],
+      },
+      accounts({ "custom-channel": accountIds }, ["custom-channel"]),
+    );
+    state.migrate();
+    expect(readPairing("custom-channel", state.env).allowFrom).toEqual({
+      default: ["paired-user"],
+    });
+    expect(fs.readdirSync(state.sourceDir)).toEqual([
+      "custom-channel-removed-allowFrom.json.migrated",
+    ]);
+  },
+);
+
 it("imports requests and exact scoped accounts", async () => {
   const state = await fixture(
     {
