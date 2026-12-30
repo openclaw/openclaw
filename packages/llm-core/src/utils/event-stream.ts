@@ -888,9 +888,7 @@ export function copyAssistantEventTimes(
     target.delta.length > 0
       ? passiveQueueTiming(queued, target.delta, initial)
       : initial;
-  const buffered =
-    (replayed || (queued && queued.observed !== false && !times)) &&
-    typeof target.delta === "string";
+  const buffered = replayed && typeof target.delta === "string";
   if (
     buffered ||
     (!queued && target.buffered === true) ||

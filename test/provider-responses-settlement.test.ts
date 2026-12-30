@@ -1806,27 +1806,34 @@ it.each(
 it.each(
   (["thinking_delta", "toolcall_delta"] as const).flatMap((type) =>
     [false, true].flatMap((bufferedFirst) =>
-      [false, true].map((visibleFirst) => ({ type, bufferedFirst, visibleFirst })),
+      [false, true].flatMap((visibleFirst) =>
+        [false, true].map((tracing) => ({ type, bufferedFirst, visibleFirst, tracing })),
+      ),
     ),
   ),
 )(
-  "raw queued $type delivery: bufferedFirst=$bufferedFirst visibleFirst=$visibleFirst",
-  async ({ type, bufferedFirst, visibleFirst }) => {
+  "raw queued $type delivery: bufferedFirst=$bufferedFirst visibleFirst=$visibleFirst tracing=$tracing",
+  async ({ type, bufferedFirst, visibleFirst, tracing }) => {
+    const clock = producerClock();
     const marker = "<function=read><parameter=path>pending";
-    const prefix = visibleFirst ? "a" : "  ";
+    const tool = type === "toolcall_delta";
+    const prefix = visibleFirst ? (tool ? "{" : "a") : "  ";
+    const suffix = tool ? (visibleFirst ? "}" : "{}") : "b";
+    const reason = tool ? "toolUse" : "stop";
     const content =
       type === "thinking_delta"
-        ? { type: "thinking" as const, thinking: prefix + "b" }
+        ? { type: "thinking" as const, thinking: prefix + suffix }
         : { type: "toolCall" as const, id: "tool", name: "read", arguments: {} };
     const message = makeAssistantMessageFixture({
-      stopReason: "stop",
+      stopReason: reason,
       content: [{ type: "text", text: marker }, content],
     });
     const source = createAssistantMessageEventStream();
     source.end(message);
     source[Symbol.asyncIterator] = async function* (): AsyncGenerator<AssistantMessageEvent> {
       yield { type: "text_delta", contentIndex: 0, delta: marker };
-      for (const [index, delta] of [prefix, "b"].entries()) {
+      for (const [index, delta] of [prefix, suffix].entries()) {
+        clock.mockReturnValue(start + (index === 0 ? 20 : 40));
         yield {
           type,
           contentIndex: 1,
@@ -1835,19 +1842,24 @@ it.each(
           ...(bufferedFirst === (index === 0) ? { buffered: true as const } : {}),
         };
       }
-      yield { type: "done", reason: "stop", message };
+      clock.mockReturnValue(start + 60);
+      yield { type: "done", reason, message };
     };
-    const stream = await wrapStreamFnPromoteStandaloneTextToolCalls(
-      () => source,
-      new Set(["read"]),
-    )(
-      openRouterModel,
-      { messages: [] },
-      providerRequestObservation.attach({}, { observeOutputTiming: false }),
-    );
+    const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"]));
+    const stream = tracing
+      ? await wrapStreamFnWithDiagnosticModelCallEvents(
+          wrapped,
+          callContext(openRouterModel, "raw-queue"),
+        )(openRouterModel, { messages: [] })
+      : await wrapped(
+          openRouterModel,
+          { messages: [] },
+          providerRequestObservation.attach({}, { observeOutputTiming: false }),
+        );
     const received = [];
     for await (const event of stream) {
       if (event.type === type) {
+        clock.mockReturnValue(start + 100);
         received.push([
           event.delta,
           Boolean(event.buffered),
@@ -1855,10 +1867,16 @@ it.each(
         ]);
       }
     }
-    expect(received).toEqual([
-      [prefix + "b", visibleFirst ? bufferedFirst : !bufferedFirst, false],
-    ]);
+    const buffered = visibleFirst ? bufferedFirst : !bufferedFirst;
+    expect(received).toEqual([[prefix + suffix, buffered, false]]);
     expect((await stream.result()).content).toMatchObject([content]);
+    if (tracing) {
+      expect(await exportedTiming()).toEqual({
+        first: buffered ? undefined : 60,
+        bound: buffered ? 60 : undefined,
+        generation: buffered ? undefined : 40,
+      });
+    }
   },
 );
 
@@ -9050,6 +9068,7 @@ it.each(
       "result only",
       "replay",
       "unmarked",
+      "marked copy",
       "promote",
       "replay snapshot",
       "promote tied",
@@ -9065,6 +9084,8 @@ it.each(
   const source = createAssistantMessageEventStream();
   const model = openRouterModel;
   const unmarked = mode === "unmarked";
+  const markedCopy = mode === "marked copy";
+  const deliveryTime = schedule === "queued" ? 500 : 100;
   const replay = mode.startsWith("replay");
   const promoted = mode.startsWith("promote");
   const tied = mode.endsWith(" tied");
@@ -9076,7 +9097,9 @@ it.each(
     result: () => source.result(),
     async *[Symbol.asyncIterator]() {
       for await (const event of source) {
-        yield { ...event };
+        yield markedCopy && event.type === "thinking_delta"
+          ? { ...event, buffered: true as const }
+          : { ...event };
       }
     },
   });
@@ -9092,7 +9115,10 @@ it.each(
     return source;
   };
   const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnPromoteStandaloneTextToolCalls(unmarked ? plain : tracked, new Set(["read"])),
+    wrapStreamFnPromoteStandaloneTextToolCalls(
+      unmarked || markedCopy ? plain : tracked,
+      new Set(["read"]),
+    ),
     callContext(model, "repair"),
   )(model, { messages: [] });
   const marker = promoted
@@ -9120,6 +9146,9 @@ it.each(
         seen.push(event.content);
       }
       if (event.type === "thinking_delta") {
+        if (unmarked || markedCopy) {
+          expect(Boolean(event.buffered)).toBe(markedCopy);
+        }
         seen.push(event.delta);
       }
       if (event.type === "text_delta" && !replay) {
@@ -9176,25 +9205,23 @@ it.each(
         : []),
     { type: "thinking", thinking: pieces.join("") },
   ]);
+  if (unmarked || markedCopy) {
+    expect(await exportedTiming()).toEqual({
+      first: unmarked ? deliveryTime : undefined,
+      bound: markedCopy ? deliveryTime : undefined,
+      generation: unmarked ? 0 : undefined,
+    });
+    return;
+  }
   const first =
-    competing || older || endOnly || unmarked || mode === "buffered"
+    competing || older || endOnly || mode === "buffered"
       ? undefined
       : mode === "separator"
         ? 70
         : 60;
   expect(await exportedTiming()).toEqual({
     first,
-    bound: competing
-      ? 40
-      : older
-        ? 60
-        : unmarked
-          ? schedule === "queued"
-            ? 500
-            : 100
-          : endOnly || mode === "buffered"
-            ? 60
-            : undefined,
+    bound: competing ? 40 : older || endOnly || mode === "buffered" ? 60 : undefined,
     generation:
       first === undefined ? undefined : (tied ? 60 : mode === "result only" ? 70 : 100) - first,
   });
