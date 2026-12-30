@@ -691,7 +691,7 @@ describe("image resizing", () => {
   );
 });
 
-describe("apply registry lifetime", () => {
+describe("media provider registry lifetime", () => {
   const activeModel = { provider: "usage-proxy", model: "gpt-5.4" };
   const registryBuild = vi.fn();
   const visionConfig: OpenClawConfig = {
@@ -785,6 +785,22 @@ describe("apply registry lifetime", () => {
       expect(registryBuild).toHaveBeenCalledOnce();
     },
   );
+
+  it("hands local images to native vision without discovering providers", async () => {
+    const { describeImageFile } = await import("./runtime.js");
+    const result = await describeImageFile({
+      filePath: "/tmp/screenshot.png",
+      mime: "image/png",
+      cfg: visionConfig,
+      activeModel,
+    });
+    expect(result.decision).toMatchObject({
+      outcome: "skipped",
+      nativeVisionActive: true,
+      attachmentDispositions: { 0: { kind: "handed-to-native-vision" } },
+    });
+    expect(registryBuild).not.toHaveBeenCalled();
+  });
 
   it("rejects apply on registry failure without partially recording decisions", async () => {
     breakRegistry();

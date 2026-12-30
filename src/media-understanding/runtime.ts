@@ -185,7 +185,7 @@ async function runFileInScope(
       },
     };
   }
-  const providerRegistry = execution?.providerRegistry ?? buildProviderRegistry(undefined, cfg);
+  let providerRegistry = execution?.providerRegistry;
   const agentDir =
     params.agentDir ?? (params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined);
   const cache = createMediaAttachmentCache(attachments, {
@@ -203,7 +203,7 @@ async function runFileInScope(
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(agentDir ? { agentDir } : {}),
       ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
-      providerRegistry,
+      providerRegistry: () => (providerRegistry ??= buildProviderRegistry(undefined, cfg)),
       config,
       activeModel: params.activeModel,
       request: { ...request, timeoutMs: params.timeoutMs },
