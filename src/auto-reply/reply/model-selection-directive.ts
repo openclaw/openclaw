@@ -253,13 +253,20 @@ export function resolveModelDirectiveSelection(params: {
     const slash = rawTrimmed.indexOf("/");
     const provider = normalizeProviderId(rawTrimmed.slice(0, slash).trim());
     const fragment = rawTrimmed.slice(slash + 1).trim();
+    const declared =
+      hasExactConfiguredProviderModel({ cfg: params.cfg, provider, model: fragment }) ||
+      policy.catalog.some(
+        (entry) => normalizeProviderId(entry.provider) === provider && entry.id === fragment,
+      );
     const fuzzy = resolveFuzzy({ provider, fragment });
     if (
       fuzzy &&
       (!deniedExplicit ||
         fuzzy.model === fragment ||
-        (modelKey(fuzzy.provider, fuzzy.model) === fragment &&
-          !hasExactConfiguredProviderModel({ cfg: params.cfg, provider, model: fragment })))
+        (!declared &&
+          (modelKey(fuzzy.provider, fuzzy.model) === fragment ||
+            (fuzzy.model.length > fragment.length &&
+              fuzzy.model.toLowerCase().includes(fragment.toLowerCase())))))
     ) {
       return { selection: fuzzy };
     }
