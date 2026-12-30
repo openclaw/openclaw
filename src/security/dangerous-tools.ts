@@ -11,6 +11,7 @@ export const DEFAULT_GATEWAY_HTTP_TOOL_DENY = [
   "apply_patch",
   "terminal",
   "portal",
+  "sessions_create",
   "sessions_spawn",
   "sessions_send",
   "conversations_list",
