@@ -38,6 +38,7 @@ import {
 import { hasPosixShellStartupBeforeInlineCommand } from "../infra/exec-wrapper-resolution.js";
 import { extractShellWrapperInlineCommand } from "../infra/shell-wrapper-resolution.js";
 import {
+  formatShellApproval,
   prepareShellReceiver,
   prepareSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
@@ -750,21 +751,32 @@ export async function processGatewayAllowlist(
 
     const approvedCommand =
       boundApprovedCommand ?? enforcedCommand ?? (privateShell ? params.command : undefined);
-    let commandArgv: string[] | undefined;
-    if (privateShell && shellConfig) {
-      const launch = resolveHostShellCommand(
-        shellConfig,
-        maskExecApprovalCommand(approvedCommand ?? params.command),
-        hostPath?.pathPrepend,
-      );
-      commandArgv = launch.argv;
-      const target =
-        receiver.realPath === shellConfig.shell
-          ? ""
-          : ` (resolves to ${JSON.stringify(receiver.realPath)})`;
-      const script = launch.script === undefined ? "" : ` Script ${JSON.stringify(launch.script)}.`;
+    const launch =
+      privateShell && shellConfig
+        ? resolveHostShellCommand(
+            shellConfig,
+            maskExecApprovalCommand(approvedCommand ?? params.command),
+            hostPath?.pathPrepend,
+          )
+        : undefined;
+    const shellPlan = launch
+      ? {
+          argv: launch.argv,
+          commandText: launch.script,
+          commandPreview: maskExecApprovalCommand(params.command),
+          cwd: params.workdir,
+          agentId: params.agentId ?? null,
+          sessionKey: params.sessionKey ?? null,
+        }
+      : undefined;
+    if (shellPlan && privateShell) {
       params.warnings.push(
-        `Shell ${JSON.stringify(launch.argv)}${target}. Working directory ${JSON.stringify(params.workdir)}.${script}`,
+        formatShellApproval(
+          shellPlan.argv,
+          receiver.realPath,
+          shellPlan.cwd,
+          shellPlan.commandText,
+        ),
       );
     }
     bindApprovalExecution(approvedCommand);
@@ -773,7 +785,8 @@ export async function processGatewayAllowlist(
         approvalTransport: params.approvalTransport,
         approvalId,
         command: params.command,
-        commandArgv,
+        commandArgv: shellPlan?.argv,
+        systemRunPlan: shellPlan,
         env: params.requestedEnv,
         workdir: params.workdir,
         host: "gateway",

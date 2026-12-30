@@ -35,6 +35,7 @@ import {
 import {
   buildSystemRunApprovalBinding,
   buildSystemRunApprovalEnvBinding,
+  formatShellApproval,
 } from "../../infra/system-run-approval-binding.js";
 import { resolveSystemRunApprovalRequestContext } from "../../infra/system-run-approval-context.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -200,7 +201,7 @@ export function createExecApprovalHandlers(
           return;
         }
         const envBinding = buildSystemRunApprovalEnvBinding(p.env);
-        const warningText = normalizeOptionalString(p.warningText);
+        let warningText = normalizeOptionalString(p.warningText);
         const runtimeConfig = context.getRuntimeConfig();
         const commandHighlighting = resolveExecCommandHighlighting({
           config: runtimeConfig,
@@ -210,12 +211,39 @@ export function createExecApprovalHandlers(
         // over-limit command admissible or hide a suffix by expanding short values.
         const originalDisplay = sanitizeExecApprovalDisplayTextWithStatus(effectiveCommandText);
         const shellReview =
-          host === "gateway" && effectiveCommandArgv && p.resolvedPath && warningText;
-        const includesInvocation =
-          shellReview && shellReview.includes(JSON.stringify(effectiveCommandArgv));
-        const maskedCommand = includesInvocation
-          ? shellReview
-          : maskExecApprovalCommand(effectiveCommandText, approvalContext.plan?.argv);
+          host === "gateway" && (warningText || p.systemRunPlan) && p.resolvedPath
+            ? effectiveCommandArgv
+            : undefined;
+        let maskedCommand = maskExecApprovalCommand(
+          effectiveCommandText,
+          approvalContext.plan?.argv,
+        );
+        if (shellReview && p.resolvedPath && effectiveCwd) {
+          const plan = p.systemRunPlan;
+          if (
+            plan &&
+            (plan.commandPreview !== maskedCommand ||
+              !plan.commandText.trim() ||
+              plan.cwd !== effectiveCwd ||
+              JSON.stringify(plan.argv) !== JSON.stringify(shellReview))
+          ) {
+            rejectRequest("shell review does not match the approval request");
+            return;
+          }
+          const review = formatShellApproval(
+            shellReview,
+            p.resolvedPath,
+            effectiveCwd,
+            plan ? maskExecApprovalCommand(plan.commandText) : maskedCommand,
+          );
+          const lastLine = warningText?.slice(warningText.lastIndexOf("\n") + 1);
+          if (plan || lastLine === review) {
+            maskedCommand = review;
+          }
+          if (lastLine?.startsWith(`Shell ${JSON.stringify(shellReview)}`)) {
+            warningText = warningText?.slice(0, -lastLine.length).trim() || undefined;
+          }
+        }
         const sanitizedCommandDisplay =
           maskedCommand === effectiveCommandText
             ? originalDisplay
@@ -317,10 +345,7 @@ export function createExecApprovalHandlers(
           host: host ? sanitizeExecApprovalDisplayText(host) : null,
           security: normalizeExecSecurity(p.security) ?? null,
           ask: normalizeExecAsk(p.ask) ?? null,
-          warningText:
-            warningText && !includesInvocation
-              ? sanitizeExecApprovalWarningText(warningText)
-              : null,
+          warningText: warningText ? sanitizeExecApprovalWarningText(warningText) : null,
           scope: standingGrantScope ?? (p.scope ? sanitizeApprovalScope(p.scope) : null),
           commandAnalysis,
           commandSpans,

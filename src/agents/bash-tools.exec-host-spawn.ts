@@ -4,7 +4,7 @@ import { prependShellPath } from "../infra/login-shell-path-carrier.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { getGatewayAgentGitHubBinDir } from "../infra/openclaw-cli-shim.js";
 import { findPathKey, removePathPrepend } from "../infra/path-prepend.js";
-import { carryShellScript, SHELL_SCRIPT_ENV } from "../infra/shell-script-carrier.js";
+import { carryShellScript } from "../infra/shell-script-carrier.js";
 import type { GatewayShell } from "./bash-tools.exec-host-gateway.types.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
@@ -46,7 +46,7 @@ export function resolveHostShellCommand(
   const env: Record<string, string> = {};
   const payload = withShellPath(command, env, pathPrepend);
   const argv = [shell.shell, ...shell.args, carryShellScript(shell.shell, payload, env)];
-  return { argv, script: env[SHELL_SCRIPT_ENV] };
+  return { argv, script: payload };
 }
 
 export async function prepareHostExecSpawn(params: {

@@ -17,7 +17,7 @@ import {
 describe("exec approval admission", () => {
   function privateShellRequest(command: string) {
     const shell = "/tools/bash";
-    const commandArgv = [shell, "-c", 'eval "$OPENCLAW_EXEC_SCRIPT"'];
+    const commandArgv = [shell, "-c", 'eval "unset OPENCLAW_EXEC_SCRIPT; ${OPENCLAW_EXEC_SCRIPT}"'];
     const script = command.replace("hunter2", "***");
     return {
       host: "gateway",
@@ -47,6 +47,55 @@ describe("exec approval admission", () => {
     });
     expect(request.command).toContain("PGPASSWORD=*** echo OK");
     expect(request.warningText).toBe("Review this command");
+  });
+
+  it.for([
+    { issue: "missing", suffix: "" },
+    { issue: "inconsistent", suffix: ' Script "printf WRONG_SCRIPT".' },
+  ])(
+    "keeps the actual script visible when the script in a shell warning is $issue",
+    async ({ suffix }, testContext) => {
+      const params = privateShellRequest("PGPASSWORD=hunter2 printf ACTUAL_SCRIPT");
+      const { id, request } = await requestExecApprovalForTest(testContext, {
+        ...params,
+        warningText: `Shell ${JSON.stringify(params.commandArgv)}. Working directory "/work".${suffix}`,
+      });
+      const card = buildForwardedExecPendingPayload({
+        cfg: {},
+        target: { channel: "test", to: "reviewer" },
+        nowMs: 0,
+        request: {
+          id,
+          createdAtMs: 0,
+          expiresAtMs: 5000,
+          request: { ...request, command: String(request.command), host: "gateway" },
+        },
+      });
+      expect(request.command).toContain("PGPASSWORD=*** printf ACTUAL_SCRIPT");
+      expect(card.text?.match(/ACTUAL_SCRIPT/g)).toHaveLength(1);
+      expect(JSON.stringify([request, card])).not.toMatch(/WRONG_SCRIPT|hunter2/);
+    },
+  );
+
+  it("shows the planned script once and preserves a separate warning", async (testContext) => {
+    const params = privateShellRequest("PGPASSWORD=hunter2 printf OK");
+    const script = "PGPASSWORD=*** '/usr/bin/printf' OK";
+    const { request } = await requestExecApprovalForTest(testContext, {
+      ...params,
+      systemRunPlan: {
+        argv: params.commandArgv,
+        cwd: params.cwd,
+        commandText: script,
+        commandPreview: "PGPASSWORD=*** printf OK",
+        agentId: null,
+        sessionKey: null,
+      },
+      warningText: `Review this command\n${params.warningText}`,
+    });
+    expect(request.command).toBe(params.warningText.replace("printf", "'/usr/bin/printf'"));
+    expect(request.warningText).toBe("Review this command");
+    expect(request.systemRunPlan).toBeNull();
+    expect(JSON.stringify(request)).not.toContain("hunter2");
   });
 
   it("rejects a private shell display that exceeds the limit after rendering", async (testContext) => {

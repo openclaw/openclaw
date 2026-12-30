@@ -376,6 +376,17 @@ async function isInstalledShell(invocation: string, target: string) {
   return false;
 }
 
+export function formatShellApproval(
+  argv: string[],
+  resolvedPath: string,
+  cwd: string,
+  maskedScript: string,
+) {
+  const target = argv[0] === resolvedPath ? "" : ` (resolves to ${JSON.stringify(resolvedPath)})`;
+  const script = argv.at(-1) === maskedScript ? "" : ` Script ${JSON.stringify(maskedScript)}.`;
+  return `Shell ${JSON.stringify(argv)}${target}. Working directory ${JSON.stringify(cwd)}.${script}`;
+}
+
 export function matchShellReceiver(
   allowlist: readonly ExecAllowlistEntry[],
   realPath: string,
