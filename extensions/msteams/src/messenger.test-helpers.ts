@@ -39,6 +39,7 @@ export function createMockApp(opts?: MockAppOptions): MSTeamsApp {
             opts?.onReference?.({ serviceUrl: apiServiceUrl, ...(activity as object) });
             return createFn(activity);
           },
+          createTargeted: createFn,
         };
       },
     },

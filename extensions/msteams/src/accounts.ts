@@ -141,6 +141,7 @@ export function resolveMSTeamsAccountConfig(
       "teams",
       "heartbeat",
       "healthMonitor",
+      "implicitMentions",
       "delegatedAuth",
       "sso",
     ],

@@ -3,6 +3,10 @@ import { createMockApp } from "./messenger.test-helpers.js";
 import { sendMSTeamsActivityWithReference as sendWithReference } from "./sdk-proactive.js";
 import type { MSTeamsApp } from "./sdk.js";
 import { wasMSTeamsMessageSentWithPersistence as wasSent } from "./sent-message-cache.js";
+import {
+  clearMSTeamsThreadParticipationCache,
+  hasMSTeamsThreadParticipationWithPersistence as participated,
+} from "./thread-participation-cache.js";
 
 const clientState = {
   created: [] as Array<{ serviceUrl: string }>,
@@ -81,6 +85,35 @@ describe("sendMSTeamsActivityWithReference", () => {
       await wasSent(message),
       await wasSent({ ...message, accountId: "support", botId: "other-bot" }),
     ]).toEqual([true, false, false, false]);
+  });
+
+  it.each([
+    { name: "a threaded message", threadActivityId: "human-root", joined: true },
+    { name: "a top-level message", threadActivityId: undefined, joined: false },
+    { name: "a typing activity", threadActivityId: "human-root", type: "typing", joined: false },
+    { name: "an unconfirmed send", threadActivityId: "human-root", id: "", joined: false },
+    { name: "a targeted message", threadActivityId: "human-root", isTargeted: true, joined: false },
+  ])("records thread participation for $name: $joined", async (testCase) => {
+    clearMSTeamsThreadParticipationCache();
+    const conversationId = "19:participation@thread.tacv2";
+    const targetedUser = { id: "user-id", isTargeted: true };
+    await sendWithReference(
+      createMockApp({ createFn: async () => ({ id: testCase.id ?? "bot-reply" }) }),
+      {
+        serviceUrl: "https://smba.trafficmanager.net/amer/",
+        agent: { id: "support-bot" },
+        ...(testCase.isTargeted ? { user: targetedUser } : {}),
+        conversation: { id: conversationId, conversationType: "channel" },
+      },
+      { type: testCase.type ?? "message", text: "hello" },
+      { accountId: "support", threadActivityId: testCase.threadActivityId },
+    );
+    const thread = { botId: "support-bot", conversationId, threadId: "human-root" };
+    expect([
+      await participated({ ...thread, accountId: "support" }),
+      await participated({ ...thread, accountId: "other" }),
+      await participated({ ...thread, accountId: "support", botId: "other-bot" }),
+    ]).toEqual([testCase.joined, false, false]);
   });
 
   it.each([true, false])("uses the reference-scoped client for legacy=%s", async (legacy) => {

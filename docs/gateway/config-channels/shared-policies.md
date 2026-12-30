@@ -102,6 +102,7 @@ Only these bundled channels read `implicitMentions`:
 
 - **Mattermost, Slack, Tlon**: also accept it under `channels.<channel>` and per account.
 - **LINE**: reads `channels.defaults` only.
+- **Microsoft Teams**: reads `threadParticipation` only, from `channels.msteams` or an account, not from `channels.defaults`. It stays off until you set it to `true`. See [Microsoft Teams](/channels/msteams/access-control#follow-ups-in-threads-the-bot-replied-in).
 - **Signal**: reads `quotedBot` only, and it stays off until an account opts in. See [Signal](/channels/signal#access-control-dms-+-groups).
 
 On other channels, these always count as mentions. Native @-mentions always count. See [Mention gating](/channels/groups#mention-gating-default).

@@ -121,6 +121,14 @@ const msTeamsChannelConfigUiHints = {
     label: "Channel Bot Thread Mentions",
     help: "Override mention requirements for this bot's threads in this channel. Unset inherits the team or global value.",
   },
+  implicitMentions: {
+    label: "MS Teams Implicit Mentions",
+    help: "Opt in to channel-thread signals that count as mentions. Replies to the bot always count.",
+  },
+  "implicitMentions.threadParticipation": {
+    label: "MS Teams Thread Participation",
+    help: "Treat follow-ups in channel threads this bot replied in as mentions (default: false). Must be true here or on the account; channels.defaults does not enable it. Has no effect where requireMentionInBotThreads is true.",
+  },
   ...createChannelConfigUiHints({
     channelLabel: "MS Teams",
     streaming: {
@@ -204,6 +212,7 @@ const MSTeamsAccountConfigBaseSchema = z
     graphMediaFallback: z.boolean().optional(),
     requireMention: z.boolean().optional(),
     requireMentionInBotThreads: z.boolean().optional(),
+    implicitMentions: z.strictObject({ threadParticipation: z.boolean().optional() }).optional(),
     replyStyle: MSTeamsReplyStyleSchema.optional(),
     teams: z.record(z.string(), MSTeamsTeamSchema.optional()).optional(),
     sharePointSiteId: z.string().optional(),

@@ -108,6 +108,36 @@ This covers threads from the last 24 hours, within the bot's newest 1,000 posts.
 To receive messages without an @mention, the app manifest needs
 `ChannelMessage.Read.Group`; see [RSC permissions](/channels/msteams/manifest-and-permissions#current-teams-rsc-permissions-manifest).
 
+### Follow-ups in threads the bot replied in
+
+By default, every channel message needs an @mention, even in a thread the bot
+already answered. To let people keep talking to the bot there, opt in for Teams:
+
+```json5
+{
+  channels: {
+    msteams: {
+      implicitMentions: { threadParticipation: true },
+    },
+  },
+}
+```
+
+You can also set it per account. The shared
+`channels.defaults.implicitMentions.threadParticipation` flag does not turn this on.
+
+Once the bot posts a reply inside a channel thread, including through the message
+tool, later messages in that thread count as mentions. Other threads and new posts
+keep their usual mention rules. Private replies that only one person can see do not
+count, and neither do `replyStyle: "top-level"` replies, which start a new post.
+
+Where `requireMentionInBotThreads` is `true`, this setting has no effect, and every
+message still needs an @mention.
+
+Participation does not expire: the newest 5,000 threads stay in memory and the
+newest 1,000 survive restarts. The app manifest needs `ChannelMessage.Read.Group`;
+see [RSC permissions](/channels/msteams/manifest-and-permissions#current-teams-rsc-permissions-manifest).
+
 ## Team and Channel IDs (Common Gotcha)
 
 The `groupId` query parameter in Teams URLs is **NOT** the team ID used for configuration. Extract IDs from the URL path instead:

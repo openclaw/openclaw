@@ -41,6 +41,24 @@ describe("msteams account selection", () => {
     });
   });
 
+  it.each([
+    { name: "inherits", support: {}, expected: true },
+    {
+      name: "overrides",
+      support: { implicitMentions: { threadParticipation: false } },
+      expected: false,
+    },
+  ])("$name the channel thread-participation opt-in", ({ support, expected }) => {
+    const cfg: OpenClawConfig = createMSTeamsTestConfig({
+      implicitMentions: { threadParticipation: true },
+      accounts: { support },
+    });
+
+    expect(resolveMSTeamsAccountConfig(cfg, "support").implicitMentions?.threadParticipation).toBe(
+      expected,
+    );
+  });
+
   it("does not resolve legacy root credentials for arbitrary named accounts", () => {
     const cfg: OpenClawConfig = createMSTeamsTestConfig({
       appId: "app-id",

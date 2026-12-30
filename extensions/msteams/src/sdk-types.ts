@@ -12,7 +12,7 @@ type MSTeamsActivity = {
     name?: string;
     isGroup?: boolean;
   };
-  recipient?: { id?: string; name?: string };
+  recipient?: { id?: string; name?: string; isTargeted?: boolean };
   text?: string;
   textFormat?: string;
   locale?: string;

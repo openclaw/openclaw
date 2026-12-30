@@ -309,9 +309,9 @@ Group messages require a mention unless overridden per group. Defaults live unde
 | --------------------- | ------------------------------------------------ |
 | Reply to the bot      | Discord, Microsoft Teams, QQBot, Slack, Telegram |
 | Quote of the bot      | LINE, Signal, WhatsApp, Zalo personal            |
-| Bot joined the thread | Mattermost, Slack, Tlon                          |
+| Bot joined the thread | Mattermost, Microsoft Teams, Slack, Tlon         |
 
-Each is on by default, except Signal quotes, which need [an account opt-in](/channels/signal#access-control-dms-+-groups). LINE, Mattermost, Slack, and Tlon let you turn a fact off with the matching `implicitMentions` flag set to `false`; LINE reads it only from `channels.defaults.implicitMentions`. The other channels do not read `implicitMentions`.
+Each is on by default, except Signal quotes, which need [an account opt-in](/channels/signal#access-control-dms-+-groups), and Microsoft Teams thread participation, which needs [a Teams opt-in](/channels/msteams/access-control#follow-ups-in-threads-the-bot-replied-in). LINE, Mattermost, Slack, and Tlon let you turn a fact off with the matching `implicitMentions` flag set to `false`; LINE reads it only from `channels.defaults.implicitMentions`. The other channels do not read `implicitMentions`.
 
 ## Scope configured mention patterns
 
