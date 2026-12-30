@@ -19,7 +19,7 @@ import {
   artifactPreservingReads,
   isLiveStateRead,
   isArtifactPreservingStateRead,
-  isOneShotCliStateRead,
+  cliStateReadTimeoutMs,
   withArtifactPreservingStateReads,
 } from "./artifact-preserving-state-reads.js";
 import {
@@ -27,10 +27,9 @@ import {
   openClawStateDatabaseCache,
 } from "./openclaw-state-db-cache.js";
 import { readAdmittedStateContentVersion } from "./openclaw-state-db-content-version.js";
-import {
-  OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-  type OpenClawStateDatabaseOptions,
-  type OpenClawStateSchemaReadAdmission,
+import type {
+  OpenClawStateDatabaseOptions,
+  OpenClawStateSchemaReadAdmission,
 } from "./openclaw-state-db-contract.js";
 import { assertStateFileSnapshotAllowed, isStatePostgres } from "./openclaw-state-db-engine.js";
 import {
@@ -369,11 +368,9 @@ function withFreshOpenClawStateDatabaseReadOnly<T>(
   const env = options.env ?? process.env;
   const admit = () =>
     openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(pathname, env);
-  if (isOneShotCliStateRead()) {
-    withStateDatabaseColdAdmission(
-      { databasePath: pathname, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
-      admit,
-    );
+  const busyTimeoutMs = cliStateReadTimeoutMs();
+  if (busyTimeoutMs !== undefined) {
+    withStateDatabaseColdAdmission({ databasePath: pathname, busyTimeoutMs }, admit);
   } else {
     admit();
   }

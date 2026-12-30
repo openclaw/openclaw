@@ -28,6 +28,7 @@ const ownerPaths: string[] = [];
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     thread.isMainThread = true;
     for (const ownerPath of ownerPaths.splice(0)) {
       fs.rmSync(ownerPath, { force: true });
@@ -74,6 +75,25 @@ it("waits for another CLI's transient schema lease before a read-only state read
 
   expect(readConfigMachineState("fixture.mode", options)).toEqual({ mode: "seeded" });
   expect(wait).toHaveBeenCalledOnce();
+});
+
+it("honors the CLI state-read timeout before retrying sync and async reads", async () => {
+  vi.stubEnv("OPENCLAW_TIMEOUTS", '{"cli-state-read":25}');
+  const { options, databasePath } = await seedClosedState();
+  publishForeignOwner(databasePath, "schema");
+  let elapsed = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => (elapsed += 30));
+  const wait = vi.spyOn(Atomics, "wait");
+
+  expect(() => readConfigMachineState("fixture.mode", options)).toThrow(
+    StateDatabaseAdmissionPendingError,
+  );
+  expect(wait).not.toHaveBeenCalled();
+  const check = vi.spyOn(openClawStateDatabaseCache, "assertOpenClawStateDatabaseOpenAllowed");
+  await expect(readConfigMachineStateAsync("fixture.mode", options)).rejects.toThrow(
+    StateDatabaseAdmissionPendingError,
+  );
+  expect(check).toHaveBeenCalledOnce();
 });
 
 it.each(["main", "worker"] as const)(
