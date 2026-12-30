@@ -354,21 +354,18 @@ export function createGatewayEventLoopHealthMonitor(deps: {
         );
       }
     }
+    const lateSampleMs = histogramEnabled ? 0 : Math.max(0, now - sampleDueAt);
     const delayMaxMs = Math.max(
-      histogramEnabled ? nanosecondsToMilliseconds(histogram.max) : Math.max(0, now - sampleDueAt),
+      histogramEnabled ? nanosecondsToMilliseconds(histogram.max) : lateSampleMs,
       attributed.delayMaxMs,
     );
-    if (!histogramEnabled && delayMaxMs > EVENT_LOOP_DELAY_WARN_MS && !attributed.stalls.length) {
-      attributed.stalls.push({
-        elapsedMs: now - sampleDueAt,
-        startedAt: sampleDueAt,
-        endedAt: now,
-        task: "unattributed",
-        taskMs: now - sampleDueAt,
-      });
+    const reportedAtMs = Math.round(performance.timeOrigin + nowMs());
+    if (lateSampleMs > EVENT_LOOP_DELAY_WARN_MS && !attributed.stalls.length) {
+      log.warn(
+        `health sampler late: elapsedMs=${Math.round(lateSampleMs)} sampleDueMs=${Math.round(performance.timeOrigin + sampleDueAt)} sampleRanMs=${Math.round(performance.timeOrigin + now)} reportedAtMs=${reportedAtMs}`,
+      );
     }
     let longestStall: (typeof attributed.stalls)[number] | undefined;
-    const reportedAtMs = Math.round(performance.timeOrigin + nowMs());
     for (const stall of attributed.stalls) {
       if (!longestStall || stall.elapsedMs > longestStall.elapsedMs) {
         longestStall = stall;

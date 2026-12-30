@@ -173,6 +173,30 @@ describe("createGatewayEventLoopHealthMonitor", () => {
     await harness.samples(1, { degraded: true, delayMaxMs: 2_020, reasons: ["event_loop_delay"] });
   });
 
+  it("reports an overdue idle sample as sampler lateness instead of a main-thread stall", async () => {
+    const warn = vi.fn();
+    const rawConsole = loggingState.rawConsole;
+    setLoggerOverride({ level: "silent", consoleLevel: "warn" });
+    loggingState.rawConsole = { ...console, warn };
+    try {
+      const harness = createMonitorHarness({ isIdle: () => true });
+      await harness.samples(500, { degraded: false });
+      harness.elapseWithoutSampling(12_000);
+      nativeDelay.max = 20_000_000;
+      await harness.samples(1, {
+        degraded: true,
+        delayMaxMs: 2_020,
+        reasons: ["event_loop_delay"],
+      });
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn.mock.calls[0]?.[0]).toContain("health sampler late: elapsedMs=2020");
+      expect(warn.mock.calls[0]?.[0]).not.toContain("main-thread stall");
+    } finally {
+      loggingState.rawConsole = rawConsole;
+      setLoggerOverride(null);
+    }
+  });
+
   it("keeps idle callback stalls and resumes one-second sampling after degradation", async () => {
     const harness = createMonitorHarness({ isIdle: () => true });
     await harness.samples(50);
