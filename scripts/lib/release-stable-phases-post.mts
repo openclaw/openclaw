@@ -24,7 +24,6 @@ async function ensureCapabilities(ctx: ReleaseContext): Promise<void> {
   await probeCapabilities(ctx, required(ctx.state.validate.toolingSha, "tooling SHA"));
 }
 
-// Keep the phase for existing release state, without claiming a verified sync.
 export function syncBeta(ctx: ReleaseContext): Promise<void> {
   if (ctx.state.phases.publish.status !== "completed") {
     throw new ReleaseRefusal("Core npm publication must complete before syncing beta.", [

@@ -1794,7 +1794,6 @@ export async function verifyBetaRelease(
     const checkBetaFloor = args.distTag !== "latest";
     for (const name of ["openclaw", ...corePackages.map((pkg) => pkg.name)]) {
       if (!checkBetaFloor) {
-        // The root package was verified above. Check companion packages against latest directly.
         if (name !== "openclaw") {
           await verifyNpmPackage(name, args.version, args.distTag);
         }
