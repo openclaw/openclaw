@@ -306,19 +306,44 @@ describe("setupWizardCommand", () => {
     expect(mocks.handleReset).not.toHaveBeenCalled();
   });
 
-  it("refuses a full state reset when config is unreadable", async () => {
+  it.each([
+    [undefined, "openclaw reset --scope config"],
+    ["work", "openclaw --profile work reset --scope config"],
+  ] as const)(
+    "keeps the reset target for unreadable config (profile %s)",
+    async (profile, command) => {
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+      mocks.readConfigFileSnapshot.mockResolvedValue({
+        exists: true,
+        valid: false,
+        config: {},
+        sourceConfig: {},
+        readError: { code: "EACCES" },
+      });
+
+      const runtime = await runSetup({ reset: true, resetScope: "full" });
+
+      expect(runtime.error).toHaveBeenCalledWith(
+        `Cannot determine the source database from an unreadable config. Repair the config before using onboard --reset. For a file-only reset without onboarding, use ${command}.`,
+      );
+      expect(mocks.handleReset).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the selected profile in the PostgreSQL reset recovery command", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     mocks.readConfigFileSnapshot.mockResolvedValue({
       exists: true,
-      valid: false,
-      config: {},
-      sourceConfig: {},
-      readError: { code: "EACCES" },
+      valid: true,
+      config: { database: { engine: "postgres" } },
     });
 
-    const runtime = await runSetup({ reset: true, resetScope: "full" });
+    const runtime = await runSetup({ reset: true });
 
     expect(runtime.error).toHaveBeenCalledWith(
-      "Cannot determine the source database from an unreadable config. Repair the config before using onboard --reset. For a file-only reset without onboarding, use openclaw reset --scope config.",
+      expect.stringContaining("openclaw --profile work database port --to sqlite"),
     );
     expect(mocks.handleReset).not.toHaveBeenCalled();
   });
@@ -340,17 +365,19 @@ describe("setupWizardCommand", () => {
     );
   });
 
-  it("fails fast for invalid --reset-scope", async () => {
+  it.each(["invalid", ""])("rejects --reset-scope %j before reset", async (scope) => {
     const runtime = await runSetup({
       reset: true,
-      resetScope: "invalid" as never,
+      resetScope: scope as never,
     });
 
     expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
       `Invalid --reset-scope. Use "config", "config+creds+sessions", or "full". Run ${formatCliCommand("openclaw onboard --reset --reset-scope config")} for a config-only reset.`,
     );
     expect(runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
     expect(mocks.handleReset).not.toHaveBeenCalled();
+    expect(mocks.runGuidedOnboarding).not.toHaveBeenCalled();
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
     expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
   });
@@ -401,6 +428,10 @@ describe("setupWizardCommand", () => {
 
   it.each([
     ["unsupported flow", { flow: "bogus" as never }, "Invalid --flow"],
+    ["empty import provider", { importFrom: "" }, "--import-from is required"],
+    ["blank import provider", { importFrom: "   ", json: true }, "--import-from is required"],
+    ["empty import source", { importSource: "" }, "--import-source"],
+    ["blank import source", { importFrom: "hermes", importSource: "   " }, "--import-source"],
     ["out-of-range Gateway port", { gatewayPort: 70_000 }, "Invalid --gateway-port"],
     ["unsupported Gateway auth", { gatewayAuth: "bogus" as never }, "Invalid --gateway-auth"],
     [
@@ -780,6 +811,27 @@ describe("setupWizardCommand", () => {
     );
   });
 
+  it.each([
+    { importFrom: "", nonInteractive: true },
+    { importFrom: "   ", nonInteractive: false },
+    { importSource: "", nonInteractive: true },
+    { importSource: "   ", nonInteractive: false },
+  ])("rejects blank import options before reset %j", async (opts) => {
+    const runtime = await runSetup({ reset: true, acceptRisk: true, json: true, ...opts });
+
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining('"phase": "options"'));
+    expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
+    expect(mocks.handleReset).not.toHaveBeenCalled();
+  });
+
+  it("runs local setup when import flags are omitted", async () => {
+    const runtime = await runSetup({ nonInteractive: true, acceptRisk: true });
+
+    expect(runtime.exit).not.toHaveBeenCalled();
+    expect(mocks.runNonInteractiveSetup).toHaveBeenCalledOnce();
+  });
+
   it("rejects migration import before reset because provider input is not preplanned", async () => {
     const runtime = await runSetup({
       reset: true,
@@ -799,8 +851,11 @@ describe("setupWizardCommand", () => {
   it.each([
     ["--agent-name", { agentName: "robby" }],
     ["--team", { team: true }],
+    ["--gateway-bind-display", { gatewayBindDisplay: "lan" as const }],
+    ["--team --gateway-bind-display", { team: true, gatewayBindDisplay: "lan" as const }],
     ["--skip-ui", { skipUi: true }],
     ["--suppress-gateway-token-output", { suppressGatewayTokenOutput: true }],
+    ["a free --auth-choice", { authChoice: "openrouter-free" }],
   ])("keeps %s on guided onboarding", async (_label, opts) => {
     const runtime = await runSetup(opts);
 
@@ -808,15 +863,27 @@ describe("setupWizardCommand", () => {
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
   });
 
-  it.each([["--custom-text-input", { customImageInput: false }]])(
-    "keeps the classic interactive wizard for %s",
-    async (_label, opts) => {
-      await runSetup(opts);
+  it.each([{ classic: true }, { mode: "local" as const }, { skipChannels: true }])(
+    "does not start free in classic setup with %j",
+    async (opts) => {
+      const runtime = await runSetup({ authChoice: "openrouter-free", ...opts });
 
-      expect(mocks.runInteractiveSetup).toHaveBeenCalledOnce();
+      expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("uses guided setup"));
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
       expect(mocks.runGuidedOnboarding).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["--custom-text-input", { customImageInput: false }],
+    ["another --auth-choice", { authChoice: "openrouter-oauth" }],
+  ])("keeps the classic interactive wizard for %s", async (_label, opts) => {
+    await runSetup(opts);
+
+    expect(mocks.runInteractiveSetup).toHaveBeenCalledOnce();
+    expect(mocks.runGuidedOnboarding).not.toHaveBeenCalled();
+  });
 
   it.each([
     {

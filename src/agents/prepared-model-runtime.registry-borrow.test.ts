@@ -268,6 +268,17 @@ it("hands borrowed inbound work to the build before retiring the lender on abort
   }
 });
 
+it("rebuilds the inbound registry when the Gateway still holds a stopped plugin", async () => {
+  await using resources = new AsyncDisposableStack();
+  const { input, instance, refresh, runInScope } = await acquireBorrower(resources, "gateway");
+  instance.quiesce();
+  const replacement = createEmptyPluginRegistry();
+  mocks.loadAgentRuntimePluginRegistryHandle.mockReturnValue(replacement);
+  await runInScope(refresh);
+  const runtime = resources.use(await acquirePublishedPreparedModelRuntime(input));
+  expect(runtime.snapshot.pluginRegistry).toBe(replacement);
+});
+
 it("retains borrowed Gateway work through post-facts projection, then releases it", async () => {
   await using resources = new AsyncDisposableStack();
   const { registry, input, borrower, instance, refresh, runInScope } = await acquireBorrower(

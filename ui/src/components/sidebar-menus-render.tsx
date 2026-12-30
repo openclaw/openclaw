@@ -74,7 +74,7 @@ import type { MenuEntry } from "./solid/menu.tsx";
 export { SidebarCatalogMenu as CatalogSessionMenu } from "./app-sidebar-catalog-menu.runtime.tsx";
 export { createSessionMenuWork } from "./session-menu-work.ts";
 
-const OpenClawIdIdentityMenu = lazy(() => import("./openclaw-id/identity-menu.tsx"), {
+export const OpenClawIdIdentityMenu = lazy(() => import("./openclaw-id/identity-menu.tsx"), {
   export: "OpenClawIdIdentityMenu",
 });
 

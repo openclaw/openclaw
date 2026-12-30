@@ -8,6 +8,7 @@ import {
 } from "@openclaw/worker-runtime/lifecycle";
 import { getChildLogger } from "../logging/logger.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { realpathOrUndefined } from "./realpath-or-undefined.js";
 import { captureSqlitePrivateSnapshotFamily } from "./sqlite-private-snapshot-fork.js";
 import type {
   PreparedSqliteReadOnlyLocation,
@@ -102,14 +103,6 @@ function readSource(
   }
 }
 
-function canonicalKey(pathname: string): string | undefined {
-  try {
-    return fs.realpathSync.native(pathname);
-  } catch {
-    return undefined;
-  }
-}
-
 function retire(key: string, image: ReusableImage): void {
   if (images.get(key) === image) {
     images.delete(key);
@@ -165,7 +158,7 @@ export function leaseReusableSqliteSnapshot(
   expectedIdentity?: DatabaseFileIdentity,
   options: { logicalReader?: true } = {},
 ): SqliteSnapshotLease | undefined {
-  const key = canonicalKey(pathname);
+  const key = realpathOrUndefined(pathname);
   const image = key ? images.get(key) : undefined;
   if (!key || !image) {
     const lent = lentImages.getStore();
@@ -208,7 +201,7 @@ export function lendReusableSqliteSnapshot(
   if (!lease) {
     return undefined;
   }
-  const key = canonicalKey(pathname);
+  const key = realpathOrUndefined(pathname);
   const image = key ? images.get(key) : undefined;
   if (!key || !image || image.location !== lease.location) {
     lease.cleanup();
@@ -229,7 +222,7 @@ export function withLentSqliteSnapshot<T>(
 }
 
 export function captureReusableSqliteSource(pathname: string): SqliteSnapshotSource | undefined {
-  const key = scopes.depth > 0 ? canonicalKey(pathname) : undefined;
+  const key = scopes.depth > 0 ? realpathOrUndefined(pathname) : undefined;
   const source = key ? readSource(key) : undefined;
   return source && Date.now() - source.newestMs >= source.quiescentMs ? source : undefined;
 }
@@ -266,7 +259,7 @@ export function publishBoundReusableSqliteSnapshot<T extends SqliteSnapshotLease
   prepared: T,
   retireImage: () => unknown,
 ): T | SqliteSnapshotLease {
-  const key = canonicalKey(pathname) ?? path.resolve(pathname);
+  const key = realpathOrUndefined(pathname) ?? path.resolve(pathname);
   const existing = images.get(key);
   const source =
     capturedSources.get(prepared.location) ??
@@ -282,7 +275,7 @@ export function publishReusableSqliteSnapshot(
   retireImage: () => unknown,
   options: { logicalOnly?: true } = {},
 ): SqliteSnapshotLease {
-  const key = canonicalKey(pathname) ?? path.resolve(pathname);
+  const key = realpathOrUndefined(pathname) ?? path.resolve(pathname);
   const existing = images.get(key);
   if (existing?.location === prepared.location && existing.fingerprint === source.fingerprint) {
     settleRetirement(retireImage);

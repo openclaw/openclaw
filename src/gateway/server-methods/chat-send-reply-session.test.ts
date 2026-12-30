@@ -71,6 +71,78 @@ it.each(["marker", "reasoning", "answer", "media", "source"] as const)(
   },
 );
 
+it.each([
+  { earlierAnswer: true, terminal: "delivered" },
+  { earlierAnswer: false, terminal: "missing" },
+] as const)(
+  "reports $terminal before a refused fragment (earlier answer: $earlierAnswer)",
+  async ({ earlierAnswer, terminal }) => {
+    await withOpenClawTestState({ label: "refused-fragment-delivery" }, async () => {
+      const { dispatch, append } = await createReplyTranscriptFixture();
+      dispatch.captureAgentTranscriptStart();
+      await append("tool-step", {
+        role: "assistant",
+        stopReason: "toolUse",
+        content: [
+          {
+            type: "text",
+            text: "The note is saved.",
+            textSignature: JSON.stringify({
+              v: 1,
+              id: "step",
+              phase: earlierAnswer ? "final_answer" : "commentary",
+            }),
+          },
+          { type: "toolCall", id: "call", name: "exec", arguments: {} },
+        ],
+      });
+      await append("refused", {
+        role: "assistant",
+        stopReason: "error",
+        content: [{ type: "text", text: "Checking the no" }],
+        diagnostics: [
+          {
+            type: "provider_refusal",
+            timestamp: 1,
+            details: { provider: "anthropic", category: "bio" },
+          },
+        ],
+      });
+      expect((await dispatch.resolveReplyDeliveryFacts()).terminal).toBe("delivered");
+      expect((await dispatch.resolveReplyDeliveryFacts(0, 1)).terminal).toBe(terminal);
+    });
+  },
+);
+
+it("keeps the reply outstanding across a model switch until an answer arrives", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { dispatch, append, runId } = await createReplyTranscriptFixture();
+    dispatch.captureAgentTranscriptStart();
+    const notice = {
+      role: "assistant",
+      provider: "openclaw",
+      model: "delivery-mirror",
+      content: "Switched to the backup model.",
+      openclawDeliveryMirror: {
+        kind: "model-fallback",
+        runId,
+        fromModel: "one/main",
+        toModel: "two/backup",
+      },
+    };
+    await append("switch", notice);
+    expect(await dispatch.resolveReplyDeliveryFacts()).toEqual({
+      source: "missing",
+      terminal: "missing",
+    });
+    await append("answer", { role: "assistant", content: notice.content });
+    expect(await dispatch.resolveReplyDeliveryFacts()).toEqual({
+      source: "missing",
+      terminal: "delivered",
+    });
+  });
+});
+
 it("distinguishes committed source replies from terminal deliveries", async () => {
   await withOpenClawTestState({ label: "chat-delivery-one-snapshot" }, async () => {
     const { dispatch, append } = await createReplyTranscriptFixture();

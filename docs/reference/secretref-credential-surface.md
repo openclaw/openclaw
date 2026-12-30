@@ -117,6 +117,9 @@ The lists are generated from the source registry. Do not edit them by hand.
 - `gateway.auth.password`
 - `gateway.auth.token`
 - `gateway.controlUi.github.token`
+- `gateway.nodes.ssh.*.identityData`
+- `gateway.nodes.ssh.*.identityPassphrase`
+- `gateway.nodes.ssh.*.password`
 - `gateway.remote.edgeAuth.*`
 - `gateway.remote.password`
 - `gateway.remote.token`

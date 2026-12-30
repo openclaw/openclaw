@@ -25,6 +25,7 @@ import {
 import { resolveExternalCliAuthScopeFromConfig } from "./auth-profiles/external-cli-scope.js";
 import { materializePreparedPersonalAuthProfile } from "./auth-profiles/personal-profiles.js";
 import { resolveAuthStoreReadOnlyValidUntil } from "./auth-profiles/read-only-availability.js";
+import { hasRejectedSetupSignIn } from "./auth-profiles/usage-state.js";
 import { listCliRuntimeModelBackendBindings } from "./cli-backends.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import { buildAgentHarnessSupportContext } from "./harness/support.js";
@@ -67,6 +68,7 @@ export { resolveCatalogDecisionRuntime } from "./model-catalog-decision-runtime.
 export async function prepareModelCatalogDecisions(
   params: ModelCatalogDecisionParams,
   authority?: CurrentReadAuthority,
+  bindAccountLinks?: (isCurrent: () => boolean) => void,
 ) {
   const selection: PersonalCatalogSelection | undefined =
     params.preferredProfileId && isUserModelAuthProfileId(params.preferredProfileId)
@@ -78,21 +80,27 @@ export async function prepareModelCatalogDecisions(
     return withCurrentReadAuthority(authority, () => createModelCatalogDecisions(params));
   }
   const context = captureOpenClawStateReadWorkerContext();
-  const linksAreCurrent =
+  const linkAuthority =
     "requesterProfileId" in selection
       ? captureUserProfileModelAccountLinksAuthority(
           context.admission,
           selection.requesterProfileId,
         )
       : undefined;
-  const isCurrent = () => {
-    try {
-      context.admission.assertCurrent();
-      return linksAreCurrent?.() !== false;
-    } catch {
-      return false;
-    }
-  };
+  const linksAreCurrent = bindAccountLinks ? linkAuthority?.selectionCurrent : linkAuthority;
+  if (linksAreCurrent) {
+    bindAccountLinks?.(linksAreCurrent);
+  }
+  const isCurrent =
+    linksAreCurrent ??
+    (() => {
+      try {
+        context.admission.assertCurrent();
+        return true;
+      } catch {
+        return false;
+      }
+    });
   const assertPreparedCurrent = () => {
     if (!isCurrent() || params.isCurrent?.() === false) {
       throw new PreparedModelRuntimePublicationSupersededError(
@@ -426,13 +434,17 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       isUnlistedWildcardCliModel(provider, identity?.id ?? entry.id)
         ? { ...resolved, availability: false }
         : resolved;
-    const evaluation: ModelAuthAvailabilityEvaluation = providerOutcomes.some(
-      (outcome) =>
-        outcome.status === "auth-rejected" &&
-        outcome.rejectionScope !== "catalog" &&
-        normalizeProviderId(outcome.provider) === provider &&
-        (outcome.profileId === undefined || outcome.profileId === resolved.selectedProfileId),
-    )
+    const rejected =
+      (resolved.selectedProfileId &&
+        hasRejectedSetupSignIn(authStore, resolved.selectedProfileId)) ||
+      providerOutcomes.some(
+        (outcome) =>
+          outcome.status === "auth-rejected" &&
+          outcome.rejectionScope !== "catalog" &&
+          normalizeProviderId(outcome.provider) === provider &&
+          (outcome.profileId === undefined || outcome.profileId === resolved.selectedProfileId),
+      );
+    const evaluation: ModelAuthAvailabilityEvaluation = rejected
       ? {
           ...resolved,
           availability: false,
@@ -562,6 +574,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
   };
   let projectedCatalog: ModelCatalogEntry[] | undefined;
   return {
+    cfg: params.cfg,
+    agentDir: params.agentDir ?? agentDir,
     preparedPersonalCatalog: personalCatalog,
     projectCatalog: (authority?: CurrentReadAuthority) =>
       withCurrentReadAuthority(authority, () => {
@@ -625,7 +639,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
             evaluation,
           }).routeProjection,
         ).runtimeEntry;
-        return { evaluation, entry: projected };
+        return { evaluation, entry: projected, sourceEntry: runtimeEntry };
       };
     },
     runtimeChoices(

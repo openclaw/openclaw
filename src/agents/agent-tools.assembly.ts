@@ -76,7 +76,11 @@ import {
   expandToolGroups,
   normalizeToolPolicyName,
 } from "./tool-policy.js";
-import { boundPreparedToolSearchConfig, listsFixedToolSet } from "./tool-search-config.js";
+import {
+  boundPreparedToolSearchConfig,
+  listsFixedToolSet,
+  resolveAgentToolSearchOverride,
+} from "./tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "./tool-search-protocol.js";
 import { createToolSearchTools, resolveToolSearchConfig } from "./tool-search.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
@@ -126,7 +130,12 @@ export function* assembleOpenClawCodingTools(
 
   const toolSearchConfig = options?.toolSearchConfig
     ? boundPreparedToolSearchConfig(options.toolSearchConfig)
-    : resolveToolSearchConfig(options?.config);
+    : resolveToolSearchConfig(
+        options?.config,
+        undefined,
+        undefined,
+        resolveAgentToolSearchOverride(options?.config, executionAgentId),
+      );
   const toolSearchControlsEnabled =
     options?.includeToolSearchControls === true && toolSearchConfig.enabled;
   const toolSearchControlAllowlist = toolSearchControlsEnabled
@@ -222,6 +231,7 @@ export function* assembleOpenClawCodingTools(
             abortSignal: options?.abortSignal,
             spillOwner,
             prepareHostFileMutation: options?.prepareHostFileMutation,
+            onReadAudio: options?.onReadAudio,
             attachmentReadRoot,
             codingRoot,
             containmentRoot,
@@ -281,6 +291,7 @@ export function* assembleOpenClawCodingTools(
                 readSessionForkSource(options?.inputProvenance) !== undefined,
               backgroundMs: options?.exec?.backgroundMs ?? execConfig.backgroundMs,
               runWaitsForJobs: options?.runWaitsForJobs,
+              skillEnv: options?.skillEnv,
               timeoutSec: options?.exec?.timeoutSec ?? execConfig.timeoutSec,
               approvalRunningNoticeMs:
                 options?.exec?.approvalRunningNoticeMs ?? execConfig.approvalRunningNoticeMs,
@@ -314,9 +325,15 @@ export function* assembleOpenClawCodingTools(
     cronSelfRemoveOnlyJobId,
   });
   const { sessionPortalTarget, cronCreatorAuthorityResolver } = sessionToolAccess;
-  const ownerOnlyCoreToolDenylist = automationsScope.denied
-    ? [...sessionToolAccess.ownerOnlyCoreToolDenylist, AUTOMATIONS_TOOL_NAME]
-    : sessionToolAccess.ownerOnlyCoreToolDenylist;
+  const deniedAutomations = automationsScope.denied ? [AUTOMATIONS_TOOL_NAME] : [];
+  const ownerOnlyCoreToolDenylist = [
+    ...sessionToolAccess.ownerOnlyCoreToolDenylist,
+    ...deniedAutomations,
+  ];
+  const childOwnerOnlyToolDenylist = [
+    ...sessionToolAccess.childOwnerOnlyToolDenylist,
+    ...deniedAutomations,
+  ];
   const pluginToolAllowlist = appendRuntimePluginToolGrant(
     fixedListing
       ? [DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY, ...capabilityProfile.policy.explicitToolAllowlist]
@@ -328,14 +345,14 @@ export function* assembleOpenClawCodingTools(
     : capabilityProfile.policy.explicitToolDenylist;
   const requesterToolDenylist = capabilityProfile.policy.explicitToolDenylist.concat(
     capabilityProfile.policy.inheritedToolPolicy?.deny ?? [],
-    ownerOnlyCoreToolDenylist,
+    childOwnerOnlyToolDenylist,
   );
   const inheritedToolDenylist = requesterToolDenylist.concat(
     capabilityProfile.policy.inheritedToolPolicyForSpawn?.deny ?? [],
   );
   const delegatedToolDenyFloor = prepareDelegatedToolDenyFloor(
     capabilityProfile,
-    ownerOnlyCoreToolDenylist,
+    childOwnerOnlyToolDenylist,
   );
   const inheritedToolAllowlist = options?.inheritedToolAllowlistRef ?? [];
   const cronCreatorToolAllowlist = options?.cronCreatorToolAllowlistRef ?? [];
@@ -541,6 +558,7 @@ export function* assembleOpenClawCodingTools(
               options?.readDelegationConfig ??
               (options?.config ? createRuntimeConfigReader(options.config) : undefined),
             inheritedToolPolicySource: capabilityProfile.policy.inheritedToolPolicySource,
+            readInheritedToolPolicyScope: options?.childToolPolicyScope,
             processScopeKey: scopeKey,
           },
         )

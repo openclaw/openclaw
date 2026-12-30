@@ -454,11 +454,20 @@ describe("Code Mode agent-loop error recovery", () => {
       const release = join(state.workspaceDir, "release");
       const command = nodeCommand(`const fs = require("node:fs");
       const release = ${JSON.stringify(release)};
-      fs.watchFile(release, { interval: 20 }, (stat) => {
-        if (stat.isFile()) { fs.unwatchFile(release); clearTimeout(timer); console.log("original result"); }
-      });
-      const timer = setTimeout(() => fs.unwatchFile(release), 10000);
-      fs.appendFileSync(${JSON.stringify(started)}, "started");`);
+      // Check presence, not changes: directory events can be lost and Bun's first
+      // watchFile sample can already include the release.
+      const deadline = performance.now() + 10000;
+      fs.appendFileSync(${JSON.stringify(started)}, "started");
+      function checkRelease() {
+        if (fs.statSync(release, { throwIfNoEntry: false })?.isFile()) {
+          console.log("original result");
+          return;
+        }
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) throw new Error("Missing release signal");
+        setTimeout(checkRelease, Math.min(20, remaining));
+      }
+      checkRelease();`);
       const waitForCommand = waitKind === "queued exec";
       const polling = waitKind.endsWith("process poll");
       const correction = "Check this result.";

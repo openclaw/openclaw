@@ -132,6 +132,19 @@ describe("channelsResolveCommand", () => {
     expect(mocks.resolveMessageChannelSelection).not.toHaveBeenCalled();
   });
 
+  it.each(["", "   "])(
+    "rejects blank --channel %j before channel resolution like --agent and --account",
+    async (channel) => {
+      await expect(
+        channelsResolveCommand({ channel, entries: ["friends"] }, runtime),
+      ).rejects.toMatchObject({ name: "ExpectedCliError", message: "--channel must not be blank" });
+
+      expect(mocks.resolveCommandSecretRefsViaGateway).not.toHaveBeenCalled();
+      expect(mocks.resolveInstallableChannelPlugin).not.toHaveBeenCalled();
+      expect(mocks.resolveMessageChannelSelection).not.toHaveBeenCalled();
+    },
+  );
+
   it("tells users to add an explicit catalog channel before resolving", async () => {
     mocks.resolveInstallableChannelPlugin.mockResolvedValue({
       catalogEntry: { id: "external-chat" },

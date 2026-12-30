@@ -41,6 +41,7 @@ import {
 import { WORKBOARD_CHANGED_EVENT, type WorkboardBoardMetadata } from "../../lib/workboard/types.ts";
 import {
   buildAgentFilterOptions,
+  buildAgentScopeOptions,
   normalizeActiveAgentFilter,
   matchesAgentScope,
   workboardAgentsList,
@@ -120,6 +121,7 @@ export function createWorkboardPage(
       });
     const state = workboard.state;
     const runtime = getWorkboardRuntime(workboard);
+    const getRecoveryStorage = () => host.recoveryStorage;
     type ControlUiToast = Parameters<typeof host.ui.showToast>[0];
     const notice = (
       placement: ControlUiToast["placement"],
@@ -416,7 +418,7 @@ export function createWorkboardPage(
         publishPresentation();
       };
       const workboardProps: WorkboardProps & { onRefresh: () => void } = {
-        getRecoveryStorage: () => host.recoveryStorage,
+        getRecoveryStorage,
         initialError,
         overlayOpen: Boolean(boardDraft),
         presented: context.presented,
@@ -648,11 +650,7 @@ export function createWorkboardPage(
             class="workboard-scope"
             options={[
               { value: "", label: t("workboard.allAgents"), icon: "users" },
-              ...agents().map((agent) => ({
-                value: agent.id,
-                label: agent.name ?? agent.identity?.name ?? agent.id,
-                agent,
-              })),
+              ...buildAgentScopeOptions(agents()),
               ...(missing() ? [{ value: scope()!, label: scope()!, agent: { id: scope()! } }] : []),
             ]}
             value={scope() ?? ""}

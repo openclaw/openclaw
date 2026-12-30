@@ -41,6 +41,7 @@ import {
   resolvePodmanSandboxContainerPrefix,
   resolvePodmanSandboxRuntimeInfo,
 } from "./podman-runtime.js";
+import { resolvePodmanUnsyncedRootArgs } from "./podman-unsynced-root.js";
 import {
   completeSandboxRegistryReservation,
   readRegistryEntry,
@@ -121,6 +122,19 @@ type SandboxContainerAllocation = {
   currentConfig: boolean;
 };
 
+export function resolveSandboxContainerName(
+  engineId: SandboxContainerEngine["id"],
+  cfg: Pick<EnsureSandboxContainerParams["cfg"], "scope" | "docker">,
+  scopeKey: string,
+): string {
+  const slug = cfg.scope === "shared" ? "shared" : slugifySessionKey(scopeKey);
+  const prefix =
+    engineId === "podman"
+      ? resolvePodmanSandboxContainerPrefix(cfg.docker.containerPrefix)
+      : cfg.docker.containerPrefix;
+  return buildSandboxContainerName(prefix, slug);
+}
+
 export function ensureSandboxContainer(
   params: EnsureSandboxContainerParams,
 ): Promise<SandboxContainerAllocation>;
@@ -133,13 +147,7 @@ export async function ensureSandboxContainer<T>(
   prepare?: (allocation: SandboxContainerAllocation) => Promise<T>,
 ) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.lifecycle_wait");
-  const engine = params.engine;
-  const slug = params.cfg.scope === "shared" ? "shared" : slugifySessionKey(params.scopeKey);
-  const prefix =
-    engine.id === "podman"
-      ? resolvePodmanSandboxContainerPrefix(params.cfg.docker.containerPrefix)
-      : params.cfg.docker.containerPrefix;
-  const containerName = buildSandboxContainerName(prefix, slug);
+  const containerName = resolveSandboxContainerName(params.engine.id, params.cfg, params.scopeKey);
 
   return await withSandboxContainerLifecycle(
     containerName,
@@ -258,6 +266,16 @@ async function ensureSandboxContainerLifecycle<T>(
           dockerTmpfsSource: params.cfg.dockerTmpfsSource,
         })
       : genericConfigHash;
+  const start = async (rootIsReadOnly: boolean) => {
+    const unsyncedRootArgs = rootIsReadOnly
+      ? await resolvePodmanUnsyncedRootArgs(podmanRuntimeInfo?.volatileStorageConfigFile)
+      : [];
+    return execContainer(
+      { ...engine, globalArgs: [...(engine.globalArgs ?? []), ...unsyncedRootArgs] },
+      ["start", containerId],
+      { assertCurrent: params.assertCurrent },
+    );
+  };
   const now = Date.now();
   const needsSetupReservation =
     Boolean(params.cfg.docker.setupCommand?.trim()) ||
@@ -435,7 +453,7 @@ async function ensureSandboxContainerLifecycle<T>(
       }
       params.assertCurrent?.();
       phases.mark("attempt.setup.sandbox.backend.container_start");
-      await execContainer(engine, ["start", containerId], { assertCurrent: params.assertCurrent });
+      await start(params.cfg.docker.readOnlyRoot);
       const setupCommand = params.cfg.docker.setupCommand;
       if (setupCommand?.trim()) {
         params.assertCurrent?.();
@@ -496,7 +514,7 @@ async function ensureSandboxContainerLifecycle<T>(
         allowedSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],
       });
       phases.mark("attempt.setup.sandbox.backend.container_start");
-      await execContainer(engine, ["start", containerId], { assertCurrent: params.assertCurrent });
+      await start(readOnlyRoot);
     }
   }
   phases.mark("attempt.setup.sandbox.backend.registry_publish");

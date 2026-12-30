@@ -1,13 +1,14 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { onSettled, Show, untrack } from "solid-js";
 import { formatDocumentTitle, isSettingsTakeover, pageTitleForRoute } from "../app-navigation.ts";
-import { isSessionRouteId } from "../app-route-paths.ts";
+import { isSessionRouteId, navigationUsesSessionRoster } from "../app-route-paths.ts";
 import type { RouteId } from "../app-routes.ts";
 import "../components/app-topbar-solid.tsx";
 import "../components/assistant-panel-solid.tsx";
 import type { AppSidebarElement } from "../components/app-sidebar.tsx";
 import "../components/resizable-divider.ts";
 import type { CommandPaletteTargetDetail } from "../components/command-palette-contract.ts";
+import { activeElement } from "../components/focus-navigation.ts";
 import { askBrandLabel } from "../components/theme-brand-label.ts";
 import { normalizeAgentLabel } from "../lib/agents/display.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
@@ -401,6 +402,14 @@ export class ShellOwner
 
   readonly closeNavDrawer = this.shellChrome.closeNavDrawer;
 
+  readonly openAssistantSheet = () => {
+    const trigger = this.navDrawerOpen ? this.navDrawerTrigger : activeElement(this.element);
+    if (this.navDrawerOpen) {
+      this.closeNavDrawer();
+    }
+    return () => this.shellChrome.restoreFocusTo(trigger);
+  };
+
   readonly handleNativeNewSession = this.shellChrome.handleNativeNewSession;
   get pendingDebugOverlayMode() {
     return this.shellChrome.pendingDebugOverlayMode;
@@ -544,9 +553,12 @@ export class ShellOwner
   }
 
   private syncNavigationPresentation(state: ShellView): void {
-    this.context?.sessions.setNavigationRosterVisible(
-      !usesBrowserDrawer(state.mobileNavLayout) || !state.navigationSurfaceHidden,
-    );
+    if (this.routeState.routeId !== undefined) {
+      this.context?.sessions.setNavigationRosterVisible(
+        navigationUsesSessionRoster(state.activeRoute) &&
+          (!usesBrowserDrawer(state.mobileNavLayout) || !state.navigationSurfaceHidden),
+      );
+    }
     this.mobileGatewayStatus = state.mobileGatewayStatus;
     const shell = this.shellElement?.isConnected === true ? this.shellElement.classList : undefined;
     syncControlUiSystemChrome(false, {

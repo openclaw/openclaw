@@ -30,6 +30,9 @@ import { isCronAddAction } from "../harness/tool-result-facts.js";
 import type { McpConnectAction } from "../mcp-connect-action.js";
 import { isOptionalTopLevelSettleWake } from "../reply-completion.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { readToolEffectReceipt } from "../tool-effect-receipt.js";
+import { observeCronExecRecovery } from "../tool-error-summary.js";
+import { readToolResultDetails } from "../tool-result-error.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
 import { captureCliMcpStartup } from "./completion-mcp-startup.js";
@@ -397,6 +400,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
               };
         if (terminalOutcome.resultContentSource) {
           context.params.onToolResultTaint?.();
+          if (context.turnTaint) {
+            context.turnTaint.observed = true;
+          }
         }
         const correlated = call.correlationId
           ? cliLoopbackCalls.find((candidate) => candidate.boundToolCallId === call.correlationId)
@@ -407,6 +413,18 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
               matchesCliLoopbackCall(call.toolName, call.args, candidate.current),
             );
         const toolName = stripOpenClawMcpToolPrefix(call.toolName);
+        if (
+          context.params.trigger === "cron" &&
+          context.params.modelWorkState?.pendingCronExecDenial &&
+          call.outcome === "completed" &&
+          readToolEffectReceipt(call.result)?.state !== "not_started"
+        ) {
+          observeCronExecRecovery(
+            context.params.modelWorkState,
+            toolName,
+            readToolResultDetails(call.result),
+          );
+        }
         if (candidates.length === 1 && candidates[0]) {
           const candidate = candidates[0];
           candidate.outcome = terminalOutcome;
@@ -691,7 +709,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       return {
         ...output,
         ...(shouldSuppressAssistantOutput()
-          ? { text: "", rawText: "", rawFinalText: "", textParts: undefined }
+          ? {
+              text: "",
+              rawText: "",
+              rawFinalText: "",
+              textParts: undefined,
+              streamedTextParts: undefined,
+            }
           : {}),
         ...(yieldTurnEnd.yielded() ? { yielded: true as const } : {}),
         ...(yieldAcknowledgment ? { yieldAcknowledgment } : {}),

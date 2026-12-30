@@ -33,7 +33,7 @@ import { callGatewayTool, readGatewayCallOptions, type GatewayCallOptions } from
 import { callNodesToolNodeInvoke, resolveNodesToolInvokeTimeouts } from "./nodes-tool-invoke.js";
 import { executeNodeMediaAction } from "./nodes-tool-media.js";
 import { resolveAgentNodeId, type NodeListNode } from "./nodes-utils.js";
-import { resolveAgentSshNodes } from "./ssh-nodes.js";
+import { describeMissingSshAccess, resolveAgentSshNodes } from "./ssh-nodes.js";
 
 const BLOCKED_INVOKE_COMMANDS = new Set(["system.run", "system.run.prepare"]);
 const MEDIA_INVOKE_ACTIONS = new Map<string, { action: string; pathPolicy?: true }>([
@@ -217,9 +217,11 @@ export function createNodesTool(options?: {
               gatewayOpts,
               {},
             );
+            const missingSshAccess = describeMissingSshAccess(options?.config, agentId);
             return jsonResult({
               ...result,
               nodes: visibleNodes(result.nodes, resolveAgentSshNodes(options?.config, agentId)),
+              ...(missingSshAccess ? { sshAccess: missingSshAccess } : {}),
             });
           }
           case "describe": {
@@ -233,7 +235,12 @@ export function createNodesTool(options?: {
               gatewayOpts,
               node,
               resolveAgentSshNodes(options?.config, agentId),
-            );
+            ).catch((err: unknown) => {
+              const missingSshAccess = describeMissingSshAccess(options?.config, agentId);
+              throw missingSshAccess
+                ? new Error(`${formatErrorMessage(err)}. ${missingSshAccess}`, { cause: err })
+                : err;
+            });
             return jsonResult(await callGatewayTool("node.describe", gatewayOpts, { nodeId }));
           }
           case "pending":

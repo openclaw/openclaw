@@ -9,10 +9,10 @@ import {
 } from "../../test/helpers/fixture-receipts.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { loadGatewayModelCatalogSnapshot } from "../gateway/server-model-catalog.js";
 import { getPluginMetadataSnapshotCache, retirePluginCache } from "../plugins/plugin-cache.js";
+import * as captureResources from "../plugins/plugin-capture-native-resource.client.js";
+import { createPluginSourceValidationError } from "../plugins/plugin-instance-error.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { applySkillEnvOverridesFromSnapshot } from "../skills/runtime/env-overrides.js";
 import * as agentAuthDiscovery from "./agent-auth-discovery.js";
 import { saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
 import { configFor } from "./model-auth.fixtures.test-support.js";
@@ -255,46 +255,34 @@ describe("Gateway catalog worker pool", () => {
     },
   );
 
-  it("keeps Gateway catalogs available across temporary skill environments", async () => {
+  it("retries a refused source capture on demand without republishing the Gateway catalog", async () => {
     const observed = observeWorkers();
-    const fixture = await createFleetFixture(observed.subscribe, true, { agentCount: 2 });
-    await loadFleetAuth(fixture, [PROVIDER_ID]);
-    const agentId = fixture.agentIds[0]!;
-    const sibling = fixture.snapshots[1]!;
-    const skillKey = "catalog-env-fixture";
-    const envKey = "OPENCLAW_CATALOG_SKILL_FIXTURE";
-    vi.stubEnv(envKey, undefined);
-    const refresh = async () => {
-      await refreshFleet(fixture, new Set([agentId]));
-      const current = currentRuntime(fixture);
-      await expectAuth(current);
-      await loadCompletedFullCatalog(current);
-      const catalog = await loadGatewayModelCatalogSnapshot({
-        agentId,
-        agentDir: current.agentDir,
-        workspaceDir: fixture.entries[agentId]!.workspace,
-        getConfig: () => fixture.config,
-        readOnly: false,
-        refreshFullCatalog: true,
+    const fixture = await createFleetFixture(observed.subscribe, false, {
+      agentCount: 1,
+      publication: "individual",
+    });
+    const snapshot = fixture.snapshots[0]!;
+    const { workerFailures } = getPreparedModelCatalogWorkerPoolSnapshot();
+    const refusal = createPluginSourceValidationError("Insufficient space for the catalog source");
+    const createOwner = captureResources.createPluginCaptureOwner;
+    using capture = vi
+      .spyOn(captureResources, "createPluginCaptureOwner")
+      .mockImplementationOnce(async (...args) => {
+        const owner = await createOwner(...args);
+        vi.spyOn(owner, "createSource").mockRejectedValueOnce(refusal);
+        return owner;
       });
-      expectGeneration(catalog);
-      expect(sibling.isCurrent()).toBe(true);
-    };
-    for (const value of ["first-turn", "second-turn"]) {
-      const restore = applySkillEnvOverridesFromSnapshot({
-        snapshot: { prompt: "", skills: [{ name: skillKey }] },
-        config: { skills: { entries: { [skillKey]: { env: { [envKey]: value } } } } },
-      });
-      try {
-        await refresh();
-        expect(process.env[envKey]).toBeUndefined();
-      } finally {
-        restore();
-      }
-      await refresh();
-    }
+
+    await expect(renew(snapshot)).rejects.toBe(refusal);
+    expectPool({ workers: 0, activeTasks: 0, pendingTasks: 0, workerFailures });
+    expect(snapshot.isCurrent()).toBe(true);
+    expect(observed.spawned).toHaveLength(0);
+
+    expectGeneration(await loadCompletedFullCatalog(snapshot, { refresh: true }));
     expect(observed.spawned).toHaveLength(1);
+    expect(capture).toHaveBeenCalledTimes(1);
   });
+
   it("republishes failed catalog borrowers before replacing their source worker", async () => {
     const observed = observeWorkers();
     const fixture = await createFleetFixture(observed.subscribe);

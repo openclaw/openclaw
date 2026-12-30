@@ -99,6 +99,34 @@ describe("public SDK compaction adapter", () => {
     expect(f.execute).toHaveBeenCalledOnce();
   });
 
+  it("asks an extension once when it cancels a compaction with a ready summary", async () => {
+    const f = await fixture();
+    f.execute.mockResolvedValueOnce({ cancel: true });
+    const kept = f.manager.getBranch().at(-1)!;
+    const attempt = f.session[agentSessionAutomaticCompaction](undefined, undefined, {
+      precomputed: {
+        source: {
+          agentId: "main",
+          sessionId: f.manager.getSessionId(),
+          storePath: "unused",
+          sessionKey: "agent:main:prepared",
+          entryId: kept.id,
+          generation: "unused",
+          rawSeq: 4,
+          effectiveParentId: kept.parentId,
+          activeMessagePosition: 3,
+        },
+        route: { provider: testModel.provider, model: testModel.id },
+        expiresAt: Date.now() + 60_000,
+        endedAt: Date.now(),
+        result: f.result,
+      },
+    });
+    await expect(attempt).rejects.toThrow("cancelled");
+    expect(f.publicBefore).toHaveBeenCalledOnce();
+    expect(f.manager.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
+  });
+
   it.each(["abort", "retire"] as const)(
     "does not publish after %s while the prepared summary awaits",
     async (mode) => {

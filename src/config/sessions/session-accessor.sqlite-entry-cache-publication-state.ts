@@ -184,31 +184,6 @@ export function readCurrentSessionEntryProjection(
   return !owner.superseded.has(sessionKey) ? replacement?.projection?.get(sessionKey) : undefined;
 }
 
-function prepareSessionEntryReplacementChanges(
-  owner: PendingSessionEntryPublication,
-  replacement: SessionEntryReplacementPublication,
-  databaseIdentity: string,
-): PreparedSessionEntryChanges | undefined {
-  if (replacement.source?.identity !== databaseIdentity) {
-    return undefined;
-  }
-  const current = (key: string) => !owner.superseded.has(key);
-  const snapshot = <T>(entries: ReadonlyMap<string, T>, participants = false) =>
-    new Map(
-      [...entries].filter(
-        ([key]) =>
-          current(key) && (!participants || !replacement.unavailableParticipantKeys?.includes(key)),
-      ),
-    );
-  return {
-    source: replacement.source,
-    entries: snapshot(replacement.current, true),
-    fullEntries: replacement.fullEntries && snapshot(replacement.fullEntries, true),
-    actorPostimages: replacement.actorPostimages && snapshot(replacement.actorPostimages),
-    projection: replacement.projection && snapshot(replacement.projection),
-  };
-}
-
 export function prepareSessionEntryPublicationFacts(params: {
   replacement: SessionEntryReplacementPublication | undefined;
   owner: PendingSessionEntryPublication;
@@ -217,9 +192,26 @@ export function prepareSessionEntryPublicationFacts(params: {
 }) {
   const { replacement, owner, databaseIdentity, unknown } = params;
   const current = (key: string) => !owner.superseded.has(key);
-  const prepared =
-    !unknown && replacement
-      ? prepareSessionEntryReplacementChanges(owner, replacement, databaseIdentity)
+  const snapshot = <T>(entries: ReadonlyMap<string, T>, unavailable?: readonly string[]) => {
+    const result = new Map<string, T>();
+    entries.forEach((entry, key) => {
+      if (current(key) && !unavailable?.includes(key)) {
+        result.set(key, entry);
+      }
+    });
+    return result;
+  };
+  const prepared: PreparedSessionEntryChanges | undefined =
+    !unknown && replacement?.source?.identity === databaseIdentity
+      ? {
+          source: replacement.source,
+          entries: snapshot(replacement.current, replacement.unavailableParticipantKeys),
+          fullEntries:
+            replacement.fullEntries &&
+            snapshot(replacement.fullEntries, replacement.unavailableParticipantKeys),
+          actorPostimages: replacement.actorPostimages && snapshot(replacement.actorPostimages),
+          projection: replacement.projection && snapshot(replacement.projection),
+        }
       : undefined;
   const currentMetadata = (key: string) => current(key) && replacement !== undefined;
   const readCurrent = (key: string) => {
@@ -249,7 +241,7 @@ export function prepareSessionEntryPublicationFacts(params: {
       projection,
     };
   };
-  return { prepared, currentMetadata, readCurrent };
+  return { prepared, currentMetadata, readCurrent, snapshot };
 }
 
 export function publishRetainedSessionEntryChange(

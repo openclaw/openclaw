@@ -252,22 +252,33 @@ describe("writeCliImages", () => {
   });
 
   it("appends Gemini prompt refs with @-prefixed image paths", async () => {
-    const tempDir = imageWorkspace();
+    const tempDir = path.join(imageWorkspace(), "Design Review\u2028v2");
     const explicitImage = pngImage("c29tZS1leHBsaWNpdC1pbWFnZQ==");
 
-    const prepared = await prepareCliPromptImagePayload({
-      backend: { ...geminiImages, input: "arg" },
+    const params = {
+      backend: { ...geminiImages, input: "arg" as const },
       prompt: "What is in this image?",
       workspaceDir: tempDir,
       images: [explicitImage],
-    });
+    };
+    const prepared = await prepareCliPromptImagePayload({ ...params, geminiImageReferences: true });
+    const otherAtBackend = await prepareCliPromptImagePayload(params);
 
-    expect(prepared.prompt).toContain("\n\n@");
-    expect(prepared.prompt).toContain(prepared.imagePaths?.[0] ?? "");
-    expect(prepared.prompt.trimEnd().endsWith(`@${prepared.imagePaths?.[0] ?? ""}`)).toBe(true);
-    expect(prepared.imagePaths?.[0]?.startsWith(path.join(tempDir, ".openclaw-cli-images"))).toBe(
-      true,
-    );
+    const imagePath = expectDefined(prepared.imagePaths?.[0], "workspace image path");
+    expect(otherAtBackend.prompt).toBe(`What is in this image?\n\n@${imagePath}`);
+    expect(imagePath.startsWith(path.join(tempDir, ".openclaw-cli-images"))).toBe(true);
+    const imageName = path.basename(imagePath);
+    if (process.platform === "win32") {
+      expect(prepared.prompt).toMatch(/^What is in this image\?\n\n@"[^"\n]+"$/u);
+      expect(
+        prepared.prompt.endsWith(`\\Design Review\u2028v2\\.openclaw-cli-images\\${imageName}"`),
+      ).toBe(true);
+    } else {
+      expect(prepared.prompt.startsWith("What is in this image?\n\n@/")).toBe(true);
+      expect(
+        prepared.prompt.endsWith(`/Design\\ Review\u2028v2/.openclaw-cli-images/${imageName}`),
+      ).toBe(true);
+    }
 
     const argv = buildCliArgs({
       backend: geminiImages,
@@ -279,6 +290,14 @@ describe("writeCliImages", () => {
     });
 
     expect(argv).toEqual(["--output-format", "json", "--prompt", prepared.prompt]);
+    expect(
+      buildCliArgs({
+        backend: geminiImages,
+        baseArgs: ["--output-format", "json", "--prompt", "{prompt}"],
+        modelId: "gemini-3.1-pro-preview",
+        useResume: false,
+      }),
+    ).toEqual(["--output-format", "json", "--prompt", ""]);
   });
 
   it("prefers explicit images over prompt refs through the helper seams", async () => {
@@ -306,6 +325,23 @@ describe("writeCliImages", () => {
     await expect(fs.readFile(prepared.imagePaths?.[0] ?? "")).resolves.toEqual(
       Buffer.from(explicitImage.data, "base64"),
     );
+  });
+
+  it("loads a mentioned image before escaping file references", async () => {
+    const workspaceDir = imageWorkspace();
+    const image = createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
+    await writePng(path.join(workspaceDir, "photo@2x.png"), image);
+    const prepared = await prepareCliPromptImagePayload({
+      backend: geminiImages,
+      prompt: "compare ./photo@2x.png with @notes.txt",
+      workspaceDir,
+      escapeFileReferences: true,
+    });
+
+    const [imagePath = ""] = prepared.imagePaths ?? [];
+    await expect(fs.readFile(imagePath)).resolves.toEqual(image);
+    expect(prepared.prompt).toContain("compare ./photo\\@2x.png with \\@notes.txt");
+    expect(prepared.prompt).toContain(`\n@${imagePath}`);
   });
 
   it("merges inline payloads with offloaded refs in attachment order", async () => {

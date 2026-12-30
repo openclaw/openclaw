@@ -325,6 +325,14 @@ builtinSandboxBackends.set("ssh", {
     resolveSshRuntimePaths(cfg.ssh.workspaceRoot, scopeKey).remoteWorkspaceDir,
 });
 
+export function usesBuiltinSandboxBackend(id: string): boolean {
+  const registration = resolveSandboxBackendRegistration(id);
+  return (
+    registration !== undefined &&
+    registration === builtinSandboxBackends.get(normalizeSandboxBackendId(id))
+  );
+}
+
 function resolveSandboxBackendRegistration(id: string): RegisteredSandboxBackend | undefined {
   const normalizedId = normalizeSandboxBackendId(id);
   return (

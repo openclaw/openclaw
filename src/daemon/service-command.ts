@@ -1,4 +1,23 @@
-import type { GatewayService } from "./service-types.js";
+import type { GatewayService, GatewayServiceEnv } from "./service-types.js";
+
+export async function readGatewayServiceCommandLocation(env: GatewayServiceEnv) {
+  if (process.platform === "linux") {
+    const { readSystemdServiceCommandLocation } = await import("./systemd-service-files.js");
+    const location = await readSystemdServiceCommandLocation(env, undefined, undefined, false);
+    return location.kind === "command" ? location.command : null;
+  }
+  if (process.platform === "darwin") {
+    const { readLoadedLaunchAgentCommandLocation } = await import("./launchd-runtime.js");
+    const loaded = await readLoadedLaunchAgentCommandLocation(env);
+    if (loaded) {
+      return loaded;
+    }
+  }
+  return readGatewayServiceCommand(env, {
+    requireLoaded: process.platform === "win32",
+    allowMissingDefinition: true,
+  });
+}
 
 export const readGatewayServiceCommand: GatewayService["readCommand"] = async (env, options) => {
   const serviceEnv = { ...env };

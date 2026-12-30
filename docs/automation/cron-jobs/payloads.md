@@ -60,9 +60,9 @@ The `--clear-*` flags apply to `automations edit` and cannot be combined with th
 - Without `--tools` (or with `*`), each run uses the owner session's current tool policy. Policy changes apply from the next run.
 - Jobs from a `read-only` owner session stay `read-only` and cannot use exec.
 - Jobs that spawn subagents still count toward `agents.defaults.subagents.maxSpawnDepth`.
-- A job an agent creates cannot use more tools than the turn that created it. An entry that matches no available tool fails the save and is named in the error; fix the name or runtime, or remove it. Scripts reach MCP only through servers their list names.
+- Agent-created jobs can use only tools available at creation. Fix the reported name or runtime, or remove unavailable tools. Scripts use only listed MCP servers.
 - If policy metadata is missing, reauthorize the job as a signed-in operator, or have its creator recreate it.
-- Scheduled turns can inspect and remove their own job, and no other.
+- Scheduled turns can manage only their own job.
 - Starting a job manually does not give it the caller's extra permissions.
 
 For Codex Gateway shell access, use `--tools exec,process`; Codex shows these as `gateway_exec` and `gateway_process`. Naming `exec` cannot widen the creator's access or move the command to another host.
@@ -79,8 +79,8 @@ Jobs created from a Discord account can use `channel-edit` only after an authent
 
 A signed-in operator can ask the agent to schedule an `agentTurn` back into the same conversation with `sessionTarget: "session:<same session key>"`, or link a new `isolated` or `current` job to it. The job can then finish authorized work, such as merging that conversation's PR, without another message from you. It never exceeds your original scopes, tool limits, or sandbox.
 
-- Your access is checked again on each run. If it was revoked, the job is disabled and asks you to recreate it from a signed-in turn.
-- Rotating a shared Gateway token or password disables jobs created through it. Jobs created through [trusted-proxy authentication](/gateway/trusted-proxy-auth) are refused if you remove the user from `allowUsers`, change its identity scopes, or leave trusted-proxy mode.
+- Each run checks your access and disables the job if revoked; recreate it from a signed-in turn.
+- In token or password mode, changing the shared secret disables jobs created through it. After signing in with the new one, check and re-enable them. Jobs created through [trusted-proxy authentication](/gateway/trusted-proxy-auth) are refused if you remove the user from `allowUsers`, change its identity scopes, or leave trusted-proxy mode.
 - Changing what the job runs from an unauthenticated context removes this access. Renaming, pausing, and enabling keep it.
 - Jobs created by guests, scripts, or `cron.add` from the CLI, and jobs for another conversation, do not get this access. To bind an older job, see [Binding older jobs](/cli/cron#binding-older-jobs-to-their-conversation).
 - Resets keep the conversation link. Removing or archiving the conversation pauses the job.
@@ -92,9 +92,15 @@ An agent-created job cannot use another conversation’s saved workspace or work
 
 #### Channel requesters and account-bound jobs
 
-A job created by a channel sender runs with that linked person's current role; a configured command owner keeps owner access. A sender without a linked profile gets `gateway.roles.default` and its sandbox.
+Linked senders use their current roles. Command owners retain owner access. Unlinked senders use `gateway.roles.default` and its sandbox.
 
-If a job needs fresh authorization, `openclaw automations status` shows a `reauthorizationRequired` count and each blocked job has a flag. Save the `toolsAllow` list again from the creator's signed-in turn, or recreate the job from the intended account.
+If `last` fails, choose a `delivery.channel` configured for the job's account and set `delivery.to`.
+
+`openclaw automations status` counts `reauthorizationRequired` jobs. In the creator's original signed-in chat, resave `toolsAllow` with `toolsAllowMode: "exact"` to exclude `cron.defaultTools`. Visible non-MCP tools skip MCP discovery unless stream approval is required.
+
+Re-enable failed one-time jobs to retry, or reschedule first.
+
+If chat can't renew Gateway access, pause the job under **Automations**. Recreate it from the intended channel account. Schedule one-time replacements in advance.
 
 ### Inference account continuity
 
@@ -118,7 +124,7 @@ Fast mode for isolated runs resolves from stored session `fastMode`, then `agent
 
 #### Local endpoint preflight
 
-Before an isolated run, OpenClaw checks that local providers are reachable. This covers `api: "ollama"` and `api: "openai-completions"` providers whose `baseUrl` is loopback, private-network, or `.local`, except those with [`localService`](/gateway/local-model-services) or behind a managed proxy.
+Before an isolated run, OpenClaw checks that local providers are reachable. This covers `api: "ollama"` and `api: "openai-completions"` providers whose `baseUrl` is loopback, private-network, or `.local`, except those with [`localService`](/gateway/local-model-services) or those reached through a proxy. If `NO_PROXY` makes the connection direct, OpenClaw still checks it.
 
 - The run is marked `skipped` only when every candidate in the fallback chain is unreachable.
 - Results are reused for 5 minutes across scheduled runs; **Run Now** checks again immediately.
@@ -142,7 +148,7 @@ Clear scratch with `--unset`. Use `--expected-revision <n>` to avoid overwriting
 
 - `scratch_get` returns content and its revision. For large content, continue with the returned `nextRead` until `nextOffset` is null. If a page is truncated, retry the same offset with a smaller `maxChars`. If the revision changes, start again.
 - `scratch_set` replaces the whole content (or clears it with `null`) and requires `expectedRevision`. On a conflict, read again and reconcile.
-- `record_result` takes one outcome: `no_change`, `progress`, `done`, `blocked`, or `needs_attention`. All except `no_change` need a 1–2000 character summary. It sends no notification. Include [checks](/automation/cron-jobs/delivery#owner-conversation-repair) to request or verify repair.
+- `record_result` takes one outcome: `no_change`, `progress`, `done`, `blocked`, or `needs_attention`. All except `no_change` need a 1–2000 character summary. It sends no notification. [`stop: true`](/automation/cron-jobs/managing-jobs#when-plans-change) turns it off. Include [checks](/automation/cron-jobs/delivery#owner-conversation-repair) to request or verify repair.
 
 Use a normal final reply for a visible result and `NO_REPLY` for silence. `blocked` and `needs_attention` stay visible in Automations until a later `progress` or `done`. The last meaningful result is included in the next prompt. `HEARTBEAT.md` is not read.
 
@@ -181,9 +187,9 @@ openclaw automations create "*/15 * * * *" \
 
 On `automations edit`, `--command-env` replaces all stored overrides; repeat every variable to keep.
 
-Delivery sends stdout, or stderr if stdout is empty, or a labeled block if both are present. Output of only `NO_REPLY` posts nothing. Exit code `0` records `ok`; a non-zero exit, signal, or timeout records `error` and can trigger failure alerts.
+Delivery sends stdout, stderr if stdout is empty, or a labeled block for both. Stdout of only `NO_REPLY` posts nothing to chat, even on failure or with stderr. History keeps stderr, as do completion webhooks for successful runs. Exit code `0` records `ok`; a non-zero exit, signal, or timeout records `error` and can trigger failure alerts.
 
-On Linux, child processes left behind by the command are stopped after it exits (a service started with `setsid` keeps running). If the Gateway crashes mid-command, the command is not run again. Scheduled backups on Linux require the full Gateway install; see [Install the full OpenClaw Gateway on Linux](/platforms/linux#cli-and-ssh-alternative).
+On Linux, leftover child processes are stopped after the command exits (services started with `setsid` keep running). If the Gateway crashes mid-command, the command is not rerun. Scheduled Linux backups need the [full Gateway install](/platforms/linux#cli-and-ssh-alternative).
 
 ### Script payloads
 
@@ -250,11 +256,11 @@ Automations created in Codex can keep the app access of the thread that created 
   <Accordion title="Main session vs current vs isolated vs custom">
     **Main session** jobs use the owning agent’s main session and its context. They do not delay daily or idle resets. Agent turns can announce to a chat, including the owner's DM; system-event and script jobs cannot. Webhook delivery works for all.
 
-    **Current-session** jobs run in their own `cron:<jobId>` session but can read recent messages from the creating conversation. They use its memory, workspace, working directory, and required sandbox. Model and credentials follow the scheduled agent. A removed or archived conversation, or a missing worktree, pauses the job. Resetting the conversation during a run ends the run.
+    **Current-session** jobs run in their own `cron:<jobId>` session but can read recent messages from the creating conversation. They use its memory, workspace, working directory, and required sandbox. Model and credentials follow the scheduled agent. A removed or archived conversation pauses the job. A removed worktree is [restored](/concepts/managed-worktrees#restore-a-removed-workspace) before the agent runs; if it cannot be, the run fails. Resetting the conversation during a run ends the run.
 
     **Isolated** jobs run a fresh agent turn each time.
 
-    **Custom sessions** (`session:xxx`) keep context across runs and wait for active work in that session. They use the session's saved workspace and worktree; a missing worktree stops the run. A new `session:custom-id` starts in the agent workspace. Use `delivery: { mode: "none" }` for quiet work.
+    **Custom sessions** (`session:xxx`) retain context and wait for active work. [Web chat messages wait](/concepts/queue-steering) during scheduled turns. Jobs reuse the saved workspace and worktree; a removed worktree is restored the same way. New sessions start in the agent workspace. Use `delivery: { mode: "none" }` for quiet work.
 
     To return to the current conversation later (for example, to recheck CI), add a one-shot `at` job with `payload: { kind: "agentTurn", message: "Instructions for your next turn" }` and `sessionTarget: "session:<your session key from Runtime>"`.
 
@@ -274,7 +280,7 @@ Automations created in Codex can keep the app access of the thread that created 
 
     A completed model run does not prove the task succeeded. A reply that says the task is blocked is ordinary output and does not trigger retries or failure alerts. See [Failure notifications](/automation/cron-jobs/delivery#failure-notifications).
 
-    A trusted job's instructions can ask for a question or plan, and the agent may remove a job that is no longer needed. External hook turns cannot.
+    A trusted job's instructions can ask for a question or plan, and the agent may turn off finished jobs. External hook turns cannot.
 
   </Accordion>
   <Accordion title="Subagent and Discord delivery">

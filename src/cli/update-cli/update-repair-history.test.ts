@@ -6,6 +6,7 @@ import { note } from "../../../packages/terminal-core/src/note.js";
 import { writeJsonFile } from "../../../test/helpers/temp-repo.js";
 import { noteStaleUpdateRuns } from "../../commands/doctor-update-run.js";
 import * as temporaryState from "../../infra/tmp-openclaw-dir.js";
+import { PLUGIN_COHORT_RECOVERY_KEY_PREFIX } from "../../infra/update-plugin-cohort-schema.js";
 import { readUpdateRunDriver } from "../../infra/update-run-driver.js";
 import {
   createUpdateRun,
@@ -17,13 +18,16 @@ import {
 } from "../../infra/update-run-ledger.js";
 import { withUpdateRunRead } from "../../infra/update-run-read-admission.js";
 import { isAcknowledgedAbandonedUpdateRun } from "../../infra/update-run-record.js";
+import { readUpdateRecoveryAdmissionFactsAsync } from "../../infra/update-run-recovery-admission.js";
 import { readPluginCohortRecoveryPairRows } from "../../infra/update-run-recovery-store.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../../infra/update-run-timeouts.js";
 import { beginUpdatePluginCohort } from "../../plugins/update-cohort-recovery.js";
 import { defaultRuntime } from "../../runtime.js";
+import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
+import { assertUpdateCommandPackageFinalization } from "./update-command-recovery.js";
 import { updateRepairCommand } from "./update-repair-command.js";
 
 const { createRepairState, mocks, pluginResult } = await import("./update-repair.test-support.js");
@@ -82,6 +86,12 @@ async function seedForeignCohort() {
     });
   return { run, rows: readRows(), readRows };
 }
+function finalizeNextUpdate() {
+  return assertUpdateCommandPackageFinalization({
+    opts: { run: { runId: "next-update", env: state.env } },
+    result: { status: "ok", mode: "npm", root: state.root, steps: [], durationMs: 0 },
+  });
+}
 function jsonResult() {
   return vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0];
 }
@@ -129,6 +139,9 @@ it.each(["ok", "warning"] as const)(
     const [old, recent] = seedPair();
     const unrelated = seedHistory(30_000, "doctor-failed");
     const foreign = await seedForeignCohort();
+    await expect(finalizeNextUpdate()).rejects.toThrow(
+      "has unfinished recovery. Run openclaw update repair",
+    );
     let admitted: ReturnType<typeof seedHistory> | undefined;
     mocks.plugins.mockImplementationOnce(async () => {
       expect(getUpdateRun(old.runId)).toEqual(old);
@@ -147,6 +160,9 @@ it.each(["ok", "warning"] as const)(
     });
     expect(isAcknowledgedAbandonedUpdateRun(getUpdateRun(foreign.run.runId)!)).toBe(true);
     expect(foreign.readRows()).toEqual(foreign.rows);
+    await expect(finalizeNextUpdate()).resolves.toBeUndefined();
+    const facts = await readUpdateRecoveryAdmissionFactsAsync({ env: state.env });
+    expect(facts?.recoveries.map(({ record }) => record.runId)).toEqual([foreign.run.runId]);
     expect(mocks.doctor).toHaveBeenCalledOnce();
     expect(mocks.plugins).toHaveBeenCalledOnce();
     expect(getUpdateRun(unrelated.runId)).toEqual(unrelated);
@@ -157,6 +173,36 @@ it.each(["ok", "warning"] as const)(
       reconciledRuns: [foreign.run.runId, recent.runId, old.runId],
     });
     expect(await abandonedWarnings()).toEqual([expect.stringContaining(admitted!.runId)]);
+  },
+);
+
+it.each([
+  { status: "running", plugins: true, blocks: true },
+  { status: "failed", plugins: true, blocks: false },
+  { status: "failed", plugins: false, blocks: true },
+])(
+  "blocks the next update for a $status run (plugin recovery: $plugins): $blocks, even if its record is damaged",
+  async ({ status, plugins, blocks }) => {
+    const { run } = await seedForeignCohort();
+    if (status === "failed") {
+      finishUpdateRun(run.runId, { status, reason: "interrupted" });
+    }
+    runOpenClawStateWriteTransaction(
+      ({ db }) => {
+        db.prepare("UPDATE update_runs SET origin_json = '{' WHERE run_id = ?").run(run.runId);
+        if (!plugins) {
+          db.prepare("DELETE FROM config_machine_state WHERE state_key = ?").run(
+            PLUGIN_COHORT_RECOVERY_KEY_PREFIX + run.runId,
+          );
+        }
+      },
+      { env: state.env },
+    );
+    expect(() => getUpdateRun(run.runId)).toThrow();
+    const next = expect(finalizeNextUpdate());
+    await (blocks
+      ? next.rejects.toThrow("has unfinished recovery")
+      : next.resolves.toBeUndefined());
   },
 );
 

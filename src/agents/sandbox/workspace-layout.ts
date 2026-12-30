@@ -38,6 +38,7 @@ export type PreparedTemporarySkills = {
 };
 
 type SandboxWorkspaceLayout = {
+  ensureSkillMounts: () => Promise<void>;
   agentWorkspaceDir: string;
   scopeKey: string;
   skillsWorkspaceDir: string;
@@ -229,7 +230,16 @@ export async function ensureSandboxWorkspaceLayout(
     cfg.workspaceAccess === "rw" ? skillsWorkspaceDir : sandboxWorkspaceDir;
   const { config, execOverrides, skillsSnapshot } = params;
   const agentId = runtime.agentId;
+  async function ensureSkillMounts() {
+    const created = await prepareSources(skillsWorkspaceDir);
+    if (localWorkspace && created.some((directory) => isPathInside(workspaceDir, directory))) {
+      using _ = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.layout.checkpoint");
+      await localWorkspace.checkpoint({ knownMutation: true });
+      assertCurrent?.();
+    }
+  }
   const result: SandboxWorkspaceLayout = {
+    ensureSkillMounts,
     agentWorkspaceDir,
     scopeKey,
     skillsWorkspaceDir,
@@ -312,15 +322,6 @@ export async function ensureSandboxWorkspaceLayout(
   }
   await syncSandboxSkillsToWorkspace();
   phases.mark("attempt.setup.sandbox.layout.mount_sources");
-  const createdSkillMountSources = await prepareSources(skillsWorkspaceDir);
-  if (
-    localWorkspace &&
-    createdSkillMountSources.some((directory) => isPathInside(workspaceDir, directory))
-  ) {
-    phases.mark("attempt.setup.sandbox.layout.checkpoint");
-    await localWorkspace.checkpoint({ knownMutation: true });
-    assertCurrent?.();
-  }
-
+  await ensureSkillMounts();
   return result;
 }

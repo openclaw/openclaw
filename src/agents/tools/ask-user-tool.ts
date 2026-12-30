@@ -340,7 +340,14 @@ function answeredResult(
   const payload = { status: "answered" as const, answers };
   const lines = questions.map((question) => {
     const values = answers.answers[question.questionId] ?? [];
-    return `${question.header}: ${values.length > 0 ? values.join(", ") : "(no answer)"}`;
+    const typedOnly =
+      values.length > 0 &&
+      !question.options.some((option) => values.includes(option.value ?? option.label));
+    return `${question.header}: ${values.length > 0 ? values.join(", ") : "(no answer)"}${
+      typedOnly
+        ? "\n(The user typed this reply and selected no option. If it asks something, answer that before acting on any option.)"
+        : ""
+    }`;
   });
   return textResult(`${lines.join("\n")}\n\n${JSON.stringify(payload)}`, payload);
 }
@@ -569,6 +576,7 @@ export function createAskUserTool(params: {
               id,
             })),
             gatewayCall: params.gatewayCall,
+            isAskUser: true,
             onCancel: () => {
               prompt.close();
               if (

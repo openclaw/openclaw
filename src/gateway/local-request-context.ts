@@ -71,6 +71,7 @@ const unavailableCron: GatewayCronServiceContract = {
   recordReview: cronUnavailable,
   getLoadedJobs: () => undefined,
   readJob: async () => undefined,
+  readCreatorChannels: cronUnavailable,
   readScratch: cronUnavailable,
   writeScratch: cronUnavailable,
   getDefaultAgentId: () => undefined,

@@ -3,6 +3,9 @@
   "categories": ["models"],
   "name": "Cohere",
   "description": "OpenClaw Cohere provider plugin.",
+  "homepage": "https://cohere.com/",
+  "privacyPolicyUrl": "https://cohere.com/privacy",
+  "termsOfServiceUrl": "https://cohere.com/saas-agreement",
   "activation": {
     "onStartup": false
   },

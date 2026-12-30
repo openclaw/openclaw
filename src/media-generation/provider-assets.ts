@@ -12,6 +12,7 @@ import {
   type ProviderOperationTimeoutMs,
 } from "../media-understanding/shared.js";
 import type { GeneratedVideoAsset } from "../video-generation/types.js";
+import { canShareVideoUrl } from "./video-url.js";
 
 type GeneratedVideoResponseHandle = {
   response: Response;
@@ -22,16 +23,6 @@ type GeneratedVideoResponseFactory = (params: {
   deadline: ProviderOperationDeadline;
   timeoutMs: () => number;
 }) => Promise<GeneratedVideoResponseHandle>;
-
-function canShareVideoUrl(value: string): boolean {
-  const url = URL.parse(value);
-  if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) {
-    return false;
-  }
-  return !Array.from(url.searchParams.keys()).some((name) =>
-    /^(?:key|(?:x[-_](?:goog[-_])?)?api[-_]?key)$/iu.test(name),
-  );
-}
 
 export async function readGeneratedVideoAsset(
   response: Response,
@@ -79,6 +70,7 @@ export async function downloadGeneratedVideoAsset(params: {
   defaultTimeoutMs: number;
   fetchFn: typeof fetch;
   provider: string;
+  taskId?: string;
   label: string;
   requestFailedMessage: string;
   index?: number;
@@ -90,25 +82,26 @@ export async function downloadGeneratedVideoAsset(params: {
   fetchResponse?: GeneratedVideoResponseFactory;
   overflowUrl?: string;
 }): Promise<GeneratedVideoAsset> {
-  const deadline = createProviderOperationDeadline({
-    timeoutMs: params.timeoutMs,
-    label: params.label,
-  });
-  const timeoutMs = createProviderOperationTimeoutResolver({
-    deadline,
-    defaultTimeoutMs: deadline.timeoutMs ?? params.defaultTimeoutMs,
-  });
-  const handle = params.fetchResponse
-    ? await params.fetchResponse({ deadline, timeoutMs })
-    : await fetchProviderDownload({
-        url: params.url,
-        timeoutMs,
-        fetchFn: params.fetchFn,
-        provider: params.provider,
-        requestFailedMessage: params.requestFailedMessage,
-        dispatcherPolicy: params.dispatcherPolicy,
-      });
+  let handle: GeneratedVideoResponseHandle | undefined;
   try {
+    const deadline = createProviderOperationDeadline({
+      timeoutMs: params.timeoutMs,
+      label: params.label,
+    });
+    const timeoutMs = createProviderOperationTimeoutResolver({
+      deadline,
+      defaultTimeoutMs: deadline.timeoutMs ?? params.defaultTimeoutMs,
+    });
+    handle = params.fetchResponse
+      ? await params.fetchResponse({ deadline, timeoutMs })
+      : await fetchProviderDownload({
+          url: params.url,
+          timeoutMs,
+          fetchFn: params.fetchFn,
+          provider: params.provider,
+          requestFailedMessage: params.requestFailedMessage,
+          dispatcherPolicy: params.dispatcherPolicy,
+        });
     const asset = await readGeneratedVideoAsset(handle.response, {
       label: params.label,
       maxBytes: params.maxBytes,
@@ -126,7 +119,16 @@ export async function downloadGeneratedVideoAsset(params: {
       ...asset,
       ...(params.metadata ? { metadata: params.metadata } : {}),
     };
+  } catch (error) {
+    if (!params.taskId) {
+      throw error;
+    }
+    const failure = error instanceof Error ? error : new Error(String(error), { cause: error });
+    Object.defineProperty(failure, "message", {
+      value: `${failure.message}; ${params.provider} video task ${params.taskId} completed. Look up this task ID through the ${params.provider} API, then download its output instead of generating another video.`,
+    });
+    throw failure;
   } finally {
-    await handle.release?.();
+    await handle?.release?.();
   }
 }

@@ -5,7 +5,6 @@ import {
   CODE_MODE_STORE_CUSTOM_TYPE,
   collectCodeModeStoreWrites,
 } from "../../agents/code-mode-session-store-replay.js";
-import { projectChatWorkContextForDisplay } from "../../chat/work-context.js";
 import {
   buildSessionPreviewItems,
   projectSessionDisplayMessage,
@@ -24,6 +23,7 @@ import {
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
   createVisibleAssistantResultEventMatcher,
+  matchesCurrentBranchOnly,
   matchesTranscriptEvent,
 } from "../../sessions/transcript-visible-record.js";
 import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
@@ -438,7 +438,10 @@ export function readSessionActorMemoryHistoryFacts(
       let firstUserMessage: string | null = null;
       for (const { event } of navigation.visibleMessages.slice(0, 100)) {
         const message = asOptionalRecord(asOptionalRecord(event)?.message);
-        const projected = projectSessionDisplayMessage(projectChatWorkContextForDisplay(message), {
+        if (message?.excludeFromContext === true) {
+          continue;
+        }
+        const projected = projectSessionDisplayMessage(message, {
           maxChars: SESSION_TITLE_OPENING_MAX_CHARS,
         });
         if (
@@ -525,7 +528,7 @@ export function readSessionActorMemoryHistoryFacts(
     }
     case "session.history.match": {
       const match = query.input.match;
-      if (match.kind === "canvas-widget") {
+      if (matchesCurrentBranchOnly(match)) {
         const row = navigation.active.findLast(({ event }) => matchesTranscriptEvent(event, match));
         return { kind: "transcript-match", result: row ? { event: row.event } : undefined };
       }

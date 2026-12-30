@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
     async () => undefined,
   ),
   runNodeDaemonInstall: vi.fn(),
+  findNodeServiceConfigMismatch: vi.fn<() => Promise<string | undefined>>(async () => undefined),
   fetchWithSsrFGuard: vi.fn(),
   loadNodeHostConfig: vi.fn<() => Promise<NodeHostConfig | null>>(async () => null),
   mutateConfigFileWithRetry: vi.fn(),
@@ -40,7 +41,9 @@ vi.mock("../config/config.js", () => ({
   captureRuntimeConfigAsyncReader: () => async () => ({}),
   mutateConfigFileWithRetry: mocks.mutateConfigFileWithRetry,
 }));
+// mock-isolation: Service inspection and install would reach the host service manager.
 vi.mock("./node-cli/daemon.js", () => ({
+  findNodeServiceConfigMismatch: mocks.findNodeServiceConfigMismatch,
   runNodeDaemonInstall: mocks.runNodeDaemonInstall,
 }));
 vi.mock("../infra/net/fetch-guard.js", async (importOriginal) => {
@@ -122,7 +125,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 describe("connect cli", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.runNodeHost.mockResolvedValue(undefined);
+    mocks.runNodeHost.mockResolvedValue({ connected: true });
     mocks.runNodeDaemonInstall.mockResolvedValue(undefined);
     mocks.mutateConfigFileWithRetry.mockResolvedValue(undefined);
     mocks.runtime.exit.mockImplementation(() => {});
@@ -208,6 +211,7 @@ describe("connect cli", () => {
 
     expect(mocks.runNodeHost).toHaveBeenCalledWith({
       gatewayHost: "192.168.1.20",
+      targetConsumed: true,
       gatewayPort: 8443,
       gatewayTls: true,
       gatewayTlsFingerprint: "ab".repeat(32),
@@ -356,7 +360,7 @@ describe("connect cli", () => {
       await runConnect(["--target-file", targetFile, "--ephemeral"]);
 
       expect(mocks.runNodeHost).toHaveBeenCalledWith(
-        expect.objectContaining({ gatewayPort: 8443, forceWorkerRuns: true }),
+        expect.objectContaining({ gatewayPort: 8443, forceWorkerRuns: true, targetConsumed: true }),
       );
       await expect(fs.stat(targetFile)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(fs.readFile(neighbor, "utf8")).resolves.toBe("unrelated target");
@@ -407,6 +411,31 @@ describe("connect cli", () => {
     ).rejects.toThrow(/--all-commands.*--commands/);
     expect(mocks.loadNodeHostConfig).not.toHaveBeenCalled();
     expect(mocks.runNodeHost).not.toHaveBeenCalled();
+    expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
+  });
+
+  it("keeps the missing-target guidance when connect --service has no target", async () => {
+    mocks.findNodeServiceConfigMismatch.mockResolvedValue(
+      "The node service reads its config from /srv/node/openclaw.json",
+    );
+    try {
+      await expect(runConnect(["--service"])).resolves.toBeUndefined();
+      expect(failureOutput()).toContain("Connect target is required.");
+      expect(failureOutput()).not.toContain("/srv/node/openclaw.json");
+      expect(mocks.findNodeServiceConfigMismatch).not.toHaveBeenCalled();
+    } finally {
+      mocks.findNodeServiceConfigMismatch.mockResolvedValue(undefined);
+    }
+  });
+
+  it("stops before pairing when the node service reads another config file", async () => {
+    mocks.findNodeServiceConfigMismatch.mockResolvedValueOnce(
+      "The node service reads its config from /srv/node/openclaw.json",
+    );
+    await runConnect([setupCode(), "--service", "--session-host"]);
+    expect(failureOutput()).toContain("/srv/node/openclaw.json");
+    expect(mocks.runNodeHost).not.toHaveBeenCalled();
+    expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
   });
 
@@ -461,6 +490,20 @@ describe("connect cli", () => {
     expect(mocks.mutateConfigFileWithRetry).toHaveBeenCalledTimes(mutationCalls);
     expect(failureOutput()).toContain(error);
     expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
+  });
+
+  it("does not install the service when the first connection ends without pairing", async () => {
+    mocks.runNodeHost.mockResolvedValueOnce(undefined);
+
+    await runConnect([setupCode(), "--service", "--session-host"]);
+
+    expectBootstrap();
+    expect(failureOutput()).toContain(
+      "Node did not complete its first connection; service was not installed.",
+    );
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
   });
 

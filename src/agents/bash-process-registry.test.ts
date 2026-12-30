@@ -6,6 +6,7 @@ import {
   acknowledgeNotifyOnExitFrom,
   addSession,
   appendOutput,
+  beginNotifyOnExit,
   clearFinishedSessionsForScopes,
   deleteSession,
   getFinishedSession,
@@ -13,10 +14,12 @@ import {
   listFinishedSessions,
   markBackgrounded,
   markExited,
+  markProcessAwaitedByYield,
   onBackgroundProcessesChanged,
   prepareSessionPoll,
   recordNotifyOnExitRemoval,
   setDurableProcessObserver,
+  settleNotifyOnExit,
   tail,
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
@@ -122,6 +125,30 @@ it("coalesces output without serializing a target for every chunk and preserves 
   }
 });
 
+it("announces the start and end of a wait without the output delay", () => {
+  vi.useFakeTimers();
+  const session = makeSession({ id: "awaited" });
+  session.scopeKey = "chat";
+  const changed = vi.fn();
+  const unsubscribe = onBackgroundProcessesChanged(changed);
+  try {
+    appendOutput(session, "stdout", "progress");
+    vi.advanceTimersByTime(1);
+    expect(changed).not.toHaveBeenCalled();
+    void markProcessAwaitedByYield(session, "yielded-run");
+    vi.advanceTimersByTime(1);
+    expect(changed).toHaveBeenCalledTimes(1);
+    beginNotifyOnExit(session);
+    markExited(session, 0, null, "completed");
+    vi.advanceTimersByTime(1);
+    settleNotifyOnExit(session);
+    vi.advanceTimersByTime(1);
+    expect(changed).toHaveBeenCalledTimes(2);
+  } finally {
+    unsubscribe();
+  }
+});
+
 it("observes a durable process while unrelated background commands keep finishing", () => {
   vi.useFakeTimers();
   const observe = vi.fn(async () => {});
@@ -134,10 +161,12 @@ it("observes a durable process while unrelated background commands keep finishin
     drain: observe,
   };
   setDurableProcessObserver(observe);
-  for (let i = 0; i < 5; i++) {
-    vi.advanceTimersByTime(1_000);
+  for (let i = 0; i < 3; i++) {
+    vi.advanceTimersByTime(83);
     markExited(makeSession({ id: `ordinary-${i}` }), 0, null, "completed");
   }
+  expect(observe).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
   expect(observe).toHaveBeenCalledOnce();
 });
 

@@ -153,6 +153,7 @@ describe("fetchClaudeUsage", () => {
       { label: "Extra usage", usedPercent: 25 },
     ]);
     expect(result.billing).toBeUndefined();
+    expect(result.usageSource).toBe("provider");
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 

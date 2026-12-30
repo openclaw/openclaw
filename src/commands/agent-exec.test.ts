@@ -416,7 +416,7 @@ describe("agent exec command composition", () => {
   it("writes plain final text to stdout when diagnostics are routed to stderr", async () => {
     const source = `
       import nodeModule from "node:module";
-      import { agentExecCommand } from "./src/commands/agent-exec.ts";
+      import { agentExecCommand } from "./src/commands/agent-exec.test-support.ts";
       import { enableConsoleCapture, routeLogsToStderr } from "./src/logging/console.ts";
       import { defaultRuntime } from "./src/runtime.ts";
 

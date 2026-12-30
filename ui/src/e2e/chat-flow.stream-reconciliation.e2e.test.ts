@@ -9,6 +9,7 @@ import {
   requireRecord,
   requireString,
 } from "./chat-flow.test-support.ts";
+import { expectTranscriptFailure } from "./chat-presentation.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 const sessionKey = "agent:main:main";
@@ -444,10 +445,11 @@ suite.define(() => {
     await stopButton(page).waitFor({ state: "hidden" });
     await page.locator(".chat-working-indicator").waitFor({ state: "hidden" });
     if (terminal === "error") {
-      const failure = page.locator(".chat-error").filter({ hasText: errorMessage });
-      await failure.locator(".app-toast__message").waitFor();
-      expect(await failure.locator(".app-toast__message").textContent()).toContain(errorMessage);
-      expect(await failure.locator(".app-toast__description").count()).toBe(0);
+      const failure = await expectTranscriptFailure(page, errorMessage);
+      await failure.getByRole("alert").waitFor();
+      expect(
+        await failure.locator(".chat-run-failure__description, .chat-run-failure__details").count(),
+      ).toBe(0);
       expect(await failure.getByRole("button", { name: "Show details", exact: true }).count()).toBe(
         0,
       );

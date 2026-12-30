@@ -33,6 +33,7 @@ export const tuiPtyTestFiles = [
   "src/tui/tui-session-identity-pty.e2e.test.ts",
   "src/tui/tui-reset-transition-pty.e2e.test.ts",
   "src/tui/tui-task-suggestions-pty.e2e.test.ts",
+  "src/tui/tui-message-queue-pty.e2e.test.ts",
   "src/tui/tui-emoji-pty.e2e.test.ts",
   "src/tui/tui-error-pty.e2e.test.ts",
   "src/tui/tui-hyperlinks-pty.e2e.test.ts",
@@ -40,6 +41,7 @@ export const tuiPtyTestFiles = [
   "src/tui/tui-picker-cancel-pty.e2e.test.ts",
   "src/tui/tui-text-wrap-pty.e2e.test.ts",
   "src/tui/tui-program-status-pty.e2e.test.ts",
+  "src/tui/tui-screen-reader-pty.e2e.test.ts",
   "src/tui/tui-pty-local.e2e.test.ts",
 ];
 

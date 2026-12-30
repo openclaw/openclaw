@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
+import * as launchdRuntime from "../../daemon/launchd-runtime.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
 import type * as GatewayCall from "../../gateway/call.js";
 import { withGatewayServiceInstallation } from "../../infra/gateway-service-installation-context.js";
@@ -293,6 +294,15 @@ describe("Gateway service readiness", () => {
     for (const probe of [waitForGatewayHealthyRestart, waitForGatewayHttpReadiness]) {
       expect(probe).toHaveBeenCalledWith(expect.objectContaining({ port: 19789 }));
     }
+  });
+
+  it("refuses to start when the Mac app's login item uses the same name", async () => {
+    const message = "The OpenClaw app uses this file for Launch at Login";
+    vi.spyOn(launchdRuntime, "assertNotMacAppLoginItem").mockRejectedValueOnce(new Error(message));
+
+    await expect(runDaemonStart({ json: true })).rejects.toThrow(message);
+
+    expect(waitForGatewayHealthyRestart).not.toHaveBeenCalled();
   });
 
   it("gives Windows start and restart the same cold-boot readiness allowance", async () => {

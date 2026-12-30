@@ -434,7 +434,6 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
       for (const { row, slot } of source.quarters) {
         const day = slot >> 8;
         if (touchedDays.add(day)) {
-          reserve();
           days[day * DAY_WIDTH + DAY_LATENCY + 2] = Number.POSITIVE_INFINITY;
         }
         const base = day * DAY_WIDTH;
