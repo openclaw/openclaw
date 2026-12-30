@@ -389,7 +389,7 @@ class GatewaySwitchFixture(GatewayFixture):
         receiver.chmod(0o700)
         received = Path.home() / "link-received"
 
-        def restart_with_receiver(handler_id, *, offline=False):
+        def restart_with_receiver(handler_id, *, offline=False, redirect=None):
             selected = preferences.read_bytes()
             saved = generated.read_bytes()
             expect_handler(handler_id)
@@ -403,6 +403,9 @@ class GatewaySwitchFixture(GatewayFixture):
                 unavailable.rename(receiver)
             if preferences.read_bytes() != selected or generated.read_bytes() != saved:
                 raise RuntimeError(f"Restart displaced the selected command for {handler_id}")
+            if redirect is not None:
+                redirect.unlink()
+                redirect.symlink_to(receiver)
             self.chrome.command("gio", "open", "openclaw://dashboard")
             self.chrome.until(lambda: received.exists() and received.read_text() == "openclaw://dashboard\n",
                               f"URL delivered to the selected command for {handler_id}")
@@ -429,8 +432,14 @@ class GatewaySwitchFixture(GatewayFixture):
             generated.write_text(old_entry.replace(f'"{previous}"', str(wrapper)))
             app = restart_with_receiver(generated.name)
             wrapper.rename(receiver)
-        (installed / binary.name).symlink_to(binary)
-        record("restart keeps a user wrapper with the same executable name")
+        # The same symlink can select a different program after startup.
+        alias = installed / binary.name
+        alias.symlink_to(binary)
+        generated.write_text(old_entry.replace(f'"{previous}"', str(alias)))
+        app = restart_with_receiver(generated.name, redirect=alias)
+        alias.unlink()
+        alias.symlink_to(binary)
+        record("restart keeps user wrappers and a redirectable symlink with the same executable name")
 
         def stale_registration():
             os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"

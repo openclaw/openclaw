@@ -77,14 +77,15 @@ fn release_filename<'a>(path: &'a Path, product: &str) -> Option<&'a str> {
 fn same_or_missing(previous: &Path, target: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
 
-    // A missing file can move. A dangling symlink is still a user command.
+    // Keep a user's symlink even when it currently points to this binary.
+    // Resolving it here would break the next switch to a different target.
     if previous == target {
         return true;
     }
-    match std::fs::metadata(previous) {
+    match std::fs::symlink_metadata(previous) {
         Ok(old) => std::fs::metadata(target)
             .is_ok_and(|new| (old.dev(), old.ino()) == (new.dev(), new.ino())),
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound && !previous.is_symlink(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
