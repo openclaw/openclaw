@@ -8,9 +8,11 @@ import {
 } from "../../../../src/auto-reply/reply/session-init-conflict-retry.js";
 import { runPreparedChannelTurn } from "../../../../src/channels/turn/execution.js";
 import {
+  areDiagnosticsEnabledForProcess,
   emitInternalDiagnosticEvent,
   emitTrustedDiagnosticEvent,
   runWithCronJobDiagnostics,
+  setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
 } from "../../../../src/infra/diagnostic-events.js";
 import {
@@ -123,6 +125,16 @@ export function sendOtelCronAnnouncement() {
   );
 }
 
+export async function sendReplyWithDiagnosticsOff() {
+  const enabled = areDiagnosticsEnabledForProcess();
+  setDiagnosticsEnabledForProcess(false);
+  try {
+    return await sendOtelChannelReply("telegram", "late");
+  } finally {
+    setDiagnosticsEnabledForProcess(enabled);
+  }
+}
+
 export async function sendOtelChannelReply(
   channel: string,
   phase:
@@ -142,11 +154,11 @@ export async function sendOtelChannelReply(
       deliverTestPayload(channel),
     );
     await waitForDiagnosticEventsDrained();
-    return;
+    return undefined;
   }
   const routeSessionKey = `agent:main:${channel}:direct:test`;
   const sessionKey = phase === "sessionless" ? undefined : routeSessionKey;
-  await runPreparedChannelTurn({
+  const turn = await runPreparedChannelTurn({
     channel,
     routeSessionKey,
     storePath: ":memory:",
@@ -210,12 +222,14 @@ export async function sendOtelChannelReply(
         throw new Error("dispatch failed");
       }
       if (!early || phase === "sessionless") {
-        await deliverTestPayload(channel);
+        const sent = await deliverTestPayload(channel);
+        return { ...result, sent };
       }
       return result;
     },
   });
   await waitForDiagnosticEventsDrained();
+  return turn;
 }
 
 function deliverAnnouncement(trace: DiagnosticTraceContext) {

@@ -12,6 +12,7 @@ import {
 } from "@opentelemetry/api";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import {
+  areDiagnosticsEnabledForProcess,
   normalizeDiagnosticTraceContext,
   normalizeDiagnosticValue,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
@@ -353,7 +354,7 @@ export function createDiagnosticsTraceRuntime(
 
   const startChannelTurn = (scope: DiagnosticTraceContext, channel: string) => {
     const id = scope.spanId;
-    if (!id || activeTrustedSpans.has(id)) {
+    if (!areDiagnosticsEnabledForProcess() || !id || activeTrustedSpans.has(id)) {
       return undefined;
     }
     const span = spanWithDuration(

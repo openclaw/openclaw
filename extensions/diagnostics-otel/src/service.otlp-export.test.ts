@@ -39,6 +39,7 @@ import {
   runOtelObserverCompletion,
   sendOtelChannelReply,
   sendOtelCronAnnouncement,
+  sendReplyWithDiagnosticsOff,
 } from "../../../test/e2e/qa-lab/runtime/otel-background.test-support.js";
 import {
   callStdioTraceProbe,
@@ -852,6 +853,15 @@ test.each(["failed", "failed-after-processing", "reported-error"] as const)(
     ]);
   },
 );
+
+test("delivers without exporting a turn when process diagnostics are off", async () => {
+  await startOtelService({ traces: true });
+  expect(await sendReplyWithDiagnosticsOff()).toMatchObject({
+    dispatched: true,
+    dispatchResult: { sent: [{ messageId: "msg-test" }] },
+  });
+  expect(sdk.exporter.getFinishedSpans()).toEqual([]);
+});
 
 test("settles a retried turn with the successful attempt's status", async () => {
   await startOtelService({ traces: true });
