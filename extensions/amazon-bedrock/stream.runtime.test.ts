@@ -94,6 +94,56 @@ it("omits Ergo effort on a bare request, including an opaque deployment", async 
   expect(payload.additionalModelRequestFields).toBeUndefined();
 });
 
+it.each([
+  ["off", "low"],
+  ["minimal", "low"],
+  ["low", "low"],
+  ["medium", "medium"],
+  ["high", "high"],
+  ["xhigh", "xhigh"],
+  ["max", "max"],
+] as const)("sends OpenAI GPT %s as nested Converse effort %s", async (reasoning, expected) => {
+  const model = bedrockModel({ id: "us.openai.gpt-6.2-sol", name: "GPT-6.2 Sol", reasoning: true });
+  const payload = await capturePayload(model, userContext(), { reasoning });
+  expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort: expected } });
+});
+
+it.each(["openai.gpt-6-luna", "global.openai.gpt-5.6-sol", "eu.openai.gpt-6.1-sol-v1:0"])(
+  "recognizes %s as a Bedrock OpenAI GPT model",
+  async (id) => {
+    const model = bedrockModel({ id, name: id, reasoning: true });
+    const payload = await capturePayload(model, userContext(), { reasoning: "high" });
+    expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort: "high" } });
+  },
+);
+
+it("uses the declared backing model for an opaque GPT deployment", async () => {
+  const model = bedrockModel({
+    id: opaqueProfile,
+    name: "Production deployment",
+    reasoning: true,
+    params: { canonicalModelId: "openai.gpt-6.2-sol" },
+  });
+  const payload = await capturePayload(model, userContext(), { reasoning: "medium" });
+  expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort: "medium" } });
+});
+
+it("omits GPT effort on a bare request so Bedrock keeps its default", async () => {
+  const model = bedrockModel({ id: "us.openai.gpt-6.2-sol", name: "GPT-6.2 Sol", reasoning: true });
+  const payload = await capturePayload(model, userContext());
+  expect(payload.additionalModelRequestFields).toBeUndefined();
+});
+
+it("does not send the GPT effort field to gpt-oss", async () => {
+  const model = bedrockModel({
+    id: "openai.gpt-oss-120b-1:0",
+    name: "gpt-oss-120b",
+    reasoning: true,
+  });
+  const payload = await capturePayload(model, userContext(), { reasoning: "high" });
+  expect(payload.additionalModelRequestFields).toBeUndefined();
+});
+
 it("destroys the client after an aborted Bedrock request", async () => {
   const controller = new AbortController();
   const send = vi.spyOn(BedrockRuntimeClient.prototype, "send").mockImplementation(() => {
