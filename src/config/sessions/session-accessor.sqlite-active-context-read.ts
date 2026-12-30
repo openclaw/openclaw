@@ -248,25 +248,28 @@ export function createSessionTranscriptActiveContextReader(
   const limits = normalizeBoundedContextLimits(options);
   const forkFrom = "compaction" in options ? options.forkFrom : undefined;
   return (projection: CurrentTranscriptProjection): SessionTranscriptBoundedActiveContext => {
-    const readFence = options.ignoreReadFence
-      ? undefined
-      : resolveSqliteSessionTranscriptReadFence({
-          database: projection.database,
-          ...projection.resolved,
-        });
+    const selectedBefore = options.beforeRawSeq;
+    const readFence =
+      options.ignoreReadFence || selectedBefore !== undefined
+        ? undefined
+        : resolveSqliteSessionTranscriptReadFence({
+            database: projection.database,
+            ...projection.resolved,
+          });
     const requiresFullFork =
       forkFrom !== undefined &&
       ((options.threadFork &&
         (projection.hasUnindexedPrefix || projection.state.leafEventId === null)) ||
         hasForkRowsStoredBeforeParents(projection));
-    const fence =
+    const fence: { beforeRawSeq: number; leafId?: string | null } | undefined =
       (forkFrom === "last-completed" && !requiresFullFork
         ? readLastCompletedForkCut(projection, readFence?.beforeRawSeq)
         : undefined) ??
       (readFence && {
         beforeRawSeq: readFence.beforeRawSeq,
         leafId: readFence.admission.effectiveParentId,
-      });
+      }) ??
+      (selectedBefore === undefined ? undefined : { beforeRawSeq: selectedBefore });
     const consume = (
       rows: Array<{ rawSeq: number; serializedBytes: number }>,
       messagePresence?: true,
@@ -278,7 +281,7 @@ export function createSessionTranscriptActiveContextReader(
       }
     };
     const emptySnapshot = (fullFork: boolean): SessionTranscriptBoundedActiveContext => {
-      const activeLeafEntryId = fence ? fence.leafId : projection.state.leafEventId;
+      const activeLeafEntryId = fence ? (fence.leafId ?? null) : projection.state.leafEventId;
       consume([]);
       return {
         version: projection.version,
@@ -838,7 +841,12 @@ export function createSessionTranscriptActiveContextReader(
       });
       return prefix ? [prefix] : [];
     });
-    const activeLeafEntryId = fence ? fence.leafId : projection.state.leafEventId;
+    const lastId = typeof previousId === "string" ? previousId : null;
+    const activeLeafEntryId = !fence
+      ? projection.state.leafEventId
+      : fence.leafId === undefined
+        ? lastId
+        : fence.leafId;
     if (activeLeafEntryId && previousId !== activeLeafEntryId) {
       opaqueParents.set(activeLeafEntryId, typeof previousId === "string" ? previousId : null);
     }
@@ -887,7 +895,9 @@ export function createSessionTranscriptActiveContextReader(
       transcriptMutationAt: version.updatedAt,
       truncated,
       ...(omittedAfterBoundary ? { omittedAfterBoundary: true as const } : {}),
-      ...(omitsReplaced ? { omittedReplacedMessages: true as const } : {}),
+      ...(omitsReplaced
+        ? { omittedReplacedMessages: { beforeRawSeq: fence?.beforeRawSeq ?? version.rawSeq! + 1 } }
+        : {}),
       ...(!truncated &&
       !fence &&
       !projection.hasUnindexedPrefix &&

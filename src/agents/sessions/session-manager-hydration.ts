@@ -130,7 +130,13 @@ export class SessionManagerHydration extends SessionManagerCore {
 
   private async hydrateSessionTarget(
     target: SessionTranscriptRuntimeTarget,
-    mode: "retarget" | "reload" | "complete" | "compaction" | SessionManagerTranscriptCohort,
+    mode:
+      | "retarget"
+      | "reload"
+      | "complete"
+      | "compaction"
+      | "replaced"
+      | SessionManagerTranscriptCohort,
     signal?: AbortSignal,
   ): Promise<boolean> {
     const cohort = typeof mode === "object" ? mode : undefined;
@@ -150,7 +156,9 @@ export class SessionManagerHydration extends SessionManagerCore {
           ? undefined
           : mode === "compaction"
             ? { compaction: true }
-            : this.boundedContextLimits,
+            : mode === "replaced"
+              ? this.replacedMessagesSelection()
+              : this.boundedContextLimits,
       signal,
       manager: this,
       retarget:
@@ -202,7 +210,11 @@ export class SessionManagerHydration extends SessionManagerCore {
         // This private read now belongs to the manager. Unsealed, the next reload copies it whole.
         freezeTranscriptSnapshot(prepared.snapshot);
       }
-      this.adoptPreparedTranscriptReload(prepared, undefined, hydration.target);
+      if (mode === "replaced" && prepared.kind === "bounded") {
+        this.addReplacedMessages(prepared.snapshot);
+      } else {
+        this.adoptPreparedTranscriptReload(prepared, undefined, hydration.target);
+      }
       installSessionManagerIncognitoBinding(this, hydration.incognitoBinding);
       this.transcriptViewFailure = undefined;
       if (mode === "retarget") {
@@ -265,6 +277,12 @@ export class SessionManagerHydration extends SessionManagerCore {
       return;
     }
     await this.hydrateSessionTarget(this.persistenceTarget, "reload", signal);
+  }
+
+  protected async restoreReplacedMessagesAsync(): Promise<void> {
+    if (this.persistenceTarget && this.replacedMessagesSelection()) {
+      await this.hydrateSessionTarget(this.persistenceTarget, "replaced");
+    }
   }
 
   async loadCompactionHistory(signal?: AbortSignal): Promise<void> {

@@ -19,6 +19,7 @@ import {
 import { sessionActorTranscriptExtends } from "../../config/sessions/session-actor-transcript-replica.js";
 import { assertCurrentSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
 import { hasCompleteSessionTranscriptNavigation } from "../../config/sessions/session-entry-navigation.js";
+import type { SessionTranscriptContextSelection } from "../../config/sessions/session-history-read.types.js";
 import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import {
@@ -130,7 +131,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
   protected boundedContextLimits: SessionManagerBoundedContextLimits | undefined;
   protected boundedContextIncomplete = false;
   protected boundedHistoryTruncated = false;
-  protected replacedMessagesOmitted = false;
+  protected replacedMessagesOmitted: SessionManagerBoundedView["omittedReplacedMessages"];
   protected historyGuardDropped = false;
   private historyGuardSnapshot?: {
     entries: FileEntry[];
@@ -191,7 +192,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
     return {
       target,
       read: () => loadTranscriptReadSnapshotSync(target, { resolvedScope }),
-      readBounded: (limits: SessionManagerBoundedContextLimits) =>
+      readBounded: (limits: SessionTranscriptContextSelection) =>
         readSessionTranscriptBoundedActiveContextCore(target, { ...limits, resolvedScope }),
     };
   }
@@ -239,7 +240,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.assertTranscriptViewAvailable();
     this.transcriptVersion = version ?? bounded?.version;
     this.boundedHistoryTruncated = bounded?.truncated === true;
-    this.replacedMessagesOmitted = bounded?.omittedReplacedMessages === true;
+    this.replacedMessagesOmitted = bounded?.omittedReplacedMessages;
     this.historyGuardDropped = bounded?.omittedAfterBoundary === true;
     this.historyGuardSnapshot = undefined;
     this.reusableTranscriptVersion = undefined;
@@ -450,6 +451,82 @@ export class SessionManagerCore extends SessionManagerNavigation {
     Object.assign(this, candidate.captureTranscriptView());
     this.persistenceTarget = candidate.persistenceTarget;
     this.reusableTranscriptVersion = candidate.reusableTranscriptVersion;
+  }
+
+  /** The same selection as the read that left messages out, with those messages. */
+  protected replacedMessagesSelection(): SessionTranscriptContextSelection | undefined {
+    return (
+      this.replacedMessagesOmitted &&
+      this.boundedContextLimits && {
+        ...this.boundedContextLimits,
+        omitReplacedMessages: undefined,
+        beforeRawSeq: this.replacedMessagesOmitted.beforeRawSeq,
+      }
+    );
+  }
+
+  protected restoreReplacedMessagesSync(): void {
+    const selection = this.replacedMessagesSelection();
+    if (this.persistenceTarget && selection) {
+      this.addReplacedMessages(
+        SessionManagerCore.prepareSyncRead(this.persistenceTarget).readBounded(selection),
+      );
+    }
+  }
+
+  /** Adds what the read left out. Loaded entries, the leaf and the version stay as they are. */
+  protected addReplacedMessages(bounded: SessionTranscriptBoundedActiveContext): void {
+    if (bounded.version.generation !== this.transcriptVersion?.generation) {
+      throw new Error("Session transcript changed before its replaced messages were restored");
+    }
+    const read = new SessionManagerCore(this.cwd);
+    read.setLoadedSessionTarget(this.persistenceTarget, bounded.events, bounded, bounded.version);
+    const loaded = new Set(this.fileEntries.map((entry) => entry.id));
+    const added = read.fileEntries.filter((entry) => !loaded.has(entry.id));
+    const before = new Map<string | undefined, FileEntry[]>();
+    let next: string | undefined;
+    for (const entry of read.fileEntries.toReversed()) {
+      if (loaded.has(entry.id)) {
+        next = entry.id;
+      } else {
+        const group = before.get(next) ?? [];
+        group.push(entry);
+        before.set(next, group);
+      }
+    }
+    const fileEntries = this.fileEntries.flatMap((entry) => [
+      ...(before.get(entry.id)?.toReversed() ?? []),
+      entry,
+    ]);
+    const positions = new Map(fileEntries.map((entry, index) => [entry.id, index]));
+    for (const opaque of this.opaqueFileEntries) {
+      const following = this.fileEntries[opaque.index];
+      opaque.index = following ? positions.get(following.id)! : fileEntries.length;
+    }
+    for (const entry of added) {
+      const pending = read.pendingWritableTranscriptEntries;
+      if (pending.has(entry)) {
+        this.pendingWritableTranscriptEntries.set(entry, pending.get(entry));
+      }
+    }
+    this.fileEntries = fileEntries;
+    this.byId = new Map(
+      fileEntries.flatMap((entry) =>
+        entry.type !== "session" && (this.byId.has(entry.id) || read.byId.has(entry.id))
+          ? [[entry.id, entry] as const]
+          : [],
+      ),
+    );
+    for (const key of ["opaqueParentsById", "logicalParentsById", "boundedParentIds"] as const) {
+      this[key] = new Map([...this[key], ...read[key]]);
+    }
+    this.boundedFirstKeptById = new Map([
+      ...this.boundedFirstKeptById,
+      ...read.boundedFirstKeptById,
+    ]);
+    this.cacheTtlProjectionPrefixes = read.cacheTtlProjectionPrefixes;
+    this.persistedSuffixStartSeq = bounded.persistedSuffixStartSeq;
+    this.replacedMessagesOmitted = undefined;
   }
 
   private extendLoadedTranscript(

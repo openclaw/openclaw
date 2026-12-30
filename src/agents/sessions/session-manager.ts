@@ -29,10 +29,8 @@ import type {
   SessionModelContextTokenPressure,
 } from "../../config/sessions/session-history-read.types.js";
 import { isRetiredCompactionReplay } from "../../config/sessions/session-model-context-entry.js";
-import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
 import {
   resolveSessionTranscriptReadFence,
-  withoutSessionTranscriptReadFence,
   withSessionContextAdmission,
 } from "../../config/sessions/session-transcript-read-fence.js";
 import { startSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
@@ -91,8 +89,6 @@ import type {
   SessionManagerTranscriptCohort,
 } from "./session-manager-view-types.js";
 import {
-  sessionManagerOpenRewriteSource,
-  sessionManagerPrepareRewrite,
   sessionManagerReadTranscriptBranch,
   sessionManagerSealModelContext,
 } from "./session-manager-view-types.js";
@@ -319,6 +315,7 @@ export class SessionManager extends SessionManagerBranching {
   prepareTranscriptRewrite() {
     prepareSessionManagerSync("prepareTranscriptRewrite", this.persistenceTarget, this);
     this.assertTranscriptWriteActive();
+    this.restoreReplacedMessagesSync();
     const publish = this.persistenceTarget
       ? prepareTranscriptRewriteSync(
           this.persistenceTarget,
@@ -326,10 +323,7 @@ export class SessionManager extends SessionManagerBranching {
           this.transcriptVersion,
         )
       : undefined;
-    const source = this.alignRewriteSource(
-      this.selectRewriteSource((target, limits) => SessionManager.openBounded(target, limits)),
-    );
-    const rewrite = this.prepareTranscriptRewriteView(publish, undefined, undefined, source);
+    const rewrite = this.prepareTranscriptRewriteView(publish);
     return {
       sessionManager: rewrite.sessionManager,
       commit: (ids: ReadonlyMap<string, string>) => runSessionPersistenceSync(rewrite.commit(ids)),
@@ -337,45 +331,9 @@ export class SessionManager extends SessionManagerBranching {
   }
 
   async prepareTranscriptRewriteAsync() {
-    return this[sessionManagerPrepareRewrite](await this[sessionManagerOpenRewriteSource]());
-  }
-
-  private selectRewriteSource<T>(
-    open: (target: SessionTranscriptRuntimeTarget, limits: SessionManagerBoundedContextLimits) => T,
-  ): T | SessionManager {
-    const target = this.persistenceTarget;
-    if (!target || !this.boundedContextLimits || !this.replacedMessagesOmitted) {
-      return this;
-    }
-    const limits = { ...this.boundedContextLimits, omitReplacedMessages: undefined };
-    return withoutSessionTranscriptReadFence(() => open(target, limits));
-  }
-
-  async [sessionManagerOpenRewriteSource](): Promise<SessionManager> {
-    return this.alignRewriteSource(
-      await this.selectRewriteSource((target, limits) =>
-        SessionManager.openBoundedAsync(target, limits),
-      ),
-    );
-  }
-
-  /** A branch selected in memory is not in the stored version, so the source takes it over. */
-  private alignRewriteSource(source: SessionManager): SessionManager {
-    if (
-      source !== this &&
-      sameSessionTranscriptContextVersion(source.transcriptVersion, this.transcriptVersion)
-    ) {
-      source.leafId = this.leafId;
-      source.appendParentId = this.appendParentId;
-      source.appendMode = this.appendMode;
-      source.pendingDeliberateAppend = this.pendingDeliberateAppend;
-    }
-    return source;
-  }
-
-  async [sessionManagerPrepareRewrite](source: SessionManager) {
     return withSessionManagerWrite(this, async (writeAdmission) => {
       this.assertTranscriptWriteActive();
+      await this.restoreReplacedMessagesAsync();
       const assertNavigation = this.captureTranscriptNavigationAssertion();
       const target = this.persistenceTarget;
       if (!target) {
@@ -417,10 +375,7 @@ export class SessionManager extends SessionManagerBranching {
           throw new Error("Session transcript changed before rewrite publication");
         }
       };
-      if (
-        !loadedVersion ||
-        !sameSessionTranscriptContextVersion(source.transcriptVersion, loadedVersion)
-      ) {
+      if (!loadedVersion) {
         throw new Error("Session transcript changed before rewrite publication");
       }
       const rewrite = this.prepareTranscriptRewriteView(
@@ -488,8 +443,6 @@ export class SessionManager extends SessionManagerBranching {
             }
           });
         },
-        undefined,
-        source,
       );
       return {
         sessionManager: rewrite.sessionManager,
@@ -507,11 +460,9 @@ export class SessionManager extends SessionManagerBranching {
     ) => void,
     publishAsync?: (...args: Parameters<NonNullable<typeof publish>>) => Promise<void>,
     assertBeforeCommit?: () => void,
-    rewriteSource: SessionManager = this,
   ) {
     const prepared = SessionManager.inMemory(this.cwd);
-    Object.assign(prepared, rewriteSource.cloneTranscriptView());
-    prepared.boundedContextLimits = this.boundedContextLimits;
+    Object.assign(prepared, this.cloneTranscriptView());
     const initialEntryCount = prepared.fileEntries.length;
     const persistedBoundaryCount = prepared.persistedBoundaryCount;
     prepared.persistedBoundaryCount = undefined;
@@ -529,7 +480,7 @@ export class SessionManager extends SessionManagerBranching {
           .filter((entry) => entry.type !== "session");
         const sources = new Map<string, SessionEntry>();
         for (const [sourceId, destination] of rewrittenEntryIds) {
-          const source = rewriteSource.byId.get(sourceId);
+          const source = this.byId.get(sourceId);
           if (!source) {
             throw new Error("Transcript rewrite source is not in the loaded view");
           }
@@ -543,7 +494,7 @@ export class SessionManager extends SessionManagerBranching {
         }
         const first = entries[0];
         const source = first && sources.get(first.id);
-        const parentId = source ? rewriteSource.boundedParentIds.get(source.id) : undefined;
+        const parentId = source ? this.boundedParentIds.get(source.id) : undefined;
         if (first?.parentId === null && parentId !== undefined) {
           first.parentId = parentId;
           publication.boundedParentIds.set(first.id, first.parentId);
@@ -556,10 +507,10 @@ export class SessionManager extends SessionManagerBranching {
           }
         }
         publication.buildIndex();
-        for (const [id, parent] of rewriteSource.opaqueParentsById) {
+        for (const [id, parent] of this.opaqueParentsById) {
           publication.opaqueParentsById.set(id, parent);
         }
-        for (const [id, parent] of rewriteSource.logicalParentsById) {
+        for (const [id, parent] of this.logicalParentsById) {
           publication.logicalParentsById.set(id, parent);
         }
         const last = entries.at(-1);

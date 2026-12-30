@@ -40,6 +40,7 @@ import type {
 import {
   sessionManagerReadTranscriptBranch,
   sessionManagerReadToolResultProjectionEntries,
+  sessionManagerRestoreReplacedMessages,
 } from "./session-manager-view-types.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 
@@ -480,51 +481,21 @@ export class SessionManagerEntries extends SessionManagerAppend {
     return entries;
   }
 
-  /** A branch from before the newest reset or compaction needs the messages that it replaced. */
-  private limitsForEarlierBranch(branchFromId: string) {
-    const limits = this.boundedContextLimits;
-    if (!limits || !this.replacedMessagesOmitted) {
-      return undefined;
-    }
-    const boundary = this[sessionManagerReadTranscriptBranch]().findLast(
-      (entry) => entry.type === "compaction" || entry.type === "reset",
-    );
-    const branch = this[sessionManagerReadTranscriptBranch](branchFromId);
-    return branch.some((entry) => entry === boundary)
-      ? undefined
-      : { ...limits, omitReplacedMessages: undefined };
+  async [sessionManagerRestoreReplacedMessages](): Promise<void> {
+    await withSessionManagerWrite(this, () => this.restoreReplacedMessagesAsync());
   }
 
   private async loadBranchAsync(branchFromId: string): Promise<void> {
+    await this.restoreReplacedMessagesAsync();
     if (!this.byId.has(branchFromId)) {
-      return this.ensureCompletePersistedHistoryAsync();
-    }
-    const limits = this.boundedContextLimits;
-    const earlier = this.limitsForEarlierBranch(branchFromId);
-    if (earlier) {
-      this.boundedContextLimits = earlier;
-      try {
-        await this.reloadPersistedTranscriptAsync();
-      } finally {
-        this.boundedContextLimits = limits;
-      }
+      await this.ensureCompletePersistedHistoryAsync();
     }
   }
 
   private loadBranchSync(branchFromId: string): void {
+    this.restoreReplacedMessagesSync();
     if (!this.byId.has(branchFromId)) {
       this.ensureCompletePersistedHistory();
-      return;
-    }
-    const limits = this.boundedContextLimits;
-    const earlier = this.limitsForEarlierBranch(branchFromId);
-    if (earlier) {
-      this.boundedContextLimits = earlier;
-      try {
-        this.reloadPersistedTranscriptSync();
-      } finally {
-        this.boundedContextLimits = limits;
-      }
     }
   }
 

@@ -926,8 +926,11 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
     if (pending?.type !== "message") {
       throw new Error("missing loaded background result");
     }
-    Object.assign(pending.message, { content: "edited in memory" });
-    const loaded = structuredClone(bounded.getEntries());
+    const whole = await SessionManager.openAsync(target, directory, {
+      maxBytes: 4096,
+      maxEvents: 9,
+    });
+    const loaded = whole.getEntries();
     const replacements = full
       .getBranch()
       .flatMap((entry) =>
@@ -948,6 +951,9 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
       admission.mockRestore();
     }
     expect(bounded.getEntries()).toEqual(loaded);
+    expect(bounded.getBranch()).toEqual(whole.getBranch());
+    const again = bounded.getEntry(ids[1]!);
+    expect(again?.type === "message" && again.message).toBe(pending.message);
     await runWithSessionTranscriptReadFence(
       { ...anchor!, logicalTurnId: "current", role: "user" },
       () => rewrite(bounded, ids[index]!, changed),
@@ -982,6 +988,69 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
       getBranchMessages(reopened).map((message) => "content" in message && message.content),
     ).toEqual(["beyond", "replaced", "kept", "rewritten"]);
   });
+
+  it.each(["branchAsync", "branch", "branch summary", "rewrite kept", "rewrite replaced"])(
+    "finds after later messages what it held: %s",
+    async (kind) => {
+      const { directory, target } = await persistedTarget("later-messages");
+      const full = await SessionManager.openAsync(target, directory);
+      const ids: string[] = [];
+      for (const text of ["beyond", "replaced", "kept"]) {
+        ids.push((await full.appendMessageAsync(makeUserMessage(text, 1)))!);
+      }
+      await full.appendCompactionAsync("Earlier work.", ids[2]!, 100);
+      await full.appendMessageAsync(makeUserMessage("after", 2));
+      await full.appendMessageAsync(makeUserMessage("after 2", 2));
+      const limits = { maxBytes: 65_536, maxEvents: 5 };
+      const open = (omitReplacedMessages?: true) =>
+        SessionManager.openAsync(target, directory, { ...limits, omitReplacedMessages } as never);
+      const bounded = await open(true);
+      const whole = await open();
+      expect(whole.getEntry(ids[1]!)).toBeDefined();
+      expect(bounded.getEntry(ids[1]!)).toBeUndefined();
+      const kept = bounded.getEntry(ids[2]!);
+      for (let i = 0; i < 6; i++) {
+        await bounded.appendMessageAsync(makeUserMessage("later " + i, 3));
+      }
+      const leaf = bounded.getLeafId();
+      if (kind.startsWith("rewrite")) {
+        const id = kind === "rewrite kept" ? ids[2]! : ids[1]!;
+        const result = await rewrite(bounded, id, makeUserMessage("rewritten", 1));
+        expect(result.changed).toBe(true);
+        const reopened = await SessionManager.openAsync(target, directory);
+        const texts = getBranchMessages(reopened).map((m) => "content" in m && m.content);
+        expect(texts.slice(0, 3)).toEqual(
+          kind === "rewrite kept"
+            ? ["beyond", "replaced", "rewritten"]
+            : ["beyond", "rewritten", "kept"],
+        );
+        expect(texts).toHaveLength(11);
+        return;
+      }
+      if (kind === "branchAsync") {
+        await bounded.branchAsync(ids[2]!);
+      } else if (kind === "branch") {
+        bounded.branch(ids[2]!);
+      } else {
+        await bounded.branchWithSummaryAsync(ids[2]!, "summary");
+      }
+      expect(getBranchMessages(bounded).slice(0, 2)).toMatchObject([
+        { content: "replaced" },
+        { content: "kept" },
+      ]);
+      const now = bounded.getEntry(ids[2]!);
+      expect(now?.type === "message" && kept?.type === "message" && now.message).toBe(
+        kept?.type === "message" && kept.message,
+      );
+      expect(bounded.getEntry(leaf!)).toBeDefined();
+      expect(
+        bounded
+          .getEntries()
+          .map((e) => e.id)
+          .slice(0, 5),
+      ).toEqual(whole.getEntries().map((e) => e.id));
+    },
+  );
 
   it("keeps an unhydrated prefix when rewriting the first bounded entry", async () => {
     const { directory, target } = await persistedTarget("bounded-rewrite");

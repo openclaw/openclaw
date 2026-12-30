@@ -49,6 +49,8 @@ export type SessionTranscriptContextLimits =
 
 export type SessionTranscriptContextSelection = SessionTranscriptContextLimits & {
   omitReplacedMessages?: true;
+  /** Selects from the rows before this one, as an earlier read did. */
+  beforeRawSeq?: number;
 };
 
 export type SessionTranscriptModelContext = {
