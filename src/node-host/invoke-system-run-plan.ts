@@ -10,6 +10,7 @@ import {
   isPosixScriptShell,
   isShellApplet,
   isVerifiedShellApplet,
+  matchesCwdBoundArgPattern,
   realpathForExec,
   resolveCommandResolutionFromArgv,
   resolveExternalLauncher,
@@ -299,10 +300,17 @@ export async function buildSystemRunApprovalPlan(
           }
           const hash = buildCwdBoundHashedArgPattern(argv, hardening.cwd, process.platform);
           if (
-            allowlist.some((entry) => entry.pattern === resolvedPath && entry.argPattern === hash)
+            allowlist.some(
+              (entry) => entry.pattern === resolvedPath && matchesCwdBoundArgPattern(entry, hash),
+            )
           ) {
             continue;
           }
+          return {
+            ok: false,
+            message:
+              "SYSTEM_RUN_DENIED: approval cannot verify the shell launcher. No approval request was created. Use a trusted installation of the intended shell where the node account cannot change the launcher, its directory or any symlinks. Then review the command interactively with that absolute path and the same working directory.",
+          };
         }
         return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }

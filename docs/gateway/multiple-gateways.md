@@ -11,29 +11,61 @@ Most people need one Gateway. It can run many agents and channels. Run a second 
 
 ## Rescue-bot quickstart
 
-A rescue bot can fix the config of your main bot when it is down. Give it its own profile, Telegram bot, and port:
+A rescue bot can fix the config of your main bot when it is down. Give it its own installation, profile, Telegram bot, and port. With its own installation, a bad update of the main bot can't take out both:
 
 ```bash
-# Rescue bot (separate Telegram bot, separate profile, port 19789)
-openclaw --profile rescue onboard
-openclaw --profile rescue gateway install --port 19789
+# Rescue bot (own installation, own profile, port 19789)
+npm install -g --prefix ~/openclaw-rescue openclaw@latest --allow-scripts=openclaw
+~/openclaw-rescue/bin/openclaw --profile rescue onboard
+~/openclaw-rescue/bin/openclaw --profile rescue gateway install --port 19789
 ```
 
-Skip the second command if onboarding already installed the service.
+On npm 11.15 and earlier, or on Windows, see [Give a profile its own installation](#give-a-profile-its-own-installation) for the differences.
+
+Skip the last command if onboarding already installed the service.
 
 During onboarding:
 
 - Create a separate Telegram bot and use its token.
 - Use a port at least 120 higher than the main bot.
-- Accept the default workspace, `~/.openclaw/workspace-rescue`.
+- Accept the default workspace, `~/.openclaw-rescue/workspace`.
 
 <a id="what-profile-rescue-onboard-changes" />
 
 The `rescue` profile has its own config, state directory, workspace, service, and port. Your main bot does not change.
 
+### Repairing the main bot
+
+In a terminal, run `command -v openclaw` to get the full path of the main bot's command. Tell the rescue bot to use that path with `--profile default`, for example:
+
+```bash
+/path/to/openclaw --profile default doctor --fix
+/path/to/openclaw --profile default gateway restart
+```
+
+Use `~/openclaw-rescue/bin/openclaw` only with `--profile rescue`. If it is older than the main bot, it can't start or restart the main bot, and trying can block the rescue bot's own updates. If that happened, run the `npm install` command above again.
+
 ### Updating with a rescue bot
 
-Both profiles use the same installation. An update can stop with `runtime-artifact-publication` and name the rescue Gateway because it is still running. Stop it, update, then start it again:
+Update the main bot first, from the app or with `openclaw update`. The rescue bot keeps running. Check that the main bot works, then update the rescue bot:
+
+```bash
+~/openclaw-rescue/bin/openclaw --profile rescue update
+```
+
+If the update succeeded, bring the rescue command to the same version. Otherwise `gateway restart` can be refused:
+
+```bash
+npm install -g --prefix ~/openclaw-rescue openclaw@latest --allow-scripts=openclaw
+```
+
+On the beta or extended-stable channel, replace `latest` with the version that the update printed.
+
+### If both bots share one installation
+
+An update of the main bot can then also stop the rescue bot or move it to the new version. To avoid this, [give the rescue bot its own installation](#give-a-profile-its-own-installation).
+
+Until then, stop the rescue bot before you update:
 
 ```bash
 openclaw --profile rescue gateway stop --force
@@ -43,7 +75,7 @@ openclaw --profile rescue gateway status
 openclaw --profile rescue gateway start
 ```
 
-`--force` is needed without an interactive terminal, for example in a script over SSH. Doctor may start the rescue Gateway itself, so check the status first. See [How updates run](/cli/update/how-updates-run). To update each profile on its own, [give the rescue bot its own installation](#give-a-profile-its-own-installation).
+`--force` is needed without an interactive terminal, for example in a script over SSH. Doctor may start the rescue Gateway itself, so check the status first. See [How updates run](/cli/update/how-updates-run).
 
 ## General multi-gateway setup
 
@@ -89,7 +121,7 @@ If you run the Gateway in a terminal, skip the last command. Stop the Gateway th
 
 On npm 11.15 and earlier, omit `--allow-scripts=openclaw`. On Windows, use `$HOME\openclaw-ops` as the prefix and `& "$HOME\openclaw-ops\openclaw.cmd"` as the command in PowerShell.
 
-From then on, always use this command for the profile, including for updates.
+From then on, always use this command for the profile, including for updates. After each successful update to a published release, run the `npm install` command again with the version that the update printed, so that the command matches the Gateway.
 
 ## Isolation checklist
 

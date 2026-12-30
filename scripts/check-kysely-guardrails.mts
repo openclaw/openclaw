@@ -142,6 +142,7 @@ const rawSqliteAllowPathGroups = {
     "src/state/openclaw-quarantine-store.ts",
   ],
   "read-only SQLite status probes": [
+    "src/agents/session-dirs.ts",
     "src/commands/doctor-db-bloat.read.ts",
     "extensions/memory-core/src/memory/manager-status-presence.ts",
   ],

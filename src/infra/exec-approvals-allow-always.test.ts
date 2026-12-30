@@ -23,6 +23,20 @@ import {
 import { buildCwdBoundHashedArgPattern, matchAllowlist } from "./exec-command-resolution.js";
 import * as windowsInstallRoots from "./windows-install-roots.js";
 
+it.each(["win32", "linux"])(
+  "uses the node platform for older prepared approval rules on %s",
+  async (platform) => {
+    const pattern = "C:\\Tools\\report.exe";
+    const argPattern = buildCwdBoundHashedArgPattern([pattern], "C:\\Tools", "win32");
+    const decision = await resolveAllowAlwaysPersistenceDecision({
+      segments: [],
+      platform,
+      preparedCoverage: { complete: true, patterns: [{ pattern, argPattern }] },
+    });
+    expect(decision.kind).toBe(platform === "win32" ? "patterns" : "one-shot");
+  },
+);
+
 it("preserves script grants for physical installed Git for Windows shells", async () => {
   const root = makeExecApprovalsTempDir();
   const git = path.join(root, "Git");
@@ -342,6 +356,22 @@ it.each(["linux", "darwin"])("preserves literal backslashes in %s grant paths", 
     matchAllowlist([entry], resolvedExecutable(tool), argv, platform, dir);
   expect(match(cwd)).toEqual(entry);
   expect(match("/workspace/project/build")).toBeNull();
+});
+
+it("requires renewal only for generated POSIX v1 rules", () => {
+  const pattern = "/usr/bin/printf";
+  const argv = [pattern, "hello world", ""];
+  const cwd = "/workspace";
+  const digest = "2b4f4aed226aa1fd771c852b8f74e4c162d440aafaf60bfef19746f3b2ee5890";
+  const manual = { pattern, argPattern: `sha256:cwd-argv:v1:${digest}` };
+  const saved = { ...manual, source: "allow-always" as const };
+  const renewed = { ...saved, argPattern: buildCwdBoundHashedArgPattern(argv, cwd, "darwin") };
+  const resolution = resolvedExecutable(pattern);
+  expect(renewed.argPattern).toBe(`sha256:cwd-argv:v2:${digest}`);
+  expect(matchAllowlist([saved], resolution, argv, "linux", cwd)).toBeNull();
+  expect(matchAllowlist([saved, manual], resolution, argv, "linux", cwd)).toBe(manual);
+  expect(matchAllowlist([saved, renewed], resolution, argv, "linux", cwd)).toBe(renewed);
+  expect(matchAllowlist([saved], resolution, argv, "win32", cwd)).toBe(saved);
 });
 
 it("keeps Windows grant paths equivalent across separator styles", () => {
