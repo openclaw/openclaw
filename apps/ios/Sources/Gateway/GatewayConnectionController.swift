@@ -270,13 +270,10 @@ final class GatewayConnectionController {
         let target = await self.resolveServiceEndpoint(gateway.endpoint)
         guard self.connectAttemptGeneration == connectAttempt.suppressionLease.generation else { return .superseded }
         guard let target else {
-            if userInitiated, let problem = GatewayConnectionProblemMapper.map(error: URLError(.dnsLookupFailed)) {
-                self.appModel?.failGatewayPreconnectVerification(
-                    problem,
-                    stableID: gateway.stableID,
-                    host: nil,
-                    expectedGeneration: connectAttempt.gatewayGeneration)
-            }
+            self.preconnectRetryContext = nil
+            self.appModel?.failGatewayLookup(
+                stableID: gateway.stableID,
+                expectedGeneration: connectAttempt.gatewayGeneration)
             return .failed("Failed to resolve the discovered gateway endpoint.")
         }
 
@@ -1491,7 +1488,7 @@ extension GatewayConnectionController {
         guard self.connectAttemptGeneration == lease.generation else { return }
         guard self.pendingTrustPrompt == nil else { return }
         guard self.pendingAutoConnectSuppressionGeneration != lease.generation else { return }
-        self.appModel?.finishManualGatewayConnect()
+        if self.appModel?.isManualGatewayConnectPending == true { self.appModel?.finishManualGatewayConnect() }
         self.pendingConnectionStableID = nil
         if lease.restoresAutoReconnect {
             self.resumeAutoConnect(after: lease)

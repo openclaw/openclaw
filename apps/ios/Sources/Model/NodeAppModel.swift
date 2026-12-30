@@ -160,6 +160,10 @@ struct GatewayConnection: Equatable {
     var `operator` = GatewaySessionPhase.idle
     var sessionRetryProblem: GatewayConnectionProblem?
 
+    var reconnectPhase: GatewaySessionPhase {
+        self.operator == .idle ? self.node : self.operator
+    }
+
     var isPaused: Bool {
         self.pausedProblem != nil
     }
@@ -744,14 +748,21 @@ final class NodeAppModel {
     @ObservationIgnored private var operatorTalkConnectionGeneration: UInt64 = 0
     @ObservationIgnored private var operatorTalkHydrationGeneration: UInt64?
     private(set) var gatewayConnectGeneration: UInt64 = 0
-    private enum ManualGatewayAttempt {
+    private enum ManualGatewayAttempt: Equatable {
         case reserved
         case handedOff
+        case lookupFailed(String, GatewayConnectionProblem)
     }
 
     private var manualGatewayAttempt: ManualGatewayAttempt?
     var isManualGatewayConnectPending: Bool {
-        self.manualGatewayAttempt != nil
+        self.manualGatewayAttempt == .reserved || self.manualGatewayAttempt == .handedOff
+    }
+
+    func lookupFailure(for stableID: String?) -> GatewayConnectionProblem? {
+        guard case let .lookupFailed(target, problem) = self.manualGatewayAttempt,
+              GatewayStableIdentifier.matches(target, stableID) else { return nil }
+        return problem
     }
 
     /// Socket, foreground and wake reconnects keep their attempt's generation, so they must not
@@ -4192,6 +4203,17 @@ extension NodeAppModel {
         return self.gatewayConnectGeneration
     }
 
+    func failGatewayLookup(stableID: String, expectedGeneration: UInt64?) {
+        guard self.gatewayConnectGeneration == expectedGeneration, self.manualGatewayAttempt == .reserved,
+              let problem = GatewayConnectionProblemMapper.map(error: URLError(.dnsLookupFailed)) else { return }
+        let route = self.activeGatewayConnectConfig?.effectiveStableID ?? self.connectedGatewayID
+        if GatewayStableIdentifier.matches(route, stableID), self.connection.reconnectPhase.connectedInfo != nil {
+            self.finishManualGatewayConnect()
+        } else {
+            self.manualGatewayAttempt = .lookupFailed(stableID, problem)
+        }
+    }
+
     func finishManualGatewayConnect() {
         self.manualGatewayAttempt = nil
     }
@@ -4455,7 +4477,11 @@ extension NodeAppModel {
         if role == .operator || self.connection.operator == .idle {
             switch event {
             case .connected, .stopped, .failed:
-                if self.manualGatewayAttempt == .handedOff { self.finishManualGatewayConnect() }
+                if self.manualGatewayAttempt == .handedOff {
+                    self.finishManualGatewayConnect()
+                } else if case .connected = event, self.lookupFailure(for: self.connectedGatewayID) != nil {
+                    self.finishManualGatewayConnect()
+                }
                 if case let .failed(problem) = event, !self.connection.isPaused {
                     self.connection.sessionRetryProblem = problem
                 } else if self.connection.sessionRetryProblem != nil {

@@ -423,9 +423,15 @@ private func pendingHandoffDiagnostic(
                 let result = await controller.connectWithDiagnostics(gateway)
                 #expect(result == "Failed to resolve the discovered gateway endpoint.")
                 #expect(!appModel.isManualGatewayConnectPending)
+                #expect(appModel.lastGatewayProblem == nil)
+                #expect(!appModel.hasGatewayPreconnectProblem(for: stableID))
+                #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .connecting)
+                appModel.connectedGatewayID = stableID
+                appModel.apply(.connected(GatewaySessionInfo()), to: .node, route: nil)
                 let status = GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
                 #expect(status.displayState == .error)
-                #expect(appModel.gatewayPreconnectProblemKind(for: stableID) == .reachabilityFailed)
+                appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+                #expect(appModel.lookupFailure(for: stableID) == nil)
             }
 
             #expect(discovery.debugLog.contains { $0.message == "start()" })

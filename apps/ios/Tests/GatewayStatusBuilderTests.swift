@@ -11,6 +11,11 @@ import Testing
 
         #expect(GatewayStatusBuilder.build(appModel: appModel) == .connected)
         #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .disconnected)
+        let stableID = "bonjour|connected"
+        appModel.connectedGatewayID = stableID
+        let generation = appModel.beginGatewayConnectAttempt(userInitiated: true)
+        appModel.failGatewayLookup(stableID: stableID, expectedGeneration: generation)
+        #expect(GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID).displayState == .connected)
     }
 
     @Test @MainActor func `a dropped node socket reconnects, and chat follows it without an operator`() async throws {
