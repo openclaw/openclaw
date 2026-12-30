@@ -6,6 +6,7 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { queryObjects } from "node:v8";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
+import { captureNodeTrustedWritableAncestors } from "../infra/node-filesystem-policy.js";
 import { runWithWorkerStartObserver } from "../infra/worker-request-diagnostics.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { fileLogTransport } from "./logger-file-transport.js";
@@ -136,6 +137,29 @@ async function proveDefaultTargets(): Promise<void> {
     assert.equal(fs.existsSync(path.join(rejectedRoot, rejectedFilename)), false);
   }
   assert.equal(fs.existsSync(path.join(process.cwd(), path.basename(fallbackFile))), false);
+
+  const trusted = path.join(fs.realpathSync.native(directory), "trusted");
+  const trustedState = path.join(trusted, "private", "state");
+  fs.mkdirSync(path.dirname(trustedState), { recursive: true, mode: 0o700 });
+  fs.chmodSync(trusted, 0o775);
+  process.env.OPENCLAW_STATE_DIR = trustedState;
+  applyLoggingConfig(undefined);
+  assert.equal((await getResolvedLoggerSettings()).file, undefined);
+  process.env.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS = JSON.stringify([trusted]);
+  captureNodeTrustedWritableAncestors();
+  for (const synchronous of [false, true]) {
+    const message = `trusted writable ancestor synchronous=${synchronous}`;
+    child.warn(message);
+    if (synchronous) {
+      fileLogTransport.drainSync();
+    } else {
+      await fileLogTransport.flush();
+    }
+    const file = (await getResolvedLoggerSettings()).file;
+    assert.equal(file && path.dirname(file), path.join(trustedState, "logs"));
+    assert.ok(fs.readFileSync(file!, "utf8").includes(message));
+    applyLoggingConfig(undefined);
+  }
 
   process.env.OPENCLAW_STATE_DIR = state;
   applyLoggingConfig(undefined);
