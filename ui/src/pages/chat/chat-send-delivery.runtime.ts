@@ -372,6 +372,10 @@ export async function sendPreparedChatQueueItem(
       }
 
       const sendTiming = getControlUiSendTiming(runId);
+      const steering =
+        isVisible() &&
+        hasDirectSessionRun(host) &&
+        (prepared.queueMode === "steer" || (prepared.intent && waitingForInjection === true));
       try {
         if (options?.canDispatch && !options.canDispatch()) {
           if (!setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
@@ -392,7 +396,6 @@ export async function sendPreparedChatQueueItem(
             : expectedLeafEntryId === undefined && sendingItem.sessionId
               ? null
               : expectedLeafEntryId;
-        const steering = prepared.queueMode === "steer" && isVisible() && hasDirectSessionRun(host);
         const steersSessionRun = steering && !host.chatRunId;
         if (steering && isVisible()) {
           const projectedMessage = buildSubmittedUserMessage();
@@ -432,6 +435,12 @@ export async function sendPreparedChatQueueItem(
           agentId: prepared.agentId,
           ...(sendingItem.offlineTarget === "guarded"
             ? { requireIdle: true, retryAbortedAttempt: options?.retryAbortedAttempt }
+            : {}),
+          ...((sendingItem.offlineTarget !== "guarded" || !options?.retryAbortedAttempt) &&
+          !attachments.some((clip) => clip.recordedAudio && !clip.recordingRevision) &&
+          sendingItem.localCommandName !== "reset" &&
+          (sendingItem.sessionId || sendingItem.localCommandName || sendingItem.intent)
+            ? { resentOnReconnect: true }
             : {}),
           retryLifecycleRevision: sendingItem.retryLifecycleRevision,
           settingsPrepared,
@@ -670,7 +679,7 @@ export async function sendPreparedChatQueueItem(
         if (steerSubmission) {
           steerSubmission.pending = false;
         }
-        if (prepared.queueMode === "steer" && isVisible()) {
+        if ((prepared.queueMode === "steer" || steerSubmission) && isVisible()) {
           reduceChatSessionProjection(
             host,
             { type: "sendFailed", runId },
@@ -751,7 +760,7 @@ export async function sendPreparedChatQueueItem(
               scope,
               retryDelayMs,
               chatOutboxDrainDependencies,
-              options?.offlineAdmission,
+              options?.retryGuard,
             ),
           { finishSending, isVisible, presentationSessionKey },
         );

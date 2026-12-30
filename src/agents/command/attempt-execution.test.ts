@@ -34,6 +34,7 @@ import {
   createAcpVisibleTextAccumulator,
   resolveFallbackRetryPrompt,
   sessionTranscriptHasContent,
+  visitClaudeCliForkMessages,
 } from "./attempt-execution.helpers.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./claude-cli-project-dir.js";
 
@@ -245,6 +246,23 @@ describe("Claude CLI transcript probes", () => {
       { ...message("user", "The previous conversation summary"), isCompactSummary: true },
     ]);
     expect(await probe("summary-fork")).toBe(true);
+  });
+
+  it("stops reading native fork history when the retry is cancelled", async () => {
+    const file = await writeJsonlSession("fork", [
+      message("user", "First"),
+      { ...message("assistant", "Later"), uuid: "checkpoint" },
+    ]);
+    const controller = new AbortController();
+    const source = {
+      projectsDir: path.dirname(path.dirname(file)),
+      cliSessionId: "fork",
+      throughCheckpointId: "checkpoint",
+      abortSignal: controller.signal,
+    };
+    const visit = vi.fn(() => controller.abort(new Error("Retry expired")));
+    await expect(visitClaudeCliForkMessages(source, visit)).rejects.toThrow("Retry expired");
+    expect(visit).toHaveBeenCalledTimes(1);
   });
 
   const GRACE_MS = 250;

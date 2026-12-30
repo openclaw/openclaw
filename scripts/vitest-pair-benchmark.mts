@@ -58,25 +58,26 @@ function parseArgs(argv: string[]) {
   };
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
   const mode = values.get("mode");
-  if (mode === "node-cache-qualified-measurement") {
+  const validateNodeCacheFlags = (...extra: ("qualification" | "scratch")[]) => {
+    const allowed = new Set([
+      "mode",
+      "definition",
+      "workload",
+      "output",
+      "pnpm-bin",
+      "harness-sha",
+      "timeout-ms",
+      "run-attempt",
+      ...extra,
+    ]);
     for (const name of values.keys()) {
-      if (
-        ![
-          "mode",
-          "definition",
-          "workload",
-          "qualification",
-          "output",
-          "scratch",
-          "pnpm-bin",
-          "harness-sha",
-          "timeout-ms",
-          "run-attempt",
-        ].includes(name)
-      ) {
+      if (!allowed.has(name)) {
         throw new Error(`--${name} is not supported in ${mode} mode`);
       }
     }
+  };
+  if (mode === "node-cache-qualified-measurement") {
+    validateNodeCacheFlags("qualification", "scratch");
     return {
       mode,
       definitionPath: required("definition"),
@@ -91,23 +92,7 @@ function parseArgs(argv: string[]) {
     } as const;
   }
   if (mode === "node-cache-qualification-admission") {
-    for (const name of values.keys()) {
-      if (
-        ![
-          "mode",
-          "definition",
-          "workload",
-          "qualification",
-          "output",
-          "pnpm-bin",
-          "harness-sha",
-          "timeout-ms",
-          "run-attempt",
-        ].includes(name)
-      ) {
-        throw new Error(`--${name} is not supported in ${mode} mode`);
-      }
-    }
+    validateNodeCacheFlags("qualification");
     return {
       mode,
       definitionPath: required("definition"),
@@ -126,23 +111,7 @@ function parseArgs(argv: string[]) {
     );
   }
   if (mode === "node-cache-disabled-control" || mode === "node-cache-workload-qualification") {
-    for (const name of values.keys()) {
-      if (
-        ![
-          "mode",
-          "definition",
-          "workload",
-          "output",
-          "scratch",
-          "pnpm-bin",
-          "harness-sha",
-          "timeout-ms",
-          "run-attempt",
-        ].includes(name)
-      ) {
-        throw new Error(`--${name} is not supported in ${mode} mode`);
-      }
-    }
+    validateNodeCacheFlags("scratch");
     return {
       mode,
       definitionPath: required("definition"),

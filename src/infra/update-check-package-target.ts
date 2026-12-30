@@ -1,6 +1,7 @@
 import path from "node:path";
 import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as toOptionalTrimmedString } from "@openclaw/normalization-core/string-coerce";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
@@ -8,8 +9,11 @@ import {
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
 import { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
+import { isExecutableFile } from "./executable-path.js";
 import { cancelUnreadResponseBody } from "./http-body.js";
 import { tryReadJson } from "./json-files.js";
+import { type NodeNpm, resolveNodeNpm } from "./node-npm.js";
+import { resolveNpmCommand } from "./npm-command.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
 type NpmPackageTargetStatus = {
@@ -47,12 +51,36 @@ export type NpmMetadataCommandRunner = (
     cwd?: string;
     env?: NodeJS.ProcessEnv;
     maxOutputBytes?: number;
+    signal?: AbortSignal;
   },
 ) => Promise<{
   stdout: string;
   stderr: string;
   code: number | null;
 }>;
+
+export function createNpmMetadataCommandRunner(
+  selected?: NodeNpm,
+): NpmMetadataCommandRunner | undefined {
+  const npm =
+    selected ?? (process.versions.bun ? undefined : resolveNodeNpm(process.execPath, process.env));
+  if (!selected && npm && !isExecutableFile(npm.command)) {
+    return undefined;
+  }
+  const baseEnv = withNodeRuntimePath(process.env, npm?.node ?? process.execPath);
+  return async (argv, options) => {
+    const command = [...(npm ? [npm.command] : resolveNpmCommand([])), ...argv.slice(1)];
+    const result = await runCommandWithTimeout(command, {
+      ...options,
+      env: { ...options.env, npm_config_update_notifier: "false" },
+      baseEnv,
+    });
+    if (result.termination === "timeout") {
+      throw new DOMException("request timed out", "TimeoutError");
+    }
+    return result;
+  };
+}
 
 function parseNpmPackageTargetMetadata(
   raw: string,
@@ -159,7 +187,9 @@ function parseNpmViewFailure(
   const code = summary
     ? toOptionalTrimmedString(jsonError?.code)
     : lines.find((line) => /^npm (?:ERR!|error) code E(?:404|TARGET)\b/u.test(line));
-  const raw = (reason ? [code, reason].filter(Boolean) : lines.slice(-3)).join("\n");
+  const raw = (reason ? [code, reason].filter(Boolean) : lines.slice(-3))
+    .join("\n")
+    .replace(/(:\/\/)[^/@\s]+@/gu, "$1");
   return {
     error: raw ? `npm view failed: ${raw}` : "npm view failed",
     ...(reason && UNPUBLISHED_NPM_VERSION.test(reason) ? { versionMissing: true } : {}),
@@ -218,6 +248,7 @@ export async function fetchNpmPackageTargetStatus(params: {
         cwd: params.cwd,
         env: params.env,
         maxOutputBytes: 1024 * 1024,
+        signal: params.signal,
       },
     );
     if (res.code !== 0) {

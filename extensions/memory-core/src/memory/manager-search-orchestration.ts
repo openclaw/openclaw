@@ -150,7 +150,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
     const maxResults = opts?.maxResults ?? this.settings.query.maxResults;
     const searchSources =
       opts?.sources && opts.sources.length > 0
-        ? uniqueValues(opts.sources).filter((source) => this.sources.has(source))
+        ? uniqueValues(opts.sources).filter((source) => this.settings.sources.includes(source))
         : undefined;
     const sourceFilterAllowed = !opts?.sources?.length || (searchSources?.length ?? 0) > 0;
     const sourceFilterList = searchSources ?? this.settings.searchSources;
@@ -469,6 +469,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           workspaceDir: this.workspaceDir,
           settings: this.settings,
           files: this.memoryFiles,
+          signal: opts?.signal,
         });
         const rows = await database.readSourceState({ source: "memory" });
         assertReadOwner();

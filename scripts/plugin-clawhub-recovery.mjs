@@ -11,12 +11,13 @@ import {
   isClawHubPublishAttemptId,
 } from "./lib/clawhub-publication-state.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
+import { compareReleaseVersions } from "./lib/release-version.mjs";
 
 const PACKAGE_PATTERN = /^@openclaw\/[a-z0-9][a-z0-9._-]*$/u;
 const VERSION_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
 const RECOVERY_CONFLICT = Symbol("recoveryConflict");
 
-export function formatClawHubRecoveryCommand({ attemptId, clawhubSource, reason, registry }) {
+function formatClawHubRecoveryCommand({ attemptId, clawhubSource, reason, registry }) {
   if (!isClawHubPublishAttemptId(attemptId)) {
     throw new Error("Invalid ClawHub publish attempt.");
   }
@@ -224,6 +225,30 @@ async function readPublicationState(expected, context) {
   return publication;
 }
 
+async function checkRecoveryTag(entry, { registry, fetchImpl }) {
+  if (!entry.version.includes("-beta.")) {
+    return;
+  }
+  const detail = await requestRecovery(`/api/v1/packages/${encodeURIComponent(entry.name)}`, {
+    registry,
+    fetchImpl,
+  });
+  const tags = detail?.package?.tags;
+  if (!tags || typeof tags !== "object" || Array.isArray(tags)) {
+    throw new Error(`Cannot verify the ClawHub beta tag for ${entry.name}.`);
+  }
+  if (!Object.hasOwn(tags, "beta")) {
+    return;
+  }
+  const order =
+    typeof tags.beta === "string" ? compareReleaseVersions(tags.beta, entry.version) : null;
+  if (order === null || order > 0) {
+    throw new Error(
+      `Refusing recovery of ${entry.name}@${entry.version}: ClawHub beta tag is newer or cannot be compared. Reconcile the current tag before recovery.`,
+    );
+  }
+}
+
 function selectRecoveryOperation(entry, publication) {
   if (publication.state === "published") {
     return "verify";
@@ -410,6 +435,7 @@ export async function executeClawHubRecoveryManifest({
           publication.attemptId,
         ),
       );
+      await checkRecoveryTag(entry, context);
       await revalidateAuthority?.();
       started = await requestRecovery(
         `/api/v1/publish/attempts/${encodeURIComponent(entry.attemptId)}/recover`,
@@ -623,6 +649,7 @@ async function main() {
       `# ${describeRecoveryOperation(record, recoveryOperation, publication.attemptId)}`,
     );
     if (recoveryOperation === "recover") {
+      await checkRecoveryTag(record, { registry: values.registry, fetchImpl: fetch });
       commands.push(
         formatClawHubRecoveryCommand({
           attemptId: record.attemptId,

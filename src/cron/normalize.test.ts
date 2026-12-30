@@ -384,6 +384,8 @@ it.each<[UnknownRecord, RegExp]>([
     /allowUnsafeExternalContent/,
   ],
   [{ text: " report ", model: " ", thinking: " " }, /model/],
+  [{ kind: "systemEvent", text: "hi", tokenBudget: 5_000 }, /tokenBudget/],
+  [{ kind: "command", argv: ["true"], tokenBudget: 5_000 }, /tokenBudget/],
 ])("rejects explicitly invalid payload %j on create and update", (payload, match) => {
   const job = { ...AGENT_JOB, name: "edited", payload };
   expect(() => normalizeCronJobPatch(job)).toThrow(match);

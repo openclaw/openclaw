@@ -38,6 +38,7 @@ import {
   writePlugin,
 } from "./loader.test-fixtures.js";
 import {
+  allowedPluginConfig,
   loadAllowedPlugin,
   writeSimplePlugin,
   getEmbeddingProvider,
@@ -326,11 +327,7 @@ describe("loadOpenClawPlugins", () => {
         handler: async () => ({ text: "prior" }),
       });`,
     });
-    const priorRegistry = loadRegistryFromSinglePlugin({
-      plugin: prior,
-      pluginConfig: { allow: ["activation-prior"] },
-      options: { onlyPluginIds: ["activation-prior"] },
-    });
+    const priorRegistry = loadAllowedPlugin(prior, { onlyPluginIds: ["activation-prior"] });
     const priorKey = getActivePluginRegistryKey();
     const priorMode = captureActivePluginRegistrySnapshot().runtimeSubagentMode;
     const priorWorkspaceDir = getActivePluginRegistryWorkspaceDir();
@@ -349,12 +346,7 @@ describe("loadOpenClawPlugins", () => {
     });
     const replacementOptions = {
       workspaceDir: replacement.dir,
-      config: {
-        plugins: {
-          load: { paths: [replacement.file] },
-          allow: ["activation-replacement"],
-        },
-      },
+      config: allowedPluginConfig(replacement),
       onlyPluginIds: ["activation-replacement"],
     } satisfies Parameters<typeof loadOpenClawPlugins>[0];
     const hookInit = vi
@@ -546,15 +538,7 @@ describe("loadOpenClawPlugins", () => {
         handle: async () => "{}",
       });`,
     });
-    const externalRegistry = loadOpenClawPlugins({
-      cache: false,
-      workspaceDir: external.dir,
-      config: {
-        plugins: {
-          allow: ["external-notify-host"],
-          load: { paths: [external.file] },
-        },
-      },
+    const externalRegistry = loadAllowedPlugin(external, {
       onlyPluginIds: ["external-notify-host"],
     });
     expect(externalRegistry.nodeHostCommands).toEqual([]);
@@ -830,12 +814,7 @@ describe("loadOpenClawPlugins", () => {
 
     const loadOptions = {
       workspaceDir: plugin.dir,
-      config: {
-        plugins: {
-          load: { paths: [plugin.file] },
-          allow: ["cached-command-interactive"],
-        },
-      },
+      config: allowedPluginConfig(plugin),
       onlyPluginIds: ["cached-command-interactive"],
     } satisfies Parameters<typeof loadOpenClawPlugins>[0];
 
@@ -1022,12 +1001,7 @@ describe("loadOpenClawPlugins", () => {
       });`,
     });
     updatePluginManifest(plugin, { contracts: { tools: ["discovery_tool"] } });
-    const config = {
-      plugins: {
-        load: { paths: [plugin.file] },
-        allow: ["discovery-mode-test"],
-      },
-    };
+    const config = allowedPluginConfig(plugin);
 
     const snapshot = loadOpenClawPlugins({
       activate: false,
@@ -1152,12 +1126,7 @@ describe("loadOpenClawPlugins", () => {
     const options = {
       activate: false,
       workspaceDir: plugin.dir,
-      config: {
-        plugins: {
-          load: { paths: [plugin.file] },
-          allow: ["snapshot-cache"],
-        },
-      },
+      config: allowedPluginConfig(plugin),
       onlyPluginIds: ["snapshot-cache"],
       logger: { info: register, warn: vi.fn(), error: vi.fn() },
     };

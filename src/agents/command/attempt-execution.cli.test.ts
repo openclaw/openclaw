@@ -25,6 +25,7 @@ import { clearSessionStoreCacheForTest } from "../../config/sessions/store-write
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isGatewayAgentAbortRejection } from "../../gateway/agent-turn/agent-run-dispatch-outcome.js";
 import { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
@@ -1064,6 +1065,7 @@ describe("CLI attempt execution", () => {
         expect(result).toMatchObject({ result: { payloads: [{ text: "fallback result" }] } });
       } else {
         expect(result).toMatchObject({ name: "TimeoutError" });
+        expect(isGatewayAgentAbortRejection(result, new AbortController().signal)).toBe(true);
       }
     },
   );
@@ -2194,6 +2196,24 @@ describe("CLI attempt execution", () => {
     expect(onExecutionStarted).toHaveBeenCalledOnce();
     expect(embeddedArg.disableTools).toBe(false);
     expect(embeddedArg.trustedInternalHandoff).toEqual(opts.trustedInternalHandoff);
+  });
+
+  it.each([true, false])("recovers client history on a saved fallback (%s)", async (saved) => {
+    const body = "Assistant: Hold lot 812.\nUser: Which lot?";
+    const run = await runOpenClawEmbeddedAttemptForTest({
+      body,
+      isFallbackRetry: true,
+      sessionHasHistory: true,
+      suppressPromptPersistenceOnRetry: saved,
+      opts: {
+        message: body,
+        clientConversation: [
+          { role: "assistant", entry: { sender: "Assistant", body: "Hold lot 812." } },
+          { role: "user", entry: { sender: "User", body: "Which lot?" } },
+        ],
+      },
+    });
+    expect(Boolean(run.clientConversation)).toBe(saved);
   });
 
   it("records raw CLI-shaped model runs as embedded origins", async () => {

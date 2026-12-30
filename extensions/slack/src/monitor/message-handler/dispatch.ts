@@ -80,7 +80,7 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
   const turnAdoptionLifecycle = upstreamLifecycle && {
     ...upstreamLifecycle,
     queuedThreadStarter:
-      prepared.readQueuedThreadStarter && queuedBody
+      prepared.readQueuedThreadStarter && queuedBody !== undefined
         ? {
             body: queuedBody,
             history: !ThreadStarterBody,
@@ -174,6 +174,9 @@ async function dispatchSlackMessageWithSetup(
         ...payload,
         text: formatSlackGroupThreadReply(payload.text ?? "", info.participant),
       };
+    }
+    if (await progress.adoptProgressDraft(incomingPayload, info)) {
+      return { visibleReplySent: true };
     }
     if (
       info.kind === "final" &&
@@ -392,6 +395,7 @@ async function dispatchSlackMessageWithSetup(
     });
     return result.deliveryResult ?? { visibleReplySent: false };
   };
+  let joinedActiveRun = false;
   let agentRunOutcome: ReturnType<typeof readAgentRunTerminalOutcome>;
   let settledDispatchResult: Parameters<typeof hasVisibleInboundReplyDispatch>[0];
   try {
@@ -474,6 +478,8 @@ async function dispatchSlackMessageWithSetup(
         onReplyPending: progress.onReplyPending,
         onQueuedFollowupAdmitted: progress.onQueuedFollowupAdmitted,
         onQueuedFollowupSettled: progress.onQueuedFollowupSettled,
+        adoptQueuedFollowupProgressDraft: (payload, adopt) =>
+          progress.adoptProgressDraft(payload, { kind: "final", adoptProgressDraft: adopt }),
         onReasoningStream: async (payload) => {
           const visible = await progress.pushReasoningProgress(payload);
           if (statusReactionsEnabled) {
@@ -532,6 +538,11 @@ async function dispatchSlackMessageWithSetup(
       if (agentRunOutcome === "completed") {
         failurePolicy.complete();
       }
+      joinedActiveRun =
+        result.deferredToActiveRun === "steer" &&
+        prepared.ctxPayload.InboundEventKind !== "room_event" &&
+        !result.sendPolicyDenied &&
+        result.sourceReplyDeliveryMode !== "message_tool_only";
     }
   } catch (err) {
     dispatchError ??= err;
@@ -602,6 +613,9 @@ async function dispatchSlackMessageWithSetup(
     } else {
       await statusReactions.restoreInitial();
     }
+  }
+  if (joinedActiveRun) {
+    void setup.showJoinedReaction();
   }
 
   const participationThreadTs = delivery.usedReplyThreadTs ?? statusThreadTs;

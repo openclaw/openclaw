@@ -173,7 +173,7 @@ export function bindChatGoalActions(
       void mutateChatGoal(host, {
         goalId,
         expectedResumeStatus,
-        ...(action === "resume" ? { action, note } : { action }),
+        ...(action === "resume" && note ? { action, note } : { action }),
       });
     }
   };
@@ -301,11 +301,10 @@ export async function mutateChatGoal(
     host.connectionEpoch === epoch &&
     (host.currentSessionId ?? undefined) === sessionId &&
     visibleSessionMatches(host, sessionKey, agentId);
-  const note = action.action === "resume" ? action.note : undefined;
+  const { expectedResumeStatus, ...request } = action;
   if (action.action === "resume") {
     const row = currentChatGoalSession(host);
     const goal = row?.goal;
-    const { expectedResumeStatus } = action;
     const goalChanged = row
       ? goal?.id !== action.goalId ||
         (expectedResumeStatus !== undefined && goal.status !== expectedResumeStatus)
@@ -331,20 +330,7 @@ export async function mutateChatGoal(
     operationId: generateUUID(),
     issuedAtMs: Date.now(),
   };
-  const params: GoalParams =
-    action.action === "clear"
-      ? identity
-      : action.action === "replace"
-        ? {
-            ...identity,
-            action: "replace",
-            objective: action.objective,
-            expectedRunId: action.expectedRunId,
-            expectedGoalUpdatedAt: action.expectedGoalUpdatedAt,
-          }
-        : action.action === "edit"
-          ? { ...identity, action: "edit", objective: action.objective }
-          : { ...identity, action: action.action, ...(note ? { note } : {}) };
+  const params: GoalParams = request.action === "clear" ? identity : { ...identity, ...request };
   const validate =
     action.action === "clear" ? isSessionsGoalClearParams : isSessionsGoalUpdateParams;
   if (!validate(params)) {

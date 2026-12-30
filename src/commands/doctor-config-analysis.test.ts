@@ -7,18 +7,21 @@ import {
   setConfigResolutionFacts,
 } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { withEnv } from "../test-utils/env.js";
+import { withEnv, withEnvAsync } from "../test-utils/env.js";
 import {
   noteConfigAdvisories,
   noteDoctorHookConfigWarnings,
   stripUnknownConfigKeys,
 } from "./doctor-config-analysis.js";
 
-const { noteMock, resolveEnabledProviderPluginIdsMock, manifestPlugins } = vi.hoisted(() => ({
-  noteMock: vi.fn(),
-  resolveEnabledProviderPluginIdsMock: vi.fn(),
-  manifestPlugins: [] as unknown[],
-}));
+const { noteMock, resolveEnabledProviderPluginIdsMock, manifestPlugins, installed } = vi.hoisted(
+  () => ({
+    noteMock: vi.fn(),
+    resolveEnabledProviderPluginIdsMock: vi.fn(),
+    manifestPlugins: [] as unknown[],
+    installed: { records: {} as Record<string, unknown> },
+  }),
+);
 
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: noteMock }));
 // mock-isolation: Synthetic plugin activity keeps advisory coverage independent of installed providers.
@@ -29,8 +32,13 @@ vi.mock("../plugins/providers.js", () => ({
 vi.mock("../plugins/manifest-contract-eligibility.js", () => ({
   loadManifestMetadataSnapshot: () => ({ manifestRegistry: { plugins: manifestPlugins } }),
 }));
+// mock-isolation: The installed QQBot version decides whether its tool policy is reported.
+vi.mock("../plugins/installed-plugin-index-records.js", () => ({
+  loadInstalledPluginIndexInstallRecordsSync: () => installed.records,
+}));
 beforeEach(() => {
   noteMock.mockClear();
+  installed.records = { "openclaw-qqbot": { source: "npm", version: "2.0.5" } };
   resolveEnabledProviderPluginIdsMock.mockReset().mockReturnValue([]);
   manifestPlugins.length = 0;
 });
@@ -363,5 +371,123 @@ describe("origin warnings", () => {
     const warnings = await collectWarnings(cfg);
     expect(warnings).toHaveLength(fragments.length ? 1 : 0);
     expectContains(warnings[0], fragments);
+  });
+
+  it("names QQBot groups whose restricted policy leaves their tools available", async () => {
+    const restricted = { toolPolicy: "restricted" };
+    const none = { toolPolicy: "none" };
+    const warnings = await collectWarnings({
+      channels: {
+        qqbot: {
+          appId: "1",
+          groups: { ABC1: restricted, abc2: none, ABC3: restricted, abc3: none, abc4: {} },
+          accounts: {
+            work: { appId: "2", groups: { "*": none, abc5: restricted, ABC6: restricted } },
+            idle: { groups: { abc8: restricted } },
+            off: { appId: "4", enabled: false, groups: { abc9: restricted } },
+            default: { appId: "3", groups: { abc7: restricted } },
+          },
+        },
+      },
+    });
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(
+      "plugin 2.0.5: channels.qqbot.groups.ABC1, channels.qqbot.accounts.work.groups.abc5.",
+    );
+  });
+
+  it.each([
+    [{ enabled: false }, {}, {}, undefined],
+    [{}, { enabled: false }, {}, "channels.qqbot.accounts.work.groups.*"],
+    [{}, {}, { enabled: false }, "channels.qqbot.groups.abc1"],
+  ])("names only running QQBot accounts for %j, %j, %j", async (channel, main, work, path) => {
+    const group = { toolPolicy: "restricted" };
+    const accounts = { default: main, work: { appId: "2", groups: { "*": group }, ...work } };
+    const qqbot = { appId: "1", groups: { abc1: group }, accounts, ...channel };
+    const [warning] = await collectWarnings({ channels: { qqbot } });
+
+    expect(warning?.match(/channels\.qqbot[^\s,]*(?=[.,]\s)/gu)?.join(",")).toBe(path);
+    expect(warning?.includes("every group without") ?? false).toBe(path?.endsWith("*") ?? false);
+  });
+
+  it.each([
+    ["1", {}, "channels.qqbot.groups.abc1"],
+    [undefined, {}, undefined],
+    [" ", {}, undefined],
+    ["1", { enabled: false }, undefined],
+  ])("reads the main QQBot app ID from QQBOT_APP_ID=%j with %j", async (appId, main, path) => {
+    const groups = { abc1: { toolPolicy: "restricted" } };
+    const clientSecret = { source: "env", provider: "default", id: "QQ_SECRET" };
+    const qqbot = { clientSecret, groups, accounts: { work: { groups } }, ...main };
+    const [warning] = await withEnvAsync({ QQBOT_APP_ID: appId }, () =>
+      collectWarnings({ channels: { qqbot } }),
+    );
+
+    expect(warning?.match(/channels\.qqbot[^\s,]*(?=[.,]\s)/gu)?.join(",")).toBe(path);
+  });
+
+  it.each([
+    [undefined, 0],
+    [{ source: "npm", version: "2.0.6" }, 0],
+    [{ source: "npm", resolvedVersion: "2.0.5" }, 1],
+    [{ source: "npm", version: "2.0.1" }, 1],
+    [{ source: "npm", version: "2.0.2" }, 1],
+  ])("checks the QQBot version in install record %j", async (record, count) => {
+    installed.records = record ? { "openclaw-qqbot": record } : {};
+    const qqbot = { appId: "1", groups: { abc1: { toolPolicy: "restricted" } } };
+    expect(await collectWarnings({ channels: { qqbot } })).toHaveLength(count);
+  });
+
+  it.each<[string, Record<string, unknown>, string | undefined]>([
+    ["one other account", { work: { appId: "app-2" } }, "its other account (work) is off too"],
+    [
+      "two other accounts",
+      {
+        work: { appId: "app-2" },
+        team: { appId: "app-3", enabled: true },
+        off: { appId: "app-4", enabled: false },
+      },
+      "its other accounts (work, team) are off too",
+    ],
+    ["an account without an app ID", { work: { enabled: true } }, undefined],
+    ["an account that is off itself", { work: { appId: "app-2", enabled: false } }, undefined],
+    ["only the main account", { default: { appId: "app-1" } }, undefined],
+  ])("names QQBot accounts that are off with the channel: %s", async (_name, accounts, text) => {
+    const main = { appId: "app-1", clientSecret: "main-secret" };
+    const off = await collectWarnings({
+      channels: { qqbot: { ...main, enabled: false, accounts } },
+    });
+    expect(off).toEqual(text ? [expect.stringContaining(text)] : []);
+    expect(off.join("\n")).not.toMatch(/app-\d|main-secret/);
+    noteMock.mockClear();
+    expect(await collectWarnings({ channels: { qqbot: { enabled: true, accounts } } })).toEqual([]);
+  });
+
+  it("notes QQBot accounts whose allowFrom names no one", async () => {
+    const locked = "openclaw:approval-disabled";
+    const silent = { appId: "app-1", dmPolicy: "allowlist", allowFrom: [locked] };
+    const accounts = {
+      work: { ...silent, dmPolicy: undefined, allowFrom: [locked, locked] },
+      named: { ...silent, allowFrom: [locked, "M1"] },
+      open: { ...silent, dmPolicy: "open" },
+      off: { ...silent, enabled: false },
+    };
+    expect(await collectWarnings({ channels: { qqbot: { ...silent, accounts } } })).toEqual([
+      expect.stringContaining("channels.qqbot.allowFrom names no one"),
+      expect.stringContaining("channels.qqbot.accounts.work.allowFrom names no one"),
+    ]);
+  });
+
+  it.each([
+    [undefined, false],
+    [{ discord: ["D1"] }, false],
+    [{ "*": ["M9"] }, true],
+    [{ "*": ["M9"], qqbot: [] }, true],
+  ])("names the command list that limits QQBot allowFrom: %j", async (allowFrom, limited) => {
+    const qqbot = { appId: "app-1", allowFrom: ["openclaw:approval-disabled"] };
+    const [text] = await collectWarnings({ commands: { allowFrom }, channels: { qqbot } });
+    expect(text).toContain("channels.qqbot.allowFrom names no one");
+    expect(text?.includes("Doctor removes them again if commands.allowFrom")).toBe(limited);
   });
 });

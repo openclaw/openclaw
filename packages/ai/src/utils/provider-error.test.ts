@@ -2,9 +2,29 @@ import { APIError } from "openai/core/error";
 import { describe, expect, it } from "vitest";
 import { rejectedModelRequestError } from "../transports/model-request-body.js";
 import { configureProviderErrorRedactor, projectProviderError } from "./provider-error.js";
-import { captureApiRejection } from "./provider-failure.js";
+import { captureApiRejection, linkProviderFailure } from "./provider-failure.js";
 
 describe("projectProviderError", () => {
+  it("preserves the header budget reason through an SDK connection wrapper", () => {
+    const reason = "Model response headers timed out after 2000ms (retry.provider.timeoutMs).";
+    const cause = Object.assign(new Error(reason), {
+      code: Symbol.for("openclaw.provider_headers_timeout"),
+    });
+    const wrapped = new Error("Connection error.", { cause });
+    expect(projectProviderError(wrapped)).toMatchObject({
+      errorMessage: reason,
+      errorCode: "openclaw.provider_headers_timeout",
+    });
+  });
+
+  it("does not trust a provider's string claim to the owned header-timeout code", () => {
+    const projected = projectProviderError({
+      message: "untrusted provider message",
+      code: "openclaw.provider_headers_timeout",
+    });
+    expect(projected.errorCode).toBe("provider_error");
+  });
+
   it("preserves a gateway's machine error label before clipping verbose instructions", () => {
     const errorBody = {
       error: "credential_not_found",
@@ -124,6 +144,29 @@ describe("projectProviderError", () => {
       '[note "-----BEGIN PRIVATE KEY-----\\nQUJDRA==\\n-----END PRIVATE KEY-----"] {"ok":true}';
     expect(projectProviderError(error).errorMessage).toBe(malformed);
   });
+  it.each([0, 2000, Number.MAX_SAFE_INTEGER + 1])(
+    "keeps a transport wait through projection and replay (%s ms)",
+    (retryAfterMs) => {
+      const error = Object.assign(new Error("Synthetic unavailable"), { status: 503 });
+      const projected = projectProviderError(error, undefined, retryAfterMs);
+      const expected = Number.isSafeInteger(retryAfterMs) ? retryAfterMs : null;
+      expect(projected.retryAfterMs).toBe(expected);
+      const replay = linkProviderFailure(new Error(projected.errorMessage), projected);
+      expect(projectProviderError(replay).retryAfterMs).toBe(expected);
+    },
+  );
+
+  it("leaves an unowned transport wait and a stopped attempt unchanged", () => {
+    const error = Object.assign(new Error("Synthetic unavailable"), {
+      status: 503,
+      retryAfterMs: 2000,
+    });
+    expect(projectProviderError(error).retryAfterMs).toBeUndefined();
+    const stopped = projectProviderError(error, AbortSignal.abort(), 2000);
+    expect(stopped.stopReason).toBe("aborted");
+    expect(stopped.retryAfterMs).toBeUndefined();
+  });
+
   it("preserves SDK retry timing without exposing unrelated headers", () => {
     const error = sdkError(429, {
       "retry-after": "7",

@@ -35,6 +35,7 @@ export async function prepareGatewayServiceInstall(params: {
       });
   return {
     runtime: plan.runtime,
+    programArguments: plan.programArguments,
     install: async () => {
       if (containerBlock) {
         throw new Error([containerBlock.message, ...containerBlock.hints].join("\n"));

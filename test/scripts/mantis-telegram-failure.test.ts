@@ -77,9 +77,9 @@ it("isolates diagnostic-only archives", async () => {
     const archive = path.join(root, `${variant}.zip`),
       output = path.join(root, `${variant}.json`);
     await writeFile(archive, await zip.generateAsync({ type: "nodebuffer" }));
-    const parser = "scripts/mantis/read-request-archive.py";
-    const args = ["-I", "-S", parser, "telegram-evidence", archive, output];
-    const run = () => execFileSync("python3", args, { stdio: "pipe" });
+    const parser = "scripts/mantis/read-request-evidence.mts";
+    const args = [parser, "telegram-evidence", archive, output];
+    const run = () => execFileSync(process.execPath, args, { stdio: "pipe", env: {} });
     if (variant === "valid") {
       run();
       const files = JSON.parse(await readFile(output, "utf8"));
@@ -89,6 +89,41 @@ it("isolates diagnostic-only archives", async () => {
       expect(run).toThrow();
     }
   }
+});
+
+it.each(["strong-encryption", "patched-data"])("rejects parsed %s metadata", async (kind) => {
+  const root = tempDirs.make("tg-zip-metadata-");
+  const archive = path.join(root, "diagnostic.zip");
+  const output = path.join(root, "files.json");
+  const zip = new JSZip();
+  zip.file("telegram-failure.json", JSON.stringify(makeDiagnostic()));
+  await writeFile(archive, await zip.generateAsync({ type: "nodebuffer" }));
+  const probe = `
+    import { pathToFileURL } from "node:url";
+    import { ZipReader, WARNING_COMPRESSED_PATCHED_DATA } from "@zip.js/zip.js";
+    const entries = ZipReader.prototype.getEntriesGenerator;
+    ZipReader.prototype.getEntriesGenerator = async function* (...args) {
+      for await (const entry of entries.apply(this, args)) {
+        if (process.env.FIXTURE_KIND === "strong-encryption") entry.bitFlag.strongEncryption = true;
+        yield entry;
+      }
+      if (process.env.FIXTURE_KIND === "patched-data") this.warnings.push({ reason: WARNING_COMPRESSED_PATCHED_DATA });
+    };
+    await import(pathToFileURL(process.argv[1]).href);
+  `;
+  const args = [
+    "--input-type=module",
+    "--eval",
+    probe,
+    "scripts/mantis/read-request-evidence.mts",
+    "telegram-evidence",
+    archive,
+    output,
+  ];
+  expect(() =>
+    execFileSync(process.execPath, args, { env: { FIXTURE_KIND: kind }, stdio: "pipe" }),
+  ).toThrow(/Unexpected or oversized Mantis evidence entry|Incomplete Mantis evidence archive/);
+  await expect(readFile(output)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it.for([

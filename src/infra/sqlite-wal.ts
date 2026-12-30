@@ -1098,6 +1098,11 @@ export function setSqliteSynchronous(db: DatabaseSync, mode: "NORMAL"): void {
   db.exec(`PRAGMA synchronous = ${mode};`);
 }
 
+export function setSqliteScratchStorage(db: DatabaseSync, storage: "FILE" | "MEMORY"): void {
+  // sqlite-allow-raw -- Connection-local setting that decides where statement journals and sorts live.
+  db.exec(`PRAGMA temp_store = ${storage};`);
+}
+
 export function configureSqliteConnectionPragmas(
   db: DatabaseSync,
   options: SqliteConnectionPragmaOptions = {},

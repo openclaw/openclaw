@@ -197,6 +197,9 @@ export function appendTranscriptEventInTransaction(
             throw new SessionTranscriptColdError(scope.sessionId);
           }
           cursor.nextSeq = initial.nextSeq;
+          if (cursor.batch && initial.nextSeq === 0) {
+            cursor.batch.identitiesComplete = true;
+          }
           cursor.generation = initial.generation ?? undefined;
           cursor.appendToIndex = createTranscriptIndexAppenderInTransaction(
             database.db,
@@ -219,7 +222,7 @@ export function appendTranscriptEventInTransaction(
           actor?.transcript.identities.has(identity.eventId) ||
           batch?.knownEventIds.has(identity.eventId) ||
           (batch &&
-            !batch.preparedArray &&
+            !batch.identitiesComplete &&
             (cursor.readIdentity ??= createTranscriptIdentityReader(database, scope.sessionId))(
               identity.eventId,
             ));
@@ -230,7 +233,7 @@ export function appendTranscriptEventInTransaction(
       }
       const key = identity?.messageIdempotencyKey;
       const idempotencyKeyOwner = key
-        ? batch && (batch.preparedArray || batch.keyOwners.has(key))
+        ? batch && (batch.identitiesComplete || batch.keyOwners.has(key))
           ? batch.keyOwners.get(key)
           : readIdempotencyKeyOwner(database, scope.sessionId, key)
         : undefined;

@@ -159,7 +159,10 @@ suite.define(() => {
         expect(await panel.locator(".assistant-panel-header openclaw-mascot").count()).toBe(0);
         await link.click();
         await home.waitFor({ state: "hidden" });
-        await page.getByText(transcript, { exact: true }).waitFor();
+        await page
+          .getByRole("log", { name: "Chat", exact: true })
+          .getByText(transcript, { exact: true })
+          .waitFor();
         await waitForWatchedSessionKey(gateway, homeKey);
         await emitPullRequest();
         const details = await openDetailsPullRequests(page);

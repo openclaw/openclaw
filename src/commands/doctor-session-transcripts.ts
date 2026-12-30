@@ -26,6 +26,7 @@ import type {
   MigrationMessages,
   PreparedPostSessionPluginMigration,
 } from "../infra/state-migrations.types.js";
+import { createUpdateErrorFact } from "../infra/update-failure-facts.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { repairCanonicalSessionKeys } from "./doctor-session-canonical-keys.js";
 import { repairLegacyDashboardChatTypes } from "./doctor-session-dashboard-chat-type.js";
@@ -339,6 +340,7 @@ export async function noteSessionTranscriptHealth(options?: {
       const message = `Plugin session repair failed before the planned step completed: ${String(error)}`;
       pluginRepair = { changes: [], warnings: [message] };
       if (receiptStep) {
+        pluginRepair.leaseLoss = createUpdateErrorFact(receiptStep.id, error, params.env).leaseLoss;
         receiptStep = { ...receiptStep, refusal: { code: "step-threw", message } };
       }
     }

@@ -5,6 +5,7 @@ import {
   readAgentDatabaseAdmissionRefusal,
   readAgentDatabaseReadAdmissionRefusal,
 } from "../../state/agent-database-admission.js";
+import type { AgentDatabaseDeletionSnapshot } from "../../state/agent-deletion-journal.types.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import {
   cloneEnvWithPlatformSemantics,
@@ -117,7 +118,9 @@ export function captureSessionStoreInventoryRouting(
 }
 
 export type SessionStoreTargetInventoryRequest = {
+  maintenanceSnapshot?: AgentDatabaseDeletionSnapshot | null;
   preserveSourceArtifacts?: true;
+  requireComplete?: boolean;
   selection?: "configured" | "recovery" | "known-owners";
   config: OpenClawConfig;
   agentIds: string[];

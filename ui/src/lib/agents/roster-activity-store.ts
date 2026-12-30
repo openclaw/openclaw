@@ -65,7 +65,7 @@ class RosterActivityStore {
   private current = emptySnapshot;
   private readonly listeners = new Set<() => void>();
   private readonly observation: ReturnType<typeof createGatewaySetSyncLifecycle>;
-  private binding: RosterBinding | null = null;
+  binding: RosterBinding | null = null;
   private involvingMe = false;
   private client: RosterContext["gateway"]["snapshot"]["client"];
   private presentationKey: number;
@@ -171,7 +171,7 @@ class RosterActivityStore {
     previous?.observation?.dispose();
   }
 
-  private synchronize() {
+  synchronize() {
     if (this.listeners.size === 0) {
       return;
     }
@@ -250,8 +250,13 @@ class RosterActivityStore {
     }
   }
 
+  /** Set by an app badge, which needs this list even when its window is behind another app. */
+  background = false;
+
   private visible() {
-    return typeof document === "undefined" || document.visibilityState !== "hidden";
+    return (
+      this.background || typeof document === "undefined" || document.visibilityState !== "hidden"
+    );
   }
 
   refresh(): Promise<void> {

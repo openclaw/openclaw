@@ -10,9 +10,11 @@ import {
 import { describeCodexNativeWebSearch } from "../agents/codex-native-web-search.shared.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { readConfigFileSnapshotForWrite, resolveGatewayPort } from "../config/config.js";
+import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import { logConfigUpdated } from "../config/logging.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createChannelSetupHooks, setupChannels } from "../flows/channel-setup.js";
+import { callGateway } from "../gateway/call.js";
 import { validateGatewayPortInput } from "../gateway/gateway-config-prompts.shared.js";
 import { resolveGatewayProbeAuthSafeWithSecretInputs } from "../gateway/probe-auth.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -404,7 +406,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
     let healthCheckOutcome: GatewayHealthCheckOutcome | undefined;
     const channelSetup = createChannelSetupHooks({ runtime });
 
-    const persistPendingConfig = async () => {
+    const persistPendingConfig = async (baseHash?: string) => {
       if (!hasPendingConfig) {
         return;
       }
@@ -420,6 +422,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       const committed = await writeWizardConfigFile(nextConfig, {
         mergeBase: mergeBaseConfig,
         writeOptions: configWriteOwnership,
+        baseHash,
       });
       mergeBaseConfig = structuredClone(committed.nextConfig);
       await channelSetup.runPostWriteHooks(committed.path);
@@ -430,16 +433,46 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
     };
 
     const saveDaemonPort = async () => {
+      // A Gateway started outside the service keeps the new one from starting; stay connected to it.
+      const oldPort = resolveGatewayPort(nextConfig);
+      const oldGatewayResponds = await callGateway({
+        method: "health",
+        config: nextConfig,
+        localPortOverride: oldPort,
+        timeoutMs: 10_000,
+        sharedStateMode: "read-only",
+      }).then(
+        () => true,
+        () => false,
+      );
+      if (oldGatewayResponds) {
+        note(
+          `gateway.port was not changed because another Gateway is still running on port ${oldPort}.`,
+          "Gateway",
+        );
+        return;
+      }
       const previousConfig = nextConfig;
-      nextConfig = { ...nextConfig, gateway: { ...nextConfig.gateway, port: gatewayPort } };
-      hasPendingConfig = true;
       try {
-        await persistPendingConfig();
+        const { snapshot: current } = await readConfigFileSnapshotForWrite();
+        const savedPort = current.sourceConfig.gateway?.port;
+        if (savedPort !== mergeBaseConfig.gateway?.port && savedPort !== gatewayPort) {
+          throw new Error(
+            `gateway.port changed to ${savedPort ?? "unset"} while this wizard was open.`,
+          );
+        }
+        nextConfig = { ...nextConfig, gateway: { ...nextConfig.gateway, port: gatewayPort } };
+        hasPendingConfig = true;
+        await persistPendingConfig(current.hash);
       } catch (error) {
+        // The file may already have the new port, so this wizard's copy can no longer be trusted.
+        if (error instanceof ConfigWritePostCommitError && error.rollbackStatus !== "restored") {
+          throw error;
+        }
         nextConfig = previousConfig;
         hasPendingConfig = false;
         note(
-          `The service uses port ${gatewayPort}, but gateway.port was not saved, so other commands may not find it. ${formatErrorMessage(error)}`,
+          `The service is set to use port ${gatewayPort}, but gateway.port was not saved, so other commands may not find it. ${formatErrorMessage(error)}`,
           "Gateway",
         );
         return;

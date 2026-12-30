@@ -263,7 +263,7 @@ class WearReplyNotifierTest {
     val notification = replacement.notification
     assertEquals(context.getString(R.string.notification_reply_failed_title), notification.extras.getString(Notification.EXTRA_TITLE))
     assertEquals(context.getString(R.string.notification_reply_failed_text), notification.extras.getString(Notification.EXTRA_TEXT))
-    assertTrue(notification.flags and Notification.FLAG_AUTO_CANCEL != 0)
+    assertEquals(0, notification.flags and Notification.FLAG_AUTO_CANCEL)
     assertTrue(notification.flags and Notification.FLAG_LOCAL_ONLY != 0)
     val reply = notification.actions.single { !it.remoteInputs.isNullOrEmpty() }
     assertEquals(context.getString(R.string.notification_reply), reply.title.toString())

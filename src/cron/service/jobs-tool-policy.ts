@@ -223,6 +223,17 @@ export function reconcileCronOperatorSource(params: {
       operatorRefusalText("automation-script-source-required", "authorize this script"),
     );
   }
+  if (
+    !params.captured &&
+    previousJob &&
+    previous &&
+    !job.enabled &&
+    previous.executionRevision !== executionRevision &&
+    executionRevision === resolveCronOperatorExecutionRevision(previousJob)
+  ) {
+    job.operatorSource = previous;
+    return;
+  }
   if (source?.kind === "gateway") {
     if (
       !captured &&

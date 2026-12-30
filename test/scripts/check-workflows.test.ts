@@ -116,9 +116,8 @@ describe("check-workflows", () => {
           "exit 0",
         ]);
       }
-      for (const command of tool === "unavailable" ? ["node"] : ["python3", "node"]) {
-        writeFileSync(path.join(binDir, command), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-      }
+      const nodeMarkerPath = path.join(tempDir, "node-args.txt");
+      writeCommand(binDir, "node", ['printf "%s\\n" "$*" >> "$NODE_MARKER"']);
 
       const result = spawnSync(testNodeExecPath, ["--import", "tsx", scriptPath], {
         encoding: "utf8",
@@ -129,6 +128,7 @@ describe("check-workflows", () => {
           PINNED_ACTIONLINT: path.join(binDir, "pinned-actionlint"),
           PINNED_ACTIONLINT_MARKER: pinnedMarkerPath,
           PRE_COMMIT_MARKER: preCommitMarkerPath,
+          NODE_MARKER: nodeMarkerPath,
           ACTIONLINT_MARKER: actionlintMarkerPath,
           PATH: binDir,
         },
@@ -161,6 +161,9 @@ describe("check-workflows", () => {
         }
         return;
       }
+      expect(readFileSync(nodeMarkerPath, "utf8").trimEnd().split("\n")).toContain(
+        "scripts/check-composite-action-input-interpolation.mjs",
+      );
       const preCommitArgs = readFileSync(preCommitMarkerPath, "utf8");
       expect(preCommitArgs.includes(" actionlint --files")).toBe(tool === "pre-commit");
       expect(preCommitArgs).toContain("run --config .pre-commit-config.yaml zizmor --files");
@@ -206,7 +209,6 @@ describe("check-workflows", () => {
       `  if [ '${mode}' = 'hook-failure' ]; then echo 'hook failed' >&2; exit 13; fi`,
       "  exit 0",
       "fi",
-      'if [ "$1" = "scripts/check-composite-action-input-interpolation.py" ]; then exit 0; fi',
       "exit 1",
     ]);
     const result = spawnSync(testNodeExecPath, ["--import", "tsx", scriptPath], {

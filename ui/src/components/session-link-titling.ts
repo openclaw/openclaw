@@ -351,6 +351,9 @@ export class SessionLinkTitler {
     if (!anchor.classList.contains("markdown-session-link")) {
       anchor.classList.add("markdown-session-link");
     }
+    if (anchor.firstElementChild?.classList.contains("markdown-link-favicon")) {
+      anchor.firstElementChild.remove();
+    }
     anchor.removeAttribute("target");
     anchor.removeAttribute("rel");
     const target = this.targetForPath(path, targets);

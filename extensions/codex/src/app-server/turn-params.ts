@@ -27,6 +27,7 @@ import {
   readCodexSupportedReasoningEfforts,
   resolveCodexAppServerReasoningEffort,
 } from "./reasoning-effort.js";
+import { codexUserMessageId } from "./run-attempt-prompt-continuity.js";
 import {
   CODEX_NATIVE_PERSONALITY_NONE,
   resolveCodexAppServerRequestModelSelection,
@@ -162,8 +163,11 @@ export async function buildTurnStartParams(
   const audio = await params.hostCapabilities.prepareInputAudio?.();
   const prompt = options.promptText ?? params.prompt;
   const cyberAccessProgram = resolveCodexCyberAccessProgram(params);
+  const recorder = params.userTurnTranscriptRecorder;
+  const message = recorder?.getPersistedMessage?.() ?? recorder?.message;
   return {
     threadId: options.threadId,
+    clientUserMessageId: codexUserMessageId(message) ?? null,
     ...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
     ...(params.trigger ? { turnTrigger: params.trigger } : {}),
     input: [

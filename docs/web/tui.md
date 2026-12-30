@@ -60,7 +60,7 @@ openclaw tui --local
 Each session belongs to an agent. `/session main` opens the current agent's `main` session. `/session agent:other:main` switches to another agent's session.
 
 - With `per-sender` scope (default), each agent has many sessions. With `global` scope, there is one `global` session, and the picker may be empty.
-- Without `--session`, the TUI resumes your last session. If that session is gone, it opens Home. An initial `--message` is then not sent, and the TUI tells you.
+- Without `--session`, the TUI resumes your last session. If that session is no longer available or its saved reference is damaged, it opens Home. An initial `--message` is then not sent: the TUI puts it in the input box and tells you why.
 - Unsent drafts stay with their chat while the TUI is open.
 - If history fails to load, run `/session <key>` again or choose another session.
 
@@ -247,6 +247,14 @@ Previews are off by default inside tmux and GNU Screen. Sixel is not supported. 
 
 If the TUI is hard to read, set `OPENCLAW_THEME=light` or `OPENCLAW_THEME=dark` before you start it.
 
+## Screen reader mode
+
+Start with `openclaw tui --screen-reader` or `openclaw chat --screen-reader`. To enable it for every TUI session, set the optional boolean `ui.tui.screenReader` to `true`. The default is off.
+
+The TUI announces that the mode is on. Messages have speaker labels, tools report their state in words, and static status text replaces the spinner. Streaming replies appear one completed terminal row at a time. Short replies appear when they finish. The cursor follows the active option in pickers and questions. If a question does not fit, press Page Up or Page Down to read the full prompt, including descriptions and secret-store details. Use the arrows to read line by line or Page Up/Page Down to move by a page. Esc returns to the same choice or input; reading does not change or submit an answer.
+
+When you send a side question with `/btw`, the TUI announces it. A wait notice after one minute does not mean the question failed. When an answer is ready, the TUI announces it without moving your cursor. An unread count beside the editor keeps the shortcut visible after chat history refreshes. From the editor, even with suggestions open, press Ctrl+X then Ctrl+O to open the oldest unread answer without changing your draft. The TUI keeps the latest 200 unread answers and tells you if it discards an older one. Use the arrow or Page Up/Page Down keys to read it, or Esc or Enter to close it. In a direct local terminal, press `c` to copy the answer. Over SSH or in a multiplexer such as tmux, GNU Screen, or Zellij, select the answer text in your terminal to copy it. In those sessions, `c` shows that guidance without writing to the host clipboard. Closing an overlay or resizing the terminal can redraw earlier messages.
+
 ## Options
 
 | Option                       | Default                                                      | Effect                                                         |
@@ -258,10 +266,11 @@ If the TUI is hard to read, set `OPENCLAW_THEME=light` or `OPENCLAW_THEME=dark` 
 | `--tls-fingerprint <sha256>` | None                                                         | Expected certificate fingerprint for a pinned `wss://` Gateway |
 | `--session <key>`            | `main`, or `global` with global scope                        | Session to open                                                |
 | `--deliver`                  | Off                                                          | Deliver replies to the chat channel                            |
+| `--screen-reader`            | `ui.tui.screenReader`, otherwise off                         | Enable [screen reader mode](#screen-reader-mode)               |
 | `--thinking <level>`         | None                                                         | Thinking level for messages you send                           |
 | `--message <text>`           | None                                                         | Send a message after connecting                                |
 | `--timeout-ms <ms>`          | `agents.defaults.timeoutSeconds`                             | Agent timeout                                                  |
-| `--history-limit <n>`        | `200`                                                        | History entries to load                                        |
+| `--history-limit <n>`        | `200`                                                        | History entries to load. See [CLI options](/cli/tui#options).  |
 
 <Warning>
 With `--url`, the TUI does not use credentials from config or the environment. Pass `--token` or `--password`, plus `--tls-fingerprint` when the target uses a pinned certificate. In local mode, do not pass any of these options.

@@ -328,6 +328,34 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
     { kind: "notice", failure: true, text: "“Daily digest” couldn’t finish all its checks" },
   ]);
   expect(JSON.stringify(items)).not.toContain("replies_internal");
+  for (const [outcome, detail, guidance] of [
+    ["failed", "Cause: automation script failed internally", "Open Automations to review the run."],
+    ["failed", "Check automation history for details.", "Check automation history for details."],
+    [
+      "finished, but OpenClaw couldn’t deliver the result.",
+      "Check automation history for details.",
+      "The scheduled message didn’t arrive. Check the destination in Automations.",
+    ],
+    [
+      "delivery failed",
+      "Last error: private diagnostic",
+      "The scheduled message didn’t arrive. Check the destination in Automations.",
+    ],
+  ]) {
+    for (const footer of ["", "The failure alert couldn't be sent."]) {
+      expect(
+        render(
+          [
+            {
+              ...alert,
+              content: `Automation "Inventory check" ${outcome}\n${detail}\n${footer}`,
+            },
+          ],
+          [],
+        ),
+      ).toMatchObject([{ description: [guidance, footer].filter(Boolean).join(" ") }]);
+    }
+  }
 });
 
 it("recognizes saved restart and automation notices in delivery mirrors", () => {
@@ -460,6 +488,30 @@ it("routes helper progress through activity while failures stay visible with too
   expect(JSON.stringify(items)).not.toContain("raw error");
   expect(render([], pending(task("codex run failed: raw error"), "cancelled"))).toMatchObject([
     { kind: "notice", failure: true, text: "A helper couldn’t finish its task" },
+  ]);
+});
+
+it("collapses command output recovered after a restart and keeps it literal", () => {
+  const output = "Exec completed (amber-at, code 0, 4m):\n# step 1\n* __init__ ok\n```done```";
+  const items = render(
+    [
+      {
+        role: "custom",
+        customType: "legacy-owed-exec-result:input-1",
+        content: `Command output recovered after restart. The agent didn't see this output, and no reply was started.\n\n${output}`,
+        display: true,
+        timestamp: 3000,
+      },
+    ],
+    [],
+  );
+  expect(items).toMatchObject([
+    {
+      kind: "notice",
+      label: "Command output recovered after restart",
+      collapsedBody: true,
+      text: `Command output recovered after restart. The agent didn't see this output, and no reply was started.\n\n\`\`\`\`text\n${output}\n\`\`\`\``,
+    },
   ]);
 });
 

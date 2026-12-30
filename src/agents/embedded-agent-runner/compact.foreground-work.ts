@@ -92,7 +92,7 @@ export async function withQueuedCompactionTurn(
         const value = await work.track(() =>
           run(operation, signal, (cleanup) => cleanups.push(cleanup)),
         );
-        if (work.hasPendingWork && !admission.replyOperation) {
+        if (work.hasPendingWork && (!admission.replyOperation || !value.ok)) {
           result.resolve(value);
         }
         return value;
