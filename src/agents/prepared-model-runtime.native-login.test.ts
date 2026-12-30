@@ -167,6 +167,45 @@ it("publishes native login recovery on forced admission recheck without waiting 
   expect(readAuth().authStore.profiles).toEqual(sharedProfiles);
 });
 
+it("refreshes a config-scoped native probe for an explicit switch inside the TTL", async () => {
+  await using resources = new AsyncDisposableStack();
+  const { recheck, readAuth } = fixture(resources);
+  const cached = new WeakMap<object, typeof nativeLogin | undefined>();
+  let signedIn = true;
+  native.probe.mockImplementation(async ({ config }) => {
+    if (!config) {
+      throw new Error("Missing provider configuration");
+    }
+    if (!cached.has(config)) {
+      cached.set(config, signedIn ? nativeLogin : undefined);
+    }
+    return cached.get(config);
+  });
+  await tick(recheck);
+  expect(readAuth().authModes[native.id]).toMatchObject({ source: "native" });
+  signedIn = false;
+  await recheck();
+  expect(native.probe).toHaveBeenCalledOnce();
+  await recheck({ force: true });
+  expect(readAuth().authModes[native.id]).toBeUndefined();
+  signedIn = true;
+  await recheck({ force: true });
+  expect(readAuth().authModes[native.id]).toMatchObject({ source: "native" });
+});
+
+it("coalesces explicit switches behind an older discovery probe", async () => {
+  await using resources = new AsyncDisposableStack();
+  const { recheck, readAuth } = fixture(resources);
+  const discovery = createDeferredCore<typeof nativeLogin>();
+  native.probe.mockImplementationOnce(() => discovery.promise);
+  await tick(recheck);
+  const switches = [recheck({ force: true }), recheck({ force: true })];
+  discovery.resolve(nativeLogin);
+  await Promise.all(switches);
+  expect(native.probe).toHaveBeenCalledTimes(2);
+  expect(readAuth().authModes[native.id]).toBeUndefined();
+});
+
 it("publishes a login whose check outlives the triggering read's plugin scope", async () => {
   await using resources = new AsyncDisposableStack();
   const { recheck, readAuth, publish } = fixture(resources);

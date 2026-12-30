@@ -467,7 +467,8 @@ it.each([
   { runtime: "claude-cli", login: "missing", allowed: false },
   { runtime: "claude-cli", login: "stored", allowed: false },
   { runtime: "openclaw", login: "native", allowed: false },
-  { runtime: "openclaw", login: "collision", allowed: true },
+  { runtime: "openclaw", login: "collision", allowed: false },
+  { runtime: "openclaw", login: "second", allowed: true },
   { runtime: "claude-cli", login: "collision", allowed: false },
   { runtime: "claude-cli", login: "signed-out", allowed: false },
   { runtime: "claude-cli", login: "setup", allowed: true },
@@ -516,7 +517,7 @@ it.each([
         plugins: [{ id: "anthropic", providers: ["anthropic"], cliBackends: ["claude-cli"] }],
       }),
     });
-    const profileId = "anthropic:claude-cli";
+    const profileId = login === "second" ? "anthropic:second" : "anthropic:claude-cli";
     const recheckNativeLogin = vi.fn(async (options?: { force?: boolean }) => {
       if (login === "signed-out" && options?.force) {
         Object.assign(owner, { authModes: {} });
@@ -529,7 +530,7 @@ it.each([
         version: 1,
         profiles: {
           "anthropic:manual": key,
-          ...(login === "collision" ? { [profileId]: key } : {}),
+          ...(login === "collision" || login === "second" ? { [profileId]: key } : {}),
         },
       },
     });
@@ -553,6 +554,13 @@ it.each([
         kind: "unavailable",
         message: expect.stringMatching(/sign in|retry/i),
       });
+    }
+    if (runtime === "openclaw" && login === "collision") {
+      expect(choice).toMatchObject({
+        kind: "unavailable",
+        message: expect.stringMatching(/retired.*different profile ID/i),
+      });
+      expect(recheckNativeLogin).not.toHaveBeenCalledWith({ force: true });
     }
     if (choice.kind === "ready" && allowed) {
       current = false;

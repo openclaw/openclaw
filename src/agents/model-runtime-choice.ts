@@ -11,6 +11,7 @@ import {
   resolveModelRuntimeRoute,
 } from "../shared/model-runtime-route.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
+import { CLAUDE_CLI_PROFILE_ID } from "./auth-profiles/profile-ids.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveBundledCliBackendForNativeProfile } from "./cli-runner/cli-backend-auth-policy.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
@@ -513,7 +514,13 @@ export async function preparePublishedModelRuntimeChoice(params: {
   if (!authStore) {
     return { kind: "unavailable", message: unavailable };
   }
-  const unconfirmedNativeLogin = (runtimeId?: string) => {
+  const nativeProfileRefusal = (runtimeId?: string) => {
+    if (required === CLAUDE_CLI_PROFILE_ID && runtimeId !== native) {
+      return {
+        kind: "unavailable",
+        message: `Profile "${required}" is retired for API keys. Save the key under a different profile ID or choose the claude-cli runtime for native sign-in.`,
+      } as const;
+    }
     if (!native || runtimeId !== native) {
       return undefined;
     }
@@ -629,7 +636,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
         ?.includes(params.preferredRuntimeId)
         ? params.preferredRuntimeId
         : undefined);
-    const refusal = unconfirmedNativeLogin(materializationRuntime);
+    const refusal = nativeProfileRefusal(materializationRuntime);
     if (refusal) {
       return refusal;
     }
@@ -757,7 +764,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
   if (!supportsChat(decisions.snapshot, entry)) {
     return { kind: "unavailable", message: MODEL_CHAT_UNSUPPORTED_TEXT };
   }
-  const refusal = unconfirmedNativeLogin(runtimeId);
+  const refusal = nativeProfileRefusal(runtimeId);
   if (refusal) {
     return refusal;
   }
