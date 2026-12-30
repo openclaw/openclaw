@@ -327,14 +327,17 @@ extension OpenClawChatViewModel {
     }
 
     var canSubmitSuggestion: Bool {
+        self.canAcceptSuggestion && !self.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var canAcceptSuggestion: Bool {
         let state = self.sessionParticipation.suggestions
         guard self.healthOK, !self.isTransportDetached, !self.isSwitchingSessionBranch,
               let row = self.activeSessionEntry(), row.usesSuggestionComposer, !row.isArchived,
               state.target == self.currentSessionTarget, let lease = state.addLease, !state.isAdding,
               row.invitedAccess == .suggest || (lease.hasMultiplePeople == true && lease.hasOperatorWriteAccess)
         else { return false }
-        return !self.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            self.composerAttachments.isEmpty && self.composerPreparingAttachments.isEmpty &&
+        return self.composerAttachments.isEmpty && self.composerPreparingAttachments.isEmpty &&
             self.composerMentionPicks.isEmpty && self.replyTarget == nil
     }
 

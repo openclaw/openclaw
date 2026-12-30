@@ -7,7 +7,9 @@ import Testing
 @MainActor
 struct ChatGuestSuggestionTests {
     private nonisolated static let receiptJSON =
-        #"{"suggestion":{"id":"s-1","sessionKey":"agent:main:weekend","agentId":"main","author":{"type":"human","id":"riley","label":"Riley"},"text":"Add a museum stop.","createdAt":1,"state":"pending"}}"#
+        #"{"suggestion":{"id":"s-1","sessionKey":"agent:main:weekend","agentId":"main","# +
+        #""author":{"type":"human","id":"riley","label":"Riley"},"text":"Add a museum stop.","# +
+        #""createdAt":1,"state":"pending"}}"#
 
     private func invitedRow() throws -> OpenClawChatSessionEntry {
         try JSONDecoder().decode(
@@ -44,27 +46,70 @@ struct ChatGuestSuggestionTests {
         #expect(!row.usesSuggestionComposer)
     }
 
-    @Test func `guest submission uses the suggestion receipt`() async throws {
-        let row = try self.invitedRow()
-        let model = await self.guestChat(row)
-        defer { model.detachTransport() }
-        model.input = "Add a museum stop."
-        #expect(model.send() == nil)
+    private func grantSuggestions(in model: OpenClawChatViewModel) {
         model.sessionParticipation.suggestions.addLease = .init(
-            routeID: UUID(), methods: ["session.suggestions.add", "session.suggestions.list"], userID: "riley",
-            isCurrent: { true }, send: { request in
+            routeID: UUID(),
+            methods: ["session.suggestions.add", "session.suggestions.list"],
+            userID: "riley",
+            isCurrent: { true },
+            send: { request in
                 #expect(request.method == "session.suggestions.add")
                 #expect(request.params["sessionKey"]?.stringValue == "agent:main:weekend")
                 #expect(request.params["agentId"]?.stringValue == "main")
                 #expect(request.params["text"]?.stringValue == "Add a museum stop.")
                 return Data(Self.receiptJSON.utf8)
             })
+    }
+
+    @Test func `guest submission uses the suggestion receipt`() async throws {
+        let row = try self.invitedRow()
+        let model = await self.guestChat(row)
+        defer { model.detachTransport() }
+        model.input = "Add a museum stop."
+        #expect(model.send() == nil)
+        self.grantSuggestions(in: model)
         let submitted = try #require(model.send())
         #expect(model.send() == nil)
         await submitted.value
         #expect(model.input.isEmpty)
         #expect(model.sessionParticipation.suggestions.pending.map(\.id) == ["s-1"])
         #expect(model.messages.isEmpty)
+    }
+
+    @Test func `a guest can send a first dictated suggestion only with a current grant`() async throws {
+        let row = try self.invitedRow()
+        let model = await self.guestChat(row)
+        defer { model.detachTransport() }
+        var delivery = ChatDictationDelivery()
+        var control = OpenClawChatDictationControl(
+            phase: .listening,
+            isAvailable: true,
+            partialTranscript: "Add a museum",
+            level: 0,
+            start: { nil },
+            finish: {},
+            cancel: {})
+        #expect(!delivery.canRequestSend(control, in: model))
+        self.grantSuggestions(in: model)
+        #expect(model.input.isEmpty && !model.canSend)
+        #expect(delivery.canRequestSend(control, in: model))
+        control.partialTranscript = ""
+        #expect(!delivery.canRequestSend(control, in: model))
+        let snapshot = model.currentSessionSnapshot()
+        _ = delivery.request(send: true, in: model)
+        delivery.complete("Add a museum stop.", for: snapshot, in: model)
+        let ready = delivery.consume(for: model)
+        try #require(ready)
+        let submitted = try #require(model.send())
+        await submitted.value
+        #expect(model.sessionParticipation.suggestions.pending.map(\.id) == ["s-1"])
+        #expect(model.messages.isEmpty && model.input.isEmpty)
+
+        _ = delivery.request(send: true, in: model)
+        model.sessionParticipation.suggestions.addLease = nil
+        delivery.complete("Keep this draft.", for: snapshot, in: model)
+        let revoked = delivery.consume(for: model)
+        #expect(!revoked && model.input == "Keep this draft.")
     }
 
     enum SwitchedReceipt: CaseIterable {
@@ -85,7 +130,10 @@ struct ChatGuestSuggestionTests {
         let submittedText = "Add a museum stop."
         let otherKey = "agent:main:notes"
         model.sessionParticipation.suggestions.addLease = .init(
-            routeID: UUID(), methods: ["session.suggestions.add"], userID: "riley", isCurrent: { true },
+            routeID: UUID(),
+            methods: ["session.suggestions.add"],
+            userID: "riley",
+            isCurrent: { true },
             send: { _ in
                 let loading = await MainActor.run {
                     if receipt == .retyped || receipt == .editThenRecall {
@@ -145,7 +193,10 @@ struct ChatGuestSuggestionTests {
         #expect(model.recallPreviousInput(caretOnFirstLine: true))
         #expect(model.input == submitted)
         model.sessionParticipation.suggestions.addLease = .init(
-            routeID: UUID(), methods: ["session.suggestions.add"], userID: "riley", isCurrent: { true },
+            routeID: UUID(),
+            methods: ["session.suggestions.add"],
+            userID: "riley",
+            isCurrent: { true },
             send: { request in
                 #expect(request.params["text"]?.stringValue == submitted)
                 if switchAway { await model.switchSession(to: "agent:main:notes") }
@@ -167,8 +218,11 @@ struct ChatGuestSuggestionTests {
         let model = await self.guestChat(row)
         defer { model.detachTransport() }
         model.sessionParticipation.suggestions.addLease = .init(
-            routeID: UUID(), methods: ["session.suggestions.add", "session.suggestions.list"], userID: "riley",
-            isCurrent: { true }, send: { _ in throw CancellationError() })
+            routeID: UUID(),
+            methods: ["session.suggestions.add", "session.suggestions.list"],
+            userID: "riley",
+            isCurrent: { true },
+            send: { _ in throw CancellationError() })
         model.input = "Keep this draft."
         let submitted = try #require(model.send())
         await submitted.value
