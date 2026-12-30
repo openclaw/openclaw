@@ -1,5 +1,10 @@
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
+import * as responseLimit from "openclaw/plugin-sdk/response-limit-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, expect, it, vi } from "vitest";
 import { telegramBotSettings } from "./bot-settings-adapter.js";
 import { setTelegramReadsAllGroupMessages } from "./bot-settings.js";
@@ -70,6 +75,103 @@ it("sends only the privacy setting and confirms it", async () => {
   const { connection, changes } = await startBotApi("applies");
   await setTelegramReadsAllGroupMessages({ token: "123:test", readAll: true, connection });
   expect(changes).toEqual([{ can_read_all_group_messages: true }]);
+});
+
+const verificationCases: [
+  string,
+  { config?: number | null; installed?: number; env?: number },
+  number,
+  boolean,
+][] = [
+  ["independent defaults", {}, 4_000, true],
+  ["default verification just before expiry", {}, 9_999, true],
+  ["default verification at expiry", {}, 10_000, false],
+  ["explicit ten seconds", { config: 10_000 }, 4_000, false],
+  ["explicit budget just before expiry", { config: 10_000 }, 2_999, true],
+  ["longer budget", { config: 12_000, installed: 9_000, env: 8_000 }, 4_000, true],
+  ["installed budget", { installed: 10_000, env: 12_000 }, 4_000, false],
+  [
+    "supplied config replaces the snapshot",
+    { config: null, installed: 10_000, env: 12_000 },
+    4_000,
+    true,
+  ],
+  ["shorter budget", { config: 8_000 }, 999, true],
+  ["shorter budget at expiry", { config: 8_000 }, 1_000, false],
+  ["environment budget", { env: 10_000 }, 4_000, false],
+  ["invalid config falls back to environment", { config: 0, env: 10_000 }, 4_000, false],
+  ["invalid overrides", { config: 0, installed: -1, env: 2_147_000_001 }, 4_000, true],
+];
+
+it.each(verificationCases)(
+  "verifies the applied privacy change after a seven-second write: %s",
+  async (_name, limits, verificationMs, confirmed) => {
+    const key = "plugin.telegram.bot-settings";
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const onCheck = vi.fn(() => now.mockReturnValue(7_000 + verificationMs));
+    try {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ [key]: limits.env }));
+      setRuntimeConfigSnapshot({
+        timeouts: limits.installed === undefined ? {} : { [key]: limits.installed },
+      });
+      const { connection, changes } = await startBotApi("applies", onCheck, () => {
+        now.mockReturnValue(7_000);
+      });
+      const change = setTelegramReadsAllGroupMessages({
+        token: "123:test",
+        readAll: true,
+        connection: {
+          ...connection,
+          cfg:
+            limits.config === undefined
+              ? undefined
+              : {
+                  timeouts: limits.config === null ? {} : { [key]: limits.config },
+                },
+        },
+      });
+      if (confirmed) {
+        await expect(change).resolves.toBeUndefined();
+      } else {
+        await expect(change).rejects.toThrow(/timed out.*\/setprivacy/);
+      }
+      expect(changes).toEqual([{ can_read_all_group_messages: true }]);
+      expect(onCheck).toHaveBeenCalledOnce();
+    } finally {
+      now.mockRestore();
+      vi.unstubAllEnvs();
+      clearRuntimeConfigSnapshot();
+    }
+  },
+);
+
+it("rejects verification cancelled after receiving the response body", async () => {
+  const caller = new AbortController();
+  const onCheck = vi.fn();
+  const { connection, changes } = await startBotApi("applies", onCheck);
+  const read = responseLimit.readResponseWithLimit;
+  const reader = vi
+    .spyOn(responseLimit, "readResponseWithLimit")
+    .mockImplementation(async (...args) => {
+      const body = await read(...args);
+      if (onCheck.mock.calls.length) {
+        caller.abort(new Error("caller cancelled"));
+      }
+      return body;
+    });
+  try {
+    await expect(
+      setTelegramReadsAllGroupMessages({
+        token: "123:test",
+        readAll: true,
+        connection: { ...connection, abortSignal: caller.signal },
+      }),
+    ).rejects.toThrow(/caller cancelled/);
+    expect(changes).toEqual([{ can_read_all_group_messages: true }]);
+    expect(onCheck).toHaveBeenCalledOnce();
+  } finally {
+    reader.mockRestore();
+  }
 });
 
 it.each(["write", "verification"] as const)(

@@ -16,7 +16,8 @@ export async function setTelegramReadsAllGroupMessages(params: {
   connection: TelegramProbeOptions;
 }): Promise<void> {
   const { token, readAll, connection } = params;
-  const timeoutMs = resolveTimeoutMs("plugin.telegram.bot-settings", 10_000, connection.cfg);
+  const configuredMs = resolveTimeoutMs("plugin.telegram.bot-settings", 0, connection.cfg);
+  const timeoutMs = configuredMs || 10_000;
   const deadlineMs = performance.now() + timeoutMs;
   let detail = "Telegram still reports the old setting";
   try {
@@ -38,8 +39,12 @@ export async function setTelegramReadsAllGroupMessages(params: {
           : `setMySettings failed (${response.status})`,
       );
     }
-    const probe = await probeTelegram(token, remainingTelegramDiagnosticMs(deadlineMs), connection);
-    remainingTelegramDiagnosticMs(deadlineMs);
+    const verificationMs = configuredMs ? remainingTelegramDiagnosticMs(deadlineMs) : timeoutMs;
+    const probe = await probeTelegram(token, verificationMs, connection);
+    if (configuredMs) {
+      remainingTelegramDiagnosticMs(deadlineMs);
+    }
+    connection.abortSignal?.throwIfAborted();
     if (probe.bot?.canReadAllGroupMessages === readAll) {
       return;
     }
