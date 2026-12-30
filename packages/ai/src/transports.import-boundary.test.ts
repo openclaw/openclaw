@@ -28,6 +28,12 @@ it("loads generic transports without initializing a provider SDK", async () => {
   );
 });
 
+it("keeps transport retry metadata out of the public diagnostics entry point", async () => {
+  const names = Object.keys(await import("./utils/diagnostics.js"));
+  expect(names).toContain("appendAssistantMessageDiagnostic");
+  expect(names.filter((name) => /retryAfter/i.test(name))).toEqual([]);
+});
+
 it("loads generic runtime helpers without initializing provider reasoning parsing", async () => {
   await expect(import("./internal/runtime.js")).resolves.toHaveProperty(
     "stream",

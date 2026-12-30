@@ -1,3 +1,5 @@
+import type { AssistantMessage } from "@openclaw/llm-core";
+
 const HTTP_DATE_MONTH_INDEX = new Map(
   ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(
     (month, index) => [month, index],
@@ -177,6 +179,31 @@ function parseQuotaResetSeconds(value: string): number | undefined {
     seconds += Number(match[1]) * scale;
   }
   return Number.isFinite(seconds) && seconds <= Number.MAX_SAFE_INTEGER ? seconds : Infinity;
+}
+
+const RETRY_AFTER_HEADER_DIAGNOSTIC = "provider_retry_after_header";
+
+export function recordRetryAfterHeader(message: AssistantMessage, error: unknown): void {
+  const seconds = parseRetryAfterErrorTiming(error)?.explicitSeconds;
+  if (seconds !== undefined && Number.isFinite(seconds)) {
+    message.diagnostics = [
+      ...(message.diagnostics ?? []),
+      {
+        type: RETRY_AFTER_HEADER_DIAGNOSTIC,
+        timestamp: Date.now(),
+        details: { retryAfterMs: Math.ceil(seconds * 1000) },
+      },
+    ];
+  }
+}
+
+export function readRetryAfterHeaderMs(
+  message: Pick<AssistantMessage, "diagnostics">,
+): number | undefined {
+  const value = message.diagnostics?.findLast(
+    (diagnostic) => diagnostic.type === RETRY_AFTER_HEADER_DIAGNOSTIC,
+  )?.details?.retryAfterMs;
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
 export function parseRetryAfterErrorSeconds(

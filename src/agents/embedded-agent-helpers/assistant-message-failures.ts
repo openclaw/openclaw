@@ -1,4 +1,4 @@
-import { readRetryAfterHeaderMs } from "@openclaw/llm-core/diagnostics";
+import { readRetryAfterHeaderMs } from "@openclaw/ai/internal/retry-after";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type { AssistantHistoryMessage } from "../../llm/types.js";

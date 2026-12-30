@@ -717,7 +717,7 @@ describe("recoverEmbeddedRunAttempt", () => {
     const error = {
       type: "invalid_request_error",
       code: "model_temporarily_unavailable",
-      message: `Model is not in its catalog right now; ${text}`,
+      message: `Model host is restarting; ${text}`,
     };
     const assistant = buildEmbeddedRunnerAssistant({ content: [] });
     assignTransportErrorDetails(

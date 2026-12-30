@@ -56,25 +56,6 @@ export function isProviderRefusalAssistantError(
   );
 }
 
-const RETRY_AFTER_HEADER_DIAGNOSTIC = "provider_retry_after_header";
-
-export function recordRetryAfterHeader(message: AssistantMessage, retryAfterMs: number): void {
-  appendAssistantMessageDiagnostic(message, {
-    type: RETRY_AFTER_HEADER_DIAGNOSTIC,
-    timestamp: Date.now(),
-    details: { retryAfterMs },
-  });
-}
-
-export function readRetryAfterHeaderMs(message: {
-  diagnostics?: AssistantMessageDiagnostic[];
-}): number | undefined {
-  const value = message.diagnostics?.findLast(
-    (diagnostic) => diagnostic.type === RETRY_AFTER_HEADER_DIAGNOSTIC,
-  )?.details?.retryAfterMs;
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
 export function formatThrownValue(value: unknown): string {
   if (value instanceof Error) {
     return value.message || value.name;

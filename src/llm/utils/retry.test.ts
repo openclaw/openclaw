@@ -63,7 +63,7 @@ describe("isRetryableAssistantError", () => {
   ])("retries a named outage only with %s", (_name, diagnostics, retry) => {
     const error = {
       code: "model_temporarily_unavailable",
-      message: "Model is not in its catalog",
+      message: "Model host is restarting",
       type: "invalid_request_error",
     };
     expectRetry(`503 ${error.message}`, retry, {

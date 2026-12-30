@@ -1,4 +1,5 @@
 import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
+import { hasExplicitRetryText } from "@openclaw/ai/internal/retry-after";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -256,35 +257,18 @@ function hasIndependentTransientMessage(
 
 const OUTAGE_CODE_RE = /(?:^|_)temporarily_unavailable$/i;
 
-const REQUEST_FIELD =
-  "(?:arguments?|parameters?|fields?|options?|propert(?:y|ies)|extra\\s+inputs?)";
-const QUOTED = "[\"'`][^\"'`]{1,80}[\"'`]";
-const FIELD_NAME = `(?:${QUOTED}|[\\w.[\\]-]{1,80})`;
-const FIELD_PATH = "(?<![\\w.-])[a-z]+(?:[_.][a-z]+)+(?![\\w.-]*\\w)";
-const REJECTED = "(?:unrecogni[sz]ed|unknown|unsupported|unexpected|invalid|deprecated)";
-const ACCEPTED = "(?:accepted|allowed|known|permitted|recogni[sz]ed|supported|valid)";
-const NOT_ACCEPTED = `(?:not\\s+(?:currently\\s+)?${ACCEPTED}|${REJECTED})\\b`;
-const REJECTS =
-  "(?:(?:do(?:es)?|can)\\s?(?:not|n['’]t)|can['’]t)\\s+(?:currently\\s+)?(?:support|accept|allow|recogni[sz]e)";
-const REJECTED_FIELD_RE = new RegExp(
-  [
-    `\\b${REJECTED}[\\s_-]*(?:${FIELD_NAME}[\\s_-]+)?${REQUEST_FIELD}\\b`,
-    `\\b${REQUEST_FIELD}:?\\s+(?:${FIELD_NAME}\\s+)?(?:specified\\s+in\\s+the\\s+request\\s+)?(?:(?:is|are|was|were)\\s+)?${NOT_ACCEPTED}`,
-    `\\bnot\\s+an?\\s+${ACCEPTED}\\s+(?:request\\s+)?${REQUEST_FIELD}\\b`,
-    `\\b${REJECTS}\\s+(?:${FIELD_NAME}\\s+){0,3}${REQUEST_FIELD}\\b`,
-    `\\b${REJECTS}\\s+(?:the\\s+)?["'\`]?${FIELD_PATH}`,
-    `\\bunsupported\\s+["'\`]?${FIELD_PATH}`,
-    `(?<!\\bmodel:?\\s+["'\`]?)${FIELD_PATH}["'\`]?\\s+(?:is|are|was|were)\\s+${NOT_ACCEPTED}`,
-    `${QUOTED}\\s+is\\s+deprecated\\b`,
-    "\\b(?:invalid|unsupported)\\s+value\\b",
-    "\\bsupported\\s+values(?:\\s+are)?:",
-  ].join("|"),
-  "i",
-);
+const OUTAGE_TEXT_RE =
+  /\b(?:temporarily|currently unavailable|unavailable right now|restarting|starting up|at capacity|try again later)\b/i;
+
+function describesTemporaryOutage(message: string): boolean {
+  const prose = message.replace(/(?<!\w)(["'`]).*?\1(?!\w)/gs, " ");
+  return OUTAGE_TEXT_RE.test(prose) || hasExplicitRetryText(prose);
+}
 
 function isOutageTypedAsInvalidRequest(signal: FailoverSignal, status: number): boolean {
   const { code, type, message, ...rest }: Record<string, unknown> =
     safeParseJsonRecord(signal.details?.[0] ?? "") ?? {};
+  const headline = extractLeadingHttpStatus(signal.message ?? "")?.rest ?? signal.message ?? "";
   return (
     signal.headerRetryAfterMs !== undefined &&
     OUTAGE_CODE_RE.test(signal.code ?? "") &&
@@ -292,13 +276,11 @@ function isOutageTypedAsInvalidRequest(signal: FailoverSignal, status: number): 
     type === "invalid_request_error" &&
     typeof message === "string" &&
     Object.values(rest).every((value) => value === null) &&
-    [signal.message ?? "", message].every(
-      (text) =>
-        !REJECTED_FIELD_RE.test(text) &&
-        failoverReasonFromClassification(
-          classifyFailoverDetailCandidates([text], signal.provider, status, true),
-        ) !== "format",
-    )
+    headline.replace(/; Retry-After: [\d.]+ seconds$/, "") === message &&
+    describesTemporaryOutage(message) &&
+    failoverReasonFromClassification(
+      classifyFailoverDetailCandidates([message], signal.provider, status, true),
+    ) !== "format"
   );
 }
 

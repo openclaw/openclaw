@@ -2,9 +2,9 @@ import {
   resolveResponsesOutputIdentityRetry,
   WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE,
 } from "@openclaw/ai/diagnostics";
+import { readRetryAfterHeaderMs } from "@openclaw/ai/internal/retry-after";
 import {
   isProviderRefusalAssistantError,
-  readRetryAfterHeaderMs,
   REASONING_DISABLED_ERROR_CODE,
 } from "@openclaw/llm-core/diagnostics";
 import { TOOL_REPEAT_LIMIT_CODE } from "../../../packages/agent-core/src/tool-repeat-guard.js";
