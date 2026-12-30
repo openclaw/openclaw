@@ -11,22 +11,50 @@ import {
 beforeEach(clearLiveCatalogCacheForTests);
 afterEach(() => vi.restoreAllMocks());
 
+const hosted = "https://clawrouter.openclaw.ai";
+
 it.each([
-  ["gpt-6.2-astra", "https://clawrouter.example"],
-  ["gpt-6.2-sol", "https://clawrouter.example"],
-  ["gpt-6.2-sol", "https://clawrouter.openclaw.ai"],
-])(
-  "keeps %s's native request contract and respects prompt cache support on %s",
-  async (upstream, baseUrl) => {
+  ["gpt-6.2-astra", "https://clawrouter.example", ["platform-api"], undefined],
+  ["gpt-6.2-sol", "https://clawrouter.example", ["platform-api"], undefined],
+  ["gpt-6.2-sol", hosted, ["platform-api"], "12h"],
+  ["gpt-6.2-sol", hosted, ["chatgpt-subscription"], undefined],
+  ["gpt-6.2-sol", hosted, ["platform-api", "chatgpt-subscription"], undefined],
+  ["gpt-6.2-sol", hosted, undefined, undefined],
+] as const)(
+  "keeps %s's native request contract and respects prompt cache support on %s (%j)",
+  async (upstream, baseUrl, products, ttl) => {
     vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(async () => ({
       response: Response.json({
+        version: "clawrouter.client-catalog.v1",
         providers: [
           {
             id: "openai",
             displayName: "OpenAI",
             openaiCompatible: true,
             nativeBaseUrl: "/v1/native/openai",
-            routes: [],
+            allowed: true,
+            executable: true,
+            routes: [
+              {
+                endpoint: "responses",
+                methods: ["POST"],
+                path: "/v1/responses",
+                requestFormat: "openai.responses",
+                responseFormat: "openai.responses",
+              },
+            ],
+            offers: [
+              {
+                eligible: true,
+                affordability: "request-dependent",
+                transport: "http",
+                routeKind: "unified",
+                route: "/v1/responses",
+                endpoint: "responses",
+                modelId: "openai/" + upstream,
+                productOffers: products?.map((productId) => ({ productId })),
+              },
+            ],
             models: [
               {
                 id: "openai/" + upstream,
@@ -108,14 +136,7 @@ it.each([
     });
     expect(bodies[0]).not.toHaveProperty("temperature");
     expect(bodies[0]).not.toHaveProperty("prompt_cache_retention");
-    if (baseUrl === "https://clawrouter.example") {
-      expect(bodies[0]).not.toHaveProperty("prompt_cache_options");
-      expect(bodies[0]).not.toHaveProperty("prompt_cache_key");
-    } else {
-      expect(bodies[0]).toMatchObject({
-        prompt_cache_key: "synthetic-affinity",
-        prompt_cache_options: { ttl: "12h" },
-      });
-    }
+    expect(bodies[0]?.prompt_cache_key).toBe(baseUrl === hosted ? "synthetic-affinity" : undefined);
+    expect(bodies[0]?.prompt_cache_options).toEqual(ttl ? { ttl } : undefined);
   },
 );

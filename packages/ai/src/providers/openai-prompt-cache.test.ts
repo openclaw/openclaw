@@ -36,6 +36,11 @@ describe("OpenAI prompt-cache lifetime", () => {
       params: { openaiPromptCacheModel: "gpt-4.1-mini" },
     };
     expect(resolveOpenAIPromptCacheParams(mini, "long", lifetimeCompat)).toEqual({});
+    const hosted = { ...proxy, params: { openaiPromptCacheModel: "gpt-6.2-sol" } };
+    expect(resolveOpenAIPromptCacheLifetimeMs(hosted, "short", lifetimeCompat)).toBeUndefined();
+    expect(
+      resolveOpenAIPromptCacheLifetimeMs(hosted, "long", lifetimeCompat, "12h"),
+    ).toBeUndefined();
   });
 
   it("adds the prewarm flag beside the lifetime the request already sends", () => {

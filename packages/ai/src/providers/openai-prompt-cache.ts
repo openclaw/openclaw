@@ -93,16 +93,18 @@ export function resolveOpenAIPromptCacheLifetimeMs(
   >,
   promptCacheTtl?: StreamOptions["promptCacheTtl"],
 ): number | undefined {
+  if (routedOpenAIModelId(model)) {
+    return undefined;
+  }
   const ttl = resolveOpenAIPromptCacheLifetimeParams(model, cacheRetention, compat, promptCacheTtl)
     .prompt_cache_options?.ttl;
   if (ttl) {
     return ttl === "12h" ? 12 * 60 * 60_000 : 30 * 60_000;
   }
-  const routed = routedOpenAIModelId(model);
   return cacheRetention !== "none" &&
     compat.supportsPromptCacheKey &&
-    (routed !== undefined || isNativeOpenAIEndpoint(model)) &&
-    isOpenAIPromptCacheOptionsModel(routed ?? model.id)
+    isNativeOpenAIEndpoint(model) &&
+    isOpenAIPromptCacheOptionsModel(model.id)
     ? 30 * 60_000
     : undefined;
 }
