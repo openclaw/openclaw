@@ -44,6 +44,7 @@ function readSessionDisplayFacts(entry: SubagentRunReadRecord | null, now: numbe
   return {
     identity,
     runId: entry.runId,
+    swarmRunId: entry.swarmRunId,
     collectorStatus: entry.collectorCompletion?.status,
     model: entry.model,
     ownerSessionKey: resolveControllerSessionKey(entry).trim() || undefined,

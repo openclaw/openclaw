@@ -331,6 +331,7 @@ describe("session list subagent metadata", () => {
         const childSessionKey = `agent:main:subagent:collector-${status}`;
         const target = { storePath, sessionKey: childSessionKey };
         const run = runFixture(`collector-${status}`, childSessionKey, now - 3_000, now - 2_000, {
+          swarmRunId: `public-collector-${status}`,
           endedAt: now - 1_000,
           outcome: { status: "ok" },
           collect: true,
@@ -344,7 +345,7 @@ describe("session list subagent metadata", () => {
             childEntry(`session-${status}`, now, {
               status: retained ? "done" : undefined,
               lifecycleRunId: retained ? undefined : run.runId,
-              lastRunId: retained ? run.runId : undefined,
+              lastRunId: retained ? run.swarmRunId : undefined,
               startedAt: now - 2_000,
               endedAt: retained ? now - 1_000 : undefined,
             }),

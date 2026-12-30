@@ -197,8 +197,11 @@ export function projectGatewaySessionRunState(params: {
             typeof fields.endedAt === "number"
           ? "historical"
           : "interrupted";
+    const runId = entry?.lifecycleRunId ?? entry?.lastRunId;
     const collectorStatus =
-      typeof endedAt === "number" && (entry?.lifecycleRunId ?? entry?.lastRunId) === subagent.runId
+      typeof endedAt === "number" &&
+      runId !== undefined &&
+      (runId === subagent.runId || runId === subagent.swarmRunId)
         ? subagent.collectorStatus
         : undefined;
     fields.status = liveSubagentRunActive
