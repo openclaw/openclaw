@@ -121,7 +121,6 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
   function activityQueries(kind: "dashboard" | "cron") {
     const rows = namespaceRows(kind);
     if (postgres && kind === "cron") {
-      // The two branches are disjoint, so the session key alone is a stable cursor.
       const cron = db.selectFrom(rows.unionAll(uncertified).as("cron_rows")).selectAll();
       const prepare = (bounded: boolean) =>
         prepareSqliteQueryIterator<{ maximum?: number; previous?: ActivityRow }, ActivityRow>(
