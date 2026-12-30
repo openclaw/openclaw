@@ -4,6 +4,7 @@ import { markdownContentHtml, type MarkdownContent } from "../lib/markdown-conte
 import { hasFileLabelCollision } from "./file-kind.ts";
 import { markdownHighlightingPending, markdownHighlightingReady } from "./markdown-code-blocks.ts";
 import {
+  MARKDOWN_PARSE_LIMIT,
   normalizeMarkdownRenderOptions,
   type MarkdownRenderOptions,
 } from "./markdown-render-options.ts";
@@ -172,9 +173,21 @@ function renderStreamingDisplay(
         !isMarkdownBlockArtText(stableMarkdown) &&
         !previous.html.includes('class="markdown-block-art"') &&
         boundary <= renderOptions.parseLimit));
-  let stableHtml = incremental ? previous.html : "";
-  const mathBudget = { rendered: incremental ? previous.mathExpressions : 0 };
-  const stableAppend = stableMarkdown.slice(incremental ? previous.markdown.length : 0);
+  const held =
+    !incremental &&
+    previous?.options === renderKey &&
+    append &&
+    Number.isFinite(renderOptions.parseLimit) &&
+    previous.markdown.length > MARKDOWN_PARSE_LIMIT &&
+    boundary <= renderOptions.parseLimit;
+  if (held) {
+    boundary = previous.markdown.length;
+    streamingTail = input.slice(boundary);
+  }
+  const reused = incremental || held;
+  let stableHtml = reused ? previous.html : "";
+  const mathBudget = { rendered: reused ? previous.mathExpressions : 0 };
+  const stableAppend = held ? "" : stableMarkdown.slice(incremental ? previous.markdown.length : 0);
   if (stableAppend) {
     const appendedHtml = markdownContentHtml(
       renderSanitizedMarkdown(stableAppend, {
@@ -202,7 +215,7 @@ function renderStreamingDisplay(
   }
   const built = {
     options: renderKey,
-    markdown: stableMarkdown,
+    markdown: held ? previous.markdown : stableMarkdown,
     html: stableHtml,
     mathExpressions: mathBudget.rendered,
   };

@@ -28,7 +28,6 @@ import {
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const FENCE_CONTAINER_PREFIX_RE = /^[ \t]{0,3}(?:(?:>\s?)|(?:(?:[-+*]|\d{1,9}[.)])[ \t]+))/;
 const LIST_ITEM_OPEN_RE = /^[ \t]{0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/u;
-const ROOT_HEADING_OR_QUOTE_RE = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|>)/u;
 const THEMATIC_BREAK_RE = /^ ?([-*_])(?:[ \t]*\1){2,}[ \t]*$/u;
 const LINK_REFERENCE_START_RE = /^[ \t]*\[/u;
 // CommonMark labels allow at most 999 code points; UTF-16 can use two units each.
@@ -408,15 +407,9 @@ function scanStableStreamingMarkdown(
         !rawHtmlLine &&
         detailsStack.length === 0 &&
         !startsListItem &&
-        ((index - itemOffset > MARKDOWN_PARSE_LIMIT &&
-          indentColumns(line) <
-            (LIST_ITEM_OPEN_RE.exec(markdownLocal.slice(itemOffset, index))?.[0].length ?? 0) &&
-          (thematicBreak ||
-            (nextLineBreak !== -1 &&
-              (ROOT_HEADING_OR_QUOTE_RE.test(line) || getFenceMarker(line) !== null)))) ||
-          (/^[^\s<]/u.test(line) &&
-            (nextLineBreak !== -1 || !/^[-+*_\d]/u.test(line)) &&
-            followsBlankLine(markdownLocal, index)))
+        /^[^\s<]/u.test(line) &&
+        (nextLineBreak !== -1 || !/^[-+*_\d]/u.test(line)) &&
+        followsBlankLine(markdownLocal, index)
       ) {
         containerOffset = null;
         boundary = Math.max(boundary, index);

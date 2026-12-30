@@ -332,21 +332,20 @@ describe("toStreamingMarkdownParts", () => {
     expect(splitStableStreamingMarkdown(source).boundary).toBeGreaterThanOrEqual(list.length);
   });
 
-  it.each(["## Summary", "---", "```ts", "> **Summary**", "#", " ## Summary"])(
-    "resumes formatting after a single list item over the live budget closes at %j",
-    (closer) => {
-      const list = `- ${"word ".repeat(10_000)}\n`;
-      const source = `${list}${closer}\n**Done**\n`;
-      for (const key of [undefined, `oversized-item-${closer}`]) {
-        if (key) {
-          splitStableStreamingMarkdown(`${list}${closer.slice(0, 1)}`, key);
-        }
-        expect(splitStableStreamingMarkdown(source, key).boundary).toBeGreaterThanOrEqual(
-          list.length,
-        );
-      }
-    },
-  );
+  it("keeps the formatted prefix when an update would reparse more than the old ceiling", () => {
+    const key = "full-reparse-ceiling";
+    const options = { parseLimit: 140_000 };
+    const prefix = `> quote\n\n${`${"**word** ".repeat(500)}\n\n`.repeat(10)}`;
+    const [formatted] = toStreamingMarkdownParts(prefix, options, key);
+    expect(formatted).toContain("<strong>word</strong>");
+
+    withSanitizerBudget(() => {
+      const [stable, tail] = toStreamingMarkdownParts(`${prefix}- item\n\n## Next\n\n`, options, key);
+      expect(stable).toBe(formatted);
+      expect(htmlFragment(tail).querySelector("li")?.textContent?.trim()).toBe("item");
+      expect(renderWorkChars()).toBeLessThan(5_000);
+    });
+  });
 
   it.each(["  $$x^2$$", "  \\[x^2\\]"])("keeps %j inside its list item", (math) => {
     const source = `- item\n\n${math}\n`;
