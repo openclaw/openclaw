@@ -70,7 +70,7 @@ function withLocalTools(run: (binDir: string) => Promise<void>) {
 type RunParams = Parameters<typeof runCapability>[0];
 function runAudio(
   params: Pick<RunParams, "cfg" | "providerRegistry"> &
-    Partial<Pick<RunParams, "activeModel" | "request" | "agentDir" | "defaultLoginFallback">>,
+    Partial<Pick<RunParams, "activeModel" | "request" | "agentDir" | "inheritedAuthDir">>,
 ) {
   return runMediaFixture("audio", "openclaw-auto-audio", params);
 }
@@ -80,19 +80,19 @@ describe("runCapability audio", () => {
     ["automatic", undefined],
     ["configured", [{ provider: "openai", capabilities: ["audio" as const] }]],
   ])(
-    "uses the default login for an %s service the agent has no login for",
+    "uses the inherited login for an %s service the agent has no login for",
     async (_name, models) => {
       const agentDir = "/tmp/analyst-agent";
-      hasAuth.mockImplementation(async (params) => params.agentDir !== agentDir);
+      hasAuth.mockImplementation(async (params) => params.agentDir === "/tmp/shared-agent");
       resolveAuth.mockImplementation(async (params) => {
-        if (params.agentDir === agentDir) {
+        if (params.agentDir !== "/tmp/shared-agent") {
           throw new ProviderAuthError(
             "missing-provider-auth",
             "openai",
             "No configured credentials",
           );
         }
-        return { apiKey: "default-key", source: "test", mode: "api-key" };
+        return { apiKey: "shared-key", source: "test", mode: "api-key" };
       });
       const transcribeAudio = vi.fn(async ({ apiKey }: AudioTranscriptionRequest) => ({
         text: apiKey,
@@ -100,12 +100,12 @@ describe("runCapability audio", () => {
       const result = await runAudio({
         cfg: mediaConfig({ models }),
         agentDir,
-        defaultLoginFallback: true,
+        inheritedAuthDir: "/tmp/shared-agent",
         providerRegistry: registry({
           openai: { defaultModels: { audio: "transcription-default" }, transcribeAudio },
         }),
       });
-      expect(result.outputs).toMatchObject([{ text: "default-key" }]);
+      expect(result.outputs).toMatchObject([{ text: "shared-key" }]);
       expect(transcribeAudio).toHaveBeenCalledOnce();
     },
   );

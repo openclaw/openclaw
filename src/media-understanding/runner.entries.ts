@@ -205,7 +205,7 @@ export async function runProviderEntry(params: {
   cache: MediaAttachmentCache;
   agentId?: string;
   agentDir?: string;
-  defaultLoginFallback?: boolean;
+  inheritedAuthDir?: string;
   workspaceDir?: string;
   providerRegistry: Map<string, MediaUnderstandingProvider>;
   assertCurrent?: () => void;
@@ -428,8 +428,8 @@ export async function runProviderEntry(params: {
             }),
         );
       let attempt = await transcribe(params.agentDir);
-      if (!attempt.ok && params.defaultLoginFallback) {
-        attempt = await transcribe(undefined);
+      if (!attempt.ok && params.inheritedAuthDir) {
+        attempt = await transcribe(params.inheritedAuthDir);
       }
       if (!attempt.ok) {
         return attempt;
@@ -442,10 +442,10 @@ export async function runProviderEntry(params: {
       );
       const authParams = { ...params, entry: authEntry, providerId, provider };
       const auth = await resolveProviderExecutionAuth(authParams).catch((error: unknown) => {
-        if (!params.defaultLoginFallback) {
+        if (!params.inheritedAuthDir) {
           throw error;
         }
-        return resolveProviderExecutionAuth({ ...authParams, agentDir: undefined });
+        return resolveProviderExecutionAuth({ ...authParams, agentDir: params.inheritedAuthDir });
       });
       result = await withGuardedFetchRequestAuthority(
         () => {
