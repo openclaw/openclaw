@@ -1,5 +1,6 @@
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import type { ChatPanelReservation } from "../lib/right-dock-width.ts";
+import { parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
 import { buildAgentMainSessionKey } from "../lib/sessions/session-key.ts";
 import { sidebarConversationProjection } from "../pages/chat/sidebar-layout-geometry.ts";
 import { loadSettings } from "./settings.ts";
@@ -18,7 +19,10 @@ export function restoredPanelReservation(basePath: string): ChatPanelReservation
   if (!layout || settings.chatSplitLayout) {
     return null;
   }
-  const conversationWidth = sidebarConversationProjection(layout, undefined);
+  const conversationWidth = sidebarConversationProjection(
+    layout,
+    parseCatalogSessionKey(sessionKey) ? undefined : "desktop",
+  );
   return conversationWidth
     ? { paneWidth: (width) => width, paneKey: "restored", conversationWidth, key: layout }
     : null;
