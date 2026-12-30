@@ -20,7 +20,11 @@ import type {
   MattermostChatTypeKey,
   MattermostReplyToMode,
 } from "../types.js";
-import { createMattermostClient, normalizeMattermostBaseUrl } from "./client.js";
+import {
+  createMattermostClient,
+  normalizeMattermostBaseUrl,
+  type MattermostClient,
+} from "./client.js";
 import type { OpenClawConfig } from "./runtime-api.js";
 
 type MattermostTokenSource = "env" | "config" | "none";
