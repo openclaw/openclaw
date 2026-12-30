@@ -1234,6 +1234,7 @@ it.each([
     messageId: "one",
     reply: true,
   },
+  { label: "keeps an answer before a second pause", text: PAUSED_ANSWER, again: true, reply: true },
   { label: "leaves text before the pause as narration", text: "" },
   {
     label: "ignores a completion marker after the pause",
@@ -1281,6 +1282,9 @@ it.each([
       text: "",
     });
     await onOutputEvent?.({ type: "text_delta", text, messageId });
+    if (testCase.again) {
+      toolsMock.open.mock.calls[0]?.[0].onPause();
+    }
     await onOutputEvent?.({ type: "tool_call", toolCallId: "last", status: lastTool, text: "" });
     await onOutputEvent?.({ type: "text_delta", text: testCase.last ?? "" });
     return { sawOutput: true, terminalStatus: "completed" };

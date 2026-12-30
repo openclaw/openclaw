@@ -778,7 +778,7 @@ export async function runAcpHarnessAttempt(params: {
   let loopback: ToolLoopback | undefined;
   let excludedTools: readonly string[] | undefined;
   let lastToolError: EmbeddedRunAttemptResult["lastToolError"];
-  let textBeforePause: "current" | "fallback" | undefined;
+  let textBeforePause: "current" | "fallback" | "dropped" | undefined;
   let repliedAfterPause = false;
   const closeLoopback = () => {
     const owned = loopback;
@@ -993,7 +993,7 @@ export async function runAcpHarnessAttempt(params: {
         ...(contained && { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS }),
         ...(excludedTools && { excludedTools }),
         onPause: () => {
-          textBeforePause = "current";
+          textBeforePause ??= "current";
         },
       });
       assertActive();
@@ -1975,7 +1975,7 @@ export async function runAcpHarnessAttempt(params: {
                 preToolEmitted = false;
                 if (text.trim()) {
                   if (textBeforePause === "fallback") {
-                    textBeforePause = undefined;
+                    textBeforePause = "dropped";
                   }
                   preToolFallbackText = text;
                   text = "";
@@ -2173,7 +2173,9 @@ export async function runAcpHarnessAttempt(params: {
       if (!text && preToolFallbackText) {
         text = preToolFallbackText;
         pendingNewAssistantStream = false;
-        textBeforePause &&= "current";
+        if (textBeforePause === "fallback") {
+          textBeforePause = "current";
+        }
       }
       if (antigravity) {
         text = stripAgyCompletionMarker(text);
