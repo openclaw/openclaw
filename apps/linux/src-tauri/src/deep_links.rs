@@ -686,7 +686,7 @@ fn saved_registration(
     package: &str,
     launcher: PackageLauncher,
     (xdg, gio): (&str, &str),
-    (installed, portable): (bool, bool),
+    (installed, portable, legacy_profile): (bool, bool, Option<&str>),
     (user_cache, advertises): (&[String], bool),
 ) -> Result<Registration, Box<dyn std::error::Error>> {
     let bare = matches!(launcher, PackageLauncher::DropsUrl).then_some(package);
@@ -791,15 +791,16 @@ fn saved_registration(
             // associations. The first mention wins through the directory
             // containing our launcher, even without a saved default.
             if check_association && name == "mimeapps.list" {
-                let lists = |group: &str| {
+                let lists = |group: &str, id: &str| {
                     entry
                         .string_list(group, mime)
-                        .is_ok_and(|ids| ids.iter().any(|id| id.as_str() == generated))
+                        .is_ok_and(|ids| ids.iter().any(|item| item.as_str() == id))
                 };
                 // GIO can still select a desktop default from a lower
                 // directory. Resolve it before applying a shared removal.
-                removed = lists("Removed Associations");
-                check_association = !removed && !lists("Added Associations");
+                removed = lists("Removed Associations", generated)
+                    || legacy_profile.is_some_and(|id| lists("Removed Associations", id));
+                check_association = !removed && !lists("Added Associations", generated);
             }
             if removed && selected.is_some() {
                 break 'preferences;
@@ -895,15 +896,16 @@ fn saved_registration(
                     continue;
                 }
                 higher_default = true;
-                // An uninstalled package leaves its ID in the user's file.
-                // Keep other results for the remaining preference checks.
-                // A router found only by GIO need not be a saved choice.
+                // An uninstalled package or the old shared Tauri profile
+                // can leave its ID in the user's file. Allow our own index
+                // fallback without assigning a default or repurposing that ID.
                 if !offline_choice
                     && rest.is_empty()
-                    && first.as_str() == package
-                    && !matches!(launcher, PackageLauncher::Other)
+                    && (legacy_profile == Some(first.as_str())
+                        || (first.as_str() == package
+                            && !matches!(launcher, PackageLauncher::Other)))
                 {
-                    others.retain(|id| *id != package);
+                    others.retain(|id| *id != first.as_str());
                     continue;
                 }
                 offline_choice = true;
@@ -1055,6 +1057,45 @@ fn handler_id(binary: &OsStr, profile: Option<&str>) -> String {
 }
 
 #[cfg(target_os = "linux")]
+fn offline_test_profile(path: &Path, binary: &OsStr, product: &str, mime: &str) -> bool {
+    // Tauri used one ID for both builds. Registering the second scheme
+    // prepended it to MimeType but kept the first product's Name.
+    let entry = KeyFile::new();
+    const GROUP: &str = "Desktop Entry";
+    if path.is_symlink()
+        || !path.is_file()
+        || entry
+            .load_from_file(path, KeyFileFlags::KEEP_TRANSLATIONS)
+            .is_err()
+        || entry.groups().len() != 1
+        || !entry.keys(GROUP).is_ok_and(|keys| keys.len() == 6)
+    {
+        return false;
+    }
+    let field = |key: &str| entry.value(GROUP, key).ok();
+    let ordinary = "x-scheme-handler/openclaw";
+    let types = field("MimeType");
+    let name = field("Name");
+    let shared = types.as_deref() == Some(&format!("{mime};{ordinary};"))
+        || types.as_deref() == Some(&format!("{ordinary};{mime};"));
+    field("Type").as_deref() == Some("Application")
+        && field("Terminal").as_deref() == Some("false")
+        && field("NoDisplay").as_deref() == Some("true")
+        && (shared || types.as_deref() == Some(mime))
+        && (name.as_deref() == Some(product) || (shared && name.as_deref() == Some("OpenClaw")))
+        && field("Exec").is_some_and(|exec| {
+            exec.starts_with('"')
+                && desktop_path(&exec).is_some_and(|old| {
+                    (old.file_name() == Some(binary)
+                        || product_image(&old, product)
+                        || release_filename(&old, product).is_some())
+                        && !old.ancestors().any(Path::is_symlink)
+                        && matches!(old.try_exists(), Ok(false))
+                })
+        })
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn register_linux(
     app: &tauri::AppHandle,
     scheme: &str,
@@ -1164,6 +1205,13 @@ pub(crate) fn register_linux(
     let drops_url = matches!(package, PackageLauncher::DropsUrl);
     let prior_order = cached_handlers(&applications, &mime).unwrap_or_default();
     let appimage = app.env().appimage;
+    let legacy_profile = profile.and_then(|_| {
+        let id = handler_id(name, None);
+        let path = applications.join(&id);
+        (offline_test_profile(&path, name, product, &mime)
+            && owns_entry(&id, Some(&path), None).unwrap_or(false))
+        .then_some(id)
+    });
     let action = saved_registration(
         &mime,
         &generated,
@@ -1173,7 +1221,7 @@ pub(crate) fn register_linux(
             default.as_deref().unwrap_or_default(),
             current_id.as_deref().unwrap_or_default(),
         ),
-        (installed, appimage.is_some()),
+        (installed, appimage.is_some(), legacy_profile.as_deref()),
         (&prior_order, advertises),
     )?;
     let mut cached = prior_order.contains(&generated);
@@ -1647,6 +1695,40 @@ mod tests {
             handler_id(binary, Some("aot-test")),
             "openclaw-desktop-aot-test-handler.desktop"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn legacy_test_choice_must_be_an_unmodified_offline_tauri_launcher() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let program = root.join("openclaw-desktop");
+        let launcher = root.join("openclaw-desktop-handler.desktop");
+        let mime = "x-scheme-handler/openclaw-aot";
+        let product = "OpenClaw-Tauri AOT";
+        let inspect = |entry: &str| {
+            std::fs::write(&launcher, entry).unwrap();
+            offline_test_profile(&launcher, program.file_name().unwrap(), product, mime)
+        };
+        let single = format!(
+            "[Desktop Entry]\nType=Application\nName={product}\nExec=\"{}\" %u\nTerminal=false\nMimeType={mime}\nNoDisplay=true\n",
+            program.display()
+        );
+        assert!(inspect(&single));
+        let normal = "x-scheme-handler/openclaw";
+        let shared = single
+            .replace(mime, &format!("{mime};{normal};"))
+            .replace(product, "OpenClaw");
+        assert!(inspect(&shared));
+        assert!(inspect(&single.replace(mime, &format!("{normal};{mime};"))));
+        assert!(!inspect(&single.replace(mime, normal)));
+        assert!(!inspect(&single.replace("openclaw-desktop", "wrapper")));
+        assert!(!inspect(&shared.replace(" %u", " --profile mine %u")));
+        assert!(!inspect(&format!("{shared}TryExec=/missing\n")));
+        assert!(!inspect(&shared.replace(normal, "text/plain")));
+        std::fs::write(&program, "live").unwrap();
+        assert!(!inspect(&single));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(target_os = "linux")]
