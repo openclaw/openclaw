@@ -206,7 +206,6 @@ function stripProviderScopedMemoryDefaults(cfg: OpenClawConfig): OpenClawConfig 
     documentInputType: _documentInputType,
     outputDimensionality: _outputDimensionality,
     local: _local,
-    multimodal: _multimodal,
     ...shared
   } = search;
   return { ...cfg, memory: { ...cfg.memory, search: shared } };
@@ -324,7 +323,10 @@ export function resolveMemorySearchEmbeddingSelection(cfg: OpenClawConfig, agent
 function produceMemorySearchConfig(
   cfg: OpenClawConfig,
   agentId: string,
-  options?: { scopeInheritedCredentialsToDestination?: boolean },
+  options?: {
+    scopeInheritedCredentialsToDestination?: boolean;
+    skipIndexMediaChecks?: boolean;
+  },
 ) {
   const indexConfig = resolveMemorySearchIndexConfig(cfg, agentId);
   if (!indexConfig) {
@@ -424,25 +426,27 @@ function produceMemorySearchConfig(
     ? configuredMultimodal.modalities.filter((modality) => !supportedMedia.includes(modality))
     : [];
   const allowPartial = overrides?.multimodal?.allowPartial ?? defaults?.multimodal?.allowPartial;
-  if (skippedModalities.length && !allowPartial) {
+  const validateIndexMedia = !options?.skipIndexMediaChecks;
+  if (validateIndexMedia && skippedModalities.length && !allowPartial) {
     throw new Error(
       `memory.search.multimodal requires a provider adapter that supports multimodal embeddings for the configured model. Unsupported modalities: ${skippedModalities.join(", ")}.`,
     );
   }
-  if (configuredMediaActive && fallback !== "none") {
+  if (validateIndexMedia && configuredMediaActive && fallback !== "none") {
     throw new Error(
       'memory.search.multimodal does not support memory.search.fallback. Set fallback to "none".',
     );
   }
-  const multimodal = skippedModalities.length
-    ? {
-        ...configuredMultimodal,
-        modalities: configuredMultimodal.modalities.filter(
-          (modality) => !skippedModalities.includes(modality),
-        ),
-        skippedModalities,
-      }
-    : configuredMultimodal;
+  const multimodal =
+    validateIndexMedia && skippedModalities.length
+      ? {
+          ...configuredMultimodal,
+          modalities: configuredMultimodal.modalities.filter(
+            (modality) => !skippedModalities.includes(modality),
+          ),
+          skippedModalities,
+        }
+      : configuredMultimodal;
   return {
     ...indexConfig,
     multimodal,
@@ -516,6 +520,7 @@ export function resolveMemorySearchConfigForProvider(
       : cfg;
   const inheritedModel = produceMemorySearchConfig(memoryConfig, agentId, {
     scopeInheritedCredentialsToDestination: true,
+    skipIndexMediaChecks: true,
   });
   if (!inheritedModel) {
     return null;

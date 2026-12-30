@@ -562,6 +562,38 @@ describe("memory search config", () => {
     });
   });
 
+  it("keeps inherited memory media policy out of provider-only text embeddings", () => {
+    const multimodal = { enabled: true, modalities: ["image"] as const };
+    const cfg = asConfig({
+      memory: {
+        search: {
+          provider: "embedding",
+          model: "bge-m3",
+          outputDimensionality: 4,
+          remote: { baseUrl: "https://agent.example/v1", apiKey: "agent-owner-key" },
+          multimodal: { ...multimodal, allowPartial: false },
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://agent.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "embedding")).toMatchObject({
+      provider: "embedding",
+      model: "bge-m3",
+      outputDimensionality: 4,
+      remote: { baseUrl: "https://agent.example/v1", apiKey: "agent-owner-key" },
+      multimodal: { enabled: true, modalities: ["image"] },
+    });
+  });
+
   it("does not borrow memory credentials when case-distinct provider entries disagree", () => {
     const cfg = asConfig({
       memory: {
