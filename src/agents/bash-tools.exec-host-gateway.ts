@@ -417,13 +417,14 @@ export async function processGatewayAllowlist(
       inspectionSegments.some((segment) => segment.shellBinding === "changed-path"))
   ) {
     const prepared = await prepareBinding(checkExistingGrant);
-    if (!prepared.ok) {
+    if (prepared.ok) {
+      mutableFileBinding = prepared.binding;
+    } else if (!cronStandingGrantEligible || !checkExistingGrant) {
       if (policyRequiresAsk && params.nonInteractiveApproval) {
         return denyHeadlessApproval();
       }
       return deny(prepared.message);
     }
-    mutableFileBinding = prepared.binding;
   }
   // Saved rules and standing grants for a login-shell script were granted before its payload
   // was pinned; they keep running. Only new prompts become one-shot for that script.
@@ -431,7 +432,7 @@ export async function processGatewayAllowlist(
     mutableFileBinding?.operands.some(
       (operand) => operand.kind === "mutable" && (operand.executable || !operand.loginShellPayload),
     ) ?? false;
-  if (cronStandingGrantEligible && !savedGrantRequiresOneShot) {
+  if (cronStandingGrantEligible && mutableFileBinding && !savedGrantRequiresOneShot) {
     let consumeGrant: Awaited<ReturnType<typeof prepareCronStandingGrantConsumption>>;
     try {
       consumeGrant = await prepareCronStandingGrantConsumption(params, cronExecutionSource, {

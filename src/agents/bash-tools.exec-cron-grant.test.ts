@@ -425,6 +425,32 @@ it
   },
 );
 
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+  "requires fresh approval for a fixed cron script with expanded data arguments",
+  async () => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
+    const payload = "sh ./report.sh *.csv >report.log";
+    const command = `/bin/bash -lc '${payload}'`;
+    const script = path.join(workdir, "report.sh");
+    fs.writeFileSync(script, "echo report\n");
+    allowlistSegment.argv = ["/bin/bash", "-lc", payload];
+    await prepareCronRun(false);
+    approvalDecisionMock.mockResolvedValue("allow-once");
+    const result = await runCron(command);
+    expectApproved(result);
+    expect(approvalDecisionMock).toHaveBeenCalledOnce();
+    fs.writeFileSync(script, "echo changed\n");
+    await expect(result.revalidateBeforeExecution?.()).resolves.toMatchObject({
+      details: { status: "failed" },
+      content: [
+        expect.objectContaining({ text: expect.stringContaining("script operand changed") }),
+      ],
+    });
+    expect(await readGrantUseCounts()).toEqual([]);
+  },
+);
+
 it.each(["pre-scratch", "11.10 scratch", "11.10 explicit env"] as const)(
   "uses a %s standing grant through the exec tool without prompting",
   async (binding) => {

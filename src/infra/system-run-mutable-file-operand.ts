@@ -61,6 +61,18 @@ const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "
 
 const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
+const NODE_DIAGNOSTIC_VALUE_OPTIONS = new Set([
+  "--diagnostic-dir",
+  "--disable-warning",
+  "--redirect-warnings",
+  "--report-dir",
+  "--report-directory",
+  "--report-filename",
+  "--report-signal",
+  "--trace-event-categories",
+  "--trace-event-file-pattern",
+  "--trace-require-module",
+]);
 const NODE_DIAGNOSTIC_FLAGS = new Set([
   "--trace-events-enabled",
   ...[
@@ -839,8 +851,16 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       const { argv, baseIndex } = unwrapped;
       let index = 1;
       let next = argv[index] ?? "";
-      while (next.startsWith("--") && NODE_DIAGNOSTIC_FLAGS.has(next.replaceAll("_", "-"))) {
-        index++;
+      while (next.startsWith("--")) {
+        const option = parseInlineOptionToken(next);
+        const name = option.name.replaceAll("_", "-");
+        if (NODE_DIAGNOSTIC_VALUE_OPTIONS.has(name)) {
+          index += option.hasInlineValue ? 1 : 2;
+        } else if (!option.hasInlineValue && NODE_DIAGNOSTIC_FLAGS.has(name)) {
+          index++;
+        } else {
+          break;
+        }
         next = argv[index] ?? "";
       }
       if (index === argv.length - 1 && INTERPRETER_INFO_FLAGS.has(next)) {

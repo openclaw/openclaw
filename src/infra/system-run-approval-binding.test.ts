@@ -1194,6 +1194,14 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
           ["bash -lc 'node --enable-source-maps ./report.js ./input.txt >report.log'", "report.js"],
           [
+            "bash -lc 'node --trace-event-categories node ./report.js ./input.txt >report.log'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --trace-event-file-pattern trace.json --trace-event-categories=node -- ./report.js input.txt >out'",
+            "report.js",
+          ],
+          [
             "bash -lc 'node --trace-uncaught --no-trace-warnings ./report input.txt >out'",
             "report.js",
           ],
