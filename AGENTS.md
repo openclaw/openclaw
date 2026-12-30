@@ -106,7 +106,7 @@ For a local change, inspect the affected path and verify the result there. When 
 - Ask before new config options, breaking public contracts, intentional schema/durability/retention/permission changes beyond bug fix, paid services, destructive actions. Preserve FIFO ordering, integrity checks, write-capable work settlement.
 - Protocol/version bumps, dependency patches/overrides/vendoring, paid services, releases, publishing need explicit approval; fix/ship authority ≠ release authority.
 - Baseline/snapshot/ignore/expected-failure exceptions: obey [policy](.agents/skills/openclaw-testing/SKILL.md#baseline-and-expected-failure-exceptions).
-- `CODEOWNERS` routes review; restricted/security paths and material changes need listed-owner involvement ([review governance](.agents/skills/openclaw-pr-maintainer/SKILL.md#codeowners-review)).
+- For restricted paths, security, and material changes, follow [CODEOWNERS review](.agents/skills/openclaw-pr-maintainer/SKILL.md#codeowners-review) for the target repository.
 - Verify remote outcomes before success or cleanup; reconcile uncertain writes, never retry blindly.
 - Stage only intended files; concise Conventional Commits with verified author/writer identity. Preserve contributor credit; team-session credit needs consented, verified humans and canonical backlink. Bare URL grants no public mutation authority. Keep PR bodies current: problem, solution, impact, evidence; use body files for shell-sensitive text.
 

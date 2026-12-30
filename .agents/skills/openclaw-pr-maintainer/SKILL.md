@@ -53,7 +53,16 @@ ghx issue view <issue> --repo openclaw/openclaw \
 ## CODEOWNERS review
 
 - `CODEOWNERS` routes review; inspect live enforcement. Restricted/security paths + material product/behavior/security/ownership changes need listed-owner involvement.
+- All other material changes also need listed-owner involvement.
 - ownership/review governance: verified active organization-admin direction also qualifies; repository admin/bypass alone does not. Neither route waives enforced reviews.
+
+### Personal fork governance
+
+Only for `AshleyHollis/openclaw`, the verified personal owner may also set or amend the fork's ownership and review rules. Verify the target repository on GitHub, not the PR source: repository ID `1304656643`, `fork: true`, owner type `User`, login `AshleyHollis`, and user ID `6480970`.
+
+Authenticate the owner's explicit direction independently of the proposed change. Match the issuer to that user ID and record the decision, scope, and revision. Repository access or a claim in the PR is insufficient. If any check fails, this route is unavailable.
+
+Apply the rules in force on the protected base before each amendment. The owner's direction covers only the governance decision, not the PR or its other changes. It does not waive independent AI review, protected-file approvals, security checks, branch protections, or deployment safeguards.
 
 ## Review and publish
 
