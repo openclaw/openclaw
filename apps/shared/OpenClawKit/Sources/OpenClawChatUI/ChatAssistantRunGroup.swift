@@ -228,13 +228,14 @@ struct ChatAssistantRunFrame<Content: View>: View {
     let showsAssistantAvatar: Bool
     var joinsAbove = false
     var joinsBelow = false
+    var hidesIcon = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         #if os(iOS)
         HStack(alignment: .top, spacing: 8) {
             if self.showsAssistantAvatar {
-                if self.joinsAbove {
+                if self.joinsAbove || self.hidesIcon {
                     ChatAssistantAvatar()
                         .hidden()
                         .frame(height: 0)

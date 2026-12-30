@@ -1091,11 +1091,12 @@ extension OpenClawChatView {
         let bottom = spacing.bottom(cell)
         let working = cell.id == .live && self.showsWorkingIndicator
         return Group {
-            if cell.group.runID != nil {
+            if cell.group.runID != nil || cell.isTurnLine {
                 ChatAssistantRunFrame(
                     showsAssistantAvatar: self.showsAssistantAvatars,
                     joinsAbove: cell.joinsAbove,
-                    joinsBelow: cell.joinsBelow)
+                    joinsBelow: cell.joinsBelow,
+                    hidesIcon: cell.isTurnLine)
                 {
                     ChatTranscriptCellContent(chat: self, cell: cell, transcript: transcript, inputs: inputs)
                         .background(ChatReadingContentMarker())
@@ -1337,7 +1338,11 @@ extension OpenClawChatView {
         #if os(iOS)
         if let messageID = msg.inlinePreviewID {
             let request = ChatFullMessageReaderRequest(viewModel: self.viewModel, messageID: messageID)
-            ChatInlineMessageReader(preview: msg, request: request) { message in
+            ChatInlineMessageReader(
+                preview: msg,
+                request: request,
+                shownReply: self.viewModel.shownReply(for: msg))
+            { message in
                 ChatTranscriptMessageRow(
                     chat: self, message: message, metadata: metadata, inputs: inputs, showsActions: showsActions)
             }
