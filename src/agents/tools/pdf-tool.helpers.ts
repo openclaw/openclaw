@@ -68,10 +68,6 @@ export function parsePageRange(
   return { pages, truncated: false };
 }
 
-export function renderPdfOutputLimitNotice(native: boolean): string {
-  return `[Partial answer: the model reached its output limit. Ask for fewer pages at a time in \`${native ? "prompt" : "pages"}\`.]`;
-}
-
 const CODEX_PDF_INSTRUCTIONS =
   "Analyze the provided PDF content and answer the user's request accurately.";
 

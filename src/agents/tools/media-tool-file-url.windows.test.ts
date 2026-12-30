@@ -63,10 +63,7 @@ describe.runIf(process.platform === "win32")("host-local media tool file URLs", 
         await fs.writeFile(imagePath, ONE_PIXEL_PNG);
         await fs.writeFile(pdfPath, FAKE_PDF_MEDIA.buffer);
         await stubPdfToolInfra({ mockLoad: false });
-        vi.spyOn(pdfNativeProviders, "anthropicAnalyzePdf").mockResolvedValue({
-          text: "native summary",
-          outputLimited: false,
-        });
+        vi.spyOn(pdfNativeProviders, "anthropicAnalyzePdf").mockResolvedValue("native summary");
 
         const config: OpenClawConfig = {
           agents: {

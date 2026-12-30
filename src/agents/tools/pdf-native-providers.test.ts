@@ -11,6 +11,9 @@ vi.mock("../../plugins/provider-runtime.js", () => ({
     params.context?.baseUrl ? { baseUrl: params.context.baseUrl } : undefined,
 }));
 
+const CUT_ANSWER =
+  "[Partial answer: the model reached its output limit. Put the next page range in `prompt` and omit `pages`.]\ncut";
+
 type AnalyzeParams = Parameters<typeof pdfNativeProviders.anthropicAnalyzePdf>[0];
 function makeAnthropicAnalyzeParams(overrides: Partial<AnalyzeParams> = {}) {
   return {
@@ -106,7 +109,7 @@ it.each(["Anthropic", "Gemini"])(
         : {}),
       signal: parent.signal,
     });
-    expect(result.text).toBe(anthropic ? "Analysis of PDF" : "Gemini PDF analysis");
+    expect(result).toBe(anthropic ? "Analysis of PDF" : "Gemini PDF analysis");
     const [url, opts] = expectReleasedRequest(fetchMock, parent, abortedAtFetch);
     expect(opts.headers.get(anthropic ? "x-api-key" : "x-goog-api-key")).toBe("test-key");
     const body = JSON.parse(opts.body);
@@ -252,7 +255,7 @@ it.each([
     ...(allow === undefined ? {} : { requestConfig: { request: { allowPrivateNetwork: allow } } }),
   });
   if (allow) {
-    await expect(request).resolves.toMatchObject({ text: "ok" });
+    await expect(request).resolves.toBe("ok");
   } else {
     await expect(request).rejects.toThrow(/private|SSRF|blocked/i);
   }
@@ -283,21 +286,12 @@ it.each([
         content: [{ type: "text", text: " first " }, null, { type: "text", text: "second " }],
         stop_reason: "end_turn",
       }),
-    { text: "first second", outputLimited: false },
+    { text: "first second" },
   ],
   [
     analyzeAnthropic,
     () => Response.json({ content: [{ type: "text", text: "cut" }], stop_reason: "max_tokens" }),
-    { text: "cut", outputLimited: true },
-  ],
-  [
-    analyzeAnthropic,
-    () =>
-      Response.json({
-        content: [{ type: "text", text: "cut" }],
-        stop_reason: "model_context_window_exceeded",
-      }),
-    { text: "cut", outputLimited: true },
+    { text: CUT_ANSWER },
   ],
   [
     analyzeGemini,
@@ -326,7 +320,7 @@ it.each([
           { content: { parts: [{ text: "ignored candidate" }] } },
         ],
       }),
-    { text: "first second", outputLimited: false },
+    { text: "first second" },
   ],
   [
     analyzeGemini,
@@ -334,7 +328,7 @@ it.each([
       Response.json({
         candidates: [{ content: { parts: [{ text: "cut" }] }, finishReason: "MAX_TOKENS" }],
       }),
-    { text: "cut", outputLimited: true },
+    { text: CUT_ANSWER },
   ],
 ] as const)(
   "handles successful response text and invalid payloads: %s / %s / %j",
@@ -344,7 +338,7 @@ it.each([
     if ("error" in expected) {
       await expect(result).rejects.toThrow(expected.error);
     } else {
-      await expect(result).resolves.toEqual(expected);
+      await expect(result).resolves.toBe(expected.text);
     }
   },
 );

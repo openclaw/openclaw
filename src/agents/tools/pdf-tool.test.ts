@@ -76,9 +76,7 @@ async function native(options: Options = {}, mockLoad = true) {
     input: ["text", "document"],
     mockLoad,
   });
-  const analyze = vi
-    .spyOn(pdfNative, "anthropicAnalyzePdf")
-    .mockResolvedValue({ text: "native summary", outputLimited: false });
+  const analyze = vi.spyOn(pdfNative, "anthropicAnalyzePdf").mockResolvedValue("native summary");
   return { ...infra, analyze, pdf: tool(options) };
 }
 async function extraction(api = "openai-responses", config = pdfConfig(OPENAI)) {
@@ -281,25 +279,19 @@ it("keeps partial-document notices in PDF order", async () => {
   );
 });
 
-it("tells the caller how to continue when the output limit cut the answer", async () => {
-  const cut =
-    "[Partial answer: the model reached its output limit. Ask for fewer pages at a time in";
-  const extracted = await extraction();
-  extracted.extract.mockResolvedValue({
+it("tells the caller to ask for fewer pages when the output limit cut the answer", async () => {
+  const { extract, pdf } = await extraction();
+  extract.mockResolvedValue({
     text: "Extracted content",
     images: [],
     metadata: { textTruncated: true, imagesTruncated: false },
   });
   completeMock.mockResolvedValue({ ...summary("Paragraph 80"), stopReason: "length" });
-  const args = { pdf: "/tmp/doc.pdf", prompt: "transcribe" };
-  expect((await extracted.pdf.execute("pdf", args)).content).toEqual(
-    textContent(`[Partial document: text truncated.]\n${cut} \`pages\`.]\nParagraph 80`),
-  );
-
-  const { pdf, analyze } = await native();
-  analyze.mockResolvedValue({ text: "Paragraph 80", outputLimited: true });
-  expect((await pdf.execute("pdf", args)).content).toEqual(
-    textContent(`${cut} \`prompt\`.]\nParagraph 80`),
+  const result = await pdf.execute("pdf", { pdf: "/tmp/doc.pdf", prompt: "transcribe" });
+  expect(result.content).toEqual(
+    textContent(
+      "[Partial document: text truncated.]\n[Partial answer: the model reached its output limit. Ask for fewer pages at a time in `pages`.]\nParagraph 80",
+    ),
   );
 });
 
@@ -539,7 +531,7 @@ it("uses the committed runtime generation for native PDF model selection", async
   } as never);
   const analyze = vi
     .spyOn(pdfNative, "geminiAnalyzePdf")
-    .mockResolvedValue({ text: "committed native summary", outputLimited: false });
+    .mockResolvedValue("committed native summary");
   const pdf = tool({ workspaceDir: path.join(agentDir, "requested-workspace") });
   const result = await withWork(() =>
     pdf.execute("pdf", { pdf: "/tmp/doc.pdf", prompt: "summarize" }),
