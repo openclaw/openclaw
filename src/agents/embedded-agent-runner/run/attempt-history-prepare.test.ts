@@ -458,6 +458,10 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
       sessionKey: "agent:main:fork-1",
       sandboxSessionKey: "agent:main:main",
       sessionPersistence: "detached",
+      config: {
+        ...fixture.input.attempt.config,
+        agents: { defaults: { contextHandoff: { windowShare: 0.08 } } },
+      },
       ...fork,
     });
     fixture.input.prepared.sessionRuntime.agentSession.compactionEnabled =
@@ -651,6 +655,10 @@ it.each([
       userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
       contextTokenBudget: 64_000,
       onAgentEvent,
+      config: {
+        ...fixture.input.attempt.config,
+        agents: { defaults: { contextHandoff: { windowShare: 0.08 } } },
+      },
     });
     Object.assign(fixture.input.prepared.sessionRuntime, {
       sessionManager: SessionManager.inMemory("/tmp/s11-hierarchy"),
@@ -1455,12 +1463,14 @@ it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async
     return { sent: fixture.agent.state.messages, handoffRecord: result.handoffRecord };
   };
 
-  const defaultRun = await runCase();
-  expect(defaultRun.handoffRecord?.omitted).toBeGreaterThan(0);
-  expect(JSON.stringify(defaultRun.sent[0])).toContain("[OpenClaw context handoff]");
+  const limitedRun = await runCase({ maxBytes: "48kb" });
+  expect(limitedRun.handoffRecord?.omitted).toBeGreaterThan(0);
+  expect(JSON.stringify(limitedRun.sent[0])).toContain("[OpenClaw context handoff]");
 
-  const raisedRun = await runCase({ maxBytes: "256kb" });
-  expect(raisedRun.handoffRecord).toBeUndefined();
-  expect(JSON.stringify(raisedRun.sent)).not.toContain("[OpenClaw context handoff]");
-  expect(raisedRun.sent.length).toBe(9);
+  for (const limits of [undefined, { maxBytes: "256kb" }]) {
+    const wholeRun = await runCase(limits);
+    expect(wholeRun.handoffRecord).toBeUndefined();
+    expect(JSON.stringify(wholeRun.sent)).not.toContain("[OpenClaw context handoff]");
+    expect(wholeRun.sent.length).toBe(9);
+  }
 });
