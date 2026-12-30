@@ -17,7 +17,6 @@ import type { InternalChannelThreadingToolContext } from "../../channels/threadi
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
-import { stripTargetProviderPrefix } from "./channel-target-prefix.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
@@ -166,12 +165,20 @@ function sharesCurrentConversation(
   toolContext: ChannelThreadingToolContext | undefined,
 ): boolean {
   const toBase = (value: string) =>
-    normalizeTarget(
-      channel,
-      resolveBaseConversationId(channel, stripTargetProviderPrefix(value, channel)),
-    );
+    resolveBaseConversationId(channel, normalizeTarget(channel, value) ?? value);
   return [toolContext?.currentChannelId, toolContext?.currentMessagingTarget].some(
-    (current) => current?.trim() && toBase(current) === toBase(target),
+    (current) =>
+      current?.trim() &&
+      matchesCurrentTarget({
+        channel,
+        target: toBase(target),
+        toolContext: {
+          ...toolContext,
+          currentChannelId: toBase(current),
+          currentMessagingTarget: undefined,
+        },
+        matchesToolContextTarget: getChannelPlugin(channel)?.threading?.matchesToolContextTarget,
+      }),
   );
 }
 

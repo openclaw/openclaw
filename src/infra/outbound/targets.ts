@@ -575,10 +575,13 @@ export function inferRoutingChatType(channel: string, to: string): InferredRouti
       address = stripTargetProviderPrefix(previous, ...providers);
     } while (address !== previous);
     const chatType = inferChatTypeFromTarget({ channel, to: address });
-    const recognized =
-      messaging?.targetResolver?.looksLikeId?.(address, messaging.normalizeTarget?.(address)) ===
-      true;
-    return { chatType, confirmed: chatType === "direct" && recognized };
+    const recipient = messaging?.normalizeTarget?.(address);
+    const confirmed =
+      chatType === "direct" &&
+      recipient !== undefined &&
+      inferChatTypeFromTarget({ channel, to: recipient }) === "direct" &&
+      messaging?.targetResolver?.looksLikeId?.(address, recipient) === true;
+    return { chatType, confirmed };
   } catch {
     return { confirmed: false };
   }
