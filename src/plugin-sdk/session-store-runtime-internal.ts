@@ -1,4 +1,6 @@
+import type { RecordInboundSessionMetaParams } from "../config/sessions/runtime-types.js";
 import type { SessionAccessScope } from "../config/sessions/session-accessor.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import {
   projectPublicForkSource,
   projectPublicSessionEntry,
@@ -27,9 +29,18 @@ export type SessionStoreEntrySummary = {
 };
 
 export async function getSessionEntryAsync(
-  params: SessionStoreReadParams,
+  params: SessionStoreReadParams & {
+    expectedOccurrence?: RecordInboundSessionMetaParams["expectedOccurrence"];
+  },
 ): Promise<SessionEntry | undefined> {
   const entry = await readSessionEntryReadOnlyInWorker(toSessionAccessScope(params));
+  if (
+    entry &&
+    params.expectedOccurrence &&
+    !isSameSessionOccurrence(entry, params.expectedOccurrence)
+  ) {
+    return undefined;
+  }
   return entry ? structuredClone(projectPluginSessionEntry(entry)) : undefined;
 }
 

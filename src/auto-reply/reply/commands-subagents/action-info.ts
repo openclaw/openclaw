@@ -8,7 +8,10 @@ import {
   isSameSubagentRunOwner,
 } from "../../../agents/subagents/registry/subagent-run-generation.js";
 import { hasSubagentRunEnded } from "../../../agents/subagents/registry/subagent-run-liveness.js";
-import { resolveSubagentDisplayStatus } from "../../../agents/subagents/registry/subagent-session-metrics.js";
+import {
+  resolveSubagentCollectorCompletion,
+  resolveSubagentDisplayStatus,
+} from "../../../agents/subagents/registry/subagent-session-metrics.js";
 import { withSubagentSessionEntry } from "../../../agents/subagents/registry/subagent-session-reconciliation.js";
 import { formatDurationCompact } from "../../../infra/format-time/format-duration.js";
 import { formatTimeAgo } from "../../../infra/format-time/format-relative.ts";
@@ -72,13 +75,24 @@ export async function handleSubagentsInfoAction(
               (run.execution.endedAt ?? Date.now()) - run.execution.startedAt,
             ) ?? "n/a")
           : "n/a";
-      const ended = subagentWorkerOutcomeStatus(run.endedReason, run.execution.outcome);
+      const completion = resolveSubagentCollectorCompletion(run);
+      const ended = completion
+        ? completion.status === "done"
+          ? "ok"
+          : completion.status === "failed"
+            ? "error"
+            : completion.status
+        : subagentWorkerOutcomeStatus(run.endedReason, run.execution.outcome);
       const outcomeError =
         ended === "killed"
           ? ""
-          : sanitizeRunStatusText(run.execution.outcome?.error, { errorContext: true });
+          : sanitizeRunStatusText(
+              run.execution.outcome?.error ??
+                (completion?.status === "failed" ? completion.schemaError : undefined),
+              { errorContext: true },
+            );
       const outcome =
-        run.execution.outcome || run.endedReason
+        completion || run.execution.outcome || run.endedReason
           ? `${ended}${outcomeError ? ` (${outcomeError})` : ""}`
           : "n/a";
       const taskText = sanitizeRunStatusText(run.task) || "n/a";
