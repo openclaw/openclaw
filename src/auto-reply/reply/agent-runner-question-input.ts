@@ -81,6 +81,7 @@ export async function runReplyQuestionInput(
         })
       : undefined;
   let consumed = false;
+  let retryGuidance = "";
   try {
     if (injection && !(await injection.admit())) {
       const source = followupRun.controllerInput;
@@ -96,8 +97,9 @@ export async function runReplyQuestionInput(
         caller,
         assertSourceCurrent,
         sourceRecorder: followupRun.userTurnTranscriptRecorder,
-        onAnswerProcessed: () => {
+        onAnswerProcessed: (guidance = "") => {
           consumed = true;
+          retryGuidance = guidance;
           injection?.accepted(true);
           if (state) {
             state.questionInputHandled = true;
@@ -141,7 +143,7 @@ export async function runReplyQuestionInput(
               detail
                 ? `The answer was not accepted: ${detail}.`
                 : "The answer was not accepted because a question is still unanswered."
-            } The question is still open, so reply again and answer every question, starting each line with its label or question id.`,
+            } The question is still open. ${retryGuidance}`,
             isError: true,
           }),
         };

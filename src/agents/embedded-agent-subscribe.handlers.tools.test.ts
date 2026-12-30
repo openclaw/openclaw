@@ -436,7 +436,7 @@ describe("handleToolExecutionStart read path checks", () => {
           options: [{ label: "EU" }, { label: "US" }],
         },
       ],
-      hint: 'Start each line with its label, such as "Question 1:". Use a declared option where choices are fixed.',
+      hint: "Use a declared option where choices are fixed. Reply with one line per question, such as:\nQuestion 1: 1\nQuestion 2: 1",
     },
     {
       name: "multi-select",

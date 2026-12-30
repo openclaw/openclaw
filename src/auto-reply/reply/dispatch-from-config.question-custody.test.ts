@@ -357,7 +357,9 @@ describe("question custody", () => {
           "question-response-rejected",
         );
         expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
-          expect.objectContaining({ text: expect.stringContaining("still open") }),
+          expect.objectContaining({
+            text: "The answer was not accepted: question 'budget' requires an answer. The question is still open. Use a declared option where choices are fixed. Reply with one line per question, such as:\nQuestion 1: your answer\nQuestion 2: your answer",
+          }),
         );
         await expectPendingQuestionAnswerClaimable(fixture.operation.key, true);
         expect(broker.get({ id: questionId }).question).toMatchObject({ status: "pending" });
@@ -396,6 +398,43 @@ describe("question custody", () => {
         question.dispose();
         broker.stop();
         await resumed;
+        fixture.operation.complete();
+      }
+    });
+
+    it("tells how to answer a rejected single fixed-choice question", async () => {
+      const fixture = createQuestionDispatch("fixed-choice");
+      const question = fixture.register({
+        questionId: "ask_fixed_choice",
+        questions: [
+          {
+            id: "calendar",
+            header: "Calendar",
+            question: "Which one?",
+            options: [{ label: "Work" }, { label: "Home" }],
+          },
+        ],
+        answer: Promise.resolve({ status: "pending" }),
+        gatewayCall: {
+          version: 2,
+          call: async () => {
+            throw new GatewayClientRequestError({
+              code: "INVALID_REQUEST",
+              message: "question 'calendar' requires an answer",
+              details: { reason: "QUESTION_INVALID_ANSWER" },
+            });
+          },
+        },
+      });
+      try {
+        await fixture.dispatch();
+        expect(fixture.dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            text: "The answer was not accepted: question 'calendar' requires an answer. The question is still open. Reply with the number or option text.",
+          }),
+        );
+      } finally {
+        question.dispose();
         fixture.operation.complete();
       }
     });

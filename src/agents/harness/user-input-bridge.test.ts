@@ -97,13 +97,40 @@ describe.each([
       expected: { first: ["1."], second: ["2."] },
     },
     {
-      name: "keeps options starting with a number",
+      name: "keeps exact options and values starting with a number",
       questions: [
-        question("data", "Data", ["1. Keep", "2. Drop"]),
+        {
+          ...question("data", "Data"),
+          options: [
+            { label: "Keep", value: "1. keep" },
+            { label: "Drop", value: "2. drop" },
+          ],
+        },
         question("logs", "Logs", ["1. Drop", "2. Keep"]),
       ],
-      reply: "2. Drop\n1. Drop",
-      expected: { data: ["2. Drop"], logs: ["1. Drop"] },
+      reply: "2. drop\n\n1. Drop",
+      expected: { data: ["2. drop"], logs: ["1. Drop"] },
+    },
+    {
+      name: "asks again when only one line is an exact option",
+      questions: [question("first", "First", ["1.", "A"]), question("second", "Second", ["B"])],
+      reply: "1.\n2. B",
+      expected: { first: [], second: [] },
+    },
+    {
+      name: "asks again for exact options under the wrong question",
+      questions: [question("first", "First", ["1. A"]), question("second", "Second", ["2. B"])],
+      reply: "2. B\n1. A",
+      expected: { first: [], second: [] },
+    },
+    {
+      name: "asks again for bare numbers under a numbered header",
+      questions: [
+        question("ruling", "1. Ruling", ["Deny", "Allow"]),
+        question("authorization", "Authorize", ["Approved", "Deferred"]),
+      ],
+      reply: "2. Approved\n1. Deny",
+      expected: unanswered,
     },
     {
       name: "binds labels before options starting with a number",
@@ -113,12 +140,6 @@ describe.each([
       ],
       reply: "Question 2: 1. Drop\nQuestion 1: 2. Drop",
       expected: { data: ["2. Drop"], logs: ["1. Drop"] },
-    },
-    {
-      name: "keeps headers starting with a number",
-      questions: [question("region", "1. Region"), question("mode", "2. Mode")],
-      reply: "2. Mode: Fast\n1. Region: East",
-      expected: { region: ["East"], mode: ["Fast"] },
     },
     {
       name: "keeps values that look like labels",
@@ -184,10 +205,15 @@ describe.each([
       question("second", second, ["Yes", "No"]),
     ];
     const text = promptText(questions);
-    const labels = text.split("\n").flatMap((line) => line.match(/^([^:"]+ \d+): /)?.[1] ?? []);
+    const example = text.split("such as:\n")[1] ?? "";
+    const labels = example.split("\n").map((line) => line.replace(/: 1$/, ""));
 
-    expect(labels).toHaveLength(2);
-    expect(text).toContain(`Start each line with its label, such as "${labels[0]}:".`);
+    expect(text).toContain(`${labels[0]}: ${first}\n`);
+    expect(text).toContain(`${labels[1]}: ${second}\n`);
+    expect(buildAnswers(questions, example).answers).toEqual({
+      first: { answers: ["Yes"] },
+      second: { answers: ["Yes"] },
+    });
     expect(buildAnswers(questions, `${labels.toReversed().join(": Yes\n")}: No`).answers).toEqual({
       first: { answers: ["No"] },
       second: { answers: ["Yes"] },

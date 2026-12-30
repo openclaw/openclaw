@@ -237,10 +237,18 @@ export function buildAgentHarnessQuestionPromptPayload(params: {
   });
 }
 
-function questionReplyGuidance(questions: readonly AgentHarnessUserInputQuestion[]): string {
+export function questionReplyGuidance(questions: readonly AgentHarnessUserInputQuestion[]): string {
   if (questions.length !== 1) {
     const labelWord = questionLabelWord(questions);
-    return `${labelWord ? `Start each line with its label, such as "${labelWord} 1:".` : "Reply by number or question id."} Use a declared option where choices are fixed.`;
+    return labelWord
+      ? [
+          "Use a declared option where choices are fixed. Reply with one line per question, such as:",
+          ...questions.map(
+            ({ options }, index) =>
+              `${labelWord} ${index + 1}: ${options?.length ? "1" : "your answer"}`,
+          ),
+        ].join("\n")
+      : "Reply by number or question id. Use a declared option where choices are fixed.";
   }
   const [question] = questions;
   if (!question || (question.options?.length ?? 0) === 0) {
@@ -364,15 +372,19 @@ function readLabeledReply(
   if (!labelWord || questions.length < 2) {
     return undefined;
   }
-  const label = new RegExp(`^\\s*${labelWord} (\\d+)[:.]\\s*(.*?)\\s*$`, "i");
-  const bareNumber = /^\s*\d+\.(?:\s|$)/;
-  const lines = inputText.split(/\r?\n/).filter((line) => line.trim());
+  const label = new RegExp(`^${labelWord} (\\d+)[:.]\\s*(.*)$`, "i");
+  const lines = inputText.split(/\r?\n/).flatMap((line) => line.trim() || []);
   const labels = lines.map((line) => line.match(label));
-  const hasOnlyBareNumbers =
-    lines.every((line) => bareNumber.test(line)) &&
-    !authoredTexts(questions).some((text) => bareNumber.test(text));
-  if (!hasOnlyBareNumbers && !labels.some(Boolean)) {
-    return undefined;
+  if (!labels.some(Boolean)) {
+    if (!lines.every((line) => /^\d+\.(?:\s|$)/.test(line))) {
+      return undefined;
+    }
+    const areExactOptions = lines.every((line, index) =>
+      questions[index]?.options?.some(({ label: name, value }) => line === name || line === value),
+    );
+    return questions.map((question, index) =>
+      areExactOptions && lines[index] ? readAnswer(lines[index], question) : [],
+    );
   }
   const isClear = labels.every((match) => match && questions[Number(match[1]) - 1]);
   return questions.map((question, index) => {
