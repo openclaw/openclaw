@@ -1,5 +1,6 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { ProviderReviewAcknowledgment } from "../../sessions/provider-review.js";
+import { readChatSendSessionAdoption } from "../chat-send-session-adoption.js";
 import { isHumanAddressedChatMessage } from "./chat-human-mentions.js";
 import { respondChatSendAdmissionError } from "./chat-send-admission-errors.js";
 import { admitChatSend } from "./chat-send-admission.js";
@@ -10,6 +11,7 @@ import {
   normalizeChatSendRequest,
   type NormalizedChatSendRequest,
 } from "./chat-send-request.js";
+import { assertAdoptedChatSendSessionSettings } from "./chat-send-session-settings.js";
 import {
   prepareChatSendNativeRuntimeRestriction,
   prepareChatSendSession,
@@ -69,8 +71,25 @@ export async function prepareAndAdmitChatSend(
     );
     return undefined;
   }
+  const { p } = normalizedRequest.value;
+  const beforeAdmission = readChatSendSessionAdoption(
+    sessionMutationAuthorization,
+  )?.beforeAdmission;
+  const checkSettings = (
+    entry: Parameters<typeof assertAdoptedChatSendSessionSettings>[0]["entry"],
+  ) =>
+    assertAdoptedChatSendSessionSettings({
+      admitted: undefined,
+      entry,
+      expectedPermissionMode: p.expectedPermissionMode,
+      expectedToolOverrides: p.expectedToolOverrides,
+    });
   if (normalization instanceof Promise || normalizedRequest.value.goalContinuation) {
     try {
+      const adoption = beforeAdmission?.(checkSettings);
+      if (adoption) {
+        await adoption;
+      }
       assertCurrent?.();
     } catch (error) {
       respondChatSendAdmissionError(error, respond);
@@ -84,13 +103,26 @@ export async function prepareAndAdmitChatSend(
       return undefined;
     }
   }
-  const loadedSession = await prepareChatSendSession({
-    request: normalizedRequest.value,
-    context,
-    client,
-    assertCurrent,
-    diagnostics,
-  });
+  const loadSession = () =>
+    prepareChatSendSession({
+      request: normalizedRequest.value,
+      context,
+      client,
+      assertCurrent,
+      diagnostics,
+    });
+  let loadedSession = await loadSession();
+  if (loadedSession.ok) {
+    const adoption = beforeAdmission?.(checkSettings);
+    if (adoption) {
+      await adoption;
+      assertCurrent?.();
+      // Rebuild policy inputs from the adopted session, not the old absent snapshot.
+      if (!loadedSession.value.entry) {
+        loadedSession = await loadSession();
+      }
+    }
+  }
   if (!loadedSession.ok) {
     respond(
       false,

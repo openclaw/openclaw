@@ -6,11 +6,13 @@ type AdoptedSessionEntryAssertion = (
 
 export type CreatedChatTargetAdoption = (assertAdoptedEntry: AdoptedSessionEntryAssertion) => void;
 
-export type ChatSendSessionAdoption = (target: {
+export type ChatSendSessionAdoption = ((target: {
   sessionKey: string;
   agentId: string;
   assertAdoptedEntry: AdoptedSessionEntryAssertion;
-}) => Promise<void>;
+}) => Promise<void>) & {
+  beforeAdmission?: (assertAdoptedEntry: AdoptedSessionEntryAssertion) => Promise<void> | undefined;
+};
 
 const chatSendSessionAdoption = Symbol("openclaw.gateway.chatSendSessionAdoption");
 
