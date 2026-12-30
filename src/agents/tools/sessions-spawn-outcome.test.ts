@@ -171,22 +171,45 @@ describe("sessions_spawn terminal effects", () => {
     observeRecoveredSpawn(snapshotToolSearchTargetTranscriptResult(result), false);
   });
 
+  const aged = { ...parent, taskId: "aged-out" };
+  const missing = "could not verify";
+  const untracked = "cannot safely track this continuation";
+  const refusals = [
+    { reason: "spent", error: "maxLaunchesPerTask (1/1)" },
+    { reason: "full history", error: "older launches can still replay" },
+    { reason: "saved denial", error: untracked, origin: null },
+    { reason: "aged budget", error: missing, origin: aged, pruned: true as const },
+  ];
+  const readOnly = [
+    {
+      reason: "untracked history",
+      error: untracked,
+      origin: aged,
+      pruned: "untracked-turn" as const,
+    },
+    { reason: "replaced session", error: missing, origin: { ...aged, sessionId: "previous" } },
+    { reason: "different store", error: missing, origin: { ...aged, storeId: "other" } },
+    {
+      reason: "incognito origin",
+      error: missing,
+      origin: { ...aged, sessionKey: "agent:main:dashboard:incognito-other" },
+    },
+  ];
   it.each(
     [
-      { visible: false, bind: false },
-      { visible: true, bind: false },
-      { visible: false, bind: true },
-      { visible: true, bind: true },
-    ].flatMap((scope) => [
-      { ...scope, reason: "spent", error: "maxLaunchesPerTask (1/1)" },
-      { ...scope, reason: "full history", error: "older launches can still replay" },
-      { ...scope, reason: "saved denial", error: "cannot safely track this continuation" },
-    ]),
+      { bind: true, cases: refusals },
+      { bind: false, cases: [...refusals, ...readOnly] },
+    ].flatMap(({ bind, cases }) =>
+      cases.flatMap((refusal) => [
+        { visible: false, bind, refusal },
+        { visible: true, bind, refusal },
+      ]),
+    ),
   )(
-    "classifies a task refusal (visible=$visible, new binding=$bind, $reason)",
-    async ({ visible, bind, reason, error }) => {
+    "classifies a task refusal (visible=$visible, new binding=$bind, $refusal.reason)",
+    async ({ visible, bind, refusal }) => {
+      const { reason, error, origin, pruned } = refusal;
       await withSpawnConfig(capped, async () => {
-        const untracked = reason === "saved denial";
         const runId = bind ? "resumed-turn" : "root-turn";
         const { DEDUPE_MAX } = await import("../../gateway/server-constants.js");
         const launches =
@@ -196,13 +219,20 @@ describe("sessions_spawn terminal effects", () => {
                 updatedAt: Date.now(),
                 requests: ["spent"],
               }))
-            : [{ taskId: untracked ? "earlier" : "root-turn", updatedAt: 1, requests: ["spent"] }];
+            : [
+                {
+                  taskId: origin === undefined ? "root-turn" : "earlier",
+                  updatedAt: 1,
+                  requests: ["spent"],
+                },
+              ];
         await sessions.upsertSessionEntryCore(parent, {
           sessionId: parent.sessionId,
           updatedAt: 1,
           $subagentTaskLaunches: launches,
-          ...(untracked
-            ? { $subagentLaunchTurns: [{ runId: "root-turn", origin: null, updatedAt: 1 }] }
+          $subagentLaunchHistoryPruned: pruned,
+          ...(origin !== undefined
+            ? { $subagentLaunchTurns: [{ runId: "root-turn", origin, updatedAt: 1 }] }
             : {}),
         });
         const read = () => sessions.loadExactSessionEntryReadOnly(parent)?.entry;
@@ -240,10 +270,10 @@ describe("sessions_spawn terminal effects", () => {
           expect(after?.$subagentTaskLaunches).toEqual(launches);
           if (bind) {
             expect(after?.$subagentLaunchTurns).toMatchObject(
-              untracked
+              origin !== undefined
                 ? [
-                    { runId: "root-turn", origin: null },
-                    { runId, origin: null },
+                    { runId: "root-turn", origin },
+                    { runId, origin },
                   ]
                 : [{ runId, origin: { taskId: "root-turn" } }],
             );

@@ -571,21 +571,22 @@ export async function reserveTaskLaunch(params: {
     return { error: missingTask };
   }
   const turn = { agentId, sessionKey, sessionId, runId: turnId, storePath: params.storePath };
+  const refuseWithoutWrite = (error: string) => {
+    params.effects?.confirmNoWrite();
+    return { error };
+  };
   const resolved = resolveLaunchTask(entry, turn);
-  if (resolved.unboundPredecessor) {
-    params.effects?.start();
-  }
   if (resolved.untracked) {
-    if (resolved.unboundPredecessor) {
-      await writeTurnBinding(null, turn, "continuation", resolved.unboundPredecessor);
-    } else {
-      params.effects?.confirmNoWrite();
+    if (!resolved.unboundPredecessor) {
+      return refuseWithoutWrite(untrackedTurn);
     }
+    params.effects?.start();
+    await writeTurnBinding(null, turn, "continuation", resolved.unboundPredecessor);
     return { error: untrackedTurn };
   }
   const source = resolved.origin;
   if (isIncognitoSessionKey(source.sessionKey) !== isIncognitoSessionKey(sessionKey)) {
-    return { error: missingTask };
+    return refuseWithoutWrite(missingTask);
   }
   const local =
     source.sessionId === sessionId &&
@@ -598,15 +599,18 @@ export async function reserveTaskLaunch(params: {
   });
   const origin = scopedOrigin(source, scope);
   if (!origin) {
-    return { error: missingTask };
+    return refuseWithoutWrite(missingTask);
   }
-  if (resolved.unboundPredecessor && !(await bindContinuationTurn(origin, turn))) {
-    return { error: untrackedTurn };
+  if (resolved.unboundPredecessor) {
+    params.effects?.start();
+    if (!(await bindContinuationTurn(origin, turn))) {
+      return { error: untrackedTurn };
+    }
   }
   const request = digest([agentId, sessionKey, sessionId, turnId, params.requestId]);
-  let denial: string | undefined = missingTask;
-  let refusedBeforeWrite = false;
+  let denial: string | undefined;
   const written = await patchLaunchEntry(scope, (current, target) => {
+    denial = missingTask;
     const tasks = current.$subagentTaskLaunches ?? [];
     const task = tasks.find((row) => row.taskId === origin.taskId);
     if (current.sessionId !== origin.sessionId) {
@@ -624,18 +628,17 @@ export async function reserveTaskLaunch(params: {
     const patch = admission.ok && taskHistoryPatch(current, origin, [...requests, request], target);
     if (!patch) {
       denial = admission.ok ? historyFull : admission.error;
-      refusedBeforeWrite = !resolved.unboundPredecessor;
       return null;
     }
     denial = undefined;
     params.effects?.start();
     return patch;
   });
-  if (denial || !written) {
-    if (refusedBeforeWrite) {
-      params.effects?.confirmNoWrite();
-    }
-    return { error: denial ?? missingTask };
+  if (denial) {
+    return resolved.unboundPredecessor ? { error: denial } : refuseWithoutWrite(denial);
+  }
+  if (!written) {
+    return { error: missingTask };
   }
   let dispatched = false;
   let released = false;

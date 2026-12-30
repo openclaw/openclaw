@@ -383,6 +383,71 @@ it("delivers a text fallback on the current generation after its producer releas
   }
 });
 
+it.each(["admission", "effects", "yield", "current"] as const)(
+  "checks completion ownership at the launch binding commit (%s)",
+  async (change) => {
+    const sessions = await import("../../../config/sessions/session-accessor.sqlite-entry.js");
+    await withOpenClawTestState({ prefix: "completion-commit-" }, async (state) => {
+      const scope = {
+        agentId: "main",
+        sessionKey,
+        storePath: state.statePath("agents", "main", "sessions", "sessions.json"),
+      };
+      const fixture = setup("subagent_announce", sessionKey, scope.storePath);
+      fixture.cfg.agents = { defaults: { subagents: { maxLaunchesPerTask: 1 } } };
+      const origin = {
+        agentId: scope.agentId,
+        sessionKey,
+        sessionId: fixture.state.entry.sessionId,
+        taskId: "root",
+      };
+      fixture.params.launchOrigin = origin;
+      await sessions.replaceSessionEntry(scope, {
+        ...fixture.state.entry,
+        $subagentTaskLaunches: [{ taskId: origin.taskId, updatedAt: 1, requests: ["spent"] }],
+      });
+      const read = () => sessions.loadExactSessionEntryReadOnly(scope)?.entry;
+      const before = structuredClone(read());
+      assert(before);
+      const patch = sessions.patchSessionEntryCore;
+      using write = vi
+        .spyOn(sessions, "patchSessionEntryCore")
+        .mockImplementationOnce((target, update, options) =>
+          patch(
+            target,
+            (entry, context) => {
+              const next = update(entry, context);
+              fixture.state.allowed = change !== "effects";
+              current = false;
+              return next;
+            },
+            options,
+          ),
+        );
+      let current = true;
+      fixture.params.isSourceSessionAdmissionAllowed = () => current || change !== "admission";
+      fixture.params.isCompletionOwnedByRequesterYield = () => !current && change === "yield";
+      fixture.dispatchDone.resolve(response([{ text: "Completed" }], sentDeliveryStatus));
+      const result = await fixture.startDelivery();
+      expect(write).toHaveBeenCalledOnce();
+      if (change === "current") {
+        expect(result).toMatchObject({ delivered: true, path: "direct" });
+        expectNoReplay(fixture);
+        expect(read()?.$subagentLaunchTurns).toMatchObject([{ runId: sourceRunId, origin }]);
+        expect(read()?.$subagentTaskLaunches).toEqual(before.$subagentTaskLaunches);
+      } else {
+        expect(result).toMatchObject({
+          delivered: false,
+          path: "none",
+          reason: "source_owner_changed",
+        });
+        expectNoReplay(fixture, 0);
+        expect(read()).toEqual(before);
+      }
+    });
+  },
+);
+
 it("delivers a completion at full link capacity without funding its untracked wake", async () => {
   const { loadSessionEntry, replaceSessionEntry } =
     await import("../../../config/sessions/session-accessor.js");

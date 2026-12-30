@@ -207,6 +207,11 @@ async function sendSubagentAnnounceDirectlyBound(
     if (!isCompletionAdmissionAllowed()) {
       return completionHandoffPendingResult();
     }
+    const assertCompletionAdmission = () => {
+      if (!isCompletionAdmissionAllowed()) {
+        throw new SourceOwnerChangedError();
+      }
+    };
     const tryTextCompletionDirectDelivery = (agentResult?: { payloads?: unknown }) => {
       return deliverCompletionDirect({
         cfg,
@@ -288,11 +293,7 @@ async function sendSubagentAnnounceDirectlyBound(
                   ),
                 }
               : {}),
-            assertCurrent: () => {
-              if (!isCompletionAdmissionAllowed()) {
-                throw new SourceOwnerChangedError();
-              }
-            },
+            assertCurrent: assertCompletionAdmission,
           },
         });
       } catch (error) {
@@ -409,9 +410,7 @@ async function sendSubagentAnnounceDirectlyBound(
     let directAnnounceResponse: unknown;
     let directFailure: SubagentAnnounceDeliveryResult | undefined;
     try {
-      if (!isCompletionAdmissionAllowed()) {
-        throw new SourceOwnerChangedError();
-      }
+      assertCompletionAdmission();
       let launchRestriction: PreparedSessionRun["launchRestriction"];
       if (
         (params.launchOrigin || params.restrictedLaunchOrigin !== undefined) &&
@@ -422,6 +421,7 @@ async function sendSubagentAnnounceDirectlyBound(
         const storePath = requester.physicalStorePath ?? requester.storePath;
         const bound = await bindContinuationTurn(params.launchOrigin ?? null, {
           ...requesterRun,
+          assertCommitAllowed: assertCompletionAdmission,
           restrictedOrigin: params.restrictedLaunchOrigin ?? undefined,
           agentId: requesterAgentId,
           storePath,
