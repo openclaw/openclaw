@@ -8724,7 +8724,11 @@ class ChatController internal constructor(
     val content = obj["content"]
     if (content !is JsonArray && content.asJsonStringOrNull() == null && obj["text"].asJsonStringOrNull() == null) throw InvalidHistoryCursor()
     val parsed = parseMessage(obj) ?: throw InvalidHistoryCursor()
-    val message = parsed.copy(entryId = parsed.entryId ?: payload.nonBlankString("messageId"))
+    val message =
+      parsed.copy(
+        entryId = parsed.entryId ?: payload.nonBlankString("messageId"),
+        streamFallbackItemId = parsed.streamFallbackItemId ?: if (parsed.phase == "commentary") singleSignedTextItemId(obj) else null,
+      )
     if (message.entryId == null) throw InvalidHistoryCursor()
     return mergeHistoryMessages(messages, listOf(message))
   }
@@ -9628,6 +9632,16 @@ internal fun parseChatMessageContent(el: JsonElement): ChatMessageContent? {
   }
 }
 
+private fun parseTextSignature(signature: String): JsonObject? = runCatching { Json.parseToJsonElement(signature).asObjectOrNull() }.getOrNull()?.takeIf { it["v"] == JsonPrimitive(1) }
+
+private fun singleSignedTextItemId(obj: JsonObject): String? {
+  val block = obj["content"].asArrayOrNull()?.singleOrNull().asObjectOrNull() ?: return null
+  if (block["type"].asStringOrNull() !in setOf("text", "input_text", "output_text") || block["text"].asJsonStringOrNull().isNullOrBlank()) return null
+  val signature = block["textSignature"].asJsonStringOrNull() ?: return null
+  val id = if (signature.startsWith("{")) parseTextSignature(signature)?.get("id").asJsonStringOrNull() else signature
+  return id?.trim()?.takeIf(String::isNotEmpty)
+}
+
 private fun parseChatAssistantPhase(
   obj: JsonObject,
   itemId: String?,
@@ -9638,8 +9652,7 @@ private fun parseChatAssistantPhase(
       val block = element.asObjectOrNull() ?: return@mapNotNull null
       if (block["type"].asStringOrNull() !in setOf("text", "input_text", "output_text")) return@mapNotNull null
       val signature = block["textSignature"].asJsonStringOrNull() ?: return@mapNotNull null
-      val metadata = runCatching { Json.parseToJsonElement(signature).asObjectOrNull() }.getOrNull()
-      if (metadata?.get("v") != JsonPrimitive(1)) return@mapNotNull null
+      val metadata = parseTextSignature(signature) ?: return@mapNotNull null
       val phase = metadata["phase"].asStringOrNull()?.takeIf { it == "commentary" || it == "final_answer" } ?: return@mapNotNull null
       phase to !block["text"].asStringOrNull().isNullOrBlank()
     }

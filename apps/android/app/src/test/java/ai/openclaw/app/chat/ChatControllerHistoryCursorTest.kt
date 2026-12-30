@@ -425,12 +425,45 @@ class ChatControllerHistoryCursorTest {
       assertEquals(listOf(null, "d1", "d2"), requests.map { it["cursor"]?.jsonPrimitive?.content })
     }
 
+  private fun savedNote(item: String) = """{"role":"assistant","content":[{"type":"text","text":"Same text"}],"openclawStreamFallback":{"source":"segment","itemId":"$item"},"__openclaw":{"id":"message-1"}}"""
+
+  @Test
+  fun onlyASingleSignedProgressNoteKeepsItsLiveIdAfterCursorReset() =
+    runTest {
+      for (items in listOf(listOf("fragment-a"), listOf("fragment-a", "fragment-b"))) {
+        val blocks = items.joinToString(",") { """{"type":"text","text":"Same text","textSignature":"{\"v\":1,\"id\":\"$it\"}"}""" }
+        val live = """{"role":"assistant","phase":"commentary","display":true,"content":[$blocks],"__openclaw":{"id":"message-1"}}"""
+        val reset = CompletableDeferred<String>()
+        var snapshot = page("", """, "deltaCursor":"d1"""")
+        val controller =
+          backgroundScope.createChatController { method, params ->
+            if (method != "chat.history") return@createChatController emptyChatGatewayResponse(method)
+            val request = chatControllerTestJson.parseToJsonElement(requireNotNull(params)).jsonObject
+            if (request["cursor"] == JsonPrimitive("d1")) reset.await() else snapshot
+          }
+        controller.load(key)
+        runCurrent()
+        controller.handleGatewayEvent("session.message", event(live))
+        runCurrent()
+        val pending = controller.messages.value.single()
+        assertFalse(pending.isSyntheticDisplay)
+
+        snapshot = page(items.joinToString(",", transform = ::savedNote), """, "deltaCursor":"d2"""")
+        reset.complete("""{"kind":"reset"}""")
+        runCurrent()
+        val saved = controller.messages.value
+        assertTrue(saved.all { it.isSyntheticDisplay })
+        assertEquals(items, saved.map { it.streamFallbackItemId })
+        assertEquals(items.size, saved.map { it.id }.distinct().size)
+        assertEquals(items.size == 1, saved.any { it.id == pending.id })
+      }
+    }
+
   @Test
   fun refreshAndOverlappingHistoryKeepEachPartOfOneReply() =
     runTest {
-      fun note(item: String) = """{"role":"assistant","content":[{"type":"text","text":"Same text"}],"openclawStreamFallback":{"source":"segment","itemId":"$item"},"__openclaw":{"id":"message-1"}}"""
-      val first = note("fragment-a")
-      val second = note("fragment-b")
+      val first = savedNote("fragment-a")
+      val second = savedNote("fragment-b")
       val answer =
         """{"role":"assistant","content":[{"type":"text","text":"Final answer","textSignature":"{\"v\":1,\"id\":\"final\",\"phase\":\"final_answer\"}"}],"__openclaw":{"id":"message-1"}}"""
       val reply = "$first,$second,$answer"
