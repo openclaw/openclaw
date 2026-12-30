@@ -724,10 +724,11 @@ test("a restart leaves every result for the next start", async () => {
 test.each([
   { ending: "a restart", kept: ["a", "b"], ended: [] },
   { ending: "a Stop", kept: [], ended: ["a", "b"] },
+  { ending: "an admitted Stop after restart", kept: ["other"], ended: ["a"] },
 ])("$ending while permission is checked keeps $kept", async ({ ending, kept, ended }) => {
   const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
   const admit = async () => {
-    if (ending === "a restart") {
+    if (ending !== "a Stop") {
       gatewayWork.markGatewayRestartDraining();
       request.controller.abort(createAgentRunRestartAbortError());
     } else {
@@ -737,7 +738,17 @@ test.each([
   };
   owed("a", { request, admit });
   owed("b", { request, admit });
+  const stop = captureExecRequestCancellation({ runId: "first", agentId: "main", sessionKey });
+  if (ending === "an admitted Stop after restart") {
+    owed("other");
+  }
   await vi.advanceTimersByTimeAsync(10_000);
+  if (ending === "an admitted Stop after restart") {
+    expect(rows.get("a")).toBe("a\nb");
+    expect(rows.has("b")).toBe(false);
+    stop.cancel();
+    await stop.settle();
+  }
   expect(Object.fromEntries(withheld)).toEqual(
     Object.fromEntries(ended.map((id) => [id, "user-stop"])),
   );

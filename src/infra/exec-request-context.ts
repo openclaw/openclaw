@@ -271,10 +271,14 @@ export function waitingExecRequestOwners(): ExecRequestOwner[] {
 }
 
 /** Saves the Stop on each waiting result, so that a restart cannot bring it back. */
-export function withholdWaitingResults(stopped: ReadonlySet<ExecRequestOwner>): Promise<void>[] {
-  return [...state.waitingResults]
-    .filter(({ owners }) => owners.some((owner) => stopped.has(owner)))
-    .map(({ withhold }) => withhold());
+export function captureWaitingResultCancellation(selected: ReadonlySet<ExecRequestOwner>) {
+  const captured = [...state.waitingResults].filter(({ owners }) =>
+    owners.some((owner) => selected.has(owner)),
+  );
+  return (stopped: ReadonlySet<ExecRequestOwner>): Promise<void>[] =>
+    [...new Set([...captured, ...state.waitingResults])]
+      .filter(({ owners }) => owners.some((owner) => stopped.has(owner)))
+      .map(({ withhold }) => withhold());
 }
 
 export function activeExecRequestOwners(

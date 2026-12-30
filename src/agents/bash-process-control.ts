@@ -5,7 +5,7 @@ import {
   execRequestMatches,
   readExecRequestOwners,
   waitingExecRequestOwners,
-  withholdWaitingResults,
+  captureWaitingResultCancellation,
   type ExecRequestIdentity,
   type ExecRequestOwner,
 } from "../infra/exec-request-context.js";
@@ -422,6 +422,7 @@ export function captureExecRequestCancellation(
   const matching = (session: ProcessSession) =>
     sessionOwners(session).some((owner) => owners.has(owner));
   const capturedSessions = initialSessions.filter(matching);
+  const withholdWaitingResults = captureWaitingResultCancellation(owners);
   let wakeSettlement: Promise<PromiseSettledResult<void>[]> | undefined;
   let cancelled = false;
   return {
