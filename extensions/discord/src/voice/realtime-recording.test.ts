@@ -545,3 +545,58 @@ it("keeps carried answer independent from later original input", async () => {
   expect(attempts).toBe(1);
   expect(saved).toEqual(["AA."]);
 });
+it("retains known fallback when reset follows audio closure but precedes batch", async () => {
+  const { session, speak, capture, stop, saved } = meeting();
+  const r = session();
+  speak(r);
+  const input = new DiscordRealtimeRecordingInput(false);
+  const receipt = { capture, recordingEpoch: 1n, startedAt: 1 };
+  input.noteReceipt(receipt);
+  r.attach(input, { id: "owner", label: "Owner" });
+  input.submit(receipt);
+  r.transcript("Q?");
+  r.reply("A.");
+  input.seal("audio");
+  r.resetContinuity();
+  const drains = [...capture.recordingDrains].map((d) => d("stop"));
+  await stop();
+  await Promise.all(drains);
+  input.seal("batch");
+  expect(saved).toEqual(["Q?", "A."]);
+});
+it.each([true, false])(
+  "waits for closed speech across reset (batch success: %s)",
+  async (success) => {
+    const { session, speak, capture, stop, saved } = meeting();
+    const r = session();
+    speak(r);
+    const input = new DiscordRealtimeRecordingInput(false);
+    const receipt = { capture, recordingEpoch: 1n, startedAt: 1 };
+    input.noteReceipt(receipt);
+    r.attach(input, { id: "owner", label: "Owner" });
+    input.submit(receipt);
+    r.transcript("Realtime?");
+    r.reply("Answer.");
+    input.seal("audio");
+    const batch = Promise.withResolvers<void>();
+    input.observeBatch(
+      batch.promise.then(() => {
+        if (!success) {
+          return { status: "unavailable" as const };
+        }
+        saved.push("Batch?");
+        return {
+          status: "transcribed" as const,
+          text: "Batch?",
+          conversationAuthorized: Promise.resolve(true),
+        };
+      }),
+    );
+    input.seal("batch");
+    r.resetContinuity();
+    batch.resolve();
+    await input.settled.promise;
+    await stop();
+    expect(saved).toEqual([success ? "Batch?" : "Realtime?", "Answer."]);
+  },
+);

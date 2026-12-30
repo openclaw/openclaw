@@ -121,6 +121,7 @@ type QueuedRow = {
   speaker: { id: string; label: string };
   reply: boolean;
   ready: boolean;
+  fallbackAfterReset?: boolean;
   waitThrough?: number;
   saved: ReturnType<typeof createDeferred<boolean>>;
   replayOf?: Promise<boolean>;
@@ -168,6 +169,9 @@ export class DiscordRealtimeRecording {
     this.unsettled.add(sequence);
     void input.settled.promise.then(() => {
       this.unsettled.delete(sequence);
+      if (!input.eligible || !input.unavailable) {
+        this.keep((row) => row.input !== input || !row.fallbackAfterReset);
+      }
       const first = this.unsettled.values().next().value ?? Infinity;
       for (const row of this.rows) {
         if (row.waitThrough !== undefined && row.waitThrough < first) {
@@ -365,7 +369,7 @@ export class DiscordRealtimeRecording {
         row.ready =
           (input.complete && input.unavailable) ||
           (boundary === "stop" &&
-            (this.unavailable || input.batchDisabled) &&
+            (this.unavailable || input.batchDisabled || row.fallbackAfterReset === true) &&
             (input.receiving || input.audioClosed));
       } else if (!input && !this.inputs.size) {
         row.ready = this.unavailable;
@@ -410,7 +414,12 @@ export class DiscordRealtimeRecording {
 
   resetContinuity(): void {
     // Publication waits for ordering, but reset only invalidates unfinished source speech.
-    this.keep((row) => row.ready || (row.reply && (row.input?.audioClosed ?? true)));
+    for (const row of this.rows) {
+      if (!row.reply && row.input?.audioClosed && (this.unavailable || row.input.batchDisabled)) {
+        row.fallbackAfterReset = true;
+      }
+    }
+    this.keep((row) => !row.reply || (row.input?.audioClosed ?? true));
     this.close();
     this.endReply();
     this.latestInputs = [];
@@ -428,7 +437,9 @@ export class DiscordRealtimeRecording {
       input.onChange = undefined;
     }
     this.inputs.clear();
-    this.keep((row) => row.reply || row.ready);
+    this.keep(
+      (row) => row.reply || row.ready || (!this.draining && row.fallbackAfterReset === true),
+    );
     void this.publish();
   }
 
