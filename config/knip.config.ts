@@ -302,6 +302,8 @@ const repositoryScriptEntries = [
   "scripts/check-composite-action-input-interpolation.mjs!",
   "scripts/check-control-ui-performance.mts!",
   "scripts/check-control-ui-setting-ids.mts!",
+  "scripts/check-configurable-timeouts.mts!",
+  "scripts/generate-operation-timeout-catalog.mts!",
   "scripts/check-control-ui-precompressed-assets.mts!",
   "scripts/check-package-dist-imports.mjs!",
   "scripts/check-plugin-sdk-exports.mts!",
@@ -783,6 +785,7 @@ const rootEntries = [
   "node-runtime-recovery.mjs!",
   "src/index.ts!",
   "src/entry.ts!",
+  "src/cli/profile-launcher.ts!",
   // Inactive phase-owner API for the staged session caller cutover. Remove these
   // audit roots once accept-input, transcript, and delivery callers activate it.
   "src/config/sessions/session-actor-contract.ts!",

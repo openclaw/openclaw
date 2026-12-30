@@ -165,6 +165,7 @@ type ProgressCallbackResult = boolean | void;
 
 type GroupHistoryPart = Pick<HistoryEntry, "body" | "structuredContext" | "timestamp"> & {
   id?: string;
+  forwarded?: true;
   omission?: "marked" | "hidden";
 };
 

@@ -465,9 +465,10 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             forkCliSessionOnResume: cliSessionBinding?.forkNextResume === true,
             persistStoppedFirstCliSession: params.preserveCliSessionBinding
               ? undefined
-              : (binding) =>
+              : (binding, options) =>
                   turn.persistStoppedFirstSession({
                     binding,
+                    replacesInvalidatedSessionId: options?.replacesInvalidatedSessionId,
                     expectedSession: sessionEntry,
                     sessionStore: params.sessionStore,
                   }),

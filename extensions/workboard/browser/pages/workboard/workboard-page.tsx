@@ -121,6 +121,7 @@ export function createWorkboardPage(
       });
     const state = workboard.state;
     const runtime = getWorkboardRuntime(workboard);
+    const getRecoveryStorage = () => host.recoveryStorage;
     type ControlUiToast = Parameters<typeof host.ui.showToast>[0];
     const notice = (
       placement: ControlUiToast["placement"],
@@ -417,7 +418,7 @@ export function createWorkboardPage(
         publishPresentation();
       };
       const workboardProps: WorkboardProps & { onRefresh: () => void } = {
-        getRecoveryStorage: () => host.recoveryStorage,
+        getRecoveryStorage,
         initialError,
         overlayOpen: Boolean(boardDraft),
         presented: context.presented,

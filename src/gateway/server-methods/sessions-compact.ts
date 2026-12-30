@@ -13,7 +13,6 @@ import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config
 import { resolveQueuedDelegateCounts } from "../../auto-reply/continuation/delegate-store.js";
 import type { FollowupRun } from "../../auto-reply/reply/queue.js";
 import {
-  resolveSessionWorkStartError,
   isSessionWorkStartInvalidatedError,
   SESSION_LIFECYCLE_CHANGED_ERROR_REASON,
   type SessionEntry,
@@ -26,6 +25,7 @@ import {
 import { persistCompactionBoundaryWithSessionEntryAsync } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
 import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -330,17 +330,23 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
             if (
               !preparedEntry ||
               preparedEntry.sessionId !== sessionId ||
-              preparedEntry.lifecycleRevision !== lifecycleRevision ||
-              resolveSessionWorkStartError(target.canonicalKey, preparedEntry)
+              preparedEntry.lifecycleRevision !== lifecycleRevision
             ) {
               admissionError = sessionChangedError();
               return;
             }
             preparedSession = prepared.preparedSession;
             compactionNoopReason = prepared.reason;
-            if (compactionNoopReason) {
-              return;
-            }
+          }
+          const blocked = resolveSessionWorkStartBlock(target.canonicalKey, preparedEntry ?? entry);
+          if (blocked && (maxLines === undefined || blocked.reason === "archived")) {
+            admissionError = errorShape(ErrorCodes.INVALID_REQUEST, blocked.message, {
+              details: { reason: blocked.reason },
+            });
+            return;
+          }
+          if (compactionNoopReason) {
+            return;
           }
           const blockedByActiveRun =
             !terminalSettled ||
@@ -501,7 +507,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                     return latest &&
                       latest.sessionId === sessionId &&
                       latest.lifecycleRevision === lifecycleRevision &&
-                      !resolveSessionWorkStartError(target.canonicalKey, latest)
+                      !resolveSessionWorkStartBlock(target.canonicalKey, latest)
                       ? latest
                       : undefined;
                   })

@@ -306,8 +306,7 @@ export const startSubagentAnnounceCleanupFlow = (
   };
   const requesterTookCompletion = (current: SubagentRunRecord) =>
     hasRequesterTurnYielded(current) ||
-    (current.completionTarget === "parent" &&
-      current.requesterSettleWake?.requesterYieldBatch === true) ||
+    current.requesterSettleWake?.requesterYieldBatch === true ||
     current.requesterSettleWake?.rearmGeneration !== requesterSettleGeneration;
   let latestDeliveryError = getDeliveryLastError(entry);
   let committedDeliveryOwner: SubagentRunRecord | undefined;

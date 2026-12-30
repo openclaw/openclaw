@@ -37,7 +37,10 @@ import {
   hasUnansweredUserReplyExecRequestOwner,
   setExecRequestOwnersUnansweredUserReply,
 } from "../../infra/exec-request-context.js";
-import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
+import {
+  isOperatorAuthorityUnavailable,
+  OperatorAccessProgramDeniedError,
+} from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import { recordResumedAgentRunReply } from "../../infra/resumed-agent-run-replies.js";
 import {
@@ -588,6 +591,11 @@ export function enqueueSessionEventForHost(
         return;
       }
       const { status } = terminal;
+      const refusedStoredResult =
+        options.execResultStored &&
+        startedAtMs === undefined &&
+        status === "failed" &&
+        failure instanceof OperatorAccessProgramDeniedError;
       if (answerOwed && delivery.answerConfirmed === false) {
         setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, true);
       }
@@ -665,6 +673,7 @@ export function enqueueSessionEventForHost(
                 (options.execResultStored === true && failure.reason === "provider_review"),
             }
           : {}),
+        ...(refusedStoredResult ? { retryable: false } : {}),
         ...(startedAtMs === undefined && !signal.aborted && isOperatorAuthorityUnavailable(failure)
           ? { retryable: true }
           : {}),
@@ -714,7 +723,6 @@ export function enqueueSessionEventForHost(
   const deliverReply = async (payload: ReplyPayload, kind: "block" | "final") => {
     await deliver(payload, kind);
     deliveredReplies.push(payload);
-    await attachDeliveredMedia();
   };
   const deliver: typeof delivery.deliver = async (payload, kind) => {
     if (
@@ -1014,6 +1022,7 @@ export function enqueueSessionEventForHost(
             : {}),
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
+          onDelivered: attachDeliveredMedia,
           prepareInput: async (recorder, sourceSignal) => {
             let stagingSignal = sourceSignal;
             queuedInputSignal = sourceSignal;
@@ -1171,7 +1180,6 @@ export function enqueueSessionEventForHost(
                   signal,
                   assertCurrent: assertEffectCurrent,
                 });
-              await attachDeliveredMedia();
             }
             if (
               conversationResultCommitted &&
@@ -1216,6 +1224,9 @@ export function enqueueSessionEventForHost(
                   batch.completion.kind === "progress" ? "block" : "final",
                 );
               }
+            }
+            if (batch.completion.kind !== "progress") {
+              await attachDeliveredMedia();
             }
           } catch (error) {
             failure ??= error instanceof Error ? error : String(error);

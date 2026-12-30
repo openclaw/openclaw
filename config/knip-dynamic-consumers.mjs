@@ -322,22 +322,33 @@ function prToolingNamedImportEdges(source) {
     const args = [...suppliedArgs.matchAll(/"([^"\r\n]*)"/gu)].map((match) => match[1]);
     const hasUrlImport =
       /^[ \t]*import\s*\{\s*pathToFileURL\s*\}\s*from\s*["']node:url["']\s*;/mu.test(body);
+    const siblings = new Map(
+      [
+        ...body.matchAll(
+          /^[ \t]*const\s+([A-Za-z_$][\w$]*)\s*=\s*join\(\s*dirname\(\s*process\.argv\[(\d+)\]\s*\)\s*,\s*["']([^"'/\\\r\n]+\.mjs)["']\s*\)\s*;/gmu,
+        ),
+      ].map(([, name, arg, basename]) => [name, [arg, basename]]),
+    );
     for (const match of body.matchAll(
-      /^[ \t]*const\s*\{([^{}]+)\}\s*=\s*await\s+import\(\s*(\(\s*await\s+import\(["']node:url["']\)\s*\)\.)?pathToFileURL\(\s*process\.argv\[(\d+)\]\s*\)\s*\)\s*;/gmu,
+      /^[ \t]*const\s*\{([^{}]+)\}\s*=\s*(?:control\s*\?\s*\{\}\s*:\s*)?await\s+import\(\s*(\(\s*await\s+import\(["']node:url["']\)\s*\)\.)?pathToFileURL\(\s*(?:process\.argv\[(\d+)\]|([A-Za-z_$][\w$]*))\s*\)\s*\)\s*;/gmu,
     )) {
       if (!match[2] && !hasUrlImport) {
         continue;
       }
-      const modulePath = args[Number(match[3]) - 2]?.match(
+      const [arg, sibling] = siblings.get(match[4]) ?? [match[3]];
+      const modulePath = args[Number(arg) - 2]?.match(
         /^\$(?:pr_bootstrap_root\/scripts|script_parent_dir)\/(pr-lib\/[^"\r\n]+\.mjs)$/u,
       )?.[1];
       if (!modulePath) {
         continue;
       }
-      const target = path.resolve("scripts", modulePath);
+      const target = path.resolve(
+        "scripts",
+        sibling ? path.join(path.dirname(modulePath), sibling) : modulePath,
+      );
       const names = edges.get(target) ?? new Set();
       for (const binding of match[1].split(",")) {
-        const name = binding.trim().split(/\s*:\s*/u)[0];
+        const name = binding.trim().split(/\s*[:=]\s*/u)[0];
         if (/^[A-Za-z_$][\w$]*$/u.test(name)) {
           names.add(name);
         }

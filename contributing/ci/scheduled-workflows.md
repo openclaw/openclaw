@@ -296,6 +296,15 @@ gh run list --workflow full-release-validation-nightly.yml --event schedule \
   --json databaseId,headSha,status,conclusion,url
 ```
 
+## Gateway E2E Schedule
+
+`Gateway E2E Schedule` (`gateway-e2e-schedule.yml`) runs the four Gateway E2E
+shards on `main` at 00:07 and 12:07 UTC, between the two Boat full validations.
+It skips the run when `main` has not changed for six hours, and it starts only when
+the Boat allowance still has room for a full pull request run (20 jobs). It runs
+only on the Boat backend and is not a required check. The `admit` job log shows
+why a run was skipped.
+
 ## OpenClaw Performance
 
 `OpenClaw Performance` is the product/runtime performance workflow. It runs daily on `main` and can be dispatched manually:

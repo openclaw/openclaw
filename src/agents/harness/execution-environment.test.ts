@@ -91,6 +91,40 @@ it.each([
 );
 
 it.each([
+  ["the owner's own limits", { toolsBySender: { "id:alice": { deny: ["exec"] } } }, true],
+  ["another person's limits", { toolsBySender: { "id:bob": { deny: ["exec"] } } }, false],
+  ["a Gateway-wide deny", { deny: ["exec"] }, false],
+] satisfies Array<[string, NonNullable<OpenClawConfig["tools"]>, boolean]>)(
+  "attributes a scheduled restriction to its owner for %s",
+  async (_name, tools, ownerRestricted) => {
+    const policies = await prepare(
+      scheduled(["*"], {
+        config: { tools },
+        scheduledToolPolicy: {
+          version: 1,
+          mode: "trusted",
+          ownerSender: { messageProvider: "webchat", senderId: "alice" },
+        },
+      }),
+    );
+    expect(policies.scheduledOwnerToolPolicyRestricted).toBe(ownerRestricted);
+  },
+);
+
+it("does not attribute a live sender's limits to a scheduled owner", async () => {
+  const policies = await prepare({
+    config: { tools: { toolsBySender: { "*": { deny: ["exec"] } } } },
+    messageProvider: "webchat",
+    senderId: "alice",
+    senderIsOwner: false,
+  });
+  expect(policies).toMatchObject({
+    toolPolicyRestricted: true,
+    scheduledOwnerToolPolicyRestricted: false,
+  });
+});
+
+it.each([
   ["an ordinary conversation", {}, true],
   ["a conversation-wide deny", { config: denyExec }, true],
   ["a wildcard request allowlist", { toolsAllow: ["*"] }, true],

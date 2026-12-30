@@ -26,6 +26,7 @@ import {
   touchTranscriptMutationInTransaction,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { prepareIncrementalSuffixIdempotencyMutation } from "./session-accessor.sqlite-transcript-suffix-idempotency.js";
+import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import {
   markSessionTranscriptIndexDirtyInTransaction,
   replaceSessionTranscriptIndexSuffixInTransaction,
@@ -152,9 +153,7 @@ function prepareIncrementalTranscriptSuffixMutation(
     readTranscriptMutationStateInTransaction(database, resolved.sessionId).updatedAt !==
       expectedMutationAt
   ) {
-    throw new Error(
-      `SQLite transcript changed while preparing suffix removal for ${resolved.sessionId}`,
-    );
+    throw new SqliteTranscriptMutationConflictError(resolved.sessionId);
   }
   const db = getSessionKysely(database.db);
   const storedTail = readTranscriptSuffixStorageRows(
@@ -168,9 +167,7 @@ function prepareIncrementalTranscriptSuffixMutation(
     storedTail.length !== expectedJson.length ||
     storedTail.some((row, index) => row.eventJson !== expectedJson[index])
   ) {
-    throw new Error(
-      `SQLite transcript changed while preparing suffix removal for ${resolved.sessionId}`,
-    );
+    throw new SqliteTranscriptMutationConflictError(resolved.sessionId);
   }
 
   const expectedRows = storedTail.slice(localPrefixLength);

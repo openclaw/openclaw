@@ -9,6 +9,7 @@ import {
 } from "../../routing/session-key.js";
 import { getSpeechProvider, listSpeechProviders } from "../../tts/provider-registry.js";
 import { updateTtsPrefsAsync } from "../../tts/tts-settings-write-worker.js";
+import { readTtsPrefsAsync } from "../../tts/tts-settings.js";
 import {
   getLastTtsAttempt,
   getTtsMaxLength,
@@ -245,7 +246,14 @@ async function handleTtsStatusAction(
   const enabled = isTtsEnabled(config, prefsPath);
   const provider = await getTtsProviderAsync(config, prefsPath);
   const persona = getTtsPersona(config, prefsPath);
-  const hasKey = await isTtsProviderConfiguredAsync(config, provider, params.cfg);
+  const selection = { prefs: await readTtsPrefsAsync(prefsPath), agentDir: params.agentDir };
+  const hasKey = await isTtsProviderConfiguredAsync(
+    config,
+    provider,
+    params.cfg,
+    undefined,
+    selection,
+  );
   const maxLength = getTtsMaxLength(prefsPath);
   const summarize = isSummarizationEnabled(prefsPath);
   const last = getLastTtsAttempt();
@@ -356,10 +364,11 @@ export const handleTtsCommands: CommandHandler = defineAuthorizedTextCommand(
       const currentProvider = await getTtsProviderAsync(config, prefsPath);
       if (!args) {
         const providers = listSpeechProviders(params.cfg);
+        const selection = { prefs: await readTtsPrefsAsync(prefsPath), agentDir: params.agentDir };
         const providerStates = await Promise.all(
           providers.map(
             async (provider) =>
-              `${provider.label}: ${(await isTtsProviderConfiguredAsync(config, provider, params.cfg)) ? "✅" : "❌"}`,
+              `${provider.label}: ${(await isTtsProviderConfiguredAsync(config, provider, params.cfg, undefined, selection)) ? "✅" : "❌"}`,
           ),
         );
         return stopWithText(

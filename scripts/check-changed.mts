@@ -41,6 +41,7 @@ import {
 } from "./lib/arg-utils.mts";
 import {
   getChangedPathFacts,
+  isConfigurableTimeoutSource,
   isTestFileTarget,
   normalizeChangedPath,
 } from "./lib/changed-path-facts.mjs";
@@ -814,14 +815,21 @@ export function createChangedCheckPlan(
       options.base ?? (options.staged ? "HEAD" : "origin/main"),
     ]);
   }
-  if (
-    result.paths.some(
-      (filePath) =>
-        filePath === SHRINK_RATCHET_OWNER_PATH ||
-        filePath === "config/test-timeout-race-baseline.txt" ||
-        (/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(filePath) && !/\.d\.[cm]?ts$/u.test(filePath)),
-    )
-  ) {
+  const checkTimeoutRaces = result.paths.some(
+    (filePath) =>
+      filePath === SHRINK_RATCHET_OWNER_PATH ||
+      filePath === "config/test-timeout-race-baseline.txt" ||
+      (/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(filePath) && !/\.d\.[cm]?ts$/u.test(filePath)),
+  );
+  if (checkTimeoutRaces || result.paths.some(isConfigurableTimeoutSource)) {
+    add("configurable timeouts", [
+      "check:configurable-timeouts",
+      ...(options.staged ? ["--staged"] : []),
+      "--base",
+      options.base ?? (options.staged ? "HEAD" : "origin/main"),
+    ]);
+  }
+  if (checkTimeoutRaces) {
     add("test timeout race ratchet", [
       "check:test-timeout-race-ratchet",
       ...(options.staged ? ["--staged"] : []),
