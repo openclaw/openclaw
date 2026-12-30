@@ -4,6 +4,7 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { keepSqliteWorkersWarm } from "../../../test/setup-removed-databases.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
@@ -54,6 +55,7 @@ import { SessionManager } from "./session-manager.js";
 import { toolResult } from "./session-message-fixtures.test-support.js";
 
 const { uuidQueue } = vi.hoisted(() => ({ uuidQueue: [] as string[] }));
+keepSqliteWorkersWarm();
 
 vi.mock("node:crypto", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:crypto")>();

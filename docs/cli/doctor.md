@@ -18,6 +18,8 @@ openclaw doctor --fix    # apply the recommended repairs
 
 Plain `openclaw doctor` can also update old config and state. Use `--lint` if nothing may change.
 
+Run `openclaw onboard` to set up a fresh install. If Doctor prints an onboarding command for a named profile, follow that command. See [Fresh installs](/cli/doctor/running#fresh-installs).
+
 Doctor also shows how much space old recovery copies use. See [recovery-copy disk usage](/cli/status#recovery-copy-disk-usage).
 
 ## Doctor pages

@@ -253,6 +253,7 @@ export type SessionEventExecution = {
   requesterOrigin?: RequesterOrigin;
   requesterSteerEligible?: true;
   pinnedWidgetAuthoring?: true;
+  onDelivered?: () => Promise<void>;
   prepareInput?: (
     recorder: UserTurnTranscriptRecorder,
     sourceSignal?: AbortSignal,

@@ -52,8 +52,11 @@ openclaw plugins update --all
 openclaw plugins update --all --dry-run
 ```
 
-An update uses the source you installed from, for both plugins and hook packs. Changes load at the next
-Gateway start. If one package fails, the others still update.
+If you installed a copy using a plain directory or archive path, `plugins update` skips it.
+Review the updated files, then run `openclaw plugins install <path> --force` to replace the copy.
+
+For plugins and hook packs that support updates, OpenClaw uses the original install source. Changes
+load at the next Gateway start. If one package fails, the others still update.
 
 | Situation                                   | What happens                                                                                                                            |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |

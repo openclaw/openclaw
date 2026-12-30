@@ -38,11 +38,11 @@ import {
   withSessionManagerAppend,
   type SessionManagerAppendAdmission,
 } from "./session-manager-append-admission.js";
+import { transcriptAppendNeedsReload } from "./session-manager-append-codec.js";
 import { SessionManagerNativePersistence } from "./session-manager-native-persistence.js";
 import {
   adoptCommittedMessagePayload,
   canonicalizeSessionEntry,
-  transcriptAppendNeedsReload,
   type PersistRecordOptions,
   type PersistRecordResult,
   type PersistWorkerRecordResult,
@@ -223,12 +223,14 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
       const adoptedMessage = "messageId" in receipt && receipt.messageId !== entry.id;
       const reloadAfterAppend =
         receipt.appended &&
-        (transcriptAppendNeedsReload(committed.before, loadedVersion) ||
+        (transcriptAppendNeedsReload(committed.before, loadedVersion, adoptedMessage) ||
           (initialModelParentId !== undefined && initialModelParentId !== initialModel?.parentId));
       if (
         requireReload &&
         !this.hasNewerPublishedTranscriptView(committed.after) &&
-        (adoptedMessage || reloadAfterAppend || effectiveParentId !== entry.parentId) &&
+        ((adoptedMessage && !receipt.appended) ||
+          reloadAfterAppend ||
+          effectiveParentId !== entry.parentId) &&
         !reload
       ) {
         needsCommittedView = true;
