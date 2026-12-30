@@ -58,4 +58,16 @@ describe("official external plugin catalog vendor pins", () => {
       minHostVersion: ">=2026.8.1",
     });
   });
+
+  it("replaces only the Zalo ClawBot pin that imports the removed SDK module", () => {
+    const entry = expectCatalogEntry("openclaw-zaloclawbot");
+    expect(resolveOfficialExternalPluginInstall(entry)).toEqual({
+      npmSpec: "@zalo-platforms/openclaw-zaloclawbot@0.2.0",
+      defaultChoice: "npm",
+      expectedIntegrity:
+        "sha512-1rrqnDJExQRhpQVgTCTZShtAPXADLNgljbwqv9ZWE2lcLamttilo4ghkZeHxM9qWwdP7LKHyapkCJDu6YCGrYQ==",
+      minHostVersion: ">=2026.4.10",
+      replacedNpmVersions: ["0.1.4"],
+    });
+  });
 });

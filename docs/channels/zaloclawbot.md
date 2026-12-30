@@ -14,10 +14,8 @@ Zalo ClawBot is a personal Zalo assistant bot that only talks to you. OpenClaw c
 
 ## Compatibility
 
-| Plugin Version | OpenClaw Version       | npm dist-tag | Status                                        |
-| -------------- | ---------------------- | ------------ | --------------------------------------------- |
-| 0.2.0          | >=2026.4.10            | `latest`     | Active / Beta                                 |
-| 0.1.4          | 2026.4.10 to 2026.11.x | -            | Superseded: does not load on 2026.12 or later |
+Use plugin version `0.2.0` with OpenClaw `2026.4.10` or later.
+Version `0.1.4` cannot load on OpenClaw `2026.10.1` or later because it imports a removed SDK module.
 
 ## Prerequisites
 
@@ -35,7 +33,7 @@ Pick **Zalo ClawBot** from the channel menu. The wizard installs the plugin and 
 
 ## Manual installation
 
-To add the channel to an already-onboarded gateway:
+If you already have an npm installation of the plugin, [update it in place](#update-the-plugin).
 
 ### 1. Install the plugin
 
@@ -43,7 +41,13 @@ To add the channel to an already-onboarded gateway:
 openclaw plugins install openclaw-zaloclawbot
 ```
 
-The plugin id installs the version pinned in OpenClaw's catalog, checked against the catalog's integrity hash.
+If your catalog still lists `0.1.4`, use this npm command **instead** of installing by ID.
+
+```bash
+openclaw plugins install "npm:@zalo-platforms/openclaw-zaloclawbot@0.2.0"
+```
+
+Check the installed version with `openclaw plugins inspect openclaw-zaloclawbot`.
 
 <a id="2-enable-the-plugin-in-config" />
 
@@ -89,10 +93,27 @@ Unlike the [Zalo channel](/channels/zalo), you do not need your own bot or devel
 
 Bot credentials are stored under the OpenClaw state directory. Protect and back up that directory accordingly.
 
+## Update the plugin
+
+For an npm install, [update the plugin](/cli/plugins/uninstall-and-update) in place to keep your channel settings.
+Stop the Gateway before updating.
+
+```bash
+openclaw gateway stop
+openclaw plugins update "@zalo-platforms/openclaw-zaloclawbot@0.2.0"
+```
+
+Start the Gateway again even if the update failed, then check the channel.
+
+```bash
+openclaw gateway start
+openclaw channels status --probe
+```
+
 ## Troubleshooting
 
 - **QR login timeout:** the QR code expires after 5 minutes. Rerun the login command to get a new one.
-- **Gateway fails to load the plugin:** check that OpenClaw is `2026.4.10` or later, and on OpenClaw 2026.12 or later that the plugin is `0.2.0` or later.
+- If the Gateway cannot load `openclaw/plugin-sdk/infra-runtime`, [update the plugin](#update-the-plugin).
 - **Spoken replies arrive as audio files instead of voice messages:** install `ffmpeg` with your system package manager and restart the Gateway. The plugin uses it to convert replies to the format Zalo voice messages need.
 
 ## Related

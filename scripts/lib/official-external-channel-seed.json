@@ -360,6 +360,7 @@
           "npmSpec": "@zalo-platforms/openclaw-zaloclawbot@0.2.0",
           "defaultChoice": "npm",
           "expectedIntegrity": "sha512-1rrqnDJExQRhpQVgTCTZShtAPXADLNgljbwqv9ZWE2lcLamttilo4ghkZeHxM9qWwdP7LKHyapkCJDu6YCGrYQ==",
+          "replacedNpmVersions": ["0.1.4"],
           "minHostVersion": ">=2026.4.10"
         }
       }
