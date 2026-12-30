@@ -1397,7 +1397,7 @@ struct GatewayProcessManagerTests {
                 GatewayLaunchAgentManager.setTestingDaemonStatusPayload(
                     read == 2 ? failure : scenario == "missing-service" && read >= 3
                         ? Self.pinnedStatus(executable: "/operator/bin/node") : status)
-                if read == 2, scenario == "missing-service" {
+                if read == 3, scenario == "missing-service" {
                     do {
                         try FileManager.default
                             .removeItem(at: GatewayLaunchAgentManager.gatewayServiceAuthority().plist)
@@ -1420,18 +1420,20 @@ struct GatewayProcessManagerTests {
                 await enteredRead.wait()
                 pause = manager.stop()
                 if resumed { manager.setActive(true) }
-                releaseRead.open()
-                #expect(await pause?.value == nil)
             }
             let newerStatus = manager.status
             let newerGeneration = manager.gatewayStartGeneration
+            if scenario != "missing-service" {
+                releaseRead.open()
+                #expect(await pause?.value == nil)
+            }
             do {
                 _ = try await transition.value
                 Issue.record("Expected the superseded hosting transition to stop")
             } catch {
                 #expect(GatewayHostingError.isRuntimeSelectionChanged(error) == (scenario == "missing-service"))
                 if scenario == "missing-service" {
-                    #expect(error.localizedDescription.contains("transient runtime inspection failure"))
+                    #expect(error.localizedDescription == GatewayLaunchAgentManager.runtimePinSelectionChanged)
                 }
             }
             if scenario != "missing-service" {

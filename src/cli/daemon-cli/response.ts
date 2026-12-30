@@ -157,7 +157,7 @@ export async function installDaemonServiceAndEmit(params: {
   service: GatewayService;
   warnings: string[];
   emit: (payload: Omit<DaemonActionResponse, "action">) => void;
-  fail: (message: string, hints?: string[], result?: string) => void;
+  fail: ReturnType<typeof createDaemonActionContext>["fail"];
   install: () => Promise<void>;
   successMessage?: string;
   onVerified?: () => Promise<void>;
