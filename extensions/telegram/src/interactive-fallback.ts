@@ -291,6 +291,10 @@ export function canonicalizeTelegramPresentationPayload(
   return copyReplyPayloadMetadata(payload, canonical);
 }
 
+export function isTelegramControlOnlyText(text: string): boolean {
+  return text.trim() === TELEGRAM_CONTROL_ONLY_FALLBACK;
+}
+
 export function resolveTelegramInteractiveTextFallback(params: {
   text?: string | null;
   interactive?: unknown;

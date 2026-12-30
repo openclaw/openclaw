@@ -3,6 +3,7 @@ import {
   MAX_DATE_TIMESTAMP_MS,
 } from "@openclaw/normalization-core/number-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import { boundSessionParticipationSchema } from "../config/sessions/session-participation-source.js";
 import { compileSafeRegex } from "../security/safe-regex.js";
 import { assertCronActiveHours } from "./active-hours.js";
 import { parseAbsoluteTimeMs } from "./parse.js";
@@ -13,9 +14,13 @@ import {
 import { decodePluginCommandSchedule } from "./plugin-command-schedule.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "./plugin-command-schedule.types.js";
 import { isCronEventSchedule } from "./source-schedule.js";
-import { decodeCronStreamOperatorSource } from "./stream-operator-source.js";
 import { parseCronStreamSandboxTarget } from "./stream-sandbox-target.js";
 import type { CronJobState } from "./types.js";
+
+export const GUEST_PAYLOAD_KINDS = new Map<unknown, "agentTurn" | "script">([
+  ["guestAgentTurn", "agentTurn"],
+  ["guestScript", "script"],
+]);
 
 const CRON_STATE_TIMESTAMP_FIELDS = [
   "nextRunAtMs",
@@ -110,7 +115,8 @@ export function getInvalidPersistedCronJobReason(
     candidate.cyberAccessProgram !== undefined &&
     (!isCronCyberAccessProgram(candidate.cyberAccessProgram) ||
       (asRecord(candidate.payload).kind !== "agentTurn" &&
-        asRecord(candidate.payload).kind !== "accessAgentTurn"))
+        asRecord(candidate.payload).kind !== "accessAgentTurn" &&
+        asRecord(candidate.payload).kind !== "guestAgentTurn"))
   ) {
     return "invalid-execution-policy";
   }
@@ -160,16 +166,6 @@ export function getInvalidPersistedCronJobReason(
       !parseCronStreamSandboxTarget(candidate.streamSandbox))
   ) {
     return "invalid-schedule";
-  }
-  if (candidate.streamOperatorSource !== undefined) {
-    if (scheduleKind !== "stream" || candidate.streamSandbox !== undefined) {
-      return "invalid-execution-policy";
-    }
-    try {
-      decodeCronStreamOperatorSource(candidate.streamOperatorSource);
-    } catch {
-      return "invalid-execution-policy";
-    }
   }
   if (scheduleKind === "event" && !isCronEventSchedule(schedule)) {
     return "invalid-schedule";
@@ -256,12 +252,21 @@ export function getInvalidPersistedCronJobReason(
   if (payloadRecord.kind === "accessAgentTurn" && candidate.cyberAccessProgram === undefined) {
     return "invalid-execution-policy";
   }
+  const guestKind = GUEST_PAYLOAD_KINDS.get(payloadRecord.kind);
+  if (
+    (guestKind || candidate.guestLimit !== undefined) &&
+    (!boundSessionParticipationSchema.safeParse(candidate.guestLimit).success ||
+      !["agentTurn", "script"].includes(String(guestKind ?? payloadRecord.kind)))
+  ) {
+    return "invalid-execution-policy";
+  }
   const payloadKind =
-    payloadRecord.kind === "accessAgentTurn"
+    guestKind ??
+    (payloadRecord.kind === "accessAgentTurn"
       ? "agentTurn"
       : payloadRecord.kind === "operatorScript"
         ? "script"
-        : payloadRecord.kind;
+        : payloadRecord.kind);
   if (payloadKind === "pluginCommand" || candidate.pluginCommand !== undefined) {
     const stored =
       payloadKind === "pluginCommand" &&

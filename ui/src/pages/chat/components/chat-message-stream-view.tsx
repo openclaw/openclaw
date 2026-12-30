@@ -42,6 +42,7 @@ export type StreamGroupOptions = MessageRenderOptions & {
   onReply?: (target: ChatReplyTarget) => void;
   onOpenSidebar?: (content: SidebarContent) => void;
   assistant?: ChatAvatarProps["assistant"];
+  channelAvatar?: ChatAvatarProps["channelAvatar"];
   showAssistantAvatar?: boolean;
   startupLabel?: string;
   retryAt?: number;

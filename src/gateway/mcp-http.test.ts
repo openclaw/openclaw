@@ -35,6 +35,9 @@ import {
   enqueueSystemEventWithReceipt,
   peekSystemEventEntries,
 } from "../infra/system-events.js";
+import type { OpenClawPluginApi } from "../plugin-sdk/plugin-entry.js";
+import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { expectCollected } from "../test-utils/retention.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 import type { resolveGatewayScopedTools } from "./tool-resolution.js";
@@ -485,6 +488,11 @@ describe("MCP terminal process result delivery", () => {
   });
 });
 
+const DEEP_RESEARCH_ACTION_SCHEMA = {
+  type: "string",
+  enum: ["start", "status", "result", "resume", "cancel", "capabilities"],
+};
+
 describe("buildMcpToolSchema", () => {
   it("preserves own prototype-named union properties without requiring inherited names", () => {
     const properties = Object.fromEntries(
@@ -570,6 +578,15 @@ describe("buildMcpToolSchema", () => {
             "list",
           ),
           action({ type: "string", const: "fork", description: "Fork a thread" }, "fork"),
+          action(
+            {
+              anyOf: [
+                { type: "string", const: "pin" },
+                { type: "string", const: "unpin" },
+              ],
+            },
+            "pin",
+          ),
           action({ type: "string", const: "rename" }, "rename"),
           action({ type: "string", enum: ["archive", "unarchive"] }, "archive"),
         ],
@@ -580,7 +597,7 @@ describe("buildMcpToolSchema", () => {
         {
           action: {
             type: "string",
-            enum: ["list", "fork", "rename", "archive", "unarchive"],
+            enum: ["list", "fork", "pin", "unpin", "rename", "archive", "unarchive"],
             description: "List threads",
           },
           constrained: { type: "string", const: "list", pattern: "^list$" },
@@ -592,6 +609,160 @@ describe("buildMcpToolSchema", () => {
     expect(logWarnMock.mock.calls.map(([message]) => message)).toEqual([
       'mcp-loopback: conflicting schema definitions for "literal_union.constrained", keeping the first variant',
     ]);
+  });
+
+  it.each([
+    {
+      label: "pools compatible anyOf branches with shared constraints and annotations",
+      toolName: "literal_anyof_pool",
+      existing: {
+        anyOf: [
+          { type: "string", const: "auto", minLength: 2 },
+          { type: "string", enum: ["manual", "auto"], minLength: 2 },
+        ],
+        description: "Execution mode",
+      },
+      incoming: { type: "string", const: "hybrid", minLength: 2 },
+      expectedAction: {
+        type: "string",
+        enum: ["auto", "manual", "hybrid"],
+        minLength: 2,
+        description: "Execution mode",
+      },
+    },
+    {
+      label: "branches with different constraints",
+      toolName: "unsafe_anyof_branch_constraints",
+      existing: {
+        anyOf: [
+          { type: "string", const: "a", minLength: 1 },
+          { type: "string", const: "b", minLength: 2 },
+        ],
+      },
+      incoming: { type: "string", const: "c", minLength: 1 },
+    },
+    {
+      label: "branches with different primitive types",
+      toolName: "unsafe_anyof_mixed_types",
+      existing: {
+        anyOf: [
+          { type: "string", const: "a" },
+          { type: "number", const: 1 },
+        ],
+      },
+      incoming: { type: "string", const: "c" },
+    },
+    {
+      label: "non-literal branches",
+      toolName: "unsafe_anyof_non_literal_branch",
+      existing: {
+        anyOf: [{ type: "string", const: "a" }, { type: "string" }],
+      },
+      incoming: { type: "string", const: "c" },
+    },
+    {
+      label: "an empty anyOf",
+      toolName: "unsafe_anyof_empty",
+      existing: { anyOf: [] },
+      incoming: { type: "string", const: "c" },
+    },
+    {
+      label: "outer validation keywords on anyOf",
+      toolName: "unsafe_anyof_outer_validation",
+      existing: {
+        anyOf: [
+          { type: "string", const: "a" },
+          { type: "string", const: "b" },
+        ],
+        minLength: 2,
+      },
+      incoming: { type: "string", const: "c", minLength: 2 },
+    },
+    {
+      label: "branches with distinct additionalProperties scopes",
+      toolName: "unsafe_anyof_additional_properties",
+      existing: {
+        anyOf: [{ const: { mode: "a" }, additionalProperties: false }, { const: { mode: "b" } }],
+      },
+      incoming: { const: { mode: "c" }, additionalProperties: false },
+    },
+    {
+      label: "nested union branches inside anyOf",
+      toolName: "unsafe_anyof_nested_branch_union",
+      existing: {
+        anyOf: [
+          {
+            anyOf: [
+              { type: "string", const: "a" },
+              { type: "string", const: "b" },
+            ],
+          },
+          { type: "string", const: "c" },
+        ],
+      },
+      incoming: { type: "string", const: "d" },
+    },
+    {
+      label: "disjoint oneOf literals",
+      toolName: "unsafe_oneof_disjoint_literals",
+      existing: {
+        oneOf: [
+          { type: "string", const: "a" },
+          { type: "string", const: "b" },
+        ],
+      },
+      incoming: { type: "string", const: "c" },
+    },
+    {
+      label: "overlapping oneOf literals",
+      toolName: "unsafe_oneof_overlapping_literals",
+      existing: {
+        oneOf: [
+          { type: "string", enum: ["a", "b"] },
+          { type: "string", const: "b" },
+        ],
+      },
+      incoming: { type: "string", const: "c" },
+    },
+    {
+      label: "only the incoming union is collapsible",
+      toolName: "unsafe_anyof_first_input",
+      existing: {
+        anyOf: [
+          { type: "string", const: "a", pattern: "^a$" },
+          { type: "string", const: "b", pattern: "^b$" },
+        ],
+      },
+      incoming: {
+        anyOf: [
+          { type: "string", const: "c", pattern: "^[cd]$" },
+          { type: "string", const: "d", pattern: "^[cd]$" },
+        ],
+      },
+    },
+  ])("literal union safety table ($label)", ({ toolName, existing, incoming, expectedAction }) => {
+    const tool = makeMockTool({
+      name: toolName,
+      parameters: {
+        anyOf: [
+          objectSchema({ action: structuredClone(existing) }),
+          objectSchema({ action: structuredClone(incoming) }),
+        ],
+      },
+    });
+
+    expect(buildMockMcpToolSchema([tool])[0]?.inputSchema).toEqual({
+      type: "object",
+      properties: { action: expectedAction ?? existing },
+      required: [],
+    });
+    expect(logWarnMock.mock.calls.map(([message]) => message)).toEqual(
+      expectedAction
+        ? []
+        : [
+            `mcp-loopback: conflicting schema definitions for "${toolName}.action", keeping the first variant`,
+          ],
+    );
   });
 });
 
@@ -678,6 +849,59 @@ describe("mcp loopback server", () => {
       'mcp-loopback: conflicting schema definitions for "lark_doc_read.action", keeping the first variant',
       'mcp-loopback: conflicting schema definitions for "lark_doc_read.callId", keeping the first variant',
     ]);
+  });
+
+  it("exposes all six Deep Research actions from the bundled contract over loopback tools/list", async () => {
+    const { default: deepResearchPlugin } = await loadBundledPluginFacade<{
+      default: { register: (api: OpenClawPluginApi) => void };
+    }>({ pluginId: "deep-research", artifactBasename: "index.js" });
+    const registerTool = vi.fn<OpenClawPluginApi["registerTool"]>();
+    deepResearchPlugin.register(createTestPluginApi({ id: "deep-research", registerTool }));
+    const registration = registerTool.mock.calls[0]?.[0];
+    if (!registration || typeof registration !== "object" || !("create" in registration)) {
+      throw new Error("Expected bundled deep_research tool factory registration");
+    }
+    const bundledTool = registration.create({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "session-1",
+      assertInvocationCurrent: () => {},
+    });
+    if (!bundledTool || Array.isArray(bundledTool)) {
+      throw new Error("Expected a single bundled deep_research tool");
+    }
+    mockScopedTools([
+      makeMockTool({
+        name: bundledTool.name,
+        description: bundledTool.description,
+        parameters: bundledTool.parameters,
+      }),
+    ]);
+    const { runtime } = await startLoopbackServerForTest();
+    const payload = await readOkMcpPayload(
+      await sendLoopbackToolsList({
+        token: runtime.ownerToken,
+        headers: MAIN_SESSION_HEADER,
+      }),
+    );
+    const deepResearch = payload.result?.tools?.find((tool) => tool.name === "deep_research");
+
+    expect(deepResearch).toBeDefined();
+    expect(deepResearch?.inputSchema).toMatchObject({
+      type: "object",
+      properties: {
+        action: DEEP_RESEARCH_ACTION_SCHEMA,
+        jobId: { type: "string", minLength: 1, maxLength: 64 },
+        idempotencyKey: { type: "string", minLength: 1, maxLength: 128 },
+        request: { type: "object", required: ["question"], additionalProperties: false },
+      },
+      required: ["action"],
+    });
+    expect(
+      logWarnMock.mock.calls
+        .map(([message]) => message)
+        .filter((message) => message.includes("conflicting schema definitions")),
+    ).toEqual([]);
   });
 
   it("advertises Claude inline result size metadata only for sessions_history over tools/list", async () => {
@@ -847,6 +1071,40 @@ describe("mcp loopback server", () => {
     createCliGrant,
     mockScopedTools,
     beforeToolCall: runBeforeToolCallHookMock,
+  });
+
+  it("sets a deadline on the Antigravity grant's tool call only", async () => {
+    await startLoopbackServerForTest();
+    const readDeadline = vi.fn(() => getGatewayToolCallerIdentity()?.collectorWaitDeadlineMs);
+    resolveGatewayScopedToolsMock.mockResolvedValue({
+      agentId: "main",
+      workspaceDir: "/tmp/openclaw-workspace",
+      tools: [
+        makeMessageTool({
+          label: "Message",
+          execute: async () => {
+            readDeadline();
+            return { content: [{ type: "text", text: "ok" }] };
+          },
+        }),
+      ],
+    });
+    const antigravity = await createCliGrant("antigravity-wait", {
+      context: { modelProvider: "acp-antigravity" },
+    });
+    const other = await createCliGrant("native-wait", {
+      context: { modelProvider: "acp-claude" },
+    });
+    const call = async (scope: typeof antigravity.scope) =>
+      await readOkMcpPayload(await sendLoopbackToolCall({ ...scope, name: "message" }));
+
+    const beforeCall = performance.now();
+    expectMcpResultText(await call(antigravity.scope), "ok");
+    const deadline = expectDefined(readDeadline.mock.results[0]?.value, "collector wait deadline");
+    expect(deadline).toBeGreaterThanOrEqual(beforeCall + 150_000);
+    expect(deadline).toBeLessThanOrEqual(performance.now() + 150_000);
+    expectMcpResultText(await call(other.scope), "ok");
+    expect(readDeadline.mock.results[1]?.value).toBeUndefined();
   });
 
   it("binds a CLI grant's complete context and ignores spoofed scope headers", async () => {
