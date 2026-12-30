@@ -1204,6 +1204,9 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'sh report+=daily >report.log'", "report+=daily"],
           ["bash -lc 'sh report.sh --label=~daily group:~daily >report.log'", "report.sh"],
           ["bash -lc 'env PATH=/bin /bin/sh report.sh >report.log'", "report.sh"],
+          [`bash -lc 'env -i /bin/sh "${cwd}/report.sh" >report.log'`, "report.sh"],
+          ["bash -lc 'env --ignore-environment LANG=C /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env -C . -i -- /bin/sh report.sh >report.log'", "report.sh"],
           ["bash -lc 'env -C . /bin/sh report.sh >report.log'", "report.sh"],
           ["bash -lc 'sh >! report.sh'", "report.sh"],
           ["bash -lc 'sh \"report.sh \" > report.log'", "report.sh "],
@@ -1241,6 +1244,8 @@ describe("mutable file operand binding", () => {
           ["zsh", 'sh report.sh "cost $ today" >report.log', "report.sh"],
           ["bash", 'sh report.sh >"cost $ today.log"', "report.sh"],
           ["bash", 'sh report.sh >"$PWD/report.log"', "report.sh"],
+          ["zsh", 'sh report.sh >"$PWD/report.log" # daily', "report.sh"],
+          ["zsh", 'sh >$PWD/report.log "report#1.sh" # daily', "report#1.sh"],
           ["bash", "sh >$PWD/report.log report.sh", "report.sh"],
           ["bash", 'sh report.sh >"${PWD}/report.log"', "report.sh"],
           ["bash", 'sh >"$(printf report.log)" report.sh', "report.sh"],
@@ -1544,6 +1549,9 @@ describe("mutable file operand binding", () => {
           "bash -lc 'PATH+=:/bin sh ./job.sh >report.log'",
           "bash -lc 'env DAILY-TAG=ok BASH_ENV=profile /bin/bash ./job.sh >report.log'",
           "bash -lc 'env DAILY-TAG=ok PATH=/bin sh ./job.sh >report.log'",
+          "bash -lc 'env -i sh ./job.sh >report.log'",
+          "bash -lc 'env -i /usr/bin/env sh ./job.sh >report.log'",
+          "bash -lc 'env -i BASH_ENV=profile /bin/bash ./job.sh >report.log'",
           "sh ./job.sh ~/report",
         ]) {
           expect((await prepareSystemRunMutableFileApproval({ command, cwd })).ok, command).toBe(

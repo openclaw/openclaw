@@ -386,15 +386,33 @@ function redirectedLoginCommand(words: string[]): string[] | null {
   let child = argv;
   if (env) {
     const options = argv.slice(1, env.commandIndex);
-    const flag = options[0];
-    const sameCwd = (flag === "-C" || flag === "--chdir") && options[1] === ".";
-    const skip = sameCwd ? 2 : flag === "-C." || flag === "--chdir=." ? 1 : 0;
     let index = env.commandIndex;
     while (argv[index]?.includes("=")) {
       index++;
     }
     const entries = argv.slice(env.commandIndex, index).filter(isEnvAssignmentToken);
     child = argv.slice(index);
+    let cleared = false;
+    let skip = 0;
+    for (; skip < options.length; skip++) {
+      const flag = options[skip];
+      if (flag === "-i" || flag === "--ignore-environment" || flag === "-") {
+        cleared = true;
+      } else if ((flag === "-C" || flag === "--chdir") && options[skip + 1] === ".") {
+        skip++;
+      } else if (flag !== "-C." && flag !== "--chdir=.") {
+        break;
+      }
+    }
+    if (cleared) {
+      const chain = resolveExecWrapperTrustPlan(child).dispatchChain;
+      if (!chain?.every(([file]) => path.isAbsolute(file ?? ""))) {
+        return null;
+      }
+      if (options[skip] === "--") {
+        skip++;
+      }
+    }
     assignments.push(...options.slice(skip), ...entries);
     if (!assignments.every(isEnvAssignmentToken)) {
       return [...argv.slice(0, env.commandIndex), ...entries, ...child];
@@ -581,7 +599,7 @@ async function prepareMutableFileBindingsForArgv(params: {
         });
       const source = raw?.trim() === text ? raw : text;
       let payloadArgv = splitPayload(source);
-      if (!payloadArgv && targetExpansion && !hasUnquotedShellExpansionSource(source, zsh)) {
+      if (!payloadArgv && targetExpansion) {
         const ends = await redirectExpansionEnds(source).catch(() => null);
         if (!ends) {
           return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
@@ -598,7 +616,7 @@ async function prepareMutableFileBindingsForArgv(params: {
         !payloadArgv ||
         (redirectedLogin &&
           (expansions.size ||
-            (/#|[^\S \t\n]/u.test(text) && hasUnquotedShellExpansionSource(text, zsh))))
+            (/[^\S \t\n]/u.test(text) && hasUnquotedShellExpansionSource(text, zsh))))
       ) {
         redirectedLogin = false;
         payloadArgv = await resolveCompoundLoginPayload(text, argv, zsh, params.cwd, params.env);
