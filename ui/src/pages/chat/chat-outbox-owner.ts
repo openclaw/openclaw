@@ -326,14 +326,14 @@ class ChatOutboxGatewayOwner {
     const previousQueue = host.chatQueue;
     const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
     const stored = readStoredChatOutboxResult(host, scope);
-    if (stored.status === "unavailable" && previousQueue.some((item) => item.sendPaused)) {
-      replaceChatOutboxQueue(host, previousQueue, options.notify);
-      return;
-    }
+    const retainedSaved =
+      stored.status === "unavailable" && previousQueue.some((item) => item.sendPaused)
+        ? previousQueue.filter((item) => this.state(host).durableSeen.has(item.id))
+        : [];
     const queue = this.snapshot(
       host,
       scope,
-      stored.status === "ready" ? (stored.outbox?.queue ?? []) : [],
+      stored.status === "ready" ? (stored.outbox?.queue ?? []) : retainedSaved,
     ).filter((item) => chatOutboxItemMatchesPane(host, scope, item));
     if (queue.length || previousQueue.length) {
       replaceChatOutboxQueue(host, queue, options.notify);
