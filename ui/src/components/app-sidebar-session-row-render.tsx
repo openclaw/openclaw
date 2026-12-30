@@ -118,7 +118,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   );
   const label = createMemo(() => session().label);
   const subtitleState = createMemo(
-    () => resolveSidebarSessionRowSubtitle(host(), session(), display()),
+    () => resolveSidebarSessionRowSubtitle(host(), actionSession(), display()),
     { equals: sameSidebarPresentation },
   );
   const indicators = renderSidebarSessionIndicators(host, session, display, icon);

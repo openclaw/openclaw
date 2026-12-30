@@ -536,6 +536,10 @@ export class SidebarSessionProjection {
     this.revision += 1;
   });
   readonly #heldSubtitles = new Map<string, RunningSubtitle>();
+  readonly #subtitles = new WeakMap<
+    SidebarRecentSession,
+    { params: SidebarSubtitleParams; value: SidebarSubtitleValue }
+  >();
   #previousInput: SidebarProjectionInput | null = null;
 
   get createdOrder(): ReadonlyMap<string, number> {
@@ -780,7 +784,17 @@ export class SidebarSessionProjection {
   }
 
   resolveSubtitle(params: SidebarSubtitleParams): SidebarSubtitleValue {
-    return this.heldSubtitle(params) ?? resolveSidebarSessionSubtitle(params);
+    const held = this.heldSubtitle(params);
+    if (held) {
+      return held;
+    }
+    const previous = this.#subtitles.get(params.session);
+    if (previous && sameSidebarPresentation(previous.params, params)) {
+      return previous.value;
+    }
+    const value = resolveSidebarSessionSubtitle(params);
+    this.#subtitles.set(params.session, { params, value });
+    return value;
   }
 
   heldSubtitle(params: SidebarSubtitleParams): SidebarSubtitleValue | undefined {
