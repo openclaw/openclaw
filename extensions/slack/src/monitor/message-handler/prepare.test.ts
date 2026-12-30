@@ -28,6 +28,7 @@ import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ResolvedSlackAccount } from "../../accounts.js";
 import { slackPlugin } from "../../channel.js";
 import { resolveSlackLookupClientOptions } from "../../client-options.js";
+import { createSlackLookupClient } from "../../client.js";
 import { registerSlackInstallationState } from "../../installation-identity-state.js";
 import {
   clearSlackThreadParticipationCache,
@@ -1849,7 +1850,8 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     ["when the initial opener lookup fails", false, false, 717, "initial"],
     ["when the queued opener lookup fails", false, false, 718, "queued"],
     ["after reply edit and profile recovery", true, false, 722, undefined, "recover"],
-    ["after a bounded profile stall", true, false, 723, undefined, "stall"],
+    ["after a bounded history stall", true, false, 723, undefined, "stall"],
+    ["without a lookup token after profile recovery", true, false, 724, undefined, "no-token"],
   ] as const)(
     "refreshes selected DM history %s",
     async (
@@ -1858,7 +1860,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       batched,
       threadNumber,
       lookupFailure,
-      profileRecovery?: "recover" | "stall",
+      profileRecovery?: "recover" | "stall" | "no-token",
     ) => {
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
@@ -1886,7 +1888,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         user: "U1",
         ts: `${threadNumber}.100`,
       };
-      const mentionedUser = profileRecovery === "stall" ? "UBUDGET" : "URECOVERY";
+      const mentionedUser = { recover: "URECOVERY", stall: "UBUDGET", "no-token": "UNOTOKEN" }[
+        profileRecovery ?? "recover"
+      ];
       const mention = {
         text: `Ask <@${mentionedUser}> about deployment.`,
         user: "U1",
@@ -1954,9 +1958,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       });
       let profileRecovered = false;
       let profileLookups = 0;
-      let profileStartedAt: number | undefined;
-      let profileAbortedAt: number | undefined;
-      const pendingProfile = createDeferred<Response>();
+      let historyStartedAt: number | undefined;
+      let historyAbortedAt: number | undefined;
+      const pendingHistory = createDeferred<Response>();
       const fetch: NonNullable<WebClientOptions["fetch"]> = async (url, init) => {
         assert(typeof init?.body === "string");
         const fields = new URLSearchParams(init.body);
@@ -1966,19 +1970,6 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             if (!profileRecovered) {
               return Response.json({ ok: false, error: "internal_error" });
             }
-            if (profileRecovery === "stall") {
-              const signal = init.signal;
-              assert(signal);
-              profileStartedAt = Date.now();
-              const abort = () => {
-                profileAbortedAt = Date.now();
-                pendingProfile.reject(signal.reason);
-              };
-              signal.addEventListener("abort", abort, { once: true });
-              return pendingProfile.promise.finally(() => {
-                signal.removeEventListener("abort", abort);
-              });
-            }
           }
           return Response.json({
             ok: true,
@@ -1986,7 +1977,26 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           });
         }
         if (profileRecovery === "stall" && profileRecovered && fields.get("limit") !== "1") {
+          if (fields.get("cursor")) {
+            const signal = init.signal;
+            assert(signal);
+            historyStartedAt = Date.now();
+            const abort = () => {
+              historyAbortedAt = Date.now();
+              pendingHistory.reject(signal.reason);
+            };
+            signal.addEventListener("abort", abort, { once: true });
+            return pendingHistory.promise.finally(() => {
+              signal.removeEventListener("abort", abort);
+            });
+          }
           await sleepWithAbort(2_000, init.signal ?? undefined);
+          return Response.json({
+            ok: true,
+            ...(await replies({ limit: Number(fields.get("limit")) })),
+            has_more: true,
+            response_metadata: { next_cursor: "next-page" },
+          });
         }
         return Response.json({
           ok: true,
@@ -1995,7 +2005,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       };
       const ctx = createInboundSlackCtx({
         cfg: slackConfig({}, { session: { store: storePath } }),
-        app: createLookupApp(fetch, { retryConfig: { retries: 0 } }),
+        ...(profileRecovery === "no-token"
+          ? { appClient: createSlackLookupClient("", { fetch }) }
+          : { app: createLookupApp(fetch, { retryConfig: { retries: 0 } }) }),
       });
       setRuntimeConfigSnapshot(ctx.cfg);
       const prepared = await prepareInbound(ctx, {
@@ -2040,12 +2052,12 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         if (profileRecovery === "stall") {
           const budget = resolveSlackLookupClientOptions().timeout;
           assert(typeof budget === "number" && budget > 2_000);
-          const filter = vi
+          const answeredFilter = vi
             .spyOn(
               await import("openclaw/plugin-sdk/session-transcript-runtime"),
               "filterAnsweredChannelHistory",
             )
-            .mockImplementation(async ({ history: entries }) => entries);
+            .mockResolvedValue([]);
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
           const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
             const deadline = new AbortController();
@@ -2067,19 +2079,22 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
               }),
             ]);
             await vi.advanceTimersByTimeAsync(budget + 2 * 2_000);
-            expect(await observed).toEqual({ body: captured, elapsed: budget });
-            expect(profileStartedAt).toBe(startedAt + 2_000);
-            expect(profileAbortedAt).toBe(startedAt + budget);
+            expect(await observed).toEqual({ body: null, elapsed: budget });
+            expect(historyStartedAt).toBe(startedAt + 2_000);
+            expect(historyAbortedAt).toBe(startedAt + 2_000 + budget);
+            expect(answeredFilter).toHaveBeenCalledTimes(1);
           } finally {
             clearTimeout(guard);
             controller.abort();
-            pendingProfile.resolve(Response.json({ ok: false }));
+            pendingHistory.resolve(Response.json({ ok: false }));
             await refresh.catch(() => {});
             timeout.mockRestore();
             vi.clearAllTimers();
             vi.useRealTimers();
-            filter.mockRestore();
+            answeredFilter.mockRestore();
           }
+        } else if (profileRecovery === "no-token") {
+          expect((await read(new AbortController().signal))?.body).toBeNull();
         } else {
           const edited = await read(new AbortController().signal);
           expect(edited?.body).toContain("Use port 4000");
