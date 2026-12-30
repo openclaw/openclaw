@@ -14,9 +14,13 @@ type ShellViewportSnapshot = Readonly<{
 }>;
 
 let snapshot: ShellViewportSnapshot | undefined;
+let portraitInputWidth: number | undefined;
 const listeners = new Set<() => void>();
 
 export const shellViewport = {
+  get portraitInputWidth(): number | undefined {
+    return portraitInputWidth;
+  },
   get snapshot(): ShellViewportSnapshot | undefined {
     return snapshot;
   },
@@ -179,6 +183,11 @@ export function connectShellViewport(): () => void {
     if (width !== nextWidth || !focused) {
       focusHeight = null;
     }
+    if (layoutHeight >= nextWidth) {
+      portraitInputWidth = focused ? nextWidth : undefined;
+    } else if (!focused && portraitInputWidth !== nextWidth) {
+      portraitInputWidth = undefined;
+    }
     width = nextWidth;
     if (focused) {
       focusHeight ??= Math.max(layoutHeight, height);
@@ -239,6 +248,9 @@ export function connectShellViewport(): () => void {
     listen(document, "focusin", () => {
       if (hasKeyboardFocus()) {
         focusHeight ??= viewport.height;
+        if (window.innerHeight >= window.innerWidth) {
+          portraitInputWidth = window.innerWidth;
+        }
       }
       schedule();
     }),
@@ -257,6 +269,7 @@ export function connectShellViewport(): () => void {
     root.style.removeProperty("--shell-visible-height");
     root.style.removeProperty("--shell-safe-area-bottom");
     root.removeAttribute("data-shell-keyboard");
+    portraitInputWidth = undefined;
     publish(undefined);
   };
 }

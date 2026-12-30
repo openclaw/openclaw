@@ -2,6 +2,7 @@ import { isSessionRouteId } from "../app-route-paths.ts";
 import type { RouteId } from "../app-routes.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { isNativeEmbedHost, isNativeWebChromeHost } from "./native-web-chrome.ts";
+import { shellViewport } from "./shell-viewport.ts";
 
 const MOBILE_NAV_MAX_WIDTH = 900;
 const NATIVE_WEB_CHROME_MOBILE_NAV_MAX_WIDTH = 600;
@@ -36,26 +37,43 @@ export function mobileNavLayoutMediaQuery(): string {
   ].join(", ");
 }
 
+const TOUCH_DRAWER = `(max-width: ${MOBILE_NAV_MAX_WIDTH}px) and (pointer: coarse)`;
+
 export function isMobileNavLayout(): boolean {
-  return globalThis.matchMedia(mobileNavLayoutMediaQuery()).matches;
+  return (
+    globalThis.matchMedia(mobileNavLayoutMediaQuery()).matches ||
+    (shellViewport.portraitInputWidth === window.innerWidth &&
+      !isNativeWebChromeHost() &&
+      globalThis.matchMedia(TOUCH_DRAWER).matches)
+  );
+}
+
+export function listenNavigationLayout(update: () => void) {
+  const stopResize = listen(window, "resize", update);
+  const stopTouch = listen(matchMedia(TOUCH_DRAWER), "change", update);
+  const stopDrawer = listen(matchMedia(mobileNavLayoutMediaQuery()), "change", update);
+  return () => {
+    stopResize();
+    stopTouch();
+    stopDrawer();
+  };
 }
 
 export function observeNavigationLayout(change: (mobile: boolean) => void) {
-  const drawer = matchMedia(mobileNavLayoutMediaQuery());
   const floating = matchMedia(FLOATING_HEADER_MEDIA_QUERY);
-  const read = () => (drawer.matches ? (floating.matches ? "floating" : "drawer") : "desktop");
+  const read = () => (isMobileNavLayout() ? (floating.matches ? "floating" : "drawer") : "desktop");
   let current = read();
   const update = () => {
     const next = read();
     if (next !== current) {
       current = next;
-      change(drawer.matches);
+      change(next !== "desktop");
     }
   };
-  const stopDrawer = listen(drawer, "change", update);
+  const stopNavigation = listenNavigationLayout(update);
   const stopFloating = listen(floating, "change", update);
   return () => {
-    stopDrawer();
+    stopNavigation();
     stopFloating();
   };
 }

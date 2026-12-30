@@ -88,6 +88,52 @@ suite.define(() => {
           expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
           await page.screenshot({ path: `${dir}/${viewport.width}.png`, animations: "disabled" });
         }
+        const portrait = { width: 844, height: 1046 };
+        await page.setViewportSize(portrait);
+        const editor = page.locator(".agent-chat__composer-combobox textarea");
+        await editor.tap();
+        const protocol = await page.context().newCDPSession(page);
+        for (const height of [540, portrait.height]) {
+          await protocol.send("Emulation.setDeviceMetricsOverride", {
+            width: portrait.width,
+            height,
+            screenWidth: portrait.width,
+            screenHeight: portrait.height,
+            screenOrientation: { type: "portraitPrimary", angle: 0 },
+            mobile: true,
+            deviceScaleFactor: 1,
+          });
+          await waitForLayoutSettled(page, ".shell, .agent-chat__composer-shell");
+          expect((await composer.boundingBox())!.width).toBeGreaterThan(portrait.width - 100);
+          if (height === 540) {
+            expect(await page.locator(".shell--nav-drawer-open").count()).toBe(0);
+            expect(await editor.evaluate((element) => element === document.activeElement)).toBe(
+              true,
+            );
+            await page.locator(".mobile-nav-toggle:visible").first().tap();
+          }
+          await page.locator(".shell--nav-drawer-open").waitFor();
+        }
+        await page.touchscreen.tap(740, 280);
+        await page.locator(".shell--nav-drawer-open").waitFor({ state: "detached" });
+        await protocol.detach();
+        await page.setViewportSize({ width: portrait.width, height: 965 });
+        await page.evaluate(() => {
+          Object.defineProperty(screen, "orientation", { configurable: true, value: undefined });
+        });
+        await editor.tap();
+        const keyboard = { width: portrait.width, height: 540 };
+        for (const viewport of [keyboard, unfolded, keyboard]) {
+          await page.setViewportSize(viewport);
+          await waitForLayoutSettled(page, ".shell, .agent-chat__composer-shell");
+          expect(await editor.evaluate((element) => element === document.activeElement)).toBe(true);
+          if (viewport === unfolded) {
+            await checkPane();
+          } else {
+            expect((await composer.boundingBox())!.width).toBeGreaterThan(portrait.width - 100);
+            expect(await page.locator(".mobile-nav-toggle:visible").first().isVisible()).toBe(true);
+          }
+        }
         await page.setViewportSize({ width: 1280, height: 900 });
         await edge.waitFor();
         await expect.poll(async () => (await composer.boundingBox())?.width).toBe(329);
