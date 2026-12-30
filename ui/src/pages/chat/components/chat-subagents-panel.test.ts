@@ -325,21 +325,24 @@ it("does not offer an action for a successor ahead of the selected roster", asyn
 });
 
 it("reconciles a disconnected recovery without submitting it on the new connection", async () => {
-  const selected = { ...finishedChild("selected", "failed"), lastRunId: recoveryTarget.runId };
+  let selected = { ...finishedChild("selected", "failed"), lastRunId: recoveryTarget.runId };
+  const later = { ...recoveryTarget, runId: "run-four", generation: 4, createdAt: 456 };
   const held = createDeferred<unknown>();
   onTestFinished(() => held.resolve({ status: "accepted", actions: [] }));
-  const actions: unknown[] = [];
-  let rechecked: unknown;
+  const requests: Record<string, unknown>[] = [];
   const f = mountRows(() => [selected], false, {
-    recovery: ({ action, target }) => {
-      actions.push(action);
+    recovery: (request) => {
+      requests.push(request);
+      const { action, target, lastRunId } = request;
+      if (lastRunId === later.runId && !target) {
+        return { status: "available", actions: ["resume"], target: later };
+      }
       if (action === "retry") {
         return held.promise;
       }
-      if (actions.length === 1) {
+      if (requests.length === 1) {
         return { status: "available", actions: ["retry"], target: recoveryTarget };
       }
-      rechecked = target;
       return {
         status: "available",
         actions: ["retry"],
@@ -352,14 +355,29 @@ it("reconciles a disconnected recovery without submitting it on the new connecti
   await f.waitForCount(recoveryButtons, 1);
   f.find(recoveryButtons)!.click();
   await waitForSolid(() => expect(f.find(recoveryButtons)?.disabled).toBe(true));
-  f.connection.publish({ phase: "reconnecting" });
-  f.connection.publish({ phase: "connected" });
-  await waitForSolid(() => expect(actions).toEqual(["inspect", "retry", "inspect"]));
+  const reconnect = (lastRunId: string) => {
+    selected = { ...selected, lastRunId, updatedAt: requests.length };
+    f.connection.publish({ phase: "reconnecting" });
+    f.connection.publish({ phase: "connected" });
+  };
+  reconnect(recoveryTarget.runId);
+  await waitForSolid(() => expect(requests).toHaveLength(3));
   held.resolve({ status: "accepted", actions: [] });
   await waitForSolid(() => expect(f.panel.textContent).toContain("wasn’t repeated"));
   expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
-  expect(actions).toEqual(["inspect", "retry", "inspect"]);
-  expect(rechecked).toEqual(recoveryTarget);
+  reconnect(later.runId);
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Resume"));
+  reconnect(recoveryTarget.runId);
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Check again"));
+  const inspect = { ...requests[0], action: "inspect", lastRunId: recoveryTarget.runId };
+  const check = { ...inspect, operation: "retry", target: recoveryTarget };
+  expect(requests).toEqual([
+    inspect,
+    { ...inspect, action: "retry", target: recoveryTarget },
+    check,
+    { ...inspect, lastRunId: later.runId },
+    check,
+  ]);
 });
 
 it("keeps the original action and target through failed rechecks and conflicting receipts", async () => {

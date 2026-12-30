@@ -156,7 +156,7 @@ export class SubagentsPanelData {
   readonly selection: SubagentsPanelSelection;
   recovery?: Recovery;
   private readonly recovering = new Map<string, Recovery>();
-  private readonly unresolved = new Map<string, RecoveryCheck>();
+  private readonly unresolved = new Set<RecoveryCheck>();
   private readonly transferring = new Map<string, { row: GatewaySessionRow; parentKey: string }>();
   private hiddenPages?: { scope: SessionConnectionScope; depths: SubagentsPanelDepths };
 
@@ -524,14 +524,14 @@ export class SubagentsPanelData {
       this.recovery = pending.version === version ? pending : undefined;
       return;
     }
-    const check = this.unresolved.get(row.sessionId);
-    const original =
-      check &&
-      check.request.key === request.key &&
-      check.request.agentId === request.agentId &&
-      check.request.parentKey === parentKey
-        ? check
-        : undefined;
+    const original = [...this.unresolved].findLast(
+      (check) =>
+        check.request.sessionId === request.sessionId &&
+        check.request.key === request.key &&
+        check.request.agentId === request.agentId &&
+        check.request.parentKey === parentKey &&
+        (!request.lastRunId || check.target.runId === request.lastRunId),
+    );
     this.recovery = { request: original?.request ?? request, version };
     void this.readRecovery(this.recovery, original);
   }
@@ -567,7 +567,7 @@ export class SubagentsPanelData {
           recovery.notice = "uncertain";
           return;
         }
-        this.unresolved.delete(recovery.request.sessionId);
+        this.unresolved.delete(check);
       } else if (
         result.target &&
         recovery.request.lastRunId &&
@@ -615,7 +615,7 @@ export class SubagentsPanelData {
       return;
     }
     const check = { request: recovery.request, target: offer.target, operation: action };
-    this.unresolved.set(recovery.request.sessionId, check);
+    this.unresolved.add(check);
     recovery.pending = true;
     this.recovering.set(recovery.request.sessionId, recovery);
     this.changed();
@@ -638,13 +638,8 @@ export class SubagentsPanelData {
         this.recovering.delete(recovery.request.sessionId);
       }
     }
-    if (
-      this.current(generation) &&
-      response &&
-      response.status !== "unconfirmed" &&
-      this.unresolved.get(recovery.request.sessionId) === check
-    ) {
-      this.unresolved.delete(recovery.request.sessionId);
+    if (this.current(generation) && response && response.status !== "unconfirmed") {
+      this.unresolved.delete(check);
     }
     if (this.recovery !== recovery || !this.current(generation)) {
       if (
