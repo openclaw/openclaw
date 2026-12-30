@@ -38,6 +38,11 @@ import {
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { resolveSqliteBrokerWorkerCount } from "../infra/worker-pool-sizing.js";
+import {
+  acknowledgeReplySessionTransition,
+  acquireReplyOperationSessionActor,
+  getReplyOperationSessionTarget,
+} from "../sessions/session-controller.session-reader.js";
 import { waitForReplyRunSuccessorAdmission } from "../sessions/session-controller.wait.js";
 import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import { agentDatabaseLifecycle } from "./openclaw-agent-db-lifecycle.js";
@@ -488,7 +493,8 @@ it("rejects the initial session entry if its worker retires during candidate cle
   expect(admission.isCurrent()).toBe(false);
   const fresh = await reader.readEntry(() => {}, "full");
   expect(fresh.entry).toMatchObject({ sessionId: "retained", lifecycleRevision: "original" });
-  expect(admission.incarnation).toBe(successor.incarnation);
+  expect(admission.isCurrent()).toBe(false);
+  expect(admission.incarnation).toBe(claim.incarnation);
 });
 
 it("keeps retained reads valid while a host open is pending", async ({ signal }) => {
@@ -588,6 +594,18 @@ it("waits for a queued writer to replace an already lost worker", async ({ signa
     expect(replacement?.identity).toBe(claim.identity);
     expect(incarnation).not.toBe(claim.incarnation);
     expect(incarnation).toBe(replacement?.incarnation);
+    const operation = reply.replyOperation;
+    const unavailable = { code: "unavailable" };
+    expect(() => getReplyOperationSessionTarget(operation)).toThrow(
+      expect.objectContaining(unavailable),
+    );
+    await expect(acquireReplyOperationSessionActor(operation)).rejects.toMatchObject(unavailable);
+    await expect(
+      acknowledgeReplySessionTransition(operation, {
+        previous: original,
+        current: { ...original, lifecycleRevision: "next" },
+      }),
+    ).rejects.toMatchObject(unavailable);
   } finally {
     release.resolve();
     await writer;
@@ -682,7 +700,7 @@ it("reopens a native generation lost between operations before dispatch", async 
     await expect(reader.readEntry(() => {}, "full")).resolves.toMatchObject({
       entry: { sessionId: "retained", lifecycleRevision: "original" },
     });
-    expect(admission.incarnation).toBe(replacement?.incarnation);
+    expect(admission.isCurrent()).toBe(false);
   }
 
   const readFacts = entryReadFacts.readSessionEntriesWithRetainedFacts;
@@ -720,7 +738,8 @@ it("reopens a native generation lost between operations before dispatch", async 
   await expect(reader.readEntry(() => {}, "full")).resolves.toMatchObject({
     entry: { sessionId: "retained", lifecycleRevision: "original" },
   });
-  expect(admission.incarnation).toBe(execution.capturePreparedGenerationClaim()?.incarnation);
+  expect(admission.isCurrent()).toBe(false);
+  expect(admission.incarnation).toBe(claim.incarnation);
 
   replaceSessionEntrySync(session, {
     sessionId: "retained",

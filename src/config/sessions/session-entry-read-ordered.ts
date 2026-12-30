@@ -69,7 +69,7 @@ export async function readAdmittedSessionEntry(
 
 export function createAdmittedSessionEntryCohortReader(params: {
   execution: OpenClawAgentDatabaseExecution;
-  currentGeneration: () => AgentDatabaseGenerationClaim;
+  generation: AgentDatabaseGenerationClaim;
   database: PreparedSessionEntryWorkerRead["database"];
   identity: SessionEntryCohortReader["identity"];
   sessionKey: string;
@@ -82,6 +82,19 @@ export function createAdmittedSessionEntryCohortReader(params: {
     env: Object.freeze({ ...params.database.env }),
   });
   const expected = structuredClone(params.expected);
+  let readerGeneration = params.generation;
+  const currentGeneration = () => {
+    try {
+      readerGeneration.assertCurrent();
+    } catch (error) {
+      const next = params.execution.capturePreparedGenerationClaim();
+      if (!next || next.identity !== params.generation.identity) {
+        throw error;
+      }
+      readerGeneration = next;
+    }
+    return readerGeneration;
+  };
   return {
     database,
     identity: Object.freeze(params.identity),
@@ -91,10 +104,10 @@ export function createAdmittedSessionEntryCohortReader(params: {
       ...new Set([...params.storePaths, database.path].map((p) => path.resolve(p))),
     ]),
     assertCurrent() {
-      params.currentGeneration();
+      currentGeneration();
     },
     async readEntry(assertCallerCurrent, projection) {
-      const generation = params.currentGeneration();
+      const generation = currentGeneration();
       assertCallerCurrent();
       const request = {
         sessionKeys: [params.sessionKey],
@@ -188,7 +201,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
             runOpenClawAgentWriteAdmissions(
               [database],
               async () => {
-                const generation = params.currentGeneration();
+                const generation = currentGeneration();
                 captured.expected.incarnation = generation.incarnation;
                 active = {
                   generation,
