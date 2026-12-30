@@ -350,6 +350,34 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
     },
   );
 
+  it.each(["thinking_delta", "toolcall_delta"])(
+    "keeps only payload ranges for empty queued %s fragments",
+    async (type) => {
+      const fragments = Array.from({ length: 257 }, (_, index) => ({
+        type,
+        contentIndex: 1,
+        delta: index === 1 ? "visible" : "",
+        partial: { marker: index },
+      }));
+      const record = vi.fn();
+      const projectEventTiming = vi.fn();
+      const events = await collect([textEvent(xmlParameter + "pending"), ...fragments], {
+        ...streamOptions,
+        projectEventTiming,
+        resolveQueueToolTiming: () => ({ record }),
+      });
+      const deltas = events.filter((event) => event.type === type);
+      expect(deltas).toMatchObject([{ delta: "visible", partial: { marker: 256 } }]);
+      expect(projectEventTiming).toHaveBeenCalledWith(
+        fragments[0],
+        deltas[0],
+        false,
+        expect.objectContaining({ last: fragments[256] }),
+      );
+      expect(record).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("snapshots only retained events while coalescing buffered deltas", async () => {
     let snapshots = 0;
     const first = { ...queuedReasoning, delta: "first", partial: { marker: 1 } };

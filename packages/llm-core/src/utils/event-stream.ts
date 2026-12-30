@@ -792,19 +792,62 @@ export function updateAssistantTextPrefix(
   }
 }
 
-const passiveArrivals = new WeakMap<object, { end: number; timing: AssistantEventTiming }[]>();
+const passiveArrivals = new WeakMap<
+  object,
+  {
+    covered: number;
+    parts: { start: number; end: number; timing: AssistantEventTiming }[];
+  }
+>();
 const passiveQueue = {
-  record(group: object, source: object, end: number) {
+  record(group: object, source: object, start: number, end: number) {
+    let ranges = passiveArrivals.get(group);
+    if (!ranges) {
+      ranges = { covered: 0, parts: [] };
+      passiveArrivals.set(group, ranges);
+    }
     const timing = assistantEventTimes.get(source);
     if (timing) {
-      const parts = passiveArrivals.get(group) ?? [];
-      if (!parts.length) {
-        passiveArrivals.set(group, parts);
-      }
-      parts.push({ end, timing });
+      ranges.covered += end - start;
+      ranges.parts.push({ start, end, timing });
     }
   },
 };
+
+function passiveQueueTiming(
+  group: object,
+  delta: string,
+  initial: AssistantEventTiming | undefined,
+  last: AssistantEventTiming | undefined,
+): AssistantEventTiming | undefined {
+  const ranges = passiveArrivals.get(group);
+  if (!ranges || (!initial && !ranges.covered)) {
+    return initial;
+  }
+  const resolve = () => {
+    const index = delta.search(/\S/u);
+    return index < 0
+      ? initial
+      : ranges.parts.find((part) => part.start <= index && index < part.end)?.timing;
+  };
+  if (!initial || ranges.covered !== delta.length) {
+    return resolve();
+  }
+  if (ranges.parts.length === 1 && ranges.parts[0]?.timing === initial) {
+    return initial;
+  }
+  return {
+    ...initial,
+    deferredText: () => {
+      const origin = materializeTiming(resolve() ?? initial);
+      return {
+        ...origin,
+        last: last?.last ?? origin.last,
+        lastOrder: last?.lastOrder ?? last?.order ?? origin.lastOrder,
+      };
+    },
+  };
+}
 
 const queuedToolArrivals = new WeakMap<object, ToolArrival[]>();
 
@@ -845,8 +888,13 @@ export function copyAssistantEventTimes(
   replayed = false,
   projection?: ((tool: ToolCall) => void) | { last: object; observed?: boolean },
 ): void {
-  const times = assistantEventTimes.get(source);
   const queued = typeof projection === "object" ? projection : undefined;
+  const last = queued && assistantEventTimes.get(queued.last);
+  const initial = assistantEventTimes.get(source);
+  const times =
+    queued?.observed === false && typeof target.delta === "string"
+      ? passiveQueueTiming(queued, target.delta, initial, last)
+      : initial;
   const buffered =
     (replayed || (queued && queued.observed !== false && !times)) &&
     typeof target.delta === "string";
@@ -862,29 +910,14 @@ export function copyAssistantEventTimes(
   }
   if (times) {
     if (queued) {
-      const last = assistantEventTimes.get(queued.last);
       const arrivals = queuedToolArrivals.get(queued);
-      const combined = {
+      assistantEventTimes.set(target, {
         ...times,
         toolPreview: arrivals?.[0]?.timing.toolPreview ?? times.toolPreview,
         last: last?.last ?? times.last,
         lastOrder: last?.lastOrder ?? last?.order ?? times.lastOrder,
         toolArrivals: arrivals && arrivals.length > 1 ? arrivals : times.toolArrivals,
-      };
-      const parts = passiveArrivals.get(queued);
-      const delta = target.delta;
-      if (parts && parts.length > 1 && typeof delta === "string") {
-        combined.deferredText = () => {
-          const first = delta.search(/\S/u);
-          const origin = parts.find((part) => part.end > first)?.timing ?? times;
-          return {
-            ...materializeTiming(origin),
-            last: combined.last,
-            lastOrder: combined.lastOrder,
-          };
-        };
-      }
-      assistantEventTimes.set(target, combined);
+      });
     } else if (
       typeof projection === "function" &&
       (times.toolPreview || times.toolArrivals) &&

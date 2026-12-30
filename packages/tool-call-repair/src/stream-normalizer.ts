@@ -43,7 +43,7 @@ export type PlainTextToolCallMessageNormalization =
 
 type QueueTiming =
   | ((group: object, source: object, start: number, end: number) => void)
-  | { record(group: object, source: object, end: number): void };
+  | { record(group: object, source: object, start: number, end: number): void };
 
 export type PlainTextToolCallStreamNormalizerOptions = {
   resolveQueueToolTiming?: () => QueueTiming | undefined;
@@ -1217,24 +1217,19 @@ export async function* normalizePlainTextToolCallStreamEvents(
           }
         }
         if (
-          typeof timing.queue === "object" &&
-          typeof tail.delta === "string" &&
-          (record.type === "toolcall_delta" || record.type === "thinking_delta")
-        ) {
-          timing.queue.record(timing, projectionSource, tail.delta.length);
-        } else if (
-          typeof timing.queue === "function" &&
-          record.type === "toolcall_delta" &&
+          timing.queue &&
+          (record.type === "toolcall_delta" || record.type === "thinking_delta") &&
           typeof record.delta === "string" &&
-          typeof tail.delta === "string" &&
-          record.delta
+          record.delta &&
+          typeof tail.delta === "string"
         ) {
-          timing.queue(
-            timing,
-            projectionSource,
-            tail.delta.length - record.delta.length,
-            tail.delta.length,
-          );
+          const end = tail.delta.length;
+          const start = end - record.delta.length;
+          if (typeof timing.queue === "object") {
+            timing.queue.record(timing, projectionSource, start, end);
+          } else if (record.type === "toolcall_delta") {
+            timing.queue(timing, projectionSource, start, end);
+          }
         }
       }
     }

@@ -1803,21 +1803,42 @@ it.each(
   },
 );
 
-it.each(["original", "late", "passive"] as const)(
-  "retains both producer times for queued reasoning: reader=%s",
-  async (mode) => {
-    const late = mode === "late";
-    const whitespace = mode !== "original";
+it.each([
+  { reader: "original", chunks: ["check", "ing"], first: 20, last: 60 },
+  { reader: "late", chunks: ["  ", "checking"], first: 60, last: 60 },
+  { reader: "passive", chunks: ["  ", "check", "ing"], first: 60, last: 90 },
+  { reader: "missing prefix", chunks: ["  ", "check", "ing"], gap: 0, first: 60, last: 90 },
+  {
+    reader: "missing output",
+    chunks: ["  ", "check", "ing"],
+    gap: 1,
+    first: undefined,
+    last: undefined,
+  },
+  { reader: "missing suffix", chunks: ["  ", "check", "ing"], gap: 2, first: 60, last: 60 },
+  { reader: "empty tail", chunks: ["", "checking", ""], first: 60, last: 90 },
+])(
+  "retains both producer times for queued reasoning: reader=$reader",
+  async ({ reader, chunks, gap, first, last }) => {
     const source = createAssistantMessageEventStream();
+    const events = source[Symbol.asyncIterator].bind(source);
+    if (gap !== undefined) {
+      source[Symbol.asyncIterator] = async function* () {
+        let index = 0;
+        for await (const event of { [Symbol.asyncIterator]: events }) {
+          yield event.type === "thinking_delta" && index++ === gap ? { ...event } : event;
+        }
+      };
+    }
     const stream = await wrapStreamFnPromoteStandaloneTextToolCalls(
       () => source,
       new Set(["read"]),
     )(openRouterModel, { messages: [] });
-    if (late) {
+    if (reader === "late") {
       setStreamTimingInterest(stream, true);
     }
     const marker = "<function=read><parameter=path>pending";
-    const text = whitespace ? "  checking" : "checking";
+    const text = chunks.join("");
     const message = makeAssistantMessageFixture({
       stopReason: "stop",
       content: [
@@ -1826,26 +1847,11 @@ it.each(["original", "late", "passive"] as const)(
       ],
     });
     source.push({ type: "text_delta", contentIndex: 0, delta: marker }, 10);
-    source.push(
-      {
-        type: "thinking_delta",
-        contentIndex: 1,
-        partial: message,
-        delta: whitespace ? "  " : "check",
-      },
-      late ? 40 : 20,
-    );
-    source.push(
-      {
-        type: "thinking_delta",
-        contentIndex: 1,
-        partial: message,
-        delta: late ? "checking" : whitespace ? "check" : "ing",
-      },
-      late ? 70 : 60,
-    );
-    if (mode === "passive") {
-      source.push({ type: "thinking_delta", contentIndex: 1, partial: message, delta: "ing" }, 90);
+    for (const [index, delta] of chunks.entries()) {
+      source.push(
+        { type: "thinking_delta", contentIndex: 1, partial: message, delta },
+        [20, 60, 90][index],
+      );
     }
     source.push({ type: "done", reason: "stop", message }, 100);
     const seen = [];
@@ -1855,9 +1861,7 @@ it.each(["original", "late", "passive"] as const)(
         seen.push([event.delta, times?.first, times?.last]);
       }
     }
-    expect(seen).toEqual([
-      [text, late ? 70 : whitespace ? 60 : 20, late ? 70 : whitespace ? 90 : 60],
-    ]);
+    expect(seen).toEqual([[text, first, last]]);
     expect((await stream.result()).content).toMatchObject([{ type: "thinking", thinking: text }]);
   },
 );
