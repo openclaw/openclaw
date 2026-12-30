@@ -225,6 +225,34 @@ describe("Telegram ingress before_channel_ingress", () => {
     });
   });
 
+  it("does not run the policy again when Telegram redelivers a stored update", async () => {
+    await withQueue(async ({ queue }) => {
+      const policy = vi.fn(() => undefined);
+      installIngressPolicy(policy);
+      const dispatchGate = deferred();
+      const dispatch = vi.fn(async (_update: unknown, lifecycle) => {
+        await dispatchGate.promise;
+        await lifecycle.onAdopted();
+        return { kind: "completed" as const };
+      });
+      const monitor = makeMonitor(queue, dispatch);
+      monitor.start();
+      await monitor.waitForIdle();
+      try {
+        await monitor.admit(updatePayload(71).update, { receivedAt: 71 });
+        const redelivered = await monitor.admit(updatePayload(71).update, { receivedAt: 72 });
+        expect(policy).toHaveBeenCalledTimes(1);
+        expect(redelivered).toMatchObject({ kind: "durable", queueResult: { duplicate: true } });
+        dispatchGate.resolve();
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+        await monitor.waitForIdle();
+      } finally {
+        dispatchGate.resolve();
+        await monitor.stop();
+      }
+    });
+  });
+
   it("does not invoke a registered policy by default and stores the update unchanged", async () => {
     await withQueue(async ({ queue }) => {
       const policy = vi.fn();

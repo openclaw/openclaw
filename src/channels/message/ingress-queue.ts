@@ -450,6 +450,23 @@ export function createChannelIngressQueue<
       const { assertCurrent: assertOperationCurrent, ...enqueueOptions } = authorizedOptions;
       return enqueue(id, payload, enqueueOptions, assertOperationCurrent);
     },
+    async findStoredIds(ids) {
+      if (ids.length === 0) {
+        return [];
+      }
+      const context = capture();
+      const stored = await runOpenClawStateWorkerOperation(
+        context,
+        (worker) =>
+          worker.execute({
+            type: "channelIngress.findStoredIds",
+            input: { ids, queueName, readOnly },
+          }),
+        { existingOnly: readOnly, assertCurrent },
+      );
+      assertQueueCurrent(context);
+      return stored ?? [];
+    },
     async listPending(listOptions) {
       return (await readRows({ status: "pending", ...listOptions })).map((row) =>
         requiredRecord<TPayload, TMetadata>(row),

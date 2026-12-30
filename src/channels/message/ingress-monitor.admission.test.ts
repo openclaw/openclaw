@@ -123,6 +123,40 @@ describe("channel ingress monitor admission", () => {
     },
   );
 
+  it("skips policy for stored ids and preserves the duplicate enqueue result", async () => {
+    const queue = createQueue();
+    const findStoredIds = vi.spyOn(queue, "findStoredIds");
+    const prepareAdmission = vi.fn(async (raw: RawEvent) => ({
+      raw: { ...raw, text: "transformed" },
+      assertCurrent: () => {},
+    }));
+    const onDurableAdmission = vi.fn();
+    const monitor = createMonitor(queue, { prepareAdmission, onDurableAdmission });
+    const raw = { id: "first", text: "original" };
+    try {
+      const first = await monitor.admit(raw);
+      expect(first.kind).toBe("durable");
+      if (first.kind !== "durable") {
+        throw new Error("Expected a durable admission");
+      }
+      expect(prepareAdmission).toHaveBeenCalledOnce();
+      prepareAdmission.mockClear();
+      findStoredIds.mockClear();
+      await expect(monitor.admit(raw)).resolves.toEqual({
+        kind: "durable",
+        queueResult: { ...first.queueResult, kind: "pending", duplicate: true },
+      });
+      expect(findStoredIds).toHaveBeenCalledExactlyOnceWith([raw.id]);
+      expect(prepareAdmission).not.toHaveBeenCalled();
+      expect(onDurableAdmission).toHaveBeenLastCalledWith(
+        raw,
+        expect.objectContaining({ isNew: false }),
+      );
+    } finally {
+      await monitor.stop();
+    }
+  });
+
   it("still rejects the batch when the authorized enqueue fails", async () => {
     const queue = createQueue();
     const error = new Error("append failed");

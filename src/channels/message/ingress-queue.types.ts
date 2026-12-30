@@ -156,6 +156,7 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
     orderBy?: "received" | "id";
   }): Promise<Array<ChannelIngressQueueRecord<TPayload, TMetadata>>>;
   listClaims(): Promise<Array<ChannelIngressQueueClaim<TPayload, TMetadata>>>;
+  findStoredIds?(ids: readonly string[]): Promise<string[]>;
   listUnsettled?(options?: {
     orderBy?: "received" | "id";
     laneKey?: string;

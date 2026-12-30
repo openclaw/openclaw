@@ -166,6 +166,22 @@ function tombstoneCorruptRow(
   );
 }
 
+export function findStoredChannelIngressIdsInDatabase(
+  db: EngineConnection,
+  input: { queueName: string; ids: readonly string[] },
+): string[] {
+  return input.ids.length
+    ? executeSqliteQuerySync(
+        db,
+        getQueue(db)
+          .selectFrom("channel_ingress_events")
+          .select("event_id")
+          .where("queue_name", "=", input.queueName)
+          .where("event_id", "in", input.ids),
+      ).rows.map((row) => row.event_id)
+    : [];
+}
+
 export function enqueueChannelIngressInDatabase(
   db: EngineConnection,
   input: ChannelIngressScope & {

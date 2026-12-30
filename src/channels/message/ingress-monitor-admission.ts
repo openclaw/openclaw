@@ -54,20 +54,55 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
     const results: ChannelIngressMonitorAdmissionResult<Awaited<ReturnType<Queue["enqueue"]>>>[] =
       [];
     const { receivedAt } = admitOptions;
-    for (const raw of rawEvents) {
+    const inspect = async (raw: TRaw) => {
       try {
-        const facts = admitOptions.facts ?? (await options.inspect(raw));
-        if (!facts) {
-          results.push({ kind: "ignored" });
-          continue;
+        return admitOptions.facts ?? (await options.inspect(raw));
+      } catch (error) {
+        await options.onAdmissionFailure?.(raw, error);
+        throw error;
+      }
+    };
+    let inspected: Array<ChannelIngressMonitorFacts | null> | undefined;
+    let storedIds: Set<string> | undefined;
+    if (options.prepareAdmission && rawEvents.length > 0) {
+      const queue = options.getQueue();
+      if (queue.findStoredIds) {
+        inspected = [];
+        for (const raw of rawEvents) {
+          inspected.push(await inspect(raw));
         }
+        const ids = [...new Set(inspected.flatMap((facts) => (facts ? [facts.eventId] : [])))];
+        if (ids.length > 0) {
+          try {
+            await options.pruneBeforeAdmission();
+            storedIds = new Set(await queue.findStoredIds(ids));
+          } catch (error) {
+            for (const [index, raw] of rawEvents.entries()) {
+              if (inspected[index]) {
+                await options.onAdmissionFailure?.(raw, error);
+              }
+            }
+            throw error;
+          }
+        }
+      }
+    }
+    for (const [index, raw] of rawEvents.entries()) {
+      const facts = inspected ? inspected[index] : await inspect(raw);
+      if (!facts) {
+        results.push({ kind: "ignored" });
+        continue;
+      }
+      try {
         const transformation = await (async () => {
           try {
-            const transformed = await options.prepareAdmission?.(raw, {
-              facts,
-              receivedAt,
-              signal: options.signal,
-            });
+            const transformed = storedIds?.has(facts.eventId)
+              ? undefined
+              : await options.prepareAdmission?.(raw, {
+                  facts,
+                  receivedAt,
+                  signal: options.signal,
+                });
             return { kind: "prepared", transformed } as const;
           } catch (error) {
             return { kind: "refused", error } as const;
@@ -122,7 +157,9 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
     const assertCurrent = () => prepared.forEach((entry) => entry.assertCurrent?.());
     try {
       admissionQueue = options.getQueue();
-      await options.pruneBeforeAdmission();
+      if (!storedIds) {
+        await options.pruneBeforeAdmission();
+      }
       assertCurrent();
       const enqueueBatch = admissionQueue.enqueueBatch?.bind(admissionQueue);
       const enqueueAndClaim = admissionQueue.enqueueAndClaim?.bind(admissionQueue);
