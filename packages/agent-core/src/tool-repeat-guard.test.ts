@@ -1047,6 +1047,50 @@ describe("agent loop repeat guard", () => {
     },
   );
 
+  it.each(["steer", "followUp"] as const)(
+    "settles a turn-scoped system update queued by %s at exhaustion",
+    async (queue) => {
+      const executed: string[] = [];
+      const { agent, requests } = captureAgent([makeTool("read", executed)], {}, [
+        Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+        [makeCall("read", "denied")],
+        [makeCall("read", "exhausted")],
+        answer,
+      ]);
+      const update = {
+        role: "custom" as const,
+        customType: "openclaw.system-update",
+        display: false,
+        timestamp: 5,
+        details: { kind: "runtime-context", turnScoped: true },
+        content: "First request only",
+      };
+      setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+      agent.subscribe((event) => {
+        if (
+          event.type === "turn_end" &&
+          event.toolResults.some((row) => row.toolCallId === "exhausted")
+        ) {
+          agent[queue](update);
+        }
+      });
+      await agent.prompt("Read.");
+      expect(requests).toHaveLength(3);
+      expect(executed).toHaveLength(19);
+      expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: TOOL_REPEAT_LIMIT_CODE });
+      expect.soft(agent.state.messages.at(-2)).toMatchObject(update);
+      expect.soft(agent.hasPendingSteeringMessage((message) => message === update)).toBe(false);
+      await agent.prompt("Next request.");
+      expect(requests).toHaveLength(4);
+      expect(requests.at(-1)?.at(-1)).toMatchObject({
+        role: "user",
+        content: [{ type: "text", text: "Next request." }],
+      });
+      expect(agent.state.messages.filter((message) => message === update)).toHaveLength(1);
+      expect(executed).toHaveLength(19);
+    },
+  );
+
   it("requires retained recovery after an internal retry pauses on an independent result", async () => {
     const state = createToolRepeatState();
     const executed: string[] = [];

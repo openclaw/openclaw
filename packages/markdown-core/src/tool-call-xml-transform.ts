@@ -321,6 +321,7 @@ export function stripToolCallXmlTagsInternal(
   streaming: boolean,
   resolveCodeRegions = findCodeRegions,
   projection?: ToolCallXmlProjection,
+  onClosedPayload?: (start: number, end: number) => void,
 ): string {
   if (
     !text ||
@@ -472,6 +473,7 @@ export function stripToolCallXmlTagsInternal(
         (toolCallBlockTagName === "tool_result" && tag.tagName === "tool_call")) &&
       !isInsidePayloadQuote?.(idx)
     ) {
+      onClosedPayload?.(toolCallBlockStart, tag.end);
       isInsidePayloadQuote = undefined;
       toolCallBlockTagName = null;
       lastStrippedToolCallBlockEnd = tag.end;

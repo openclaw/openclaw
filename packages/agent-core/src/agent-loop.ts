@@ -185,6 +185,8 @@ async function runLoop(
   const { toolRepeatState } = initialConfig;
   let pendingMessages: AgentMessage[] = [];
   let pendingRepeatStop: ToolRepeatVerdict | undefined;
+  const drainContext = () =>
+    getInternalSteeringQueueObserver(config.getSteeringMessages)?.drainContext?.() ?? [];
   const stopIfAborted = async (): Promise<boolean> => {
     if (!signal?.aborted) {
       return false;
@@ -215,9 +217,7 @@ async function runLoop(
     return true;
   };
 
-  const commitPendingMessages = () => {
-    const messagesToInject = pendingMessages;
-    pendingMessages = [];
+  const commitMessages = (messagesToInject: AgentMessage[]) => {
     return commitInputMessages(
       messagesToInject,
       state.context,
@@ -231,6 +231,11 @@ async function runLoop(
         resetToolRepeatState(toolRepeatState);
       },
     );
+  };
+  const commitPendingMessages = () => {
+    const messages = pendingMessages;
+    pendingMessages = [];
+    return commitMessages(messages);
   };
   while (true) {
     let hasMoreToolCalls = firstTurn || !prepareContinuation;
@@ -247,6 +252,15 @@ async function runLoop(
         firstTurn = false;
       }
 
+      if (pendingRepeatStop && toolRepeatState.recovery) {
+        const updates = drainContext();
+        if (updates.length) {
+          await commitMessages(updates);
+          if (await stopIfAborted()) {
+            return newMessages;
+          }
+        }
+      }
       const injectedMessage = pendingMessages.length > 0 && (await commitPendingMessages());
       if (await stopIfAborted()) {
         return newMessages;
@@ -304,8 +318,7 @@ async function runLoop(
         }
       }
 
-      const queuedContext =
-        getInternalSteeringQueueObserver(config.getSteeringMessages)?.drainContext?.() ?? [];
+      const queuedContext = drainContext();
       const guidance = toolRepeatState.recovery?.pendingGuidance;
       if (guidance) {
         const id = toolRepeatGuidanceId(guidance);

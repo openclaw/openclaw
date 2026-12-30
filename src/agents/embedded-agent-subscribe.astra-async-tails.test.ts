@@ -1429,6 +1429,12 @@ it.each<{
   ...[
     ["[Tool Result for ID lookup]\n<fi", "<final>Counter B.</final>"],
     '<tool_call>{"query":"[Tool Result for ID previous]"}</tool_call><final>Counter B.</final>',
+    [
+      '<tool_call>{"query":"[Tool Result for ID previous]"}</tool_call>',
+      "<final>Counter B.</final>",
+    ],
+    ["Tool result: <think>", "<final>Counter B.</final>"],
+    "Tool result: <think>\n<final>Counter B.</final>",
     "<think>I saw [TOOL_RESULT] {}</think><final>Counter B.</final>",
     "<think>I saw [Tool Result for ID lookup] earlier.</think><final>Counter B.</final>",
     ["<think>I saw", "[Tool Result for ID lookup] earlier.</think><final>Counter B.</final>"],

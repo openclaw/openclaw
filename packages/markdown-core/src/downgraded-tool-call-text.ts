@@ -5,6 +5,7 @@ import {
   findMarkdownCodeRegions as findCodeRegions,
   scanReasoningTags,
 } from "./reasoning-tag-parser.js";
+import { stripToolCallXmlTagsInternal } from "./tool-call-xml-transform.js";
 import { trimTextPreservingCode } from "./trim-code-text.js";
 
 function consumeJsonish(input: string, start: number): number | null {
@@ -155,6 +156,14 @@ export function stripBlockToolResults(
 ): readonly string[] {
   const source = blocks.map((block, index) => (separators[index] ?? "") + block).join("");
   const regions = findCodeRegions(source);
+  stripToolCallXmlTagsInternal(
+    source,
+    { stripFunctionCallsXmlPayloads: true },
+    false,
+    () => regions,
+    undefined,
+    (start, end) => regions.push({ start, end, block: false }),
+  );
   let depth = 0;
   let reasoningStart = 0;
   for (const tag of scanReasoningTags(source).tags) {

@@ -237,11 +237,15 @@ export function stripRelevantMemoriesTags(text: string, preserveUnclosed = false
   return result;
 }
 
-export function stripAssistantInternalTraceLines(text: string): string {
+export function stripAssistantInternalTraceLines(text: string, preserveClosers = false): string {
   if (!INTERNAL_TRACE_HEAD_RE.test(text)) {
     return text;
   }
-  return stripLinesOutsideCode(text, (line) => INTERNAL_TRACE_LINE_RE.test(line.trim()));
+  return stripLinesOutsideCode(
+    text,
+    (line) =>
+      (!preserveClosers || !/<\s*\//.test(line)) && INTERNAL_TRACE_LINE_RE.test(line.trim()),
+  );
 }
 
 export function stripInvisibleAssistantText(text: string): string {
