@@ -477,6 +477,18 @@ describe("installSkillFromSource", () => {
     },
   );
 
+  it.each([{ skills: [] }, { skills: { other: null } }])("blocks install on %j", async (lock) => {
+    await writeSkill(sourceDir, { name: "frontmatter-skill" });
+    const file = path.join(workspaceDir, ".clawhub", "lock.json");
+    const damaged = JSON.stringify({ version: 1, ...lock });
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, damaged);
+    await expect.soft(install()).rejects.toThrow("Malformed workspace ClawHub lockfile");
+    expect(await fs.readFile(file, "utf8")).toBe(damaged);
+    const target = path.join(workspaceDir, "skills", "frontmatter-skill");
+    await expect(fs.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("removes stale ClawHub lock tracking after source installs", async () => {
     await writeSkill(sourceDir, { name: "frontmatter-skill" });
     await fs.mkdir(path.join(workspaceDir, ".clawhub"), { recursive: true });

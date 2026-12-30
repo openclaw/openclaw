@@ -22,6 +22,7 @@ import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js"
 import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
 import { tryRealpath } from "../loading/symlink-targets.js";
 import { installExtractedSkillRoot } from "./archive-install.js";
+import { readClawHubSkillsLockfile } from "./clawhub-store.js";
 import { resolveWorkspaceSkillInstallDir, validateRequestedSkillSlug } from "./install-paths.js";
 import { recordSkillSourceInstall, type SkillSourceOrigin } from "./source-install-metadata.js";
 
@@ -127,6 +128,11 @@ async function installLocalSkillDir(
   const access = workspaceAccess?.loadSkills ? workspaceAccess : undefined;
   if (access && !access.recordSkillSourceInstall) {
     throw new Error("Remote workspace skill source tracking is unavailable");
+  }
+  if (access) {
+    await access.clawHubSkills?.readClawHubSkillsLockfile(params.workspaceDir);
+  } else {
+    await readClawHubSkillsLockfile(params.workspaceDir);
   }
   const name = resolveChosenSkillName({
     workspaceDir: params.workspaceDir,

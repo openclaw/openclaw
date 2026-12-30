@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { hasNonEmptyString, stableStringify } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as normalizeOptionalStringValue } from "@openclaw/normalization-core/string-coerce";
 import {
   getAgentWorkspaceAccess,
@@ -16,13 +17,7 @@ import {
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatErrorMessage, hasErrnoCode } from "../../infra/errors.js";
 import { pathExists, statRegularFile } from "../../infra/fs-safe.js";
-import {
-  JsonFileReadError,
-  readJson,
-  readJsonIfExists,
-  tryReadJson,
-  writeJson,
-} from "../../infra/json-files.js";
+import { JsonFileReadError, readJson, tryReadJson, writeJson } from "../../infra/json-files.js";
 import {
   normalizeTrackedSkillSlug,
   resolveWorkspaceSkillInstallDir,
@@ -245,8 +240,11 @@ function normalizeClawHubSkillOrigin(
 function parseClawHubSkillsLockfile(
   raw: Partial<ClawHubSkillsLockfile> | null,
 ): ClawHubSkillsLockfile {
-  if (raw?.version !== 1 || !raw.skills || typeof raw.skills !== "object") {
-    throw new Error("expected version 1 lockfile with skills");
+  const isV1 = isRecord(raw) && raw.version === 1;
+  if (!isV1 || !isRecord(raw.skills) || !Object.values(raw.skills).every(isRecord)) {
+    throw new Error(
+      "expected a version 1 lockfile with a skills object containing one object per skill",
+    );
   }
   return { version: 1, skills: raw.skills };
 }
@@ -380,11 +378,13 @@ export async function readClawHubSkillOriginStrict(
 ): Promise<StrictOriginReadResult> {
   const candidate = path.join(skillDir, DOT_DIR, "origin.json");
   try {
-    const raw = await readJsonIfExists<Partial<ClawHubSkillOrigin>>(candidate);
-    if (raw) {
-      return originResult(raw, candidate);
+    if (!(await statRegularFile(candidate).catch(() => undefined))?.missing) {
+      return originResult(await readJson(candidate), candidate);
     }
   } catch (err) {
+    if (err instanceof JsonFileReadError && hasErrnoCode(err.cause, "ENOENT")) {
+      return { kind: "missing" };
+    }
     return { kind: "malformed", path: candidate, error: formatErrorMessage(err) };
   }
   return { kind: "missing" };
