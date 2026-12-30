@@ -314,22 +314,22 @@ export function classifyRateLimitWindow(
   }
   const failure = signal && readProviderFailure(signal, text);
   const resolved = failure?.retryTimingResolved;
+  const usesSelectedResponse = resolved || failure?.retryBodyExcluded;
   const raw = retryEvidenceMessage(text, failure);
-  const timingText = failure?.retryBodyExcluded ? (failure.retryDiagnostic ?? "") : raw;
-  const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(timingText);
+  const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(raw);
   const retryAfterMs = signal?.retryAfterMs;
+  const selectedFloor =
+    usesSelectedResponse && retryAfterMs !== undefined ? retryAfterMs / 1000 : undefined;
   const retryAfterSeconds = resolved
-    ? retryAfterMs === undefined
-      ? undefined
-      : retryAfterMs / 1000
-    : retryTextSeconds(timingText, nowMs);
+    ? selectedFloor
+    : maxDefined(selectedFloor, retryTextSeconds(raw, nowMs));
 
   if (retryAfterSeconds !== undefined) {
     return retryAfterSeconds > MAX_SHORT_WINDOW_RETRY_AFTER_SECONDS
       ? { kind: "long" }
       : { kind: "short", retryAfterSeconds };
   }
-  if (!resolved && RETRY_AFTER_VALUE_RE.test(timingText) && !hasShortRateLimitUnit) {
+  if (!resolved && RETRY_AFTER_VALUE_RE.test(raw) && !hasShortRateLimitUnit) {
     return { kind: "long" };
   }
   if (hasLongWindowRateLimitEvidence(raw)) {
@@ -337,8 +337,8 @@ export function classifyRateLimitWindow(
   }
   if (
     SHORT_WINDOW_RATE_LIMIT_RE.test(raw) ||
-    (resolved
-      ? (signal?.status ?? extractFailoverHttpStatus(text))
+    (usesSelectedResponse
+      ? (failure?.status ?? signal?.status ?? extractFailoverHttpStatus(text))
       : extractLeadingHttpStatus(raw)?.code) === 429
   ) {
     return { kind: "short" };

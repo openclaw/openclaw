@@ -663,6 +663,66 @@ it.each([12, 75])("uses the selected %ss wait for automatic session retry", asyn
   }
 });
 
+it.each(
+  (["error", "body", "data"] as const).flatMap((carrier) =>
+    [503, 429].map((responseStatus) => ({ carrier, responseStatus })),
+  ),
+)(
+  "prepares the session retry at the active SDK header floor ($carrier/$responseStatus)",
+  async ({ carrier, responseStatus }) => {
+    vi.useFakeTimers();
+    const { session } = await createRetrySession({ baseDelayMs: 2_000, maxRetries: 1 });
+    let pending: Promise<boolean> | undefined;
+    try {
+      const text = "429 Too many requests";
+      const diagnostic = {
+        status: responseStatus,
+        message: responseStatus === 503 ? "Stale response detail" : "Too many requests",
+        ...(responseStatus === 503 && {
+          details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+        }),
+      };
+      const projection = projectProviderError(
+        Object.assign(new Error(text), {
+          status: 429,
+          headers: { "retry-after": "12" },
+          response: {
+            status: responseStatus,
+            [carrier]: carrier === "error" ? diagnostic : { error: diagnostic },
+          },
+        }),
+      );
+      expect(projection.retryAfterMs).toBe(12_000);
+      if (responseStatus === 503) {
+        expect(projection.errorBody).toContain('"retryDelay":"75s"');
+      }
+      const message = { ...createAssistantError(text), ...projection };
+      expect(session["isRetryableError"](message)).toBe(true);
+      const startedAt = Date.now();
+      let preparedAt: number | undefined;
+      pending = session["prepareRetry"](message).then((allowed) => {
+        if (allowed) {
+          preparedAt = Date.now() - startedAt;
+        }
+        return allowed;
+      });
+      await vi.advanceTimersByTimeAsync(11_999);
+      expect.soft(preparedAt).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(preparedAt).toBe(12_000);
+      await expect(pending).resolves.toBe(true);
+      await expect(session["prepareRetry"](message)).resolves.toBe(false);
+    } finally {
+      session.abortRetry();
+      if (pending) {
+        await pending;
+      }
+      session.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
+
 afterEach(resetSecretRedactionRegistryForTest);
 
 it.each([false, true])(

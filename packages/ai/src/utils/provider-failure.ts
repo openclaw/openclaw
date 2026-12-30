@@ -748,6 +748,9 @@ export function retryEvidenceMessage(
   failure: ApiRejection | undefined,
   timing = false,
 ): string {
+  if (failure?.retryBodyExcluded) {
+    return withoutRejectedInput(failure.retryDiagnostic ?? "", { timing });
+  }
   const active = failure?.retryTimingResolved
     ? (failure.retryDiagnostic ?? failure.rejection?.message)
     : undefined;

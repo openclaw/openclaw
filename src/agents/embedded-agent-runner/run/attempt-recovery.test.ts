@@ -1458,6 +1458,52 @@ describe("recoverEmbeddedRunAttempt", () => {
     },
   );
 
+  it.each(
+    [429, 503].flatMap((responseStatus) =>
+      [false, true].flatMap((projected) =>
+        [false, true].map((withBody) => ({ responseStatus, projected, withBody })),
+      ),
+    ),
+  )(
+    "paces recovery using headers from the active SDK response ($responseStatus, projected $projected, body $withBody)",
+    async ({ responseStatus, projected, withBody }) => {
+      const message = "503 Provider temporarily unavailable";
+      const error = Object.assign(new Error(message), {
+        status: 503,
+        headers: new Headers({ "retry-after": "2" }),
+        response: {
+          status: responseStatus,
+          headers: { "retry-after": "75" },
+          ...(withBody && {
+            error: { status: responseStatus, message: "Bounded response details" },
+          }),
+        },
+      });
+      const expected = responseStatus === 503 ? 75_000 : 2_000;
+      const projection = projected ? projectProviderError(error) : undefined;
+      if (projection && withBody) {
+        expect(projection.errorBody).toContain("Bounded response details");
+      }
+      const fixture = await recoverAfterTransportDrop({
+        ...(projection
+          ? { assistant: buildEmbeddedRunnerAssistant(projection) }
+          : promptError(error)),
+        noTools: true,
+        replaySafe: true,
+        providerRetryMaxRetries: 1,
+        providerRetryMaxDelayMs: 80_000,
+      });
+      expect(fixture.recovery.action).toBe("retry");
+      if (projected) {
+        await expect(fixture.recover()).resolves.toMatchObject({ action: "proceed" });
+        expect.soft(projection?.retryAfterMs).toBe(expected);
+      } else {
+        await expect(fixture.recover()).rejects.toBe(error);
+      }
+      expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(expected, undefined);
+    },
+  );
+
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
   const shortWait = { "retry-after": "2" };
   const rejectedBatch = JSON.stringify([

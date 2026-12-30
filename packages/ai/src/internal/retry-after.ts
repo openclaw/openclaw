@@ -203,23 +203,19 @@ export function parseRetryAfterErrorTiming(
   nowMs = Date.now(),
 ): RetryAfterTiming | undefined {
   try {
-    const status = ownDataValue(error, "status") ?? ownDataValue(error, "statusCode");
+    const status = httpTimingStatus(error);
     const response = ownDataValue(error, "response");
-    const responseStatus = ownDataValue(response, "status") ?? ownDataValue(response, "statusCode");
-    const direct = parseRetryAfterHeadersTiming(
-      ownDataValue(error, "headers"),
-      nowMs,
-      typeof status === "number" ? status : undefined,
-    );
-    const responseTiming = parseRetryAfterHeadersTiming(
-      ownDataValue(response, "headers"),
-      nowMs,
-      typeof responseStatus === "number"
-        ? responseStatus
-        : typeof status === "number"
-          ? status
-          : undefined,
-    );
+    const responseStatus = httpTimingStatus(response);
+    const direct = parseRetryAfterHeadersTiming(ownDataValue(error, "headers"), nowMs, status);
+    // A nested response for a different HTTP status cannot extend the active wait.
+    const responseTiming =
+      status !== undefined && responseStatus !== undefined && status !== responseStatus
+        ? undefined
+        : parseRetryAfterHeadersTiming(
+            ownDataValue(response, "headers"),
+            nowMs,
+            responseStatus ?? status,
+          );
     const explicitSeconds = maxDefined(direct?.explicitSeconds, responseTiming?.explicitSeconds);
     const resetSeconds = maxDefined(direct?.resetSeconds, responseTiming?.resetSeconds);
     return explicitSeconds === undefined && resetSeconds === undefined

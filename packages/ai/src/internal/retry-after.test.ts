@@ -80,6 +80,21 @@ describe("retry header floors", () => {
     expect(get).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [429, 2],
+    ["429", 2],
+    [503, 75],
+    ["503", 75],
+    [undefined, 75],
+  ])("uses nested SDK headers only for the active HTTP response (%s)", (status, expected) => {
+    const error = {
+      status: 503,
+      headers: new Headers({ "retry-after": "2" }),
+      response: { status, headers: { "retry-after": "75" } },
+    };
+    expect(errorSeconds(error)).toBe(expected);
+  });
+
   it("combines SDK and response header floors", () => {
     const error = {
       status: 429,

@@ -439,6 +439,7 @@ export function projectProviderError(
     if (timing.excludedPrimaryTiming) {
       // Keep display diagnostics intact. Only the SDK headline can supply text timing.
       failure.retryBodyExcluded = true;
+      failure.status = httpTimingStatus(localSnapshot) ?? failure.status;
       failure.retryDiagnostic = redactDiagnosticText(
         readProviderErrorField(asOptionalRecord(snapshot), "message") ?? "",
       );

@@ -640,6 +640,65 @@ it.each(
   },
 );
 
+it.each(
+  (["error", "body", "data"] as const).flatMap((carrier) =>
+    [
+      { status: 503, responseStatus: 429, accountWait: 0, peerWait: 0 },
+      { status: 429, responseStatus: 429, accountWait: 1_000, peerWait: 1_000 },
+      { status: 429, responseStatus: 503, accountWait: 75_000, peerWait: 0 },
+    ].map((test) => Object.assign({ carrier }, test)),
+  ),
+)(
+  "admits an organization peer using the active SDK diagnosis ($carrier, $status/$responseStatus)",
+  async ({ carrier, status, responseStatus, accountWait, peerWait }) => {
+    const { model, message, providerStream, run } = createCompletionRuntime();
+    await run();
+    vi.useFakeTimers();
+    const organization = `org-synthetic-sdk-${carrier}-${status}-${responseStatus}`;
+    const seed = { apiKey: `synthetic-seed-${organization}` };
+    const peer = {
+      apiKey: `synthetic-peer-${organization}`,
+      headers: { "OpenAI-Organization": organization },
+    };
+    const retryAfterMs = accountWait === 75_000 ? 75_000 : undefined;
+    const diagnostic = {
+      status: responseStatus,
+      message: `Rate limit reached in organization ${organization} on tokens per min (TPM).`,
+    };
+    const error = Object.assign(new Error(`${status} status code (no body)`), {
+      status,
+      ...(retryAfterMs !== undefined && { headers: { "retry-after": "75" } }),
+      response: {
+        status: responseStatus,
+        [carrier]: carrier === "error" ? diagnostic : { error: diagnostic },
+      },
+    });
+    const decided = makeAgentAssistantMessage({ content: [], ...projectProviderError(error) });
+    expect(decided.retryAfterMs).toBe(retryAfterMs);
+    expect(decided.errorBody).toContain(organization);
+    expect(decided.errorMessage).toContain(organization);
+    providerStream.mockClear().mockImplementationOnce(() => responseStream(decided));
+    await run(seed);
+    const peerSend = run(peer);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const retryAt = (options: typeof seed | typeof peer) =>
+        getProviderRateLimitState(model, options)?.retryAt;
+      expect.soft(retryAt(seed)).toBe(accountWait ? Date.now() + accountWait : undefined);
+      expect.soft(retryAt(peer)).toBe(peerWait ? Date.now() + peerWait : undefined);
+      if (peerWait) {
+        await vi.advanceTimersByTimeAsync(peerWait - 1);
+        expect(providerStream).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect.soft(providerStream).toHaveBeenCalledTimes(2);
+    } finally {
+      await vi.advanceTimersByTimeAsync(136_001);
+    }
+    await expect(peerSend).resolves.toEqual(message);
+  },
+);
+
 it("spends a targeted admission once and retires only the verified floor", async () => {
   const { model, message } = createCompletionRuntime();
   const options = { apiKey: "synthetic-targeted-key" };

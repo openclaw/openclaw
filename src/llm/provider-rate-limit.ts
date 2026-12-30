@@ -488,7 +488,8 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   }
   const diagnostic = retryEvidenceMessage(message.errorMessage ?? "", failure);
   const sharedTpm = hasOrganizationTpmRateLimitEvidence(diagnostic);
-  const quotaStatus = failure?.retryTimingResolved && failure.status === 429;
+  const quotaStatus =
+    (failure?.retryTimingResolved || failure?.retryBodyExcluded) && failure.status === 429;
   if (!sharedTpm && !quotaStatus && !isRateLimitErrorMessage(diagnostic)) {
     return;
   }
