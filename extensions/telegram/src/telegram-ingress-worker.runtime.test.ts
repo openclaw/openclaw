@@ -20,7 +20,7 @@ const expectMessage = (messages: TelegramIngressWorkerMessage[], fields: object)
   expect(messages).toContainEqual(expect.objectContaining(fields));
 
 function createRuntime(
-  responses: Response[],
+  responses: Array<Response | Error>,
   options: {
     stopAfterPollSuccesses?: number;
     timeoutSeconds?: number;
@@ -72,7 +72,11 @@ function createRuntime(
       JSON.parse((init?.body as string | undefined) ?? "{}") as Record<string, unknown>,
     );
     const responseIndex = Math.min(calls.length - 1, responses.length - 1);
-    return expectDefined(responses[responseIndex], `Telegram response ${responseIndex}`);
+    const response = expectDefined(responses[responseIndex], `Telegram response ${responseIndex}`);
+    if (response instanceof Error) {
+      throw response;
+    }
+    return response;
   };
   vi.spyOn(telegramTransport, "createTelegramTransport").mockReturnValue({
     fetch: fetchImpl,
@@ -130,6 +134,40 @@ it("keeps short polling until a getUpdates request succeeds", async () => {
     );
     expect(body.allowed_updates).not.toContain("stopped_message_generation");
   }
+});
+
+function fetchFailure(code: string): TypeError {
+  return new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
+}
+
+it("retries a bad TLS record at the same getUpdates offset", async function retryBadRecordMac() {
+  const runtime = createRuntime(
+    [
+      emptyPoll(),
+      fetchFailure("ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC"),
+      jsonResponse(200, { ok: true, result: [{ update_id: 42 }] }),
+      emptyPoll(),
+    ],
+    { initialUpdateId: 41, stopAfterPollSuccesses: 3, timeoutSeconds: 30 },
+  );
+
+  await Promise.all([runtime.done, vi.advanceTimersByTimeAsync(1_000)]);
+
+  expect(runtime.elapsed()).toEqual([0, 0, 1_000, 1_000]);
+  expect(runtime.pollBodies).toMatchObject([
+    { offset: 42, timeout: 0 },
+    { offset: 42, timeout: 30 },
+    { offset: 42, timeout: 30 },
+    { offset: 43, timeout: 30 },
+  ]);
+  expectMessage(runtime.messages, { type: "spooled", updateId: 42 });
+});
+
+it("propagates TLS certificate failures", async function rejectInvalidCertificate() {
+  const failure = fetchFailure("ERR_TLS_CERT_ALTNAME_INVALID");
+  const runtime = createRuntime([failure]);
+
+  await expect(runtime.done).rejects.toBe(failure);
 });
 
 it("backs off idle polls without hot spinning and resets immediately when activity resumes", async () => {
