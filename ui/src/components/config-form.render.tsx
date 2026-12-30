@@ -210,7 +210,13 @@ function ConfigSection(props: SectionFormProps & { section: Section }): SolidJSX
                     aria-label={t("configForm.sectionHelp", { section: meta().label })}
                     aria-controls={`settings-section-help-popover-${props.section.id}`}
                     aria-haspopup="dialog"
-                    onClick={() => docsPopover.overlay.request(!docsPopover.overlay.open)}
+                    onClick={(event) => {
+                      if (docsPopover.overlay.open) {
+                        docsPopover.hide();
+                      } else if (docsPopover.show() && event.detail === 0) {
+                        docsPopover.overlay.surface.focus({ preventScroll: true });
+                      }
+                    }}
                   >
                     <span aria-hidden="true">
                       <Icon name="circleQuestionMark" />
