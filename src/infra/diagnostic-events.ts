@@ -1203,9 +1203,6 @@ function emitDiagnosticEventWithTrust(
     return;
   }
   let enriched = enrichDiagnosticEvent(state, capturedToolEvent ?? event, !options.queuedPhase);
-  if (trusted && enriched.type === "harness.run.started") {
-    noteDashboardHarnessTrace(enriched.runId, enriched.trace);
-  }
   if (
     trusted &&
     (enriched.type === "run.started" ||
@@ -1255,6 +1252,9 @@ function emitDiagnosticEventWithTrust(
     ) {
       enriched.workerSlot = undefined;
     }
+  }
+  if (trusted && enriched.type === "harness.run.started") {
+    noteDashboardHarnessTrace(enriched.runId, enriched.trace);
   }
   const { hostPluginId, internal = false, privateData } = options;
   let cronJob: DiagnosticCronJob | undefined;
