@@ -6,8 +6,22 @@ import { MARKDOWN_CHAR_LIMIT, toSanitizedMarkdownHtml } from "./markdown.ts";
 
 const parserWork = vi.hoisted(() => {
   vi.resetModules();
-  return { lengths: [] as number[] };
+  return { lengths: [] as number[], codeSpanCharacters: 0 };
 });
+
+vi.mock(
+  import("../../../packages/markdown-core/src/markdown-code-regions.js"),
+  async (importOriginal) => {
+    const actual = await importOriginal();
+    return {
+      ...actual,
+      findMarkdownCodeSpans: (markdown: string) => {
+        parserWork.codeSpanCharacters += markdown.length;
+        return actual.findMarkdownCodeSpans(markdown);
+      },
+    };
+  },
+);
 
 vi.mock(import("./markdown-parser.ts"), async (importOriginal) => {
   const actual = await importOriginal();
@@ -121,6 +135,15 @@ describe("incremental parser work", () => {
     }
   });
 
+  it("classifies only appended text once a prefix with a code fence is verified", () => {
+    const source = `\`\`\`js\nif (x < y) {}\n\`\`\`\n\n${paragraphs}`;
+    parserWork.codeSpanCharacters = 0;
+    for (let end = 1400; end < source.length + 1400; end += 1400) {
+      toStreamingMarkdownParts(source.slice(0, end), options, "classified-fence");
+    }
+    expect(parserWork.codeSpanCharacters).toBeLessThan(source.length * 3);
+  });
+
   it("resumes formatting once an oversized list closes", () => {
     const list = `- ${"unfinished item ".repeat(50)}\n`.repeat(60);
     const key = "oversized-list-closes";
@@ -172,6 +195,17 @@ describe("blocks that end an oversized list", () => {
     [...anyItem, ...(tail === "paragraph" ? [] : closedItem)].map(
       (block) => [tail, block, list] as const,
     ),
+  );
+
+  it.each(["  # Summary", "   # Summary", "  > Summary", "  ***", "  ```\nSummary\n```"])(
+    "ends an oversized ordered list at a root block: %j",
+    (block) => {
+      const list = `1. ${"unfinished item ".repeat(50)}\n`.repeat(60);
+      const key = `ordered-ender-${block}`;
+      toStreamingMarkdownParts(list, options, key);
+      const html = toStreamingMarkdownParts(`${list}${block}\n**Done**\n`, options, key).join("");
+      expect(htmlFragment(html).querySelector("strong")?.textContent).toBe("Done");
+    },
   );
 
   it.each(cases)("after a %s item: %j", (tail, block, list) => {

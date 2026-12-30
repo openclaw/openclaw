@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { markdownHighlightingReady } from "./markdown-code-blocks.ts";
+import { markdownHighlightingPending, markdownHighlightingReady } from "./markdown-code-blocks.ts";
 import { markdownVisibleTexts } from "./markdown-visible-text.ts";
 import { htmlFragment, toStreamingMarkdownParts } from "./markdown.test-support.ts";
 import { MARKDOWN_CHAR_LIMIT, toSanitizedMarkdownHtml } from "./markdown.ts";
@@ -143,6 +143,13 @@ function disagreements(phase: string): string[] {
   }
   return failed;
 }
+
+it("prepares Find before mount with the code rendering the reply bubble uses", () => {
+  const source = `\`\`\`ts\n${`${code}\n`.repeat(320)}\`\`\`\n\n${"Paragraph is **bold**.\n\n".repeat(2_000)}`;
+  const found = findText({}, source, "deferred-fence");
+  expect(found).not.toContain("**bold**");
+  expect(markdownHighlightingPending()).toBe(false);
+});
 
 it("does not reparse the formatted prefix on every delta while highlighting loads", () => {
   const source = `\`\`\`ts\nconst a = 1;\n\`\`\`\n\n${"Paragraph is **bold**.\n\n".repeat(5_000)}`;

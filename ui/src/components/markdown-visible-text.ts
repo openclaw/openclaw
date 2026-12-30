@@ -192,6 +192,7 @@ export function markdownVisibleTexts(
       ? undefined
       : streamingMarkdownDisplay(options.streamKey, markdown, {
           assistantTranscriptRoleHeaders: assistant,
+          codeBlockInteraction: assistant ? "interactive" : "static",
           fileLinks: true,
           parseLimit,
           sessionLinks: true,

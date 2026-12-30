@@ -5,6 +5,7 @@ import {
   findMarkdownCodeSpans,
   findMarkdownCodeRegions,
 } from "../../../packages/markdown-core/src/markdown-code-regions.js";
+import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import {
   consumeMarkdownRawHtmlLine,
   findMarkdownRawHtmlRanges,
@@ -29,6 +30,7 @@ const FENCE_CONTAINER_PREFIX_RE = /^[ \t]{0,3}(?:(?:>\s?)|(?:(?:[-+*]|\d{1,9}[.)
 const LIST_ITEM_OPEN_RE = /^[ \t]{0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/u;
 const THEMATIC_BREAK_RE = /^ ?([-*_])(?:[ \t]*\1){2,}[ \t]*$/u;
 const ROOT_LIST_MARKER_RE = /^ ?(?:([-+*])|(\d{1,9})([.)]))(?=[ \t]+\S)/u;
+const ROOT_LIST_CONTENT_RE = /^ ?(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/u;
 const LINK_REFERENCE_START_RE = /^[ \t]*\[/u;
 // CommonMark labels allow at most 999 code points; UTF-16 can use two units each.
 const MAX_LINK_REFERENCE_LABEL_LENGTH = 2_000;
@@ -267,7 +269,9 @@ const ROOT_HEADING_OR_QUOTE_RE = /^ ?(?:#{1,6}(?:[ \t]|$)|>)/u;
 const PARTIAL_INTERRUPTING_MARKER_RE = /^ ?(?:#{1,6}|`{1,2}|`{3,}[^`]*|~{1,2})$/u;
 
 function interruptsRootParagraph(line: string): boolean {
-  return ROOT_HEADING_OR_QUOTE_RE.test(line) || (/^ ?[`~]/u.test(line) && Boolean(getFenceMarker(line)));
+  return (
+    ROOT_HEADING_OR_QUOTE_RE.test(line) || (/^ ?[`~]/u.test(line) && Boolean(getFenceMarker(line)))
+  );
 }
 
 function followsClosedBlock(
@@ -308,6 +312,7 @@ function scanStableStreamingMarkdown(
     inRawHtml: false,
     lastLiteralOffset: 0,
     lineMode: null,
+    listIndent: 0,
     listMarker: null,
     openFence: null,
     mathCloser: null,
@@ -319,6 +324,7 @@ function scanStableStreamingMarkdown(
   let { boundary, containerOffset, hasLinkReferenceDefinition, index, lastLiteralOffset } = cursor;
   let lineMode = cursor.lineMode;
   let listMarker = cursor.listMarker;
+  let listIndent = cursor.listIndent;
   let openFence = cursor.openFence;
   let mathCloser = cursor.mathCloser;
   let mathScanEnd = cursor.mathScanEnd;
@@ -364,6 +370,7 @@ function scanStableStreamingMarkdown(
         inRawHtml,
         lastLiteralOffset,
         lineMode,
+        listIndent,
         listMarker,
         openFence,
         mathCloser,
@@ -420,6 +427,17 @@ function scanStableStreamingMarkdown(
         containerOffset !== null && markdownLocal.length - containerOffset > MARKDOWN_PARSE_LIMIT;
       const marker =
         oversized && startsListItem && nextLineBreak !== -1 ? rootListMarker(line) : null;
+      if (marker !== null && marker === listMarker) {
+        listIndent = ROOT_LIST_CONTENT_RE.exec(line)?.[0].length ?? listIndent;
+      }
+      const indent = /^ {0,3}/u.exec(line)![0].length;
+      const outdentedBlock =
+        oversized &&
+        !startsListItem &&
+        nextLineBreak !== -1 &&
+        indent > 1 &&
+        indent < listIndent &&
+        (THEMATIC_BREAK_RE.test(line.slice(indent)) || interruptsRootParagraph(line.slice(indent)));
       if (
         containerOffset !== null &&
         !rawHtmlLine &&
@@ -432,6 +450,7 @@ function scanStableStreamingMarkdown(
               (thematicBreak ||
                 interruptsRootParagraph(line) ||
                 followsClosedBlock(markdownLocal, index, lastLiteralOffset))))) ||
+          outdentedBlock ||
           (marker !== null && listMarker !== null && marker !== listMarker))
       ) {
         containerOffset = null;
@@ -444,6 +463,7 @@ function scanStableStreamingMarkdown(
       ) {
         containerOffset = boundary;
         listMarker = openingListMarker(markdownLocal, index, line);
+        listIndent = ROOT_LIST_CONTENT_RE.exec(line)?.[0].length ?? 0;
       }
       if (rawHtmlLine) {
         pendingLinkReference = null;
@@ -525,6 +545,7 @@ function scanStableStreamingMarkdown(
         inRawHtml,
         lastLiteralOffset,
         lineMode,
+        listIndent,
         listMarker,
         openFence,
         mathCloser,
@@ -586,15 +607,33 @@ function followsBlankLine(markdown: string, lineStart: number): boolean {
   return lineStart > 0 && !markdown.slice(previousStart, lineStart).trim();
 }
 
+const HTML_CLASSIFICATION_LIMIT = 32;
+const htmlClassifications = new Map<string, boolean>();
+
+function rememberStreamingMarkdownHtml(markdown: string, html: boolean): boolean {
+  htmlClassifications.delete(markdown);
+  htmlClassifications.set(markdown, html);
+  pruneMapToMaxSize(htmlClassifications, HTML_CLASSIFICATION_LIMIT);
+  return html;
+}
+
 /** Whether rendering the appendix on its own yields the same blocks as rendering both together. */
 export function canAppendStreamingMarkdown(previous: string, next: string): boolean {
   if (!previous.endsWith("\n") || !next.startsWith(previous)) {
     return false;
   }
+  const previousHtml = rememberStreamingMarkdownHtml(
+    previous,
+    htmlClassifications.get(previous) ?? hasStreamingMarkdownHtml(previous),
+  );
+  const html = rememberStreamingMarkdownHtml(
+    next,
+    previousHtml || hasStreamingMarkdownHtml(next.slice(previous.length)),
+  );
   if (
     !/^(?: {4}| {0,3}[\t>])/mu.test(next) &&
     !/^ {0,3}(?:[-+*]|\d{1,9}[.)])$/mu.test(next) &&
-    !hasStreamingMarkdownHtml(next)
+    !html
   ) {
     return true;
   }
@@ -602,8 +641,7 @@ export function canAppendStreamingMarkdown(previous: string, next: string): bool
   const lastLineStart = previous.lastIndexOf("\n", previous.length - 2) + 1;
   const lastLine = previous.slice(lastLineStart);
   return (
-    (!lastLine.trim() ||
-      (/^(?:`{3,}|~{3,})[ \t]*\n$/u.test(lastLine) && !hasStreamingMarkdownHtml(previous))) &&
+    (!lastLine.trim() || (/^(?:`{3,}|~{3,})[ \t]*\n$/u.test(lastLine) && !previousHtml)) &&
     /^\n*(?![-+*][ \t]|\d{1,9}[.)][ \t])\S/u.test(next.slice(previous.length))
   );
 }
