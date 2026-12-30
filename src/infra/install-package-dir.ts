@@ -131,10 +131,19 @@ function gitSourceOverlapsTarget(
   if (inside(source)) {
     return true;
   }
-  // A shared clone can depend on objects under the target even when its
-  // checkout and Git directory are both elsewhere.
-  const usesTargetObjects = (dir: string) =>
-    readGitObjectStorageDependencies(dir, () => {}, encoding).paths.some(traversesTarget);
+  // Packed refs and shared objects can live outside the common Git directory.
+  // A missing packed-refs file is normal; an unresolved link is not safe to replace.
+  const usesTargetStorage = (dir: string) => {
+    const packed = path.join(dir, "packed-refs");
+    try {
+      if (fsSync.lstatSync(native(packed), { throwIfNoEntry: false }) && inside(packed)) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+    return readGitObjectStorageDependencies(dir, () => {}, encoding).paths.some(traversesTarget);
+  };
   if (
     fsSync.statSync(origin).isFile() &&
     /^# v[23] git bundle\n/.test(readGitMetadataPrefix(origin, 16))
@@ -153,7 +162,7 @@ function gitSourceOverlapsTarget(
       if (metadata) {
         return (
           metadata.paths.some((entry) => traversesTarget(project(entry))) ||
-          usesTargetObjects(project(metadata.commonDir))
+          usesTargetStorage(project(metadata.commonDir))
         );
       }
     }
@@ -181,7 +190,7 @@ function gitSourceOverlapsTarget(
   if (hasCommon && (inside(common) || inside(commonDir))) {
     return true;
   }
-  return usesTargetObjects(real(commonDir));
+  return usesTargetStorage(real(commonDir));
 }
 
 // A source nested inside the target would be deleted with the backup after publish.
