@@ -52,6 +52,8 @@ ghx issue view <issue> --repo openclaw/openclaw \
 
 ## CODEOWNERS review
 
+Follow the [fork review procedure](../../../downstream/fork-review.md) only for `AshleyHollis/openclaw:main`. Its precedence rules cover review and landing throughout this skill. Use the protected base, never the PR head. Stop if you cannot verify the target or its policy. For all other targets:
+
 - `CODEOWNERS` routes review; inspect live enforcement. Restricted/security paths + material product/behavior/security/ownership changes need listed-owner involvement.
 - All other material changes also need listed-owner involvement.
 - ownership/review governance: verified active organization-admin direction also qualifies; repository admin/bypass alone does not. Neither route waives enforced reviews.
