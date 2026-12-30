@@ -592,6 +592,20 @@ describe("Google Live consult call repeated after its answer", () => {
     },
   );
 
+  it("gives a repeat the answer when the consult outlived a reconnect and was answered after it", async () => {
+    vi.useFakeTimers();
+    const results = await connectBridge();
+    callConsult("first", ASKED);
+    results.working("first");
+    await dropTransport();
+    receive({ setupComplete: {} });
+    results.final("first");
+    callConsult("repeated", ASKED);
+
+    expect(results.started()).toEqual(["first"]);
+    expect(answers()).toEqual([FIRST_ANSWER, ["repeated", "SILENT", ANSWER]]);
+  });
+
   it("answers every repeat until three seconds after the answer went out", async () => {
     const results = await connectAnswered();
     vi.advanceTimersByTime(2_000);
@@ -804,20 +818,19 @@ describe("Google Live consult call repeated after its answer", () => {
   });
 
   it.each([
-    ["the tool calls of the session were reset", {}, { text: ANSWER }, true],
-    ["no connection is known for the calls", null, { text: ANSWER }, false],
-    ["the consult failed", {}, { error: "The agent run failed." }, false],
-    ["the host cancelled the consult", {}, buildRealtimeVoiceAgentCancelProviderResult(), false],
-  ] as const)("does not answer a repeat when %s", (_case, connection, response, reset) => {
+    ["the tool calls of the session were reset", { text: ANSWER }, true],
+    ["the consult failed", { error: "The agent run failed." }, false],
+    ["the host cancelled the consult", buildRealtimeVoiceAgentCancelProviderResult(), false],
+  ] as const)("does not answer a repeat when %s", (_case, response, reset) => {
     const calls = new GoogleLivePendingCalls(() => true);
-    calls.receive("first", CONSULT, { question: ASKED }, connection, TURN);
+    calls.receive("first", CONSULT, { question: ASKED }, TURN);
     calls.submit("first", { name: CONSULT, response: { status: "working" } }, false);
     calls.submit("first", { name: CONSULT, response }, true);
     if (reset) {
       calls.clear();
     }
 
-    expect(calls.receive("second", CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
+    expect(calls.receive("second", CONSULT, { question: ASKED }, TURN)).toBe(false);
   });
 
   it.each([
@@ -829,59 +842,53 @@ describe("Google Live consult call repeated after its answer", () => {
       false,
     ],
   ] as const)("gives a repeat of two consults for one question %s", (_case, last, answered) => {
-    const connection = {};
     const send = vi.fn((_responses: { response?: unknown }[]) => true);
     const calls = new GoogleLivePendingCalls(send);
-    calls.receive("first", CONSULT, { question: ASKED }, connection, TURN);
-    calls.receive("second", CONSULT, { question: ASKED }, connection, TURN);
+    calls.receive("first", CONSULT, { question: ASKED }, TURN);
+    calls.receive("second", CONSULT, { question: ASKED }, TURN);
     calls.submit("first", { name: CONSULT, response: { status: "working" } }, false);
     calls.submit("second", { name: CONSULT, response: { status: "working" } }, false);
     calls.submit("first", { name: CONSULT, response: { text: ANSWER } }, true);
     calls.submit("second", { name: CONSULT, response: last }, true);
 
-    expect(calls.receive("repeated", CONSULT, { question: ASKED }, connection, TURN)).toBe(
-      answered,
-    );
+    expect(calls.receive("repeated", CONSULT, { question: ASKED }, TURN)).toBe(answered);
     expect(send.mock.lastCall?.[0][0]?.response).toEqual(last);
   });
 
   it("runs a consult of its own when two identical ones still work after a third was answered", () => {
-    const connection = {};
     const calls = new GoogleLivePendingCalls(() => true);
     const ids = ["first", "second", "third"];
     for (const id of ids) {
-      calls.receive(id, CONSULT, { question: ASKED }, connection, TURN);
+      calls.receive(id, CONSULT, { question: ASKED }, TURN);
     }
     for (const id of ids) {
       calls.submit(id, { name: CONSULT, response: { status: "working" } }, false);
     }
     calls.submit("first", { name: CONSULT, response: { text: ANSWER } }, true);
 
-    expect(calls.receive("fourth", CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
+    expect(calls.receive("fourth", CONSULT, { question: ASKED }, TURN)).toBe(false);
   });
 
   it("runs a consult of its own when two too old to join still work after a third was answered", () => {
     vi.useFakeTimers();
-    const connection = {};
     const calls = new GoogleLivePendingCalls(() => true);
     for (const id of ["first", "second", "third"]) {
-      expect(calls.receive(id, CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
+      expect(calls.receive(id, CONSULT, { question: ASKED }, TURN)).toBe(false);
       calls.submit(id, { name: CONSULT, response: { status: "working" } }, false);
       vi.advanceTimersByTime(11_000);
     }
     calls.submit("third", { name: CONSULT, response: { text: ANSWER } }, true);
 
-    expect(calls.receive("fourth", CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
+    expect(calls.receive("fourth", CONSULT, { question: ASKED }, TURN)).toBe(false);
   });
 
   it("runs a consult of its own when joining a newer one fails after an older one was answered", () => {
     vi.useFakeTimers();
-    const connection = {};
     const send = vi.fn(() => true);
     const calls = new GoogleLivePendingCalls(send);
     for (const id of ["first", "second"]) {
       vi.advanceTimersByTime(11_000);
-      expect(calls.receive(id, CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
+      expect(calls.receive(id, CONSULT, { question: ASKED }, TURN)).toBe(false);
       calls.submit(id, { name: CONSULT, response: { status: "working" } }, false);
     }
     calls.submit("first", { name: CONSULT, response: { text: ANSWER } }, true);
@@ -889,19 +896,18 @@ describe("Google Live consult call repeated after its answer", () => {
       throw new Error("socket closed");
     });
 
-    expect(calls.receive("third", CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
+    expect(calls.receive("third", CONSULT, { question: ASKED }, TURN)).toBe(false);
   });
 
   it("does not answer a repeat when the answer went out after a reconnect", () => {
-    const connection = {};
     const send = vi.fn(() => false);
     const calls = new GoogleLivePendingCalls(send);
-    calls.receive("first", CONSULT, { question: ASKED }, connection, TURN);
+    calls.receive("first", CONSULT, { question: ASKED }, TURN);
     calls.submit("first", { name: CONSULT, response: { status: "working" } }, false);
     calls.submit("first", { name: CONSULT, response: { text: ANSWER } }, true);
     send.mockReturnValue(true);
     calls.sendQueued("first", { name: CONSULT, response: { text: ANSWER } });
 
-    expect(calls.receive("second", CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
+    expect(calls.receive("second", CONSULT, { question: ASKED }, TURN)).toBe(false);
   });
 });

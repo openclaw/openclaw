@@ -1022,7 +1022,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       }
       this.seenFunctionCallIds.add(callId);
       const hostCall = { itemId: callId, callId, name, args: call.args ?? {} };
-      if (!this.pendingCalls.receive(callId, name, hostCall.args, this.session, this.modelTurn)) {
+      if (!this.pendingCalls.receive(callId, name, hostCall.args, this.modelTurn)) {
         this.config.onToolCall?.(hostCall);
       }
     }
