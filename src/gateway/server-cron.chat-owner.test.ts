@@ -41,16 +41,20 @@ const channelRequester = {
 function definition(kind: Kind, marker: string): Pick<CronJobCreate, "schedule" | "payload"> {
   const every = { kind: "every", everyMs: 3_600_000 } as const;
   const touch = `echo ran > ${JSON.stringify(marker)}`;
-  const turn = { kind: "agentTurn", message: "Check the garden.", toolsAllow: ["read"] } as const;
+  const turn: CronJobCreate["payload"] = {
+    kind: "agentTurn",
+    message: "Check the garden.",
+    toolsAllow: ["read"],
+  };
   switch (kind) {
     case "command":
       return { schedule: every, payload: { kind: "command", argv: ["/bin/sh", "-c", touch] } };
     case "watched command":
-      return { schedule: { kind: "on-exit", command: `${touch}; sleep 30` }, payload: { ...turn } };
+      return { schedule: { kind: "on-exit", command: `${touch}; sleep 30` }, payload: turn };
     case "stream":
       return {
         schedule: { kind: "stream", command: ["/bin/sh", "-c", `${touch}; sleep 30`] },
-        payload: { ...turn },
+        payload: turn,
       };
     case "script":
       return {
@@ -64,7 +68,7 @@ function definition(kind: Kind, marker: string): Pick<CronJobCreate, "schedule" 
     case "reminder":
       return { schedule: every, payload: { kind: "systemEvent", text: "Water the garden." } };
     case "agent turn":
-      return { schedule: every, payload: { ...turn } };
+      return { schedule: every, payload: turn };
   }
   return kind satisfies never;
 }
