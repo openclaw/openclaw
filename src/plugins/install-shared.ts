@@ -228,12 +228,14 @@ export async function ensureInstallTargetAvailableForMode(params: {
 export async function resolvePreparedDirectoryInstallTarget(params: {
   runtime: Awaited<ReturnType<typeof loadPluginInstallRuntime>>;
   pluginId: string;
+  sourceDir: string | undefined;
   extensionsDir?: string;
   requestedMode: "install" | "update";
   nameEncoder?: (pluginId: string) => string;
-}): Promise<{ ok: true; target: PreparedInstallTarget } | { ok: false; error: string }> {
+}): Promise<{ ok: true; target: PreparedInstallTarget } | PluginInstallFailureResult> {
   const targetDirResult = await resolvePluginInstallTarget({
     runtime: params.runtime,
+    sourceDir: params.sourceDir,
     pluginId: params.pluginId,
     extensionsDir: params.extensionsDir,
     nameEncoder: params.nameEncoder,
@@ -324,6 +326,7 @@ export async function installPluginDirectoryIntoExtensions(params: {
   if (!targetDir) {
     const targetDirResult = await resolvePluginInstallTarget({
       runtime,
+      sourceDir: params.dryRun ? undefined : params.sourceDir,
       pluginId: params.pluginId,
       extensionsDir: params.extensionsDir,
       nameEncoder: params.nameEncoder,
@@ -445,19 +448,22 @@ export async function installPluginDirectoryIntoExtensions(params: {
 async function resolvePluginInstallTarget(params: {
   runtime: Awaited<ReturnType<typeof loadPluginInstallRuntime>>;
   pluginId: string;
+  sourceDir: string | undefined;
   extensionsDir?: string;
   nameEncoder?: (pluginId: string) => string;
-}): Promise<{ ok: true; targetDir: string } | { ok: false; error: string }> {
+}): Promise<{ ok: true; targetDir: string } | PluginInstallFailureResult> {
   const extensionsDir = params.extensionsDir
     ? resolveUserPath(params.extensionsDir)
     : resolveDefaultPluginExtensionsDir();
-  return await params.runtime.resolveCanonicalInstallTarget({
+  const result = await params.runtime.resolveCanonicalInstallTarget({
     baseDir: extensionsDir,
+    sourceDir: params.sourceDir,
     id: params.pluginId,
     invalidNameMessage: "invalid plugin name: path traversal detected",
     boundaryLabel: "extensions directory",
     nameEncoder: params.nameEncoder,
   });
+  return result.ok ? result : { ...result, code: PLUGIN_INSTALL_ERROR_CODE.INVALID_INSTALL_TARGET };
 }
 
 export async function resolveEffectiveInstallMode(params: {

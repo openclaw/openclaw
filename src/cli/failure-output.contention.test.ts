@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { ClientCredentialBusyError } from "../infra/client-credential-store.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
 import { StartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { DoctorUnreadableStateDatabaseError } from "../infra/state-repair-message.js";
@@ -55,3 +56,13 @@ it.each(["nested", "message-only"])(
     expect(error.message).toContain("Wait for the other OpenClaw process to finish, then retry.");
   },
 );
+
+it("preserves local credential contention without suggesting credential repair", () => {
+  const error = new ClientCredentialBusyError(
+    "Client credentials are busy; retry after the current owner finishes.",
+  );
+  expect(formatCliFailureLines({ title: "The CLI command failed.", error, env: {} })).toEqual([
+    "[openclaw] The CLI command failed.",
+    "[openclaw] Another OpenClaw process is using the local client credentials. Wait for it to finish before trying again.",
+  ]);
+});

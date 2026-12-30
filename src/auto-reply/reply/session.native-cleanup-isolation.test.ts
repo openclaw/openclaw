@@ -1,9 +1,6 @@
 import { assert, expect, it } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -30,7 +27,7 @@ it("keeps unrelated initialization usable while a reset retains pending cleanup"
     await withinTest(init(firstKey, "seed the prior session", signal), signal);
     const previous = loadSessionEntry({ storePath, sessionKey: firstKey });
     assert(previous);
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     const registry = createEmptyPluginRegistry();
     await withPluginRuntimeRegistryScope(registry, async () => {
@@ -54,10 +51,7 @@ it("keeps unrelated initialization usable while a reset retains pending cleanup"
       void reset.catch(() => {});
       let other: ReturnType<typeof init> | undefined;
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(entered.promise, reset, "reset settled before cleanup"),
-          signal,
-        );
+        await entered.waitBefore(reset, "reset settled before cleanup", signal);
         other = init(otherKey, "independent session", signal);
         await withinTest(other, signal);
         expect(resetSettled).toBe(false);

@@ -1,6 +1,14 @@
 import type { EnvironmentsListResult, ToolsInvokeResult } from "@openclaw/gateway-protocol";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import { scalar, leaseView, record, type Machine } from "../console-shared.js";
+import {
+  extractCandidateProviders,
+  listAcrossProviders,
+  scalar,
+  leaseView,
+  record,
+  type Machine,
+} from "../console-shared.js";
+import { compareGeneration } from "./session-generation.js";
 
 export type Target = { sessionKey: string; agentId?: string };
 export type Request = ControlUiHost["request"];
@@ -17,22 +25,21 @@ export function boundTarget(host: ControlUiHost, bound?: Target): Target {
 
 async function attachedEnvironment(request: Request, target: Target, sessionId?: string) {
   const status = await request("environments.session.status", target).catch(() => undefined);
-  if (
-    !record(status) ||
-    status.closed !== false ||
-    !record(status.attachment) ||
-    !record(status.environment)
-  ) {
+  if (!record(status) || status.closed !== false) {
     return undefined;
   }
   const { attachment, environment } = status;
-  return typeof attachment.sessionId === "string" &&
-    attachment.sessionId &&
-    (!sessionId || attachment.sessionId === sessionId) &&
-    attachment.environmentId === environment.id &&
+  if (!record(attachment) || !record(environment)) {
+    return undefined;
+  }
+  const { sessionId: attachedId, environmentId } = attachment;
+  return typeof attachedId === "string" &&
+    attachedId &&
+    compareGeneration({ sessionId }, { sessionId: attachedId }) === "match" &&
+    environmentId === environment.id &&
     record(environment.worker) &&
     environment.worker.providerId === "crabbox"
-    ? attachment.environmentId
+    ? environmentId
     : undefined;
 }
 
@@ -132,11 +139,11 @@ export async function invoke(
 export function submitSession(request: Request, target: Target, args: Params) {
   return invoke(request, target, "crabbox", args);
 }
-export async function collection(
+export async function collectionPayload(
   ui: { current: () => boolean; call: (input: Params) => Promise<Params> },
   input: Params,
   key: string,
-) {
+): Promise<{ rows: Params[]; providers?: string[]; fallbackFrom?: string }> {
   let part = await ui.call(input);
   const operationId = part.operationId;
   let data = part.data ?? part[key];
@@ -172,13 +179,78 @@ export async function collection(
   if (data === undefined && chunks[0]) {
     data = JSON.parse(chunks.join(""));
   }
-  if (record(data)) {
-    data = data[key] ?? data.machines;
-  }
-  if (!Array.isArray(data) || !data.every(record)) {
+  const providers =
+    record(data) && Array.isArray(data.providers)
+      ? data.providers.filter((item): item is string => typeof item === "string" && Boolean(item))
+      : undefined;
+  const fallbackFrom =
+    record(data) && typeof data.fallbackFrom === "string" && data.fallbackFrom
+      ? data.fallbackFrom
+      : undefined;
+  const rows = record(data) ? (data[key] ?? data.machines) : data;
+  if (!Array.isArray(rows) || !rows.every(record)) {
     throw new Error("Unexpected collection from the Crabbox CLI.");
   }
-  return data;
+  return {
+    rows,
+    ...(providers?.length ? { providers } : {}),
+    ...(fallbackFrom ? { fallbackFrom } : {}),
+  };
+}
+
+export async function collection(
+  ui: { current: () => boolean; call: (input: Params) => Promise<Params> },
+  input: Params,
+  key: string,
+) {
+  return (await collectionPayload(ui, input, key)).rows;
+}
+
+export async function listAvailableLeases(
+  ui: { current: () => boolean; call: (input: Params) => Promise<Params> },
+  options: { exclude?: readonly (string | undefined)[]; signal?: AbortSignal } = {},
+): Promise<{ rows: Params[]; providers: string[] } | undefined> {
+  if (!ui.current()) {
+    return undefined;
+  }
+  const [history, claims, brokerAuthenticated] = await Promise.all([
+    collection(ui, { action: "history", limit: 25 }, "runs").catch(() => undefined),
+    collection(ui, { action: "claims list" }, "claims").catch(() => undefined),
+    ui
+      .call({ action: "whoami" })
+      .then((res) => res.ok !== false)
+      .catch(() => false),
+  ]);
+  if (!ui.current()) {
+    return undefined;
+  }
+  const providers = brokerAuthenticated
+    ? await collection(ui, { action: "providers" }, "providers").catch(() => undefined)
+    : undefined;
+  if (!ui.current()) {
+    return undefined;
+  }
+  const candidates = extractCandidateProviders({
+    history,
+    claims,
+    providers,
+    brokerAuthenticated,
+    exclude: options.exclude,
+  });
+  const merged = await listAcrossProviders(
+    candidates,
+    async (provider) => {
+      if (!ui.current()) {
+        return undefined;
+      }
+      return (await collectionPayload(ui, { action: "list", provider }, "leases")).rows;
+    },
+    { signal: options.signal },
+  );
+  if (!merged) {
+    return undefined;
+  }
+  return { rows: merged.leases, providers: merged.providers };
 }
 
 export function leaseActions(mode: string, state: string) {

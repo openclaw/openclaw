@@ -4,22 +4,29 @@ import type { CronCompactJob, CronJob, ModelAuthStatusResult } from "../api/type
 import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { createMentionsCapability, type MentionsCapability } from "../app/mentions.ts";
-import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../app/operator-access.ts";
+import {
+  hasOperatorAdminAccess,
+  hasOperatorReadAccess,
+  hasOperatorPairingAccess,
+} from "../app/operator-access.ts";
 import type {
   SidebarAttentionStoreOwner as StoreOwner,
   SidebarAttentionStoreSources,
 } from "../app/sidebar-attention-store.ts";
 import { t } from "../i18n/index.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
+import type { ChannelCapability } from "../lib/channels/index.ts";
 import type { listChatOutboxAttention } from "../lib/chat/outbox-attention.ts";
 import { subscribeChatOutboxAttentionChanges } from "../lib/chat/outbox-owner-registry.ts";
 import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
 import { resolveCronJobAttention } from "../lib/cron-status.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
-import { readCompactCronInventory } from "../lib/cron/inventory.ts";
+import { readCompactCronInventory } from "../lib/cron/inventory-source.ts";
 import type { automationResetAttention } from "../lib/cron/reset-recovery.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
+import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
+import { createIdleImport } from "../lib/idle-import.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
 import {
   loadModelAuthStatus,
@@ -42,6 +49,7 @@ import {
 } from "./sidebar-attention-dismissals.ts";
 import {
   buildSidebarInboxEntries,
+  groupSidebarInboxEntries,
   type SidebarAttentionItem,
   type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
@@ -52,6 +60,8 @@ import {
   resolveSidebarUpdateAttention,
   retainedDismissals,
 } from "./sidebar-attention-update.ts";
+import { SidebarGatewayHealth } from "./sidebar-gateway-health.ts";
+import type * as SeenModule from "./sidebar-inbox-seen.ts";
 
 registerSidebarAttentionEnglish();
 
@@ -109,6 +119,8 @@ function isSidebarCronJob(job: unknown): job is SidebarCronJob {
 
 export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
+  #seen: SeenModule.SidebarInboxSeen | null = null;
+  readonly #seenLoad: ReturnType<typeof createIdleImport<typeof SeenModule>>;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
   readonly #automationOffers = new Map<string, { name: string; review: CronJobReview }>();
@@ -138,6 +150,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #disposed = false;
   #healthAttention: SidebarHealthAttention | null = null;
   #openClawIdReadGeneration = 0;
+  #gatewayHealth?: SidebarGatewayHealth;
+  #channels?: ChannelCapability;
 
   constructor(
     private readonly sources: SidebarAttentionStoreSources,
@@ -154,7 +168,21 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         this.#requestAutomationRecovery();
       }),
       sources.gateway.subscribeEvents((event) => {
-        if (event.event === "openclawId.people.changed") {
+        if (event.event === "health") {
+          this.#gatewayHealth?.receive(event.payload);
+          this.#gatewayHealth?.refresh();
+        } else if (event.event === "tick") {
+          this.#gatewayHealth?.refresh();
+          void this.#refreshReef();
+        } else if (
+          event.event === "chat" &&
+          isRecord(event.payload) &&
+          event.payload.state === "final" &&
+          typeof event.payload.sessionKey === "string" &&
+          event.payload.sessionKey.includes(":reef:")
+        ) {
+          void this.#refreshReef();
+        } else if (event.event === "openclawId.people.changed") {
           this.refreshOpenClawId();
         } else if (event.event === "cron") {
           this.#applyCronEvent(event.payload);
@@ -188,6 +216,17 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         }
       })
       .catch(() => {});
+    this.#seenLoad = createIdleImport(
+      () => import("./sidebar-inbox-seen.ts"),
+      (seen) => {
+        this.#seen = new seen.SidebarInboxSeen(
+          sources.gateway,
+          onChange,
+          sources.connectionBootstrap,
+        );
+      },
+    );
+    void this.#seenLoad.load().catch(() => undefined);
     this.#requestAutomationRecovery();
     this.#synchronizeGateway();
   }
@@ -217,6 +256,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   }
 
   get entries(): readonly SidebarInboxEntry[] {
+    return groupSidebarInboxEntries(this.#visibleEntries());
+  }
+
+  #visibleEntries(): SidebarInboxEntry[] {
     return this.#buildEntries().filter(
       (entry) =>
         !entry.dismissal ||
@@ -225,6 +268,18 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
             entry.dismissal.kind === "outbox" && this.#reviewedOutbox.has(entry.dismissal.signature)
           )),
     );
+  }
+
+  get seen(): ReadonlySet<string> | null | undefined {
+    return this.#seen?.record;
+  }
+
+  markSeen(): void {
+    this.#seen?.markSeen(this.#visibleEntries());
+  }
+
+  get reefReviews() {
+    return this.#channels?.state.reefReviews;
   }
 
   get hasFailedAutomation(): boolean {
@@ -312,6 +367,93 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     );
   }
 
+  #hasReef() {
+    const snapshot = this.sources.gateway.snapshot;
+    return (
+      snapshot.phase === "connected" &&
+      isGatewayMethodAdvertised(snapshot, "reef.reviews.list") &&
+      hasOperatorPairingAccess(snapshot.hello?.auth ?? null)
+    );
+  }
+
+  async #refreshReef() {
+    if (
+      !this.#hasReef() ||
+      document.visibilityState === "hidden" ||
+      !this.sources.acquireChannels
+    ) {
+      return;
+    }
+    if (!this.#channels) {
+      const { createChannelCapability } = await import("../lib/channels/index.ts");
+      if (this.#disposed || !this.#hasReef() || this.#channels) {
+        return;
+      }
+      this.#channels = this.sources.acquireChannels(createChannelCapability);
+      this.#stopSubscriptions.push(this.#channels.subscribe(this.onChange));
+    }
+    await this.#channels.refreshPairing({ background: true });
+  }
+
+  #reefEntries(): SidebarAttentionItem[] {
+    const state = this.#channels?.state;
+    if (!state || !this.#hasReef() || state.client !== this.sources.gateway.snapshot.client) {
+      return [];
+    }
+    const items: SidebarAttentionItem[] = [];
+    const approval = {
+      type: "attention",
+      category: "approvals",
+      severity: "warning",
+      requiresAction: true,
+      dismissal: null,
+      detail: "Reef",
+    } as const;
+    for (const request of state.pairingSnapshot?.requests ?? []) {
+      if (request.channel === "reef") {
+        items.push({
+          ...approval,
+          kind: "reefFriend",
+          icon: "users",
+          signature: request.requestId,
+          label: t("attention.reefFriend", { peer: request.senderId }),
+          arrivedAtMs: Date.parse(request.createdAt),
+          action: {
+            kind: "navigate",
+            routeId: "channels",
+            hash: "#channelsPage.pairingRequests." + request.requestId,
+          },
+        });
+      }
+    }
+    for (const review of state.reefReviews ?? []) {
+      const inbound = review.direction === "inbound";
+      items.push({
+        ...approval,
+        kind: "reefReview",
+        icon: "messageSquare",
+        signature: review.id,
+        label: t(inbound ? "attention.reefInbound" : "attention.reefOutbound", {
+          peer: review.peer,
+        }),
+        group: {
+          key: JSON.stringify([review.direction, review.peer]),
+          label: (count) =>
+            t(inbound ? "attention.reefInboundGroup" : "attention.reefOutboundGroup", {
+              count: String(count),
+              peer: review.peer,
+            }),
+        },
+        action: {
+          kind: "navigate",
+          routeId: "channels",
+          hash: "#channelsPage.reefReviews." + review.id,
+        },
+      });
+    }
+    return items;
+  }
+
   #buildEntries(): SidebarInboxEntry[] {
     const gateway = this.sources.gateway.snapshot;
     const now = Date.now();
@@ -340,6 +482,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
           },
           requiresAction: true,
           severity: item.held ? ("warning" as const) : ("error" as const),
+          group: {
+            key: JSON.stringify([item.agentId, item.sessionKey, item.held, item.command]),
+          },
         }),
       ) ?? [];
     const overlay = this.sources.overlays.snapshot;
@@ -392,7 +537,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     return buildSidebarInboxEntries({
       approvals: overlay.approvalQueue,
       attention: [
+        ...this.#reefEntries(),
         ...attention,
+        ...(this.#gatewayHealth?.items() ?? []),
         ...automationOffers,
         ...(historicalUpdate ? [historicalUpdate] : []),
         ...(this.#healthAttention?.items(now) ?? []),
@@ -689,6 +836,24 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       snapshot.selfUser === undefined &&
       this.#dismissalKey !== null &&
       hasOperatorReadAccess(snapshot.hello?.auth ?? null);
+    const admin = snapshot.hello?.auth?.scopes && hasOperatorAdminAccess(snapshot.hello.auth);
+    if (
+      identityChanged ||
+      snapshot.phase === "stopped" ||
+      (snapshot.phase === "connected" && !admin)
+    ) {
+      this.#gatewayHealth?.retireRead();
+      if (this.#gatewayHealth) {
+        this.#gatewayHealth = undefined;
+        this.onChange();
+      }
+    }
+    if (snapshot.phase === "connected" && admin && !identityPending) {
+      this.#gatewayHealth ??= new SidebarGatewayHealth(this.sources, this.onChange);
+      this.#gatewayHealth.refresh();
+    } else {
+      this.#gatewayHealth?.retireRead();
+    }
     const key =
       (snapshot.phase !== "connected" || identityPending) && !identityChanged
         ? this.#dismissalKey
@@ -778,12 +943,15 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.#cronRetryAt = undefined;
     this.#scheduleHealthRefresh();
     this.#load();
+    void this.#refreshReef();
     this.refreshOpenClawId();
   }
 
   readonly #refreshDeferred = () => {
     this.#scheduleHealthRefresh();
     if (document.visibilityState === "visible") {
+      this.#gatewayHealth?.refresh();
+      void this.#refreshReef();
       this.refreshOpenClawId();
       this.onChange();
       if (this.#cronRefreshNeeded) {
@@ -831,6 +999,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
 
   dispose(): void {
     this.#disposed = true;
+    this.#gatewayHealth?.retireRead();
     this.#loadGeneration += 1;
     this.#modelAuthRefreshAt = undefined;
     this.#scheduleHealthRefresh();
@@ -838,5 +1007,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       stop();
     }
     this.mentions.dispose();
+    this.#seenLoad.dispose();
+    this.#seen?.dispose();
   }
 }

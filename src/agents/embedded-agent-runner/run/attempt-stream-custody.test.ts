@@ -56,6 +56,11 @@ import {
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { log } from "../logger.js";
+import {
+  clearPromptCacheObservations,
+  declarePromptHistoryRewrite,
+} from "../prompt-cache-observability.js";
 import { checkpointSummaryRequest } from "../provider-prompt-state.js";
 import { detachActiveEmbeddedRun } from "../runs.js";
 import { testing as embeddedRecoveryTesting } from "../runs.test-support.js";
@@ -101,6 +106,273 @@ function createFixture(
     options,
   );
 }
+
+it("reuses the fresh post-compaction measurement without forgetting missing cache telemetry", async () => {
+  const model = { ...testModel, api: "openai-completions" as const };
+  const fixture = await createFixture(() => {
+    const stream = createAssistantMessageEventStream();
+    stream.end(createAssistant(model, "ok"));
+    return stream;
+  });
+  const guards = fixture.streamGuards;
+  const { agent } = fixture.input.prepared.sessionRuntime.agentSession.activeSession;
+  const request = async (content: string, promptTokens: number) => {
+    const context = { messages: [{ role: "user" as const, content, timestamp: 1 }] };
+    const { previousRequest } = await guards.onModelRequest(model, context);
+    const stream = await agent.streamFn(model, context, { signal: fixture.controller.signal });
+    await stream.result();
+    guards.onModelUsage({
+      input: promptTokens,
+      output: 5,
+      cacheTelemetry: { state: "unavailable" },
+      contextUsage: { state: "available", promptTokens, totalTokens: promptTokens + 5 },
+    });
+    return previousRequest?.contextTokens;
+  };
+  const { sessionId, sessionKey } = fixture.attempt;
+  clearPromptCacheObservations(sessionId);
+  try {
+    await request("original", 8000);
+    declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
+    expect(await request("summary", 1000)).toBeUndefined();
+    expect(await request("summary", 1200)).toBe(1005);
+    expect(guards.getPromptCacheObservation()).toMatchObject({
+      cacheRead: undefined,
+      changes: [{ code: "compaction" }],
+    });
+    declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
+    expect(await request("summary", 900)).toBeUndefined();
+  } finally {
+    clearPromptCacheObservations(sessionId);
+  }
+});
+
+it.each([
+  { cold: false, fresh: true },
+  { cold: false, fresh: false },
+  { cold: true, fresh: false },
+  { cold: true, fresh: true },
+])(
+  "prices a pinned next turn using only measurements after compaction (cold=$cold, fresh=$fresh)",
+  async ({ cold, fresh }) => {
+    const { attempt, streamGuards, input, controller } = await createFixture(() => {
+      const stream = createAssistantMessageEventStream();
+      stream.end(createAssistant(testModel, "measured"));
+      return stream;
+    });
+    const user = { role: "user" as const, content: "continue", timestamp: 1 };
+    const retained = createAssistant(testModel, "retained", "stop", 22000);
+    const messages = [{ ...user, content: "summary" }, retained, user];
+    clearPromptCacheObservations(attempt.sessionId);
+    try {
+      if (!cold) {
+        await streamGuards.onModelRequest(testModel, { messages: [user] });
+        declarePromptHistoryRewrite({ ...attempt, reason: "compaction" });
+      }
+      await streamGuards.onModelRequest(testModel, { messages });
+      const stream = await input.prepared.sessionRuntime.agentSession.activeSession.agent.streamFn(
+        testModel,
+        { messages },
+        { signal: controller.signal },
+      );
+      await stream.result();
+      if (fresh) {
+        const answer = createAssistant(testModel, "measured", "stop", 1100);
+        streamGuards.onModelUsage({
+          input: 1100,
+          output: 1,
+          cacheTelemetry: { state: "unavailable" },
+          contextUsage: answer.usage.contextUsage,
+        });
+        messages.push(answer);
+      } else {
+        streamGuards.onModelUsage(undefined);
+      }
+      const next = await createFixture(() => createAssistantMessageEventStream());
+      next.input.prepared.sessionRuntime.state.systemPromptSeries = "pinned";
+      const observed = await next.streamGuards.onModelRequest(testModel, {
+        messages: [...messages, { ...user, content: "next" }],
+      });
+      expect(observed.previousRequest?.contextTokens).toBe(fresh ? 1101 : undefined);
+    } finally {
+      clearPromptCacheObservations(attempt.sessionId);
+    }
+  },
+);
+
+describe("provider count at the start of a turn", () => {
+  type Context = Parameters<StreamFn>[1];
+  type Fixture = Awaited<ReturnType<typeof createFixture>>;
+  const otherModel = { ...testModel, id: "other-model" };
+  const tool = (name: string) => ({ name, description: name, parameters: { type: "object" } });
+  const user = { role: "user" as const, content: "continue", timestamp: 1 };
+  const reply = (model = testModel) => ({
+    ...createAssistant(model, "measured", "stop", 22000),
+    timestamp: 2,
+  });
+  const base: Context = { messages: [user, reply(), user], tools: [tool("read")] };
+  const row = (
+    reason: string,
+    change: {
+      earlier?: Context;
+      compacted?: boolean;
+      measured?: boolean;
+      context?: Partial<Context>;
+      arrange?: (fixture: Fixture) => void | Promise<void>;
+      counted?: string;
+      reused?: number;
+    } = {},
+  ) => ({ reason, change });
+  const estimate = ({ attempt, input }: Fixture, estimatedPromptTokens: number) => {
+    attempt.contextTokenBudget = 1000;
+    input.prepared.sessionRuntime.contextGuards.observeRequestPressure = async () => ({
+      estimatedPromptTokens,
+      source: "transcript_estimate",
+    });
+  };
+  const restart = (fixture: Fixture) => {
+    fixture.input.prepared.sessionRuntime.state.systemPromptSeries = "restarted:model-change";
+  };
+
+  it.each([
+    row("reused after a restart", { reused: 22001 }),
+    row("reused with an unchanged prefix", {
+      earlier: { ...base, messages: [user] },
+      context: { messages: [user, reply(), user] },
+      reused: 22001,
+    }),
+    row("changed:tools", { earlier: { ...base, tools: [tool("write")] } }),
+    row("changed:compaction", { earlier: base, compacted: true }),
+    row("changed:tools", {
+      earlier: base,
+      compacted: true,
+      measured: true,
+      context: { tools: [tool("write")] },
+    }),
+    row("partial-history", {
+      arrange: ({ attempt }) => {
+        attempt.config = { plugins: { slots: { contextEngine: "external" } } };
+      },
+    }),
+    row("tools-not-restored", {
+      arrange: ({ input }) => {
+        input.prepared.sessionRuntime.state.restoredTools = undefined;
+      },
+    }),
+    row("new-tool", { context: { tools: [tool("read"), tool("write")] } }),
+    row("image", {
+      context: {
+        messages: [
+          { ...user, content: [{ type: "image", data: "AA==", mimeType: "image/png" }] },
+          reply(),
+          user,
+        ],
+      },
+    }),
+    row("partial-measurement", {
+      arrange: async ({ manager }) => {
+        await manager.appendMessageAsync(createAssistant(otherModel, "other"));
+      },
+    }),
+    row("system-prompt:restarted:model-change", { arrange: restart }),
+    row("system-prompt:restarted:model-change", {
+      earlier: { ...base, messages: [user] },
+      arrange: restart,
+    }),
+    row("no-usable-reply-from:3", {
+      arrange: ({ input }) => {
+        input.prepared.sessionRuntime.state.restoredTools = {
+          names: new Set(["read"]),
+          savedAt: new Date(3).toISOString(),
+        };
+      },
+    }),
+    row("no-usable-reply-from:0", {
+      context: { messages: [user, reply(), user, reply(otherModel), user] },
+    }),
+    row("no-usable-reply-from:0", {
+      context: {
+        messages: [
+          user,
+          { ...reply(), usage: { ...reply().usage, contextUsage: { state: "unavailable" } } },
+          user,
+        ],
+      },
+      counted: "none",
+    }),
+  ])("$reason", async ({ reason, change }) => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
+    const info = vi.spyOn(log, "info").mockImplementation(() => {});
+    const provider = () => createAssistantMessageEventStream();
+    const { sessionId, sessionKey } = (await createFixture(provider)).attempt;
+    clearPromptCacheObservations(sessionId);
+    try {
+      if (change.earlier) {
+        const earlier = await createFixture(provider);
+        await earlier.streamGuards.onModelRequest(testModel, change.earlier);
+      }
+      if (change.compacted) {
+        declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
+      }
+      if (change.measured) {
+        const summarized = await createFixture(() => {
+          const stream = provider();
+          stream.end(reply());
+          return stream;
+        });
+        await summarized.streamGuards.onModelRequest(testModel, base);
+        await (await summarized.open()).result();
+        const { usage } = reply();
+        summarized.streamGuards.onModelUsage({
+          ...usage,
+          cacheTelemetry: { state: "unavailable" },
+        });
+      }
+      const fixture = await createFixture(provider, { deferStreamGuards: true });
+      const { state } = fixture.input.prepared.sessionRuntime;
+      state.systemPromptSeries = "pinned";
+      state.restoredTools = { names: new Set(["read"]) };
+      fixture.attempt.runId = "first line\nsecond line";
+      estimate(fixture, 500);
+      await change.arrange?.(fixture);
+      fixture.prepareStreamGuards();
+      info.mockClear();
+      const { previousRequest } = await fixture.streamGuards.onModelRequest(testModel, {
+        ...base,
+        ...change.context,
+      });
+      expect(previousRequest?.contextTokens).toBe(change.reused);
+      const lines = info.mock.calls.flatMap(([line]) =>
+        line.startsWith("[context-pressure]") ? [line] : [],
+      );
+      expect(lines).toEqual(
+        change.reused === undefined
+          ? [
+              "[context-pressure] provider count not reused: runId=first linesecond line " +
+                `reason=${reason} counted-in-request=${change.counted ?? "22001"} estimated=500`,
+            ]
+          : [],
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      info.mockRestore();
+      clearPromptCacheObservations(sessionId);
+    }
+  });
+
+  it("stays silent while the chat fits half the window", async () => {
+    const info = vi.spyOn(log, "info").mockImplementation(() => {});
+    try {
+      const fixture = await createFixture(() => createAssistantMessageEventStream());
+      clearPromptCacheObservations(fixture.attempt.sessionId);
+      estimate(fixture, 499);
+      await fixture.streamGuards.onModelRequest(testModel, base);
+      expect(info).not.toHaveBeenCalledWith(expect.stringContaining("[context-pressure]"));
+    } finally {
+      info.mockRestore();
+    }
+  });
+});
 
 describe("installed replay repair ownership", () => {
   it("reports the dispatch wait once a boundary checkpoint has finished summarizing", async () => {

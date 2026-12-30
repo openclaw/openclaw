@@ -47,10 +47,6 @@ export function findRoleSnapshotLineRef(line: string): string | undefined {
   return parseSnapshotLine(line)?.ref;
 }
 
-function isRoleSnapshotNodeLine(line: string): boolean {
-  return parseSnapshotLine(line) !== null;
-}
-
 function getRoleSnapshotIdentityKey(
   ref: string,
   value: RoleRef,
@@ -74,36 +70,22 @@ function normalizeSnapshotBudget(value: number | undefined) {
     : undefined;
 }
 
-function truncateRoleSnapshot(lines: readonly string[], maxChars: number, maxNodes?: number) {
+function truncateRoleSnapshot(lines: readonly string[], maxChars: number, end: number) {
   const marker =
     maxChars >= ROLE_SNAPSHOT_TRUNCATION_MARKER.length ? ROLE_SNAPSHOT_TRUNCATION_MARKER : "…";
-  const full = lines.join("\n");
-  if (
-    full.length <= maxChars &&
-    (maxNodes === undefined || lines.filter(isRoleSnapshotNodeLine).length <= maxNodes)
-  ) {
-    return { snapshot: full, lineCount: lines.length, truncated: false };
-  }
   let prefix = "";
   let lineCount = 0;
-  let nodeCount = 0;
-  for (const line of lines) {
-    const isNode = isRoleSnapshotNodeLine(line);
-    if (isNode && maxNodes !== undefined && nodeCount >= maxNodes) {
-      break;
-    }
+  for (; lineCount < end; lineCount += 1) {
+    const line = lines[lineCount]!;
     const candidate = prefix ? `${prefix}\n${line}` : line;
     if (candidate.length + 2 + marker.length > maxChars) {
       break;
     }
     prefix = candidate;
-    lineCount += 1;
-    nodeCount += isNode ? 1 : 0;
   }
   return {
     snapshot: prefix ? `${prefix}\n\n${marker}` : marker,
     lineCount,
-    truncated: true,
   };
 }
 
@@ -117,20 +99,36 @@ export function finalizeRoleSnapshot<T extends RoleRef>(params: {
     previousKeys?: ReadonlySet<string>;
   };
 }): RoleSnapshotResult<T> {
-  const maxChars = normalizeSnapshotBudget(params.maxChars);
+  const maxChars = normalizeSnapshotBudget(params.maxChars) ?? Number.POSITIVE_INFINITY;
   const maxNodes = normalizeSnapshotBudget(params.limit);
   const delta = params.delta;
   const previousKeys = delta?.previousKeys;
   const sourceLines = params.snapshot.split("\n");
+  let bounded =
+    previousKeys === undefined && params.snapshot.length > maxChars
+      ? truncateRoleSnapshot(sourceLines, maxChars, sourceLines.length)
+      : undefined;
   let lineRefs: (string | undefined)[] | undefined;
-  let annotated = false;
-  if (delta && previousKeys !== undefined) {
-    lineRefs = sourceLines.map(findRoleSnapshotLineRef);
+  let snapshot = params.snapshot;
+  if (maxNodes !== undefined || previousKeys !== undefined) {
+    lineRefs = [];
     const markedKeys = new Set<string>();
-    for (const [index, line] of sourceLines.entries()) {
-      const ref = lineRefs[index];
-      const value = ref && Object.hasOwn(params.refs, ref) ? params.refs[ref] : undefined;
-      if (!ref || !value) {
+    let nodeCount = 0;
+    const end = bounded?.lineCount ?? sourceLines.length;
+    for (let index = 0; index < end; index += 1) {
+      const line = sourceLines[index]!;
+      const parsed = parseSnapshotLine(line);
+      if (parsed && maxNodes !== undefined && ++nodeCount > maxNodes) {
+        bounded = truncateRoleSnapshot(sourceLines, maxChars, index);
+        break;
+      }
+      const ref = parsed?.ref;
+      lineRefs.push(ref);
+      if (!delta || !previousKeys || !ref || !Object.hasOwn(params.refs, ref)) {
+        continue;
+      }
+      const value = params.refs[ref];
+      if (!value) {
         continue;
       }
       const key = getRoleSnapshotIdentityKey(ref, value, delta.mode);
@@ -140,19 +138,16 @@ export function finalizeRoleSnapshot<T extends RoleRef>(params: {
       sourceLines[index] = `${line} [new]`;
       markedKeys.add(key);
     }
-    annotated = markedKeys.size > 0;
-    if (annotated) {
+    if (!bounded && markedKeys.size > 0) {
       sourceLines.push(`${markedKeys.size} new element(s) since last snapshot`);
+      snapshot = sourceLines.join("\n");
+    }
+    if (!bounded && snapshot.length > maxChars) {
+      bounded = truncateRoleSnapshot(sourceLines, maxChars, sourceLines.length);
     }
   }
-  const sourceSnapshot = annotated ? sourceLines.join("\n") : params.snapshot;
-  const overCharBudget = maxChars !== undefined && sourceSnapshot.length > maxChars;
-  const bounded =
-    overCharBudget || maxNodes !== undefined
-      ? truncateRoleSnapshot(sourceLines, maxChars ?? Number.POSITIVE_INFINITY, maxNodes)
-      : undefined;
-  const truncated = bounded?.truncated ?? false;
-  const snapshot = bounded?.snapshot ?? sourceSnapshot;
+  const truncated = bounded !== undefined;
+  snapshot = bounded?.snapshot ?? snapshot;
   const outputLines = truncated ? snapshot.split("\n") : sourceLines;
   const visibleRefs = new Set<string>();
   const visibleLineCount = bounded?.lineCount ?? sourceLines.length;
@@ -226,6 +221,9 @@ function parseSnapshotLine(line: string) {
     }
   }
   const attributes = suffix.match(/^(?:\s+\[[^\][]*\])*/)?.[0];
+  const attributesStart =
+    line.length -
+    (quoted ? quoted[2]!.length + 1 + suffix.replaceAll("'", "''").length : suffix.length);
   suffix += quoted?.[2] ?? "";
   const ref = attributes?.match(/\[ref=([^\][]+)\]/)?.[1];
   return {
@@ -236,6 +234,7 @@ function parseSnapshotLine(line: string) {
     ref,
     suffix,
     tail: suffix.slice(attributes?.length ?? 0),
+    attributesStart,
   };
 }
 
@@ -301,6 +300,19 @@ export function parseRoleRef(raw: string): string | null {
 
 function parseAiSnapshotRef(ref: string | undefined): string | null {
   return ref && /^(?:f\d+)?e\d+$|^\d{1,9}$/i.test(ref) ? ref : null;
+}
+
+export function prefixMainFrameAiRefs(snapshot: string): string {
+  return snapshot
+    .split("\n")
+    .map((line) => {
+      const parsed = line.includes("[ref=e") ? parseSnapshotLine(line) : null;
+      return parsed?.ref && /^e\d+$/.test(parsed.ref)
+        ? line.slice(0, parsed.attributesStart) +
+            line.slice(parsed.attributesStart).replace("[ref=e", "[ref=f0e")
+        : line;
+    })
+    .join("\n");
 }
 
 export function findAiSnapshotFrameRefs(raw: string): string[] {

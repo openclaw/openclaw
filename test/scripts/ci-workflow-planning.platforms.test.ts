@@ -463,6 +463,7 @@ describe("ci workflow guards", () => {
     legacyOutput?: boolean;
     selectedJobs: string[];
     screenshots?: boolean;
+    removed?: boolean;
   }>([
     {
       label: "Git-owner action",
@@ -504,7 +505,7 @@ describe("ci workflow guards", () => {
       label: "shared native",
       screenshots: true,
       changedPath: "apps/shared/OpenClawKit/Sources/Foo.swift",
-      selectedJobs: ["android"],
+      selectedJobs: [],
     },
     ...["apps/ios/UITests/SnapshotTests.swift", "apps/ios/fastlane/Fastfile"].map(
       (changedPath) => ({
@@ -527,6 +528,18 @@ describe("ci workflow guards", () => {
       label: "iOS unit tests do not select screenshot capture",
       changedPath: "apps/ios/Tests/SettingsTests.swift",
       selectedJobs: [],
+    },
+    {
+      label: "shared Swift unit tests do not select screenshot capture",
+      changedPath: "apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatPasteboardTests.swift",
+      selectedJobs: [],
+    },
+    {
+      label: "removing a required XcodeGen test source keeps screenshot capture and evidence",
+      changedPath: "apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatPasteboardTests.swift",
+      removed: true,
+      selectedJobs: [],
+      screenshots: true,
     },
     {
       label: "ordinary manual",
@@ -559,11 +572,16 @@ describe("ci workflow guards", () => {
       legacyOutput,
       selectedJobs,
       screenshots = false,
+      removed = false,
     }) => {
       const workflow = readCiWorkflow();
       const manifestStep = requiredWorkflowStep(workflow.jobs.preflight.steps, "Build CI manifest");
       const changedPaths = [changedPath];
-      const scopeOutputs = runCiChangedScopeFixture(changedPaths);
+      const scopeOutputs = runCiChangedScopeFixture(
+        changedPaths,
+        eventName,
+        removed ? [] : changedPaths,
+      );
       if (legacyOutput) {
         delete scopeOutputs.run_macos_node;
       }
@@ -961,7 +979,7 @@ describe("ci workflow guards", () => {
       const runUiVerification = changedPath.startsWith("ui/") || eventName === "workflow_dispatch";
       const workflow = readCiWorkflow();
       const manifestStep = requiredWorkflowStep(workflow.jobs.preflight.steps, "Build CI manifest");
-      const scopeOutputs = runCiChangedScopeFixture(changedPaths);
+      const scopeOutputs = runCiChangedScopeFixture(changedPaths, eventName);
       const context = {
         ...planningContext(eventName),
         steps: { changed_scope: { outputs: scopeOutputs } },
@@ -2335,15 +2353,15 @@ describe("ci workflow guards", () => {
       }
       const rows = readJsonOutput(manifest.outputs, "ui_e2e_matrix").include;
       expect(rows.map((row: { shard: number }) => row.shard)).toEqual([
-        ...(control ? [1, 2, 3, 4, 5, 6, 7, 8, 9] : []),
+        ...(control ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] : []),
         ...(browser && manifest.outputs.reuse_browser_extension_build !== "true"
-          ? [control ? 10 : 1]
+          ? [control ? 11 : 1]
           : []),
       ]);
       for (const row of rows) {
         expect(row).toMatchObject({
-          shard_count: control ? 10 : 1,
-          vitest_shard_count: control ? 9 : 0,
+          shard_count: control ? 11 : 1,
+          vitest_shard_count: control ? 10 : 0,
           vitest_max_workers: 4,
         });
       }
@@ -3403,8 +3421,14 @@ describe("ci workflow guards", () => {
       shard_name: "core-tooling-1",
     };
     const goTest = "test/scripts/docs-i18n.test.ts";
+    const payloadTest = "test/scripts/install-smoke-candidate-payload.test.ts";
+    const workflowTest = "test/scripts/install-smoke-no-push-workflow.test.ts";
     const otherTest = "test/scripts/ci-git-owner.test.ts";
     const selections = [
+      { includePatterns: [payloadTest] },
+      { targets: [payloadTest] },
+      { groups: [{ ...tooling, targets: [payloadTest, workflowTest] }] },
+      { includePatterns: [workflowTest] },
       { includePatterns: [goTest] },
       { includePatterns: [otherTest] },
       { includePatterns: ["test/scripts/docs-*.test.ts"] },
@@ -3480,6 +3504,10 @@ describe("ci workflow guards", () => {
       include: { requires_go: boolean }[];
     };
     expect(matrix.include.map((row) => row.requires_go)).toEqual([
+      true,
+      true,
+      true,
+      false,
       true,
       false,
       true,

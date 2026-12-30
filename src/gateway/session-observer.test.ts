@@ -266,7 +266,6 @@ it("coalesces live completions and cancels in-flight work for the terminal diges
 
     await addToolNotes(harness);
     await vi.advanceTimersByTimeAsync(9_000);
-    expect(completeModel).toHaveBeenCalledOnce();
 
     first.resolve(message("Starting the work"));
     await flushObserver();

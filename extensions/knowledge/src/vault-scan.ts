@@ -6,7 +6,6 @@ import {
   readFileDescriptorBoundedSync,
   readFileWindowFullySync,
 } from "@openclaw/fs-safe/advanced";
-import { Compile } from "typebox/compile";
 import { annotationEvidence, annotationProblems } from "./annotations.js";
 import { isOccurrencePeriod, readClaimOccurrence } from "./claim-occurrence.js";
 import {
@@ -15,17 +14,10 @@ import {
   settledStamp,
   type VerifiedEvidence,
 } from "./evidence-files.js";
-import { readText, parseYaml, safeRoot } from "./files.js";
+import { readText, safeRoot } from "./files.js";
 import { RECORD_MAX_BYTES, AUXILIARY_MAX_BYTES } from "./limits.js";
 import { linkTargets, mergeProblem } from "./merge.js";
-import {
-  approvedRecall,
-  Envelope,
-  type Issue,
-  type LoadedRecord,
-  type Recall,
-  type Scope,
-} from "./model.js";
+import { approvedRecall, type Issue, type LoadedRecord, type Recall, type Scope } from "./model.js";
 import { occurrenceEvidence, occurrenceExcerptDigest } from "./occurrence-evidence.js";
 import {
   bundledOntology,
@@ -36,6 +28,7 @@ import {
 } from "./ontology.js";
 import { documentLinkReader } from "./page-citations.js";
 import { sampleVaultRoot } from "./plugin-files.js";
+import { parseRecord } from "./record-parse.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { eligible } from "./retrieval.js";
 import {
@@ -48,27 +41,12 @@ import {
 } from "./scan-primitives.js";
 import type { ScanResult } from "./scan-result.js";
 import {
-  hydrateMetadata,
   readSourceDescriptor,
   recordSourceDependencies,
   sourceDescriptorStamper,
 } from "./source-records.js";
 import { temporalProblems } from "./temporal.js";
 export { digest };
-const compileScope = () => Compile(Envelope.properties.scope);
-let scopeValidator: ReturnType<typeof compileScope> | undefined;
-function sameScope(a: unknown, b: Scope): boolean {
-  if (!a || typeof a !== "object" || !(scopeValidator ??= compileScope()).Check(a)) {
-    return false;
-  }
-  const scope = a;
-  return (
-    scope.visibility === b.visibility &&
-    (scope.visibility !== "conversation" ||
-      (b.visibility === "conversation" && scope.sessionId === b.sessionId))
-  );
-}
-
 export type { ScanResult };
 type ParsedFile = {
   validated?: boolean;
@@ -671,25 +649,7 @@ export class VaultScanner {
               records.push({ ...known.record });
               continue;
             }
-            const match = /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
-            if (!match) {
-              throw new Error("Expected a closed YAML frontmatter block");
-            }
-            const authored = parseYaml(match[1]!);
-            const candidate =
-              authored && typeof authored === "object"
-                ? "scope" in authored
-                  ? authored.scope
-                  : undefined
-                : undefined;
-            if (!sameScope(candidate, this.scope)) {
-              const issue =
-                "Record scope is missing, invalid, or does not match this partition. Content withheld.";
-              remember({ issue });
-              add(file, "invalid-record", issue);
-              continue;
-            }
-            const metadata = hydrateMetadata(authored, (p) => {
+            const record = parseRecord(file, raw, this.scope, (p) => {
               const observedStamp = descriptorStamp(p);
               descriptors.set(p, observedStamp);
               evidence.stamps.set(p, observedStamp);
@@ -701,20 +661,16 @@ export class VaultScanner {
                 throw error;
               }
             });
-            const record: LoadedRecord = {
-              id: metadata.id,
-              title: metadata.title,
-              kind: metadata.kind,
-              type: metadata.type ?? metadata.label ?? metadata.claim_kind ?? "",
-              path: file,
-              revision: metadata.revision,
-              lifecycle: metadata.lifecycle,
-              valid: true,
-              metadata: parsed ? freeze(metadata) : metadata,
-              body: raw.slice(match[0].length),
-              raw,
-              hash: digest(raw),
-            };
+            if (!record) {
+              const issue =
+                "Record scope is missing, invalid, or does not match this partition. Content withheld.";
+              remember({ issue });
+              add(file, "invalid-record", issue);
+              continue;
+            }
+            if (parsed) {
+              freeze(record.metadata);
+            }
             if (!overlay?.artifacts[file]) {
               remember({ record: { ...record } });
             }

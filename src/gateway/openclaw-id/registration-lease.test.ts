@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createRegistrationLease } from "./registration-lease.js";
+import { createLeaseTransport, createRegistrationLease } from "./registration-lease.js";
 
 type LeaseParams = Parameters<typeof createRegistrationLease>[0];
 type LeasePin = NonNullable<ReturnType<LeaseParams["signer"]["pin"]>>;
@@ -54,6 +54,51 @@ describe("registration lease", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it.each([false, true])(
+    "recognizes retirement at startup or on renewal (held: %s)",
+    async (held) => {
+      const grant = { status: "granted", holder, validForMs: 9_000, current: "head" } as const;
+      const { lease, setPin, requests } = harness([
+        ...(held ? [grant] : []),
+        { status: "unlinked" },
+      ]);
+      lease.start();
+      await vi.advanceTimersByTimeAsync(held ? 3000 : 0);
+      expect(lease.current(binding)).toBeNull();
+      expect(lease.status()).toEqual({ state: "unlinked", clawId: pin.clawId });
+      setPin(null);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(lease.status()).toEqual({ state: "checking" });
+      expect(requests.map(({ op }) => op)).toEqual(held ? ["acquire", "renew"] : ["acquire"]);
+      await lease.stop();
+    },
+  );
+
+  it("accepts only a retirement response for the requested claw from the lease endpoint", async () => {
+    const lease = (body: unknown, status = 410) =>
+      createLeaseTransport("https://discovery.test", async () =>
+        Response.json(body, { status }),
+      ).lease(pin.clawId, "statement", new AbortController().signal);
+    const result = { status: "unlinked", clawId: pin.clawId };
+    await expect(lease(result)).resolves.toEqual({ status: "unlinked" });
+    await expect(lease({ ...result, clawId: "other" })).rejects.toThrow();
+    await expect(lease({})).rejects.toThrow();
+    await expect(lease(result, 404)).rejects.toThrow();
+  });
+
+  it("renews one third into Discovery’s 299-second window for a five-minute lease", async () => {
+    const { lease, requests } = harness([
+      { status: "granted", holder, validForMs: 299_000, current: "head" },
+      { status: "granted", holder, validForMs: 299_000 },
+    ]);
+    lease.start();
+    await vi.advanceTimersByTimeAsync(99_665);
+    expect(requests.map((r) => r.op)).toEqual(["acquire"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requests.map((r) => r.op)).toEqual(["acquire", "renew"]);
+    expect(lease.status()).toMatchObject({ state: "held", remainingMs: 299_000 });
   });
 
   it("holds the registration only after a grant and renews before expiry", async () => {

@@ -21,7 +21,7 @@ import type {
 import type { ModelCatalogEntry } from "../../api/types.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import { ModelPicker } from "../../components/solid/model-picker.tsx";
+import { MIN_WINDOWED_MODELS, ModelPicker } from "../../components/solid/model-picker.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import {
   RetryAction,
@@ -596,6 +596,7 @@ export function SearchPage() {
                         description={current().model.runtimeLabel}
                         control={
                           <ModelPicker
+                            windowed={models().length >= MIN_WINDOWED_MODELS}
                             label={t("searchPage.model")}
                             value={model()}
                             options={searchModelOptions(

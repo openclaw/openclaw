@@ -1,3 +1,4 @@
+from configparser import ConfigParser
 import hashlib
 import json
 from pathlib import Path
@@ -543,6 +544,18 @@ class PackagedRuntimeAbiTest(unittest.TestCase):
 
 
 class PackagedFirstRunTest(unittest.TestCase):
+    def test_linux_launcher_forwards_a_single_uri_to_the_companion(self):
+        source = Path(__file__).resolve().parents[1] / "src-tauri"
+        config = json.loads((source / "tauri.conf.json").read_text())
+        deb = config["bundle"]["linux"]["deb"]
+        self.assertIn("desktopTemplate", deb, "The pinned Tauri launcher drops the URI")
+        template = ConfigParser(interpolation=None)
+        template.optionxform = str
+        template.read_string((source / deb["desktopTemplate"]).read_text())
+        entry = template["Desktop Entry"]
+        self.assertEqual(entry["Exec"], "{{exec}} %u")
+        self.assertEqual(entry["MimeType"], "{{mime_type}};")
+
     def test_atspi_tmpdir_is_outside_the_deep_isolated_home(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

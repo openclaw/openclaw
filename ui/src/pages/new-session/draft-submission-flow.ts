@@ -106,7 +106,7 @@ export class DraftSubmissionFlow {
   readonly capabilities: NewSessionCapabilities;
 
   constructor(
-    private readonly gateway: DraftGatewayState,
+    readonly gateway: DraftGatewayState,
     private readonly place: DraftPlaceState,
     private readonly read: () => DraftSubmissionSnapshot,
     private readonly callbacks: DraftSubmissionCallbacks,
@@ -485,7 +485,6 @@ export class DraftSubmissionFlow {
       const placementTarget = startup ? null : resolveDraftSessionPlacement(pending, this.place);
       const remoteProject =
         !this.place.hostedEnvironment &&
-        !this.place.execNode &&
         !startup &&
         !input.pendingPlacement &&
         !placementTarget &&

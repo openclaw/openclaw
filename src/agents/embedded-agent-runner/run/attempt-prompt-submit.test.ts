@@ -21,7 +21,6 @@ import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js"
 import {
   createAssistant,
   createAssistantResultStream,
-  createOverflowAssistant,
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
@@ -77,14 +76,10 @@ function dispatchSession(session: Submission["activeSession"]) {
   return session.agent.streamFn({} as never, { messages: session.messages } as never, {} as never);
 }
 
-function collectRequests(requests: Context["messages"][], text: string, overflow = false) {
+function collectRequests(requests: Context["messages"][], text: string) {
   streamMocks.streamSimple.mockImplementation((model, context) => {
     requests.push(structuredClone(context.messages));
-    return createAssistantResultStream(
-      overflow && requests.length === 1
-        ? createOverflowAssistant(model)
-        : createAssistant(model, text),
-    );
+    return createAssistantResultStream(createAssistant(model, text));
   });
 }
 

@@ -3,13 +3,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import * as execApprovalRequests from "../agents/bash-tools.exec-approval-request.js";
 import { buildPreparedCliRunContext } from "../agents/cli-runner.test-helpers.js";
 import { executeNodeClaudeRun } from "../agents/cli-runner/execute-node-claude.js";
 import { resolveCliMcpToolOwnership } from "../agents/cli-runner/prepare-mcp.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createSkillLibraryTool } from "../agents/tools/skill-library-tool.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -496,7 +497,7 @@ it.each(["run-close", "claim-loss", "disconnect", "completion", "assignment-chan
   "rejects publication after awaited file work when %s wins",
   async (failure) => {
     const f = await fixture(authorScript, { authoring: true });
-    const publishing = createDeferredCore();
+    const publishing = createTestCheckpoint();
     const resume = createDeferredCore();
     const rename = fs.rename.bind(fs);
     const blocked = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
@@ -510,11 +511,7 @@ it.each(["run-close", "claim-loss", "disconnect", "completion", "assignment-chan
     try {
       running = f.execute();
       void running.catch(() => {});
-      await awaitGateBeforeSettlement(
-        publishing.promise,
-        running,
-        "Node turn ended before the publication boundary",
-      );
+      await publishing.waitBefore(running, "Node turn ended before the publication boundary");
       await {
         "run-close": () => f.admission.close(),
         "claim-loss": () => f.placements.releaseTurn(f.claim),

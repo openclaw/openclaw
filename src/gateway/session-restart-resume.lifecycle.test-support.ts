@@ -1,6 +1,6 @@
 import { vi } from "vitest";
-import { prepareSessionEventInput } from "../auto-reply/reply/session-event-context.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
@@ -42,10 +42,10 @@ export function spyOnResumeSources(id: string) {
   const resumedSources: Array<QueuedOperatorRecoverySource | undefined> = [];
   const resume = vi
     .spyOn(sessionEvents, "enqueueSessionEventForHost")
-    .mockImplementation((text, options) => {
+    .mockImplementation((_text, options) => {
       resumedSources.push(
         captureQueuedOperatorRecoverySource(
-          prepareSessionEventInput(text, options).operatorAuthority,
+          options.expectedTarget && readSessionEventTargetOperatorAuthority(options.expectedTarget),
         ),
       );
       return {

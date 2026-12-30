@@ -341,7 +341,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
               }
             >
               <div class="device-pair-setup__loading" role="status" aria-live="polite">
-                <span class="device-pair-setup__spinner" aria-hidden="true" />
+                <span class="spinner-art device-pair-setup__spinner" aria-hidden="true" />
                 <span>
                   {t(
                     props.lifecycle.phase === "loading"
@@ -434,8 +434,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
                     <Show when={props.pendingCount === 0}>
                       <p class="device-pair-setup__waiting">
                         <Show when={!isNodeSetup()} fallback={t("devices.pairing.nodeWaiting")}>
-                          {}
-                          {t("devices.pairing.waiting")}{" "}
+                          <Show when={current().qrDataUrl}>{t("devices.pairing.waiting")} </Show>
                           <button
                             class="device-pair-setup__link"
                             type="button"

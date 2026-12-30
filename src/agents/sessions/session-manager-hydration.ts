@@ -10,6 +10,7 @@ import { captureSessionModelContextView } from "../../config/sessions/session-mo
 import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
+import { freezeTranscriptSnapshot } from "../../config/sessions/transcript-snapshot.js";
 import {
   captureSessionTranscriptTargetBinding,
   sameSessionTranscriptTargetBinding,
@@ -196,6 +197,10 @@ export class SessionManagerHydration extends SessionManagerCore {
           ))
       ) {
         throw recovery;
+      }
+      if (mode === "compaction" && prepared.kind === "bounded") {
+        // This private read now belongs to the manager. Unsealed, the next reload copies it whole.
+        freezeTranscriptSnapshot(prepared.snapshot);
       }
       this.adoptPreparedTranscriptReload(prepared, undefined, hydration.target);
       installSessionManagerIncognitoBinding(this, hydration.incognitoBinding);

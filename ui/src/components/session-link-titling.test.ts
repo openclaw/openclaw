@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { createSignal } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -14,6 +14,8 @@ import {
   type ChatMessageCache,
 } from "../pages/chat/session-message-cache.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
+import { holdReconnectReply } from "../test-helpers/reconnect-reply.ts";
 import { renderSolidRef } from "../test-helpers/render-solid-ref.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { createMarkdownRef } from "./markdown-dom-ref.ts";
@@ -149,11 +151,7 @@ describe("SessionLinkTitler", () => {
     vi.setSystemTime(new Date("2026-08-16T12:00:00Z"));
   });
 
-  afterEach(() => {
-    document.body.replaceChildren();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  useMockCleanup({ clearBody: true, realTimers: true });
 
   it("bounds preview requests across roster refreshes and skips retired or locally resolved links", async () => {
     const gate = Promise.withResolvers<void>();
@@ -358,7 +356,8 @@ describe("SessionLinkTitler", () => {
       oldPreview.resolve(previewResponse({ title: "Previous Gateway" }));
       await decorating;
     }
-    request.mockResolvedValue(previewResponse({ title: "Current Gateway" }));
+    const replacementPreview = Promise.withResolvers<ReturnType<typeof previewResponse>>();
+    request.mockImplementation(() => replacementPreview.promise);
     if (change === "replacement") {
       const replacement = createTitler([], request);
       titler.client = replacement.titler.client;
@@ -376,7 +375,10 @@ describe("SessionLinkTitler", () => {
     await decorating;
     expect(previous.textContent).toBe(state === "cached" ? "Previous Gateway" : SESSION_KEY);
     const current = state === "cached" ? previous : sessionAnchor();
-    await decorate(titler, current);
+    const refreshing = decorate(titler, current);
+    expect(current.textContent).toBe(SESSION_KEY);
+    replacementPreview.resolve(previewResponse({ title: "Current Gateway" }));
+    await refreshing;
 
     expect(current.textContent).toBe("Current Gateway");
     expect(request).toHaveBeenCalledTimes(2);
@@ -399,6 +401,24 @@ describe("SessionLinkTitler", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await decorate(titler, sessionAnchor());
     expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("defers automatic link resolution but lets an explicit lookup proceed", async () => {
+    const { host, titler, request } = createTitler();
+    request.mockResolvedValue({ ok: false });
+    const release = holdReconnectReply(titler.client!);
+    const first = renderMarkdown(
+      titler,
+      host,
+      "[First](/chat/main/3c4d5e6f) [Second](/chat/main/aabbccdd)",
+    )();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).not.toHaveBeenCalled();
+    await titler.decorate(first);
+    expect(request).toHaveBeenCalledOnce();
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it.each([false, true])("keeps unresolved URLs navigable (retired title: %s)", async (retired) => {
@@ -591,6 +611,66 @@ describe("SessionLinkTitler", () => {
     } finally {
       observer.disconnect();
     }
+  });
+
+  it("replaces bare local session URLs with the live title, preserves authored labels, and leaves unrecognized external links intact", async () => {
+    const releaseKey = "agent:main:dashboard:98dc77e8-6955-4179-99e2-97a240140cbf";
+    const path = "/chat/main/old-name-98dc77e86955417999e297a240140cbf";
+    const localUrl = `${location.origin}${path}`;
+    const publicUrl = `https://chat.example.test${path}`;
+    const externalUrl = "https://example.com/chat/main/release-notes";
+    const request = vi.fn(async (method: string) => {
+      if (method === "sessions.resolve") {
+        return {
+          ok: true,
+          key: releaseKey,
+          agentId: "main",
+          displayName: "Release review",
+        };
+      }
+      throw new Error(`Unexpected request: ${method}`);
+    });
+    const { host, titler } = createTitler([], request);
+    titler.context = sessionContext([], "https://chat.example.test");
+    host.innerHTML = toSanitizedMarkdownHtml(
+      `${localUrl} [Custom label](${path}) ${publicUrl} [Public label](${publicUrl}) ${externalUrl}`,
+      { sessionLinks: true, linkFavicons: true },
+    );
+    registerTargets(titler, host);
+    await refresh(titler);
+
+    const links = [...host.querySelectorAll<HTMLAnchorElement>("a")];
+    expect(links).toHaveLength(5);
+
+    expectTitle(links[0]!, "Release review");
+    expect(links[0]?.classList.contains("markdown-session-link--titled")).toBe(true);
+    expect(links[0]?.dataset.sessionKey).toBe(releaseKey);
+    expect(links[0]?.querySelector("img.markdown-link-favicon")).toBeNull();
+
+    expectTitle(links[1]!, "Custom label");
+    expect(links[1]?.classList.contains("markdown-session-link--stored")).toBe(true);
+    expect(links[1]?.dataset.sessionKey).toBe(releaseKey);
+    expect(links[1]?.querySelector("img.markdown-link-favicon")).toBeNull();
+
+    expectTitle(links[2]!, "Release review");
+    expect(links[2]?.dataset.sessionKey).toBe(releaseKey);
+    expect(links[2]?.getAttribute("href")).toBe(path);
+    expect(links[2]?.querySelector("img.markdown-link-favicon")).toBeNull();
+
+    expectTitle(links[3]!, "Public label");
+    expect(links[3]?.classList.contains("markdown-session-link--stored")).toBe(true);
+    expect(links[3]?.dataset.sessionKey).toBe(releaseKey);
+    expect(links[3]?.getAttribute("href")).toBe(path);
+    expect(links[3]?.querySelector("img.markdown-link-favicon")).toBeNull();
+
+    expect(links[4]?.matches(".markdown-session-link, .markdown-session-link--titled")).toBe(false);
+    expect(links[4]?.textContent).toBe(externalUrl);
+    expect(links[4]?.getAttribute("href")).toBe(externalUrl);
+    expect(links[4]?.target).toBe("_blank");
+    expect(
+      links[4]?.querySelector<HTMLImageElement>("img.markdown-link-favicon")?.dataset
+        .linkFaviconHost,
+    ).toBe("example.com");
   });
 });
 

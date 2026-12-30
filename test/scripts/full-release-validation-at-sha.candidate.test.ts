@@ -106,12 +106,17 @@ describe("candidate-owned full release dispatch entry point", () => {
     expect(result.status, result.stderr).toBe(0);
     if (aggregate) {
       expect(result.stdout).not.toContain("Pinned publication artifacts");
+      expect(result.stdout).not.toContain("Pinned upgrade baselines");
       expect(dispatches(f)).toEqual([P, Q]);
       const envelope = JSON.parse(f.record().admission.request.inputs.trusted_workflow_json);
       expect(envelope.laneInputs).not.toHaveProperty("publication_artifact_source_json");
       return;
     }
     expect(result.stdout, result.stderr).toContain("actions/runs/52 (attempt 3)");
+    expect(result.stdout).toContain(`Pinned upgrade baselines: ${JSON.stringify(frozenBaselines)}`);
+    for (const id of [1520, 1521, 1522]) {
+      expect(result.stdout).toContain(`archive=sha256:${String(id).padStart(64, "0")}`);
+    }
     expect(result.stderr).not.toContain("Pinned recovery unavailable");
     if (dryRun) {
       expect(result.stdout).toContain("publication artifacts were automatically selected");

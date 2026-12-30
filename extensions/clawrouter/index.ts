@@ -43,7 +43,9 @@ import {
   normalizeClawRouterResolvedModel,
 } from "./provider-catalog.js";
 import {
+  prepareModelProfileExtraParams,
   resolveFastModeSupport,
+  resolveModelProfileClasses,
   resolveNativeWebSearch,
   resolveServiceTiers,
 } from "./provider-policy-api.js";
@@ -496,15 +498,23 @@ export default defineSingleProviderPluginEntry({
         if (!providerConfig || !model) {
           return undefined;
         }
-        return {
-          ...model,
+        const route = {
           api: model.api ?? providerConfig.api,
           baseUrl: model.baseUrl ?? providerConfig.baseUrl,
+        };
+        const runtimeModel = {
+          ...model,
+          ...route,
           provider: PROVIDER_ID,
+          [Symbol.for("openclaw.internal.endpoint-input.v1")]: {
+            ...route,
+            modalities: model.input,
+          },
           input: model.input.filter(
             (entry): entry is "text" | "image" => entry === "text" || entry === "image",
           ),
         };
+        return normalizeClawRouterResolvedModel(runtimeModel) ?? runtimeModel;
       },
       normalizeConfig: ({ providerConfig }) => {
         const baseUrl = normalizeClawRouterApiBaseUrl(providerConfig.baseUrl);
@@ -526,6 +536,8 @@ export default defineSingleProviderPluginEntry({
               exportName: "createClawRouterConverseStream",
             })(ctx)
           : undefined,
+      resolveModelProfileClasses,
+      prepareModelProfileExtraParams,
       resolveFastModeSupport,
       resolveServiceTiers,
       resolveNativeWebSearch,
