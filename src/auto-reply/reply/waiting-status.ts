@@ -12,6 +12,7 @@ import {
   type ProgressContinuationCapability,
   type ProgressContinuationDraft,
 } from "../../channels/progress-continuation.js";
+import { logVerbose } from "../../globals.js";
 import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
@@ -144,6 +145,8 @@ export async function attachWaitingStatusProgressContinuation(params: {
   } else {
     try {
       await params.adoptSilentProgressDraft?.(progressContinuation.adopt);
+    } catch {
+      logVerbose("channel silent progress handoff failed; continuing reply settlement");
     } finally {
       progressContinuation.close();
     }

@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SubagentRegistryWriteError } from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import type * as SubagentRegistry from "../../agents/subagents/registry/subagent-registry.js";
+import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { markAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
@@ -169,6 +170,29 @@ it.each([
 });
 
 describe.each(["ordinary", "queued"] as const)("%s waiting status delivery", (lane) => {
+  it("keeps pending work when the silent progress callback rejects", async () => {
+    result.meta = { durationMs: 0, continuationPending: true };
+    let offer: ProgressContinuationCapability["adopt"] | undefined;
+    context.opts = {
+      onPendingContinuation: pending,
+      adoptSilentProgressDraft: async (adopt) => {
+        offer = adopt;
+        throw new Error("preview unavailable");
+      },
+    };
+
+    expect(await prepare(lane)).toEqual([]);
+    expect(context.replyOperation.result?.kind).not.toBe("failed");
+    expect(
+      expectDefined(offer, "silent progress offer")({ push: () => {}, retire: () => {} }),
+    ).toBe(false);
+    if (lane === "ordinary") {
+      const settlement = expectDefined(pending.mock.calls[0]?.[0], "continuation settlement");
+      await settlement.settle(true);
+      expectYielded(true);
+    }
+  });
+
   it.each(["required", "optional"] as const)(
     "honors %s waiting replies without newly spawned children",
     async (expectation) => {

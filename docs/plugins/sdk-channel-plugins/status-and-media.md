@@ -125,7 +125,8 @@ Return `true` only when `adopt` accepted it; the waiting reply is then not sent.
 
 When the turn waits without a reply payload, `adoptSilentProgressDraft(adopt)` offers the same
 handoff. Retain only an already-visible card: do not create a card, send a waiting message, or count
-adoption as a delivered reply. The offer closes when the callback returns.
+adoption as a delivered reply. The offer closes when the callback settles. Callback errors do not
+interrupt normal reply or continuation settlement.
 
 `info.adoptProgressContinuation(receipt)` from 2026.9.8 is deprecated and OpenClaw never supplies it.
 
