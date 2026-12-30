@@ -206,7 +206,7 @@ describe("sessions_send steering", () => {
     },
   );
 
-  it("commits accepted steering after the sending turn ends", async () => {
+  it.each(["commit", "restart"] as const)("settles a delayed steer on %s", async (outcome) => {
     await withParticipantSessionToolsFixture(async ({ cfg, turn, alice, bob }) => {
       expect(await turn.steer(alice)).toMatchObject({ status: "accepted" });
       await withDelayedSessionToolsSteering(
@@ -232,6 +232,23 @@ describe("sessions_send steering", () => {
           });
           await turn.complete();
           await setImmediate();
+          if (outcome === "restart") {
+            await receiver.restartAfterDequeue();
+            await vi.waitFor(async () => {
+              const events = await sessionToolsTranscript(REQUESTER, "session-tools-requester-id");
+              const notes = events.filter((e) =>
+                JSON.stringify(e).includes("restart-undelivered-send"),
+              );
+              expect(notes).toHaveLength(1);
+              expect(notes[0]).toMatchObject({
+                display: false,
+                content: expect.stringContaining("may not have been delivered"),
+              });
+              expect(JSON.stringify(notes)).toContain(PARTICIPANT_SHARED);
+              expect(JSON.stringify(notes)).not.toContain("Alice's accepted steering");
+            });
+            return;
+          }
           await receiver.commit();
           expect(receiver.pendingCount()).toBe(0);
           const messages = (

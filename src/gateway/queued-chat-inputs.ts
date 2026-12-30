@@ -58,7 +58,7 @@ import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-
 
 type Target = { agentId: string; storePath: string; sessionKey: string; sessionId: string };
 
-/** Tells the agent that sent a queued `sessions_send` message that it was dropped. */
+/** Tells the agent that sent a queued `sessions_send` message about a dropped or unconfirmed send. */
 export async function noticeUndeliveredSend(
   context: GatewayRequestContext,
   target: Pick<Target, "sessionKey" | "agentId">,
@@ -69,6 +69,7 @@ export async function noticeUndeliveredSend(
     runId: string;
     acceptedAt: number;
     turnStopped?: boolean;
+    unconfirmed?: boolean;
   },
   assertCurrent?: () => void,
 ) {
@@ -122,7 +123,9 @@ export async function noticeUndeliveredSend(
             ? undefined
             : {
                 customType: "openclaw.system-note",
-                content: `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because ${send.turnStopped ? "the running turn did not read it" : "the Gateway restarted before it ran"}. Send it again if it is still needed.`,
+                content: send.unconfirmed
+                  ? `The message this chat sent to ${recipientKey} (runId ${send.runId}) may not have been delivered before the Gateway restarted. Check the other chat before sending it again.`
+                  : `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because ${send.turnStopped ? "the running turn did not read it" : "the Gateway restarted before it ran"}. Send it again if it is still needed.`,
                 display: false,
                 details: {
                   source: UNDELIVERED_SEND_NOTICE_SOURCE,
