@@ -1834,6 +1834,12 @@ async function buildResponsesPayload(
     return assistantReply();
   }
   const readPrompt = options.activeTask.prompt ?? currentPrompt;
+  const { undeliveredRead } = options.activeTask;
+  if (undeliveredRead && requestedReadPath(readPrompt, providerVariant)) {
+    return canCallMessage
+      ? buildToolCallEventsWithArgs("message", { action: "send", message: undeliveredRead })
+      : buildAssistantEvents(undeliveredRead);
+  }
   const readPath =
     !options.activeTask.readAnswered && !hasCompletedToolOutput
       ? requestedReadPath(readPrompt, providerVariant)
@@ -2438,7 +2444,17 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     }
     const held = requestLog.waitForContinuation(recorded);
     if (held) {
-      await held;
+      try {
+        await held;
+      } catch (error) {
+        if (rejectionAck && !replay && recorded.outcome === "success" && plan.plannedToolCallId) {
+          delete rejectionAck.acknowledged;
+          task.issued.delete(recorded);
+          recorded.outcome = "error";
+          recorded.errorCode = "continuation_cancelled";
+        }
+        throw error;
+      }
     }
     return {
       events,

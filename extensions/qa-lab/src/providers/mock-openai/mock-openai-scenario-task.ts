@@ -315,6 +315,14 @@ function priorReadCodes(history: ReturnType<typeof scenarioHistory>, findPlan?: 
   return confirmed.length ? confirmed : firstAnswer;
 }
 
+function isReadReport(text: string) {
+  return (
+    (text.startsWith(QA_READ_EVIDENCE_PREFIX) && text.length > QA_READ_EVIDENCE_PREFIX.length) ||
+    text === QA_SEEDED_READ_REPORT ||
+    text === QA_SOURCE_READ_REPORT
+  );
+}
+
 export function resolveActiveScenarioTask(
   input: ResponsesInputItem[],
   findPlan?: FindMockToolPlan,
@@ -326,6 +334,7 @@ export function resolveActiveScenarioTask(
   let pastReadRetry = false;
   let readAnswered = false;
   let answer: string | undefined;
+  let retryPrompt: string | undefined;
   let readReceipt: ModelSwitchReceipt | undefined;
   const history = scenarioHistory(input, boundary);
   for (const turn of history) {
@@ -338,11 +347,7 @@ export function resolveActiveScenarioTask(
         (phase === undefined || phase === null || phase === "final_answer")
       ) {
         answer ??= text;
-        readAnswered ||=
-          (text.startsWith(QA_READ_EVIDENCE_PREFIX) &&
-            text.length > QA_READ_EVIDENCE_PREFIX.length) ||
-          text === QA_SEEDED_READ_REPORT ||
-          text === QA_SOURCE_READ_REPORT;
+        readAnswered ||= isReadReport(text);
       }
       imageHandled ||=
         text.startsWith(QA_IMAGE_GENERATION_SUCCESS) ||
@@ -395,6 +400,9 @@ export function resolveActiveScenarioTask(
     } else if (role === "user") {
       const instruction = scenarioInstruction(text);
       const continuation = classifyScenarioContinuation(instruction);
+      if ("item" in turn && turn.item === input.at(-1)) {
+        retryPrompt = text.trim();
+      }
       pastReadRetry ||= /^retry[.!?]?$/iu.test(instruction);
       retryUnexecutedCall ||= continuation === "tool-retry";
       if (!continuation) {
@@ -409,11 +417,23 @@ export function resolveActiveScenarioTask(
           issued.promptDigest === scenarioPromptDigest(text)
             ? (issued.priorReadCodes ?? retained)
             : retained;
+        const answered = previous
+          ? completedModelSwitchRead(answer ?? "", previous, handoff, readReceipt)
+          : readAnswered;
+        const undeliveredRead =
+          answered &&
+          answer &&
+          (previous
+            ? completedModelSwitchRead(answer, previous, handoff, undefined)
+            : isReadReport(answer)) &&
+          retryPrompt ===
+            `[System] Your previous reply was not delivered because you did not call message(action=send). Your reply text was: "${answer}". If the user should see a reply, send it now with message(action=send). If no reply is needed, answer exactly NO_REPLY.`
+            ? answer
+            : undefined;
         return {
           prompt: text,
-          readAnswered: previous
-            ? completedModelSwitchRead(answer ?? "", previous, handoff, readReceipt)
-            : readAnswered,
+          readAnswered: answered,
+          undeliveredRead,
           priorReadCodes: previous,
           handoff,
           failedReadMarker: QA_FAILED_READ_PROMPT_RE.test(text)

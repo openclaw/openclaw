@@ -3946,6 +3946,41 @@ describe("qa mock openai server", () => {
     expect(await issue("first")).not.toBe(await issue("second"));
   });
 
+  it("releases a cancelled yield acknowledgement only before dispatch", async () => {
+    const server = await startMockServer();
+    const session = "held-ack";
+    const input = userInputs(
+      "Yield rejection QA check.",
+      functionCall("sessions_yield", {}, "rejected"),
+      toolResult("rejected", '{"status":"error"}'),
+    );
+    const options = {
+      tools: [SESSIONS_YIELD_TOOL, MESSAGE_TOOL],
+      client_metadata: { session_id: session },
+    };
+    const retry = () => respondOpenAi(server, input, options);
+    const hold = server.holdNextContinuation(session, new AbortController().signal);
+    const pending = postPlain(server, input, { ...options, model: "gpt-5.6-luna" });
+    try {
+      await Promise.race([
+        hold.reached,
+        pending.then(() => {
+          throw new Error("yield acknowledgement missed the checkpoint");
+        }),
+      ]);
+      expectNoTool(await retry());
+    } finally {
+      hold.cancel();
+    }
+    expect((await pending).status).toBe(500);
+    expect(callArgs(findToolCall(await retry(), "message"))).toMatchObject({
+      action: "send",
+      message: "QA-YIELD-REJECTION-ACK",
+      final: false,
+    });
+    expectNoTool(await retry());
+  });
+
   it("acknowledges a rejected yield replay after restart", async () => {
     const server = await startMockServer();
     for (const flag of ["isError", "is_error"]) {
@@ -4627,6 +4662,47 @@ describe("qa mock openai server", () => {
       : completedResult({ kind: "text", content: fresh, isError: true });
     findToolCall(await respondOpenAi(server, projectWith(rejected), options), "exec");
   });
+
+  it.each(["wire", "projection"])(
+    "delivers only the retained model-switch answer on a stranded %s retry",
+    async (mode) => {
+      const server = await startMockServer();
+      const first = "Read QA_MODEL_SWITCH.md first.";
+      const primary = "Understand the repo. Read code: aaaaaaaa-1111.";
+      const next = "Tool continuity check: reread QA_MODEL_SWITCH.md with both codes.";
+      const answer =
+        "Protocol note: model switch handoff confirmed. QA mission: understand this OpenClaw repo from source + docs before acting. aaaaaaaa-1111 bbbbbbbb-2222";
+      const options = { model: "gpt-5.6-luna-alt", tools: [MESSAGE_TOOL] };
+      const retry = (quoted: string, prefix = "[System] ") => {
+        const request = `${prefix}Your previous reply was not delivered because you did not call message(action=send). Your reply text was: "${quoted}". If the user should see a reply, send it now with message(action=send). If no reply is needed, answer exactly NO_REPLY.`;
+        const final = (text: string) => ({
+          role: "assistant",
+          phase: "final_answer",
+          content: [{ type: "output_text", text }],
+        });
+        return mode === "wire"
+          ? userInputs(first, final(primary), next, final(answer), request)
+          : userInputs(
+              project(
+                `[user]\n${first}\n\n[assistant]\n${primary}\n\n[user]\n${next}\n\n[assistant]\n${answer}`,
+                request,
+              ),
+            );
+      };
+      const input = retry(answer);
+      const delivery = findToolCall(await respondOpenAi(server, input, options), "message");
+      expect(callArgs(delivery)).toEqual({ action: "send", message: answer });
+      expectNoTool(
+        await respondOpenAi(
+          server,
+          [...input, delivery, toolResult(callIdOf(delivery, "message"), '{"ok":true}')],
+          options,
+        ),
+      );
+      expectNoTool(await respondOpenAi(server, retry(primary), options));
+      expectNoTool(await respondOpenAi(server, retry(answer, ""), options));
+    },
+  );
 
   it.each(["wire", "projection"])(
     "requires a new code to finish the alternate model read on %s",

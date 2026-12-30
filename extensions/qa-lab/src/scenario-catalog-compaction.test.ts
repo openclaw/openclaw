@@ -1,5 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
+import { withoutCodeModeNotice } from "./providers/mock-openai/mock-openai-input.js";
 import { readQaScenarioById } from "./scenario-catalog.js";
 import { readFlowAssertExpression, requireFlowScenario } from "./scenario-catalog.test-utils.js";
 
@@ -156,6 +157,13 @@ describe("qa compaction scenario catalog", () => {
           (action as { saveAs?: string }).saveAs === "outbound",
       ),
     ]);
+    const mockInput = { withoutCodeModeNotice };
+    const notice = "\nSubagent results: 1 queued. Check delivery status instead of polling.";
+    expect(actions).toContainEqual({
+      call: "qaImport",
+      args: ["./providers/mock-openai/mock-openai-input.js"],
+      saveAs: "mockInput",
+    });
     const stableCell = assertExpr("continuationChain.waits.length === 0");
     const terminal = assertExpr("writeWireToolName !== 'exec'");
     const summaryCheck = assertExpr("compactionSummaryRequests.some");
@@ -253,6 +261,7 @@ describe("qa compaction scenario catalog", () => {
         postWriteContinuations.push({ ...row, cursor: index + 2 });
       }
       const context = {
+        mockInput,
         writeRequest: {
           cursor: 1,
           plannedToolCallId: "call",
@@ -271,6 +280,20 @@ describe("qa compaction scenario catalog", () => {
     };
     expect(checkChain({ ...completed, toolOutputCallId: "call" })).toBe(0);
     expect(checkChain(firstWait, firstWait, secondWait, completed)).toBe(2);
+    expect(
+      checkChain(
+        { ...firstWait, toolOutput: firstWait.toolOutput + notice },
+        secondWait,
+        completed,
+      ),
+    ).toBe(2);
+    expect(
+      checkChain(
+        { ...firstWait, toolOutput: firstWait.toolOutput + "\nunknown" },
+        secondWait,
+        completed,
+      ),
+    ).toBe(false);
     const replay = { ...firstWait, toolOutputCallId: "call|item" };
     expect(
       checkChain(replay, secondWait, firstWait, { ...completed, toolOutputCallId: "two|item-two" }),
@@ -312,6 +335,7 @@ describe("qa compaction scenario catalog", () => {
             : JSON.stringify({ status: "waiting", runId: "g" }),
       }));
       return runInNewContext(stableCell, {
+        mockInput,
         writeRequest: { codeModeExecSurface: surface },
         continuationChain: { waits: requests },
         postWriteContinuations: requests,
@@ -330,6 +354,7 @@ describe("qa compaction scenario catalog", () => {
 
     const accepts = (surface: string | undefined, output: string, planned = surface) =>
       runInNewContext(terminal, {
+        mockInput,
         writeWireToolName: "exec",
         writeRequest: { codeModeExecSurface: planned },
         terminalContinuations: [{ codeModeExecSurface: surface, toolOutput: output }],
@@ -349,6 +374,9 @@ describe("qa compaction scenario catalog", () => {
     expect(accepts("native", JSON.stringify(created))).toBe(false);
     expect(accepts("guest", JSON.stringify(created))).toBe(true);
     expect(accepts("guest", JSON.stringify(wrapped))).toBe(true);
+    expect(accepts("guest", JSON.stringify(wrapped) + notice)).toBe(true);
+    expect(accepts("guest", JSON.stringify(wrapped) + "\nunknown")).toBe(false);
+    expect(accepts("guest", JSON.stringify({ ...wrapped, isError: true }) + notice)).toBe(false);
     expect(accepts("guest", JSON.stringify(created), "native")).toBe(false);
     expect(accepts("unknown", JSON.stringify(created))).toBe(false);
     for (const invalid of [
