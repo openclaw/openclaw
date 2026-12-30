@@ -595,9 +595,17 @@ describe("anonymous public session HTTP boundary", () => {
 
   it("rechecks revocation after coalesced work before writing the response", async () => {
     shareActive.mockReturnValue(false);
-    const response = await send(createPublicGateway());
+    const response = await send(createPublicGateway(), { headers: { "accept-encoding": "br" } });
     expect(response.res.statusCode).toBe(404);
+    expect(responseHeader(response, "Content-Encoding")).toBeUndefined();
     expect(response.getBody()).toBe("This public session is unavailable.");
+    expect(response.getBody()).not.toContain("The public viewer is ready.");
+  });
+
+  it("rejects a public page when the client refuses all available encodings", async () => {
+    const response = await send(createPublicGateway(), { headers: { "accept-encoding": "*;q=0" } });
+    expect(response.res.statusCode).toBe(406);
+    expect(responseHeader(response, "Vary")).toBe("Accept-Encoding");
     expect(response.getBody()).not.toContain("The public viewer is ready.");
   });
 
@@ -615,10 +623,15 @@ describe("anonymous public session HTTP boundary", () => {
     const server = createPublicGateway();
     const first = await send(server);
     expect(first.res.statusCode).toBe(200);
-    const etag = responseHeader(first, "ETag");
-    for (const validator of [etag!, `W/${etag}`, `"stale", W/${etag}`, "*"]) {
-      const unchanged = await send(server, { headers: { "if-none-match": validator } });
+    const etag = responseHeader(first, "ETag") ?? "";
+    expect(etag).toMatch(/^W\/"[^"]+"$/u);
+    for (const validator of [etag, etag.slice(2), `"stale", ${etag}`, "*"]) {
+      const unchanged = await send(server, {
+        headers: { "if-none-match": validator, "accept-encoding": "br" },
+      });
       expect([unchanged.res.statusCode, unchanged.getBody()]).toEqual([304, ""]);
+      expect(responseHeader(unchanged, "Vary")).toBe("Accept-Encoding");
+      expect(responseHeader(unchanged, "Content-Encoding")).toBeUndefined();
     }
     expect(reader).toHaveBeenCalledTimes(1);
     shareActive.mockReturnValue(false);

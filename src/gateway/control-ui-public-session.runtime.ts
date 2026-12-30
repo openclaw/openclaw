@@ -37,6 +37,12 @@ import {
 } from "./control-ui-session-entry-path.js";
 import { resolveControlUiSessionPath } from "./control-ui-session-path-resolve.js";
 import { resolveControlUiShareOrigin } from "./control-ui-share.js";
+import {
+  cachedCompressedControlUiHtml,
+  resolveControlUiHtmlEncoding,
+  respondControlUiNotAcceptable,
+  sendControlUiHtmlBody,
+} from "./control-ui-static.js";
 import { matchesHttpIfNoneMatch } from "./http-conditional.js";
 import type { GatewayAttributedIngress } from "./ingress-attribution.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
@@ -130,34 +136,52 @@ export async function servePublicSessionRepresentation(params: {
           : {}),
       });
     },
-    consume: (representation) =>
-      withReadySessionRows(
+    consume: async (representation) => {
+      if (!representation) {
+        return 404 as const;
+      }
+      const { body, etag } = representation;
+      if (typeof body !== "string") {
+        return 503 as const;
+      }
+      const encoding = resolveControlUiHtmlEncoding(req);
+      const notModified = matchesHttpIfNoneMatch(req.headers["if-none-match"], etag);
+      const encoded =
+        !notModified && (encoding === "br" || encoding === "gzip")
+          ? await cachedCompressedControlUiHtml(body, encoding)
+          : body;
+      return withReadySessionRows(
         projection,
         () => [{ key: locator.sessionKey, agentId: locator.agentId }],
         () => {
-          if (!representation || !isPublicSessionShareActive(config, locator, projection)) {
+          if (!isPublicSessionShareActive(config, locator, projection)) {
             return 404 as const;
           }
           if (!representation.isCurrent()) {
             return false as const;
           }
-          const { body, etag } = representation;
-          if (typeof body !== "string") {
-            return 503 as const;
+          if (encoding === "not-acceptable") {
+            respondControlUiNotAcceptable(res);
+            return undefined;
           }
-          res.setHeader("ETag", etag);
-          if (matchesHttpIfNoneMatch(req.headers["if-none-match"], etag)) {
+          res.setHeader("Vary", "Accept-Encoding");
+          res.setHeader("ETag", `W/${etag}`);
+          if (notModified) {
             res.statusCode = 304;
             res.end();
           } else {
             res.statusCode = 200;
             res.setHeader("Content-Type", "text/html; charset=utf-8");
-            res.setHeader("Content-Length", Buffer.byteLength(body));
-            res.end(body);
+            if (encoding !== "identity") {
+              res.setHeader("Content-Encoding", encoding);
+            }
+            res.setHeader("Content-Length", Buffer.byteLength(encoded));
+            res.end(encoded);
           }
           return undefined;
         },
-      ),
+      );
+    },
   });
   if (result.kind !== "ok") {
     await unavailable(
@@ -239,7 +263,7 @@ export async function serveControlUiPublicChat(params: {
     await params.serveApp(entryPath);
     return true;
   }
-  const unavailable = (status: 404 | 429 | 503 = 404, retryAfterSeconds = 1) => {
+  const unavailable = async (status: 404 | 429 | 503 = 404, retryAfterSeconds = 1) => {
     if (status !== 404) {
       res.setHeader("Retry-After", status === 429 ? retryAfterSeconds : "1");
       return end(
@@ -249,8 +273,11 @@ export async function serveControlUiPublicChat(params: {
           : "This conversation is temporarily unavailable. Please retry.",
       );
     }
-    return end(
-      404,
+    res.statusCode = 404;
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    await sendControlUiHtmlBody(
+      req,
+      res,
       renderPublicSessionDocument({
         title: "Conversation unavailable",
         messages: [],
@@ -263,6 +290,7 @@ export async function serveControlUiPublicChat(params: {
         unavailable: true,
       }),
     );
+    return true as const;
   };
   const admitted = gate.admitClient(params.ingress.rateLimit.subject.key);
   if (admitted.kind === "rate-limited") {

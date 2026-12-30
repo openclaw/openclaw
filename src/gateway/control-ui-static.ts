@@ -257,7 +257,7 @@ export function respondControlUiStaticAsset(
   return true;
 }
 
-function cachedCompressedControlUiHtml(
+export function cachedCompressedControlUiHtml(
   body: string,
   encoding: ControlUiContentEncoding,
 ): Promise<Buffer> {
