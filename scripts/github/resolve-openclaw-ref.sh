@@ -164,7 +164,7 @@ if [[ "$REF" =~ ^[0-9a-fA-F]{40}$ ]]; then
   write_output sha "$sha"
   write_output ref_kind sha
   if [[ "$CHECK_BRANCH_TIP" -eq 1 ]] &&
-    git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=10 ls-remote --heads "$REMOTE_URL" |
+    timeout --kill-after=2s 10s git ls-remote --heads "$REMOTE_URL" |
       awk -v sha="$sha" '$1 == sha && $2 ~ /^refs\/heads\// { found = 1 } END { exit !found }'; then
     write_output fast true
     write_output fallback false

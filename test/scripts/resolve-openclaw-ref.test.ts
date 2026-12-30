@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -29,12 +29,13 @@ beforeAll(() => {
   remoteSha = git("rev-parse", "HEAD");
 });
 
-function runResolver(remote: string, args: string[]) {
+function runResolver(remote: string, args: string[], path = process.env.PATH) {
   return spawnSync("bash", [SCRIPT_PATH, ...args], {
     cwd: process.cwd(),
     encoding: "utf8",
     env: {
       ...process.env,
+      PATH: path,
       GITHUB_OUTPUT: "",
       OPENCLAW_REF_REMOTE: remote,
     },
@@ -79,6 +80,27 @@ it("only fast-resolves an exact advertised branch tip when requested", () => {
   const unavailable = resolve(join(remoteRepo, "missing.git"), remoteSha);
   expect(unavailable.status).toBe(0);
   expectOutput(unavailable.stdout, "sha", true);
+});
+
+it("falls back when the lookup times out after advertising a matching tip", () => {
+  const bin = tempDirs.make("openclaw-ref-timeout-");
+  writeFileSync(
+    join(bin, "timeout"),
+    `#!/bin/sh
+echo "${remoteSha} refs/heads/main"
+exit 124
+`,
+    {
+      mode: 0o755,
+    },
+  );
+  const result = runResolver(
+    remoteRepo,
+    ["--ref", remoteSha, "--check-branch-tip"],
+    `${bin}:${process.env.PATH}`,
+  );
+  expect(result.status).toBe(0);
+  expectOutput(result.stdout, "sha", true);
 });
 
 it("writes fallback outputs for unresolved refs when a caller supplies an expected SHA", () => {
