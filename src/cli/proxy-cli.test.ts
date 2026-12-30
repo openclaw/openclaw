@@ -29,6 +29,33 @@ beforeEach(() => vi.resetAllMocks());
 
 const argv = (...args: string[]) => ["node", "openclaw", "proxy", ...args];
 
+it.each(["", "help"])("prints help for proxy %s", async (subcommand) => {
+  const previousExitCode = process.exitCode;
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const program = new Command().exitOverride().configureOutput({
+    writeOut: (text) => stdout.push(text),
+    writeErr: (text) => stderr.push(text),
+  });
+  registerProxyCli(program);
+  try {
+    process.exitCode = subcommand ? undefined : 1;
+    const parsed = program.parseAsync(subcommand ? argv(subcommand) : argv());
+    if (subcommand) {
+      await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+    } else {
+      await parsed;
+      expect(process.exitCode).toBe(0);
+    }
+    expect(stdout.join("")).toContain("Usage: openclaw proxy [options] [command]");
+    expect(stdout.join("")).toContain("  help [command]");
+    expect(stderr).toEqual([]);
+    expect(Object.values(handlers).some((handler) => handler.mock.calls.length)).toBe(false);
+  } finally {
+    process.exitCode = previousExitCode;
+  }
+});
+
 it("registers the debug proxy subcommands", () => {
   const proxy = createProgram().commands.find((command) => command.name() === "proxy");
   expect(proxy?.commands.map((command) => command.name())).toEqual(

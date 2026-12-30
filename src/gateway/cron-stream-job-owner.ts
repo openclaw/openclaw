@@ -74,11 +74,7 @@ export class CronStreamJobOwner {
     private readonly params: CronStreamOwnerParams,
     private readonly spawnBroker: ReturnType<typeof getSpawnBroker>,
   ) {
-    this.scheduleKey = cronStreamScheduleKey(
-      job.schedule,
-      job.streamSandbox,
-      job.streamOperatorSource,
-    );
+    this.scheduleKey = cronStreamScheduleKey(job.schedule, job.streamSandbox);
     this.sourceIdentity = sourceIdentityFor(job);
     this.scheduler = params.scheduler.scope();
     this.consecutiveFailures = job.state.streamConsecutiveFailures ?? 0;
@@ -143,11 +139,7 @@ export class CronStreamJobOwner {
     if (this.removalRequested) {
       return;
     }
-    const nextScheduleKey = cronStreamScheduleKey(
-      job.schedule,
-      job.streamSandbox,
-      job.streamOperatorSource,
-    );
+    const nextScheduleKey = cronStreamScheduleKey(job.schedule, job.streamSandbox);
     const nextSourceIdentity = sourceIdentityFor(job);
     const retainRunningSource =
       (this.state === "starting" || (this.run && this.state === "running")) &&
@@ -333,13 +325,16 @@ export class CronStreamJobOwner {
       revoked: () => {
         void this.stop("restart-exhausted", undefined, CRON_STREAM_SOURCE_CHANGED).catch(() => {});
       },
-    }).catch((error: unknown) => {
-      const unavailable = isOperatorAuthorityUnavailable(error);
+    }).catch(async (error: unknown) => {
+      const ownerError = error instanceof CronHumanOwnerUnavailableError ? error : undefined;
+      const unavailable = ownerError?.retryable ?? isOperatorAuthorityUnavailable(error);
       this.state = unavailable ? "backoff" : "stopped";
       if (unavailable) {
         void this.scheduleRestart(
           errorBackoffMs(this.consecutiveFailures || 1, this.params.retryBackoffMs),
         );
+      } else if (ownerError) {
+        await this.persistState({ streamStatus: "error", streamError: ownerError.message });
       }
       throw error;
     });
@@ -517,7 +512,7 @@ export class CronStreamJobOwner {
     this.sourceAuthority = undefined;
     this.output.cancelMatching();
     if (job) {
-      const key = cronStreamScheduleKey(job.schedule, job.streamSandbox, job.streamOperatorSource);
+      const key = cronStreamScheduleKey(job.schedule, job.streamSandbox);
       const identity = sourceIdentityFor(job);
       if (
         !this.ownsSource(key, identity) ||

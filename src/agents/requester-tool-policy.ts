@@ -483,7 +483,11 @@ function resolveScheduledOwnerToolPolicy(
   if (!owner) {
     return undefined;
   }
-  const sender = { ...NO_REQUESTER_SENDER, senderId: owner.senderId };
+  const sender = {
+    ...NO_REQUESTER_SENDER,
+    senderId: owner.senderId,
+    senderAliases: owner.senderAliases,
+  };
   const ownerGroupPolicy = resolveRequesterConversationToolPolicy({
     ...params,
     ...sender,

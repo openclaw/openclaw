@@ -12,6 +12,7 @@ import { refreshPageChat } from "../pages/chat/chat-state-refresh.ts";
 import { buildSessionsListQuery } from "../pages/sessions/list-query.ts";
 import { activateSessionMenuValue } from "../test-helpers/app-sidebar-menu.ts";
 import "../test-helpers/app-sidebar-suite.ts";
+import { catalogPage } from "../test-helpers/app-sidebar.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import {
   childToggle,
@@ -98,6 +99,37 @@ it("skips lower-priority hovercard lookups after a match", async () => {
   expect(findSidebarHovercardRow(source, row.key, [])?.label).toBe("Child");
   expect(children).toHaveBeenCalledTimes(1);
   expect(source.visibleSessionCatalogs).toHaveBeenCalledTimes(3);
+});
+
+it("keeps hovercards scoped across catalog adoption and withdrawal", async () => {
+  const row = sessionRow("agent:main:adopted", "session", { label: "Live" });
+  const { sidebar, data } = await mountRoster(async () => sessionsResult([row], 10));
+  const navigation = sidebar.getSessionNavigationState();
+  const live = navigation.toSidebarSession(row);
+  const key = "agent:main:catalog:codex:gateway%3Alocal:thread";
+  const scope = (name: string, sessionKey?: string) =>
+    catalogPage([{ threadId: "thread", name, sessionKey }]).catalogs;
+  let visible = scope("First");
+  const first = {
+    sessionData: data,
+    getSessionNavigationState: () => navigation,
+    visibleSessionCatalogs: () => visible,
+  };
+  const second = { ...first, visibleSessionCatalogs: () => scope("Second") };
+  const adopted = () => findSidebarHovercardRow(first, row.key, [live]);
+  expect(findSidebarHovercardRow(first, key, [])).toBeUndefined();
+  expect(adopted()).toBe(live);
+
+  await import("./session-progress-hovercard.runtime.tsx");
+  expect(findSidebarHovercardRow(first, key, [])?.label).toBe("First");
+  expect(findSidebarHovercardRow(second, key, [])?.label).toBe("Second");
+  visible = scope("Upstream", row.key);
+  visible[0]!.hosts[0]!.sessions[0]!.cwd = "/fixture/Project";
+  expect(adopted()).toMatchObject({ label: live.label, workContext: { name: "Project" } });
+  visible = [];
+  expect(adopted()).toBe(live);
+  expect(findSidebarHovercardRow(first, key, [])).toBeUndefined();
+  expect(findSidebarHovercardRow(second, key, [])?.label).toBe("Second");
 });
 
 it("keeps failures on the owning child hovercard, not its parent", async () => {
