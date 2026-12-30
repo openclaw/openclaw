@@ -40,6 +40,39 @@ afterEach(() => {
 });
 
 describe("Google Interactions provider parity", () => {
+  it("keeps the header timeout code when a request fails before streaming", async () => {
+    const message = "Model response headers timed out after 2000ms (retry.provider.timeoutMs).";
+    const timeout = Object.assign(new Error(message), {
+      code: Symbol.for("openclaw.provider_headers_timeout"),
+    });
+    const fetchMock = vi.fn().mockRejectedValue(timeout);
+    vi.stubGlobal("fetch", fetchMock);
+    const selected = select(model);
+    assert(selected, "Google must own the Interactions stream");
+    const result = await (await selected(model, context, { apiKey: "synthetic-key" })).result();
+    expect(result).toMatchObject({
+      stopReason: "error",
+      errorCode: "openclaw.provider_headers_timeout",
+      errorMessage: message,
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("does not retry a temporary failure inside an attempt with a configured budget", async () => {
+    const request = vi.fn(async () =>
+      Response.json(
+        { error: { code: 503, status: "UNAVAILABLE", message: "Service unavailable" } },
+        { status: 503 },
+      ),
+    );
+    vi.stubGlobal("fetch", request);
+    const selected = select(model);
+    assert(selected);
+    const options = { apiKey: "fixture-key", openclawProviderRetryManaged: true };
+    expect((await (await selected(model, context, options)).result()).stopReason).toBe("error");
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it("keeps runtime context append-only through a tool loop", async () => {
     const id = "gemini-4-neon";
     const requestModel = { ...model, id };
@@ -157,6 +190,39 @@ describe("Google Interactions provider parity", () => {
     const headers = new Headers(fetch.mock.calls[0]?.[1]?.headers);
     expect(headers.get("authorization")).toBe("Bearer oauth-token");
     expect(headers.has("x-goog-api-key")).toBe(false);
+  });
+
+  it.each([
+    { id: "gemini-4-neon", plan: true, streams: true },
+    { id: "gemini-4-carbon", plan: true, streams: true },
+    { id: "gemini-4-hydrogen", plan: true, streams: true },
+    { id: "gemini-3.5-flash-lite", plan: true, streams: true },
+    { id: "gemini-flash-lite-latest", plan: true, streams: false },
+    { id: "gemini-helium", plan: true, streams: true },
+    { id: "gemini-4-neon", plan: false, streams: true },
+    { id: "gemini-4-carbon", plan: false, streams: true },
+    { id: "gemini-flash-lite-latest", plan: false, streams: false },
+    { id: "gemini-4-neon", plan: false, streams: false, baseUrl: "https://proxy.example/v1beta" },
+  ])("streams tool arguments for $id when plan=$plan: $streams", async (route) => {
+    const { id, plan, streams, baseUrl } = route;
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => success());
+    vi.stubGlobal("fetch", fetch);
+    const requestModel = { ...model, id, baseUrl: baseUrl ?? model.baseUrl };
+    const streamFn = select(requestModel);
+    assert(streamFn);
+    await (
+      await streamFn(
+        requestModel,
+        { ...context, tools: [{ name: "write", description: "Write", parameters: {} }] },
+        { apiKey: plan ? JSON.stringify({ token: "synthetic-plan-token" }) : "synthetic-key" },
+      )
+    ).result();
+    const body = fetch.mock.calls[0]?.[1]?.body;
+    assert(typeof body === "string", "Expected a serialized Interactions request");
+    const request = JSON.parse(body);
+    expect(request.generation_config?.stream_function_call_arguments).toBe(
+      streams ? true : undefined,
+    );
   });
 
   it("preserves a plan allowance decision and reset without rotating to an API key", async () => {
@@ -329,7 +395,6 @@ describe("Google Interactions provider parity", () => {
       ...context,
       tools: [{ name: "lookup", description: "Look up", parameters: { type: "object" } }],
     };
-    // Agent call options carry Google's toolChoice beyond the shared simple options.
     const callOptions = { apiKey: "gemini-key-1", toolChoice };
     await (await streamFn(model, toolContext, callOptions)).result();
     const body: unknown = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body ?? "{}"));

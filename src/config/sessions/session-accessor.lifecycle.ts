@@ -37,14 +37,11 @@ export {
   purgeDeletedAgentSessionEntries,
 } from "./session-accessor.sqlite-projection.js";
 
-/** Projects one session patch against its detached store snapshot and commits once. */
 export async function applySessionPatchProjection<
   TFailure extends SessionPatchProjectionFailure,
 >(params: {
   agentId?: string;
-  /** Revalidates request-scoped authorization after projection and before persistence. */
   assertCurrent?: () => void;
-  /** Complete key authority for resolvers that can operate on a bounded store view. */
   sessionKeys?: readonly string[];
   storePath: string;
   resolveTarget: (snapshot: SessionPatchProjectionSnapshot) => SessionPatchProjectionTarget;
@@ -93,11 +90,6 @@ export async function applySessionPatchProjection<
   });
 }
 
-/**
- * Clears plugin host-owned state inside one resolved session store.
- * This is an internal transaction-sized boundary for the storage backend, not
- * a Plugin SDK API.
- */
 export async function cleanupPluginHostSessionStore(
   params: PluginHostSessionCleanupStoreParams,
 ): Promise<number> {

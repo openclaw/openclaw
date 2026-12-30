@@ -1,6 +1,5 @@
 import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
-// Process-local registry populated by core and plugin doctor checks.
 const REGISTRY = new Map<string, HealthCheck>();
 
 class HealthCheckRegistrationError extends Error {
@@ -18,12 +17,10 @@ export function registerHealthCheck(check: HealthCheck): void {
   REGISTRY.set(check.id, check);
 }
 
-/** Returns registered checks in insertion order for deterministic doctor output. */
 export function listHealthChecks(): readonly HealthCheck[] {
   return [...REGISTRY.values()];
 }
 
-/** Returns registered extension checks after rejecting any reserved core doctor id claims. */
 export function listExtensionHealthChecksForDoctor(
   coreChecks: readonly Pick<HealthCheck, "id">[],
   unavailablePlugins: readonly HealthFinding[] = [],
@@ -43,8 +40,6 @@ export function listExtensionHealthChecksForDoctor(
     const unavailable = unavailablePlugins.find(
       (finding) => finding.source !== undefined && finding.source === check.source,
     );
-    // Preserve selection without executing stale callbacks from an unavailable owner.
-    // The registered check remains intact for a later, healthy invocation.
     checks.push(
       unavailable
         ? {

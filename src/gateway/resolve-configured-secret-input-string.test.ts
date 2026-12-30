@@ -1,6 +1,3 @@
-/**
- * Tests configured secret input resolution for gateway method parameters.
- */
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";

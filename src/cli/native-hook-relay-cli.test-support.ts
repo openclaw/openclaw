@@ -12,7 +12,6 @@ type NativeHookRelayCliTestDeps = {
   stderr?: NodeJS.WritableStream;
   invokeBridge?: typeof bridge.invokeNativeHookRelayBridge;
   callGateway?: typeof import("../gateway/call.js").callGateway;
-  /** How long the simulated hook process has been running when the relay starts. */
   processAgeMs?: number;
 };
 
@@ -22,9 +21,6 @@ async function withRelayTestDeps(
 ): Promise<number> {
   const restore: Array<() => void> = [];
   try {
-    // The relay deadline counts from process start (the performance.now() origin),
-    // and the test runner is not a fresh hook process: move the origin to the call.
-    // Wrap whatever clock the test installed (fake timers or its own spy).
     const clock = Object.getOwnPropertyDescriptor(performance, "now");
     const now = performance.now.bind(performance);
     const origin = now() - (deps.processAgeMs ?? 0);

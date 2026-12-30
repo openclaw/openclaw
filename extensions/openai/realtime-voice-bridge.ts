@@ -36,6 +36,7 @@ import {
   isOpenAIRealtimeStartupAuthFailure,
   requireOpenAIRealtimeApiKey,
   requireOpenAIRealtimePlatformAuth,
+  resolveOpenAIRealtimeInputInterruption,
   resolveOpenAIRealtimeSecretInput,
   type OpenAIRealtimeUserMessageOptions,
   type OpenAIRealtimeVoiceBridgeConfig,
@@ -149,8 +150,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       throw new Error("Forced realtime tool choice requires an idle response state");
     }
     if (this.pendingToolCallIds.size > 0) {
-      // Control/status speech must not wait behind the long-running consult whose
-      // function output owns the default conversation response.
       this.standaloneSpeechQueue.push(text);
       this.flushStandaloneSpeech();
       return;
@@ -225,7 +224,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       const base = cfg.azureEndpoint
         .replace(/\/$/, "")
         .replace(/^http(s?):/, (_, secure: string) => `ws${secure}:`);
-      // Explicit preview configurations retain their original URL and wire contract.
       const url =
         this.azureRealtimeApi === "preview"
           ? `${base}/openai/realtime?api-version=${cfg.azureApiVersion}&deployment=${encodeURIComponent(cfg.azureDeployment ?? model)}`
@@ -275,7 +273,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
     let url: string;
     if (cfg.baseUrl) {
       const endpoint = new URL(cfg.baseUrl);
-      // Signed endpoint queries can depend on the original escaping of other fields.
       const query = endpoint.search
         ? endpoint.search
             .slice(1)
@@ -322,8 +319,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
   }
 
   private resetTerminalState(): void {
-    // Transport retries preserve readiness and rotation attribution. A terminal
-    // session clears both so explicit bridge reuse starts as a new session.
     this.sessionReadyFired = false;
     this.activeConnectionReason = undefined;
     this.resetRealtimeSessionState();
@@ -390,7 +385,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       this.manualResponseCreateEventId === null &&
       this.standaloneSpeechEventId === null
     ) {
-      // A relay can request another response after server turn detection already started one.
       this.config.logger.debug?.(
         "OpenAI realtime ignored a duplicate create for an active response",
       );
@@ -409,7 +403,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       return;
     }
     if (event.type === "response.created") {
-      // Publish the response owner before observers can interrupt its first PCM.
       this.outputAudioGeneration += 1;
       this.responseActive = true;
       this.responseCreateState = "idle";
@@ -453,7 +446,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
             startTimestamp: this.latestMediaTimestamp,
           };
         } else if (this.assistantAudioItem) {
-          // Playback clocks can lead provider output, but truncate cannot exceed item audio.
           this.assistantAudioItem.bytes += audio.byteLength;
         }
         this.responseActive = true;
@@ -471,7 +463,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       }
 
       case "input_audio_buffer.speech_started":
-        if (this.config.interruptResponseOnInputAudio ?? this.config.autoRespondToAudio ?? true) {
+        if (resolveOpenAIRealtimeInputInterruption(this.config)) {
           this.handleBargeIn();
         }
         return;
@@ -521,15 +513,10 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       case "response.function_call_arguments.delta":
       case "response.function_call_arguments.done":
       case "conversation.item.done":
-        // These events are provisional and can also arrive for interrupted,
-        // incomplete, or cancelled responses. Successful response.done output
-        // is the sole execution boundary.
         return;
 
       case "error": {
         const detail = readRealtimeErrorDetail(event.error);
-        // Validation errors can omit event_id. The response parameter still belongs
-        // to our single pending create; an explicit id always overrides that evidence.
         const initiatingEventId = readStringField(providerError, "event_id");
         const rejectedEventId =
           initiatingEventId ??
@@ -572,8 +559,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
           return;
         }
         if (rejectsManualResponseCreate || rejectsStandaloneSpeech) {
-          // Rejected creates never emit response.done. Retire the same response owner
-          // so transports release speech and reentrant callbacks drain only afterward.
           this.handleResponseDone(
             {
               type: "response.done",
@@ -682,13 +667,10 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
     });
     let providerTerminated = false;
     try {
-      // Terminal output still belongs to this response until observers retire its owner.
       providerTerminated = this.handleCompletedResponse(event, connection);
       this.config.onResponseDone?.(outcome);
       emitServerEvent();
     } finally {
-      // response.done owns response state regardless of observer success. A fatal tool
-      // boundary still clears state, but must not start queued work on a closing socket.
       const canDrain =
         !providerTerminated && this.acceptsEvent(connection) && this.isTransportOpen();
       this.releaseResponseState({ drain: canDrain });

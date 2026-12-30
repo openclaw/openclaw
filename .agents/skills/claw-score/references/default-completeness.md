@@ -1,23 +1,12 @@
 ## Default Completeness Process
 
-Completeness is scored against the intended operator-visible workflow for each
-category, not against test breadth or implementation quality. The completeness
-reference files under `completeness/` define the category scope and
-any surface-specific variation from this default process.
+Score whether the intended user, operator, author or maintainer can complete
+the workflow, not test breadth or implementation quality. Include setup, use,
+inspection, recovery and relevant platform, provider, channel, security and
+lifecycle variants.
 
-By default, Completeness measures how fully OpenClaw exposes the intended
-surface capability set to the user, operator, author, or maintainer persona for
-that surface. Score whether each category delivers the full expected workflow,
-including setup, normal use, status or inspection, recovery, and important
-platform, provider, channel, security, or lifecycle variants where they apply.
-
-Treat `Surface-Specific Scoring Questions` and `Surface-Specific Guidance` as
-higher-priority instructions for that surface. The surface instructions may
-flesh out, narrow, or intentionally conflict with the default ideas here; when
-they do, follow the surface instructions and make the score rationale reflect
-that surface-specific instruction. If a reference file does not include
-surface-specific questions or guidance, apply this default process to the
-surface's `Category Scope`.
+Use each `completeness/` file’s `Category Scope`. Its `Surface-Specific Scoring Questions` and `Surface-Specific Guidance` override these defaults. Explain any
+such variation in the score rationale.
 
 For each category, ask:
 

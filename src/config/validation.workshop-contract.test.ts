@@ -3,7 +3,6 @@ import { migrateLegacyConfig } from "../commands/doctor/shared/legacy-config-mig
 import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { validateConfigObjectRaw, validateConfigObjectRawWithPlugins } from "./validation.js";
 
-// Workshop settings live in the bundled plugin's config; the manifest schema validates them.
 const withWorkshop = (config: Record<string, unknown>) => ({
   plugins: { entries: { "skill-workshop": { config } } },
   meta: { migrations: { skillWorkshopPlugin: true } },
@@ -44,7 +43,6 @@ describe("Workshop configuration contract", () => {
       pluginCompatibility: createPluginDoctorConfigContractsFixture(),
     });
     expect(result.partiallyValid).toBeUndefined();
-    // enabled=true reviewed changes before they applied; propose keeps that, never auto.
     expect(result.config?.plugins?.entries?.["skill-workshop"]?.config).toEqual({
       autonomous: { mode },
     });

@@ -1,15 +1,15 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { isSidebarSessionChild } from "../../components/app-sidebar-session-parent.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { collectKnownSessionGroups } from "../../lib/sessions/grouping.ts";
 import type { SessionPatch } from "../../lib/sessions/patch.ts";
-import { isPinnableUiSessionRow, isSubagentSessionKey } from "../../lib/sessions/session-key.ts";
+import { expectedSessionPlacement } from "../../lib/sessions/placement-guards.ts";
 import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 import type { createSessionsDialog } from "./page-dialog.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
 import type { SessionsPageState } from "./sessions-page-state.types.ts";
 
-/** Group writes and assignments share one captured page scope; the roster stays with the page. */
 export function createSessionGroups(host: {
   state: Pick<SessionsPageState, "result" | "error">;
   customGroups: () => readonly string[];
@@ -46,7 +46,6 @@ export function createSessionGroups(host: {
     }
     try {
       const written = await scope.sessions.groupsCreate(name);
-      // Both the catalog and page must still own this write before a row can move.
       return written === "completed" && host.isCurrent(scope) ? "completed" : "stale";
     } catch (error) {
       if (!host.isCurrent(scope)) {
@@ -57,27 +56,30 @@ export function createSessionGroups(host: {
     }
   }
 
-  function assignmentPatch(session: GatewaySessionRow, category: string | null): SessionPatch {
+  function assignmentPatch(
+    session: GatewaySessionRow,
+    category: string | null,
+    scope: SessionsPageRequestScope,
+  ): SessionPatch {
     return {
       category,
-      ...(!isSubagentSessionKey(session.key) && !isPinnableUiSessionRow(session)
-        ? { sidebarRoot: true }
+      ...(isSidebarSessionChild(session, scope.context)
+        ? { ...expectedSessionPlacement(session), sidebarRoot: true }
         : {}),
     };
   }
 
   async function assign(key: string, category: string | null) {
-    // A dropped key must already belong to the roster; patch can otherwise create a store entry.
     const session = state.result?.sessions.find((row) => row.key === key);
     if (!session) {
       return undefined;
     }
-    const patch = assignmentPatch(session, category);
-    if ((session.category?.trim() || null) === category && !patch.sidebarRoot) {
-      return undefined;
-    }
     const scope = host.captureScope();
     if (!scope) {
+      return undefined;
+    }
+    const patch = assignmentPatch(session, category, scope);
+    if ((session.category?.trim() || null) === category && !patch.sidebarRoot) {
       return undefined;
     }
     if (category && !known().includes(category)) {
@@ -90,7 +92,6 @@ export function createSessionGroups(host: {
   }
 
   async function create(sessionKey?: string) {
-    // Capture the durable row before loading the dialog, not when its submit callback runs.
     const session = state.result?.sessions.find((row) => row.key === sessionKey);
     if (sessionKey && !session?.sessionId) {
       state.error = t("common.refresh");
@@ -122,7 +123,7 @@ export function createSessionGroups(host: {
     }
     const assigned = await host.patch(
       session.key,
-      assignmentPatch(session, name),
+      assignmentPatch(session, name, scope),
       scope,
       session.sessionId,
     );

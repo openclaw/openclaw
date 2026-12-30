@@ -98,7 +98,6 @@ describe("cron schedule", () => {
       [1n, 2n, 3n, 5n].flatMap((interval) =>
         [-1n, 0n, 1n].map((offset) => {
           const cursor = anchor + offset;
-          // These cursors need at most the third occurrence; BigInt keeps the oracle exact.
           const next = [anchor, anchor + interval, anchor + 2n * interval].find(
             (candidate) => candidate > cursor && candidate <= maxDateMs,
           );
@@ -124,7 +123,6 @@ describe("cron schedule", () => {
 
   it("advances to next day when job completes within same second it fired (#17821)", () => {
     const noonMs = Date.parse("2026-02-08T12:00:00.000Z");
-    // Returning the firing second here caused a scheduler spin loop.
     expect(computeNextRunAtMs({ kind: "cron", expr: "0 0 12 * * *", tz: "UTC" }, noonMs + 21)).toBe(
       noonMs + 86_400_000,
     );

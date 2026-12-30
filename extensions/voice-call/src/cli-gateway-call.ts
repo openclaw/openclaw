@@ -64,8 +64,6 @@ function gatewayOperationalError(err: unknown): Error {
     }
     return `Gateway voicecall request failed: ${message}\nCheck \`openclaw gateway status\`, then retry.`;
   })();
-  // Configured gateway URLs may embed userinfo/tokens, and close reasons are
-  // remote-controlled text; redact once where the text becomes operator-visible.
   return new Error(redactSensitiveUrlLikeString(detail));
 }
 
@@ -140,8 +138,6 @@ export async function pollContinueGateway(
 
   for (;;) {
     signal?.throwIfAborted();
-    // Sleep already clamps to remaining budget; the gateway RPC must too.
-    // Otherwise the final poll can overrun the continue deadline by a full RPC timeout.
     const remainingMs = deadlineMs - performance.now();
     if (remainingMs <= 0) {
       break;

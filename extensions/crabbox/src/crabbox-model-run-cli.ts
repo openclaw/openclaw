@@ -114,7 +114,6 @@ export function registerCrabboxModelRunCommand({
               maxOutputBytes: MAX_OUTPUT_BYTES,
               killProcessTree: true,
               requireProcessTreeExtinction: true,
-              // Native egress owns remote cleanup after SIGTERM; credential use ends immediately.
               killGraceMs: 75_000,
               signal,
               ...commandOptions,

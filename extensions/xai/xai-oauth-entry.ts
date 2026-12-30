@@ -20,7 +20,6 @@ const matchesSharedAccount: NonNullable<ProviderAuthMethod["matchesSharedAccount
   ) {
     return false;
   }
-  // OAuth subjects are issuer-scoped. Equal email addresses do not identify an account.
   return Boolean(
     credential.issuer?.trim() &&
     credential.accountId?.trim() &&

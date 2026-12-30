@@ -14,7 +14,6 @@ function createSectionMeta(key: string) {
   };
 }
 
-// Getters keep shared metadata responsive to runtime locale changes.
 export const SECTION_META: Record<string, { label: string; description?: string }> = {
   env: createSectionMeta("env"),
   update: createSectionMeta("update"),

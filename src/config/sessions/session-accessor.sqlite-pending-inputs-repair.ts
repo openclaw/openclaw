@@ -22,7 +22,6 @@ import {
 
 type PendingInputDatabase = Pick<OpenClawAgentDatabase, "db" | "path">;
 
-/** Canonical repair preserves accepted text without transferring its old execution authority. */
 export function copySessionPendingInputsForRepair(
   source: PendingInputDatabase,
   destination: PendingInputDatabase,
@@ -96,7 +95,6 @@ export function copySessionPendingInputsForRepair(
           .updateTable("session_pending_inputs")
           .set({
             consumed_event_id: consumedEventId,
-            // A deliberate retirement in either copy must not become retryable.
             end_cause:
               (isRetryableSessionPendingInputEndCause(existing.end_cause)
                 ? row.end_cause
@@ -139,7 +137,6 @@ function isFinalRepairReceipt(json: string): boolean {
   return isFinalInputCompletion(outcome as AgentRunTerminalOutcome);
 }
 
-/** Transfer terminal facts without transferring the old admission's execution authority. */
 export function copySessionInputCompletionsForRepair(
   source: PendingInputDatabase,
   destination: PendingInputDatabase,
@@ -151,7 +148,6 @@ export function copySessionInputCompletionsForRepair(
   }
   const db = getSessionKysely(destination.db);
   if (source.db === destination.db) {
-    // Rekey the same physical receipt without replacing any terminal fact.
     executeSqliteQuerySync(
       destination.db,
       db
@@ -174,8 +170,6 @@ export function copySessionInputCompletionsForRepair(
       ensureSessionInputCompletionsSchema(destination.db);
       initialized = true;
     }
-    // Conflict identity excludes session_key: another logical owner must never
-    // be overwritten just because it shares the physical generation/input key.
     const existing = executeSqliteQueryTakeFirstSync(
       destination.db,
       db
@@ -192,8 +186,6 @@ export function copySessionInputCompletionsForRepair(
       ) {
         throw new Error("Canonical repair found conflicting input completions");
       }
-      // A Stop is final even though it is not successful. Never replace a final
-      // destination receipt with an older/retryable source attempt.
       if (isFinalRepairReceipt(existing.outcome_json)) {
         continue;
       }

@@ -5,6 +5,7 @@ import {
   remainingMonotonicMs,
 } from "../../../../src/shared/monotonic-time.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { classifyControlUiErrorOutcome } from "../../app/interaction-timing.ts";
 import { canSubscribeSessionApprovals } from "../../app/session-approval-access.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -18,7 +19,11 @@ import {
   resolveUiGlobalAliasAgentId,
   resolveUiSelectedGlobalAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { captureChatHistoryRun, chatHistoryRequestParams } from "./chat-history-request.ts";
+import {
+  captureChatHistoryRun,
+  chatHistoryRequestParams,
+  readStartupCommands,
+} from "./chat-history-request.ts";
 import {
   CHAT_HISTORY_RETRY_WINDOW_MS,
   formatChatHistoryLoadError,
@@ -34,6 +39,7 @@ import {
   type InitialChatHistoryReceipt,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { requestsLiveToolOutput } from "./chat-live-tool-output-demand.ts";
 import { readChatInputRunIds } from "./chat-pending-inputs.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
@@ -67,12 +73,6 @@ type SelectedSubscriptionScope = {
   openingDispatch?: Promise<boolean>;
 };
 
-function requestsLiveToolOutput(state: ChatSessionMessageSubscriptionState): boolean {
-  return (
-    state.settings?.chatInlineCommands === true && state.inlineCommandPresentation !== undefined
-  );
-}
-
 function warnSubscriptionRelease(error: unknown) {
   console.warn("[chat] Failed to release message subscription:", formatUiError(error));
 }
@@ -103,6 +103,7 @@ export function disposeSelectedSessionMessageSubscription(state: ChatState): voi
   delete requests.subscriptionRetry;
   setChatHistoryRetrying(state, "subscription", false);
   requests.subscriptionReady = Promise.resolve(false);
+  delete requests.resumeOutboxOnSubscription;
   delete requests.openingSubscription;
   delete requests.initialHistory;
   const subscription = state.chatSessionMessageSubscription;
@@ -112,7 +113,6 @@ export function disposeSelectedSessionMessageSubscription(state: ChatState): voi
   state.chatSessionApprovalReplay = undefined;
   const sessions = state.sessions;
   if (subscription && sessions?.unsubscribeMessages) {
-    // The shared capability retains failed releases until connection cleanup.
     void sessions.unsubscribeMessages(subscription).catch(warnSubscriptionRelease);
   }
 }
@@ -129,7 +129,6 @@ export function syncSelectedSessionMessageSubscription(
   const client = state.client;
   const requestedKey = state.sessionKey.trim();
   const includeLiveToolOutput = requestsLiveToolOutput(state);
-  // Admission and its ready receipt must name the same pane selection and transport.
   const scope = {
     client,
     connectionEpoch: state.connectionEpoch,
@@ -167,9 +166,10 @@ export function syncSelectedSessionMessageSubscription(
       state.chatSessionMessageSubscription != null,
   );
   requests.subscriptionReady = ready;
+  const resume = requests.resumeOutboxOnSubscription;
+  delete requests.resumeOutboxOnSubscription;
+  resume?.();
   if (recoverLiveToolOutput) {
-    // Admission must resolve first: history hydration itself waits on this
-    // receipt, and a shared lease's initialHistory is consumed only once.
     void ready.then((admitted) => {
       if (admitted && requests.subscriptionReady === ready) {
         return loadChatHistory(state, { deferBranches: true, supersedeInFlight: true });
@@ -231,14 +231,14 @@ async function synchronizeSelectedSessionMessageSubscription(
     state.sessions === sessions &&
     isCurrentSelectedSessionMessageSubscriptionSync(state, scope, generation);
   const clearRecoveredError = () => {
-    const message = paneRequests.subscriptionError;
-    if (!message) {
+    const recovered = paneRequests.subscriptionError;
+    if (!recovered) {
       return;
     }
     paneRequests.subscriptionError = undefined;
     if (
       paneRequests.historyLoad.phase === "failed" &&
-      paneRequests.historyLoad.message === message
+      paneRequests.historyLoad.message === recovered.message
     ) {
       setChatHistoryLoad(state, { phase: "idle" });
     }
@@ -247,9 +247,8 @@ async function synchronizeSelectedSessionMessageSubscription(
     const message = isChatSubscriptionTargetChanged(error)
       ? t("chat.historySessionChanged")
       : formatChatHistoryLoadError(error);
-    paneRequests.subscriptionError = message;
-    // The history surface owns observer failures; copying them into global,
-    // roster and composer errors produces three alerts for one failed read.
+    const failure = { message, outcome: classifyControlUiErrorOutcome(error) };
+    paneRequests.subscriptionError = failure;
     const load = paneRequests.historyLoad;
     setChatHistoryLoad(state, {
       phase: "failed",
@@ -259,7 +258,7 @@ async function synchronizeSelectedSessionMessageSubscription(
         : undefined,
       startup:
         load.phase !== "idle" && "startup" in load ? load.startup : !paneRequests.acceptedHistory,
-      message,
+      ...failure,
       retryable: isRetryableChatReadError(error, "sessions.messages.subscribe"),
     });
   };
@@ -281,6 +280,10 @@ async function synchronizeSelectedSessionMessageSubscription(
           if (!(await openingDispatch) || !isCurrent()) {
             return null;
           }
+          if (!state.connected && !client.canPipelineHistory) {
+            delete paneRequests.openingSubscription;
+            return null;
+          }
         }
         const cursor = opts?.initialHistory ? readChatHistoryCursor(state) : undefined;
         const requestAgentId = isUiSelectedGlobalSessionKey(state, nextKey)
@@ -295,10 +298,10 @@ async function synchronizeSelectedSessionMessageSubscription(
               readChatInputRunIds(state),
               readChatHistoryState(state, cursor),
               shouldRequestCompactOpening(state),
+              readStartupCommands(state)?.revision,
             )
           : undefined;
         admit();
-        // Subscription can start just before the initial history owner claims its version.
         const historyVersion =
           paneRequests.historyVersion +
           (getChatHistoryLoadState(state).phase === "in-flight" ? 0 : 1);
@@ -323,6 +326,7 @@ async function synchronizeSelectedSessionMessageSubscription(
         if (params && observation && subscribed.initialHistory) {
           initialHistoryReceipt = {
             paramsKey: JSON.stringify(params),
+            commandRevision: params.knownState.commands,
             result: subscribed.initialHistory,
             observation,
             owner: state,
@@ -380,7 +384,6 @@ async function synchronizeSelectedSessionMessageSubscription(
   };
   const releaseBeforeAdmission = shouldUnsubscribePrevious && !retainPreviousUntilAdmitted;
   try {
-    // A same-session refresh must not discard a usable observer when admission fails.
     if (releaseBeforeAdmission) {
       releasePrevious();
     }
@@ -397,7 +400,6 @@ async function synchronizeSelectedSessionMessageSubscription(
       return false;
     }
     if (!isCurrent() || !state.connected) {
-      // Generation advances before awaiting, so only the newest lease can reach assignment below.
       await sessions.unsubscribeMessages(subscribed).catch(warnSubscriptionRelease);
       return false;
     }
@@ -412,7 +414,6 @@ async function synchronizeSelectedSessionMessageSubscription(
           subscription.key,
           subscription.agentId ?? undefined,
         );
-        // Events received during acquisition supersede its pending snapshot.
         for (const event of approvalReplayOwner.events.values()) {
           queue = reconcileSessionApprovalEvent(queue, event, state.sessionKey, agentId) ?? queue;
         }
@@ -424,7 +425,6 @@ async function synchronizeSelectedSessionMessageSubscription(
     };
     adoptSubscription(subscribed);
     if (!releaseBeforeAdmission && (retainPreviousUntilAdmitted || outputInterestChanged)) {
-      // Same-session replacement acquires first, including shared live-output demand.
       releasePrevious();
     }
     if (initialHistoryReceipt) {
@@ -435,7 +435,6 @@ async function synchronizeSelectedSessionMessageSubscription(
       !subscribed.includeApprovals &&
       canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser)
     ) {
-      // Transcript readiness does not wait for the stronger approval capability.
       upgradingApprovals = true;
       void sessions
         .subscribeMessages(nextKey, {

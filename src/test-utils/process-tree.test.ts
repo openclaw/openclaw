@@ -1,4 +1,3 @@
-// Tests race-safe process cleanup helpers.
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { killPidIfAlive } from "./process-tree.js";
@@ -23,7 +22,6 @@ describe.each(["linux", "darwin"] as const)("killPidIfAlive (%s)", (platform) =>
     });
     const readFileSync = fs.readFileSync;
     vi.spyOn(fs, "readFileSync").mockImplementation((...args) => {
-      // Keep the fake live PID's procfs state consistent with its existence probe.
       if (String(args[0]) === "/proc/123/status") {
         return "State:\tS (sleeping)\nThreads:\t1\n";
       }

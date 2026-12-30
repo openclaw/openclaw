@@ -50,8 +50,6 @@ export async function resolveTwitchTargets(
     query: { id: string } | { login: string },
   ): Promise<TwitchUser | null> {
     const controller = new AbortController();
-    // ApiClient retries AbortError past the deadline. This sequential startup
-    // resolver uses Twurple's public one-shot call so cancellation stays bounded.
     const fetchOptions = { signal: controller.signal } as TwitchApiCallFetchOptions;
     const request = (async () => {
       if (!tokenValidated) {

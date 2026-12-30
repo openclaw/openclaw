@@ -1,9 +1,11 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { renameSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as terminalNote from "../../packages/terminal-core/src/note.js";
+import { resolveLiveManagedGatewayDistFence } from "../../scripts/lib/live-gateway-dist-fence.mts";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { maybeScanExtraGatewayServices } from "../commands/doctor-gateway-services.js";
@@ -21,6 +23,7 @@ import {
   renderGatewayServiceCleanupHints,
 } from "./inspect.js";
 import { discoverManagedGatewayBindings } from "./managed-gateway-bindings.js";
+import * as definitionSession from "./schtasks-definition-session.js";
 import * as taskLayout from "./schtasks-layout.js";
 import {
   readScheduledTaskCommand as readTaskCommand,
@@ -41,13 +44,22 @@ let root: string;
 
 beforeEach(async () => {
   vi.mocked(spawnSync).mockReset();
-  // A UNC spelling also resolves to a real fixture directory on POSIX hosts.
   root = await fs.mkdtemp(
     nativePlatform === "win32"
       ? path.join(os.tmpdir(), "openclaw-startup-")
       : "\\\\openclaw-startup-",
   );
   vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  vi.spyOn(definitionSession, "openScheduledTaskDefinitionSession").mockImplementation(
+    async (deadline) => {
+      const read = () => taskProbe.listScheduledTasks(deadline - performance.now(), { deadline });
+      return {
+        tasks: read(),
+        readClosing: async () => read(),
+        [Symbol.asyncDispose]: async () => {},
+      };
+    },
+  );
 });
 
 afterEach(async () => {
@@ -182,6 +194,47 @@ describe("Startup entries", () => {
     }
   });
 
+  it("protects a running Startup sibling in an ordinary build when a closing scan would expire", async () => {
+    const checkout = await fs.realpath(tempDirs.make("startup-build-"));
+    const entry = path.join(checkout, "dist", "index.js");
+    await fs.mkdir(path.dirname(entry));
+    await fs.writeFile(entry, "");
+    await fs.writeFile(
+      path.join(checkout, "package.json"),
+      JSON.stringify({ name: "openclaw", version: "1.0.0" }),
+    );
+    const { startupPath, scriptPath } = await startup("9.4");
+    const oldEntry = "C:/Applications/openclaw/dist/index.js";
+    const recorded = await fs.readFile(scriptPath, "utf8");
+    await fs.writeFile(scriptPath, recorded.replace(oldEntry, entry));
+    vi.spyOn(taskProcesses, "readWindowsProcessSnapshot").mockReturnValue([
+      processSnapshot(gatewayCommand.replace(oldEntry, entry)),
+    ]);
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.mocked(taskProbe.listScheduledTasks).mockImplementation(() => {
+      now += 31_000;
+      return [];
+    });
+    const result = await resolveLiveManagedGatewayDistFence(checkout, { env: environment() });
+    expect(result).toMatchObject({
+      refuse: true,
+      message: expect.stringContaining(JSON.stringify(startupPath)),
+    });
+    expect(taskProbe.listScheduledTasks).toHaveBeenCalledTimes(1);
+    expect(definitionSession.openScheduledTaskDefinitionSession).not.toHaveBeenCalled();
+
+    const verified = await resolveLiveManagedGatewayDistFence(checkout, {
+      env: environment(),
+      requireVerified: true,
+    });
+    expect(verified).toMatchObject({
+      refuse: true,
+      message: expect.stringContaining("Cannot verify"),
+    });
+    expect(definitionSession.openScheduledTaskDefinitionSession).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["matching", "foreign"] as const)(
     "reads the exact Startup target without Task Scheduler (%s process)",
     async (processKind) => {
@@ -300,7 +353,6 @@ describe("Startup entries", () => {
     for (const [key, value] of Object.entries(environment())) {
       vi.stubEnv(key, value);
     }
-    // Keep the synthetic account eligible; discovery, parsing, and reporting stay real.
     vi.spyOn(configPaths, "isDefaultInstallIdentity").mockReturnValue(true);
     vi.spyOn(doctorServicePolicy, "shouldManageGatewayService").mockResolvedValue(true);
     const notes = vi.spyOn(terminalNote, "note").mockImplementation(() => {});
@@ -456,7 +508,10 @@ it.each(["foreign launcher", "wrapped gateway", "runtime version"])(
         taskSnapshot(taskName, "C:\\Windows\\System32\\cmd.exe", `/d /c "${gateway}"`).actions[0]!,
       );
     }
-    mockTask(task);
+    const scheduler = mockTask(task);
+    if (!version) {
+      scheduler.mockReturnValueOnce(nativeResult(JSON.stringify([task])));
+    }
     vi.spyOn(fs, "readFile").mockImplementation(async (pathname) => {
       if (pathname === gateway && wrapped) {
         return Buffer.from(
@@ -486,6 +541,153 @@ it.each(["foreign launcher", "wrapped gateway", "runtime version"])(
       await expect(
         readTaskCommand({ ...env, OPENCLAW_WINDOWS_TASK_NAME: taskName }, effective),
       ).rejects.toThrow(inspectionError);
+    }
+  },
+);
+
+it.each([
+  "stable",
+  "state advanced",
+  "late Startup",
+  "added",
+  "removed",
+  "duplicate",
+  "changed arguments",
+  "changed action order",
+  "script changed",
+  "wrapper changed",
+  "script unreadable",
+  "optional launcher appeared",
+  "second list denied",
+  "second list timed out",
+] as const)(
+  "checks complete registered launcher inventory with two bounded lists: %s",
+  async (scenario) => {
+    const env =
+      scenario === "late Startup"
+        ? environment()
+        : { ...account, APPDATA: tempDirs.make("observed-scheduler-") };
+    const late =
+      scenario === "late Startup" ? await startup("9.4", "Synthetic Late", "late") : undefined;
+    const held = path.join(root, "pending-login-item");
+    if (late) {
+      await fs.rename(late.startupPath, held);
+    }
+    const name = "\\Group\\Review";
+    const wrapper = "C:\\Fixtures\\review.vbs";
+    const scriptPath = "C:\\Fixtures\\review.cmd";
+    const optional = "C:\\Fixtures\\maintenance.cmd";
+    const command = taskSnapshot(name, wrapper);
+    const foreign = taskSnapshot("\\Other\\Service", optional);
+    const multi = taskSnapshot("\\Other\\Native", [
+      action("C:\\A.exe", ""),
+      action("C:\\B.exe", ""),
+    ]);
+    const initial = [command, foreign, multi];
+    const current = structuredClone(initial).toReversed();
+    if (scenario === "state advanced") {
+      current[2]!.state = 4;
+    }
+    if (scenario === "added") {
+      current.push(taskSnapshot("\\Late", "C:\\C.exe"));
+    }
+    if (scenario === "removed") {
+      current.pop();
+    }
+    if (scenario === "duplicate") {
+      current.push({ ...command, taskPath: name.toLowerCase() });
+    }
+    if (scenario === "changed arguments") {
+      current[2]!.actions[0]!.arguments = "changed";
+    }
+    if (scenario === "changed action order") {
+      current[0]!.actions = current[0]!.actions.toReversed();
+    }
+    let calls = 0;
+    let now = 100;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.mocked(definitionSession.openScheduledTaskDefinitionSession).mockImplementation(
+      async (deadline) => {
+        const read = () => {
+          calls++;
+          expect(deadline - performance.now()).toBe(calls === 1 ? 60_000 : 40_000);
+          if (calls === 2 && late) {
+            renameSync(held, late.startupPath);
+          }
+          if (calls === 2 && scenario === "second list denied") {
+            throw new Error("Task definition access denied");
+          }
+          if (calls === 2 && scenario === "second list timed out") {
+            now += 40_000;
+            throw new Error("Task definition deadline");
+          }
+          now += 20_000;
+          return calls === 1 ? initial : current;
+        };
+        return {
+          tasks: read(),
+          readClosing: async () => read(),
+          [Symbol.asyncDispose]: async () => {},
+        };
+      },
+    );
+    const reads = new Map<string, number>();
+    const readFile = fs.readFile.bind(fs);
+    vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+      const file = args[0];
+      if (typeof file !== "string" || ![wrapper, scriptPath, optional].includes(file)) {
+        return readFile(...args);
+      }
+      const count = (reads.get(file) ?? 0) + 1;
+      reads.set(file, count);
+      if (file === optional) {
+        if (count === 2 && scenario === "optional launcher appeared") {
+          return Buffer.from(registeredScript(name));
+        }
+        throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      }
+      if (file === wrapper) {
+        const comment = count === 2 && scenario === "wrapper changed" ? "' changed\r\n" : "";
+        return Buffer.from(
+          comment +
+            `Set shell = CreateObject("WScript.Shell")\r\nWScript.Quit shell.Run("""${scriptPath}""", 0, True)`,
+        );
+      }
+      if (count === 2 && scenario === "script unreadable") {
+        throw Object.assign(new Error("denied"), { code: "EACCES" });
+      }
+      const contents = registeredScript(name);
+      return Buffer.from(
+        count === 2 && scenario === "script changed" ? contents + "\r\nrem changed" : contents,
+      );
+    });
+    const result = await listManagedOpenClawGatewayServices(env);
+    expect(calls).toBe(2);
+    const verifiedFiles = [
+      "stable",
+      "state advanced",
+      "late Startup",
+      "script changed",
+      "wrapper changed",
+      "script unreadable",
+      "optional launcher appeared",
+    ].includes(scenario);
+    expect([...reads.values()]).toEqual(verifiedFiles ? [2, 2, 2] : [1, 1, 1]);
+    if (scenario === "stable" || scenario === "state advanced" || late) {
+      expect(result.errors).toEqual([]);
+      expect(result.services.map(({ label }) => label)).toEqual(
+        late ? [name, late.taskName] : [name],
+      );
+      if (late) {
+        expect(result.services[1]?.windowsStartupEntry).toBe(late.startupPath);
+      }
+    } else {
+      expect(result.errors).toContainEqual({
+        source: "schtasks",
+        message: expect.stringMatching(
+          scenario === "second list timed out" ? /deadline expired/ : /could not be revalidated/,
+        ),
+      });
     }
   },
 );
@@ -788,6 +990,40 @@ describe("inventory projections", () => {
     if (selected) {
       expect(await listManagedOpenClawGatewayServices(env)).toEqual(result);
     }
+  });
+
+  it("ignores consistently unreadable actions on an unrelated registered task", async () => {
+    const name = "\\Group\\Unrelated Name";
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([{ taskPath: name, state: null }]);
+    expect(await listManagedOpenClawGatewayServices(nativeEnv)).toEqual({
+      services: [],
+      errors: [],
+    });
+  });
+
+  it("rejects action drift even for a task whose opening actions could not be inspected", async () => {
+    const name = "\\Group\\Unrelated Name";
+    vi.mocked(taskProbe.listScheduledTasks)
+      .mockReturnValueOnce([{ taskPath: name, state: null }])
+      .mockReturnValueOnce([task(name)]);
+    expect(await listManagedOpenClawGatewayServices(nativeEnv)).toEqual({
+      services: [],
+      errors: [
+        { source: "schtasks", message: "Scheduled Task inventory could not be revalidated." },
+      ],
+    });
+  });
+
+  it("rejects a late direct Gateway after an empty opening snapshot", async () => {
+    vi.mocked(taskProbe.listScheduledTasks)
+      .mockReturnValueOnce([])
+      .mockReturnValueOnce([task("\\OpenClaw Gateway")]);
+    expect(await listManagedOpenClawGatewayServices(nativeEnv)).toEqual({
+      services: [],
+      errors: [
+        { source: "schtasks", message: "Scheduled Task inventory could not be revalidated." },
+      ],
+    });
   });
 
   it("reports a recovery task only when its launcher file is gone", async () => {

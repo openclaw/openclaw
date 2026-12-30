@@ -1,5 +1,3 @@
-// Tests dispatch-from-config reply dispatch integration and final payload routing.
-// Register dispatch mocks before modules that consume them.
 // oxfmt-ignore
 import {
   acpMocks,
@@ -14,9 +12,11 @@ import {
 } from "./dispatch-from-config.shared.test-harness.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { clearAgentHarnesses } from "../../agents/harness/registry.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js";
 import {
@@ -106,7 +106,7 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
     "surfaces a started ACP hook %s without trying another runtime",
     async (failure) => {
       vi.useFakeTimers();
-      const started = createDeferred();
+      const started = createTestCheckpoint();
       const release = createDeferred();
       const effects: string[] = [];
       const { runner } = createHookRunnerWithRegistry([
@@ -147,7 +147,7 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
         (error: unknown) => error,
       );
       try {
-        await awaitGateBeforeSettlement(started.promise, pending, "ACP runtime did not start");
+        await started.waitBefore(pending, "ACP runtime did not start");
         await vi.advanceTimersByTimeAsync(5);
         expect(await outcome).toBeInstanceOf(Error);
         expect(effects).toEqual(["first-runtime"]);
@@ -460,7 +460,7 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
     },
   );
 
-  it.each(["allow-live", "wait", "database-replaced", "cancelled"] as const)(
+  it.each(["allow-live", "wait", "database-replaced", "cancelled", "reset"] as const)(
     "retains the accepted input and physical owner across independent %s mutation",
     async (scenario) => {
       hookMocks.runner.hasHooks.mockReturnValue(false);
@@ -471,9 +471,10 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
       const entry = { sessionId: "session-1", updatedAt: 1 };
       entries.replaceSessionEntrySync({ storePath: mockSessionStorePath, sessionKey }, entry);
       sessionStoreMocks.currentEntry = entry;
-      const captured = createDeferred();
+      const captured = createTestCheckpoint();
       const release = createDeferred();
       const abort = new AbortController();
+      const reset = createAgentRunDirectAbortError("reset");
       const operatorAuthority = createTestOperatorAuthority({
         profileId: "retry-operator",
         scopes: ["operator.write"],
@@ -499,12 +500,15 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
       });
       let mutation: Promise<unknown> | undefined;
       try {
-        await awaitGateBeforeSettlement(
-          captured.promise,
-          pending,
-          "Admission did not reach state read",
-        );
-        // Start outside the admission's async context: an independent UI read ACK.
+        await captured.waitBefore(pending, "Admission did not reach state read");
+        if (scenario === "reset") {
+          abort.abort(reset);
+          release.resolve();
+          await expect(pending).rejects.toBe(reset);
+          expect(replyResolver).not.toHaveBeenCalled();
+          expect(getSessionControllerOperation(sessionKey)).toBeUndefined();
+          return;
+        }
         mutation = runSessionMutation({
           scope: mockSessionStorePath,
           identities: [sessionKey],
@@ -555,7 +559,6 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
 
   it("retries a deferred restart event without resolving its retired source", async () => {
     hookMocks.runner.hasHooks.mockReturnValue(false);
-    // Recovery can defer a queued event after it has selected its mailbox claim.
     vi.spyOn(turnAdmission, "admitReplyTurn").mockResolvedValueOnce({
       status: "skipped",
       reason: "active-run",

@@ -1,13 +1,3 @@
-/**
- * Placement retirement preparation: 10k sessions, then 3k passes of 100 changed sessions.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/placement-session-evidence-measure.ts
- *   [--evidence-source saved-evidence.ts --key-source saved-key.ts] [--mode timing|allocation]
- * Run base/candidate in alternating order, five samples each. The real retirement
- * and identity preparation owners run against an in-memory placement store and a
- * fixed current-evidence I/O boundary. This isolates preparation; it does not measure
- * SQL, worker transport, or whole-Gateway latency. Timing is untraced; allocation
- * includes collected objects in a separate process. No Gateway or live state is used.
- */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -119,7 +109,7 @@ async function run(count: number) {
       retirement.markPending(`session-${(pass * 100 + offset) % records.length}`);
     }
     await retirement.reconcile();
-    await retirement.reconcile(); // No new receipt: no evidence work.
+    await retirement.reconcile();
   }
 }
 await run(100);

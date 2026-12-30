@@ -32,7 +32,6 @@ const identities = resolveGlobalSingleton(
     >(),
 );
 
-/** Prepare physical and connection identity once at open; cached aliases are not resolved again. */
 export function registerOpenClawAgentDatabaseIdentity(
   db: EngineConnection,
   ownerDatabasePath?: string,
@@ -59,7 +58,6 @@ export function registerOpenClawAgentDatabaseIdentity(
   });
 }
 
-/** Reuse facts captured at open; aliases must never be resolved again at a handoff. */
 export function readOpenClawAgentDatabaseIdentity(database: AgentDatabaseOwner) {
   const prepared = findOpenClawAgentDatabaseIdentity(database);
   if (prepared === undefined) {
@@ -68,12 +66,10 @@ export function readOpenClawAgentDatabaseIdentity(database: AgentDatabaseOwner) 
   return prepared;
 }
 
-/** Raw diagnostic connections have no admitted physical identity. */
 export function findOpenClawAgentDatabaseIdentity(database: AgentDatabaseOwner) {
   return identities.get(sqlPublicationAnchor(database.db));
 }
 
-/** A retained connection can outlive its pathname or be deserialized away from that file. */
 function currentConnectionIdentity(database: AgentDatabaseOwner) {
   const anchor = sqlPublicationAnchor(database.db);
   if (!database.db.isOpen || !anchor.isOpen) {
@@ -96,7 +92,6 @@ export function isOpenClawAgentDatabasePathCurrent(
   return current !== undefined && identity.identity === `${current.dev}:${current.ino}`;
 }
 
-/** Host handoffs retain the connection generation while the physical lookup runs asynchronously. */
 export async function isOpenClawAgentDatabasePathCurrentAsync(
   database: AgentDatabaseOwner & { path: string },
 ): Promise<boolean> {
@@ -143,7 +138,6 @@ export function createOpenClawAgentDatabaseClaim(
   const { identity, incarnation } = readOpenClawAgentDatabaseIdentity(database);
   return {
     identity,
-    // Changes on reopen even when the underlying file is unchanged.
     incarnation,
     isCurrent,
     assertCurrent: () => {

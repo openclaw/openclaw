@@ -1,6 +1,5 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import * as sandboxRuntime from "../../agents/sandbox/runtime-status.js";
 import { bindIngressLifecycleToReplyOptions } from "../../channels/message/ingress-drain-lifecycle.js";
@@ -25,6 +24,7 @@ import {
 import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import type { ReplyPayload } from "../types.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -45,7 +45,7 @@ import { readChannelSourceTurnId } from "./source-turn-id.js";
 import { createMockTypingController } from "./test-helpers.js";
 
 const state = getFollowupTurnTestState();
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-followup-steering-");
 beforeEach(resetFollowupTurnTestState);
 
 function executeTurn(turn: AdmittedFollowupTurn, defaultModel = "claude") {
@@ -76,7 +76,7 @@ describe("queued turn steering", () => {
   it.each(["gateway", "collected"] as const)(
     "accepts successive Gateway steers into a %s followup after an older source completed",
     async (source) => {
-      const root = tempDirs.make("openclaw-followup-steering-");
+      const root = tempDirs.make();
       const target = {
         agentId: "main",
         sessionKey: "agent:main:queued-steering",
@@ -185,7 +185,6 @@ describe("queued turn steering", () => {
             },
             session: {
               ...target,
-              resolvedSessionModel: { provider: "anthropic", model: "claude" },
               cfg: {},
               entry: turn.session.current(),
               clientRunId,
@@ -425,7 +424,6 @@ describe("queued ingress acceptance", () => {
             expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
             await vi.advanceTimersByTimeAsync(250);
             expect(selectedGroups).toContainEqual(["Second request"]);
-            // The waiting input keeps its heartbeat until its own preparation fails.
             await vi.advanceTimersByTimeAsync(90);
             expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
           } else {
@@ -571,7 +569,7 @@ describe("queued ingress acceptance", () => {
           expect(replies).toEqual(
             failure === "user-abort"
               ? []
-              : [expect.objectContaining({ text: expect.stringContaining("⚠️") })],
+              : [expect.objectContaining({ text: "OpenClaw couldn’t finish this reply." })],
           );
           if (ingressFailed) {
             await expect(ingressFailed).resolves.toBe(true);

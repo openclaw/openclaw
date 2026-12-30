@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { markdownToSignalText, markdownToSignalTextChunks } from "./format.js";
 
 describe("Signal formatting", () => {
+  it.each([
+    "set up a fallback model: https://gateway.example/control/settings/agents/writer#agent.model.fallbacks",
+    "set up a fallback model in Settings → Models → More settings → Fallback model",
+  ])("keeps provider recovery guidance readable in plain text (%s)", (guidance) => {
+    const text = `OpenAI reported a billing problem with the account OpenClaw uses. Send /model to choose another model, or ${guidance}.`;
+    expect(markdownToSignalText(text).text).toBe(text);
+  });
+
   it("marks assistant-authored transcript role headers as monospace", () => {
     const result = markdownToSignalText("user[Thu 2026-07-02] question");
 
@@ -29,6 +37,24 @@ describe("Signal formatting", () => {
     ["[example.com](https://www.example.com)", "example.com"],
     ["[EXAMPLE.COM](https://example.com)", "EXAMPLE.COM"],
     ["[example.com/page](https://example.com/page)", "example.com/page"],
+    ["[example.com/docs](https://example.com/docs/)", "example.com/docs"],
+    ["[example.com/?](https://example.com/?)", "example.com/?"],
+    [
+      "[example.com/?prefix=reports](https://example.com/?prefix=reports/)",
+      "example.com/?prefix=reports (https://example.com/?prefix=reports/)",
+    ],
+    [
+      "[example.com/?prefix=reports/](https://example.com/?prefix=reports/)",
+      "example.com/?prefix=reports/",
+    ],
+    [
+      "[example.com/#docs](https://example.com/#docs/)",
+      "example.com/#docs (https://example.com/#docs/)",
+    ],
+    [
+      "[example.com/#docs/](https://example.com/#docs)",
+      "example.com/#docs/ (https://example.com/#docs)",
+    ],
     ["[HTTPS://EXAMPLE.COM/Report](https://example.com/Report)", "HTTPS://EXAMPLE.COM/Report"],
     ["[WWW.EXAMPLE.COM/Report](https://example.com/Report)", "WWW.EXAMPLE.COM/Report"],
     ["[USER@EXAMPLE.COM](mailto:user@example.com)", "USER@EXAMPLE.COM"],
@@ -153,8 +179,6 @@ describe("Signal formatting", () => {
           { depth: 0, text: "Unquoted footer" },
         ].map(({ depth, header, text }) => {
           const prefix = "> ".repeat(depth);
-          // Fill one rendered packet before the inline header. The split, not
-          // the Markdown line boundary, makes the header eligible for styling.
           const width = limit - prefix.length;
           const padding =
             "notes ".repeat(Math.floor((width - 1) / 6)) + "review".slice(0, ((width - 1) % 6) + 1);

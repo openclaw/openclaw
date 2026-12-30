@@ -20,7 +20,13 @@ type LifecycleSession = {
 
 class McpClientConnectTimeoutError extends Error {}
 
-/** Matches an expired HTTP session without treating stateless HTTP 404s as expiration. */
+export function isMcpConnectTimeout(error: unknown): boolean {
+  return (
+    error instanceof McpClientConnectTimeoutError ||
+    (error instanceof Error && error.cause instanceof McpClientConnectTimeoutError)
+  );
+}
+
 export function isMcpHttpSessionExpired(
   session: Pick<LifecycleSession, "transport" | "transportType">,
   error: unknown,
@@ -59,7 +65,6 @@ export async function connectMcpClient(params: {
         const close = client.close;
         client.close = () => {
           const closing = close.call(client);
-          // SDK initialization discards this promise; preserve rejection for awaited callers.
           void closing.catch(() => recordAgentCleanupFailure());
           return closing;
         };
@@ -70,7 +75,6 @@ export async function connectMcpClient(params: {
             maxTotalTimeout: params.timeoutMs,
           });
         } finally {
-          // A deadline can win the outer race before SDK initialization actually settles.
           client.close = close;
         }
       })(),
@@ -102,7 +106,16 @@ export async function connectMcpClient(params: {
   }
 }
 
-/** Single-flight connection state remains on the calling session owner. */
+export function getMcpStdioLaunchHint(
+  transport: Transport,
+  error: unknown,
+  diagnostic: string,
+): string | undefined {
+  return transport instanceof OpenClawStdioClientTransport
+    ? transport.launchFailureHint(error, diagnostic)
+    : undefined;
+}
+
 export async function ensureMcpSessionConnected(
   session: {
     client: Pick<Client, "connect" | "close">;
@@ -161,16 +174,13 @@ export async function disposeMcpClient(
       if (firstFailure) {
         try {
           session.onCleanupError?.(error);
-        } catch {
-          // Diagnostic observers cannot interrupt resource cleanup.
-        }
+        } catch {}
       }
     }
   };
   try {
     const graceful = (async () => {
       if (session.transportType === "streamable-http") {
-        // Remote DELETE is best effort; local close still owns replacement safety.
         try {
           await session.transport.terminateSession?.();
         } catch {
@@ -186,7 +196,6 @@ export async function disposeMcpClient(
     if (closed) {
       return failed ? "uncertain" : "closed";
     }
-    // Stdio owns a process group; force it dead before reporting completion.
     const { transport } = session;
     const closeTransport =
       session.transportType === "stdio" && transport instanceof OpenClawStdioClientTransport
@@ -205,7 +214,6 @@ export async function disposeMcpClient(
     }
     return failed ? "uncertain" : "closed";
   } finally {
-    // Shutdown itself may emit the last diagnostic; detach only after it settles.
     session.detachStderr?.();
   }
 }

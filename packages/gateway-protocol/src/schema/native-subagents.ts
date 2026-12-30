@@ -3,7 +3,6 @@ import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-/** Provider-owned observations, never OpenClaw session or execution handles. */
 export const NativeSubagentsSnapshotSchema = closedObject({
   coverage: Type.Literal("live"),
   children: Type.Array(

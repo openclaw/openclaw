@@ -1,5 +1,8 @@
+import { isPreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { restoreCronOperatorSource } from "../../gateway/cron-operator-source.js";
+import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
+import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { captureSessionControllerSettlement } from "../../sessions/session-controller.lifecycle.js";
 import { removeCronRunContinuationSessionIfIdle } from "../run-continuation-cleanup.js";
@@ -13,7 +16,15 @@ export async function prepareCronRunContext(
     runPrepared?: (context: PreparedCronRunContext) => Promise<RunCronAgentTurnResult>;
   },
 ) {
-  const resolved = await resolveCronRunPreparation(params);
+  const resolved = await resolveCronRunPreparation(params).catch((error: unknown) => {
+    if (
+      !isPreparedModelRuntimePublicationSupersededError(error) ||
+      (params.input.abortSignal ?? params.input.signal)?.aborted
+    ) {
+      throw error;
+    }
+    return resolveCronRunPreparation(params);
+  });
   if (!resolved.ok) {
     return resolved;
   }
@@ -46,13 +57,19 @@ export async function prepareCronRunContext(
       }
       const preparedRuntimeLease = runtimeResources.use(prepared.context.preparedModelRuntimeLease);
       if (prepared.context.runContinuationSession) {
-        // Native deletion drains the turn owner; release admission before cleanup and its runtime.
         runtimeResources.defer(async () => {
           try {
             prepared.context.sessionPreparationEffect.release();
-            await captureSessionControllerSettlement({
+            const settlement = captureSessionControllerSettlement({
               target: prepared.context.sessionPreparationEffect.target,
             });
+            if (settlement) {
+              const drain = getGatewayRestartDrainSignal();
+              await waitForAbortSignal(drain, settlement);
+              if (drain.aborted) {
+                return;
+              }
+            }
             await withPluginRuntimeGenerationScope(preparedRuntimeLease.snapshot, () =>
               removeCronRunContinuationSessionIfIdle(prepared.context.runSessionKey),
             );
@@ -63,9 +80,7 @@ export async function prepareCronRunContext(
           }
         });
       }
-      // Close preparation's borrowed dispatch scope before executing the selected runtime.
       await resources.disposeAsync();
-      // Materialize the prepared incarnation for inference and its own finalization effects.
       return await withSessionTurn(
         {
           sessionKey: prepared.context.runSessionKey,

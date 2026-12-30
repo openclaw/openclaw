@@ -104,7 +104,6 @@ it.each([
     errorCount === 40
       ? `Initial activation failure account 987654321098 ${"diagnostic context ".repeat(100)}`
       : undefined;
-  // A valid UUID with a numeric tail must remain a readable diagnostic link.
   vi.mocked(crypto.randomUUID).mockReturnValue("00000000-0000-4000-8000-123456789012");
   const outputPath = await writeTriageUpdateFailure(
     { result, error: originalError },

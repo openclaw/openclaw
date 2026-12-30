@@ -9,7 +9,6 @@ import {
 import type { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { FinalizedMsgContext } from "../templating.js";
 
-/** Emit observation hooks once for an accepted inbound turn, independent of reply dispatch. */
 export function emitMessageReceivedHooks(params: {
   ctx: FinalizedMsgContext;
   hookRunner: ReturnType<typeof getGlobalHookRunner>;

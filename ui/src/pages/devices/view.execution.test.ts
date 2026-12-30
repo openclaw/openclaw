@@ -268,7 +268,7 @@ describe("devices execution settings", () => {
     });
     const section = getSection(container, "Device binding");
     expect(section.querySelector("select")).toBeNull();
-    expect(section.textContent).toContain("No devices can run commands yet.");
+    expect(section.textContent).toContain("No paired devices can run commands yet.");
   });
 
   it("waits for the first node inventory before saying no device can run commands", () => {
@@ -279,10 +279,10 @@ describe("devices execution settings", () => {
       execApprovalsSnapshot: approvalSnapshot(),
     });
     expect(getSection(container, "Device binding").textContent).not.toContain(
-      "No devices can run commands yet.",
+      "No paired devices can run commands yet.",
     );
     expect(approvalSection(container).textContent).not.toContain(
-      "No devices support command approvals yet.",
+      "No paired devices support command approvals yet.",
     );
   });
 
@@ -296,6 +296,115 @@ describe("devices execution settings", () => {
     expect(rowSelect(section, "main").selectedOptions[0]?.textContent?.trim()).toBe(
       "Use default (worker-node)",
     );
+  });
+
+  it("limits SSH binding choices by agent and retains excluded bindings as unavailable", () => {
+    const configForm = {
+      tools: { exec: { node: "ssh:Office" } },
+      ...agentsConfig({
+        main: { tools: { exec: { allowMachines: ["Lab"] } } },
+        research: { tools: { exec: { allowMachines: [], node: "ssh:Office" } } },
+        all: { tools: { exec: { allowMachines: ["*"] } } },
+        unset: {},
+      }),
+    };
+    const nodes = ["Lab", "Office"].map((name) => ({
+      nodeId: "ssh:" + name,
+      displayName: name,
+      commands: ["system.run"],
+    }));
+    const section = getSection(renderDevicesContainer({ nodes, configForm }), "Device binding");
+    const main = rowSelect(section, "main");
+    expect(Array.from(main.options, (option) => option.value)).toEqual(["__default__", "ssh:Lab"]);
+    expect(main.selectedOptions[0]?.textContent).toContain("Use default (Unavailable)");
+    const research = rowSelect(section, "research");
+    expect(research.selectedOptions[0]).toMatchObject({ value: "ssh:Office", disabled: true });
+    expect(Array.from(research.options, (option) => option.value)).toEqual([
+      "__default__",
+      "ssh:Office",
+    ]);
+    const choices = (id: string) =>
+      Array.from(rowSelect(section, id).options, (option) => option.value);
+    expect(choices("all")).toEqual(["__default__", "ssh:Lab", "ssh:Office"]);
+    expect(choices("unset")).toEqual(["__default__"]);
+  });
+
+  it("uses the global SSH default for agents without their own list", () => {
+    const configForm = {
+      ...agentsConfig({ main: {}, locked: { tools: { exec: { allowMachines: [] } } } }),
+      tools: { exec: { allowMachines: ["*"] } },
+    };
+    const nodes = [{ nodeId: "ssh:Lab", displayName: "Lab", commands: ["system.run"] }];
+    const section = getSection(renderDevicesContainer({ nodes, configForm }), "Device binding");
+    const choices = (id: string) =>
+      Array.from(rowSelect(section, id).options, (option) => option.value);
+    expect(choices("main")).toEqual(["__default__", "ssh:Lab"]);
+    expect(choices("locked")).toEqual(["__default__"]);
+  });
+
+  it("shows when a saved SSH machine still needs agent access", () => {
+    const render = (allowMachines?: string[], global?: string[]) => {
+      const configForm = {
+        tools: { exec: { allowMachines: global } },
+        gateway: { nodes: { ssh: { Lab: { host: "lab.example", user: "dev", port: 22 } } } },
+        ...agentsConfig({ main: { tools: { exec: { allowMachines } } } }),
+      };
+      return renderDevicesContainer({
+        nodes: [{ nodeId: "ssh:Lab", displayName: "Lab", commands: ["system.run"] }],
+        configForm,
+        savedConfig: configForm,
+        canAdmin: true,
+      }).textContent;
+    };
+    expect(render()).toContain("No agent can use it yet");
+    expect(render([])).toContain("No agent can use it yet");
+    expect(render(["Lab"])).not.toContain("No agent can use it yet");
+    expect(render(["*"])).not.toContain("No agent can use it yet");
+    expect(render(undefined, ["*"])).not.toContain("No agent can use it yet");
+    expect(render([], ["*"])).toContain("No agent can use it yet");
+  });
+
+  it("resolves a paired binding by name when its SSH namesake is excluded", () => {
+    const configForm = agentsConfig({
+      main: { tools: { exec: { allowMachines: [], node: "Lab" } } },
+    });
+    const nodes = ["paired", "ssh:Lab"].map((nodeId) => ({
+      nodeId,
+      displayName: "Lab",
+      commands: ["system.run"],
+    }));
+    const section = getSection(renderDevicesContainer({ nodes, configForm }), "Device binding");
+    expect(rowSelect(section, "main").selectedOptions[0]?.textContent).toContain("paired");
+  });
+
+  it("shows a denied SSH binding as unavailable, not as a similarly named device", () => {
+    const section = getSection(
+      renderDevicesContainer({
+        nodes: [
+          { nodeId: "Office-desk", displayName: "Desk", commands: ["system.run"] },
+          { nodeId: "ssh:Office", displayName: "Office", commands: ["system.run"] },
+        ],
+        configForm: agentsConfig({ main: { tools: { exec: { node: "Office" } } } }),
+      }),
+      "Device binding",
+    );
+    const selected = rowSelect(section, "main").selectedOptions[0];
+    expect(selected?.textContent).toContain("Office (");
+    expect(selected?.disabled).toBe(true);
+  });
+
+  it("shows a denied SSH default set by name as unavailable", () => {
+    const label = (allowMachines?: string[]) => {
+      const configForm = {
+        ...agentsConfig({ main: { tools: { exec: { allowMachines } } } }),
+        tools: { exec: { node: "Lab" } },
+      };
+      const nodes = [{ nodeId: "ssh:Lab", displayName: "Lab", commands: ["system.run"] }];
+      const section = getSection(renderDevicesContainer({ nodes, configForm }), "Device binding");
+      return rowSelect(section, "main").options[0]?.textContent;
+    };
+    expect(label()).not.toContain("Lab");
+    expect(label(["*"])).toContain("Lab");
   });
 
   it("reports node bindings and translates each unbound sentinel", () => {

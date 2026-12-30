@@ -11,7 +11,7 @@ vi.mock("../logging/subsystem.js", async () => {
     ...actual,
     createSubsystemLogger: (subsystem: string) => {
       const logger = actual.createSubsystemLogger(subsystem);
-      return subsystem === "gateway/placement-session-evidence"
+      return ["gateway/placement-session-evidence", "state/agent-database"].includes(subsystem)
         ? { ...logger, warn: evidenceWarnSpy }
         : logger;
     },
@@ -25,6 +25,10 @@ import { readSessionIdentityEvidenceInDatabase as readEvidence } from "../config
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import {
+  createAgentDatabaseInspectionRefusal,
+  recordAgentDatabaseAdmissions,
+} from "../state/agent-database-admission.js";
 import * as registryListing from "../state/openclaw-agent-db-registry-listing.js";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -170,7 +174,6 @@ describe("worker placement session evidence", () => {
         await writeSession(identity);
       }
       const database = openOpenClawAgentDatabase({ agentId: "main" });
-      // Retain an admitted reader so an uncertified row does not block unrelated evidence.
       expect(readEvidence(database, identities.slice(0, 2)).map((row) => row.status)).toEqual([
         "current",
         "current",
@@ -232,6 +235,32 @@ describe("worker placement session evidence", () => {
         await expect(resolvePlacementEvidence(placement)).resolves.toBe("current");
       }),
   );
+
+  it("does not call a missing chat deleted while an agent database is unavailable", () =>
+    withEvidenceState(async () => {
+      setRuntimeConfigSnapshot({});
+      const present = localPlacement("present", "agent:main:present");
+      const missing = localPlacement("missing", "agent:main:missing");
+      const incognito = localPlacement("incognito", "agent:main:dashboard:incognito-missing");
+      await writeSession(present);
+      const read = async () => {
+        const resolve = await createResolver([present, missing, incognito]);
+        return Promise.all([present, missing, incognito].map(resolve));
+      };
+      recordAgentDatabaseAdmissions([
+        createAgentDatabaseInspectionRefusal({
+          agentId: "former",
+          paths: ["/former"],
+          reason: "Owner differs",
+        }),
+      ]);
+      expect(await read()).toEqual(["current", "unknown", "absent"]);
+      expect(await read()).toEqual(["current", "unknown", "absent"]);
+      expect(evidenceWarnSpy).toHaveBeenCalledOnce();
+      expect(evidenceWarnSpy).toHaveBeenCalledWith(expect.stringContaining("agent former"));
+      recordAgentDatabaseAdmissions([]);
+      expect(await read()).toEqual(["current", "absent", "absent"]);
+    }));
 
   it("preserves placement evidence when the registry is unreadable", () =>
     withEvidenceState(async (stateDir) => {
@@ -341,7 +370,6 @@ describe("worker placement session evidence", () => {
           for (const placement of placements) {
             await writeSession(placement);
           }
-          // Drain fixture maintenance before independently admitting warm readers.
           await closeOpenClawAgentDatabasesAsync();
           if (mode === "warm") {
             const databases = new Map(

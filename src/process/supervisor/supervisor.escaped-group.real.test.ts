@@ -18,8 +18,6 @@ function isAlive(pid: number) {
   }
 }
 
-// GNU timeout and setsid move a command out of the anchor's process group, so
-// the anchor's group signals miss it while it keeps the lineage descriptor open.
 it.skipIf(process.platform !== "darwin").each([
   { name: "exits on TERM, shutdown", ignoreTerm: false, shutdown: true },
   { name: "ignores TERM, shutdown", ignoreTerm: true, shutdown: true },
@@ -32,7 +30,6 @@ it.skipIf(process.platform !== "darwin").each([
     const supervisor = createProcessSupervisor();
     const scopeKey = `escaped-group:${cwd}`;
     const closeScope = supervisor.acquireScopeCleanup(scopeKey, { processTree: "required-all" });
-    // The trailing `:` keeps the root shell alive in the anchor group.
     const escapee = `${ignoreTerm ? '$SIG{TERM}="IGNORE"; ' : ""}setpgrp(0,0); open my $f, ">", "escapee.pid"; print $f $$; close $f; exec "sleep", "30"`;
     const run = await supervisor.spawn({
       mode: "anchored-shell",
@@ -61,7 +58,6 @@ it.skipIf(process.platform !== "darwin").each([
       );
       const extinction = run.waitForExtinction!();
       if (ignoreTerm) {
-        // Not found after its parent died: settlement is bounded, not confirmed.
         await expect(extinction).rejects.toThrow("hard deadline");
         expect(performance.now() - startedAt).toBeLessThan(15_000);
         expect(isAlive(pid!)).toBe(true);

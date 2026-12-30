@@ -8,8 +8,6 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-
 
 export const telegramQaObserverScopes = ["operator.read", "operator.write"];
 
-// Standard owner pairing for a fresh synthetic Gateway. Only its server-side
-// state crosses into the candidate; the observer private identity stays in RAM.
 export async function prepareTelegramQaDevice(scratch: string) {
   const identity = generateStoredDeviceIdentity();
   const publicKey = publicKeyRawBase64UrlFromEd25519Pem(identity.publicKeyPem);
@@ -42,10 +40,7 @@ export async function prepareTelegramQaDevice(scratch: string) {
     ) {
       throw new Error("Synthetic QA observer pairing was not approved exactly");
     }
-    // Join worker retirement and its final checkpoint before copying the standalone file.
     await closeOpenClawStateDatabaseByPathAsync(databasePath);
-    // Includes synthetic server tokens, never the observer's private key.
-    // This file is private scratch, not a retained evidence artifact.
     await copyFile(databasePath, path.join(scratch, "candidate-pairing.sqlite"));
     return identity;
   } finally {

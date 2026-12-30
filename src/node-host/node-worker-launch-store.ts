@@ -21,7 +21,6 @@ export type {
   NodeWorkerLaunchClaimResult,
 } from "./node-worker-journal.types.js";
 
-/** Durable launch operations on the canonical shared-state worker. */
 export class NodeWorkerLaunchStore {
   readonly listNonterminal;
   readonly get;
@@ -66,7 +65,6 @@ export class NodeWorkerLaunchStore {
         );
       }
       authority?.assertCurrent();
-      // Inspect the host process outside SQLite; claim rereads this exact tuple.
       const observedSupervisorState = observed
         ? inspectNodeWorkerProcessIdentity({
             pid: observed.supervisor_pid,

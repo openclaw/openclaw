@@ -6,7 +6,6 @@ import { createDeclarationFileSystem } from "./native-declaration-filesystem.mts
 import { formatNativeTypeScriptDiagnostics } from "./native-typescript-diagnostics.mts";
 import { resolveInstalledNativeTypeScriptCompiler } from "./native-typescript.mts";
 
-/** Read config roots/options without loading their semantic source graph. */
 export function readNativeTypeScriptConfig(options: {
   cwd: string;
   configFileName: string;
@@ -17,7 +16,6 @@ export function readNativeTypeScriptConfig(options: {
   return reader.read(options.configFileName);
 }
 
-/** Reuse the compiler within one synchronous config-reading batch. */
 export function createNativeTypeScriptConfigReader(options: {
   cwd: string;
   readFile?: (file: string) => string | undefined;
@@ -57,8 +55,6 @@ export function createNativeTypeScriptConfigReader(options: {
         if (cached !== undefined) {
           return cached;
         }
-        // Native config diagnostics require a project. Source bodies cannot affect
-        // this query; retaining real existence/discovery still preserves its roots.
         if (!parsing && !file.endsWith(".json")) {
           return "";
         }
@@ -95,8 +91,6 @@ export function createNativeTypeScriptConfigReader(options: {
       const configFiles = [...contents.keys()].toSorted();
       let diagnostics: readonly Diagnostic[] = parsed.errors;
       if (syntax.error) {
-        // Parsed options omit root JSON syntax errors; readConfigFile reports only
-        // the first. Open a project only for the complete malformed-config report.
         parsing = false;
         const snapshot = api.createSnapshot({
           openProjects: [configFileName],

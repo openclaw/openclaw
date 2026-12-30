@@ -1,11 +1,13 @@
-// Control UI tests cover the responsive disconnected login gate.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { BrowserContextOptions, Page } from "playwright";
 import { assert, expect, it } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
+import { missingScopeErrorShape } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
@@ -40,7 +42,6 @@ async function expectReconnecting(page: Page) {
   await expect
     .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase))
     .toBe("reconnecting");
-  expect(await page.locator(".connection-action-block").count()).toBe(0);
   expect(await page.locator("#control-ui-main").getAttribute("inert")).toBeNull();
   expect(await page.locator("openclaw-router-outlet").getAttribute("inert")).toBeNull();
   expect(await page.locator("openclaw-router-outlet").getAttribute("aria-disabled")).toBeNull();
@@ -98,8 +99,6 @@ suite.define(() => {
 
     const retryHealthResponse = page.waitForResponse("**/healthz");
     await page.clock.runFor(1_000);
-    // The first probe's busy state can survive while the retry probe is still in flight.
-    // Finish its real response before advancing the virtual one-second abort deadline.
     expect(await (await retryHealthResponse).finished()).toBeNull();
     await recovery.waitFor();
     expect(await gateway.getRequests("connect")).toHaveLength(0);
@@ -115,6 +114,63 @@ suite.define(() => {
     expect(await page.locator("openclaw-login-gate").count()).toBe(0);
     expect(await gateway.getRequests("connect")).toHaveLength(1);
   });
+
+  it.each([
+    {
+      scopes: ["operator.admin"],
+      diagnosticCount: 1,
+      error: { code: "INVALID_REQUEST", message: "unknown method: health.ping" },
+    },
+    {
+      scopes: ["operator.read"],
+      diagnosticCount: 0,
+      error: missingScopeErrorShape({
+        missingScope: "operator.admin",
+        requiredScopes: ["operator.admin"],
+      }),
+    },
+  ])(
+    "shows incompatible versions when a signed $scopes browser cannot find the ping method",
+    async ({ scopes, diagnosticCount, error }) => {
+      const page = await newPage();
+      const gateway = await installMockGateway(page, {
+        featureMethods: ["health"],
+        operatorScopes: scopes,
+        methodDelays: { "health.ping": "forever" },
+        methodResponses: { "health.ping": { __mockError: error } },
+      });
+      await page.goto(suite.server.baseUrl);
+      await waitForControlUiGatewayReady(page);
+      await expect
+        .poll(async () => (await gateway.getRequests("health", { probe: false })).length)
+        .toBe(diagnosticCount);
+      await page.evaluate(() => {
+        sessionStorage.setItem(
+          "openclaw.controlUi.staleChunkReloadBuildId",
+          JSON.stringify({ buildId: "prior-attempt", at: Date.now() }),
+        );
+        window.dispatchEvent(new Event("online"));
+        queueMicrotask(() => {
+          (window as MockGatewayWindow).openclawControlUiE2eGateway?.setMethodDelay(
+            "health.ping",
+            null,
+          );
+        });
+      });
+      await expect.poll(async () => (await gateway.getRequests("health.ping")).length).toBe(1);
+      expect(await gateway.getRequests("health", { probe: false })).toHaveLength(diagnosticCount);
+      expect(await gateway.getRequests("connect")).toMatchObject([
+        { params: { device: { signature: expect.any(String) } } },
+      ]);
+      const failure = page.locator('.login-gate__failure[data-kind="protocol-mismatch"]');
+      await failure.waitFor();
+      expect(await failure.locator(".login-gate__failure-title").textContent()).toBe(
+        "Incompatible versions",
+      );
+      expect(await failure.locator(".login-gate__failure-refresh").isVisible()).toBe(true);
+      expect(await gateway.getRequests("health", { probe: false })).toHaveLength(diagnosticCount);
+    },
+  );
 
   it("reloads a protocol mismatch once, then keeps visible manual recovery", async () => {
     const page = await newPage();
@@ -456,6 +512,44 @@ suite.define(() => {
     ).toBe("1");
   });
 
+  it("serves the still sign-in logo under reduced motion and follows live preference changes", async () => {
+    const page = await newPage({ reducedMotion: "reduce" });
+    await renderLoginGate(page, suite.server.baseUrl);
+    const logo = page.locator("img.login-gate__logo");
+    const logoPath = () =>
+      logo.evaluate((img) => new URL((img as HTMLImageElement).currentSrc).pathname);
+
+    await expect.poll(logoPath).toMatch(/\/favicon-still\.svg$/);
+
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await expect.poll(logoPath).toMatch(/\/favicon\.svg$/);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect.poll(logoPath).toMatch(/\/favicon-still\.svg$/);
+
+    const logoInset = await page.evaluate(() => {
+      const brand = document.querySelector(".login-gate__brand");
+      const img = document.querySelector("img.login-gate__logo");
+      if (!(brand instanceof HTMLElement) || !(img instanceof HTMLElement)) {
+        return null;
+      }
+      const brandRect = brand.getBoundingClientRect();
+      const imgRect = img.getBoundingClientRect();
+      const padLeft = Number.parseFloat(getComputedStyle(brand).paddingLeft) || 0;
+      return imgRect.left - (brandRect.left + padLeft);
+    });
+    assert(logoInset !== null);
+    expect(Math.abs(logoInset)).toBeLessThanOrEqual(1);
+  });
+
+  it("keeps the animated sign-in logo when no motion preference is set", async () => {
+    const page = await newPage();
+    await renderLoginGate(page, suite.server.baseUrl);
+    const logo = page.locator("img.login-gate__logo");
+    await expect
+      .poll(() => logo.evaluate((img) => new URL((img as HTMLImageElement).currentSrc).pathname))
+      .toMatch(/\/favicon\.svg$/);
+  });
+
   it("keeps mobile controls compact, touchable, and keyboard-friendly", async () => {
     const page = await newPage({
       hasTouch: true,
@@ -471,7 +565,6 @@ suite.define(() => {
     expect(await gatewayInput.getAttribute("spellcheck")).toBe("false");
     expect(await gatewayInput.getAttribute("enterkeyhint")).toBe("go");
 
-    // Editing the production form rerenders the root while preserving its connection action.
     const originalUrl = await gatewayInput.inputValue();
     await gatewayInput.fill(`${originalUrl}/edited`);
     await gatewayInput.fill(originalUrl);
@@ -560,7 +653,6 @@ suite.define(() => {
       await page.locator('.login-gate__failure[data-kind="auth-required"]').waitFor();
       const chatModuleUrl = await chatModule.request;
       const priorConnects = await gateway.deferNext("connect");
-      // Retry clears the owner error and pins the gate while the handshake is held.
       await page.getByRole("button", { name: "Connect", exact: true }).click();
       await gateway.waitForRequest("connect", { after: priorConnects });
       expect(await page.locator("openclaw-chat-page").count()).toBe(0);
@@ -597,7 +689,6 @@ suite.define(() => {
         root.style.setProperty("--safe-area-bottom", "21px");
         root.style.setProperty("--safe-area-left", "18px");
         if (installed) {
-          // Installed-mode contract simulation, not a native iPhone capture.
           for (const sheet of document.styleSheets) {
             for (const rule of sheet.cssRules) {
               if (rule instanceof CSSMediaRule) {

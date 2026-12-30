@@ -22,7 +22,6 @@ it("keeps the cached async prefix root while another case is active", async () =
       await expect(fs.readdir(parentDir)).resolves.toHaveLength(1);
     });
   } finally {
-    // Release and join the owned case even when the sibling assertion fails.
     firstCanFinish.resolve();
     await firstSettled;
   }
@@ -58,7 +57,6 @@ try {
     const parentDir = parentRoots.make("openclaw-temp-dir-helper-test-");
     const tempDirUrl = resolveRuntimeWorkerUrl(tempDirEntrypoint);
     const nodeExecutable = resolveTestNodeExecPath();
-    // umask is process-wide and cannot be changed in a Vitest worker thread.
     const stdout = execFileSync(
       nodeExecutable,
       [

@@ -12,6 +12,7 @@ import {
   resolveInheritedToolPolicyForSession,
   resolveSubagentToolPolicyForSession,
 } from "./agent-tools.policy.js";
+import { resolveRequesterConversationToolPolicy } from "./requester-tool-policy.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
 
@@ -88,18 +89,43 @@ describe("resolveGroupToolPolicy group context validation", () => {
     }),
     tools: { allow: ["read"] },
   };
-  function groupPolicy(params: Omit<Parameters<typeof resolveGroupToolPolicy>[0], "config">) {
-    return resolveGroupToolPolicy({ config, messageProvider: "whatsapp", ...params });
+  function requesterPolicy(params: {
+    sessionKey: string;
+    groupId: string;
+    spawnedBy?: string;
+    admitted: boolean;
+  }) {
+    const facts = {
+      messageProvider: "whatsapp",
+      chatType: "group" as const,
+      groupId: params.groupId,
+    };
+    return resolveRequesterConversationToolPolicy({
+      config,
+      sessionKey: params.sessionKey,
+      spawnedBy: params.spawnedBy,
+      ...(params.admitted
+        ? { requesterOrigin: { sessionKey: params.sessionKey, ...facts } }
+        : facts),
+    });
   }
 
   it.each([
-    ["forged groupId", "main", "trusted-group", undefined, undefined],
-    ["session overrides caller", "whatsapp:group:safe-room", "trusted-group", undefined, ["read"]],
+    ["forged groupId", "main", "trusted-group", undefined, false, undefined],
+    [
+      "session overrides caller",
+      "whatsapp:group:safe-room",
+      "trusted-group",
+      undefined,
+      false,
+      ["read"],
+    ],
     [
       "spawnedBy group",
       "main",
       "trusted-group",
       "agent:main:whatsapp:group:trusted-group",
+      false,
       ["exec", "read", "write", "edit"],
     ],
     [
@@ -107,16 +133,45 @@ describe("resolveGroupToolPolicy group context validation", () => {
       "whatsapp:group:room:sender:alice",
       "room",
       undefined,
+      false,
       ["read"],
     ],
-  ] as const)("%s", (_name, session, groupId, spawnedBy, allow) => {
-    expect(groupPolicy({ sessionKey: `agent:main:${session}`, groupId, spawnedBy })).toEqual(
-      allow ? { allow } : undefined,
-    );
+    ["admitted group in a forked session", "fork:7a0f6c7e", "safe-room", undefined, true, ["read"]],
+    ["admitted group in the main session", "main", "safe-room", undefined, true, ["read"]],
+    [
+      "session group before admitted group",
+      "whatsapp:group:safe-room",
+      "trusted-group",
+      undefined,
+      true,
+      ["read"],
+    ],
+  ] as const)("%s", (_name, session, groupId, spawnedBy, admitted, allow) => {
+    expect(
+      requesterPolicy({ sessionKey: `agent:main:${session}`, groupId, spawnedBy, admitted }),
+    ).toEqual(allow ? { allow } : undefined);
+  });
+
+  it("honors the Telegram account deny in a routed group session", () => {
+    const tools = { deny: ["exec"] };
+    const cfg = {
+      channels: {
+        telegram: {
+          groups: { "*": { tools: { allow: ["exec"] } } },
+          accounts: { "Ops.Team": { groups: { "-1001": { tools } } } },
+        },
+      },
+    };
+    expect(
+      resolveGroupToolPolicy({
+        config: cfg,
+        sessionKey: "agent:main:telegram:group:-1001",
+        accountId: "ops-team",
+      }),
+    ).toEqual(tools);
   });
 
   it("prefers the topic policy over the base group for a topic-sender session", () => {
-    // Feishu reports parents narrowest first; the first matching policy wins.
     sessionConversation.parents["oc_team:topic:om_42:sender:ou_alice"] = {
       base: "oc_team",
       parents: ["oc_team:topic:om_42", "oc_team"],
@@ -273,6 +328,29 @@ describe("resolveEffectiveToolPolicy", () => {
       tools: { profile: "messaging", exec: { host: "sandbox" }, fs: { workspaceOnly: false } },
     };
     expect(resolveEffectiveToolPolicy({ config }).profileAlsoAllow).toBeUndefined();
+  });
+
+  it("repeats the configured-section advice only for another agent or gap", async () => {
+    const adviceAfterResolving = async (agentId: string, alsoAllow: string[]) => {
+      const config: OpenClawConfig = {
+        agents: {
+          entries: {
+            [agentId]: { tools: { profile: "minimal", alsoAllow, fs: { workspaceOnly: true } } },
+          },
+        },
+      };
+      const logs = createWarnLogCapture("openclaw-agent-tools-policy-once-test");
+      try {
+        expect(resolveEffectiveToolPolicy({ config, agentId }).profileAlsoAllow).toEqual(alsoAllow);
+        return await logs.findText("no longer implicitly widen");
+      } finally {
+        logs.cleanup();
+      }
+    };
+    expect(await adviceAfterResolving("reader", ["read"])).toContain('["write", "edit"]');
+    expect(await adviceAfterResolving("reader", ["read"])).toBeUndefined();
+    expect(await adviceAfterResolving("reader", ["read", "write"])).toContain('["edit"]');
+    expect(await adviceAfterResolving("helper", ["read"])).toContain('(agent "helper")');
   });
 
   it("does not warn about a provider wildcard deny", async () => {

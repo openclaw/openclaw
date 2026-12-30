@@ -1,13 +1,8 @@
-// Short enough that a multi-tool turn is never silent, long enough that a
-// quick answer posts no draft at all: the gate only creates the draft when the
-// timer fires, and finalize cancels it.
 const DEFAULT_PROGRESS_DRAFT_INITIAL_DELAY_MS = 1_500;
 
 export function createChannelProgressDraftGate(params: {
   onStart: () => void | Promise<void>;
-  /** Delay after the first work event before a draft starts. */
   initialDelayMs?: number;
-  /** Reports timer-fired startup failures, which have no awaiting caller. */
   onStartError?: (error: unknown) => void;
   setTimeoutFn?: typeof setTimeout;
   clearTimeoutFn?: typeof clearTimeout;
@@ -15,7 +10,6 @@ export function createChannelProgressDraftGate(params: {
   const initialDelayMs = params.initialDelayMs ?? DEFAULT_PROGRESS_DRAFT_INITIAL_DELAY_MS;
   const setTimeoutFn = params.setTimeoutFn ?? setTimeout;
   const clearTimeoutFn = params.clearTimeoutFn ?? clearTimeout;
-  // Timer starts have no awaiting caller, so preserve observability at this SDK boundary.
   const reportStartError =
     params.onStartError ??
     ((error: unknown) => {
@@ -44,8 +38,6 @@ export function createChannelProgressDraftGate(params: {
     if (state.kind === "started" || state.kind === "disposed") {
       return Promise.resolve();
     }
-    // cancel/reset abandon an in-flight onStart; when it settles it must not touch
-    // the state that replaced it.
     const attempt: Extract<GateState, { kind: "starting" }> = {
       kind: "starting",
       promise: Promise.resolve()
@@ -74,7 +66,6 @@ export function createChannelProgressDraftGate(params: {
     if (state.kind !== "idle" || initialDelayMs < 0) {
       return;
     }
-    // Enter scheduled before arming: injected timer functions may fire synchronously.
     const scheduled: Extract<GateState, { kind: "scheduled" }> = { kind: "scheduled" };
     state = scheduled;
     scheduled.timer = setTimeoutFn(() => {
@@ -82,7 +73,6 @@ export function createChannelProgressDraftGate(params: {
         return;
       }
       state = { kind: "idle" };
-      // Explicit starts rethrow to callers; timer starts must report at the boundary.
       void start().catch((error: unknown) => {
         reportStartError(error);
       });

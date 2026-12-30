@@ -11,13 +11,11 @@ import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
 import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
 
-/** The Sessions title owns the sidebar owner choice. */
 const OwnerPicker = lazy(() => import("./solid/select-picker.tsx"), { export: "Picker" });
 
 function SidebarOwnerPicker(props: { host: SessionListHost }) {
   let openOnLoad = false;
   const owners = createMemo(() => {
-    // The row projection resolves the owner facet before its visibility is read.
     const options = props.host.sessionOwnerOptions;
     return props.host.sessionOwnershipVisibility.filters ? options : [];
   });
@@ -49,7 +47,6 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
   ];
   const picker = createMemo(
     () => {
-      // Leading content belongs to these compared picker facts, not the live sidebar revision.
       const staticOwners = owners();
       return {
         keys: [
@@ -163,7 +160,6 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
   );
 }
 
-/** Only the panel's Status choice contributes to its filter indicator. */
 export function countSidebarSessionFilters(host: Pick<SessionListHost, "sessionsStatusFilter">) {
   return Number(host.sessionsStatusFilter !== "active");
 }
@@ -208,7 +204,6 @@ export function renderSessionListError(host: Pick<SessionListHost, "sessionData"
   ) : undefined;
 }
 
-/** Each list supplies settlement from its own request owner, not its sibling's cache. */
 export function renderPersonalSessionEmpty(
   host: Pick<
     SessionListHost,

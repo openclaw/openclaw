@@ -209,8 +209,6 @@ async function handleImageMessage(
   if (photo_url) {
     try {
       const maxBytes = mediaMaxMb * 1024 * 1024;
-      // Without header/idle deadlines, a stalled photo_url host can block inbound
-      // image preprocessing indefinitely (idle timeout never starts).
       const saved = await core.channel.media.saveRemoteMedia({
         url: photo_url,
         maxBytes,
@@ -585,7 +583,6 @@ async function processMessageWithPipeline(params: ZaloMessagePipelineParams): Pr
           if (!visibleReplySent) {
             throw error;
           }
-          // Preserve accepted provider identities so recovery never duplicates a visible partial send.
           const receipt = createMessageReceiptFromOutboundResults({
             results: acceptedMessageIds.map((messageId) => ({ channel: "zalo", messageId })),
             kind: reply.hasMedia ? "media" : "text",
@@ -634,9 +631,6 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
   } = options;
 
   const core = getZaloRuntime();
-  // A non-positive cap cannot bound a transfer, so treat it as unset: `??` alone
-  // keeps 0/negatives and turns every inbound download and hosted outbound send
-  // into a 0-byte limit the media core rejects.
   const configuredMediaMaxMb = account.config.mediaMaxMb;
   const effectiveMediaMaxMb =
     configuredMediaMaxMb !== undefined && configuredMediaMaxMb > 0
@@ -678,7 +672,6 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
   };
 
   if (abortSignal.aborted) {
-    // Return before acquiring routes or polling for an already-aborted monitor.
     stopOnAbort();
     return;
   }
@@ -823,7 +816,6 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
       }
     } catch (err) {
       if (err instanceof ZaloApiError && err.errorCode === 404) {
-        // Some Zalo environments do not expose webhook inspection for polling bots.
         runtime.log?.(
           `[${account.accountId}] Zalo polling mode webhook inspection unavailable; continuing without webhook cleanup`,
         );
@@ -865,24 +857,19 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
           const isText =
             update.event_name === "message.text.received" ||
             update.event_name === "message.unsupported.received";
-          // Stop is only meaningful now; never replay it against a later turn.
-          // Dispatch still owns sender and command authorization.
           if (isText && isAbortRequestText(update.message?.text)) {
             await ingress.dispatchDirect(() => processUpdate({ ...processingContext, update }));
           } else if (update.message) {
-            // The queue breaks equal receipt times by message ID, not poll order.
             lastReceipt = Math.max(Date.now(), lastReceipt + 1);
             await ingress.accept(JSON.stringify(update), lastReceipt);
           }
         }
       } catch (err) {
-        if (err instanceof ZaloApiError && err.isPollingTimeout) {
-          // no updates
-        } else if (!abortSignal.aborted) {
+        const pollTimedOut = err instanceof ZaloApiError && err.isPollingTimeout;
+        if (!pollTimedOut && !abortSignal.aborted) {
           const error = formatZaloError(err);
           runtime.error?.(`[${account.accountId}] Zalo polling error: ${error}`);
           statusSink?.({ connected: false, lifecycle: "recovering", lastError: error });
-          // Abort-aware backoff; bottom poll reschedule already checks the signal.
           await sleepWithAbort(5000, abortSignal).catch(() => undefined);
         }
       }
@@ -900,8 +887,6 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
   } catch (err) {
     const error = formatZaloError(err);
     runtime.error?.(`[${account.accountId}] Zalo provider startup failed mode=${mode}: ${error}`);
-    // Zalo does not expose a stable structured auth-terminal contract at this boundary yet;
-    // keep startup failures recovering until that owner-specific classifier exists.
     statusSink?.({ connected: false, lifecycle: "recovering", lastError: error });
     throw err;
   } finally {

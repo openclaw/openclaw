@@ -1,6 +1,3 @@
-// Manual qualification of an authentic released UI, not a Gateway/provider process upgrade.
-// node --import ./scripts/tsx.mjs scripts/proof-control-ui-goal-upgrade.ts
-//   --stable-tarball <official openclaw-2026.11.1.tgz> --out <new proof directory>
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -23,7 +20,6 @@ const repoRoot = path.resolve(import.meta.dirname, "..");
 const stableVersion = "2026.11.1";
 const stableTagObject = "08d4ded27a1de5af3b60734f7673d4cb594efe78";
 const stableCommit = "4ffdd2047d192dd65554de3c8c46c0e0197c6e2a";
-// Observed in the authentic released client's connect frame, not injected into the client.
 const stableBuildId = "2026.11.1-release-4ffdd2047d19-2026-11-05T01-26-26.075Z";
 const stableTarballSha256 = "611282534d576e12f10b0ac5a1ac0d2825aac360637e92815a56eb71fb5a0301";
 const composer = ".agent-chat__composer-combobox textarea";
@@ -82,8 +78,6 @@ async function value(page: Page, text: string, editing: boolean) {
 }
 
 async function waitForStableSessionSnapshot(page: Page, text: string) {
-  // Read only: wait for the released client to publish its own debounced session snapshot.
-  // Reload and the fresh-page consumer assertions separately prove persistence across clients.
   await page.waitForFunction(
     (expectedText) =>
       Object.values(sessionStorage).some((storedSnapshot) =>
@@ -179,7 +173,6 @@ async function main() {
         await startBuiltControlUiE2eServer(served, createControlUiMockBootstrapConfig(scenario));
       const baseUrl = server.baseUrl;
       const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-      // Native network cannot reach a real Gateway/provider; only the synthetic transport is used.
       await context.routeWebSocket("**/*", (socket) => socket.close());
       await context.route("**/*", (route) =>
         new URL(route.request().url()).origin === new URL(baseUrl).origin
@@ -221,7 +214,6 @@ async function main() {
           await page.screenshot({ path: path.join(out, "stable-edit-draft.png") });
         }
 
-        // Upgrade only task-owned serving/runtime resources, preserving this browser context/origin.
         const origin = new URL(page.url()).origin;
         await page.close();
         await server.close();

@@ -12,6 +12,7 @@ import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-sha
 import { expectUnifiedModelCatalogEntries } from "openclaw/plugin-sdk/provider-test-contracts";
 import { createRequireRecord, oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
+import { generateVideo as generateRuntimeVideo } from "openclaw/plugin-sdk/video-generation-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import openrouterPlugin from "./index.js";
 import {
@@ -51,6 +52,26 @@ function generateVideo(
     prompt: "a lobster",
     ...overrides,
   });
+}
+
+function generateWithImageRoles(
+  provider: ReturnType<typeof buildOpenRouterVideoGenerationProvider>,
+  inputImages: VideoGenerationRequest["inputImages"],
+) {
+  return generateRuntimeVideo(
+    {
+      cfg: customConfig(),
+      modelOverride: `openrouter/${provider.defaultModel ?? "fixture-model"}`,
+      prompt: "a lobster",
+      inputImages,
+    },
+    {
+      getProvider: (id) => (id === provider.id ? provider : undefined),
+      listProviders: () => [provider],
+      getProviderEnvVars: () => [],
+      log: { debug: vi.fn(), warn: vi.fn() },
+    },
+  );
 }
 
 function customConfig(request?: ModelProviderConfig["request"], baseUrl = CUSTOM_BASE) {
@@ -183,6 +204,15 @@ describe("openrouter video generation provider", () => {
     [{ durationSeconds: 0.4 }, "durationSeconds must be a positive duration"],
     [{ providerOptions: { seed: 42.9 } }, "OpenRouter video seed must be an integer"],
     [
+      {
+        inputImages: [
+          { url: "https://example.com/implicit.png" },
+          { url: "https://example.com/explicit.png", role: "first_frame" },
+        ],
+      },
+      "OpenRouter already has a first_frame image",
+    ],
+    [
       { inputVideos: [{ url: "https://example.com/source.mp4", mimeType: "video/mp4" }] },
       "does not support video reference inputs",
     ],
@@ -255,6 +285,129 @@ describe("openrouter video generation provider", () => {
         }),
       }),
     ]);
+  });
+
+  it.each([
+    { name: "image", inputModalities: [{ type: "image" }], enabled: true },
+    { name: "text", inputModalities: [{ type: "text" }], enabled: false },
+    { name: "missing", inputModalities: undefined, enabled: true },
+    { name: "empty", inputModalities: [], enabled: true },
+  ])("maps zero-frame $name models from input modalities", async ({ inputModalities, enabled }) => {
+    mockCatalog([
+      { id: "test/zero-frames", supported_frame_images: [], input_modalities: inputModalities },
+    ]);
+
+    const rows = await listOpenRouterVideoModelCatalog(catalogContext(customConfig()));
+    expect(rows?.[0]?.capabilities?.imageToVideo).toEqual({
+      enabled,
+      maxVideos: 1,
+      supportedImageRoles: ["reference_image"],
+    });
+  });
+
+  it("keeps reference images out of the frame budget", async () => {
+    const model = "test/one-frame";
+    mockCatalog([{ id: model, supported_frame_images: ["first_frame"] }]);
+    const provider = buildOpenRouterVideoGenerationProvider();
+    const limit = async (inputImageRoles: string[]) => {
+      const capabilities = await provider.resolveModelCapabilities?.({
+        provider: "openrouter",
+        model,
+        cfg: customConfig(),
+        inputImageRoles,
+      });
+      return capabilities?.imageToVideo?.maxInputImages;
+    };
+
+    expect(await limit(["reference_image", "reference_image"])).toBeGreaterThanOrEqual(2);
+    expect(
+      await limit(["REFERENCE_IMAGE", " Reference_Image ", "reference_image"]),
+    ).toBeGreaterThanOrEqual(3);
+    expect(await limit(["first_frame", "reference_image"])).toBe(1);
+    expect(await limit(["first_frame", "last_frame"])).toBe(1);
+  });
+
+  it.each([
+    ["non-image input", { input_modalities: [{ type: "text" }] }],
+    [
+      "required audio",
+      { input_modalities: [{ type: "image" }], required_input_modalities: ["image", "audio"] },
+    ],
+    [
+      "required video",
+      { input_modalities: [{ type: "image" }], required_input_modalities: ["video"] },
+    ],
+  ])("refuses tagged references with %s", async (_name, metadata) => {
+    const provider = buildOpenRouterVideoGenerationProvider();
+    mockCatalog([
+      {
+        id: provider.defaultModel,
+        supported_frame_images: [],
+        ...metadata,
+      },
+    ]);
+    mockDownload();
+
+    await expect(
+      generateWithImageRoles(provider, [
+        { url: "https://example.test/reference.png", role: "reference_image" },
+      ]),
+    ).rejects.toThrow(/does not support reference images/u);
+    expect(postMock).not.toHaveBeenCalled();
+  });
+
+  it("submits reference images without requiring frame support", async () => {
+    const provider = buildOpenRouterVideoGenerationProvider();
+    mockCatalog([
+      {
+        id: provider.defaultModel,
+        supported_frame_images: [],
+        input_modalities: ["text", "image", "audio", "video"].map((type) => ({ type })),
+        required_input_modalities: ["text", "image"],
+      },
+    ]);
+    mockDownload();
+    const inputImages = Array.from({ length: 5 }, (_, index) => ({
+      url: `https://example.test/reference-${index}.png`,
+      role: "reference_image",
+    }));
+
+    await generateWithImageRoles(provider, inputImages);
+
+    const body = requireRecord(requirePostJsonParams().body, "OpenRouter request body");
+    expect(body.input_references).toEqual(
+      inputImages.map(({ url }) => ({ type: "image_url", image_url: { url } })),
+    );
+    expect(body).not.toHaveProperty("frame_images");
+  });
+
+  it.each(["unavailable", "missing model"])(
+    "preserves a serialized last frame when discovery is %s",
+    async (catalogState) => {
+      const provider = buildOpenRouterVideoGenerationProvider();
+      if (catalogState === "unavailable") {
+        fetchMock.mockRejectedValueOnce(new Error("Catalog unavailable"));
+      } else {
+        mockCatalog([]);
+      }
+      mockDownload();
+      const url = "https://example.com/last.png";
+      await generateWithImageRoles(provider, [{ url, role: "last_frame" }]);
+      expect(
+        requireRecord(requirePostJsonParams().body, "OpenRouter request body").frame_images,
+      ).toEqual([{ type: "image_url", image_url: { url }, frame_type: "last_frame" }]);
+    },
+  );
+
+  it("refuses a frame excluded by the discovered model before submission", async () => {
+    const provider = buildOpenRouterVideoGenerationProvider();
+    mockCatalog([{ id: provider.defaultModel, supported_frame_images: ["first_frame"] }]);
+    await expect(
+      generateWithImageRoles(provider, [
+        { url: "https://example.com/last.png", role: "last_frame" },
+      ]),
+    ).rejects.toThrow(/does not support image role last_frame/u);
+    expect(postMock).not.toHaveBeenCalled();
   });
 
   it("drops the -1 any-duration sentinel the runtime filter also drops", async () => {
@@ -520,6 +673,13 @@ describe("openrouter video generation provider", () => {
     });
   });
 
+  it("withholds absolute video URLs downloaded with OpenRouter auth", async () => {
+    mockDownload(completedVideoJob(`${CUSTOM_BASE}/videos/job-123/content`));
+    const cfg = { ...customConfig(), agents: { defaults: { mediaMaxMb: 0.000001 } } };
+    await expect(generateVideo({ cfg })).rejects.toThrow("exceeds 1 bytes");
+    expect(requireFetchCallHeaders(0).has("authorization")).toBe(true);
+  });
+
   it("returns unsigned URL-only videos when downloads exceed the configured media cap", async () => {
     mockDownload(completedVideoJob("  https://cdn.openrouter.test/video.mp4  "), {
       contentType: "video/mp4",
@@ -611,6 +771,13 @@ describe("openrouter video generation provider", () => {
     if (phase === "submission") {
       expect(fetchMock).not.toHaveBeenCalled();
     }
+  });
+
+  it("names the submitted job when a status check times out", async () => {
+    postMock.mockResolvedValue(releasedJson(pendingVideoJob()));
+    fetchMock.mockRejectedValueOnce(new DOMException("request timed out", "TimeoutError"));
+
+    await expect(generateVideo()).rejects.toThrow("job-123");
   });
 
   it("does not forward auth headers to cross-origin polling URLs", async () => {

@@ -5,6 +5,7 @@ import type {
   ChannelPlugin,
 } from "../channels/plugins/types.public.js";
 import * as configSnapshot from "../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../gateway/agent-runtime-approval-authority.js";
 import { createGatewayMethodRegistry } from "../gateway/methods/registry.js";
@@ -20,6 +21,8 @@ import { bindCronJobAdmittedRun, clearCronJobActive, markCronJobActive } from ".
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import type { CronScheduledToolCallerOrigin } from "./scheduled-tool-policy.js";
+import { cronTestDeps } from "./service.fixture-builders.test-support.js";
+import { CronService } from "./service.js";
 import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
 import { withCronStore } from "./store.worker.test-support.js";
 import { cronJobNeedsCreatorReauthorization } from "./tools-allow.js";
@@ -355,8 +358,6 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
       expect(restored, JSON.stringify(restored)).toMatchObject({ kind: "completed" });
       expect(handleAction).toHaveBeenCalledTimes(2);
 
-      // Start the same script without any account grant. Only a re-admitted operator
-      // reaches the scheduled writer, even if a previous run warmed this job's runtime.
       const cloner = await recoveryFixture(state.stateDir, profile.id, {
         context: gatewayContext,
         config,
@@ -378,7 +379,6 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
       expect(handoff?.requesterSenderId).toBeUndefined();
       expect(() => handoff?.assertDirectAdapterHandoff?.()).toThrow(/invocation ended/);
 
-      // Both forms existed before copies captured their cloner: missing source, or the manager's source.
       for (const saved of [
         { ...copy, snapshot: undefined },
         { ...copy, clonerId: ensureProfileForEmail("other-cloner@example.test").id },
@@ -431,26 +431,72 @@ it("flags reauthorization exactly when script preparation reaches the missing-ch
   await withCronStore("cron-script-reauthorization", async (state) => {
     const registrySnapshot = plugins.captureActivePluginRegistrySnapshot();
     try {
+      const sessionStorePath = state.statePath("agents", "main", "sessions", "sessions.json");
       const config: OpenClawConfig = {
         agents: { defaults: { workspace: state.workspaceDir, skipBootstrap: true } },
+        session: { store: sessionStorePath },
+        channels: { telegram: { accounts: { work: {} } } },
       };
       configSnapshot.setRuntimeConfigSnapshot(config, config);
-      const registry = createTestRegistry([]);
+      const plugin = createChannelTestPluginBase({
+        id: "telegram",
+        config: { listAccountIds: (cfg) => Object.keys(cfg.channels?.telegram?.accounts ?? {}) },
+      });
+      const registry = createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]);
       plugins.setActivePluginRegistry(registry);
       const runtime = createCronScriptRuntime({ config, loadPluginRegistry: () => registry });
       const signal = new AbortController().signal;
-      const ownerSessionKey = "agent:main:telegram:work:direct:123";
+      const direct = "agent:main:telegram:work:direct:123";
+      const dashboard = {
+        version: 1,
+        source: "authenticated-requester",
+        callerOrigin: { kind: "control-ui" },
+      } as const;
+      const local = { ...dashboard, callerOrigin: { kind: "local" } } as const;
+      const fork = "agent:main:fork:room";
+      await replaceSessionEntry(
+        { storePath: sessionStorePath, sessionKey: fork },
+        {
+          sessionId: "fork-session",
+          updatedAt: Date.now(),
+          forkSource: {
+            sessionKey: "agent:main:telegram:group:dev",
+            sessionId: "room-session",
+            conversationScope: { channel: "telegram", kind: "group", id: "dev" },
+          },
+        },
+      );
+      const requesterOnly = {
+        version: 1,
+        source: "authenticated-requester",
+        channelRequester: { version: 1, channel: "telegram", accountId: "work", senderId: "123" },
+      } as const;
       const cases = [
         ["payload", [], 'return { notify: "done" };', false],
         ["trigger", [], "return { fire: false };", false],
         ["payload", [], "return { notify: typeof MCP };", true],
         ["trigger", [], 'return { fire: typeof MCP === "object" };', true],
         ["payload", ["read"], 'return { notify: "done" };', true],
+        ["payload", ["read"], 'return { notify: "done" };', true, local],
+        ["trigger", ["read"], "return { fire: false };", true, local, "agent:main:fork:empty"],
+        ["payload", ["read"], 'return { notify: "done" };', false, local, fork],
+        ["payload", ["read"], 'return { notify: "done" };', false, undefined, fork],
+        ["trigger", ["read"], "return { fire: false };", false, dashboard, fork],
+        ["trigger", ["read"], "return { fire: false };", true, undefined, "agent:main:fork:empty"],
+        [
+          "payload",
+          ["sessions_history"],
+          "await sessions_history({}); return {};",
+          true,
+          requesterOnly,
+        ],
       ] as const;
-      for (const [index, [entry, toolsAllow, script, blocked]] of cases.entries()) {
+      for (const [
+        index,
+        [entry, toolsAllow, script, blocked, toolsAllowProvenance, ownerSessionKey = direct],
+      ] of cases.entries()) {
         const jobId = `reauthorization-${index}`;
-        const marker = markCronJobActive(jobId);
-        const job: CronStoredJob = makeCronJob({
+        let job: CronStoredJob = makeCronJob({
           id: jobId,
           agentId: "main",
           payload:
@@ -466,6 +512,47 @@ it("flags reauthorization exactly when script preparation reaches the missing-ch
             ownerAccountId: "work",
           },
         });
+        if (toolsAllowProvenance) {
+          job.toolsAllowProvenance = toolsAllowProvenance;
+        }
+        if (ownerSessionKey !== direct) {
+          await state.save({ version: 1, jobs: [{ ...job, enabled: false }] });
+          const cron = new CronService(
+            cronTestDeps({ storePath: state.storePath, sessionStorePath, cronEnabled: false }),
+          );
+          try {
+            const enable = cron.update(job.id, { enabled: true });
+            if (blocked) {
+              await expect(enable).rejects.toThrow("needs its creator channel");
+            } else {
+              await expect(enable).resolves.toMatchObject({ enabled: true });
+              await cron.update(
+                job.id,
+                {
+                  payload: { kind: job.payload.kind, toolsAllow: [...toolsAllow] },
+                },
+                { toolsAllowProvenance },
+              );
+            }
+            const saved = (await state.read()).store.jobs[0]!;
+            expect(saved.enabled).toBe(!blocked);
+            expect(saved.toolsAllowProvenance).toEqual(toolsAllowProvenance);
+            expect(saved.scheduledToolPolicy).toEqual(job.scheduledToolPolicy);
+            if (!blocked) {
+              // Agent turns check for a channel before they can inherit a room.
+              await expect(
+                cron.update(job.id, {
+                  payload: { kind: "agentTurn", message: "Check the report." },
+                }),
+              ).rejects.toThrow("needs its creator channel");
+              expect((await state.read()).store.jobs).toEqual([saved]);
+            }
+            job = saved;
+          } finally {
+            cron.stop();
+          }
+        }
+        const marker = markCronJobActive(jobId);
         const params = {
           occurrence: TEST_SCHEDULED_OCCURRENCE,
           job,
@@ -487,11 +574,12 @@ it("flags reauthorization exactly when script preparation reaches the missing-ch
               ? { kind: "error", error: expect.stringContaining("no recorded creator channel") }
               : { kind: entry === "trigger" ? "evaluated" : "completed" },
           );
+          if (ownerSessionKey === direct) {
+            expect(cronJobNeedsCreatorReauthorization({ job }), `${entry} ${script}`).toBe(blocked);
+          }
         } finally {
           clearCronJobActive(jobId, marker);
         }
-        const label = `${entry} ${JSON.stringify(toolsAllow)}: ${script}`;
-        expect(cronJobNeedsCreatorReauthorization({ job }), label).toBe(blocked);
       }
     } finally {
       configSnapshot.clearRuntimeConfigSnapshot();

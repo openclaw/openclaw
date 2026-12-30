@@ -1,4 +1,3 @@
-// Register the catalog-cost contract in the auth-choice suite's existing setup fixture.
 import { expect, it, vi } from "vitest";
 import type { ModelDefinitionConfig } from "../../../config/types.models.js";
 import * as fetchGuard from "../../../infra/net/fetch-guard.js";

@@ -119,7 +119,6 @@ describe("Tool Search directory omission count", () => {
 
     const baselineText = buildToolSchemaDirectoryPrompt({ catalogRef: baseline });
     const expandedText = buildToolSchemaDirectoryPrompt({ catalogRef: expanded });
-    // MCP tools follow in their own directory; the native rows and count are unchanged.
     expect(expandedText.startsWith(baselineText)).toBe(true);
     expect(expandedText.includes("external_mcp_")).toBe(count > 1);
     expect(expandedText).not.toContain("more found by tool_search");

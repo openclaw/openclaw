@@ -46,7 +46,6 @@ export function ConnectionPage() {
         previous.completion === next.completion && previous.failed === next.failed,
     },
   );
-  // Revalidation retains host data without holding live connection/draft changes.
   const systemInfoReady = createDeferred(() => {
     const receipt = systemInfoReceipt();
     return receipt.completion ?? receipt.failed;

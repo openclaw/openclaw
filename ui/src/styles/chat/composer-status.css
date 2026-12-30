@@ -21,10 +21,6 @@
   transform: rotate(90deg);
 }
 
-.compaction-indicator--fallback svg {
-  color: var(--warn);
-}
-
 .compaction-indicator--fallback-cleared svg {
   color: var(--ok);
 }

@@ -1,7 +1,3 @@
-/**
- * In-page prelude for platforms that opt into live ownership checks during the shared status tail's
- * media routing. It opens the `audioOutputRouting` block that the tail closes after routing.
- */
 export function createMeetingRoutingOwnershipSource(params: {
   liveOwnershipSource: string;
   meetingGlobal: string;

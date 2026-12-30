@@ -27,14 +27,9 @@ import { SpawnBrokerError } from "./protocol.js";
 export type BrokerChildGroupIdentity = {
   pid: number;
   startedAt: number | null;
-  /** The unreplaced native ChildProcess owns this fact until its exit callback. */
   isLeaderAlive?: () => boolean;
 };
 
-/**
- * Once the original group is absent or its leader identity changes, never signal its number again.
- * A caller checking many groups passes one shared census as `liveGroups`.
- */
 export function isBrokerChildGroupAlive(
   identity: BrokerChildGroupIdentity,
   liveGroups: () => ReadonlySet<number> | undefined = readLiveProcessGroups,
@@ -45,15 +40,11 @@ export function isBrokerChildGroupAlive(
   const current = getProcessInstanceStartTime(identity.pid);
   if (identity.isLeaderAlive) {
     if (identity.isLeaderAlive()) {
-      // Native child custody is stronger than a best-effort platform birth probe.
       return identity.startedAt === null || current === null || current === identity.startedAt;
     }
-    // After the native exit, a live positive PID can only be a replacement.
     if (!isPidDefinitelyDead(identity.pid)) {
       return false;
     }
-    // Zombies keep a group alive for kill(-pgid, 0); under a PID 1 that never reaps
-    // orphans they would hold this custody until the broker restarts.
     if (liveGroups()?.has(identity.pid) === false) {
       return false;
     }
@@ -67,11 +58,6 @@ export function isBrokerChildGroupAlive(
   return current === null || current === identity.startedAt;
 }
 
-/**
- * Signals group members by positive PID, for hosts that deny negative-PID kill(2). The caller
- * reads the snapshot and owns `signaled`, which skips members already hit by this signal.
- * Returns how many members of the group were still pending in the snapshot.
- */
 function signalRevalidatedGroupMembers(
   pgid: number,
   signal: NodeJS.Signals,
@@ -80,7 +66,6 @@ function signalRevalidatedGroupMembers(
     signaled,
   }: { snapshot: readonly { pid: number; pgid: number }[]; signaled: Map<string, NodeJS.Signals> },
 ): number {
-  // Positive PIDs of a foreign procfs name unrelated processes: never signal from one.
   if (!isOwnProcfs()) {
     throw new SpawnBrokerError(
       "Spawn broker cannot verify the process table belongs to its PID namespace",
@@ -97,7 +82,6 @@ function signalRevalidatedGroupMembers(
     pending.map((member) => [member.pid, getProcessInstanceStartTime(member.pid)]),
   );
   let failure: { error: unknown } | undefined;
-  // Membership and birth are revalidated together immediately before each signal.
   for (const member of readProcessGroupMembers(1000)) {
     if (member.pid === process.pid || member.pgid !== pgid || !identities.has(member.pid)) {
       continue;
@@ -122,7 +106,6 @@ function signalRevalidatedGroupMembers(
       process.kill(member.pid, signal);
     } catch (error) {
       if (extractErrorCode(error) !== "ESRCH") {
-        // A kernel group kill reaches every member it may signal: keep going, retry next tick.
         failure ??= { error };
         continue;
       }
@@ -135,7 +118,6 @@ function signalRevalidatedGroupMembers(
   return pending.length;
 }
 
-/** Host recovery transport; worker and synchronous exit cleanup retain the native adapter above. */
 async function signalRevalidatedGroupMembersAsync(
   pgid: number,
   currentSignal: () => NodeJS.Signals | undefined,
@@ -144,7 +126,6 @@ async function signalRevalidatedGroupMembersAsync(
     signaled,
   }: { snapshot: readonly { pid: number; pgid: number }[]; signaled: Map<string, NodeJS.Signals> },
 ): Promise<number> {
-  // Positive PIDs of a foreign procfs name unrelated processes: never signal from one.
   if (!(await isOwnProcfsAsync())) {
     throw new SpawnBrokerError(
       "Spawn broker cannot verify the process table belongs to its PID namespace",
@@ -177,7 +158,6 @@ async function signalRevalidatedGroupMembersAsync(
       }
       continue;
     }
-    // One final stat read establishes membership and birth before the synchronous signal.
     const current = await readLinuxProcessGroupMemberAsync(member.pid).catch(() => undefined);
     const signal = currentSignal();
     if (!signal) {
@@ -214,7 +194,6 @@ export function terminateRetainedProcessGroup(
   let forced = false;
   let delivered = false;
   let signalError: unknown;
-  // Once the host denies a group signal, members are signaled one by one on every tick.
   let denied: unknown;
   let phase: "SIGTERM" | "SIGKILL" = "SIGTERM";
   const signaled = new Map<string, NodeJS.Signals>();
@@ -272,7 +251,6 @@ export function terminateRetainedProcessGroup(
           force();
         }
         if (denied && !retired) {
-          // Members can join the group after any census, so the current phase repeats.
           signalMembers();
         }
         if (performance.now() >= deadline) {
@@ -281,7 +259,6 @@ export function terminateRetainedProcessGroup(
             { cause: signalError ?? denied },
           );
         }
-        // This join, not an unreferenced escalation timer, owns the whole group.
         await delay(50);
       }
     } finally {
@@ -297,7 +274,6 @@ export function terminateRetainedProcessGroup(
   };
 }
 
-/** Preserve a lost broker's tree cleanup across host restart and process exit. */
 export function terminateLostBrokerChild(
   pid: number,
   detached: boolean,
@@ -312,11 +288,6 @@ export function terminateLostBrokerChild(
   const termination = killProcessTree(pid, { detached, graceMs: GRACEFUL_CANCEL_TIMEOUT_MS });
   const deadline = performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS + 2000;
   const settled = (async () => {
-    // An attached root can exit before its descendants; the tree owner's exited()
-    // keeps settlement joined to their TERM/KILL escalation. A detached tree is one
-    // group, so the group owner decides; exited() still runs each tick so hosts with working
-    // group probes clear agent-core's force timer. Under a denied host that timer stays armed,
-    // is unref'd, and only signals the group (-pid), never a positive PID, so it is harmless.
     for (;;) {
       if (detached) {
         termination?.exited();
@@ -337,7 +308,6 @@ export function terminateLostBrokerChild(
   return { force: () => termination?.force(), settled };
 }
 
-/** Drain abandoned members without killing the broker while its isolate is closing. */
 export async function drainCurrentBrokerProcessGroup(): Promise<void> {
   if (process.platform === "win32") {
     return;
@@ -357,7 +327,6 @@ export async function drainCurrentBrokerProcessGroup(): Promise<void> {
   }
 }
 
-/** A broker's private group retains non-detached children before PID publication. */
 export function terminateBrokerProcessGroup(pgid: number) {
   let retired = false;
   let signalError: unknown;
@@ -400,7 +369,6 @@ export function terminateBrokerProcessGroup(pgid: number) {
       }
     }
   };
-  // The host invokes this from process 'exit', where no asynchronous work can finish.
   const force = () => {
     if (retired) {
       return;

@@ -30,7 +30,6 @@ function runningOperations(db: EngineConnection, identity: WorkerTurnToolStateId
     .where("status", "=", "running");
 }
 
-/** Removes idle authority and replay data in the transaction that revokes the turn claim. */
 export function clearWorkerTurnToolState(
   db: EngineConnection,
   identity: WorkerTurnToolStateIdentity,
@@ -211,7 +210,6 @@ export function createPlacementSessionToolOperationKernel(runtime: {
         ) {
           return { kind: "completed", resultJson: existing.result_json };
         }
-        // Only exclusive Gateway startup may recover another instance's unfinished operation.
         return {
           kind:
             existing.status !== "unknown" && existing.gateway_instance_id === instanceId

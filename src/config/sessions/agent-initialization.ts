@@ -5,7 +5,6 @@ import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.j
 import { SessionWorkStartError } from "./session-work-start.js";
 import type { InternalSessionEntry } from "./types.js";
 
-/** The canonical Template admission, not an arbitrary session, owns agent readiness. */
 export function assertAgentInitializationComplete(entry: InternalSessionEntry | undefined): void {
   if (entry?.initializationPending && entry.templateInitialization) {
     throw new SessionWorkStartError(

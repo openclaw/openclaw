@@ -14,7 +14,6 @@ registerSessionOrganizationEnglish();
 
 const LISTED_AUTOMATION_LIMIT = 10;
 
-/** A conversation the operator is about to archive or delete. */
 type SessionAutomationTarget = {
   key: string;
   agentId?: string;
@@ -22,8 +21,7 @@ type SessionAutomationTarget = {
   hasAutomation?: boolean;
 };
 
-/** Confirmation copy for enabled automations bound to archive or delete targets. */
-export type BoundAutomationNotice = {
+type BoundAutomationNotice = {
   action: "archive" | "delete";
   message: string;
   jobs?: readonly CronCompactJob[];
@@ -34,8 +32,7 @@ function hasBoundAutomation(sessions: readonly SessionAutomationTarget[]): boole
   return sessions.some((session) => session.hasAutomation === true);
 }
 
-/** Identifies the archive or delete targets and the connection used to name their automations. */
-export type BoundAutomationRequest = {
+type BoundAutomationRequest = {
   action: "archive" | "delete";
   sessions: readonly SessionAutomationTarget[];
   gateway: { snapshot: ApplicationGatewaySnapshot };
@@ -43,12 +40,6 @@ export type BoundAutomationRequest = {
   signal?: AbortSignal;
 };
 
-/**
- * Runs an archive or delete confirmation with an automation warning when any
- * target row reports an enabled bound automation. Without one, `present`
- * receives null synchronously, so existing confirmations keep their timing.
- * Shown, confirmed and cancelled warnings are recorded for visibility.
- */
 export function confirmWithBoundAutomations<T>(
   request: BoundAutomationRequest,
   present: (notice: BoundAutomationNotice | null) => Promise<T>,
@@ -65,8 +56,6 @@ export function confirmWithBoundAutomations<T>(
   });
 }
 
-// Names come from the existing session-filtered cron.list read; a failed or
-// unavailable read still warns, just without names.
 async function readBoundAutomationNotice(
   params: BoundAutomationRequest,
 ): Promise<BoundAutomationNotice> {
@@ -98,9 +87,6 @@ async function readBoundAutomationNotice(
   };
 }
 
-// Reads each flagged conversation's enabled bound jobs, deduplicated by job ID.
-// Failures leave names out; the row flag alone still justifies the warning.
-// Jobs beyond a page's limit are counted, not named, and may repeat across pages.
 async function listBoundAutomations(
   snapshot: ApplicationGatewaySnapshot,
   targets: readonly SessionAutomationTarget[],
@@ -142,7 +128,6 @@ async function listBoundAutomations(
   const jobs = new Map<string, CronCompactJob>();
   let unlisted = 0;
   for (const page of pages) {
-    // A response without a job list names nothing; the row flag still warns.
     const listed = Array.isArray(page?.jobs) ? page.jobs : [];
     for (const job of listed) {
       jobs.set(job.id, job);
@@ -152,10 +137,6 @@ async function listBoundAutomations(
   return { jobs: [...jobs.values()], total: jobs.size + unlisted };
 }
 
-/**
- * Adds the automation warning to an archive or delete confirmation. The warning is
- * never skippable, so an opted-out delete confirmation still appears for it.
- */
 export function withBoundAutomationNotice<T extends ConfirmDialogOptions>(
   options: T,
   notice: BoundAutomationNotice,
@@ -201,7 +182,6 @@ function BoundAutomationCards(props: { jobs: readonly CronCompactJob[]; total: n
   );
 }
 
-// Counts only; job names and session labels stay out of the console record.
 function logBoundAutomationConfirm(
   notice: BoundAutomationNotice,
   outcome: "shown" | "confirmed" | "cancelled",

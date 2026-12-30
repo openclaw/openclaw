@@ -33,7 +33,7 @@ function gatewayExecAlias(execTool: AnyAgentTool, ask?: "always"): AnyAgentTool 
     kind: "exec",
     name: "gateway_exec",
     description: "Gateway exec alias",
-    followupText: "Use gateway_process for follow-up.",
+    processToolName: "gateway_process",
     ...(ask ? { ask } : {}),
   });
 }
@@ -116,7 +116,6 @@ describe("cron tool creator cap", () => {
     capCronJobToolsAllowOnCreate(codexAppJob, ["read", "cron"], true);
     capCronJobToolsAllowOnCreate(plainJob, ["read", "cron"]);
 
-    // Legacy "cron" creator allowlists normalize to the canonical tool id.
     const creatorSnapshot = { toolsAllow: ["read", "automations"], toolsAllowIsDefault: true };
     expect(triggerJob.payload).toEqual({ kind: "systemEvent", text: "wake", ...creatorSnapshot });
     expect(agentJob.payload).toEqual({ kind: "agentTurn", message: "work", toolsAllow: ["*"] });
@@ -131,6 +130,21 @@ describe("cron tool creator cap", () => {
       currentJob: { payload: { kind: "agentTurn", message: "work", toolsAllow: ["*"] } },
     });
     expect(patch.payload).toMatchObject({ kind: "script", toolsAllow: ["read", "notes__read"] });
+  });
+
+  it("rejects a missing native tool before planning an owner renewal", () => {
+    const renewal = {
+      creatorToolAllowlist: ["read", "exec"],
+      creatorAuthorityComplete: false,
+      refreshCreatorAuthority: true,
+    };
+    const plan = (toolsAllow: string[]) =>
+      planCronJobUpdatePatch({ ...renewal, patch: { payload: { toolsAllow } } });
+
+    expect(() => plan(["read", "exec", "process"])).toThrow(
+      'Requested automation tool "process" cannot be carried',
+    );
+    expect(plan(["process", "calendar__search"])).toEqual({ kind: "needs-creator-authority" });
   });
 
   it("rejects unavailable explicit updates without changing the caller's patch", () => {
@@ -277,6 +291,46 @@ describe("cron tool creator cap", () => {
     expect(() => capCronJobToolsAllowOnCreate(unrelated, creator)).toThrow(
       'Requested automation tool "write" cannot be carried',
     );
+  });
+
+  it.each([
+    [["gateway_exec"], "visible"],
+    [["exec", "read"], "visible"],
+    [["read", "calendar__list"], undefined],
+    [["group:fs"], undefined],
+    [["*"], undefined],
+  ] as const)(
+    "limits an owner's fresh grant to visible tools only when they cover %j",
+    (toolsAllow, toolScope) => {
+      const creatorToolAllowlist = capture([gatewayExecAlias(testTool("exec")), testTool("read")]);
+      const plan = planCronJobUpdatePatch({
+        patch: { payload: { toolsAllow } },
+        currentJob: { payload: agentPayload },
+        creatorToolAllowlist,
+        creatorAuthorityComplete: false,
+        refreshCreatorAuthority: true,
+      });
+      expect(plan).toEqual({ kind: "needs-creator-authority", toolScope });
+    },
+  );
+
+  it("still resolves stream execution authority when all requested tools are visible", () => {
+    expect(
+      planCronJobUpdatePatch({
+        patch: {
+          schedule: { kind: "stream", command: ["node", "events.mjs"] },
+          payload: { toolsAllow: ["read"] },
+        },
+        currentJob: {
+          enabled: true,
+          schedule: { kind: "every", everyMs: 60_000 },
+          payload: agentPayload,
+        },
+        creatorToolAllowlist: ["read"],
+        creatorAuthorityComplete: false,
+        refreshCreatorAuthority: true,
+      }),
+    ).toStrictEqual({ kind: "needs-creator-authority" });
   });
 
   it("treats an alias-name finite request as already covered by creator authority", () => {

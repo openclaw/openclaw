@@ -35,7 +35,6 @@ it(
         const server = await startQaMockOpenAiServer();
         return { ...server, cleanup: () => server.stop() };
       });
-      // The cold worker exercises compiled plugins, not repository staging.
       const staging = vi
         .spyOn(bundledPluginStaging, "createQaBundledPluginsDir")
         .mockImplementation(async ({ tempRoot }) => ({
@@ -56,14 +55,12 @@ it(
         }),
       });
       staging.mockRestore();
-      // Standalone compiled ingress must not inherit test-runner loaders or source selection.
       delete env.NODE_OPTIONS;
       delete env.NODE_PATH;
       delete env.NODE_V8_COVERAGE;
       delete env.OPENCLAW_DEV_SOURCE_ROOT;
       const sessionId = "identity-repeated-regression";
       const childUrl = resolveRuntimeWorkerUrl(identityRepeatedTurnEntrypoint);
-      // Runtime transpilation must not consume the cold ingress execution deadline.
       expect(childUrl.pathname.endsWith(".js")).toBe(true);
       const exit = await runCliProcessChild({
         nodeArgs: [...resolveRuntimeWorkerArgv(childUrl), sessionId],

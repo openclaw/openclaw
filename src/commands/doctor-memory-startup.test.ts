@@ -35,7 +35,6 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
 beforeEach(async () => {
   setActivePluginRegistry(createEmptyPluginRegistry());
-  // The shared loader resolves manifest-owned public artifacts from checkout source, never dist.
   const { default: openaiPlugin } = await loadBundledPluginFacade<{
     default: OpenClawPluginDefinition;
   }>({ pluginId: "openai", artifactBasename: "index.js" });
@@ -116,7 +115,6 @@ describe("Memory Core cold startup migrations", () => {
             profileId,
             agentDir: state.agentDir(),
           };
-          // Even a valid stored ref is unavailable until the runtime publishes it.
           await expect(resolveApiKeyForProfile(authParams)).rejects.toMatchObject({
             code: "SECRET_SURFACE_UNAVAILABLE",
           });
@@ -156,7 +154,6 @@ describe("Memory Core cold startup migrations", () => {
             }
           }
           expect(readSemanticData()).toEqual(before);
-          // Startup refuses migration warnings before it can activate auth profiles.
           expect(warnings).toEqual([]);
 
           const snapshot = await prepareSecretsRuntimeSnapshot({

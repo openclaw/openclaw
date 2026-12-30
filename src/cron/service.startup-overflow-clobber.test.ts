@@ -86,7 +86,6 @@ describe("CronService startup catch-up repair scoping", () => {
     expect(persisted.jobs.find((job) => job.id === every.id)?.state.nextRunAtMs).toBe(now + 60_000);
     expectNoExecution();
 
-    // An empty startup plan must still commit, since ticks reload durable schedules.
     await onTimer(state);
     expectNoExecution();
   });

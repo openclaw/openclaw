@@ -1,13 +1,19 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
-import { cancelBackgroundExecSession } from "../../agents/bash-process-control.js";
+import {
+  cancelBackgroundExecSession,
+  isConfirmedRequestedStop,
+} from "../../agents/bash-process-control.js";
 import {
   acknowledgeNotifyOnExitFrom,
   getFinishedSession,
   getSession,
 } from "../../agents/bash-process-registry.js";
-import { renderExecExitLabel } from "../../agents/bash-tools.exec-output.js";
+import {
+  EXEC_EARLIER_OUTPUT_OMITTED,
+  renderExecExitLabel,
+} from "../../agents/bash-tools.exec-output.js";
 import { createExecTool } from "../../agents/bash-tools.js";
 import { createBashSandboxConfig } from "../../agents/bash-tools.shared.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
@@ -16,10 +22,11 @@ import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { isTimeoutReason } from "../../process/supervisor/cancellation-policy.js";
+import { isBangCommandInput } from "../../shared/bash-command-input.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { MsgContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
-import { isBangCommandInput } from "./bash-command-input.js";
 import { buildDisabledCommandReply } from "./command-gates.js";
 import { formatElevatedUnavailableMessage } from "./elevated-unavailable.js";
 import { stripMentions } from "./mentions.js";
@@ -41,8 +48,11 @@ type ActiveBashJob =
       sessionId: string;
     };
 
-// One job slot per scope: host jobs share the Gateway-wide scope, a required session's jobs its own.
 const activeJobs = new Map<string, ActiveBashJob>();
+
+function bashJobHint(sessionId: string) {
+  return `Use !poll ${sessionId} to check the result or !stop ${sessionId} to stop it.`;
+}
 
 function formatSessionSnippet(sessionId: string) {
   const trimmed = sessionId.trim();
@@ -52,8 +62,9 @@ function formatSessionSnippet(sessionId: string) {
   return `${truncateUtf16Safe(trimmed, 8)}…`;
 }
 
-function formatOutputBlock(text: string) {
-  const trimmed = text.trim();
+function formatOutputBlock(text: string, totalChars = text.length) {
+  const trimmed =
+    totalChars > text.length ? `${EXEC_EARLIER_OUTPUT_OMITTED}\n\n${text.trim()}` : text.trim();
   if (!trimmed) {
     return "(no output)";
   }
@@ -134,7 +145,6 @@ export async function handleBashChatCommand(params: {
     sessionKey: params.sessionKey,
     classificationSessionKey: params.runtimePolicySessionKey,
   });
-  // A required session runs bash in its own sandbox and never reaches the Gateway-wide host job.
   const scopeKey = runtime.sandboxRequired
     ? `${CHAT_BASH_SCOPE_KEY}:${params.sessionKey}`
     : CHAT_BASH_SCOPE_KEY;
@@ -191,20 +201,26 @@ export async function handleBashChatCommand(params: {
         return {
           text: [
             `⚙️ bash still running (session ${formatSessionSnippet(sessionId)}, ${runtimeSec}s).`,
-            formatOutputBlock(tail),
-            "Hint: !stop (or /bash stop)",
+            formatOutputBlock(tail, running.totalOutputChars),
+            `Hint: !stop ${sessionId}`,
           ].join("\n"),
         };
       }
       if (finished) {
         const exitLabel = renderExecExitLabel(finished);
+        const reason =
+          finished.exitReason && isTimeoutReason(finished.exitReason)
+            ? " (timed out)"
+            : isConfirmedRequestedStop(finished)
+              ? " (stopped by request)"
+              : "";
         const prefix = finished.terminalStatus === "completed" ? "⚙️" : "⚠️";
         return setReplyPayloadMetadata(
           {
             text: [
               `${prefix} bash finished (session ${formatSessionSnippet(sessionId)}).`,
-              `Exit: ${exitLabel}`,
-              formatOutputBlock(finished.aggregated || finished.tail),
+              `Exit: ${exitLabel}${reason}`,
+              formatOutputBlock(finished.aggregated || finished.tail, finished.totalOutputChars),
             ].join("\n"),
           },
           {
@@ -239,10 +255,11 @@ export async function handleBashChatCommand(params: {
   }
 
   if (liveJob) {
-    const label =
-      liveJob.state === "running" ? formatSessionSnippet(liveJob.sessionId) : "starting";
     return {
-      text: `⚠️ A bash job is already running (${label}). Use !poll / !stop (or /bash poll / /bash stop).`,
+      text:
+        liveJob.state === "running"
+          ? `⚠️ A bash job is already running. ${bashJobHint(liveJob.sessionId)}`
+          : "⚠️ A bash job is already in progress. Try again when it finishes.",
     };
   }
 
@@ -257,8 +274,6 @@ export async function handleBashChatCommand(params: {
     const notifyOnExit = params.cfg.tools?.exec?.notifyOnExit;
     const notifyOnExitEmptySuccess = params.cfg.tools?.exec?.notifyOnExitEmptySuccess;
     const entrySessionId = params.sessionEntry?.sessionId;
-    // Loaded on demand: sandbox placement and provisioning pull a large runtime graph that host
-    // bash never needs.
     using placement =
       runtime.sandboxRequired && entrySessionId
         ? await (
@@ -269,6 +284,9 @@ export async function handleBashChatCommand(params: {
             sessionId: entrySessionId,
             sessionKey: params.sessionKey,
             workspaceDir: params.workspaceDir,
+            // The command runs through the Gateway's exec tool, which needs the
+            // placement's executable backend, as in an agent turn.
+            nativeTools: true,
           })
         : undefined;
     const sandbox = runtime.sandboxRequired
@@ -283,7 +301,6 @@ export async function handleBashChatCommand(params: {
           preparedRuntimeStatus: runtime,
         })))
       : null;
-    // A started background job keeps its sandbox through the backend's process cleanup.
     using sandboxLifetime = {
       [Symbol.dispose]: () => {
         if (!placement?.sandbox) {
@@ -295,6 +312,7 @@ export async function handleBashChatCommand(params: {
     const execTool = createExecTool({
       scopeKey,
       agentId,
+      spillOwner: entrySessionId ? { agentId, sessionId: entrySessionId } : undefined,
       allowBackground: true,
       timeoutSec,
       sessionKey: params.sessionKey,
@@ -328,7 +346,7 @@ export async function handleBashChatCommand(params: {
       });
       logVerbose(`Started bash session ${formatSessionSnippet(sessionId)}`);
       return {
-        text: `⚙️ bash started (session ${sessionId}). Still running; use !poll / !stop (or /bash poll / /bash stop).`,
+        text: `⚙️ bash started (session ${sessionId}). ${bashJobHint(sessionId)}`,
       };
     }
 
@@ -338,7 +356,6 @@ export async function handleBashChatCommand(params: {
         ? result.details
         : {};
     const exitLabel = renderExecExitLabel(exitDetails);
-    // Warnings carry what OpenClaw has to say about the run, such as a process left running.
     const output =
       result.details?.status === "completed"
         ? [result.details.warningText, result.details.aggregated].filter(Boolean).join("\n\n")

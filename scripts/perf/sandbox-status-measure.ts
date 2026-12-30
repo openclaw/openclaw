@@ -1,21 +1,3 @@
-/**
- * Sandbox status owner allocation/CPU comparison; synthetic config, no Gateway/provider.
- * node --import ./scripts/tsx.mjs scripts/perf/sandbox-status-measure.ts \
- *   --output .local/status-base.json --iterations 10000 --owner-dir .local/base
- * Repeat interleaved against current source without --owner-dir. Add --allocations
- * for a separate V8 sampling pass (includes collected objects, interval 1024 bytes).
- * --owner-dir contains captured src/agents/sandbox/{config,runtime-status}.ts
- * and src/gateway/session-workspace-roots.ts;
- * all other imports keep their real URLs. Receipts pin the measured source bytes.
- * Each iteration classifies one of 10,000 prepared synthetic sessions across four
- * agents, with 40 plugin entries and 160 sandbox tool patterns. No state database
- * or container is created. Both minimal and configured-container cases are run.
- * Acceptance: identical status digests, one tool-policy resolution per status,
- * reduced allocation/CPU. This is owner evidence, not handler or Gateway latency.
- * --workspace measures the session-row workspace classification entry point.
- * Acceptance for that flow: identical digests, zero unused tool-policy work,
- * lower CPU/allocation in five interleaved pairs; A/A controls use the same owner.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

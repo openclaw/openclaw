@@ -151,7 +151,6 @@ describe.skipIf(process.platform === "win32")("Gateway agent CLI shim", () => {
         });
         return `${readExecText(result)}${local.env.OPENCLAW_GATEWAY_PORT}`;
       });
-      // Shell, own state, scratch state, explicit port, then a local run with no launcher to grant it back.
       expect(output).toBe(
         ",,;synthetic-gateway-token,18809,ai.openclaw.custom;,,;synthetic-gateway-token,18810,ai.openclaw.custom;18809",
       );
@@ -260,7 +259,6 @@ it.skipIf(process.platform === "win32")(
       const trace = path.join(root, "shim-trace");
       await fs.mkdir(userBin);
       await fs.mkdir(aliasBin);
-      // The fallback bounds this regression even on the vulnerable implementation.
       await fs.writeFile(
         path.join(userBin, "git"),
         `#!/bin/sh
@@ -336,10 +334,8 @@ it.skipIf(process.platform === "win32")(
       await fs.unlink(versions[0]!);
       version();
       await fs.unlink(target);
-      // A forwarding fixture must not become the recovery target; remain bounded on base.
       await fs.writeFile(target, "#!/bin/sh\nexit 87\n", { mode: 0o755 });
       await fs.symlink(versions[1]!, path.join(replacementBin, "git"));
-      // Move the bound path away so recovery validates the remaining PATH entries.
       await fs.rename(stableBin, `${stableBin}-retired`);
       env.PATH = `${path.dirname(shim)}:${stableBin}-retired:${replacementBin}`;
       version();

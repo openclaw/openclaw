@@ -32,8 +32,6 @@ async function fetchDocsSearch(query: string, signal?: AbortSignal): Promise<Doc
       signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
     });
     if (!response.ok) {
-      // A retained capture clone can keep cancellation pending until peer EOF.
-      // Request cancellation, then let this request owner abort transport in finally.
       void response.body?.cancel().catch(() => undefined);
       throw new Error(`HTTP ${response.status}`);
     }

@@ -32,7 +32,6 @@ export function collectSlackMentionIds(text: string | null | undefined, regex: R
 
 export async function isSlackSubteamMentionForBot(params: {
   client: WebClient;
-  /** Stable listener identity; lookup clients are operation-local. */
   cacheOwner?: WebClient;
   text?: string | null;
   botUserId?: string | null;
@@ -96,8 +95,6 @@ export async function isSlackSubteamMentionForBot(params: {
     } catch (err) {
       signal?.throwIfAborted();
       if (err instanceof WebAPIRateLimitedError) {
-        // Preserve the message for durable ingress retry without sleeping on
-        // Bolt's authorization queue or probing again before Slack permits it.
         rateLimitedUntil.set(
           teamKey,
           Math.max(

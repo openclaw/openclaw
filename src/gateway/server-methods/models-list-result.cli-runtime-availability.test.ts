@@ -358,7 +358,6 @@ it.each([
       const profileId = "anthropic:configured";
       const raw = `${testCase.alias ? "primary-alias" : opus}@${profileId}`;
       const cfg: OpenClawConfig = {
-        // A pin bypasses automatic account order; unpinned rows retain saved-subscription selection.
         auth: { order: testCase.sibling || testCase.unpinned ? undefined : { anthropic: [] } },
         agents: {
           defaults: { model: { primary: raw } },

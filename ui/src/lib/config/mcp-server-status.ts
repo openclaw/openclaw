@@ -46,19 +46,12 @@ export function mcpServerDiagnostic(result: ToolsEffectiveResult | null, serverN
 }
 
 export type McpServerRuntime =
-  /** Nothing to report: the read is pending, unavailable, or the session is unknown. */
   | { kind: "unknown"; tools: McpToolEntry[] }
-  /** Connections open on first use, so a quiet server is not a failing one. */
   | { kind: "pending"; tools: McpToolEntry[] }
   | { kind: "connected"; tools: McpToolEntry[] }
-  /** The session's catalog is current and this server contributed nothing to it. */
   | { kind: "no-tools"; tools: McpToolEntry[] }
   | { kind: "failing"; tools: McpToolEntry[]; message: string };
 
-/**
- * Project one server's state from a session's effective tools. This read never
- * opens a connection: it reports what the session's runtime already knows.
- */
 function resolveMcpServerRuntime(
   result: ToolsEffectiveResult | null,
   serverName: string,
@@ -77,13 +70,11 @@ function resolveMcpServerRuntime(
   return { kind: mcpDiscoveryNotice(result, serverName) ? "pending" : "no-tools", tools };
 }
 
-/** One read of the session's tools, with each server's saved config at that moment. */
 export type McpToolsRead = {
   result: ToolsEffectiveResult;
   servers: Readonly<Record<string, unknown>>;
 };
 
-/** The read says nothing about a server saved differently since, so that server has no status. */
 export function resolveReadMcpServerRuntime(
   read: McpToolsRead | null,
   serverName: string,

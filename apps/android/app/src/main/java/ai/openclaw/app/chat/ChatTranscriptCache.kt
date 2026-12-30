@@ -56,6 +56,7 @@ private data class CachedMessagePayload(
   val turnBoundary: Boolean = false,
   val phase: String? = null,
   val isError: Boolean = false,
+  val interrupted: Boolean = false,
 )
 
 /**
@@ -378,6 +379,7 @@ class RoomChatTranscriptCache internal constructor(
         turnBoundary = payload.turnBoundary,
         phase = payload.phase,
         isError = payload.isError,
+        interrupted = payload.interrupted,
       )
     }
   }
@@ -432,6 +434,8 @@ class RoomChatTranscriptCache internal constructor(
     // even though their short-lived download capability must be reacquired after reconnecting.
     val rows =
       messages
+        .asReversed()
+        .asSequence()
         .mapNotNull { message ->
           val role = normalizeVisibleChatMessageRole(message.role) ?: return@mapNotNull null
           val content =
@@ -494,9 +498,12 @@ class RoomChatTranscriptCache internal constructor(
               turnBoundary = message.turnBoundary,
               phase = message.phase,
               isError = message.isError,
+              interrupted = message.interrupted,
             )
           Triple(message, role, payload)
-        }.takeLast(MAX_CACHED_MESSAGES_PER_SESSION)
+        }.take(MAX_CACHED_MESSAGES_PER_SESSION)
+        .toList()
+        .asReversed()
         .mapIndexed { index, (message, role, payload) ->
           CachedMessageEntity(
             gatewayId = gateway,

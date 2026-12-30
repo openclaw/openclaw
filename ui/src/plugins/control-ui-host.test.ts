@@ -646,6 +646,7 @@ it("adapts dock operations, publishes snapshots, and retires activation and view
     get openSessionKey() {
       return session?.key ?? null;
     },
+    openHomePage: vi.fn(),
   };
   const detach = dock.attach(panel);
   const fixture = createRosterHost(vi.fn(), dock);
@@ -664,6 +665,13 @@ it("adapts dock operations, publishes snapshots, and retires activation and view
     detach();
   });
   expect(first.host.dock?.openSessionKey).toBeNull();
+  vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  first.host.sessions.open({ sessionKey: params.sessionKey, agentId: params.agentId });
+  expect(first.host.dock?.openSessionKey).toBe(params.sessionKey);
+  first.host.dock?.close();
   first.host.dock?.openSession(params);
   expect(panel.openSession).toHaveBeenCalledWith(params, expect.any(AbortController));
   expect(notified).toHaveLastReturnedWith(params.sessionKey);

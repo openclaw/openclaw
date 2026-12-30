@@ -28,7 +28,12 @@ export function mobileNavLayoutMediaQuery(): string {
   if (isNativeWebChromeHost()) {
     return `(max-width: ${NATIVE_WEB_CHROME_MOBILE_NAV_MAX_WIDTH}px)`;
   }
-  return `(max-width: ${MOBILE_NAV_MAX_WIDTH}px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)`;
+  return [
+    "(max-width: 768px)",
+    `(max-width: ${MOBILE_NAV_MAX_WIDTH}px) and (orientation: portrait)`,
+    `(max-width: ${MOBILE_NAV_MAX_WIDTH}px) and (not (pointer: coarse))`,
+    "(max-width: 932px) and (max-height: 500px) and (orientation: landscape)",
+  ].join(", ");
 }
 
 export function isMobileNavLayout(): boolean {
@@ -58,7 +63,6 @@ export function observeNavigationLayout(change: (mobile: boolean) => void) {
 function usesChatHeader(routeId: RouteId): boolean {
   return (
     isSessionRouteId(routeId) ||
-    // The draft wears chat's header on phones, so opening a session moves nothing.
     (routeId === "new-session" &&
       !isNativeEmbedHost() &&
       globalThis.matchMedia(FLOATING_HEADER_MEDIA_QUERY).matches)
@@ -78,10 +82,6 @@ export function shouldMergeChatChrome(params: {
   );
 }
 
-/**
- * Phone pages float their header over the content. Wider drawer layouts and
- * every native host keep the topbar row.
- */
 export function shouldFloatShellHeader(params: {
   mobileNavLayout: boolean;
   onboarding: boolean;

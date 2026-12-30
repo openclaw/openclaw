@@ -151,10 +151,7 @@ extension OnboardingView {
             }
         }
         .sheet(isPresented: self.$showBrowserGateway) {
-            GatewayProfileEditor { profile in
-                self.savedBrowserGatewayName = profile.name
-                self.currentPage = self.pageOrder.firstIndex(of: self.readyPageIndex) ?? 0
-            }
+            GatewayProfileEditor(onSaved: self.didSaveBrowserGateway)
         }
         .sheet(isPresented: self.$showConnectionEditor) {
             PrimaryGatewayConnectionEditor(state: self.state, onSave: self.didSaveRemoteConnection)
@@ -169,6 +166,15 @@ extension OnboardingView {
         .onChange(of: state.remoteUrl) { _, _ in self.retireGatewayStateForRemoteEndpointEdit() }
         .onChange(of: state.remoteToken) { _, _ in self.retireGatewayStateForRemoteEndpointEdit() }
         .onChange(of: state.remoteIdentity) { _, _ in self.retireGatewayStateForRemoteEndpointEdit() }
+    }
+
+    func didSaveBrowserGateway(_ profile: MacGatewayProfile) {
+        self.savedBrowserGatewayName = profile.name
+        if self.state.connectionMode == .unconfigured {
+            AppDefaults.standard.set(self.state.connectionMode.rawValue, forKey: connectionModeKey)
+        }
+        OnboardingController.markComplete()
+        self.currentPage = self.pageOrder.firstIndex(of: self.readyPageIndex) ?? 0
     }
 
     func reachabilityPage() -> some View {

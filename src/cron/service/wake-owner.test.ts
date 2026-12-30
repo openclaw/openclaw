@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { SessionEventTarget } from "../../auto-reply/reply/session-event-contract.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
@@ -29,12 +30,8 @@ const mainJob = () =>
 it.each(["occurrence revalidation", "session custody"] as const)(
   "cancels during %s",
   async (stage) => {
-    const entered = createDeferred();
-    const release = createDeferred();
-    const hold = async () => {
-      entered.resolve();
-      await release.promise;
-    };
+    const enteredGate = createEnteredGate();
+    const hold = enteredGate.wait;
     const runSessionEvent = vi.fn<RunSessionEvent>(async (request) => {
       if (stage === "session custody") {
         await hold();
@@ -48,9 +45,9 @@ it.each(["occurrence revalidation", "session custody"] as const)(
       migrationPending: false,
       ...(stage === "occurrence revalidation" ? { assertRunCurrent: hold } : {}),
     });
-    await awaitGateBeforeSettlement(entered.promise, pending, `Scheduled turn skipped ${stage}`);
+    await enteredGate.waitForEntry(pending, `Scheduled turn skipped ${stage}`);
     controller.abort(new Error("occurrence cancelled"));
-    release.resolve();
+    enteredGate.release();
     if (stage === "session custody") {
       await expect(pending).rejects.toThrow("occurrence cancelled");
       expect(runSessionEvent).toHaveBeenCalledOnce();
@@ -222,7 +219,7 @@ it("records a visible script error when the original destination cannot be captu
 
 it("does not admit a script follow-up cancelled while resolving its origin route", async () => {
   const { state, execute } = scriptFixture("now");
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   const controller = new AbortController();
   state.deps.resolveOriginDeliveryContext = async () => {
@@ -232,11 +229,7 @@ it("does not admit a script follow-up cancelled while resolving its origin route
   };
   const pending = execute(controller.signal);
   try {
-    await awaitGateBeforeSettlement(
-      entered.promise,
-      pending,
-      "Script follow-up skipped route resolution",
-    );
+    await entered.waitBefore(pending, "Script follow-up skipped route resolution");
     controller.abort(new Error("script occurrence cancelled"));
     release.resolve();
     await expect(pending).rejects.toThrow("script occurrence cancelled");

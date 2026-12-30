@@ -1,4 +1,3 @@
-// Telegram plugin module implements bot.create telegram bot harness behavior.
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -246,9 +245,6 @@ vi.doMock("./sent-message-cache.js", () => ({
   recordSentMessage: vi.fn(),
 }));
 
-// All spy variables used inside vi.mock("grammy", ...) must be created via
-// vi.hoisted() so they are available when the hoisted factory runs, regardless
-// of module evaluation order across different test files.
 const grammySpies = vi.hoisted(() => ({
   useSpy: vi.fn() as MockFn<(arg: unknown) => void>,
   middlewareUseSpy: vi.fn(),
@@ -310,7 +306,6 @@ function getRichMessageText(params: RichMessageParams): string {
     return "";
   }
   if (rich.blocks) {
-    // Test harness only needs a readable plain-ish projection for assertions.
     return rich.blocks
       .map((block) => {
         if (typeof block.text === "string") {
@@ -459,7 +454,6 @@ vi.mock("./bot/delivery.js", async (importOriginal) => {
 
 vi.mock("openclaw/plugin-sdk/channel-outbound", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-outbound")>()),
-  // This harness proves the direct-delivery fallback, not durable owner admission.
   deliverStructuredInboundReplyWithMessageSendContext: async () => ({
     status: "unsupported",
     reason: "missing_outbound_handler",

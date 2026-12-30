@@ -33,7 +33,6 @@ async function runFixture(input: unknown, channel?: WorkerTaskChannel) {
     counters = new Int32Array(input.counters);
     Atomics.add(counters, 0, 1);
   }
-  // Publish dispatch before a notification can trigger host-side cancellation.
   for (let index = 0; index < Number(input.notifications ?? 0); index++) {
     channel?.notify({ label: input.label, index });
   }

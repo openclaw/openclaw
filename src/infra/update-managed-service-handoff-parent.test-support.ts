@@ -69,8 +69,6 @@ ${source}
     );
   }
   if (params.options?.expireParentWhileStopPending) {
-    // Advance only the helper after native dispatch; the stop subprocess keeps real time.
-    // Observe close before failure handling as well as terminal cleanup, which may be slower.
     await preload(
       "parent-expiry",
       `

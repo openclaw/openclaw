@@ -368,7 +368,6 @@ it("serves bounded image renditions over HTTP with alpha, orientation, and exact
     expect(original.response.headers.get("content-type")).toBe("image/png");
     expect(original.bytes).toEqual(source);
 
-    // Dense opaque images can trade JPEG quality for detail at the requested width.
     const denseUrl = grantImage(createNoisyPngBuffer(1600, 800));
     const dense = await fetchImage(denseUrl + "?variant=thumbnail&width=480");
     expect(dense.response.status).toBe(200);
@@ -509,7 +508,6 @@ it("backpressures HTTP streams across URL expiry and closes their source on brow
     }),
   });
   const server = await listen(client, (res) => {
-    // Hold the real socket's writes: the source must wait for drain, not collect the file.
     res.cork();
     started.resolve(res);
   });

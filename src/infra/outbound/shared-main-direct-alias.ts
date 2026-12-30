@@ -4,7 +4,6 @@ import { normalizeRouteBindingChannelId } from "../../routing/binding-scope.js";
 import { buildAgentMainSessionKey } from "../../routing/session-key.js";
 import type { OutboundSessionRoute } from "./outbound-session.js";
 
-/** A direct alias identifies Home only when no account on the channel can isolate DMs. */
 export function isSharedMainDirectAlias(params: {
   cfg: OpenClawConfig;
   agentId: string;

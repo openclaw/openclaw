@@ -32,7 +32,6 @@ const recovery =
 export function getPostgresPhysicalFacts(db: EngineConnection, options?: { refresh?: boolean }) {
   if (isPostgresSqlConnection(db) && db.isTransaction && !options?.refresh) {
     const snapshot = postgresReadSnapshots.get(db);
-    // Shared-state readers retain their live admission, deadline, and cancellation checks.
     if (snapshot?.schema.store === "agent") {
       return db.isOpen && db.anchor.isOpen ? snapshot.schema : undefined;
     }
@@ -40,12 +39,10 @@ export function getPostgresPhysicalFacts(db: EngineConnection, options?: { refre
   return getSqliteDatabaseAdmission(db, admissionKey, options);
 }
 
-/** Operator projections consume admission evidence without opening or probing a store. */
 export function getPostgresPhysicalFactsForPath(path: string) {
   return getOrLoadSqliteDatabaseAdmissionForPath(path, admissionKey, () => undefined);
 }
 
-/** Retain PostgreSQL admission facts on its admitted connection. */
 export function admitPostgresPhysicalFacts(params: {
   db: PostgresSqlConnection;
   namespace: string;
@@ -82,7 +79,6 @@ export function admitPostgresPhysicalFacts(params: {
     if (params.requireSealedSchema) {
       const schema = params.schema;
       const admitted = getAdmittedPostgresSchema(params.db);
-      // Dynamic extensions belong to the installed schema, not the caller's base definition.
       if (
         !schema ||
         !retained.schemaHash ||

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { removeInternalSessionEffectsSession } from "../agents/internal-session-effects.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -556,6 +557,117 @@ it("projects committed usage after startup preparation without borrowing its exp
     } finally {
       releaseRefresh.resolve();
       await Promise.allSettled(outcomes);
+      await lifetime.stop();
+    }
+  });
+});
+
+it("skips a full usage scan for internal cleanup unless a visible chat inherits history", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = mainConfig();
+    setRuntimeConfigSnapshot(config);
+    const storePath = resolveSessionStorePathForScope({ agentId: "main" }, config);
+    const hidden = seedUsage("temporary", "main", "internal-session-effects:temporary");
+    const retained = seedUsage("retained", "main", "internal-session-effects:retained");
+    const visible = seedUsage("visible");
+    await appendUsage(hidden, timestamp, 100);
+    await appendUsage(retained, timestamp, 20);
+    await appendUsage(visible, timestamp, 10);
+    replaceSessionEntrySync(visible, {
+      sessionId: visible.sessionId,
+      previousSessionId: retained.sessionId,
+      updatedAt: timestamp,
+    });
+    const requested = vi.spyOn(cacheRuntime, "requestCostUsageCacheRefresh");
+    let updated = createDeferred();
+    sessionCostUsageNotifications.onUpdated = () => updated.resolve();
+    const publishedTokens = async () => {
+      await withinTest(updated.promise, signal);
+      updated = createDeferred();
+      const summary = await cacheRuntime.loadCostUsageSummaryFromCache({
+        ...costWindow(config),
+        agentId: "main",
+        requestRefresh: false,
+      });
+      return summary.totals.totalTokens;
+    };
+    const lifetime = startProjection(config);
+    try {
+      expect(await publishedTokens()).toBe(10);
+      requested.mockClear();
+      await removeInternalSessionEffectsSession({ ...hidden, storePath });
+      expect(await readSessionEntryInWorker(hidden)).toBeUndefined();
+      expect.soft(requested).not.toHaveBeenCalled();
+      await removeInternalSessionEffectsSession({ ...retained, storePath });
+      expect(await publishedTokens()).toBe(30);
+      await removeUsage(visible, config, await readSessionEntryInWorker(visible), true);
+      expect(await publishedTokens()).toBe(0);
+      let published = false;
+      sessionCostUsageNotifications.onUpdated = () => {
+        published = true;
+      };
+      await aggregation.refreshCostUsageCacheForAgent({ config, agentId: "main" });
+      expect(published).toBe(false);
+    } finally {
+      await lifetime.stop();
+    }
+  });
+});
+
+it("publishes a removal held by lean startup only for the removed chat's agent", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = { agents: { ownership: "explicit" as const, entries: { main: {}, alpha: {} } } };
+    setRuntimeConfigSnapshot(config);
+    const requested = vi
+      .spyOn(cacheRuntime, "requestCostUsageCacheRefresh")
+      .mockImplementation(() => {});
+    const gate = createDeferred<boolean>();
+    const lifetime = startSessionCostUsageProjectionLifetime({
+      getConfig: () => config,
+      warn: vi.fn(),
+      canStartBackfill: gate.promise,
+    });
+    try {
+      sessionChanges.emit({
+        sessionKey: "agent:main:purged",
+        agentId: "main",
+        facts: { kind: "removed" },
+      });
+      expect(requested).not.toHaveBeenCalled();
+      gate.resolve(true);
+      await vi.waitFor(() => expect(requested).toHaveBeenCalledTimes(2));
+      expect(
+        Object.fromEntries(
+          requested.mock.calls.map(([request]) => [request.agentId, request.publish === true]),
+        ),
+      ).toEqual({ main: true, alpha: false });
+    } finally {
+      await lifetime.stop();
+    }
+  });
+});
+
+it("queues usage for visible transcript updates only", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = mainConfig();
+    const visible = seedUsage("visible-usage");
+    const internal = seedUsage("hidden-usage", "main", "internal-session-effects:run");
+    const requested = vi
+      .spyOn(cacheRuntime, "requestCostUsageCacheRefresh")
+      .mockImplementation(() => {});
+    const lifetime = startProjection(config);
+    try {
+      await appendUsage(visible, timestamp, 10);
+      await appendUsage(internal, timestamp, 100);
+      expect(requested.mock.calls.flatMap(([request]) => request.sessionFiles ?? [])).toEqual([
+        formatSqliteSessionFileMarker({
+          ...visible,
+          storePath: resolveSessionStorePathForScope(visible, config),
+        }),
+      ]);
+    } finally {
       await lifetime.stop();
     }
   });

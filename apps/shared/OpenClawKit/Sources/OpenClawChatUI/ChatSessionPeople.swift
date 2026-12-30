@@ -3,7 +3,7 @@ import OpenClawKit
 import OpenClawProtocol
 
 /// What one person may do in a chat (ui/src/i18n/locales/en-chat-session-sharing.ts).
-public enum OpenClawChatSessionAccess: String, Sendable, Equatable {
+public enum OpenClawChatSessionAccess: String, Codable, Sendable, Equatable {
     case owner, send, suggest, read
 
     public var label: String {

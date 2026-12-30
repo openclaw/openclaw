@@ -85,7 +85,6 @@ async function expectDesktopObservationCountStable(
   count: number,
 ) {
   expect(await gateway.getRequests("desktop.observe")).toHaveLength(count);
-  // Observe every 50 ms across the full negative window, including due browser timers.
   for (let elapsed = 0; elapsed < 500; elapsed += 50) {
     await page.clock.runFor(50);
     expect(await gateway.getRequests("desktop.observe")).toHaveLength(count);
@@ -181,7 +180,6 @@ suite.define(() => {
         const desktopBox = await pane(page).locator(".desktop-surface").boundingBox();
         expect(desktopBox!.width).toBeLessThanOrEqual(width);
         if (width === 390) {
-          // Mobile discovery opens the panel dock while retaining Chat above it.
           expect(chatBox!.height).toBeGreaterThan(100);
           await pane(page).locator('.chat-mobile-host[data-mode="dock"]').waitFor();
           expect(desktopBox!.width).toBeGreaterThan(width - 32);
@@ -264,7 +262,6 @@ suite.define(() => {
           expect(
             await pane(page).locator(".agent-chat__composer-combobox textarea").isVisible(),
           ).toBe(true);
-          // Retirement is not a user dismissal: a confirmed recovered resource may reappear.
           await gateway.setMethodResponse("environments.status", environment);
           await gateway.emitGatewayEvent("node.runnerInventory.changed", {
             nodeId: "worker-desktop",
@@ -295,7 +292,6 @@ suite.define(() => {
           expect(await desktopTab(page).count()).toBe(0);
           expect(await gateway.getRequests("desktop.observe")).toHaveLength(0);
 
-          // A secondary attachment does not move the chat or automatically reopen its panel.
           const attached = { ...environment, id: "chat-preview" };
           await gateway.setMethodResponse("environments.session.status", {
             cases: [
@@ -332,7 +328,6 @@ suite.define(() => {
             nodeId: "worker-desktop",
           });
           expect(await desktopTab(page).isVisible()).toBe(false);
-          // Closing the sheet is temporary; closing its Desktop tab dismisses discovery.
           await selectChatLayoutAction(pane(page), "Side panel");
           await desktopTab(page).waitFor();
           await pane(page).getByRole("button", { name: "Close Desktop", exact: true }).click();
@@ -498,6 +493,12 @@ suite.define(() => {
             url: "https://example.com",
             title: "Existing session browser",
           };
+          const loginStatus = {
+            method: "GET",
+            path: "/login",
+            query: { card: true },
+            tabScope: { sessionKey: key },
+          };
           const gateway = await installMockGateway(page, {
             sessionKey: key,
             featureMethods,
@@ -517,6 +518,7 @@ suite.define(() => {
               "sessions.list": list(false),
               "browser.request": {
                 cases: [
+                  { match: loginStatus, response: { login: null } },
                   {
                     match: {
                       path: "/tabs",
@@ -564,7 +566,10 @@ suite.define(() => {
           const panel = pane(page).locator("openclaw-browser-panel[embedded]");
           expect(await pane(page).locator("openclaw-browser-tab-card").count()).toBe(0);
           expect(await panel.count()).toBe(0);
-          expect(await gateway.getRequests("browser.request")).toHaveLength(0);
+          await gateway.waitForRequest("browser.request", { match: loginStatus });
+          expect(
+            (await gateway.getRequests("browser.request")).map((request) => request.params),
+          ).toEqual([loginStatus]);
           expect(
             await pane(page).locator(".agent-chat__composer-combobox textarea").isVisible(),
           ).toBe(true);
@@ -572,6 +577,10 @@ suite.define(() => {
           await ready(page);
           expect(await pane(page).locator("openclaw-browser-tab-card").count()).toBe(0);
           expect(await panel.count()).toBe(0);
+          await gateway.waitForRequest("browser.request", { match: loginStatus });
+          expect(
+            (await gateway.getRequests("browser.request")).map((request) => request.params),
+          ).toEqual([loginStatus]);
           await openChatSidePanelType(pane(page), "Browser");
           await panel.locator(".bp-shot").waitFor();
           expect(await panel.count()).toBe(1);
@@ -584,7 +593,6 @@ suite.define(() => {
               query: { profile: "session-profile" },
             });
           }
-          // Opening the panel must not start a browser or create tabs.
           const browserRequests = await gateway.getRequests("browser.request");
           expect(
             browserRequests.some((request) =>

@@ -1,5 +1,3 @@
-// Doctor cron storage repair mechanics for quarantine, payloads, and Codex refs.
-
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalString,
@@ -361,7 +359,6 @@ export async function repairLegacyCronStoreWithoutPrompt(params: {
   };
 }
 
-/** One-shot Doctor import; runtime continues to consume only canonical SQLite rows. */
 export async function migrateRetiredCronState(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -434,7 +431,6 @@ export async function migrateRetiredCronState(params: {
   return result;
 }
 
-/** Read legacy Codex cron targets without changing either cron storage or config. */
 export async function collectCronCodexRuntimePolicyTargetsReadOnly(params: {
   cfg: OpenClawConfig;
 }): Promise<{ targets: CronCodexRuntimePolicyTarget[]; warnings: string[] }> {
@@ -458,18 +454,9 @@ export async function collectCronCodexRuntimePolicyTargetsReadOnly(params: {
   }
 }
 
-/**
- * Read-only: whether Doctor's config preflight has cron work. Decides, from the same
- * configs the preflight passes, the partition selection, what
- * {@link repairLegacyCronStoreWithoutPrompt} imports, archives or repairs, and the Codex
- * runtime policy targets its config repair consumes.
- */
 export async function checkDoctorPreflightCronPending(params: {
-  /** The authored config the partition selection is read from. */
   selectionConfig: OpenClawConfig;
-  /** The legacy store repair's config (retained cron locators restored). */
   repairConfig: OpenClawConfig;
-  /** The config the Codex runtime policy scan reads. */
   migrationConfig: OpenClawConfig;
   env: NodeJS.ProcessEnv;
 }): Promise<DoctorMaintenancePending> {
@@ -495,7 +482,6 @@ export async function checkDoctorPreflightCronPending(params: {
   return codex.targets.length > 0 ? "work" : "none";
 }
 
-/** Commit Codex cron refs only after their model-scoped config policy is durable. */
 type CronCodexModelRefsAfterConfigWriteParams = {
   cfg: OpenClawConfig;
   migrateCodexModelRefs: boolean;
@@ -506,12 +492,10 @@ type CronCodexModelRefsAfterConfigWriteParams = {
   repairRetiredModelRefs?: boolean;
 };
 
-/** Read-only: whether `repairCronCodexModelRefsAfterConfigWrite` would rewrite cron rows. */
 export async function hasCronCodexModelRefsAfterConfigWriteWork(
   params: CronCodexModelRefsAfterConfigWriteParams,
 ): Promise<boolean> {
   if (!params.migrateCodexModelRefs && !params.repairRetiredModelRefs) {
-    // The auth-profile-only rewrite is cheap and rare; any remapping counts as work.
     return Boolean(params.authProfileIdMap?.size);
   }
   const state = await loadLegacyCronRepairState({ cfg: params.cfg, readOnly: true });
@@ -573,7 +557,6 @@ export async function repairCronCodexModelRefsAfterConfigWrite(
   }
 }
 
-/** Freeze old alias identities before config retargeting, using the optimistic cron writer. */
 export async function canonicalizeCronModelReplacementAliases(params: {
   cfg: OpenClawConfig;
   modelReplacements: readonly import("../shared/model-replacement.js").DoctorModelReplacement[];

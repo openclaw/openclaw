@@ -37,7 +37,7 @@ export function forwardChatWheelToTranscript(
     if (
       /^(auto|scroll)$/.test(style.overflowY) &&
       ((target.scrollHeight > target.clientHeight &&
-        (!target.closest(".chat-footer__context") || contextCanScroll)) ||
+        (!target.matches(".chat-footer__context") || contextCanScroll)) ||
         style.overscrollBehaviorY === "contain" ||
         style.overscrollBehaviorY === "none")
     ) {
@@ -45,12 +45,11 @@ export function forwardChatWheelToTranscript(
     }
   }
 
-  // Deliver intent to the existing history and reader-takeover owners before
-  // moving: setting scrollTop alone leaves queued follow/reveal work active.
   const forwarded = new WheelEvent("wheel", {
     deltaX: event.deltaX,
     deltaY: event.deltaY,
     deltaMode: event.deltaMode,
+    buttons: event.buttons,
     cancelable: true,
   });
   if (!transcript.dispatchEvent(forwarded)) {
@@ -82,7 +81,6 @@ export function isTranscriptScrollWheel(event: WheelEvent, transcript: HTMLEleme
   return scrollReachesTranscript(event, transcript, event.deltaY);
 }
 
-/** Native scroll intent belongs to the transcript only after nested scrollports yield. */
 function scrollReachesTranscript(event: Event, transcript: HTMLElement, deltaY: number): boolean {
   for (const target of event.composedPath()) {
     if (target === transcript) {
@@ -122,24 +120,16 @@ export function isTranscriptScrollKey(event: KeyboardEvent, transcript: HTMLElem
   const editingKey = event.key === " " || event.key === "ArrowUp" || event.key === "ArrowDown";
   const pagingKey = !editingKey && !event.shiftKey && !event.altKey && !event.metaKey;
   const applePlatform = isApplePlatform();
-  // macOS forwards plain paging to scrolling; native caret/selection bindings
-  // must not interrupt restoration. Single-line PageUp/Down also bubble elsewhere.
   const nativePaging = pagingKey && !event.ctrlKey && applePlatform;
   const upward = isUpwardScrollKey(event);
   let editabilityResolved = false;
-  // Inspect the composed path so native controls inside shadow roots keep
-  // their navigation keys without cancelling transcript restoration or follow.
   for (const target of event.composedPath()) {
-    // Solid's delegated handlers can leave currentTarget naming a nested node.
-    // The transcript owner supplies the native scroll boundary explicitly.
     if (target === transcript) {
       break;
     }
     if (!(target instanceof HTMLElement)) {
       continue;
     }
-    // Native media handles playback, volume, and seeking without preventDefault;
-    // only PageUp/Down on the host yield to transcript scrolling.
     if (target instanceof HTMLMediaElement && target.controls && !event.key.startsWith("Page")) {
       return false;
     }
@@ -179,8 +169,6 @@ export function isTranscriptScrollKey(event: KeyboardEvent, transcript: HTMLElem
     if (event.key === " " && target.matches("button, summary")) {
       return false;
     }
-    // Native paging chains at a nested edge only when overscroll permits it.
-    // Contained keys must not cancel transcript restoration or following.
     const style = getComputedStyle(target);
     if (
       /^(auto|scroll)$/.test(style.overflowY) &&
@@ -209,8 +197,10 @@ export class TranscriptHistoryInput {
     let upward =
       (event instanceof WheelEvent &&
         event.deltaY < 0 &&
+        (event.buttons & 1) === 0 &&
         isTranscriptScrollWheel(event, transcript)) ||
       (event instanceof KeyboardEvent &&
+        (!event.shiftKey || event.key === " ") &&
         isUpwardScrollKey(event) &&
         isTranscriptScrollKey(event, transcript));
     if (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) {

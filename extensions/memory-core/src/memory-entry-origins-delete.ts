@@ -12,7 +12,6 @@ type OriginDatabase = {
   memory_entry_origins: { entry_key: string; agent_id: string; session_id: string };
 };
 
-/** Forget retains its supplied connection and original transaction boundary. */
 export function deleteMemoryEntryOriginsInDatabase(
   db: EngineConnection,
   params: MemoryOriginDeletion,

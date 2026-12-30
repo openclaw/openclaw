@@ -17,7 +17,6 @@ import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { captureRequesterFollowupContinuationCaller } from "../requester-cron-authority.js";
 import { loadRequesterSessionEntry } from "./subagent-announce-delivery.runtime.js";
 
-/** Reserves one followup source against the durable registry row that owns it. */
 export async function reserveSubagentControllerSource(
   entry: SubagentRunRecord,
   reservationId: string,
@@ -27,6 +26,8 @@ export async function reserveSubagentControllerSource(
     replaceInactiveTarget?: boolean;
     requester?: Awaited<ReturnType<typeof loadRequesterSessionEntry>>;
     signal?: AbortSignal;
+    isOwed?: () => boolean;
+    pendingHolds?: () => Promise<void>[];
   } = {},
 ): Promise<SessionControllerInput | undefined> {
   const requester =
@@ -45,8 +46,6 @@ export async function reserveSubagentControllerSource(
     incarnation: requester.entry.sessionId,
   });
   return withPluginRuntimeGatewayContextResolver(getGatewayContextResolver(entry), async () => {
-    // The completion's agent request waits for restart recovery. Taking its FIFO slot
-    // first would leave the recovery turn waiting behind that same completion.
     const preparation = waitForAgentInputAdmission(agentId, {
       cfg: requester.cfg,
       sessionKey: canonicalKey,
@@ -56,6 +55,13 @@ export async function reserveSubagentControllerSource(
     if (preparation) {
       await preparation;
       options.signal?.throwIfAborted();
+    }
+    for (let holds = options.pendingHolds?.(); holds?.length; holds = options.pendingHolds?.()) {
+      await Promise.all(holds);
+      options.signal?.throwIfAborted();
+    }
+    if (options.isOwed?.() === false) {
+      return undefined;
     }
     return reserveSessionControllerSource(canonicalKey, {
       reservationId,

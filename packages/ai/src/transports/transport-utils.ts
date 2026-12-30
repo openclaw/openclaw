@@ -1,5 +1,5 @@
 import type { Model, ModelRequestHeaders } from "@openclaw/llm-core";
-import { consumeResponseBytes } from "@openclaw/normalization-core";
+import { consumeResponseBytes, decodeTextPrefix } from "@openclaw/normalization-core";
 import { raceWithTimeout } from "../../../retry/src/index.js";
 import { getAiTransportHost } from "../host.js";
 export { redactIdentifier, sha256Hex } from "@openclaw/normalization-core/node-crypto";
@@ -10,7 +10,6 @@ export { parsePositiveInteger } from "./positive-integer.js";
 export const MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE =
   "OpenClaw transport error: malformed_streaming_fragment";
 
-/** Keep provider payloads out of parse errors without replacing unrelated failures. */
 export function streamFragmentError(
   cause: unknown,
   ErrorType: new (message: string, options: { cause: SyntaxError }) => Error = Error,
@@ -79,7 +78,6 @@ export async function readProviderErrorSnippet(
         }),
       onChunk: (chunk) => chunks.push(chunk),
       onLimit: () => {
-        // Capture tees must not delay the byte limit or timeout outcome.
         void reader.cancel().catch(() => undefined);
       },
     });
@@ -97,7 +95,7 @@ export async function readProviderErrorSnippet(
     merged.set(chunk, offset);
     offset += chunk.length;
   }
-  const text = new TextDecoder().decode(merged).trim();
+  const text = decodeTextPrefix(merged, { truncated }).trim();
   if (!text) {
     return undefined;
   }

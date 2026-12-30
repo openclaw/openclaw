@@ -7,8 +7,9 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers
 import { hydratePromptMediaMessages } from "../../agents/embedded-agent-runner/run/images.js";
 import { createHostSandboxFsBridge } from "../../agents/test-helpers/host-sandbox-fs-bridge.js";
 import { sanitizeChatHistoryMessages } from "../../gateway/chat-display-projection.sanitize.js";
-import { STAGED_INPUT_MAX_BYTES } from "../../media/staged-inputs.js";
+import { STAGED_INPUT_GITIGNORE, STAGED_INPUT_MAX_BYTES } from "../../media/staged-inputs.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.message.js";
+import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import {
   createSandboxMediaContexts,
   createSandboxWorkspacePreparation,
@@ -42,6 +43,21 @@ async function mediaFixture(home: string, sandbox = false) {
     workspaceDir: path.join(home, "workspace"),
   };
 }
+
+it("stages a local attachment without synchronous filesystem calls on the caller", () =>
+  withHome("staged-attachment-work-", async (home) => {
+    const fixture = await mediaFixture(home);
+    const staged = await (async () => {
+      using observer = observeMainThreadFs();
+      const result = await stageSandboxMedia(fixture);
+      expect(observer.calls()).toEqual({});
+      return result.staged.get(0)!;
+    })();
+    expect(await read(fixture.root, staged)).toBe("image");
+    expect(await read(fixture.root, path.join(path.dirname(staged), ".gitignore"))).toBe(
+      STAGED_INPUT_GITIGNORE,
+    );
+  }));
 
 it.each(["settled", "failed", "aborted"] as const)(
   "awaits attribution before staging: %s",

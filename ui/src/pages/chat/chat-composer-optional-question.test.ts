@@ -34,6 +34,9 @@ it.each(["draft", "focus"])(
     ];
     const read = async (collapsed: boolean | null) => {
       renderComposerInto(container, props);
+      if (collapsed !== null) {
+        await customElements.whenDefined("openclaw-chat-question-panel");
+      }
       return waitForSolid(() => {
         const panel = container.querySelector<ChatQuestionPanel>(
           "openclaw-chat-question-panel",

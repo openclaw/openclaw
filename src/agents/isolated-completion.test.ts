@@ -22,7 +22,6 @@ import {
 } from "./isolated-completion.test-support.js";
 import type * as RuntimeAuth from "./runtime-plan/prepare-auth.js";
 
-// The shared fixture must register mocks before other runtime modules load.
 const { createDeferred, awaitGateBeforeSettlement: waitForBarrier } =
   await import("../../test/helpers/promise.js");
 const { AsyncLocalStorage } = await import("node:async_hooks");
@@ -192,7 +191,6 @@ it.each([false, true])(
     });
 
     if (!auth) {
-      // Without the borrowed CLI owner, this request fails because it has no Anthropic API key.
       await expect(
         runIsolatedCompletion({ ...request, agentHarnessRuntimeOverride: undefined }),
       ).rejects.toThrow('No API key found for provider "anthropic"');

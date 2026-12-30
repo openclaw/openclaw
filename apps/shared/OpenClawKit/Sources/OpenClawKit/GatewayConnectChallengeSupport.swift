@@ -5,6 +5,16 @@ struct GatewayConnectChallenge: Sendable, Equatable {
     let nonce: String
     let issuedAtMs: Int64
 
+    private var supportsWindowSteps = false
+
+    func computerUse(_ descriptor: AnyCodable) -> AnyCodable {
+        guard !self.supportsWindowSteps,
+              var value = descriptor.dictionaryValue,
+              let actions = value["actions"]?.arrayValue else { return descriptor }
+        value["actions"] = AnyCodable(actions.filter { $0.stringValue != "run_steps" })
+        return AnyCodable(value)
+    }
+
     init(nonce: String, issuedAtMs: Int64) {
         self.nonce = nonce
         self.issuedAtMs = issuedAtMs
@@ -19,6 +29,9 @@ struct GatewayConnectChallenge: Sendable, Equatable {
               issuedAtMs >= 0
         else { return nil }
         self.init(nonce: trimmed, issuedAtMs: issuedAtMs)
+        self.supportsWindowSteps = payload?["capabilities"]?.arrayValue?.contains {
+            $0.stringValue == "computer-run-steps"
+        } == true
     }
 
     private static func integerMilliseconds(_ value: Any?) -> Int64? {

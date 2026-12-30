@@ -48,7 +48,6 @@ export function createMockOpenAiRequestLog() {
       return recorded;
     },
     findToolPlan(sessionId: string | undefined, callId: string) {
-      // Delta requests may carry only the result. A wait continues the call that produced it.
       let pendingCallId = callId;
       const plans = plansBySession.get(sessionId) ?? [];
       for (let index = plans.length - 1; index >= 0; index--) {
@@ -129,7 +128,6 @@ export function createMockOpenAiRequestLog() {
         },
       };
       const onAbort = () => current.finish(new Error("QA continuation hold aborted"));
-      // Cancellation can precede the scenario awaiting either promise.
       void current.reached.promise.catch(() => {});
       void current.resume.promise.catch(() => {});
       hold = current;

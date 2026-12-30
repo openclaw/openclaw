@@ -436,6 +436,19 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
+  fun branchChangePreservesPermanentSizeFailure() =
+    runTest {
+      val row = store.enqueueQueued("too large", nowMs = 10)
+      store.updateStatusIfAttempt(row.id, row.attemptVersion, ChatOutboxStatus.Failed, 0, OUTBOX_TOO_LARGE_ERROR)
+      store.confirmBranchChange("gateway-a", ChatOutboxScope("main", "main"), "leaf-new", OUTBOX_BRANCH_CHANGED_ERROR)
+
+      val reloaded = store.load("gateway-a").single()
+      assertEquals(OUTBOX_TOO_LARGE_ERROR, reloaded.lastError)
+      assertFalse(reloaded.canRetry)
+      assertEquals(0, store.requeueCurrent(reloaded, nowMs = 20))
+    }
+
+  @Test
   fun parkedAcceptedRetryMintsFreshIdentityButQueuedRetryKeepsIdentity() =
     runTest {
       val scope = ChatOutboxScope("main", "main")
@@ -966,7 +979,7 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
-  fun videoCommandsUseServerAttachmentCapWithoutRaisingOtherMediaCaps() =
+  fun videoCommandsUseFrameAttachmentCapWithoutRaisingOtherMediaCaps() =
     runTest {
       val aboveDefaultCap = ByteArray((OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES + 1L).toInt())
       val video =
@@ -981,10 +994,33 @@ class RoomChatCommandOutboxTest {
           nowMs = 11,
           attachments = listOf(payload(aboveDefaultCap, type = "file", mimeType = "application/pdf")),
         )
+      val oversizedVideo =
+        store.enqueueResult(
+          text = "too large for one WebSocket message",
+          nowMs = 12,
+          attachments = listOf(payload(ByteArray(13 * 1024 * 1024), type = "video", mimeType = "video/mp4")),
+        )
 
       assertTrue(video is ChatOutboxEnqueueResult.Queued)
       assertEquals(ChatOutboxEnqueueResult.AttachmentsTooLarge, document)
-      assertEquals(20L * 1024L * 1024L, OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES)
+      assertEquals(ChatOutboxEnqueueResult.AttachmentsTooLarge, oversizedVideo)
+    }
+
+  @Test
+  fun mixedAttachmentsShareTheVideoBudget() =
+    runTest {
+      val video = payload(ByteArray(8 * 1024 * 1024), type = "video", mimeType = "video/mp4")
+      val remaining = 12_386_304 - video.bytes.size
+
+      suspend fun enqueue(bytes: Int) =
+        store.enqueueResult(
+          text = "mixed budget",
+          nowMs = 10,
+          attachments = listOf(video, payload(ByteArray(bytes), type = "file", mimeType = "application/pdf")),
+        )
+
+      assertTrue(enqueue(remaining) is ChatOutboxEnqueueResult.Queued)
+      assertEquals(ChatOutboxEnqueueResult.AttachmentsTooLarge, enqueue(remaining + 1))
     }
 
   @Test

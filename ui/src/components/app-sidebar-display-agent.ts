@@ -8,7 +8,6 @@ import {
   parseAgentSessionKey,
 } from "../lib/sessions/session-key.ts";
 
-/** Show a provisional chat's owner without changing the selected-agent scope. */
 export function resolveSidebarDisplayAgent(input: {
   activeId: string;
   roster: NonNullable<ApplicationContext["agents"]["state"]["agentsList"]>["agents"];
@@ -25,7 +24,6 @@ export function resolveSidebarDisplayAgent(input: {
     creation &&
     areUiSessionKeysEquivalent(sessionKey, creation.creation.sessionKey) &&
     parseAgentSessionKey(sessionKey)?.agentId;
-  // Until admission, the displayed recipient belongs to the visible creation, not the selected scope.
   const sessionAgentId = creation && !creation.creation.admitted && creationAgentId;
   const id = sessionAgentId && normalizeAgentId(sessionAgentId);
   const provisional: GatewayAgentRow | undefined =
@@ -41,9 +39,6 @@ export function resolveSidebarDisplayAgent(input: {
   );
   const agent = provisional || findAgent(activeId);
   const identity = identities.get(provisional && id ? id : activeId) ?? null;
-  // A Template's catalog image stands in while its agent is created and set up, until the
-  // agent has an avatar of its own. The agent is first admitted without one, and a cached
-  // identity can still say so for a moment after the Template's identity is written.
   const avatarUrl =
     creation &&
     creationAgentId &&

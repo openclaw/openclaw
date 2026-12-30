@@ -1,12 +1,3 @@
-/**
- * Current-session projection ownership, with synthetic persisted entries and config revisions.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-row-projection-retention.ts \
- *   --output .local/projection/result.json --sessions 700 --batches 20
- * Repeat serially with 5000 sessions; --allocation is a separate instrumented pass.
- * All sessions are unarchived; --active counts sessions updated per batch, not running agents.
- * Heap deltas cover the process. Plain-data estimates exclude closures/native backing stores
- * and can truncate; neither metric is a dominator-retained size or a production extrapolation.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -218,7 +209,6 @@ await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }
       },
     });
     await waitForDiagnosticEventsDrained();
-    // A memory sample queues a second event; the drain waits only for its initial sequence.
     await waitForDiagnosticEventsDrained();
     const used = process.threadCpuUsage(cpu),
       elapsedMs = performance.now() - started;
@@ -308,7 +298,6 @@ await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }
       await inspector.post("Profiler.start");
     }
     if (diagnosticHeartbeats) {
-      // Advance only the monotonic clock, leaving real owner work and event delivery intact.
       const realNow = performance.now.bind(performance);
       let offset = 0;
       performance.now = () => realNow() + offset;

@@ -269,7 +269,6 @@ it("denies a slow tool call and consumes only its first late reply on the same s
   await expect(decision).resolves.toMatchObject({ blocked: true, disposition: "timed_out" });
   assertCurrent();
 
-  // A successful heartbeat proves the worker processed the preceding late allow.
   peer.once("message", (message) => {
     const pulse = JSON.parse(rawDataToString(message));
     reply(peer, pulse.id, { receivedAtMs: 1, status: "ok", ownerEpoch: 1 });
@@ -313,7 +312,6 @@ it("bounds unacknowledged observations while normal RPCs continue on the same so
   await expect(heartbeat()).resolves.toMatchObject({ ok: true });
   expect(frames).toHaveLength(8);
   expect(warning).toHaveBeenCalledOnce();
-  // A malformed observation ACK returns its slot and never closes the turn socket.
   reply(peer, frames[0]!, { recorded: false });
   await heartbeat();
   connection.rpc.sendModelObservation({ ...observation, stage: "succeeded" });
@@ -347,7 +345,6 @@ it("cancels only the dispatched admissions and keeps the socket available for la
     if (method === "worker.tool.admit.cancel") {
       cancelled.push(ids.get(params.requestId)!);
       reply(peer, id, { cancelled: true });
-      // The original request still gets a terminal reply, even if it raced cancellation.
       reply(peer, params.requestId, { outcome: "allow" });
     } else if (method === "worker.tool.admit") {
       calls.push(params.toolCallId);
@@ -381,7 +378,6 @@ it("cancels only the dispatched admissions and keeps the socket available for la
 
 it("does not send worker.tool.admit.cancel when connected to a v1-only Gateway", async () => {
   const { server, endpoint } = await listen();
-  // A v1-only Gateway echoes the worker's protocolFeatures but omits admitToolCallsInteractive.
   const admitted = new Promise<WebSocket>((resolve) => {
     server.once("connection", (socket) => {
       socket.once("message", (data) => {
@@ -756,14 +752,12 @@ describe("worker connection endpoint failures", () => {
       peerClosed = once(socket, "close").then(() => {});
       socket.once("message", (data) => {
         const frame = JSON.parse(rawDataToString(data)) as { id: string };
-        // Coalesce the invalid frame and hello to exercise already-buffered delivery.
         request.socket.cork();
         if (boundary === "late hello") {
           terminate();
         } else if (boundary === "invalid frame") {
           socket.send("{");
         }
-        // The real socket can deliver this in-flight hello before its close handshake ends.
         sendWorkerHello(socket, frame.id, FRAME_CONNECT_PARAMS.admission);
         request.socket.uncork();
       });
@@ -839,7 +833,6 @@ it("backs off repeatedly admitted but disconnected sockets within one retry budg
     kind: "reconnecting",
     attempt: 3,
   });
-  // The next backoff cannot outlive the remaining admission budget.
   await vi.advanceTimersByTimeAsync(350);
   await expect(connection.waitForExit()).resolves.toMatchObject({
     kind: "failed",
@@ -855,7 +848,6 @@ it("clears an unstable reconnect streak after a successful heartbeat", async () 
   const releaseHeartbeat = createDeferred();
   const connection = makeConnection({
     endpoint,
-    // The original budget expires before the readmitted socket's heartbeat.
     admissionDeadlineMs: 60_050,
     reconnectBackoff: { initialMs: 100, maxMs: 400, factor: 2, jitter: 0 },
     onHeartbeat: async () => {
@@ -981,6 +973,74 @@ describe("WorkerConnection inference callback isolation", () => {
       expect(observed).toEqual([1, 2]);
     },
   );
+});
+
+describe("worker turn steering frames", () => {
+  it("buffers this run's steering that arrives before the turn subscribes and delivers it in order", () => {
+    const dispatcher = createFrameDispatcher();
+    const socket = { readyState: WebSocket.OPEN, close: vi.fn() };
+    const steerFrame = (steerIdentity: string, runEpoch = 1) => ({
+      type: "event" as const,
+      event: "worker.turn.steer" as const,
+      payload: { runEpoch, runId: "run-1", steerIdentity, text: steerIdentity },
+    });
+    dispatcher.dispatchReadyFrame(steerFrame("early-1"), socket);
+    dispatcher.dispatchReadyFrame(steerFrame("other-epoch", 2), socket);
+    dispatcher.dispatchReadyFrame(steerFrame("early-2"), socket);
+    const seen: string[] = [];
+    const release = dispatcher.onTurnSteer(({ payload }) => seen.push(payload.steerIdentity));
+    dispatcher.dispatchReadyFrame(steerFrame("live"), socket);
+    release();
+    expect(seen).toEqual(["early-1", "early-2", "live"]);
+    expect(socket.close).not.toHaveBeenCalled();
+  });
+});
+
+it("orders withdrawal after its steer and accepts the Gateway's receipt ACK", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server);
+  const connection = makeConnection({ endpoint, requestTimeoutMs: 100 });
+  const [peer] = await Promise.all([admitted, connection.start()]);
+  const seen: string[] = [];
+  const release = connection.onTurnSteer(({ event, payload }) =>
+    seen.push(`${event}:${payload.steerIdentity}`),
+  );
+  const receipt = new Promise<{ id: string; method: string; params: unknown }>((resolve) => {
+    peer.on("message", (data) => {
+      const frame = JSON.parse(rawDataToString(data)) as {
+        id: string;
+        method: string;
+        params: unknown;
+      };
+      if (frame.method === "worker.turn.steer.receipt") {
+        resolve(frame);
+      }
+    });
+  });
+  const target = { runEpoch: 1, runId: "run-1", steerIdentity: "input-1" };
+  peer.send(
+    JSON.stringify({
+      type: "event",
+      event: "worker.turn.steer",
+      payload: { ...target, text: "x" },
+    }),
+  );
+  peer.send(
+    JSON.stringify({ type: "event", event: "worker.turn.steer.withdraw", payload: target }),
+  );
+  await vi.waitFor(() => expect(seen).toHaveLength(2));
+  expect(seen).toEqual(["worker.turn.steer:input-1", "worker.turn.steer.withdraw:input-1"]);
+  connection.rpc.sendTurnSteerReceipt({ ...target, state: "withdrawn" });
+  const sent = await receipt;
+  expect(sent.params).toEqual({ ...target, state: "withdrawn" });
+  reply(peer, sent.id, { recorded: true });
+  // A receipt ACK is not an unknown response: the turn socket stays open.
+  await new Promise((resolve) => {
+    setTimeout(resolve, 20);
+  });
+  expect(connection.state.kind).toBe("ready");
+  release();
+  await connection.stop();
 });
 
 registerWorkerGatewayToolTransportTests(FRAME_CONNECT_PARAMS);

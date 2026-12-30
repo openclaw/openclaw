@@ -371,8 +371,6 @@ function createMeetingChromeTransportWithAudioPolicy<
   }
 
   async function resolveBrowserRoute(params: BrowserRouteParams<Config>) {
-    // An explicit local route ignores any stale node pin. Existing sessions that
-    // supply only a node ID keep routing to that node without consulting inventory.
     const transport = params.transport ?? (params.nodeId ? "chrome-node" : "chrome");
     return transport === "chrome-node"
       ? resolveNodeRoute(params)

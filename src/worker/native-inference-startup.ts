@@ -3,7 +3,6 @@ import { z } from "zod";
 import type { WorkerLaunchDescriptor } from "./launch-descriptor.js";
 import { NativeRuntimeConfigSchema } from "./native-runtime-config.js";
 
-/** Private node-to-worker startup carrier, never part of a Gateway turn envelope. */
 export const WORKER_NATIVE_INFERENCE_STARTUP_ARG = "--internal-worker-native-inference";
 export const WORKER_NATIVE_INFERENCE_STARTUP_FD = 3;
 export const WORKER_NATIVE_INFERENCE_STARTUP_MAX_BYTES = 2 * 1024 * 1024;
@@ -13,7 +12,6 @@ const NativeInferenceStartupSchema = z.strictObject({
 });
 export type NativeInferenceStartup = z.infer<typeof NativeInferenceStartupSchema>;
 
-/** Drain the private pipe before the start gate, then close it before any tools can run. */
 export function takeNativeInferenceStartup(
   args: string[] = process.argv,
 ): NativeInferenceStartup | undefined {

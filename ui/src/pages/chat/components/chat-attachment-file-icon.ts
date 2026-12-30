@@ -1,31 +1,24 @@
 import { inferControlUiPublicAssetPath } from "../../../app/public-assets.ts";
 import { getMediaFileExtension } from "../../../lib/media-file-extension.ts";
-// The icon owns its CSS so composer and transcript call sites cannot render it unstyled.
 import "../../../styles/chat/attachments.css";
 
 export type AttachmentFileVisualMode = "preview-with-favicon" | "large-placeholder";
 
 type CompactFileIcon =
   | "css"
-  | "csv"
   | "docx"
-  | "gif"
   | "html"
-  | "jpg"
   | "js"
   | "json"
   | "md"
-  | "mp3"
   | "mp4"
   | "pdf"
   | "png"
   | "py"
-  | "rtf"
   | "svg"
   | "txt"
   | "wav"
   | "xlsx"
-  | "xml"
   | "yaml"
   | "zip";
 
@@ -66,7 +59,6 @@ const FILE_ICON_FAMILIES = [
       "application/vnd.oasis.opendocument.text",
     ],
     compact: "docx",
-    compactByExtension: { rtf: "rtf" },
   },
   {
     family: "spreadsheet",
@@ -79,7 +71,6 @@ const FILE_ICON_FAMILIES = [
       "application/vnd.oasis.opendocument.spreadsheet",
     ],
     compact: "xlsx",
-    compactByExtension: { csv: "csv" },
   },
   {
     family: "image",
@@ -87,7 +78,6 @@ const FILE_ICON_FAMILIES = [
     extensions: ["gif", "jpg", "jpeg", "png", "webp", "avif", "heic"],
     mimeTypes: ["image/gif", "image/jpeg", "image/png", "image/webp", "image/avif", "image/heic"],
     compact: "png",
-    compactByExtension: { gif: "gif", jpg: "jpg", jpeg: "jpg" },
   },
   {
     family: "video",
@@ -110,7 +100,6 @@ const FILE_ICON_FAMILIES = [
       "audio/ogg",
     ],
     compact: "wav",
-    compactByExtension: { mp3: "mp3" },
   },
   {
     family: "archive",
@@ -154,7 +143,7 @@ const FILE_ICON_FAMILIES = [
       "text/x-shellscript",
     ],
     compact: "html",
-    compactByExtension: { css: "css", xml: "xml" },
+    compactByExtension: { css: "css", xml: "svg" },
   },
   {
     family: "javascript",

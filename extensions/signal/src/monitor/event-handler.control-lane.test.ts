@@ -118,7 +118,6 @@ function createHandler(debounceMs: number, config?: OpenClawConfig) {
           pendingTasks.push(task());
         },
       },
-      // Command classification reads the real context builder's fields.
       createPluginRuntimeMock({
         channel: { inbound: { buildContext: buildChannelInboundEventContext } },
       }),
@@ -139,8 +138,8 @@ function controlEntry(overrides: Partial<SignalInboundEntry> = {}): SignalInboun
     senderPeerId: "+15550001111",
     isGroup: true,
     groupId: "group-1",
-    bodyText: "stop",
-    commandBody: "stop",
+    bodyText: "/stop",
+    commandBody: "/stop",
     commandAuthorized: true,
     ...overrides,
   };
@@ -205,9 +204,7 @@ describe("Signal active-run control lane", () => {
       for (const release of activeGates.splice(0)) {
         release();
       }
-      // Shared runtime timers can recur; advance only this fixture's debounce window.
       await vi.advanceTimersByTimeAsync(pendingDebounceMs);
-      // Debounce admission can finish before dispatch; drain the tracked completion.
       await Promise.all(pendingTasks.splice(0));
     } finally {
       pendingDebounceMs = 0;
@@ -242,8 +239,8 @@ describe("Signal active-run control lane", () => {
     expect(dispatchedCommandBody(2)).toBe("after disable");
     publish(25);
     await handler(signalText("pending", 5));
-    await handler(signalText("stop", 6));
-    expect(dispatchedCommandBody(3)).toBe("stop");
+    await handler(signalText("/stop", 6));
+    expect(dispatchedCommandBody(3)).toBe("/stop");
     await vi.advanceTimersByTimeAsync(25);
     expect(dispatchMock).toHaveBeenCalledTimes(4);
   });
@@ -258,7 +255,7 @@ describe("Signal active-run control lane", () => {
   });
 
   it.each([
-    { debounceMs: 5, text: "stop" },
+    { debounceMs: 5, text: "/stop" },
     { debounceMs: 5, text: "/approve abc12345 allow-once" },
     { debounceMs: 5, text: "/status" },
     { debounceMs: 5, text: "/QUEUE" },
@@ -315,7 +312,7 @@ describe("Signal active-run control lane", () => {
   });
 
   it.each([
-    { debounceMs: 0, message: "stop", commandText: "halt" },
+    { debounceMs: 0, message: "/stop", commandText: "/stop" },
     { debounceMs: 5, message: "start a long task", commandText: "/reset" },
     { debounceMs: 5, message: "start a long task", commandText: "/queue status" },
   ])(
@@ -332,21 +329,33 @@ describe("Signal active-run control lane", () => {
     },
   );
 
-  it.each([false, true])("cancels pending debounce work (group: %s)", async (group) => {
-    const handler = createHandler(50);
-    await handler(signalText("queued work", 1, group ? "+15550001111" : undefined));
-    await handler(signalText("stop", 2, group ? "+15550002222" : undefined));
-    expectDispatch(0, "stop");
-    // The Stop reply counts the message the channel dropped from its batch.
-    expect(dispatchMock.mock.calls[0]?.[0].ctx.CommandCancelledQueuedCount).toBe(1);
+  it.each([false, true])(
+    "cancels pending debounce work for a styled Stop (group: %s)",
+    async (group) => {
+      const handler = createHandler(50);
+      await handler(signalText("queued work", 1, group ? "+15550001111" : undefined));
+      await handler(
+        createSignalReceiveEvent({
+          timestamp: 2,
+          ...(group ? { sourceNumber: "+15550002222" } : {}),
+          dataMessage: {
+            message: "/stop",
+            textStyles: [{ start: 0, length: 5, style: "BOLD" }],
+            ...(group ? { groupInfo: { groupId: "group-1", groupName: "Test Group" } } : {}),
+          },
+        }),
+      );
+      expectDispatch(0, "/stop");
+      expect(dispatchMock.mock.calls[0]?.[0].ctx.CommandCancelledQueuedCount).toBe(1);
 
-    await vi.advanceTimersByTimeAsync(75);
-    expect(dispatchMock).toHaveBeenCalledTimes(1);
-  });
+      await vi.advanceTimersByTimeAsync(75);
+      expect(dispatchMock).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("reports no dropped messages for a Stop with nothing batched", async () => {
-    await createHandler(50)(signalText("stop", 1));
-    expectDispatch(0, "stop");
+    await createHandler(50)(signalText("/stop", 1));
+    expectDispatch(0, "/stop");
     expect(dispatchMock.mock.calls[0]?.[0].ctx.CommandCancelledQueuedCount).toBeUndefined();
   });
 
@@ -355,8 +364,8 @@ describe("Signal active-run control lane", () => {
     await handler(signalText("queued followup", 2));
     await vi.advanceTimersByTimeAsync(20);
 
-    await handler(signalText("stop", 3));
-    expectDispatch(1, "stop");
+    await handler(signalText("/stop", 3));
+    expectDispatch(1, "/stop");
 
     release();
     await vi.advanceTimersByTimeAsync(20);
@@ -431,7 +440,6 @@ describe("signal drain claim ownership", () => {
   });
 
   it("settles the claim for a turn that finishes without adoption", async () => {
-    // A gated/no-reply dispatch must settle rather than dead-letter via the watchdog.
     dispatchMock.mockResolvedValue({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } });
     const handler = createSignalEventHandler(createBaseSignalEventHandlerDeps());
     const lifecycle = createTrackedLifecycle();

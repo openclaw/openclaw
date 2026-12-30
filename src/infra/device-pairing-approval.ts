@@ -1,4 +1,3 @@
-// Pairing approval keeps host policy live until the worker commits its authoritative rows.
 import type { DeviceBootstrapProfile } from "../shared/device-bootstrap-profile.js";
 import type { DevicePairingAdmissionFacts } from "./device-pairing-admission.types.js";
 import type {

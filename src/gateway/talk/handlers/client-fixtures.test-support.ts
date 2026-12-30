@@ -1,7 +1,7 @@
 import path from "node:path";
 import { vi } from "vitest";
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../../agents/entered-gate.test-support.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import type { ChatSendInternalOptions } from "../../server-methods/chat-send-options.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "../../server-methods/types.js";
@@ -102,16 +102,12 @@ export function createDelegatedBrowserProviderFixture(
 }
 
 export function observeTalkVoiceChangeRequest(broadcast: ReturnType<typeof vi.fn>) {
-  const requested = createDeferred();
+  const requested = createTestCheckpoint();
   broadcast.mockImplementation((event) => {
     if (event === "talk.voice.change") {
       requested.resolve();
     }
   });
   return (operation: PromiseLike<unknown>) =>
-    awaitGateBeforeSettlement(
-      requested.promise,
-      operation,
-      "Voice change finished before requesting a replacement",
-    );
+    requested.waitBefore(operation, "Voice change finished before requesting a replacement");
 }

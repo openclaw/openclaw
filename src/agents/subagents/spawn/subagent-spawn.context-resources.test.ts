@@ -77,7 +77,6 @@ function createEngineFixture(
     },
     async resolve() {
       engine = await withPluginRuntimeRegistryScope(registry, () => resolveContextEngine());
-      // The spawn now owns the only remaining physical claim.
       await resources.release();
       return engine;
     },
@@ -308,7 +307,6 @@ describe("spawn context-engine resource custody", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const operation = spawnChild();
     try {
-      // A task turn also completes on the original defect, without entering cleanup.
       await awaitGateBeforeSettlement(disposal.entered, operation, "Spawn settled before disposal");
       expect.soft(fixture.database.isOpen).toBe(true);
       disposal.release();
@@ -362,7 +360,6 @@ describe("spawn context-engine resource custody", () => {
         nativeCleanup.release();
         await scheduler.closeSwarmScheduler().catch(() => {});
         await fixture.cleanup().catch(() => {});
-        // The failed host closer is memoized; retire this test-owned native handle explicitly.
         if (fixture.database.isOpen) {
           fixture.database.close();
         }

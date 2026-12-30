@@ -14,3 +14,6 @@ export function validateScreenSnapshotParams(
 export function validateScreenSnapshotResult(
   value: unknown,
 ): value is import("./computer-use-schemas.js").ScreenSnapshotResult;
+export function isNodeWorkerComputerInput(
+  value: unknown,
+): value is import("../worker/node-computer-schemas.js").NodeWorkerComputerInput;

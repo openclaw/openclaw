@@ -7,11 +7,9 @@ import type { SessionPatch } from "../../lib/sessions/patch.ts";
 import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
 
-/** Type-only, so the dialog itself stays behind its lazy boundary. */
 type InputDialogOpener = (typeof import("../../components/input-dialog.tsx"))["showInputDialog"];
 
 export function createSessionsDialog(onError: (error: unknown) => void) {
-  /** Only one dialog is open at a time; disconnect closes whichever it is. */
   let currentLifetime: AbortController | null = null;
 
   function abort() {
@@ -19,7 +17,6 @@ export function createSessionsDialog(onError: (error: unknown) => void) {
   }
 
   async function open(options: () => Parameters<InputDialogOpener>[0]): Promise<string | null> {
-    // Reentrant opens share the live controller but must not retire it on completion.
     const active = currentLifetime;
     const lifecycle = active ?? new AbortController();
     currentLifetime = lifecycle;

@@ -9,7 +9,6 @@ function hostMatchesSuffix(host: string, suffix: string): boolean {
     : host === suffix || host.endsWith(`.${suffix}`);
 }
 
-/** Matches endpoint facts normalized by their metadata or catalog preparation owner. */
 export function matchesPluginProviderEndpoint(
   endpoint: PluginManifestProviderEndpoint,
   params: {

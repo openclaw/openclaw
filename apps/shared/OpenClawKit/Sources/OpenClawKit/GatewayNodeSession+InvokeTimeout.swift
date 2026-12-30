@@ -6,7 +6,6 @@ extension GatewayNodeSession {
         let elicitationId: UUID
     }
 
-    /// Time allowed for a human answer, matching the node's `MCP_ELICITATION_TIMEOUT_MS`.
     private static let mcpElicitationTimeoutMs = 600_000
 
     static func invokeWallTimeoutMs(for request: BridgeInvokeRequest, timeoutMs: Int?) -> Int {
@@ -16,7 +15,6 @@ extension GatewayNodeSession {
               let paramsJSON = request.paramsJSON,
               (try? JSONDecoder().decode(McpQuestionGrant.self, from: Data(paramsJSON.utf8))) != nil
         else { return workTimeout }
-        // Only the outer clock includes human input. The node receives the original active-work timeout.
         return workTimeout + min(Self.mcpElicitationTimeoutMs, Self.maxInvokeTimeoutMs - workTimeout)
     }
 
@@ -34,8 +32,6 @@ extension GatewayNodeSession {
             return response
         }
 
-        // Keep the wrapper detached: this nonthrowing API historically lets the invoke/timeout
-        // race settle even when its caller is cancelled.
         return await Task.detached {
             await (try? AsyncTimeout.withTimeoutMs(
                 timeoutMs: timeout,

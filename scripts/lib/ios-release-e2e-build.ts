@@ -40,8 +40,6 @@ function productInventory(derivedDataPath: string) {
     }
   }
   const topology: string[][] = [];
-  // The shared byte inventory excludes symlinks. Xcode bundles also need their
-  // link targets, directory membership and executable modes bound to the receipt.
   const visit = (directory: string) => {
     for (const name of fs.readdirSync(directory).toSorted()) {
       const file = path.join(directory, name);
@@ -84,7 +82,6 @@ function productInventory(derivedDataPath: string) {
   return { outputs, topology, xctestrunPath: path.join(products, testRuns[0]!) };
 }
 
-/** Caller owns source/toolchain admission, build commands, and retained-directory cleanup. */
 export async function prepareIOSReleaseNativeBuild(options: {
   buildDir: string;
   identity: IOSReleaseNativeBuildIdentity;
@@ -99,8 +96,6 @@ export async function prepareIOSReleaseNativeBuild(options: {
   const buildDir = fs.realpathSync(options.buildDir);
   const derivedDataPath = path.join(buildDir, "DerivedData");
   const receiptPath = path.join(buildDir, "native-build.json");
-  // Keep the transient lock outside the admitted empty directory. The lock owner
-  // joins the entire build callback before another invocation can inspect it.
   const lock = await acquireBuildArtifactLockAsync(`${buildDir}.native-build`);
   try {
     await options.assertCurrentSource();

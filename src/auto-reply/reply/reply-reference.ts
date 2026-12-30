@@ -7,11 +7,8 @@ export function isSingleUseReplyToMode(mode: ReplyToMode): boolean {
 
 export function createReplyReferencePlanner(options: {
   replyToMode: ReplyToMode;
-  /** Existing thread/reference id (preferred when allowed by replyToMode). */
   existingId?: string;
-  /** Id to start a new thread/reference when allowed (e.g., parent message id). */
   startId?: string;
-  /** Disable reply references entirely (e.g., when posting inside a new thread). */
   allowReference?: boolean;
   hasReplied?: boolean;
 }) {
@@ -32,7 +29,6 @@ export function createReplyReferencePlanner(options: {
   };
 
   return {
-    /** Read the next reference without consuming the first-reply slot. */
     peek: resolve,
     use() {
       const id = resolve();
@@ -41,7 +37,6 @@ export function createReplyReferencePlanner(options: {
       }
       return id;
     },
-    /** Mark a reply sent even when it used no reference. */
     markSent() {
       hasReplied = true;
     },

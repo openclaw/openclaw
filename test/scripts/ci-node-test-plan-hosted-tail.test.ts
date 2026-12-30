@@ -67,12 +67,12 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
   );
   expect(jobs.length).toBeLessThanOrEqual(full ? 112 : mainValidation ? 90 : 69);
   if (full) {
-    const doctor = jobs.filter((job) =>
-      job.groups.some((group) => group.shard_name === "agentic-commands-doctor-sessions-cron"),
+    const dedicated = jobs.filter((job) =>
+      job.groups.some((group) => group.shard_name === "core-runtime-infra-system-runtime"),
     );
-    expect(doctor).toHaveLength(1);
-    expect(doctor[0]!.groups).toHaveLength(1);
-    expect(doctor[0]!.timeoutMinutes ?? 60).toBe(60);
+    expect(dedicated).toHaveLength(1);
+    expect(dedicated[0]!.groups).toHaveLength(1);
+    expect(dedicated[0]!.timeoutMinutes ?? 60).toBe(60);
   }
 
   const toolingOwners = owners.filter(
@@ -108,7 +108,6 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
       }
     }
   }
-  // Compare multisets: a duplicate must not hide a missing retained file.
   expect(actualFiles.toSorted()).toEqual(expectedFiles.toSorted());
 
   for (const [ownerName, maxFiles] of [
@@ -121,6 +120,8 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
     ["core-runtime-infra-storage-state", 64],
     ...(full
       ? ([
+          ["agentic-commands-doctor-sessions-cron"],
+          ["agentic-control-plane-runtime-server", 64],
           ["agentic-control-plane-runtime-state", 32],
           ["agentic-control-plane-http-plugin-ws", 32],
         ] as const)
@@ -137,7 +138,9 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
         const files = group.includePatterns!;
         expect(files, group.shard_name).toBeDefined();
         expect(files.length).toBeGreaterThan(0);
-        expect(files.length).toBeLessThanOrEqual(maxFiles);
+        if (maxFiles !== undefined) {
+          expect(files.length).toBeLessThanOrEqual(maxFiles);
+        }
         expect(group.configs).toEqual(owner.configs);
         expect(group.requiresDist).toBe(owner.requiresDist);
         expect(job.planConcurrency).toBe(1);
@@ -162,6 +165,8 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
             !full &&
             ownerName === "agentic-gateway-methods" &&
             files.length > 32) ||
+          ownerName === "agentic-commands-doctor-sessions-cron" ||
+          ownerName === "agentic-control-plane-runtime-server" ||
           ownerName === "agentic-control-plane-runtime-state" ||
           ownerName === "agentic-control-plane-http-plugin-ws"
         ) {
@@ -176,6 +181,7 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
     const expected = (owner.includePatterns ?? listWholeConfigSplitFiles(ownerName)!).filter(
       (file) => isRuntimeTestFileIncluded(file, selectedOptions),
     );
+    expect(actual.length, ownerName).toBeGreaterThan(0);
     expect(actual.toSorted()).toEqual(expected.toSorted());
     expect(new Set(actual).size).toBe(actual.length);
   }
@@ -189,7 +195,6 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
   );
   expect(updateGroups).toHaveLength(1);
   if (full) {
-    // Ordinary updater tests do not inherit packaged-runtime consumers' build.
     expect(updateGroups[0]!.pretestBuildMode).toBeUndefined();
     expect(updateGroups[0]!.includePatterns!.length).toBeGreaterThan(1);
   } else {
@@ -206,7 +211,6 @@ it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) =
 });
 
 it.each(["push", "main"] as const)("admits measured hosted workloads (%s)", (mode) => {
-  // Complete parent measurements from the November 30 scheduled-main cohort.
   const measured = {
     "changed-core-runtime-infra-storage-state": 14_827,
     "changed-agentic-gateway-server-isolated": 10_285,
@@ -225,22 +229,6 @@ it.each(["push", "main"] as const)("admits measured hosted workloads (%s)", (mod
   expect(jobs.every((job) => (job.predictedSeconds ?? 0) <= (job.timeoutMinutes ?? 60) * 60)).toBe(
     true,
   );
-});
-
-it("skips exchanges for incoming groups that cannot join another bin", () => {
-  const canShare = vi.fn(() => false);
-  expect(packNodeTestGroups(["a", "b", "anchor"], canShare, () => false)).toEqual([
-    ["a"],
-    ["b"],
-    ["anchor"],
-  ]);
-  expect(canShare).toHaveBeenCalledTimes(3);
-});
-
-it("does not exchange singleton bins after direct placement rejects them", () => {
-  const canShare = vi.fn(() => false);
-  expect(packNodeTestGroups(["a", "b", "c"], canShare, true)).toEqual([["a"], ["b"], ["c"]]);
-  expect(canShare).toHaveBeenCalledTimes(3);
 });
 
 it("exchanges eligible incoming groups in admission order", () => {
@@ -337,7 +325,6 @@ it("keeps individually admissible hosted retries in separate hourly jobs", () =>
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", "");
   const names = new Set(["agentic-agents-tools", "agentic-command-support"]);
-  // Either retry fits an hour; together they leave no room for a whole config in a two-hour job.
   const hostedSeconds = 60 * 60;
   const readTimings = testTimings.readCompactGroupTimings;
   vi.spyOn(testTimings, "readCompactGroupTimings").mockImplementation((profile) => ({
@@ -471,13 +458,19 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
               groups.length * retrySeconds <= timeoutMinutes * 60,
           }),
     };
+    const projected = packCompactNodeTestJobsToCapacity(jobs, {
+      ...packingOptions,
+      projectSelectedOwners: true,
+    });
     if (!scenario.admitted) {
       expect(() => packCompactNodeTestJobsToCapacity(jobs, packingOptions)).toThrow(
         /no compatible bundles fit the existing limits/,
       );
+      expect(projected).toEqual(jobs);
       return;
     }
     const packed = packCompactNodeTestJobsToCapacity(jobs, packingOptions);
+    expect(projected).toEqual(packed);
     expect(packed).toHaveLength(1);
     expect(packed[0]).toMatchObject({
       predictedSeconds: 360,

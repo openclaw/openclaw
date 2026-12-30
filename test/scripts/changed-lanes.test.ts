@@ -29,12 +29,12 @@ import {
   createChangedCheckPlan,
   createPnpmManagedCommand,
   createTargetedCoreLintCommands,
-  createTargetedExtensionLintCommand,
   shouldDelegateChangedCheckToCrabbox,
   shouldRunNpmLockGuard,
   createNpmLockGuardCommand,
   delegationFailedBeforeRunning,
 } from "../../scripts/check-changed.mts";
+import { isConfigurableTimeoutSource } from "../../scripts/lib/changed-path-facts.mjs";
 import { findTypecheckInertPaths } from "../../scripts/lib/typecheck-inert.mts";
 import { resolveNpmRunner } from "../../scripts/npm-runner.mts";
 import { captureEnv } from "../../src/test-utils/env.js";
@@ -60,6 +60,7 @@ const tsxImport = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).h
 const sourceRatchets = [
   "check:env-var-count",
   "check:assertion-safety",
+  "check:configurable-timeouts",
   "check:test-timeout-race-ratchet",
   "check:test-mock-exports",
 ];
@@ -162,10 +163,8 @@ function createGitRepo(prefix: string) {
   } else {
     git(dir, ["init", "-q", "--initial-branch=main"]);
     writeRepoFile(dir, "README.md", "initial\n");
-    // Finish the seed without background maintenance, before callers stage or branch.
     commitAll(dir, "initial", ["-c", "maintenance.auto=false", "-c", "gc.auto=0"]);
     const seed = templates.make("openclaw-changed-lanes-template-");
-    // Copies own complete refs, indexes and objects; no shared Git metadata or hardlinks.
     cpSync(dir, seed, copyOptions);
     template = seed;
   }
@@ -187,8 +186,6 @@ function createRootTestLintFixture() {
   ]) {
     writeRepoFile(dir, file, readFileSync(path.join(repoRoot, file), "utf8"));
   }
-  // This fixture supplies its own source/ambient graph. Full-repository E2E
-  // augmentations are covered by the root-partition inventory test.
   const lintConfig = "test/tsconfig.json";
   writeRepoFile(
     dir,
@@ -210,8 +207,6 @@ function createRootTestLintFixture() {
     mkdirSync(path.dirname(destination), { recursive: true });
     symlinkSync(path.join(repoRoot, "node_modules", name), destination, "junction");
   }
-  // Lint still uses the real tools, but its install cannot own the native compiler.
-  // Direct package entries preserve relative imports and the tsgolint peer context.
   for (const [bin, entry] of [
     ["oxlint", "oxlint/bin/oxlint"],
     ["tsgolint", "oxlint-tsgolint/bin/tsgolint.js"],
@@ -225,7 +220,6 @@ function createRootTestLintFixture() {
       writeRepoFile(dir, `node_modules/.bin/${bin}.cmd`, `@node "%~dp0${bin}" %*\r\n`);
     }
   }
-  // All-lane plans run the real coverage guard against unchanged mobile inputs.
   symlinkSync(path.join(repoRoot, "apps"), path.join(dir, "apps"), "junction");
   for (const script of [
     "run-oxlint.mjs",
@@ -237,9 +231,6 @@ function createRootTestLintFixture() {
   ]) {
     symlinkSync(path.join(repoRoot, "scripts", script), path.join(dir, "scripts", script));
   }
-  // Stub unrelated package gates at the executable boundary: real pnpm could
-  // reconcile this partial install. The CLI and source-only lint wrapper stay real.
-  // The export audit is selected normally, but this fixture has only the lint graph.
   writeRepoFile(dir, "scripts/check-deadcode-exports.mts", "export {};\n");
   const binDir = path.join(dir, "bin");
   for (const bin of ["pnpm", "corepack"]) {
@@ -269,8 +260,6 @@ function createRootTestLintFixture() {
   };
 }
 
-// Run the real package script with the plan arguments, without pnpm reconciling
-// the borrowed install. Formatter selection and CI parity stay production-owned.
 function runChangedFormatLane(cwd: string, changedPaths: string[]) {
   const plan = createChangedCheckPlan(detectChangedLanes(changedPaths));
   const command = expectDefined(
@@ -297,8 +286,6 @@ function runChangedFormatLane(cwd: string, changedPaths: string[]) {
   });
 }
 
-// Keep the real gate and managed children; check owners share one synthetic recorder.
-// A direct config-doc input avoids unrelated schema import discovery in this ordering fixture.
 function runChangedCheckWithRecordedCommands(
   failingCommand: string | null,
   paths = ["docs/.generated/config-baseline.counts.json", "src/gateway/server-runtime-state.ts"],
@@ -378,6 +365,45 @@ if (require.main === module) {
 afterEach(cleanupCorepackPnpmShimDir);
 
 describe("scripts/changed-lanes", () => {
+  it.each(
+    Object.entries({
+      "apps/ios/Client.swift": true,
+      "apps/android/Client.kt": true,
+      "crates/client/src/request.rs": true,
+      "scripts/download.sh": true,
+      Dockerfile: true,
+      "scripts/lib/android-screenshot-diagnostics.sh": false,
+      "apps/android/scripts/voice-e2e.sh": false,
+      "scripts/bench-control-ui-interactions.ts": true,
+      "apps/android/scripts/capture-session-snooze.mjs": true,
+    }),
+  )("selects deadline checks when only %s changes", (file, selected) => {
+    const plan = createChangedCheckPlan(detectChangedLanes([file]), { staged: true });
+    expect(checkArgs(plan, "check:configurable-timeouts")).toEqual(
+      selected ? ["check:configurable-timeouts", "--staged", "--base", "HEAD"] : undefined,
+    );
+  });
+
+  it.each(
+    Object.entries({
+      "src/gateway/live-agent-probes.ts": false,
+      "src/gateway/gateway-cli-backend.live-helpers.ts": false,
+      "src/gateway/gateway-cli-backend.live-probe-helpers.ts": false,
+      "scripts/lib/live-docker-auth.sh": false,
+      "scripts/lib/codex-live-docker-security.sh": false,
+      "scripts/live-docker-normalize-config.ts": false,
+      "extensions/qa-lab/src/live-transports/slack/slack-live.message-observations.ts": true,
+      "src/cli/root-help-live-config.ts": true,
+      "src/gateway/server-live-state.ts": true,
+      "apps/ios/Sources/SessionKey.swift": true,
+      "apps/ios/Tests/ActiveChatSessionPresentationTests.swift": false,
+      "src/gateway/gateway-cli-backend.live.test.ts": false,
+      "apps/macos/README.md": false,
+    }),
+  )("scopes production deadline enforcement for %s", (file, production) => {
+    expect(isConfigurableTimeoutSource(file)).toBe(production);
+  });
+
   it.each(["changed-lanes", "check-changed"])("prints %s help before running checks", (script) => {
     const result = runRepoScript(`scripts/${script}.mjs`, ["--help"], {
       ...createNestedGitEnv(),
@@ -665,7 +691,6 @@ describe("scripts/changed-lanes", () => {
     git(dir, ["switch", "-q", "-c", "feature", fork]);
     writePackage("2", "new");
     git(dir, ["add", "package.json"]);
-    // A worktree-only dependency change must not broaden index classification.
     writePackage("3", "new");
     const explicit = runChangedLanesCli(dir, ["--json", "--staged", `--base=${base}`]);
     expect(explicit.paths).toEqual(["package.json"]);
@@ -777,7 +802,6 @@ describe("scripts/changed-lanes", () => {
         writeRepoFile(dir, target, "export const ready = true;\n");
       }
       writeRepoFile(dir, broken, violation);
-      // Neither excluded fixtures nor unchanged tests may be swept into targeted lint.
       writeRepoFile(dir, "test/fixtures/invalid.ts", violation);
       writeRepoFile(dir, "test/unchanged.test.ts", violation);
       const paths = [...targets, "test/fixtures/invalid.ts", "test/deleted.test.ts", ...otherPaths];
@@ -991,16 +1015,6 @@ describe("scripts/changed-lanes", () => {
     ).toThrow("Targeted lint target exceeds the command-line budget");
   });
 
-  it("falls back to full extension lint for broad extension diffs", () => {
-    const targets = Array.from(
-      { length: 9 },
-      (_, index) => `extensions/discord/src/file-${index}.ts`,
-    );
-    const command = createTargetedExtensionLintCommand(targets, { PATH: "/usr/bin" });
-
-    expect(command).toBeNull();
-  });
-
   it("reuses, cleans, and recreates CI Corepack pnpm shims", () => {
     const spec = { name: "conflict markers", args: ["check:no-conflict-markers"] };
     const env = { CI: "1", PATH: "/usr/bin" };
@@ -1116,6 +1130,16 @@ describe("scripts/changed-lanes", () => {
     ).toEqual([["--import", "tsx", "scripts/run-stylelint.mts", ...styles]]);
   });
 
+  it("keeps live Docker tooling checks without the production timeout check for its shell helper", () => {
+    const result = detectChangedLanes(["scripts/lib/live-docker-auth.sh"]);
+    const plan = createChangedCheckPlan(result);
+    expectLanes(result.lanes, { liveDockerTooling: true });
+    expect(plan.commands.map(({ name }) => name)).toEqual(
+      expect.arrayContaining(["live Docker shell syntax", "live Docker scheduler dry run"]),
+    );
+    expect(checkArgs(plan, "check:configurable-timeouts")).toBeUndefined();
+  });
+
   it("routes live Docker ACP tooling changes through a focused gate", () => {
     const result = detectChangedLanes([
       "scripts/lib/live-docker-auth.sh",
@@ -1184,6 +1208,11 @@ describe("scripts/changed-lanes", () => {
       "release-metadata:check",
       "--staged",
     ]);
+  });
+
+  it("treats the update recovery guide as release metadata", () => {
+    const result = detectChangedLanes(["docs/cli/update/repair-and-recovery.md"]);
+    expectLanes(result.lanes, { docs: true, releaseMetadata: true });
   });
 
   it("passes release metadata base and head refs as options", () => {
@@ -1359,7 +1388,11 @@ describe("scripts/changed-lanes", () => {
     ],
     [["src/state/openclaw-agent-schema.sql"], [["sqlite:sessions-schema:check"]]],
     [
-      ["scripts/swift-build-cache-metadata.py"],
+      ["scripts/swift-build-cache-metadata.mjs"],
+      [["test:serial", "test/scripts/swift-build-cache-metadata.test.ts"], ["test:macos:ci"]],
+    ],
+    [
+      ["scripts/lib/swift-build-cache-posix.c"],
       [["test:serial", "test/scripts/swift-build-cache-metadata.test.ts"], ["test:macos:ci"]],
     ],
     [
@@ -1387,7 +1420,6 @@ describe("scripts/changed-lanes", () => {
       git(dir, ["add", file]);
       writeRepoFile(dir, file, "export const value = 1;\n");
 
-      // Keep the real changed runner, index, checker and base; unrelated gates have their own proof.
       const bin = path.join(dir, "bin/pnpm");
       writeRepoFile(
         dir,
@@ -1466,8 +1498,6 @@ describe("delegationFailedBeforeRunning", () => {
 
     expect(delegationFailedBeforeRunning(output)).toBe(true);
   });
-  // A crash after dispatch produces no summary either, so absence of one cannot
-  // be read as "never ran" — that is how an unknown Linux result would go green.
   it.each([
     [
       "lease failure",

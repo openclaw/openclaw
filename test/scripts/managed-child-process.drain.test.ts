@@ -92,7 +92,6 @@ function runChild(
     platform: "linux",
     shell: false,
     stdio: fixture.child.stdout ? "pipe" : "ignore",
-    // The mocked process owns no filesystem resources.
     env: { TMPDIR: process.cwd() },
     requireProcessTreeExit: true,
     onReady: () => {
@@ -314,8 +313,6 @@ describe("managed child natural process-group drainage", () => {
     }).then((result) => ({ result, elapsed: Date.now() - startedAt }));
     setTimeout(() => abort.abort(), 100);
 
-    // Drain the original whole allowance even on failure, so the regression
-    // cannot leave an unfinished finalizer in the next test's real clock.
     await vi.advanceTimersByTimeAsync(5_000);
 
     const outcome = await command;
@@ -375,7 +372,6 @@ it.each([false, true])(
     const command = runChild(fixture, {
       timeoutMs: 100,
       onReady() {
-        // A true property is not an observed native close callback.
         Object.defineProperty(fixture.child.stdout, "closed", { get: () => true });
       },
       onTimeout: observe,

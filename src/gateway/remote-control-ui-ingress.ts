@@ -144,7 +144,6 @@ function prepareRequestHeaders(input: GatewayControlUiIngressRequestV1["headers"
       }
     }
   }
-  // Host is presentation only. Provenance and exact Origin admission remain core-owned.
   headers.push(["host", new URL(origin).host]);
   return headers;
 }
@@ -183,7 +182,6 @@ function validatePrincipalOptions(options: GatewayIngressPrincipalOptionsV1) {
   return Object.freeze([...new Set(options.operatorScopeCeiling)]);
 }
 
-/** Only service admission supplies this factory; plugins never choose a listener or socket target. */
 export function createGatewayControlUiIngressFactory(params: {
   pluginId: string;
   signal: AbortSignal;

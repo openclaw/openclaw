@@ -40,7 +40,6 @@ it("puts a published namespace back in the shared map after a prune", async () =
           });
           if (native === natives[0]) {
             admission.finish(receipt);
-            // A newer receipt for the same plugin prunes the shared map between the two publishes.
             nativeAdmissionStateFor().namespaces.clear();
           }
         }
@@ -85,7 +84,6 @@ it("keeps a recovered namespace resolvable after a newer receipt prunes the shar
         const recovery = first.captureRecovery(receipt, {});
         const recovered = createPluginNativeAdmission(root, capture, undefined, recovery);
 
-        // A newer receipt for the same plugin replaces the recovered generation's receipt.
         const receiptKey = `${root}\0index.js`;
         updatePluginNativeAdmissionReceipt(nativeAdmissionStateFor(), receiptKey, {
           ...receipt,

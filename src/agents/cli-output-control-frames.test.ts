@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { chargeClaudeStreamJsonLine } from "./cli-output-stream-limits.js";
 import { createClaudeParser } from "./cli-output.test-helpers.js";
 
-// Record shapes from Claude Code 2.1.296 stream-json output; ids are synthetic.
 const METADATA = {
   session_id: "22222222-2222-4222-8222-222222222222",
   parent_tool_use_id: null,
@@ -65,7 +64,6 @@ describe("Claude stream control-frame budgets", () => {
     ],
     ["content_block_stop", blockStop(), 32, false],
     ["message_stop", messageStop(), 32, false],
-    // More than 1 KiB of the signature goes uncharged, so the frame limit counts it.
     ["signature_delta", signature(), 32, true],
     ["message_delta", messageDelta(), 32, false],
   ] as const)("charges a %s frame a fixed allowance", (_name, record, chars, countsFrame) => {

@@ -203,7 +203,6 @@ it.each(["", "private-user:private-token@"])(
         cwd: root,
         encoding: "utf8",
         timeout: 10_000,
-        // "network" in the endpoint must not turn this terminal failure into retries.
         env: { ...process.env, npm_config_registry: `https://${credentials}network.example/` },
       },
     );
@@ -262,12 +261,10 @@ it("derives attested release-publish tooling only after the trusted-source check
   }).rejects.toThrow("protected release tooling tag is missing or unreadable.");
   expect(verifyBundle).not.toHaveBeenCalled();
 
-  // An attested commit that does not match the tag's SHA prefix is never derived.
   await verify({
     attestations: attestationsFor(buildProvenancePayload(version, publishRef, "b".repeat(40))),
   }).rejects.toThrow("has no matching workflow revision to verify");
 
-  // A partial explicit override stays strict instead of falling back to derivation.
   verifyDerivedWorkflow.mockClear();
   await verify({ expectedWorkflowRef: publishRef }).rejects.toThrow(
     "does not match the approved workflow ref and SHA",
@@ -355,6 +352,44 @@ it.each([
   expect(read).toHaveBeenCalledOnce();
 });
 
+it.each(["dist/worker/target-helper.mjs", `dist/worker-artifacts/${"a".repeat(64)}.tar.gz`])(
+  "requires the installed worker file listed by the package: %s",
+  (entry) => {
+    const root = makeInstalledPackageRoot({ version, dependencies: {} });
+    writePackageFile(root, "dist/postinstall-inventory.json", [entry]);
+    writeInstalledFile(root, "dist/facade-activation-check.runtime.js");
+    const check = () =>
+      collectInstalledPackageErrors({
+        expectedVersion: version,
+        installedVersion: version,
+        packageRoot: root,
+      });
+    expect(check()).toContainEqual(expect.stringContaining(entry));
+    fs.mkdirSync(join(root, entry), { recursive: true });
+    expect(check()).toContainEqual(expect.stringContaining(entry));
+    fs.rmdirSync(join(root, entry));
+    writeInstalledFile(root, entry);
+    expect(check()).toEqual([]);
+  },
+);
+
+it("uses the installed worker inventory rather than the tooling checkout for scan limits", () => {
+  const root = makeInstalledPackageRoot();
+  const helper = "dist/worker/target-helper.mjs";
+  writePackageFile(root, "dist/postinstall-inventory.json", [helper]);
+  fs.truncateSync(writeInstalledFile(root, helper), 6 * 1024 * 1024 + 1);
+  expect(contextErrors(root)).toEqual([]);
+  const chunk = "dist/worker/worker-chunk-abc.mjs";
+  writePackageFile(root, "dist/postinstall-inventory.json", [helper, chunk]);
+  const chunkPath = writeInstalledFile(root, chunk);
+  fs.truncateSync(chunkPath, 6 * 1024 * 1024 + 1);
+  expect(contextErrors(root)).toEqual([expect.stringContaining("exceeds 6291456 bytes")]);
+  fs.truncateSync(chunkPath, 0);
+  const extra = `dist/worker/${WORKER_BUNDLE_ENTRY_PATH}`;
+  fs.truncateSync(writeInstalledFile(root, extra), 6 * 1024 * 1024 + 1);
+  expect(contextErrors(root)).toEqual([expect.stringContaining("exceeds 6291456 bytes")]);
+});
+
 it.each([
   `worker/${WORKER_BUNDLE_ENTRY_PATH}`,
   "managed-handoff-runtime.mjs",
@@ -363,6 +398,7 @@ it.each([
   const packageRoot = makeInstalledPackageRoot();
 
   writeInstalledFile(packageRoot, "package.json", '{"version":"2026.3.23"}\n');
+  writePackageFile(packageRoot, "dist/postinstall-inventory.json", [`dist/${entry}`]);
   const workerPath = writeInstalledFile(
     packageRoot,
     `dist/${entry}`,
@@ -511,7 +547,6 @@ it("finishes vendor call graphs while retaining root dependency checks", () => {
     "dist/vendor.js",
     `${calls.join("\n")}\nrequire("root-runtime");`,
   );
-  // A subprocess deadline is necessary because the original synchronous graph scan never yields.
   expect(probeVerifier(packageRoot, "collectInstalledRootDependencyManifestErrors")).toEqual([
     "installed package root is missing declared runtime dependency 'root-runtime' for dist importers: vendor.js. Add it to package.json dependencies/optionalDependencies.",
   ]);

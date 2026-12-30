@@ -48,8 +48,6 @@ import { getActivePluginRegistry } from "./runtime.js";
 const log = createSubsystemLogger("plugins/binding");
 
 const PLUGIN_BINDING_CUSTOM_ID_PREFIX = "pluginbind";
-// Runtime plugin conversation bindings are approval-driven and distinct from
-// configured channel bindings compiled from config.
 type PluginBindingApprovalDecision = PluginConversationBindingResolutionDecision;
 
 type PluginBindingConversation = PluginConversationBindingResolvedEvent["request"]["conversation"];
@@ -322,7 +320,6 @@ export function buildPluginBindingErrorText(binding: PluginConversationBinding):
 
 function buildPluginBindingFallbackNoticeKey(bindingId: string, scope: SessionBindingScope) {
   const normalized = bindingId.trim();
-  // Adapter binding IDs are local to their channel/account, just like mutations.
   return normalized ? JSON.stringify([buildChannelAccountKey(scope), normalized]) : normalized;
 }
 
@@ -464,7 +461,6 @@ export async function requestPluginConversationBinding(params: {
         detachHint: requestParams.binding?.detachHint,
         data: requestParams.binding?.data,
         expectedBinding: state.record,
-        // Closing joins an accepted bind; caller revocation still gates its commit.
         ...(assertCallerCurrent ? { assertCurrent: assertCallerCurrent } : {}),
       });
       logPluginBindingLifecycleEvent({
@@ -476,7 +472,6 @@ export async function requestPluginConversationBinding(params: {
     }
 
     const request: PendingPluginBindingRequest = {
-      // Keep approval ids compact so Telegram callback_data stays under its 64-byte limit.
       id: crypto.randomBytes(9).toString("base64url"),
       pluginId: requestParams.pluginId,
       pluginName: requestParams.pluginName,
@@ -609,7 +604,6 @@ export async function resolvePluginConversationBindingApproval(params: {
 function dispatchPluginConversationBindingResolved(
   params: PluginConversationBindingResolvedEvent & { request: PendingPluginBindingRequest },
 ): void {
-  // Keep platform interaction acks fast even if the plugin does slow post-bind work.
   queueMicrotask(() => {
     void notifyPluginConversationBindingResolved(params).catch((error: unknown) => {
       log.warn(`plugin binding resolved dispatch failed: ${String(error)}`);

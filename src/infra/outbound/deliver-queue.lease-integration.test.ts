@@ -26,7 +26,6 @@ const outbound = useOutboundFixture();
 const deliverOutboundPayloads = outbound.deliver;
 
 function useLeaseHeartbeatTimers() {
-  // Worker leases use the real clock; only drive the host heartbeat scheduler.
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const renew = vi.spyOn(platformLease, "renewDeliveryPlatformSendLease");
   return async () => {
@@ -38,7 +37,6 @@ function useLeaseHeartbeatTimers() {
       throw new Error("Expected an accepted producer lease renewal");
     }
     const expiresAt = await renewal.value;
-    // Let the lease owner consume the storage result before releasing the adapter.
     await setImmediate();
     return expiresAt;
   };
@@ -152,8 +150,6 @@ describe("delivery producer lease integration", () => {
   it("retains fresh delivery ownership before provider I/O after a scheduling stall", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const blocked = await start();
-    // Age persisted ownership without running a heartbeat or changing the
-    // worker clock before the delayed provider boundary resumes.
     const initial = read(blocked.queueId);
     setQueuedEntryState(tmpDir, blocked.queueId, {
       retryCount: 0,

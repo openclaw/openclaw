@@ -9,7 +9,6 @@ export type ContextualSidebar = {
   render: (data: unknown, loaderPending: boolean, presented?: boolean) => JSX.Element;
 };
 
-/** Both page and sidebar consume the router owner's same rendered match. */
 export function selectSidebarContext(
   state: ReturnType<ApplicationRouter["getState"]>,
 ): ContextualSidebar | undefined {

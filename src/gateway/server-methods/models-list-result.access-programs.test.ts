@@ -182,7 +182,6 @@ it("keeps a prepared list's access grants in step with refresh failures and reco
         () => true,
       );
       mockRouteResolverFactory(routeResolverFactory(dualRoutes));
-      // Chat metadata caches this reader and calls read() again as acquisition moves on.
       const prepared = await prepareModelsListResult({
         source: {
           kind: "published",
@@ -226,10 +225,8 @@ it("keeps a prepared list's access grants in step with refresh failures and reco
         prepared.read().models.find((model) => model.id === id)?.availableAccessPrograms;
       const granted = { cyber: ["standard", "daybreak_blue"] };
       expect(programs()).toEqual(granted);
-      // Another provider's failure leaves this account's grant intact.
       reporter.failed(new Error("synthetic"), ["anthropic"]);
       expect(programs()).toEqual(granted);
-      // This provider's own failure withdraws it until its refresh recovers.
       reporter.failed(new Error("synthetic"), ["openai"]);
       expect(programs()).toBeUndefined();
       reporter.published(["openai", "anthropic"], "provider");

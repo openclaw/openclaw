@@ -29,7 +29,6 @@ import { withUpdateCommandExecutorChild } from "./update-command-executor.js";
 import type { UpdateDoctorInput } from "./update-command-migrated-types.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 
-/** Inspect the same published --check contract consumed by the candidate check. */
 export async function inspectUpdateDoctorChildSupport(
   worker: { workerUrl: URL; argv: string[] },
   options: CommandOptions,
@@ -40,8 +39,6 @@ export async function inspectUpdateDoctorChildSupport(
     await fs.lstat(worker.workerUrl);
   } catch (cause) {
     if (hasErrnoCode(cause, "ENOENT")) {
-      // The candidate check preserves this pre-worker published-target contract.
-      // Only the expected worker's absence qualifies, never a failed command.
       assertCurrent();
       return { doctorConfigWrites: false, doctorRetirementOnly: false };
     }
@@ -68,7 +65,6 @@ export async function inspectUpdateDoctorChildSupport(
     );
   }
   assertCurrent();
-  // A broken check is not evidence of an older, supported CLI contract.
   const contract = safeParseJsonRecord(result.stdout);
   if (
     result.code !== 0 ||
@@ -91,20 +87,17 @@ export async function inspectUpdateDoctorChildSupport(
   ) {
     throw new UpdateCommandRecoveryPendingError("Target Doctor retirement capability is invalid.");
   }
-  // v2026.9.3 reports its schemas but has no delegated Doctor entrypoint.
   return {
     doctorConfigWrites: capability === "pid-start-v1",
     doctorRetirementOnly: contract.doctorRetirementOnly === true,
   };
 }
 
-/** Both delegated and standalone update Doctors publish through the same result channel. */
 export async function runUpdateDoctorProcess(
   context: {
     runId: string;
     root: string;
     processNamespace?: UpdateDoctorProcessNamespace;
-    /** Only the delegated worker waits for the complete private grant before Doctor effects. */
     privateInputContract?: "delegated-doctor";
     onProcessSettlement?: (step: UpdateStepResult) => void;
   },
@@ -127,8 +120,6 @@ export async function runUpdateDoctorProcess(
   );
   let resumeProgress = () => {};
   try {
-    // Doctor migrations take exclusive native custody of shared state; a retained
-    // parent progress reader refuses them, so observation pauses until settlement.
     resumeProgress = await suspendUpdateProgressForDoctor(context.runId);
     await closeOpenClawStateDatabaseByPathAsync(statePath);
     let outcome: { result: SpawnResult } | { error: unknown };
@@ -174,7 +165,6 @@ export async function runUpdateDoctorProcess(
     return outcome.result;
   } finally {
     try {
-      // Doctor's foreign schema writes require cold admission, including retained parent handles.
       await closeOpenClawStateDatabaseByPathAsync(statePath);
     } finally {
       try {
@@ -190,7 +180,6 @@ export async function runUpdateDoctorProcess(
   }
 }
 
-/** Package and finalization Doctors use the same private-input/native-child owner. */
 export async function withUpdateDoctorChild<T>(
   params: {
     root: string;
@@ -198,7 +187,6 @@ export async function withUpdateDoctorChild<T>(
       runId: string;
       executorFence: UpdateRecoveryFence;
       requester?: Readonly<UpdateRequester>;
-      /** The parent mutation fence is suspended while its child owns effects. */
       assertRequesterCurrent: () => void;
       onStateHandoff?: () => void;
       onProcessSettlement?: (step: UpdateStepResult) => void;
@@ -246,8 +234,6 @@ export async function withUpdateDoctorChild<T>(
             beforeInput: (pid, spawnedArgv) => {
               context.assertRequesterCurrent();
               bindChild(pid, spawnedArgv);
-              // Only the bound target may read state-backed policy after migration.
-              // The parent retains identity and native custody, never schema admission.
               context.onStateHandoff?.();
             },
           },
@@ -257,7 +243,6 @@ export async function withUpdateDoctorChild<T>(
   );
 }
 
-/** Adapt the owned process result to the existing fresh-Doctor diagnostic contract. */
 export function assertUpdateDoctorChildSucceeded(child: SpawnResult): void {
   if (
     child.code === 0 &&

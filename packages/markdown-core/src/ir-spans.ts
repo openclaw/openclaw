@@ -3,10 +3,8 @@ import type {
   AssistantTranscriptRoleHeaderKind,
 } from "./assistant-transcript-headers.js";
 
-/** A replacement in the original text's UTF-16 coordinates; equal bounds insert text. */
 export type MarkdownTextEdit = { start: number; end: number; text: string };
 
-/** Apply disjoint edits; equal-position insertions keep caller order and shift their boundary. */
 export function applyMarkdownTextEdits(text: string, edits: readonly MarkdownTextEdit[]) {
   let output = "";
   let cursor = 0;
@@ -67,11 +65,8 @@ export type MarkdownLinkSpan = {
   href: string;
 };
 
-// Link provenance is renderer metadata, not part of the public Markdown IR shape.
-// Every span transform must use copyMarkdownLinkSpan so the private fact survives.
 const autoLinkedMarkdownLinks = new WeakSet<MarkdownLinkSpan>();
 
-/** Callers supply a fresh span; transforms copy before attaching provenance. */
 export function createMarkdownLinkSpan(
   span: MarkdownLinkSpan,
   autoLinked: boolean,
@@ -170,7 +165,6 @@ export function mergeStyleSpans(spans: MarkdownStyleSpan[]): MarkdownStyleSpan[]
       previous &&
       previous.style === span.style &&
       previous.language === span.language &&
-      // Blockquotes are containers; merging adjacent blocks leaks styling across paragraphs.
       (span.start < previous.end || (span.start === previous.end && span.style !== "blockquote"))
     ) {
       previous.end = Math.max(previous.end, span.end);

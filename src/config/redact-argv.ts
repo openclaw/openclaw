@@ -1,7 +1,5 @@
-// Redacts credential-bearing command arguments while preserving argv shape.
 import { redactToolPayloadText } from "../logging/redact.js";
 
-// These credential flags do not have a sensitive suffix.
 const SECRET_FLAG_NAMES = new Set(["--provider-env", "--active-key"]);
 
 const SECRET_FLAG_SUFFIX_PATTERN =
@@ -19,17 +17,11 @@ function isSecretFlagName(flagName: string): boolean {
   return SECRET_FLAG_NAMES.has(flagName) || SECRET_FLAG_SUFFIX_PATTERN.test(flagName);
 }
 
-/** Recognizes a credential flag, including the inline `--flag=value` form. */
 export function isSensitiveArgvFlag(arg: string): boolean {
   const flagName = parseFlagName(arg);
   return flagName !== null && isSecretFlagName(flagName);
 }
 
-/**
- * Redacts recognized argv secrets without changing array length or non-secret flags.
- * Known secret flags bind the next value even when it begins with a dash; other
- * elements use the shared deterministic secret-text patterns.
- */
 export function redactSensitiveArgv(argv: readonly string[], redactedValue?: string): string[] {
   const replacement = redactedValue ?? "***";
   const result: string[] = [];

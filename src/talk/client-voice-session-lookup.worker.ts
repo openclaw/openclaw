@@ -2,6 +2,7 @@ import { expressionBuilder, sql } from "kysely";
 import { jsonPathValue, jsonValid } from "../infra/database-engine/json-values.js";
 import { iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import type { PostgresOpenVoiceProjection } from "../state/openclaw-agent-cache-projection.js";
 import type {
   OpenClawAgentDatabase,
   OpenClawAgentDatabaseOptions,
@@ -19,13 +20,9 @@ function voiceSessionField(
   db: EngineConnection,
   field: "status" | "agentId" | "sessionKey" | "origin" | "voiceSessionId",
 ) {
-  // The sole writer uses JSON.stringify, so stored fields have unique object keys.
-  // Literal JSON paths preserve the canonical partial-index expressions.
   const eb = expressionBuilder<DB, "cache_entries">();
   const value = eb.ref("value_json");
   if (isPostgresSqlConnection(db)) {
-    // Use the expression emitted by the agent schema generator so PostgreSQL
-    // can match both the open predicate and the indexed lookup keys.
     const member = /* kysely-allow-raw: Fixed voice-session field from the canonical index. */ sql`(${value}::json -> ${sql.lit(field)})`;
     return /* kysely-allow-raw: Match the generated PostgreSQL string extraction. */ sql<
       string | null
@@ -40,23 +37,39 @@ function voiceSessionField(
     .end();
 }
 
-/** The partial indexes exclude closed/invalid JSON before any payload reaches the decoder. */
 function lookupOpenVoiceSessions(
   database: Pick<OpenClawAgentDatabase, "db">,
   input: VoiceSessionLookup,
 ): VoiceSessionMatch[] {
-  let query = voiceSessionRowsQuery(database).where(
-    voiceSessionField(database.db, "status"),
-    "=",
-    sql.lit("open"),
-  );
+  const postgres = isPostgresSqlConnection(database.db);
+  const pg = expressionBuilder<
+    { cache_entries: DB["cache_entries"] & PostgresOpenVoiceProjection },
+    "cache_entries"
+  >();
+  const openUpdatedAt = pg.ref("open_voice_updated_at");
+  const rows = voiceSessionRowsQuery(database);
+  let query = postgres
+    ? rows.where(openUpdatedAt, "is not", null)
+    : rows.where(voiceSessionField(database.db, "status"), "=", sql.lit("open"));
   if (input.kind === "legacy") {
     query = query
-      .where(voiceSessionField(database.db, "agentId"), "=", input.agentId)
-      .where(voiceSessionField(database.db, "sessionKey"), "=", input.sessionKey)
-      .where(voiceSessionField(database.db, "origin"), "=", "client");
+      .where(
+        postgres ? pg.ref("open_voice_agent_id") : voiceSessionField(database.db, "agentId"),
+        "=",
+        input.agentId,
+      )
+      .where(
+        postgres ? pg.ref("open_voice_session_key") : voiceSessionField(database.db, "sessionKey"),
+        "=",
+        input.sessionKey,
+      )
+      .where(
+        postgres ? pg.ref("open_voice_origin") : voiceSessionField(database.db, "origin"),
+        "=",
+        "client",
+      );
   } else {
-    query = query.where("updated_at", "<=", input.updatedBefore);
+    query = query.where(postgres ? openUpdatedAt : "updated_at", "<=", input.updatedBefore);
     if (input.excludeVoiceSessionId !== undefined) {
       query = query.where(
         voiceSessionField(database.db, "voiceSessionId"),
@@ -70,7 +83,6 @@ function lookupOpenVoiceSessions(
     const record = parseStoredVoiceSessionRecord(row.value_json);
     if (record) {
       matches.push({ voiceSessionId: record.voiceSessionId, sessionKey: record.sessionKey });
-      // Invalid records do not count toward legacy ambiguity.
       if (input.kind === "legacy" && matches.length === 2) {
         break;
       }
@@ -79,7 +91,6 @@ function lookupOpenVoiceSessions(
   return matches;
 }
 
-/** Decode candidates inside the existing agent history reader. */
 export function readOpenVoiceSessions(
   options: OpenClawAgentDatabaseOptions,
   input: VoiceSessionLookup,

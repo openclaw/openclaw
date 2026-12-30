@@ -22,7 +22,6 @@ import { selectSessionTranscriptTreePathNodes } from "./transcript-tree.js";
 
 type Scope = SessionMetadataOperations["session.metadata.append"]["input"]["scope"];
 
-/** Metadata participates in the actor's working copy and commits with its other domains. */
 export function createSessionActorMemoryMetadata(context: SessionActorMemoryStorageContext) {
   const { state, agentId, path } = context;
   const events = createSessionActorMemoryEvents(context);
@@ -92,9 +91,7 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
       stored.length !== expected.length ||
       stored.some((row, index) => !isDeepStrictEqual(projectRetained(row.event), expected[index]))
     ) {
-      throw new Error(
-        `SQLite transcript changed while preparing suffix removal for ${input.scope.sessionId}`,
-      );
+      throw new SqliteTranscriptMutationConflictError(input.scope.sessionId);
     }
     let common = 0;
     while (
@@ -274,7 +271,6 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
               throw new Error("Transcript rewrite produced an invalid message");
             }
             entry.message = appended.result.message;
-            // The returned view must match the stored row for later source comparisons.
             entry.supersedesEntryId = source.id;
             if (
               state.pendingInputs.size &&

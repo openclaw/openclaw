@@ -53,7 +53,6 @@ it("AppSidebar person activity card projects authorized facts and keeps links st
   const { sidebar } = await mountSidebar(gateway.gateway, sessions.sessions);
   sidebar.connected = true;
   await selectSidebarView(sidebar, "online");
-  // Reported family, platform, mode, client ID, misleading host.
   const devices: [string | undefined, string, string, string?, string?][] = [
     ["Mac", "MacIntel", "webchat"],
     ["Mac", "MacIntel", "webchat"],
@@ -76,7 +75,6 @@ it("AppSidebar person activity card projects authorized facts and keeps links st
       platform,
       mode,
       clientId,
-      // Far from any test host zone, so the local-time suffix always shows.
       timeZone: "Pacific/Chatham",
       user: { id: "alice", identity: { type: "profile" as const, id: "alice" }, name: "Alice" },
       watchedSessions: [

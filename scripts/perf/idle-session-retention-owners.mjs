@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Synthetic snapshots only. Locate source-shaped owners; let the existing analyzer own dominators.
-// node --max-old-space-size=8192 scripts/perf/idle-session-retention-owners.mjs snapshot.heapsnapshot result.json
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -234,7 +232,6 @@ function locate(file) {
         },
       );
     }
-    // The topology owner preserves properties in minified bundles; closure locals do not.
     if (
       ["rows", "byStore", "byAgent"].every((field) => isMap(p.get(field))) &&
       ["createStoreRead", "remove", "put"].every(
@@ -452,7 +449,6 @@ function main() {
     const locatedFile = join(temporary, "located.json"),
       labelFile = join(temporary, "labels.txt"),
       groupFile = join(temporary, "groups.json");
-    // Separate processes keep locator numeric columns out of the dominator analyzer's heap.
     execFileSync(
       process.execPath,
       ["--max-old-space-size=8192", script, "--locate", file, locatedFile],
@@ -464,8 +460,6 @@ function main() {
       "presentationViews",
       "presentationVariantArrays",
     ]);
-    // Counts cover every located node. Retention inspection uses deterministic representatives,
-    // not a statistical sample; bound argv even when thousands of current rows are materialized.
     const selected = Object.fromEntries(
       Object.entries(located.owners).map(([group, owners]) => [
         group,

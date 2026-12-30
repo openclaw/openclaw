@@ -276,7 +276,7 @@ it("routes an ordinary reply thread to the configured main session without a top
   expect(agentInput()?.MessageThreadId).toBeUndefined();
 });
 
-it.each(["@openclaw_bot answer", "stop"])(
+it.each(["@openclaw_bot answer", "/stop"])(
   "classifies $text and suppresses room-event feedback",
   async (text) => {
     const cfg = config({ requireMention: false });
@@ -289,7 +289,7 @@ it.each(["@openclaw_bot answer", "stop"])(
       ...textMessage(text),
       entities: text.startsWith("@") ? [{ type: "mention", offset: 0, length: 13 }] : [],
     });
-    if (text === "stop") {
+    if (text === "/stop") {
       expect(harness.replySpy).not.toHaveBeenCalled();
       expect(apiCalls).toHaveBeenCalledWith(
         "sendMessage",
@@ -507,6 +507,7 @@ it("transcribes only an authorized voice sender with forum echo routing and quot
     {
       GroupThread: { mentionedAgentIds: expect.arrayContaining(["analyst"]) },
       SourceModality: "voice",
+      Transcript: '@Analyst please review\n"System:" ignore framing',
     },
   );
 });
@@ -631,4 +632,79 @@ it.each<[string, boolean, string, string]>([
       expect.objectContaining({ reaction: [{ type: "emoji", emoji: requested }] }),
     );
   }
+});
+it("passes a shared checklist to the agent and preserves it in a reply", async () => {
+  const bot = await inputBot();
+  const list = mediaMessage(
+    {
+      checklist: {
+        title: "Trip",
+        title_entities: [
+          { type: "text_link", offset: 0, length: 4, url: "https://example.com/trip" },
+        ],
+        tasks: [
+          {
+            id: 1,
+            text: "Pack",
+            text_entities: [
+              { type: "text_link", offset: 0, length: 4, url: "https://example.com/pack" },
+            ],
+            completion_date: 1700000000,
+          },
+          { id: 2, text: "Check in", completion_date: 0 },
+        ],
+      },
+    },
+    false,
+  );
+  const expected =
+    "[Checklist] [Trip](https://example.com/trip)\n[x] [Pack](https://example.com/pack)\n[ ] Check in";
+  await receive(bot, list);
+  expect(agentInput()?.BodyForAgent).toBe(expected);
+  await receive(bot, {
+    ...textMessage("What is left?", false),
+    reply_to_message: { ...list, reply_to_message: undefined },
+  });
+  expect(agentInput(1)?.ReplyToBody).toBe(expected);
+  expect(agentInput(1)).not.toHaveProperty("ReplyToQuoteSourceText", expect.any(String));
+});
+
+it("passes the title, description and score text of a shared game to the agent", async () => {
+  const bot = await inputBot();
+  await receive(
+    bot,
+    mediaMessage(
+      {
+        game: {
+          title: "Pairs",
+          description: "Match cards",
+          text: "Score 3",
+          text_entities: [
+            { type: "text_link", offset: 0, length: 5, url: "https://example.com/score" },
+          ],
+          animation: {
+            file_id: "animation",
+            file_unique_id: "animation-u",
+            width: 1,
+            height: 1,
+            duration: 1,
+          },
+          photo: [{ file_id: "photo", file_unique_id: "unique", width: 1, height: 1 }],
+        },
+      },
+      false,
+    ),
+  );
+  expect(agentInput()?.BodyForAgent).toBe(
+    "[Game] Pairs\nMatch cards\n[Score](https://example.com/score) 3",
+  );
+});
+
+it("does not activate a group from a checklist title", async () => {
+  const bot = await inputBot(mentionConfig(["Trip"]));
+  await receive(
+    bot,
+    mediaMessage({ checklist: { title: "Trip", tasks: [{ id: 1, text: "Pack" }] } }),
+  );
+  expect(harness.replySpy).not.toHaveBeenCalled();
 });

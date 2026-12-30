@@ -415,7 +415,6 @@ describe("dedicated worker MCP permission", () => {
         expected.identity === registration.pairingIdentity && expected.generation === generation,
     });
     publishWorker(true);
-    // Device pairing publishes the new authority before notifying the registry.
     generation = nextGeneration;
     registry.updateSurface(
       nodeId,

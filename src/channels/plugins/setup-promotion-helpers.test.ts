@@ -1,4 +1,3 @@
-// Setup promotion helper tests cover setup-result promotion into configured channel state.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const getLoadedChannelPluginMock = vi.hoisted(() => vi.fn());
@@ -14,7 +13,6 @@ function resolveSingleAccountKeysToMove(
   params: Parameters<typeof resolveSingleAccountPromotion>[0],
 ): string[] {
   const promotion = resolveSingleAccountPromotion(params);
-  expect(promotion.kind).toBe("promote");
   if (promotion.kind !== "promote") {
     throw new Error("Expected ordinary account promotion");
   }

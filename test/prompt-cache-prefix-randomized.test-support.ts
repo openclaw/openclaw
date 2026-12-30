@@ -1,15 +1,13 @@
-// Randomized session journeys: a seeded sequence of every turn kind against one fake transport.
-// Every provider request in the target session must extend the previous request of its lineage
-// byte for byte (system, tools, messages; cache markers ignored), except at the allowed rebuild
-// points: compaction and a model switch.
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { RUNTIME_CONTEXT_FOOTER, RUNTIME_CONTEXT_HEADER } from "@openclaw/llm-core/types";
 import { afterAll, afterEach, beforeEach, expect } from "vitest";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
 import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
 import { connectGatewayClient, startGatewayWithClient } from "../src/gateway/test-helpers.e2e.js";
 import { waitForGatewayActiveWork } from "../src/infra/gateway-active-work.js";
+import { getSkillsSnapshotVersion } from "../src/skills/runtime/refresh-state.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../src/test-utils/env.js";
 import {
   buildFakeProvider,
@@ -28,7 +26,6 @@ import {
 import { listenProofProvider, useRuntimeProofFixture } from "./runtime-proof.test-support.js";
 
 const TOKEN = "prefix-randomized-token";
-// A 1x1 PNG.
 const PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
@@ -50,17 +47,131 @@ const TURN_KINDS = [
   "modelSwitch",
 ] as const;
 export type TurnKind = (typeof TURN_KINDS)[number];
-// Allowed rebuild points: compaction and a model or provider switch. A deliberate tool-policy
-// config change may change the tools and the system prompt that lists them (Hermes starts a new
-// session for it), but the history must still only grow.
 const REBUILD_KINDS = new Set<TurnKind>(["compaction", "modelSwitch"]);
 
-/** First change of the history (messages only) of `current` against `previous`. */
 export function historyChange(previous: WireRequest, current: WireRequest): string | undefined {
   return prefixChange(previous, { ...current, system: previous.system, tools: previous.tools });
 }
 
-/** Deterministic PRNG (mulberry32), so a failing seed reproduces exactly. */
+export function instructionChange(previous: WireRequest, current: WireRequest) {
+  const request = { ...current, system: previous.system };
+  return { request, change: prefixChange(previous, request) };
+}
+
+const AUTOMATIONS_GUIDANCE = [
+  "- automations: Schedule/wake automations (call it automations, never cron)",
+  "If `automations` exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one `run`; remove it if that fails.",
+].map((line) => JSON.stringify(`${line}\n`).slice(1, -1));
+
+export function hasAutomationsGuidance(request: WireRequest): boolean {
+  return AUTOMATIONS_GUIDANCE.every((fragment) => request.system.split(fragment).length === 2);
+}
+
+function fixtureUserTexts(serialized: string | undefined): string[] {
+  const message: {
+    role?: string;
+    content?: string | Array<{ type?: string; text?: string }>;
+  } | null = JSON.parse(serialized || "null");
+  if (message?.role !== "user") {
+    return [];
+  }
+  return typeof message.content === "string"
+    ? [message.content]
+    : (message.content ?? []).flatMap((block) =>
+        block.type === "text" && typeof block.text === "string" ? [block.text] : [],
+      );
+}
+
+export function isHumanFixtureInput(request: WireRequest, message: string): boolean {
+  const input = lastMessage(request)
+    .split("\n")
+    .flatMap(fixtureUserTexts)
+    .findLast(
+      (text) =>
+        !(
+          text.startsWith(RUNTIME_CONTEXT_HEADER + "\n") &&
+          text.endsWith("\n" + RUNTIME_CONTEXT_FOOTER)
+        ),
+    );
+  return input === message || (input?.endsWith(`\n${message}`) ?? false);
+}
+
+export function isAutomaticFixtureInput(request: WireRequest, kind: TurnKind): boolean {
+  const input = lastMessage(request).split("\n").flatMap(fixtureUserTexts).join("\n");
+  return (
+    (kind === "execWake" && input.includes("exec-finished")) ||
+    (kind === "subagent" && input.includes("child-done")) ||
+    (kind === "interSession" && input.includes("INTER-SESSION ping"))
+  );
+}
+
+export function automationsGuidanceChange(
+  previous: WireRequest,
+  current: WireRequest,
+  direction: "drop" | "restore",
+) {
+  const withoutGuidance = (system: string) => {
+    const counts = AUTOMATIONS_GUIDANCE.map((fragment) => system.split(fragment).length - 1);
+    if (counts[0] !== counts[1] || (counts[0] !== 0 && counts[0] !== 1)) {
+      return undefined;
+    }
+    return {
+      system: AUTOMATIONS_GUIDANCE.reduce((value, fragment) => value.replace(fragment, ""), system),
+      count: counts[0],
+    };
+  };
+  const before = withoutGuidance(previous.system);
+  const after = withoutGuidance(current.system);
+  const expectedBefore = direction === "drop" ? 1 : 0;
+  return before &&
+    after &&
+    before.count === expectedBefore &&
+    after.count === 1 - expectedBefore &&
+    before.system === after.system
+    ? instructionChange(previous, current)
+    : { request: current, change: prefixChange(previous, current) };
+}
+
+export function webFetchDirectoryChange(previous: WireRequest, current: WireRequest) {
+  const withoutWebFetch = (system: string) => {
+    const matches = [...system.matchAll(/Deferred tools: ([^\\"\r\n]+)/g)];
+    if (matches.length !== 1) {
+      return undefined;
+    }
+    const match = matches[0]!;
+    const names = match[1]!.split(", ");
+    const count = names.filter((name) => name === "web_fetch").length;
+    if (count > 1) {
+      return undefined;
+    }
+    const normalized = system.replace(
+      match[0],
+      `Deferred tools: ${names.filter((name) => name !== "web_fetch").join(", ")}`,
+    );
+    const documentationCheck =
+      "A missing tool is this session's limit, not OpenClaw's. Before saying OpenClaw cannot do something, check `session_status` with `capabilities=true`, then ";
+    return {
+      directorySystem: normalized,
+      system:
+        count === 1
+          ? normalized.replace(
+              `${documentationCheck}the docs index https://docs.openclaw.ai/llms.txt.`,
+              `${documentationCheck}the local docs.`,
+            )
+          : normalized,
+      count,
+    };
+  };
+  const before = withoutWebFetch(previous.system);
+  const after = withoutWebFetch(current.system);
+  return before &&
+    after &&
+    before.count !== after.count &&
+    (before.directorySystem === after.directorySystem || before.system === after.system)
+    ? instructionChange(previous, current)
+    : { request: current, change: prefixChange(previous, current) };
+}
+
 function prng(seed: number) {
   let state = seed >>> 0;
   return () => {
@@ -72,7 +183,6 @@ function prng(seed: number) {
   };
 }
 
-/** A seeded journey of `length` turns that uses every turn kind at least once. */
 function randomJourney(seed: number, length = TURN_KINDS.length + 6): TurnKind[] {
   const random = prng(seed);
   const kinds: TurnKind[] = [...TURN_KINDS];
@@ -83,11 +193,9 @@ function randomJourney(seed: number, length = TURN_KINDS.length + 6): TurnKind[]
     const swap = Math.floor(random() * (index + 1));
     [kinds[index], kinds[swap]] = [kinds[swap]!, kinds[index]!];
   }
-  // A journey starts and ends with an ordinary turn so every rebuild is followed by a request.
   return ["user", ...kinds, "user"];
 }
 
-/** First change of `current` against `previous`, or undefined when it extends it. */
 export function prefixChange(previous: WireRequest, current: WireRequest): string | undefined {
   if (previous.system !== current.system) {
     let at = 0;
@@ -97,7 +205,6 @@ export function prefixChange(previous: WireRequest, current: WireRequest): strin
     return `system @${at}: ${previous.system.slice(Math.max(0, at - 80), at + 120)} -> ${current.system.slice(Math.max(0, at - 80), at + 120)}`;
   }
   if (previous.tools !== current.tools) {
-    // Gemini groups its declarations under `functionDeclarations`.
     const byName = (tools: string) =>
       new Map(
         (JSON.parse(tools) as Array<Record<string, unknown>>)
@@ -124,7 +231,6 @@ export function prefixChange(previous: WireRequest, current: WireRequest): strin
   if (message < 0) {
     return undefined;
   }
-  // Show the start of both messages (their kind) and the bytes around the first difference.
   const own = previous.messages[message]!;
   const theirs = current.messages[message] ?? "(removed)";
   let at = 0;
@@ -135,20 +241,15 @@ export function prefixChange(previous: WireRequest, current: WireRequest): strin
   return `message ${message}: ${own.slice(0, 120)} -> ${theirs.slice(0, 120)} @${at}: ${around(own)} -> ${around(theirs)}`;
 }
 
-// A silent reply is dropped from replay, so the user turns around it merge into one message.
-// Bedrock merges every adjacent user pair. This accepted gap has no production impact on our hosts.
 const SILENT_MERGE_APIS = new Set<Api>(["bedrock-converse-stream"]);
-// The known-break name for that merge.
 const SILENT_MERGE = "silent-merge";
 
-/**
- * True when `current` differs from `previous` only by that merge: the first changed message is a
- * user message whose content blocks start with the old ones, the extra blocks are the following
- * old user messages, and every later message is unchanged.
- */
-function isSilentTurnMerge(previous: WireRequest, current: WireRequest): boolean {
+export function silentTurnAdditions(
+  previous: WireRequest,
+  current: WireRequest,
+): string[] | undefined {
   if (previous.system !== current.system || previous.tools !== current.tools) {
-    return false;
+    return undefined;
   }
   const at = previous.messages.findIndex((entry, index) => current.messages[index] !== entry);
   const blocks = (message: string | undefined) => {
@@ -160,37 +261,35 @@ function isSilentTurnMerge(previous: WireRequest, current: WireRequest): boolean
   const before = blocks(previous.messages[at]);
   const after = blocks(current.messages[at]);
   if (!before || !after || after.length <= before.length) {
-    return false;
+    return undefined;
   }
   if (before.some((block, index) => after[index] !== block)) {
-    return false;
+    return undefined;
   }
   let extra = after.slice(before.length);
   let next = at + 1;
   while (extra.length > 0) {
     const merged = blocks(previous.messages[next]);
     if (!merged || merged.some((block, index) => extra[index] !== block)) {
-      // The rest of the extra blocks belong to the new turn; nothing older may follow.
-      return next === previous.messages.length;
+      return next === previous.messages.length
+        ? [...extra, ...current.messages.slice(at + 1)]
+        : undefined;
     }
     extra = extra.slice(merged.length);
     next++;
   }
-  return previous.messages
-    .slice(next)
-    .every((entry, index) => current.messages[at + 1 + index] === entry);
+  const tail = previous.messages.slice(next);
+  return tail.every((entry, index) => current.messages[at + 1 + index] === entry)
+    ? current.messages.slice(at + 1 + tail.length)
+    : undefined;
 }
 
-// What each tool and image step must deliver to the provider, so a step that silently degrades
-// (a failed read, a dropped image) fails even when the prefix stays append-only.
 const readResult = (input: string) =>
   hasToolResult(input) && input.includes("alpha") && input.includes("beta");
 const IMAGE_BLOCK = /"type":"image"|image_url|input_image|inlineData|"image":\{/;
 const THINKING = "Reading the notes first.";
 const STEP_EVIDENCE: Partial<Record<TurnKind, (requests: WireRequest[], api: Api) => boolean>> = {
   tool: (requests) => requests.some((r) => readResult(lastMessage(r))),
-  // On Anthropic the signed thinking of the tool call must reach the continuation request, which
-  // also proves that the request enabled thinking.
   thinkingTool: (requests, api) =>
     requests.some(
       (r) =>
@@ -206,17 +305,13 @@ const STEP_EVIDENCE: Partial<Record<TurnKind, (requests: WireRequest[], api: Api
   imageToolResult: (requests) => requests.some((r) => IMAGE_BLOCK.test(lastMessage(r))),
 };
 
-/** `defaultSeeds` run in CI; OPENCLAW_PREFIX_RANDOM_SEEDS replaces them. */
 export function usePrefixRandomizedJourney(defaultSeeds: string) {
   const createFixture = useRuntimeProofFixture(afterEach);
   const seeds = (process.env.OPENCLAW_PREFIX_RANDOM_SEEDS ?? defaultSeeds).split(",").map(Number);
   const completed = new Set<number>();
-  // Known breaks matched across this file's seeds. A known break that no seed hits any more has
-  // landed: remove its entry.
   const matched = new Set<string>();
   let surface: Api | undefined;
   afterAll(() => {
-    // Only a full default run proves an entry stale.
     const overridden =
       process.env.OPENCLAW_PREFIX_RANDOM_SEEDS || process.env.OPENCLAW_PREFIX_RANDOM_JOURNEY;
     if (surface && !overridden && completed.size === seeds.length) {
@@ -226,34 +321,25 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
   });
   let assertSetting: string | undefined;
   beforeEach(() => {
-    // The wire check reports every break; the in-process assertion would stop at the first.
     assertSetting = process.env.OPENCLAW_PROMPT_CACHE_ASSERT;
     process.env.OPENCLAW_PROMPT_CACHE_ASSERT = "0";
   });
   afterEach(() => {
     process.env.OPENCLAW_PROMPT_CACHE_ASSERT = assertSetting;
   });
-  /** `toolSearch: false` runs the opt-out surface; the default surface lists tools through it. */
   const runJourney = async (api: Api, seed: number, { toolSearch = true } = {}) => {
     surface = api;
     const journey = process.env.OPENCLAW_PREFIX_RANDOM_JOURNEY
       ? (process.env.OPENCLAW_PREFIX_RANDOM_JOURNEY.split(",") as TurnKind[])
       : randomJourney(seed);
     const fixture = await createFixture(`openclaw-prefix-random-${api}-${seed}-`, TOKEN, "1");
-    // Seeds in one file share a process, and the subagent registry keeps runs in memory by
-    // session key past the Gateway that wrote them. Shared keys made the next seed's first turn
-    // load a retained child from the previous state dir and fail ("Retained subagent payload is
-    // unavailable"), so each seed gets its own sessions.
     const TARGET = `agent:main:prefix-randomized-target-${seed}`;
     const SENDER = `agent:main:prefix-randomized-sender-${seed}`;
-    // Target requests in order, each tagged with the step that sent it.
     const target: Array<{ step: number; kind: TurnKind; request: WireRequest; model: string }> = [];
-    // Numbered so a rebuild excuse can require the newest summary, not an older one.
+    const humanRequests = new Set<WireRequest>();
     let summaries = 0;
-    // The model id a request names: in the body, or in the URL (Gemini, Bedrock).
     let requestModel = "";
     const seen: string[] = [];
-    // Sessions the journey does not expect; every request must belong to a known lineage.
     const unclassified: string[] = [];
     let step = -1;
     let ordinal = 0;
@@ -261,8 +347,6 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
       const model = requestModel;
       const latest = lastMessage(request);
       const toolResult = hasToolResult(latest);
-      // Warm and cold checkpoint requests carry the session's own prompt; the one checkpoint
-      // instruction, never replayed, marks them.
       if (latest.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
         return {
           text: checkpointText({
@@ -284,7 +368,6 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
             };
       }
       if (session !== TARGET) {
-        // A spawned child answers its task once; the journey checks only that it settles back.
         if (!session.startsWith("agent:main:subagent:")) {
           unclassified.push(session);
         }
@@ -294,8 +377,6 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
       if (toolResult) {
         return { text: `acknowledged ${target.length}` };
       }
-      // The newest step marker: a silent reply is not replayed on main, so the turn after it
-      // also carries the earlier turn's marker.
       const marker = [...latest.matchAll(/STEP-[A-Z-]+/g)].at(-1)?.[0];
       if (marker === "STEP-PARALLEL") {
         return {
@@ -306,7 +387,6 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
         };
       }
       if (marker === "STEP-THINKING-TOOL") {
-        // A model returns signed thinking only when the request enables it.
         return {
           ...(thinkingEnabled ? { thinking: THINKING } : {}),
           calls: [{ tool: "read", args: { path: "notes.txt" } }],
@@ -358,8 +438,6 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
     try {
       const origin = await listenProofProvider(server);
       const provider = buildFakeProvider(api, origin, { reasoning: true });
-      // A second provider on the same transport for the provider-switch step.
-      // Its own model id, so a request shows which provider served it.
       const baseModel = provider.modelRef.split("/").slice(1).join("/");
       const alternateModel = `${baseModel}-alt`;
       const alternate = {
@@ -372,11 +450,11 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
       };
       const alternateRef = `${alternate.providerId}/${alternateModel}`;
       const runtime = fakeTransportRuntime(api);
-      transportEnv = captureEnv(Object.keys(runtime.env));
+      transportEnv = captureEnv([...Object.keys(runtime.env), "OPENCLAW_TEST_FAST"]);
       for (const [key, value] of Object.entries(runtime.env)) {
         setTestEnvValue(key, value);
       }
-      // Bundled plugins load for the transport plugin.
+      setTestEnvValue("OPENCLAW_TEST_FAST", "0");
       deleteTestEnvValue("OPENCLAW_DISABLE_BUNDLED_PLUGINS");
       deleteTestEnvValue("OPENCLAW_BUNDLED_PLUGINS_DIR");
       await fs.writeFile(path.join(fixture.workspaceDir, "AGENTS.md"), "# Rules\n- Be brief.\n");
@@ -402,7 +480,6 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
           },
           tools: {
             codeMode: { enabled: false },
-            // The default surface leaves Tool Search on.
             ...(toolSearch ? {} : { toolSearch: false }),
             exec: { host: "gateway", security: "full", ask: "off", notifyOnExit: true },
             deny: ["web_fetch"],
@@ -417,8 +494,6 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
         clientDisplayName: "prefix-randomized",
       });
       const client = gateway.client;
-      // With Tool Search off the admin's automation management fields are intentionally absent
-      // on internal turns. Compare ordinary chat turns; keep admin for fixture control only.
       if (!toolSearch) {
         chatClient = await connectGatewayClient({
           url: `ws://127.0.0.1:${gateway.port}`,
@@ -427,7 +502,7 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
         });
       }
       const settle = async () => {
-        await waitForGatewayActiveWork(20_000);
+        const { drained } = await waitForGatewayActiveWork(20_000);
         let count = -1;
         for (let rounds = 0; count !== seen.length && rounds < 20; rounds++) {
           count = seen.length;
@@ -435,8 +510,10 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
             setTimeout(resolve, 1_500);
           });
         }
+        return { drained, stable: count === seen.length, seenCount: seen.length };
       };
       const send = async (sessionKey: string, message: string, attachments?: unknown[]) => {
+        const before = target.length;
         const started = await (chatClient ?? client).request<{ runId?: string }>("chat.send", {
           sessionKey,
           message,
@@ -449,12 +526,23 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
           { runId: started.runId, timeoutMs: 60_000 },
           { timeoutMs: 65_000 },
         );
+        if (!toolSearch && sessionKey === TARGET) {
+          const human = target
+            .slice(before)
+            .find(({ request }) => isHumanFixtureInput(request, message));
+          expect(human, `step ${step} did not reach the provider as a human input`).toBeDefined();
+          expect(
+            hasAutomationsGuidance(human!.request),
+            `step ${step} human input is missing automation guidance`,
+          ).toBe(true);
+          humanRequests.add(human!.request);
+        }
         seen.push(
           `send ${sessionKey} ${message}: ${JSON.stringify(started)} ${JSON.stringify(waited)}`,
         );
-        await settle();
+        return settle();
       };
-      const until = async (predicate: () => boolean) => {
+      const reached = async (predicate: () => boolean) => {
         const deadline = Date.now() + 60_000;
         while (!predicate()) {
           expect(Date.now(), seen.join("\n")).toBeLessThan(deadline);
@@ -462,7 +550,42 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
             setTimeout(resolve, 100);
           });
         }
+      };
+      const until = async (
+        predicate: () => boolean,
+        settled: Awaited<ReturnType<typeof settle>>,
+      ) => {
+        if (settled.drained && settled.stable && settled.seenCount === seen.length && predicate()) {
+          const { drained } = await waitForGatewayActiveWork(0);
+          if (drained && settled.seenCount === seen.length && predicate()) {
+            return;
+          }
+        }
+
+        await reached(predicate);
         await settle();
+      };
+      const mergedAdditions = (turn: number, previous: WireRequest, current: WireRequest) =>
+        SILENT_MERGE_APIS.has(api) && journey.slice(0, turn).includes("silent")
+          ? silentTurnAdditions(previous, current)
+          : undefined;
+      const expectSystemRefresh = (index: number, marker: string) => {
+        const previous = target[index - 1]?.request;
+        const current = target[index]!.request;
+        if (!previous) {
+          expect(current.system).toContain(marker);
+          return;
+        }
+        expect(current.system).toBe(previous.system);
+        expect(previous.text).not.toContain(marker);
+        const additions =
+          mergedAdditions(target[index]!.step, previous, current) ??
+          current.messages.slice(previous.messages.length);
+        expect(
+          additions.filter(
+            (message) => message.includes("System prompt update.") && message.includes(marker),
+          ),
+        ).toHaveLength(1);
       };
       let toolsWidened = false;
       let switched = false;
@@ -492,32 +615,51 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
             case "imageToolResult":
               await send(TARGET, `STEP-IMAGE-TOOL ${step}`);
               break;
-            case "execWake":
-              await send(TARGET, `STEP-EXEC ${step}`);
-              await until(() =>
-                target.slice(before).some((r) => lastMessage(r.request).includes("exec-finished")),
+            case "execWake": {
+              const settled = await send(TARGET, `STEP-EXEC ${step}`);
+              await until(
+                () =>
+                  target
+                    .slice(before)
+                    .some((r) => lastMessage(r.request).includes("exec-finished")),
+                settled,
               );
               break;
-            case "subagent":
-              await send(TARGET, `STEP-SPAWN ${step}`);
-              await until(() =>
-                target.slice(before).some((r) => lastMessage(r.request).includes("child-done")),
+            }
+            case "subagent": {
+              const settled = await send(TARGET, `STEP-SPAWN ${step}`);
+              await until(
+                () =>
+                  target.slice(before).some((r) => lastMessage(r.request).includes("child-done")),
+                settled,
               );
               break;
-            case "interSession":
-              await send(SENDER, `forward a ping ${step}`);
-              await until(() =>
-                target.slice(before).some((r) => lastMessage(r.request).includes("INTER-SESSION")),
+            }
+            case "interSession": {
+              const settled = await send(SENDER, `forward a ping ${step}`);
+              await until(
+                () =>
+                  target
+                    .slice(before)
+                    .some((r) => lastMessage(r.request).includes("INTER-SESSION")),
+                settled,
               );
               break;
+            }
             case "skillAdded": {
               const skillDir = path.join(fixture.workspaceDir, "skills", `probe-skill-${step}`);
               await fs.mkdir(skillDir, { recursive: true });
+              const skillVersion =
+                before > 0 ? getSkillsSnapshotVersion(fixture.workspaceDir) : undefined;
               await fs.writeFile(
                 path.join(skillDir, "SKILL.md"),
                 `---\nname: probe-skill-${step}\ndescription: Probe skill added mid-session.\n---\n\nReply probe.\n`,
               );
+              if (skillVersion !== undefined) {
+                await reached(() => getSkillsSnapshotVersion(fixture.workspaceDir) > skillVersion);
+              }
               await send(TARGET, `TARGET after skill ${step}`);
+              expectSystemRefresh(before, `probe-skill-${step}`);
               break;
             }
             case "workspaceEdit":
@@ -526,31 +668,26 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
                 `- Rule added at step ${step}.\n`,
               );
               await send(TARGET, `TARGET after workspace edit ${step}`);
+              expectSystemRefresh(before, `Rule added at step ${step}.`);
               break;
             case "toolsChanged":
               toolsWidened = !toolsWidened;
-              // config.patch answers once the active Gateway has applied the change.
               await client.request("config.patch", {
                 baseHash: (await client.request<{ hash: string }>("config.get", {})).hash,
                 raw: JSON.stringify({ tools: { deny: toolsWidened ? [] : ["web_fetch"] } }),
                 replacePaths: ["tools.deny"],
               });
               await send(TARGET, `TARGET after tools change ${step}`);
-              // The new tool policy reaches the provider.
               expect(
-                target
-                  .slice(before)
-                  // Tool Search lists a deferred tool in its directory; a later directory arrives
-                  // as a prompt update, so the newest one counts.
-                  .map(({ request }) => {
-                    const names = [...request.text.matchAll(/Deferred tools: ([^\\"]+)/g)].at(
-                      -1,
-                    )?.[1];
-                    return (
-                      toolNames(request.tools).includes("web_fetch") ||
-                      (names?.split(", ").includes("web_fetch") ?? false)
-                    );
-                  }),
+                target.slice(before).map(({ request }) => {
+                  const names = [...request.text.matchAll(/Deferred tools: ([^\\"]+)/g)].at(
+                    -1,
+                  )?.[1];
+                  return (
+                    toolNames(request.tools).includes("web_fetch") ||
+                    (names?.split(", ").includes("web_fetch") ?? false)
+                  );
+                }),
                 `step ${step} toolsChanged`,
               ).toEqual([toolsWidened]);
               break;
@@ -561,7 +698,6 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
               await client.request("sessions.compact", { key: TARGET }, { timeoutMs: 65_000 });
               await settle();
               await send(TARGET, `TARGET after compaction ${step}`);
-              // The rebuild excuse needs a real compaction: the next turn carries its new summary.
               expect(
                 target
                   .slice(before)
@@ -577,7 +713,6 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
                 model: switched ? alternateRef : provider.modelRef,
               });
               await send(TARGET, `TARGET after model switch ${step}`);
-              // The rebuild excuse needs a real switch: the next turn comes from the selected model.
               {
                 const models = target.slice(before).map(({ model }) => model);
                 expect(models.length, `step ${step} modelSwitch sent nothing`).toBeGreaterThan(0);
@@ -598,24 +733,38 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
             ).toBe(true);
           }
         }
-        // Each request is compared with the previous request of the same session; the first
-        // request of each rebuild step may start a new prefix.
         const unexpected: Array<{ step: number; kind: TurnKind; change: string }> = [];
         for (let index = 1; index < target.length; index++) {
           const previous = target[index - 1]!;
           const current = target[index]!;
           const firstOfStep = target.findIndex((entry) => entry.step === current.step) === index;
+          const automaticInput =
+            !toolSearch &&
+            !humanRequests.has(current.request) &&
+            isAutomaticFixtureInput(current.request, current.kind);
+          const humanRestoration =
+            humanRequests.has(current.request) &&
+            !humanRequests.has(previous.request) &&
+            isAutomaticFixtureInput(previous.request, previous.kind);
+          const comparison =
+            toolSearch && current.kind === "toolsChanged" && firstOfStep
+              ? webFetchDirectoryChange(previous.request, current.request)
+              : !toolSearch && (automaticInput || humanRestoration)
+                ? automationsGuidanceChange(
+                    previous.request,
+                    current.request,
+                    automaticInput ? "drop" : "restore",
+                  )
+                : {
+                    request: current.request,
+                    change: prefixChange(previous.request, current.request),
+                  };
           const change =
-            // On the opt-out surface a policy change rewrites the tool list; with Tool Search on,
-            // the change arrives as an appended directory and the prefix must still only grow.
             !toolSearch && current.kind === "toolsChanged" && firstOfStep
               ? historyChange(previous.request, current.request)
-              : prefixChange(previous.request, current.request);
+              : comparison.change;
           const rebuild = REBUILD_KINDS.has(current.kind) && firstOfStep;
-          const silentMerge =
-            SILENT_MERGE_APIS.has(api) &&
-            journey.slice(0, current.step).includes("silent") &&
-            isSilentTurnMerge(previous.request, current.request);
+          const silentMerge = mergedAdditions(current.step, previous.request, comparison.request);
           if (change && !rebuild && silentMerge) {
             matched.add(SILENT_MERGE);
           }
@@ -637,11 +786,14 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
       }
     } finally {
       try {
-        await chatClient?.stopAndWait();
+        try {
+          await chatClient?.stopAndWait();
+        } finally {
+          await fixture.close(gateway, server, true);
+        }
       } finally {
-        await fixture.close(gateway, server, true);
+        transportEnv?.restore();
       }
-      transportEnv?.restore();
     }
   };
   return { seeds, runJourney };

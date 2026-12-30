@@ -6,7 +6,6 @@ import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import * as directoryObservation from "../infra/owned-directory-observation.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import * as admission from "../infra/sqlite-worker-operation-admission.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -32,6 +31,7 @@ import {
 } from "./auth-profiles/store.js";
 import type { OAuthCredential } from "./auth-profiles/types.js";
 import { persistAuthProfileBatch } from "./auth-profiles/upsert-with-lock.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { captureMcpAuthProfileAuthorization as captureMcp } from "./mcp-auth-profile-authorization.js";
 import { mcpImportRuntimeEntrypoints } from "./mcp-import-runtime.test-support.js";
 
@@ -220,12 +220,10 @@ it("keeps the same lifetime through the real refresh owner's claim and settlemen
     };
     await persistAuthProfileBatch({ profiles: [{ profileId: "fixture:oauth", credential }] });
     const authority = await root.capture("fixture:oauth", root.agentDir, true);
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     mockOAuthProviderOperations({
       refreshCredential: async () => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return {
           access: "new-access",
           refresh: "new-refresh",
@@ -242,15 +240,15 @@ it("keeps the same lifetime through the real refresh owner's claim and settlemen
       agentDir: root.agentDir,
     });
     try {
-      await entered.promise;
+      await gate.entered;
       await expect(authority.revalidate()).rejects.toMatchObject(unavailableCode);
-      release.resolve();
+      gate.release();
       await expect(refresh).resolves.toMatchObject({ apiKey: "new-access" });
       await authority.revalidate();
       expect(authority.assertCurrent).not.toThrow();
       expect((await root.capture("fixture:oauth")).authorizationId).toBe(authority.authorizationId);
     } finally {
-      release.resolve();
+      gate.release();
       await refresh;
     }
   });
@@ -299,7 +297,6 @@ it("enrolls an absent agent's inheritance tombstone through its native first-use
     const observe = directoryObservation.observeOwnedDirectory;
     using watcher = vi.spyOn(directoryObservation, "observeOwnedDirectory");
     watcher.mockImplementation((directory, onChange) =>
-      // Native commit publication must not depend on a later filesystem notification.
       directory === agentDir
         ? { close() {}, isWatching: () => false }
         : observe(directory, onChange),
@@ -329,7 +326,6 @@ it.each([undefined, ""])(
               access: "synthetic-access-only",
               ...(refresh === undefined ? {} : { refresh }),
               expires,
-              // Persisted access-only input intentionally lacks the writer type's refresh field.
             } as OAuthCredential,
           },
         ],
@@ -355,7 +351,6 @@ it("records an upgrade copy's authorization as the live databases it is publishe
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawAgentDatabasesForTest();
     clearRuntimeAuthProfileStoreSnapshots();
-    // The state upgrade runs Doctor on a private copy inside the live state directory.
     const shadow = path.join(root.stateDir, ".upgrade-test", "state");
     for (const dir of ["agents", "state"]) {
       fs.cpSync(path.join(root.stateDir, dir), path.join(shadow, dir), { recursive: true });

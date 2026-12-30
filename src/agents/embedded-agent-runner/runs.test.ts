@@ -211,7 +211,6 @@ describe("embedded run ownership", () => {
     expect(queued.phase).toBe("queued");
     expect(prepareEmbeddedRunPermissionChange(target).kind).toBe("idle");
     queued.complete();
-    // A started run without live permission support finishes on its mode; the next turn reads the saved one.
     const running = setActiveEmbeddedRun(sessionId, createRunHandle());
     const runningTarget = getSessionControllerEntryForOperation(running).target;
     assert(runningTarget, "expected a physical permission target");
@@ -293,7 +292,6 @@ describe("embedded run ownership", () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
     const operation = createReplyOperation({ sessionId, sessionKey, resetTriggered: false });
-    // Reentrant user abort must not replace the watchdog's failure attribution.
     const handle = createEmbeddedRunHandle({
       abort: () => {
         operation.abortByUser();
@@ -384,11 +382,11 @@ describe("embedded run ownership", () => {
     expect(claimCompletion()).toBe(false);
   });
 
-  it("rejects Stop captured before owner replacement", () => {
+  it("rejects Stop captured before owner replacement or session rollover", () => {
     const firstAbort = vi.fn(),
       secondAbort = vi.fn();
     const first = { ...createRunHandle({ runId: "first", abort: firstAbort }), startedAtMs: 123 };
-    setActiveEmbeddedRun(sessionId, first, sessionKey);
+    const operation = setActiveEmbeddedRun(sessionId, first, sessionKey);
     const identity = resolveActiveEmbeddedRunOwnerByRunId("first");
     const expected = { runId: "first", sessionId, sessionKey, startedAtMs: 123 };
     expect(identity).toMatchObject(expected);
@@ -399,6 +397,11 @@ describe("embedded run ownership", () => {
       sessionKey,
     );
     expect(identity?.abort()).toBe(false);
+    const second = resolveActiveEmbeddedRunOwnerByRunId("second");
+    expect(second).toBeDefined();
+    operation.updateSessionId("next-session");
+    expect(resolveActiveEmbeddedRunOwnerByRunId("second")).toBeUndefined();
+    expect(second?.abort()).toBe(false);
     unused(firstAbort, secondAbort);
   });
 

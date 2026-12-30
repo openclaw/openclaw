@@ -92,7 +92,6 @@ export function applyTranscriptPlanStatistics(
     return;
   }
   db.exec("DELETE FROM sqlite_stat1");
-  // Local SQLite builds may collect STAT4 histograms; the affected store has none.
   if (db.prepare("SELECT name FROM sqlite_schema WHERE name = 'sqlite_stat4'").get()) {
     db.exec("DELETE FROM sqlite_stat4");
   }

@@ -16,11 +16,15 @@ export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void)
     lifetime.resolve();
     lifetime = Promise.withResolvers<void>();
   }
+  function resetPresentation() {
+    save.dismissRefusals();
+    reset();
+  }
   const gateway = useGatewayPage({
     getGateway: () => context.gateway,
     onIdentityChange: () => {
       save.update({ error: null, notice: null });
-      reset();
+      resetPresentation();
     },
     onSnapshot: ({ snapshot }) => {
       if (
@@ -30,13 +34,12 @@ export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void)
         gateway.invalidate();
         retirePresentation();
         save.update({ busy: false, error: null, notice: null });
-        reset();
+        resetPresentation();
       }
       onSnapshot?.();
     },
     invalidateRequests: () => {
       retirePresentation();
-      // A transport blip retires pending feedback, not the settled outcome beside a draft.
       save.update({ busy: false });
     },
   });
@@ -52,11 +55,11 @@ export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void)
     return () => {
       stop();
       lifetime.resolve();
+      save.dismissRefusals();
     };
   });
   const presentationLifetime = createMemo(() => {
     revision();
-    // Capability changes retire presentation even without a transport epoch change.
     void gateway.snapshot;
     return lifetime;
   });
@@ -90,7 +93,11 @@ export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void)
     ensureLoaded: () => context.runtimeConfig.ensureLoaded(),
     config: () => resolveEditableSnapshotConfig(runtime.read().state.configSnapshot),
     update: (patch: Parameters<CloudWorkerConfigSave["update"]>[0]) => save.update(patch),
-    async save(options: Omit<Parameters<CloudWorkerConfigSave["save"]>[2], "canDispatch">) {
+    dismissRefusal: (key: string) => save.dismissRefusal(key),
+    dismissRefusals: () => save.dismissRefusals(),
+    async save(
+      options: Omit<Parameters<CloudWorkerConfigSave["save"]>[2], "canDispatch" | "canPresent">,
+    ) {
       const scope = gateway.capture();
       const runtimeConfig = context.runtimeConfig;
       if (!scope || !editable()) {
@@ -100,10 +107,10 @@ export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void)
       const current = presentation();
       const pending = save.save(runtimeConfig, isCurrent, {
         ...options,
+        canPresent: () => current.retired === lifetime.promise,
         canDispatch: () =>
           isCurrent() && canCallGatewayMethod(gateway.snapshot, "config.patch", "operator.admin"),
       });
-      // Keep synchronous write admission ahead of its optimistic presentation.
       await Promise.resolve();
       return presentSave(current, pending);
     },

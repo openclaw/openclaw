@@ -144,7 +144,6 @@ function createOriginatingRun(currentProvider: string, currentChannelId: string)
       currentChannelId,
       currentMessagingTarget: `channel:${currentChannelId}`,
       currentChatType: "channel",
-      // An ambient thread does not add an explicit file-share requirement.
       currentThreadTs: "9999999999.999999",
     },
   });
@@ -189,8 +188,6 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
-// Trust provenance is covered by the installer/loader suites. This fixture uses
-// their attested registration shape and runs the actual Slack action and media path.
 async function withDownloadFixture(
   options: FixtureOptions,
   check: (fixture: {
@@ -329,7 +326,6 @@ async function withDownloadFixture(
           gatewayCacheWrites.push({ ...value });
           return cacheResult(key, value);
         });
-        // Same manual-handler context as send.test.ts, with its real run validator.
         const gatewayContext = {
           dedupe,
           getRuntimeConfig: () => cfg,
@@ -845,7 +841,6 @@ describe("Gateway message.action Slack download completion", () => {
     });
   });
 
-  // Runtime run-claim release is not a completion fence; turn and plugin retirement are.
   it.each([
     { name: "the provider result", phase: "result", revoke: "turn" },
     { name: "late completion after plugin disablement", phase: "gateway-mirror", revoke: "plugin" },

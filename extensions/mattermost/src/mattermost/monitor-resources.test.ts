@@ -238,7 +238,6 @@ it.each(
 )(
   "recovers $kind lookups independently after $failuresA/$failuresB failures",
   async ({ kind, failuresA, failuresB }) => {
-    // Keep every lookup inside the TTL: recovery must come from a retry, not expiration.
     vi.spyOn(Date, "now").mockReturnValue(10_000);
     const client = createMattermostClient({
       baseUrl: "https://chat.example.com",

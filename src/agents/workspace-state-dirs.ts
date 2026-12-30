@@ -24,7 +24,6 @@ type InspectWorkspaceSessions = (
   scope: WorkspaceMigrationSessionScope,
 ) => Promise<PersistedSandboxSession[]>;
 
-/** Select configured workspaces and active sandbox copies for migration and readiness. */
 export async function listWorkspaceStateDirs(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -58,8 +57,6 @@ export async function listWorkspaceStateDirs(params: {
       params.env,
       params.homedir,
     );
-    // Sandbox containers may be pruned while their workspace survives. The
-    // agent-owned session store remains the durable authority for that copy.
     let sessionKeys: string[] = [];
     let entries;
     if (sandbox.scope === "session") {
@@ -72,8 +69,6 @@ export async function listWorkspaceStateDirs(params: {
         }),
       };
       if (params.inspectSessions) {
-        // Without a sandbox root there can be no setup file or sibling claim.
-        // Doctor discovers hashed state-dir attestations independently, even for orphans.
         entries = pathMayExistSync(workspaceRoot)
           ? await params.inspectSessions({ ...scope, cfg: params.cfg })
           : [];
@@ -100,7 +95,6 @@ export async function listWorkspaceStateDirs(params: {
   }
   const { resolveSandboxRuntimeStatusesForPersistedSessions } =
     await import("./sandbox/runtime-status.js");
-  // Empty requests retain agent/shared workspace order without reading their stores.
   const runtimeGroups = await resolveSandboxRuntimeStatusesForPersistedSessions(
     agentWorkspaces.map(({ agentId, sessionKeys, entries }) => ({
       entries,
@@ -135,7 +129,6 @@ export async function listWorkspaceStateDirs(params: {
   return [...dirs];
 }
 
-/** Refuse completion before channels accept work that a workspace cannot execute. */
 export async function assertConfiguredWorkspaceStateReady(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -156,12 +149,6 @@ export async function assertConfiguredWorkspaceStateReady(params: {
       await readWorkspaceStateSnapshot(workspaceDir, { env, readOnly: true });
     }
   }
-  // Sandbox code can write its copy (and, with shared scope, the whole sandbox
-  // root), so files there must not refuse every agent. Genuine legacy copies
-  // also carry a state-dir attestation, which keeps them Gateway-wide. Copy
-  // preparation refuses a file present at its first check in this process; the
-  // per-turn check caches clean results per process, so a later write waits for
-  // the next process start (an in-process restart keeps the cache).
   const configuredDirs = new Set(listAgentWorkspaceDirs(params.cfg, env));
   const sandboxWritableDirs =
     params.operation === "doctor"

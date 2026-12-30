@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -237,7 +238,15 @@ suite.define(() => {
         await surface.getByText("Account added. Its mentions can now receive replies.").waitFor();
 
         await gateway.setMethodResponse("x.allowlist.remove", snapshot());
-        await button("Remove stored entry for @example_new").click();
+        await page.setViewportSize({ width: 390, height: 844 });
+        const remove = button("Remove stored entry for @example_new");
+        await remove.focus();
+        await expectBrowser(remove).toBeInViewport({ ratio: 1 });
+        await expectBrowser(surface.getByText("@example_new", { exact: true })).toBeInViewport({
+          ratio: 1,
+        });
+        await remove.click();
+        await page.setViewportSize(desktop);
         await expectMutation("x.allowlist.remove", { userId: "202" });
         await surface.getByText("@example_new", { exact: true }).waitFor({ state: "detached" });
 
@@ -270,10 +279,9 @@ suite.define(() => {
         await button("Refresh").click();
         await gateway.waitForRequest("x.allowlist.list", { after: retired });
         const pages = await openSidebarPages(page);
-        await pages.getByRole("link", { name: "ClawHub", exact: true }).click();
+        await pages.getByRole("link", { name: "Customize", exact: true }).click();
         await surface.waitFor({ state: "detached" });
         await gateway.resolveDeferred("x.allowlist.list", added);
-        // Each choice closes the page menu; wait for that before reopening it.
         await pages.waitFor({ state: "hidden" });
         await openSidebarPages(page);
         await pages.getByRole("link", { name: "X replies", exact: true }).click();

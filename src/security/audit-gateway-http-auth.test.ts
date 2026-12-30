@@ -33,6 +33,18 @@ describe("security audit gateway HTTP auth findings", () => {
       detailIncludes: ["/api/v1/admin/rpc"],
     },
     {
+      name: "keeps no-auth critical for custom loopback exposed by Tailscale Serve",
+      cfg: {
+        gateway: {
+          bind: "custom",
+          customBindHost: "127.0.0.1",
+          tailscale: { mode: "serve" },
+          auth: { mode: "none" },
+        },
+      } satisfies OpenClawConfig,
+      expectedFinding: { checkId: "gateway.http.no_auth", severity: "critical" as const },
+    },
+    {
       name: "does not report gateway.http.no_auth when auth mode is token",
       cfg: config({ mode: "token", token: "secret" }, { ...chat, ...responses }),
       expectedNoFinding: "gateway.http.no_auth",

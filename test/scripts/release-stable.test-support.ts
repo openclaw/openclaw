@@ -264,11 +264,11 @@ export const gateApproval = (id: number, environment: number, repo = REPOSITORY)
     `environment_ids[]=${environment}`,
   ]);
 
-export const npmVisibility = (visible = true): FakeStep =>
+export const npmVisibility = (visible = true, shape: "string" | "array" = "string"): FakeStep =>
   step(
     "npm",
     ["view", `openclaw@${RELEASE}`, "version", "--json", "--prefer-online"],
-    visible ? JSON.stringify(RELEASE) : "",
+    visible ? JSON.stringify(shape === "array" ? [RELEASE] : RELEASE) : "",
     visible ? {} : { exit: 1, stderr: "E404 not published yet" },
   );
 
@@ -335,12 +335,12 @@ process.exit(expected.exit ?? 0);
       mkdirSync(stateDir, { recursive: true });
       writeFileSync(join(stateDir, "state.json"), JSON.stringify(state));
     },
-    candidate(publishCommand: string, attempt = 3) {
+    candidate(publishCommand: string, attempt = 3, tagPublished = true) {
       const candidateDir = join(stateDir, "candidate");
       mkdirSync(candidateDir, { recursive: true });
       writeFileSync(
         join(candidateDir, "release-candidate-evidence.json"),
-        JSON.stringify({ publishCommand, fullReleaseValidationRunAttempt: attempt }),
+        JSON.stringify({ publishCommand, fullReleaseValidationRunAttempt: attempt, tagPublished }),
       );
     },
     readState(): ReleaseState {
@@ -398,7 +398,6 @@ process.exit(expected.exit ?? 0);
   };
 }
 
-// Shape written by probeCapabilities before strict publication removed waiver support.
 export const legacyCapabilities = (closeoutResolvesWaivers: boolean) => ({
   parentSyncsBetaDistTag: false,
   parentSweepsStaleChildren: false,

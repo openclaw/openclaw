@@ -17,6 +17,7 @@ export type PackageManifest = PluginPackageManifest & {
 
 export const PLUGIN_INSTALL_ERROR_CODE = {
   CONFIG_MUTATION_BLOCKED: "config_mutation_blocked",
+  INVALID_INSTALL_TARGET: "invalid_install_target",
   INVALID_NPM_SPEC: "invalid_npm_spec",
   INVALID_MIN_HOST_VERSION: "invalid_min_host_version",
   UNKNOWN_HOST_VERSION: "unknown_host_version",
@@ -49,7 +50,6 @@ export type InstallPluginResult =
       extensions: string[];
       setup?: PluginManifestSetup;
       artifactInspection?: PluginInstallArtifactInspection;
-      /** Only the native preparation operation returns this non-published outcome. */
       outcome?: "prepared";
       npmResolution?: NpmSpecResolution;
     }
@@ -75,7 +75,6 @@ export type PluginInstallArtifactConsentRequest = {
   currentArtifactDir?: string;
   stagedArtifactDir: string;
   mode: "install" | "update";
-  /** Source facts supplied by the installer after validating the staged artifact. */
   sourceRecord?: PluginInstallRecord;
 };
 
@@ -85,7 +84,6 @@ export type PluginInstallArtifactConsentHandler = (
 
 export type PluginInstallArtifactCallbacks = {
   onPluginArtifactInspect?: PluginInstallArtifactConsentHandler;
-  /** Accepts the inert staged copy before its dependencies are prepared. */
   onPluginArtifactAccept?: PluginInstallArtifactConsentHandler;
   onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
   beforePersistentApply?: () => void;
@@ -110,15 +108,9 @@ export type InternalPackageInstallCommonParams = PackageInstallCommonParams & {
   onEffectiveMode?: (mode: "install" | "update") => void;
   prepareOnly?: boolean;
   repairDependencies?: Record<string, string>;
+  sourceArchivePath?: string;
 };
 
-/**
- * Detects npm failures caused by a target that is not published, as opposed to a
- * broken install. Channel-aware installs use this to widen the selector instead
- * of failing when the requested release has no artifact.
- */
 export function isUnavailableNpmTarget(result: { ok: false; code?: string }): boolean {
-  // Only the target lookup owns absence. Later failures can quote arbitrary
-  // package names, including npm error words, without authorizing fallback.
   return result.code === PLUGIN_INSTALL_ERROR_CODE.NPM_PACKAGE_NOT_FOUND;
 }

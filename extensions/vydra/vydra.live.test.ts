@@ -11,7 +11,6 @@ const VYDRA_API_KEY = process.env.VYDRA_API_KEY?.trim() ?? "";
 const ENABLE_VYDRA_VIDEO_LIVE = process.env.OPENCLAW_LIVE_VYDRA_VIDEO === "1";
 const LIVE_IMAGE_MODEL = process.env.OPENCLAW_LIVE_VYDRA_IMAGE_MODEL?.trim() || "grok-imagine";
 const LIVE_VIDEO_MODEL = process.env.OPENCLAW_LIVE_VYDRA_VIDEO_MODEL?.trim() || "veo3";
-// The sample pair from fal's Kling motion-control API contains a character and a short performance.
 const LIVE_KLING_IMAGE_URL =
   process.env.OPENCLAW_LIVE_VYDRA_KLING_IMAGE_URL?.trim() ||
   "https://v3b.fal.media/files/b/0a90ee31/VHtWK5BZMa-XoT6gahJKS_077.png";

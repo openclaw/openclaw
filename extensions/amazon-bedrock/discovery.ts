@@ -37,22 +37,6 @@ const DEFAULT_REFRESH_INTERVAL_SECONDS = 3600;
 const DEFAULT_CONTEXT_WINDOW = 32_000;
 const DEFAULT_MAX_TOKENS = 4096;
 
-/**
- * Bedrock's ListFoundationModels and GetFoundationModel APIs return no token
- * limit information — only model ID, name, modalities, and lifecycle status.
- * There is currently no Bedrock API to discover context windows or max output
- * tokens programmatically.
- *
- * This map provides correct context window values for known models so that
- * session management, compaction thresholds, and context overflow detection
- * work correctly. If AWS adds token metadata to the API in the future, this
- * table should become a fallback rather than the primary source.
- *
- * Inference profile prefixes (us., eu., ap., global.) are stripped before lookup.
- *
- * Sources: https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html
- *          https://platform.claude.com/docs/en/about-claude/models
- */
 const KNOWN_CONTEXT_WINDOWS: Record<string, number> = {
   "anthropic.claude-3-7-sonnet-20250219-v1:0": 200_000,
   "anthropic.claude-sonnet-4-5-20250929-v1:0": 200_000,
@@ -104,7 +88,6 @@ const KNOWN_CONTEXT_WINDOWS: Record<string, number> = {
   "qwen.qwen3-coder-30b-a3b-v1:0": 256_000,
   "qwen.qwen3-32b-v1:0": 128_000,
   "qwen.qwen3-vl-235b-a22b": 128_000,
-  // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html
   "xai.grok-4.6": 500_000,
 };
 
@@ -143,8 +126,11 @@ const DEFAULT_COST = {
   cacheWrite: 0,
 };
 
-// AWS Bedrock standard on-demand USD per million tokens (including 30-minute cache writes).
-const ERGO_PROFILE_COSTS = new Map<string, ModelDefinitionConfig["cost"]>([
+const BEDROCK_COSTS = new Map<string, ModelDefinitionConfig["cost"]>([
+  ["anthropic.claude-opus-5-6", { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }],
+  ["us.anthropic.claude-opus-5-6", { input: 4.4, output: 22, cacheRead: 0.22, cacheWrite: 5.5 }],
+  ["anthropic.claude-sonnet-5-6", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }],
+  ["us.anthropic.claude-sonnet-5-6", { input: 2.2, output: 11, cacheRead: 0.11, cacheWrite: 2.75 }],
   ["global.amazon.ergo-1.0", { input: 1, output: 3, cacheRead: 0.03, cacheWrite: 1.25 }],
   ["us.amazon.ergo-1.0", { input: 1.1, output: 3.3, cacheRead: 0.033, cacheWrite: 1.375 }],
 ]);
@@ -160,19 +146,10 @@ type BedrockDiscoveryCacheEntry = {
 
 const discoveryCache = new Map<string, BedrockDiscoveryCacheEntry>();
 
-/**
- * Bare foundation-model IDs only work through Converse when Bedrock reports
- * ON_DEMAND. Profile-only and provisioned-only IDs fail at request time, so
- * discovery lists their inference profiles instead. Missing metadata stays
- * selectable because unknown does not mean non-invocable.
- */
 function supportsOnDemandInference(inferenceTypes: readonly string[] | undefined): boolean {
   return !inferenceTypes?.length || inferenceTypes.includes("ON_DEMAND");
 }
 
-/**
- * All pages must succeed before discovery can cache a complete catalog.
- */
 async function fetchInferenceProfileSummaries(
   client: BedrockClient,
   createListInferenceProfilesCommand: BedrockControlPlaneSdk["createListInferenceProfilesCommand"],
@@ -193,7 +170,6 @@ async function fetchInferenceProfileSummaries(
   return profiles;
 }
 
-/** Public discovery is advisory by default; catalog owners opt into strict acquisition. */
 export async function discoverBedrockModels(params: {
   region: string;
   discoveryMode?: "strict";
@@ -234,7 +210,7 @@ export async function discoverBedrockModels(params: {
         : !summary && claude5
           ? ["text", "image"]
           : ["text"],
-      cost: DEFAULT_COST,
+      cost: BEDROCK_COSTS.get(id) ?? DEFAULT_COST,
       contextWindow: resolveKnownContextWindow(id) ?? defaultContextWindow,
       maxTokens: ergo ? 131_072 : claude5 ? 128_000 : defaultMaxTokens,
       ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
@@ -309,8 +285,6 @@ export async function discoverBedrockModels(params: {
         }
         const def = foundationDefinition(summary.modelId.trim(), summary);
         const normalizedId = normalizeLowercaseStringOrEmpty(def.id);
-        // Profiles inherit capabilities from every backing model, including
-        // ones that only Bedrock profiles or provisioned throughput can invoke.
         foundationModels.set(normalizedId, def);
         if (!supportsOnDemandInference(summary.inferenceTypesSupported)) {
           continue;
@@ -327,7 +301,6 @@ export async function discoverBedrockModels(params: {
           continue;
         }
 
-        // Apply provider filter: check if any of the underlying models match.
         if (providerFilter.length > 0) {
           const models = profile.models ?? [];
           const matchesFilter = models.some((m) => {
@@ -341,7 +314,6 @@ export async function discoverBedrockModels(params: {
           }
         }
 
-        // Look up the underlying foundation model to inherit its capabilities.
         const baseModelId =
           /foundation-model\/(.+)$/.exec(profile.models?.[0]?.modelArn ?? "")?.[1] ??
           (profile.type === "SYSTEM_DEFINED"
@@ -361,7 +333,7 @@ export async function discoverBedrockModels(params: {
           ...baseModel,
           id: profile.inferenceProfileId,
           name: profile.inferenceProfileName?.trim() || profile.inferenceProfileId,
-          cost: ERGO_PROFILE_COSTS.get(profile.inferenceProfileId) ?? baseModel.cost,
+          cost: BEDROCK_COSTS.get(profile.inferenceProfileId) ?? baseModel.cost,
           ...(canonicalModelId === AMAZON_ERGO_ID || canonicalModelId.startsWith("claude-")
             ? { params: { canonicalModelId } }
             : {}),
@@ -373,9 +345,6 @@ export async function discoverBedrockModels(params: {
         }
       }
 
-      // Sort: global cross-region profiles first (recommended for most users —
-      // better capacity, automatic failover, no data sovereignty constraints),
-      // then remaining profiles/models alphabetically.
       return discovered.toSorted((a, b) => {
         const aGlobal = a.id.startsWith("global.") ? 0 : 1;
         const bGlobal = b.id.startsWith("global.") ? 0 : 1;
@@ -391,7 +360,6 @@ export async function discoverBedrockModels(params: {
       }
       throw error;
     } finally {
-      // Discovery owns the short-lived control-plane client and its socket agents.
       client.destroy();
     }
   })().catch((error: unknown) => {
@@ -412,7 +380,6 @@ export async function discoverBedrockModels(params: {
   return discoveryPromise;
 }
 
-/** Public resolution keeps advisory null results; strict catalog callers retain acquired empties. */
 export async function resolveImplicitBedrockProvider(params: {
   pluginConfig?: { discovery?: BedrockDiscoveryConfig };
   discoveryMode?: "strict";

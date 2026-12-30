@@ -16,7 +16,6 @@ let pendingRecordingJobs = 0;
 let pendingRecordingBytes = 0;
 
 function reserveRecordingWav(bytes: number): () => void {
-  // The file budget outlives individual transports and managers.
   if (
     pendingRecordingJobs >= MAX_PENDING_RECORDING_JOBS ||
     bytes > MAX_PENDING_RECORDING_BYTES - pendingRecordingBytes
@@ -60,7 +59,6 @@ export class DiscordVoiceRecording {
       onExcluded: () => void;
     },
   ) {
-    // Include the WAV header and keep complete stereo PCM frames within the upload cap.
     this.segmentBytes = Math.max(
       0,
       Math.floor(
@@ -74,8 +72,6 @@ export class DiscordVoiceRecording {
       this.params.onExcluded();
       return;
     }
-    // Revoked recording receipts still delimit their original segments, but
-    // cannot acquire a replacement recording sink during delayed processing.
     this.chunked ||= receipt.recordingEpoch !== 0n;
     if (receipt.capture !== this.capture || receipt.recordingEpoch !== this.recordingEpoch) {
       await this.flush();
@@ -130,7 +126,6 @@ export class DiscordVoiceRecording {
       return;
     }
     if (!capture && bytes / (PCM_BYTES_PER_MILLISECOND * 1_000) < this.params.minimumSeconds()) {
-      // Discarding a short uncaptured fragment makes the remaining utterance incomplete.
       this.params.onExcluded();
       return;
     }
@@ -158,7 +153,6 @@ export class DiscordVoiceRecording {
         releaseBudget();
       }
     };
-    // Disk writes can outlive every owner; do not retain their WAV behind unrelated work.
     if (!this.params.isInputComplete() || (!capture?.isCurrent() && !this.params.canConverse())) {
       await cleanup();
       return;
@@ -171,7 +165,6 @@ export class DiscordVoiceRecording {
         await previousProcessing;
         return await processDiscordVoiceSegment({
           ...this.params,
-          // Transcribe with the current media config; the recorder can outlive a hot reload.
           cfg: this.params.readConfig(),
           wavPath: wav.path,
           isConversationCurrent: this.params.canConverse,
@@ -186,8 +179,6 @@ export class DiscordVoiceRecording {
         await cleanup();
       }
     })();
-    // Register in audio order before work starts. A retired recorder releases its
-    // queue slot, while the same operation retains the WAV for authorized conversation.
     this.params.onSegment(processing);
     this.completion = entry.processingQueue = Promise.race([
       processing.then(() => undefined),

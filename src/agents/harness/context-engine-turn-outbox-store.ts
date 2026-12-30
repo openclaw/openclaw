@@ -22,11 +22,6 @@ import type {
 
 type OutboxCommand = SqliteWorkerCommand<ContextEngineTurnOutboxWorkerOperations>;
 
-/**
- * Runs one outbox command in the agent database worker. The host thread only
- * awaits it, so a worker transaction waiting on this thread for its commit
- * grant is never blocked by synchronous SQLite here.
- */
 async function runContextEngineTurnOutboxCommand(
   target: { agentId: string; path: string },
   command: OutboxCommand,

@@ -1,4 +1,3 @@
-// Covers plugin config policy validation and ownership decisions.
 import { describe, expect, it } from "vitest";
 import { resolvePluginActivationStateShared } from "./config-activation-shared.js";
 import { normalizePluginsConfigWithResolver } from "./config-policy.js";

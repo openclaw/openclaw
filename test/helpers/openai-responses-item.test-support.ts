@@ -2,7 +2,6 @@ import type { ServerResponse } from "node:http";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { writeOpenAiResponsesSse } from "./openai-responses-sse.js";
 
-/** Fixed provider fixture output; execution and authority decisions stay with the real caller. */
 export function writeOpenAiResponsesItem(
   response: ServerResponse,
   id: string,

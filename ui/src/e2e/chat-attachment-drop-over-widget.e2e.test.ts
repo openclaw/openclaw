@@ -60,8 +60,6 @@ suite.define(() => {
         expect(box).not.toBeNull();
         const point = { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 };
 
-        // A desktop drag reaches the chat before the widget. Browsers route the
-        // rest of the drag by hit testing, so the widget must not take the drop.
         const drop = await page.evaluate(({ x, y }) => {
           const chat = document.querySelector<HTMLElement>(".chat");
           const transfer = new DataTransfer();

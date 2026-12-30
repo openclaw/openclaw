@@ -100,7 +100,6 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
         timeout = options.timeout;
         run = callback;
       };
-      // Load the real registered fixture body, supporting its pre-fix each registration too.
       vi.doMock("vitest", () => ({ ...vitest, it: { each: collect, for: collect } }));
       vi.doMock("node:child_process", async () => ({
         ...(await vi.importActual<typeof import("node:child_process")>("node:child_process")),
@@ -150,7 +149,6 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
         closeOpenClawStateDatabaseForTest: closeDatabase,
         openOpenClawStateDatabase: vi.fn(),
       }));
-      // Cancellation must fence seeding/RPC work after late startup returns.
       for (const [id, names] of [
         ["../agents/worktrees/registry.js", ["insertRegistryWorktree"]],
         ["../config/sessions/archive-compression.js", ["readSessionArchiveContentSync"]],
@@ -209,7 +207,6 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
         body.then(() => "settled" as const),
       ]);
       if (firstPhase !== "startup") {
-        // Join an early unwind before reporting its original body failure.
         releaseCleanup.resolve();
         await body;
         throw new Error("Placement fixture settled before Gateway startup");
@@ -243,8 +240,6 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
       releaseClose.resolve();
       await Promise.race([cleanupEntered.promise, body]);
       expect(state.cleanup).toHaveBeenCalledTimes(1);
-      // The original body promise includes teardown; moving teardown only into
-      // the finish hook would allow this callback to satisfy the 90-second timer.
       expect(bodyFinished).toBe(false);
       expect(hookFinished).toBe(false);
       await expect(run!({ persisted: true, failed: true }, fixtureContext)).rejects.toThrow(
@@ -263,7 +258,6 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
       expect(tunnel.createNodeWorkerTunnelManager).toBe(createTunnel);
     },
     async () => {
-      // Before-fix failures still release the controlled owners before resetting mocks.
       releaseStartup.resolve();
       releaseClose.resolve();
       releaseCleanup.resolve();

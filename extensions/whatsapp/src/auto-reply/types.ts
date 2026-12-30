@@ -31,7 +31,6 @@ export type WebChannelStatus = {
     loggedOut?: boolean;
   } | null;
   lastInboundAt?: number | null;
-  /** A direct message the agent finished handling; filtered or failed messages never set it. */
   lastDirectDispatchAt?: number | null;
   lastMessageAt?: number | null;
   lastEventAt?: number | null;
@@ -54,8 +53,6 @@ export type WebMonitorTuning = {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   statusSink?: (status: WebChannelStatus) => void;
   channelRuntime?: ChannelRuntimeSurface;
-  /** WhatsApp account id. Default: "default". */
   accountId?: string;
-  /** Debounce window (ms) for batching rapid consecutive messages from the same sender. */
   debounceMs?: number;
 };

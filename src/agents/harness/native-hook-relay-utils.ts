@@ -197,7 +197,6 @@ function snapshotString(value: string, state: { remainingStringLength: number })
     return value;
   }
   const prefix = truncateUtf16Safe(value, limit);
-  // Charge the retained prefix; a safe boundary may back up one code unit.
   state.remainingStringLength -= prefix.length;
   return `${prefix}...[truncated]`;
 }

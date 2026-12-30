@@ -14,8 +14,6 @@ vi.mock("../../../plugins/provider-runtime.js", async (importOriginal) => ({
   prepareProviderRuntimeAuth: mocks.exchangeCredential,
 }));
 
-// This suite substitutes resolution/preparation; canonical lifetime publication is
-// exercised with real stores in auth-controller.request-auth.test.ts.
 vi.mock("../../auth-profiles/authorization.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auth-profiles/authorization.js")>()),
   captureAuthProfileAuthorization: vi.fn(async () => ({
@@ -65,7 +63,6 @@ it.each([
     runtimeAuthState: null,
     runtimeAuthRefreshCancelled: false,
     profileIndex: 0,
-    thinkLevel: "off",
   };
   const auth = { apiKey: "synthetic-access", mode: "oauth", profileId, source: "profile" };
   mocks.resolveCredential.mockResolvedValue(auth);
@@ -92,8 +89,6 @@ it.each([
     },
     authStorage: { setRuntimeApiKey: install },
     profileCandidates: [profileId],
-    initialThinkLevel: "off",
-    attemptedThinking: new Set(),
     fallbackConfigured: false,
     allowTransientCooldownProbe: false,
     provider: model.provider,

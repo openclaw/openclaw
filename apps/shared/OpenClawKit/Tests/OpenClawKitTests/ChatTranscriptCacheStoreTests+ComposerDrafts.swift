@@ -103,6 +103,33 @@ extension ChatTranscriptCacheStoreTests {
 }
 
 extension ChatTranscriptCacheStoreTests {
+    @Test func `attachment moves reuse the space held by the source`() async throws {
+        let key = "main"
+        let pageSize = try await databases.stateQueue.read { db in
+            try #require(try Int.fetchOne(db, sql: "PRAGMA page_size"))
+        }
+        let file = draftAttachment("note.m4a", bytes: 24 * pageSize)
+        #expect(await store.insertComposerDraftAttachment(
+            key: key, attachment: file, revision: 1) == .inserted(position: 0))
+        try await databases.stateQueue.writeWithoutTransaction { db in
+            let pages = try #require(try Int.fetchOne(db, sql: "PRAGMA page_count"))
+            let limit = try Int.fetchOne(db, sql: "PRAGMA max_page_count = \(pages + 8)")
+            try #require(limit == pages + 8)
+        }
+
+        let command = outboxCommand(id: "send", text: "note", attachments: [file])
+        try #require(await store.enqueueCommand(
+            command,
+            consumingComposerDraft: .init(draftKey: key, revision: 1, attachmentPositions: [0])))
+        #expect(await store.loadComposerDraft(key: key) == .empty)
+        #expect(await store.loadCommands().first?.attachments == [file])
+
+        let result = await store.cancelCommand(id: command.id, moveToDraftKey: key, revision: 2)
+        #expect(result == .moved(attachments: [.init(position: 0, attachment: file)]))
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await store.loadComposerDraft(key: key)?.attachments.map(\.attachment) == [file])
+    }
+
     @Test func `edit moves a queued row below the draft in one write`() async throws {
         let key = "agent:main:main"
         await store.saveComposerDraftText(key: key, text: "typed", revision: 3)

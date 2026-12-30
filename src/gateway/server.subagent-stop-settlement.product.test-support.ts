@@ -127,7 +127,6 @@ export function createSubagentModelConfig(
     provider: "synthetic",
     api: "openai-responses",
     baseUrl: options.baseUrl ?? "https://example.invalid/v1",
-    // Lifecycle scenarios carry the full coding tool surface and system prompt.
     contextWindow: 128_000,
     maxTokens: 1024,
   });
@@ -291,7 +290,6 @@ export async function createSubagentStopFixture(label: string, modelUrl?: string
   };
 }
 
-/** Creates a natural Gateway parent whose real spawn reaches the supplied child adapter. */
 export async function createNaturalSubagentStopHarness(params: {
   label: string;
   runEmbeddedAgent: Mock<typeof runEmbeddedAgentType>;

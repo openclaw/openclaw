@@ -20,9 +20,7 @@ import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.
 import { createPluginEnabledGatewayTestEnv } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
-// Registered in gatewayDatabaseWorkerTestFiles: only that project's forked pool gives this Gateway a
-// host SQLite broker. One Gateway for the file, no handler or transport mocks.
-it("continuation-skip keeps the pinned workspace prompt without re-injecting it on the next turn", async ({
+it("continuation-skip keeps the cached prefix and sends an edited file as an in-history update", async ({
   signal,
 }) => {
   const state = await createOpenClawTestState({
@@ -59,7 +57,6 @@ it("continuation-skip keeps the pinned workspace prompt without re-injecting it 
       `http://127.0.0.1:${address.port}/v1`,
       "continuation-proof",
     );
-    // No BOOTSTRAP.md: bootstrapMode "none" must still record the completion marker.
     await fs.writeFile(
       path.join(state.workspaceDir, "AGENTS.md"),
       `# Continuation proof workspace\n\nSentinel ${sentinel}\n`,
@@ -140,10 +137,25 @@ it("continuation-skip keeps the pinned workspace prompt without re-injecting it 
       const continuation = await turn("And now the sentinel again?");
       const [initialSystemPrompt, ...appendedContext] = continuation.input;
       expect(initialSystemPrompt).toMatchObject({ role: "system" });
-      // The initial prompt stays pinned; continuation-skip only withholds fresh injection.
       expect(JSON.stringify(initialSystemPrompt)).toContain(sentinel);
       expect(initialSystemPrompt).toEqual(first.input[0]);
       expect(JSON.stringify(appendedContext)).not.toContain(sentinel);
+
+      const editedSentinel = `BSKIP-EDITED-${randomUUID()}`;
+      await fs.writeFile(
+        path.join(state.workspaceDir, "AGENTS.md"),
+        `# Continuation proof workspace\n\nSentinel ${editedSentinel}\n`,
+      );
+      const edited = await turn("Which sentinel applies now?");
+      const [editedSystemPrompt, ...editedHistory] = edited.input;
+      expect(editedSystemPrompt).toEqual(first.input[0]);
+      expect(editedHistory.slice(0, continuation.input.length - 1)).toEqual(appendedContext);
+      const updates = editedHistory
+        .map((item) => JSON.stringify(item))
+        .filter((item) => item.includes(editedSentinel));
+      expect(updates).toHaveLength(1);
+      expect(updates[0]).toContain("System prompt update.");
+      expect(updates[0]).not.toContain("Which sentinel applies now?");
     } finally {
       try {
         await disconnectGatewayClient(client);

@@ -1,4 +1,3 @@
-// Packaged doctor capability tests cover built-in official metadata without plugin runtime loading.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cleanupTempDirs,

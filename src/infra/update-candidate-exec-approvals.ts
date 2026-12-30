@@ -13,7 +13,6 @@ import {
 } from "./state-migrations.exec-approvals.js";
 import { resolveLegacyMigrationSourceKey } from "./state-migrations.receipts.js";
 
-/** Project retired policy inputs and their receipt authority into the private rehearsal copy. */
 export function createUpdateCandidateExecApprovalsProjection(
   sourceRoot: string,
   targetPath: (source: string) => string,
@@ -24,7 +23,6 @@ export function createUpdateCandidateExecApprovalsProjection(
       if (!tableExists(db, "migration_sources")) {
         return;
       }
-      // Receipt identity includes the absolute path; only the copied receipt is rebased.
       const queries = getNodeSqliteKysely<Pick<DB, "migration_sources">>(db);
       executeSqliteQuerySync(
         db,
@@ -46,9 +44,7 @@ export function createUpdateCandidateExecApprovalsProjection(
       );
     },
     async copySources(): Promise<void> {
-      // Copy bytes, never links: Doctor may claim or archive only private files.
       for (const source of [legacySourcePath, `${legacySourcePath}${DOCTOR_CLAIM_SUFFIX}`]) {
-        // lstat keeps broken links visible to the same refusal as ordinary links.
         const exists = await fs.lstat(source).then(
           () => true,
           (error: unknown) => ignoreMissingUpdateCandidateFile(error) ?? false,

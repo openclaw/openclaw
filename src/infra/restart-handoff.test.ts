@@ -1,4 +1,3 @@
-// Covers gateway restart handoff persistence and diagnostics.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -339,8 +338,6 @@ describe("gateway restart handoff", () => {
       spawnHandoffConsumer({ env, expectedPid: 12_345, now: 1_500, signal }),
     );
 
-    // Source bootstrap belongs to the test budget, not the consume deadline.
-    // Release both readers only once their real owner module is loaded.
     await Promise.all(
       consumers.map(async ({ output, stderr }) => {
         const ready = await output.next();
