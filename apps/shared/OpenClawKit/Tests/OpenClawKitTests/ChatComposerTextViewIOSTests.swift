@@ -1,5 +1,6 @@
 #if os(iOS)
 import OpenClawKit
+import SwiftUI
 import Testing
 import UIKit
 import UniformTypeIdentifiers
@@ -34,6 +35,36 @@ struct ChatComposerTextViewIOSTests {
         #expect(textView.textContainerInset == .zero)
         #expect(textView.textContainer.lineFragmentPadding == 0)
         #expect(textView.accessibilityIdentifier == "chat-message-input")
+    }
+
+    @Test func `composer input is labelled with its placeholder`() async throws {
+        let host = UIHostingController(rootView: ChatComposerTextViewIOS(
+            text: .constant(""),
+            placeholder: "Message OpenClaw",
+            focusRequested: false,
+            isEnabled: true,
+            minHeight: 0,
+            maxHeight: 120,
+            onFocusChange: { _ in },
+            onHistoryUp: { _ in false },
+            onHistoryDown: { false },
+            onPasteImageAttachment: nil))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 400))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        for _ in 0..<500 where Self.input(in: host.view)?.accessibilityLabel != "Message OpenClaw" {
+            try await Task.sleep(for: .milliseconds(10))
+            window.layoutIfNeeded()
+        }
+
+        #expect(try #require(Self.input(in: host.view)).accessibilityLabel == "Message OpenClaw")
+    }
+
+    private static func input(in view: UIView) -> ChatComposerUITextView? {
+        if let input = view as? ChatComposerUITextView { return input }
+        return view.subviews.lazy.compactMap { Self.input(in: $0) }.first
     }
 
     @Test func `stable interaction skips dispatch and changed interaction still settles`() async {

@@ -1,6 +1,9 @@
 import Foundation
 import SwiftUI
 import Testing
+#if os(iOS)
+import UIKit
+#endif
 @testable import OpenClawChatUI
 
 /// Coverage for the fit decision the shared table takes from the width its reply actually has: the
@@ -98,4 +101,48 @@ struct ChatMarkdownTableColumnWidthTests {
         #expect(width >= 3 * ChatMarkdownTableView.minimumScrollingColumnWidth)
         #expect(width < 500)
     }
+
+    @Test func `a narrow one column table keeps its scaled width and pans`() {
+        let cardWidth: CGFloat = 270
+        #expect(ChatMarkdownTableView.overflowsReplyWidth(cardWidth: cardWidth, columns: 1, textScale: 3))
+        let width = ChatMarkdownTableView.scrollingColumnWidth(
+            cardWidth: cardWidth,
+            alignments: [.leading],
+            textScale: 3)
+        #expect(width >= 3 * ChatMarkdownTableView.minimumScrollingColumnWidth)
+        #expect(width + 2 * ChatMarkdownTableView.cardPadding > cardWidth)
+    }
+
+    #if os(iOS)
+    @Test func `a one column table has room to pan at accessibility text size`() async throws {
+        let table = ChatMarkdownTable(
+            header: ["Identifier"],
+            alignments: [.leading],
+            rows: [["Internationalization"]])
+        let host = UIHostingController(rootView: ChatMarkdownTableView(
+            table: table,
+            typography: .response,
+            alwaysScrolls: false,
+            replyWidth: 270)
+            .frame(width: 270)
+            .environment(\.dynamicTypeSize, .accessibility5))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 800))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        for _ in 0..<500 where Self.scrollView(in: host.view).map({ $0.contentSize.width <= $0.bounds.width }) ?? true {
+            try await Task.sleep(for: .milliseconds(10))
+            window.layoutIfNeeded()
+        }
+
+        let scroller = try #require(Self.scrollView(in: host.view))
+        #expect(scroller.contentSize.width > scroller.bounds.width)
+    }
+
+    private static func scrollView(in view: UIView) -> UIScrollView? {
+        if let scroller = view as? UIScrollView { return scroller }
+        return view.subviews.lazy.compactMap { Self.scrollView(in: $0) }.first
+    }
+    #endif
 }

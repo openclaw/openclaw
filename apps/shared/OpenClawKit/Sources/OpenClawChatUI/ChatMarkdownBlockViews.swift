@@ -477,9 +477,11 @@ struct ChatMarkdownTableView: View {
         textScale: CGFloat = 1) -> CGFloat
     {
         let visible = cardWidth - Self.cardPadding
-        let minimum = min(
-            Self.minimumScrollingColumnWidth * max(textScale, 1),
-            max(visible - Self.columnSpacing, Self.minimumScrollingColumnWidth))
+        let readable = Self.minimumScrollingColumnWidth * max(textScale, 1)
+        let capped = min(readable, max(visible - Self.columnSpacing, Self.minimumScrollingColumnWidth))
+        let count = CGFloat(alignments.count)
+        let cappedTable = capped * count + Self.columnSpacing * (count - 1) + Self.cardPadding * 2
+        let minimum = cappedTable > cardWidth ? capped : readable
         for cut in alignments.indices.dropFirst().reversed() {
             let share: CGFloat = switch alignments[cut] {
             case .trailing: 0.9
