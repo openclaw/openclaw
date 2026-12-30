@@ -108,7 +108,6 @@ function inferRoutingChatType(channel: string, to: string): InferredRoutingChatT
     const chatType = inferChatTypeFromTarget({ channel, to });
     return { chatType, confirmed: chatType === "direct" };
   } catch {
-    // Some channels' target parsers throw on a malformed header.
     return { confirmed: false };
   }
 }

@@ -435,21 +435,25 @@ export async function executeMessageSend(
     applySendPayloadPartsToActionParams(params, sendPayload);
   }
 
-  // Judged on the prefixed text and the ids as requested, before inherited ones are filled in.
+  const requestedArgs: Record<string, unknown> = { ...params };
   const replyPolicy = {
     channel,
     action,
-    args: { ...params },
+    args: requestedArgs,
     toolContext: input.toolContext,
     cfg,
     agentId,
   };
   const judgedMessage = sendPayload.message;
-  const replyToolContext = settleCrossContextReply({ ...replyPolicy, text: judgedMessage });
+  const settledReply = settleCrossContextReply({ ...replyPolicy, text: judgedMessage });
+  if (settledReply.replyTo) {
+    params.replyTo = settledReply.replyTo;
+    requestedArgs.replyTo = settledReply.replyTo;
+  }
 
   const initialReply = resolveAndApplyOutboundReplyToId(params, {
     channel,
-    toolContext: replyToolContext,
+    toolContext: settledReply.toolContext,
     matchesToolContextTarget: channelPlugin.threading?.matchesToolContextTarget,
   });
   const resolvedThreadId = resolveAndApplyOutboundThreadId(params, {

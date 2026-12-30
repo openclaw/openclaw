@@ -27,7 +27,6 @@ function registerPlugin(plugin: ChannelPlugin) {
   );
 }
 
-/** Registers through the plugin API, which grants the read authority a `read` checks. */
 function registerReadablePlugin(plugin: ChannelPlugin) {
   const owner = createTestPluginRegistry();
   const record = createPluginRecord({ id: plugin.id, origin: "bundled" });
@@ -58,7 +57,6 @@ async function decide(call: {
         currentChatType: call.chatType,
         skipCrossContextDecoration: true,
       },
-      // Edits, deletes and reactions also pass the delegated read gate.
       requesterAccountId: "default",
       dryRun: true,
     }).then(
@@ -119,7 +117,6 @@ describe("confineChatTypes", () => {
     expect(sendText).not.toHaveBeenCalled();
   });
 
-  // The plugin places replies itself and reports no inherited thread, as Feishu does.
   it.each([
     { name: "a reply tag", message: "[[reply_to:M9]] probe", reply: "M9", refused: true },
     {
@@ -198,8 +195,6 @@ describe("confineChatTypes", () => {
   const otherChat = "-1009999999999";
   const topic = `${chat}:topic:42`;
   const sibling = `${chat}:topic:99`;
-  // `strict` is main's decision under `allowWithinProvider: false`: from a turn whose target names
-  // the topic, then from one bound to the chat with the topic beside it. Neither may change.
   it.each<Request & { strict: [Decision, Decision] }>([
     {
       name: "a send to the chat id with the current topic id",
@@ -231,7 +226,6 @@ describe("confineChatTypes", () => {
       strict: ["denied", "allowed"],
       confined: "denied",
     },
-    // Telegram delivers into an explicit thread id ahead of the target's topic.
     {
       name: "a send to the current topic with another topic id",
       params: { target: topic, threadId: "99" },
@@ -277,7 +271,6 @@ describe("confineChatTypes", () => {
       strict: ["allowed", "allowed"],
       confined: "denied",
     },
-    // A new topic is a sibling of the current one, whatever topic the target names.
     {
       name: "a new topic through the current topic",
       action: "topic-create",
@@ -356,7 +349,6 @@ describe("confineChatTypes", () => {
     );
   });
 
-  // A turn bound to the whole chat may rename its topics; a send into one leaves the conversation.
   it.each<Request & { strict: Decision }>([
     {
       name: "a new topic",
@@ -419,14 +411,12 @@ describe("confineChatTypes", () => {
   const root = "1712345678.123456";
   const trigger = "1712345688.654321";
   const elsewhere = "1712349999.000100";
-  // Every request names the current channel, so main allows them all under either older setting.
-  it.each<Request & { turn?: "top-level" | "managed-root" }>([
+  it.each<Request & { turn?: "top-level" | "managed-root"; responsePrefix?: string }>([
     { name: "a send inheriting the thread", params: {}, confined: "allowed" },
     { name: "a send to the thread id", params: { threadId: root }, confined: "allowed" },
     { name: "a send to another thread", params: { threadId: elsewhere }, confined: "denied" },
     { name: "a send to the top level", params: { topLevel: true }, confined: "denied" },
     { name: "a reply broadcast", params: { replyBroadcast: true }, confined: "denied" },
-    // Slack takes a usable `replyTo` ahead of `threadId`, and only the root names the thread.
     {
       name: "a reply to the root beside another thread id",
       params: { replyTo: root, threadId: elsewhere },
@@ -458,6 +448,30 @@ describe("confineChatTypes", () => {
       confined: "allowed",
     },
     {
+      name: "a response prefix naming the root beside another thread id",
+      params: { threadId: elsewhere },
+      responsePrefix: `[[reply_to:${root}]]`,
+      confined: "allowed",
+    },
+    {
+      name: "a response prefix naming another thread",
+      params: {},
+      responsePrefix: `[[reply_to:${elsewhere}]]`,
+      confined: "denied",
+    },
+    {
+      name: "a response prefix naming the root on a send to the top level",
+      params: { topLevel: true },
+      responsePrefix: `[[reply_to:${root}]]`,
+      confined: "allowed",
+    },
+    {
+      name: "a reply elsewhere beside a response prefix naming the root",
+      params: { replyTo: elsewhere },
+      responsePrefix: `[[reply_to:${root}]]`,
+      confined: "denied",
+    },
+    {
       name: "an unused caption's reply tag beside another thread id",
       params: { threadId: elsewhere, caption: `[[reply_to:${root}]] probe` },
       confined: "denied",
@@ -473,7 +487,6 @@ describe("confineChatTypes", () => {
       params: { filePath: "report.txt", threadId: root },
       confined: "allowed",
     },
-    // An upload takes them the other way round.
     {
       name: "an upload to the thread beside a reply elsewhere",
       action: "upload-file",
@@ -504,7 +517,6 @@ describe("confineChatTypes", () => {
       params: { messageId: elsewhere, emoji: "eyes" },
       confined: "denied",
     },
-    // An Agent View root is a thread of its own. Any other top-level turn keeps its channel's.
     {
       name: "a send from a managed root",
       params: {},
@@ -530,7 +542,7 @@ describe("confineChatTypes", () => {
       turn: "top-level",
       confined: "allowed",
     },
-  ])("judges a Slack turn: $name", async ({ action = "send", params, turn, confined }) => {
+  ])("judges a Slack turn: $name", async ({ action = "send", params, turn, confined, ...row }) => {
     const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
       pluginId: "slack",
       artifactBasename: "channel-plugin-api.ts",
@@ -538,6 +550,7 @@ describe("confineChatTypes", () => {
     registerPlugin(slackPlugin);
     const cfg: OpenClawConfig = {
       channels: { slack: { botToken: "xoxb-test", appToken: "xapp-test" } },
+      messages: { responsePrefix: row.responsePrefix },
     };
     const thread =
       turn === "top-level"
@@ -568,6 +581,53 @@ describe("confineChatTypes", () => {
     ).toEqual({ unset: "allowed", strict: "allowed", confined });
   });
 
+  it.each([
+    { name: "message", message: `[[reply_to:${root}]] probe`, responsePrefix: undefined },
+    { name: "response prefix", message: "probe", responsePrefix: `[[reply_to:${root}]]` },
+  ])(
+    "posts a Slack thread turn's send under the root its $name names",
+    async ({ message, responsePrefix }) => {
+      const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
+        pluginId: "slack",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      registerPlugin(slackPlugin);
+      const run = async (confineChatTypes: "channel"[]) => {
+        const slack = vi.fn().mockResolvedValue({ messageId: "m1", channelId: "C123" });
+        const outcome = await runMessageAction({
+          cfg: {
+            channels: { slack: { botToken: "xoxb-test", appToken: "xapp-test" } },
+            messages: { responsePrefix },
+            tools: { message: { crossContext: { confineChatTypes } } },
+          },
+          action: "send",
+          params: { channel: "slack", target: "channel:C123", threadId: elsewhere, message },
+          toolContext: {
+            currentChannelProvider: "slack",
+            currentChannelId: "channel:C123",
+            currentChatType: "channel",
+            currentThreadTs: root,
+            currentMessageId: trigger,
+            replyToMode: "all",
+            skipCrossContextDecoration: true,
+          },
+          deps: { slack },
+          dryRun: false,
+        }).then(
+          () => "delivered",
+          (error: unknown) => String(error),
+        );
+        return {
+          outcome,
+          sent: slack.mock.calls.map(([, text, options]) => [text, options.threadTs]),
+        };
+      };
+      const delivered = { outcome: "delivered", sent: [["probe", root]] };
+      expect(await run([])).toEqual(delivered);
+      expect(await run(["channel"])).toEqual(delivered);
+    },
+  );
+
   it.each<Request & { topLevelTurn?: true; replyToMode?: "all" }>([
     { name: "a send inheriting the thread", params: {}, confined: "allowed" },
     {
@@ -584,14 +644,12 @@ describe("confineChatTypes", () => {
     { name: "a send to another thread", params: { threadId: "$other" }, confined: "denied" },
     { name: "a send to the timeline", params: { threadId: null }, confined: "denied" },
     { name: "a reply to an unknown event", params: { replyTo: "$other" }, confined: "denied" },
-    // Matrix votes on `pollId` ahead of `messageId`.
     {
       name: "a vote elsewhere beside the turn's own event",
       action: "poll-vote",
       params: { pollId: "$other", messageId: "$current", pollOptionId: "a1" },
       confined: "denied",
     },
-    // Matrix acts on `roomId` ahead of the target.
     {
       name: "a vote in another room beside the current target",
       action: "poll-vote",
@@ -604,7 +662,6 @@ describe("confineChatTypes", () => {
       params: { threadId: "$root", thread_id: "$other" },
       confined: "allowed",
     },
-    // Matrix sends the reply and the thread it names independently.
     {
       name: "a top-level turn's reply to its own event beside another thread",
       params: { replyTo: "$current", threadId: "$other" },
@@ -648,8 +705,6 @@ describe("confineChatTypes", () => {
     ).toEqual({ unset: "allowed", strict: "allowed", confined });
   });
 
-  // Teams posts a bare send at the top level when the route's reply style says so.
-  // It delivers into the thread its target carries ahead of `threadId`.
   const teamsChannel = "conversation:19:abc@thread.tacv2";
   const teamsThread = `${teamsChannel};messageid=1700000000001`;
   it.each<
@@ -686,7 +741,6 @@ describe("confineChatTypes", () => {
       params: { target: teamsThread, threadId: "1700000000009" },
       confined: "allowed",
     },
-    // Its uploads ignore `threadId`.
     {
       name: "an upload with the thread id",
       action: "upload-file",
@@ -725,7 +779,6 @@ describe("confineChatTypes", () => {
       boundThreadId: "1700000000009",
       confined: "denied",
     },
-    // Without a thread Teams posts into the one it last saved for the channel.
     {
       name: "a top-level turn's send inheriting the thread it opens",
       params: {},
@@ -792,9 +845,6 @@ describe("confineChatTypes", () => {
     },
   );
 
-  // Feishu posts a reply into the chat that holds the answered message, whatever the target says,
-  // and picks that message the same way for stickers. It can post a send without a thread id, or a
-  // reply whose message was withdrawn, outside the topic.
   it.each<Request & { topLevelTurn?: true; replyToMode?: "all" }>([
     { name: "a send to the topic's thread", params: { threadId: "om_root" }, confined: "allowed" },
     {
@@ -919,7 +969,6 @@ describe("confineChatTypes", () => {
     ).toEqual({ unset: "allowed", strict: "allowed", confined });
   });
 
-  // Discord sends a sticker into the thread a thread id names, otherwise to its target channel.
   it.each<Request & { strict: Decision }>([
     { name: "its own channel", params: {}, strict: "allowed", confined: "allowed" },
     {

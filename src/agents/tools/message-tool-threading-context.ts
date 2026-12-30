@@ -30,7 +30,6 @@ export function buildMessageToolThreadingContext(
   return {
     currentChannelId: current.currentChannelId,
     currentChatType: current.currentChatType,
-    // The inferred kind describes the header-bound target alone, which internal turns can replace.
     ...(options?.inferredRoutingChatType && current.currentChannelId === options.currentChannelId
       ? { inferredRoutingChatType: options.inferredRoutingChatType }
       : {}),

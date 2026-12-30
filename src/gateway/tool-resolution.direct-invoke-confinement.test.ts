@@ -24,7 +24,6 @@ const topicHints = {
   agentTo: `${chat}:topic:42`,
   agentThreadId: "42",
 };
-// The headers can also name the chat and its topic separately; that binds the same topic.
 const splitHints = { messageProvider: "telegram", agentTo: chat, agentThreadId: "42" };
 
 afterEach(() => {
@@ -63,7 +62,6 @@ it.each([
   const send = message?.execute("direct-1", {
     action: "send",
     channel: "telegram",
-    // A parent-chat send opts out of the inherited topic, as a top-level post would.
     ...(topic === undefined
       ? { target: chat, topLevel: true }
       : { target: `${chat}:topic:${topic}` }),
@@ -77,7 +75,6 @@ it.each([
   }
 });
 
-// Some channels' parsers throw on a header they cannot read.
 it.each([{ confined: false }, { confined: true }])(
   "resolves tools for a header its channel cannot parse (confined: $confined)",
   async ({ confined }) => {
@@ -125,8 +122,6 @@ it.each([{ confined: false }, { confined: true }])(
   },
 );
 
-// `/tools/invoke` reaches Telegram as a direct operator, whose message changes the topic binding
-// leaves unchecked. Message 500 is outside topic 42.
 it.each([
   { action: "delete", confined: true },
   { action: "edit", confined: true },
@@ -173,7 +168,6 @@ it.each([
   },
 );
 
-// A Slack `D...` id is a DM that reads as a channel, and a Matrix DM room reads as a room.
 it.each([
   {
     name: "a Slack DM bound by its conversation id",
@@ -265,7 +259,6 @@ it("confines a header-bound call by its target's kind without giving other tools
   const boundCfg: OpenClawConfig = {
     plugins: { enabled: false },
     channels: { slack: { botToken: "xoxb-test", appToken: "xapp-test" } },
-    // The owner allows the delegate over HTTP, where it is denied by default.
     gateway: { tools: { allow: ["openclaw"] } },
     tools: { message: { crossContext: { confineChatTypes: ["direct"] } } },
   };

@@ -66,7 +66,6 @@ export function resolveEffectiveMessageToolsConfig(params: {
     return globalConfig;
   }
   const crossContext = mergeMessagePolicy(globalConfig?.crossContext, agentConfig.crossContext);
-  // A global confinement is a floor: an agent's list adds types and never clears one.
   const confineChatTypes = [
     ...new Set([
       ...(globalConfig?.crossContext?.confineChatTypes ?? []),
@@ -135,12 +134,13 @@ export function prepareCrossContextArgs(params: CrossContextPolicyParams): Recor
     : params.args;
 }
 
-export function settleCrossContextReply(
-  params: CrossContextPolicyParams & { text: string },
-): InternalChannelThreadingToolContext | undefined {
+export function settleCrossContextReply(params: CrossContextPolicyParams & { text: string }): {
+  replyTo?: string;
+  toolContext?: InternalChannelThreadingToolContext;
+} {
   const { crossContext } = resolveEffectiveMessageToolsConfig(params) ?? {};
   const reason = resolveConfinementReason(params.action, crossContext, params.toolContext);
-  return reason ? settleConfinedReply({ ...params, reason }) : params.toolContext;
+  return reason ? settleConfinedReply({ ...params, reason }) : { toolContext: params.toolContext };
 }
 
 export function enforceCrossContextPolicy(params: CrossContextPolicyParams): void {

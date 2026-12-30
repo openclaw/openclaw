@@ -18,7 +18,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
-import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import { stripTargetProviderPrefix } from "./channel-target-prefix.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
@@ -38,7 +37,6 @@ type ConfinedAction = {
 
 const REPLY_ID_KEYS = ["replyTo", "reply_to", "replyToMessageId", "reply_to_message_id"];
 const MESSAGE_ID_KEYS = ["messageId", "message_id"];
-// Mattermost reactions, Teams unpins and votes also name their message by these.
 const CHANGED_MESSAGE_ID_KEYS = [
   ...MESSAGE_ID_KEYS,
   ...REPLY_ID_KEYS,
@@ -47,7 +45,6 @@ const CHANGED_MESSAGE_ID_KEYS = [
   "postId",
   "pinnedMessageId",
 ];
-// These change an existing message named by id, which providers find anywhere in the chat.
 const MESSAGE_CHANGE_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
   "edit",
   "delete",
@@ -57,7 +54,6 @@ const MESSAGE_CHANGE_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
   "unsend",
   "poll-vote",
 ]);
-// Delivery sends these into the conversation their thread selects.
 const THREAD_DELIVERY_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
   "send",
   "upload-file",
@@ -74,7 +70,6 @@ export function resolveConfinementReason(
   if (!confinedTypes?.length) {
     return undefined;
   }
-  // Reactions and unsends reach other chats too; the `allow*` settings do not cover them.
   if (
     !MESSAGE_CHANGE_ACTIONS.has(action) &&
     !resolveChannelMessageActionFacts(action)?.crossContext
@@ -87,8 +82,6 @@ export function resolveConfinementReason(
   if (chatType !== undefined && confinedTypes.includes(chatType)) {
     return `tools.message.crossContext.confineChatTypes keeps ${chatType} turns in their current conversation.`;
   }
-  // That reading can miss a DM addressed by its conversation id (Slack `D...`, a Matrix DM room),
-  // so an unconfirmed one is confined under any listed type.
   return routing && !routing.confirmed
     ? `tools.message.crossContext.confineChatTypes confines this call because the kind of the conversation its headers bind could not be confirmed (its target reads as ${chatType ?? "unknown"}).`
     : undefined;
@@ -110,7 +103,6 @@ function resolveTargetThreadId(channel: ChannelId, target: string | undefined) {
     : undefined;
 }
 
-/** Asked without a turn, the channel names only the thread a target carries, as Teams' can. */
 function resolveCarriedThreadId(params: ConfinedAction, target: string | undefined) {
   return target
     ? getChannelPlugin(params.channel)?.threading?.resolveAutoThreadId?.({
@@ -132,8 +124,6 @@ function resolveSource(
     carriedThreadId ??
     resolveTargetThreadId(channel, toolContext?.currentChannelId) ??
     resolveTargetThreadId(channel, toolContext?.currentMessagingTarget);
-  // A thread that is the turn's own message is one a top-level turn would open, unless the channel
-  // says posting at the top level would leave it (a Slack Agent View root).
   const inside = thread !== message || toolContext?.sameChannelThreadRequired === true;
   return { message, thread: inside ? thread : undefined };
 }
@@ -147,16 +137,11 @@ function readReplyAnchors(action: ChannelMessageActionName, args: Record<string,
   );
 }
 
-/** A channel that neither folds threads into its targets nor addresses them by message. */
 function keepsThreadsApart(channel: ChannelId): boolean {
   const threading = getChannelPlugin(channel)?.threading;
   return !threading?.resolveCurrentChannelId && threading?.threadAddressing !== "message";
 }
 
-/**
- * A channel that places replies itself but reports no inherited thread. Feishu then posts in the
- * group when the message a reply names was withdrawn.
- */
 function replyCanLeaveThread(
   channel: ChannelId,
   toolContext: ChannelThreadingToolContext | undefined,
@@ -189,7 +174,6 @@ export function settleConfinedIds(
   const alias = normalizeOptionalString(args.thread_id);
   if (alias) {
     const canonical = normalizeOptionalString(args.threadId);
-    // An explicit null opts out of threading, so another spelling contradicts it.
     if (args.threadId === null || (canonical && canonical !== alias)) {
       throw new Error(`Action ${action} received conflicting thread id values.`);
     }
@@ -216,7 +200,6 @@ function resolveDelivery(params: ConfinedAction, to: string) {
 
 function resolveThreadTarget(channel: ChannelId, to: string, threadId: string): string | undefined {
   const targetThread = resolveTargetThreadId(channel, to);
-  // Telegram delivers into an explicit thread ahead of the topic its target names.
   const replacesThread =
     targetThread !== undefined &&
     targetThread !== threadId &&
@@ -237,7 +220,6 @@ function resolveReachedTargets(
   const to = requested ?? current;
   const requestedTargets = requested ? [requested] : [];
   if (action === "topic-create") {
-    // A new topic is a sibling conversation in the parent chat, whatever topic the target names.
     return [resolveBaseConversation(channel, to), ...requestedTargets];
   }
   const delivers =
@@ -253,15 +235,12 @@ function resolveReachedTargets(
     resolveBaseConversation(channel, target) === resolveBaseConversation(channel, to);
   const threadId = resolveDelivery(params, to).threadId;
   const threadTarget = threadId ? resolveThreadTarget(channel, to, threadId) : undefined;
-  // Telegram reads `messageThreadId` ahead of `threadId`. Discord never reads it, and a thread it
-  // resolves is a channel of its own, so only one inside the target's chat counts.
   const aliasTargets = readIds(args, ["messageThreadId", "message_thread_id"])
     .flatMap((alias) => resolveThreadTarget(channel, to, alias) ?? [])
     .filter(sameChat);
   if (delivers) {
     return [...(threadTarget ? [threadTarget] : requestedTargets), ...aliasTargets];
   }
-  // Telegram's stickers and topic edits use both the target's chat and the thread.
   return [
     ...requestedTargets,
     ...(threadTarget && sameChat(threadTarget) ? [threadTarget] : []),
@@ -277,17 +256,12 @@ function resolveNativeChatTargets(params: ConfinedAction, to: string): string[] 
     ? resolveActionDeliveryTargetAlias(action, args, { channel, aliasSpec })
     : undefined;
   const targetChat = normalizeTarget(channel, resolveBaseConversation(channel, to));
-  // Telegram and Feishu read a chat id ahead of the target, Matrix a room id.
   return [
     ...(alias ? [alias] : readIds(args, ["chatId", "chat_id"])),
     ...readIds(args, ["roomId", "room_id"]),
   ].filter((chat) => normalizeTarget(channel, chat) !== targetChat);
 }
 
-/**
- * Core cannot see which conversation holds a message. Where the target does not settle that, only
- * the turn's own message and its thread's root are known to be inside.
- */
 function describeOutsidePlacement(params: ConfinedAction, to: string): string | undefined {
   const { action, args, channel, toolContext } = params;
   const threading = getChannelPlugin(channel)?.threading;
@@ -305,8 +279,6 @@ function describeOutsidePlacement(params: ConfinedAction, to: string): string | 
   if (!changesMessage && resolveChannelMessageActionFacts(action)?.crossContext !== "marker") {
     return undefined;
   }
-  // `/tools/invoke` headers can name one thread and a target that carries another. Neither is known
-  // to be the turn's own.
   if (
     threadsApart &&
     boundThreadId &&
@@ -315,19 +287,16 @@ function describeOutsidePlacement(params: ConfinedAction, to: string): string | 
   ) {
     return `is refused, because this call is bound to both thread="${boundTargetThreadId}" and thread="${boundThreadId}",`;
   }
-  // From the top level these channels keep every thread and reply inside the target, judged above.
   if (!source.thread && !threadsApart) {
     return undefined;
   }
   const threadId = normalizeOptionalString(args.threadId);
 
   if (changesMessage) {
-    // A provider looks the message up in the target's chat, so only a thread turn can leave.
     const message = source.thread ? findOutside(readIds(args, CHANGED_MESSAGE_ID_KEYS)) : undefined;
     if (message) {
       return `message="${message}"`;
     }
-    // Zalo Personal reads a reaction's thread id as the chat.
     return threadsApart &&
       threadId &&
       !known.has(threadId) &&
@@ -351,7 +320,6 @@ function describeOutsidePlacement(params: ConfinedAction, to: string): string | 
       return undefined;
     }
     const carriedThreadId = resolveCarriedThreadId(params, to);
-    // An upload handler can ignore `threadId`, as Teams' does.
     if (action === "upload-file" && source.thread && carriedThreadId !== source.thread) {
       return `needs a target that itself names thread="${source.thread}", because uploads here can ignore threadId,`;
     }
@@ -360,10 +328,8 @@ function describeOutsidePlacement(params: ConfinedAction, to: string): string | 
         return `needs threadId="${source.thread}" and no reply id`;
       }
     } else if (source.thread && !threadId && !threading?.resolveAutoThreadId) {
-      // Nothing says which thread this send inherits, and Feishu can post it in the group.
       return `needs threadId="${source.thread}"`;
     }
-    // Teams delivers into the thread its target carries ahead of `threadId`.
     const sentThreadId = carriedThreadId ?? threadId;
     if (sentThreadId) {
       return sentThreadId === (source.thread ?? source.message)
@@ -372,14 +338,10 @@ function describeOutsidePlacement(params: ConfinedAction, to: string): string | 
     }
     const optsOut = args.topLevel === true || args.threadId === null;
     if (!source.thread) {
-      // This turn would open a thread, and a send that declines it can land in another one: Teams
-      // then uses the thread it last saved for the channel.
       const inheriting = { ...args, topLevel: undefined, threadId: undefined };
       const opened = optsOut && resolveDelivery({ ...params, args: inheriting }, to).threadId;
       return opened ? "at the top level" : undefined;
     }
-    // A channel that names the thread a send inherits reports none only for a top-level post (a
-    // Teams route with the top-level reply style).
     const inherited = resolveDelivery(params, to).threadId;
     if (optsOut || (!inherited && threading?.resolveAutoThreadId)) {
       return "at the top level";
@@ -387,15 +349,12 @@ function describeOutsidePlacement(params: ConfinedAction, to: string): string | 
     return inherited && inherited !== source.thread ? `thread="${inherited}"` : undefined;
   }
 
-  // Slack posts into the replied message's thread: a send takes a usable `replyTo` ahead of
-  // `threadId`, an upload the reverse.
   const delivery = resolveDelivery(params, to);
   const thread =
     action === "upload-file" && threadId ? threadId : (delivery.replyTo ?? delivery.threadId);
   if (!thread) {
     return "at the top level";
   }
-  // Only the root names the thread; a reply's own id can post outside it.
   if (thread !== source.thread) {
     return `thread="${thread}"`;
   }
@@ -404,7 +363,6 @@ function describeOutsidePlacement(params: ConfinedAction, to: string): string | 
     : undefined;
 }
 
-/** `/tools/invoke` can bind chat and thread separately; matchers then also accept the parent chat. */
 function resolveThreadedContext(
   channel: ChannelId,
   toolContext: ChannelThreadingToolContext | undefined,
@@ -425,18 +383,6 @@ function resolveThreadedContext(
   };
 }
 
-/** Core reads a send's reply tag after routing, and the tag can settle where the send lands. */
-function hasUnreadReplyTag({ action, args }: ConfinedAction): boolean {
-  return (
-    action === "send" &&
-    !args.replyTo &&
-    [args.message, args.SendMessage, args.content, args.text, args.caption].some(
-      (text) => typeof text === "string" && parseInlineDirectives(text).hasReplyTag,
-    )
-  );
-}
-
-/** Without `text`, a tagged send's placement is left to `settleConfinedReply`, which passes it. */
 export function enforceConversationConfinement(
   params: ConfinedAction & { reason: string; text?: string },
 ): void {
@@ -478,11 +424,10 @@ export function enforceConversationConfinement(
   ].find(
     (target) =>
       isOutside(target) &&
-      // Renaming a topic changes the chat that holds it, so a turn bound to that chat may.
       (action !== "topic-edit" || isOutside(resolveBaseConversation(channel, target))),
   );
   const placement =
-    outsideTarget || (params.text === undefined && hasUnreadReplyTag(params))
+    outsideTarget || (action === "send" && params.text === undefined)
       ? undefined
       : describeOutsidePlacement(params, to);
   if (!outsideTarget && !placement) {
@@ -497,10 +442,6 @@ export function enforceConversationConfinement(
   );
 }
 
-/**
- * Core delivery parses the text more than once, and each cleanup can leave a new tag in it. This
- * reads the text until nothing is left to remove, so it sees every id delivery can.
- */
 function readReplyTagIds(text: string): string[] {
   const ids: string[] = [];
   let remaining = text;
@@ -516,19 +457,20 @@ function readReplyTagIds(text: string): string[] {
   return ids;
 }
 
-/**
- * Judges the reply ids a send's text names, once they are parsed. Returns the context to thread the
- * send with, which adds no implicit reply where a reply id can take the send out of its thread.
- */
-export function settleConfinedReply(
-  params: ConfinedAction & { reason: string; text: string },
-): InternalChannelThreadingToolContext | undefined {
+export function settleConfinedReply(params: ConfinedAction & { reason: string; text: string }): {
+  replyTo?: string;
+  toolContext?: InternalChannelThreadingToolContext;
+} {
   const { args, channel, text, toolContext } = params;
-  enforceConversationConfinement(params);
-  for (const replyTo of readReplyTagIds(text)) {
-    enforceConversationConfinement({ ...params, args: { ...args, replyTo } });
+  const taggedIds = readReplyTagIds(text);
+  const replyTo = readToolStringParam(args, "replyTo") ?? taggedIds[0];
+  for (const id of new Set([replyTo, ...taggedIds])) {
+    enforceConversationConfinement({ ...params, args: id ? { ...args, replyTo: id } : args });
   }
-  return replyCanLeaveThread(channel, toolContext)
-    ? { ...toolContext, replyToMode: "off" }
-    : toolContext;
+  return {
+    replyTo,
+    toolContext: replyCanLeaveThread(channel, toolContext)
+      ? { ...toolContext, replyToMode: "off" }
+      : toolContext,
+  };
 }
