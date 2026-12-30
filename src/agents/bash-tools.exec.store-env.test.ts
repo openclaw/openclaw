@@ -63,7 +63,8 @@ vi.mock("../secrets/egress-proxy/registry.js", () => ({
 vi.mock("../infra/shell-env.js", async () => ({
   ...(await import("./bash-tools.exec-env.test-support.js")).shellEnvironmentMock(),
 }));
-vi.mock("../infra/gateway-shell-path.js", () => ({
+vi.mock("../infra/gateway-shell-path.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/gateway-shell-path.js")>()),
   readGatewayShellPath: mocks.shellPath,
 }));
 // mock-isolation: Capture Gateway execution parameters without running host commands.
