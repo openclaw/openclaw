@@ -636,6 +636,8 @@ it("matches composed and decomposed accented agent names and saves exact IDs", (
       agents: [
         { id: "alpha-1", name: "Caf\u00e9" },
         { id: "beta-2", name: "Resume\u0301" },
+        { id: "gamma-3", name: "\u00cdris" },
+        { id: "delta-4", name: "I\u0301ris" },
         { id: "support-eu", name: "Support" },
       ],
     },
@@ -661,22 +663,66 @@ it("matches composed and decomposed accented agent names and saves exact IDs", (
     search.dispatchEvent(new Event("input", { bubbles: true }));
     flush();
   };
-  for (const [query, matchName, excludedNames, expectedId] of [
-    ["cafe\u0301", "Caf\u00e9 alpha-1", ["Resume\u0301 beta-2", "Support support-eu"], "alpha-1"],
-    ["CAFE\u0301", "Caf\u00e9 alpha-1", ["Resume\u0301 beta-2", "Support support-eu"], "alpha-1"],
-    ["resum\u00e9", "Resume\u0301 beta-2", ["Caf\u00e9 alpha-1", "Support support-eu"], "beta-2"],
-    ["fe\u0301", "Caf\u00e9 alpha-1", ["Resume\u0301 beta-2", "Support support-eu"], "alpha-1"],
-  ] as const) {
+  const assertSearchAndSave = (
+    query: string,
+    matchNames: readonly string[],
+    selectName: string,
+    expectedId: string,
+  ) => {
     open();
     filter(query);
-    for (const excluded of excludedNames) {
-      expect(view.queryByRole("checkbox", { name: excluded })).toBeNull();
+    for (const matchName of matchNames) {
+      expect(view.getByRole("checkbox", { name: matchName })).toBeTruthy();
     }
-    view.getByRole("checkbox", { name: matchName }).click();
+    expect(view.queryAllByRole("checkbox")).toHaveLength(matchNames.length);
+    view.getByRole("checkbox", { name: selectName }).click();
     flush();
     view.getByRole("button", { name: "Save" }).click();
     flush();
-    expect(save).toHaveBeenLastCalledWith([expectedId]);
+    expect(save).toHaveBeenCalledExactlyOnceWith([expectedId]);
+    save.mockClear();
+  };
+  const assertNoMatches = (query: string) => {
+    open();
+    filter(query);
+    expect(view.queryAllByRole("checkbox")).toHaveLength(0);
+    view.getByRole("button", { name: "Cancel" }).click();
+    flush();
+  };
+  for (const [query, matchNames, selectName, expectedId] of [
+    ["cafe\u0301", ["Caf\u00e9 alpha-1"], "Caf\u00e9 alpha-1", "alpha-1"],
+    ["CAFE\u0301", ["Caf\u00e9 alpha-1"], "Caf\u00e9 alpha-1", "alpha-1"],
+    ["resum\u00e9", ["Resume\u0301 beta-2"], "Resume\u0301 beta-2", "beta-2"],
+    ["resume", ["Resume\u0301 beta-2"], "Resume\u0301 beta-2", "beta-2"],
+    ["fe\u0301", ["Caf\u00e9 alpha-1"], "Caf\u00e9 alpha-1", "alpha-1"],
+  ] as const) {
+    assertSearchAndSave(query, matchNames, selectName, expectedId);
+  }
+  assertNoMatches("cafe");
+  const originalLocaleLowerCase = String.prototype.toLocaleLowerCase;
+  const localeSpy = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (
+    this: string,
+    locales?: string | string[],
+  ) {
+    return originalLocaleLowerCase.call(this, locales ?? "tr-TR");
+  });
+  try {
+    assertSearchAndSave(
+      "I\u0301ris",
+      ["\u00cdris gamma-3", "I\u0301ris delta-4"],
+      "\u00cdris gamma-3",
+      "gamma-3",
+    );
+    assertSearchAndSave(
+      "\u00cdris",
+      ["\u00cdris gamma-3", "I\u0301ris delta-4"],
+      "I\u0301ris delta-4",
+      "delta-4",
+    );
+    assertSearchAndSave("resume", ["Resume\u0301 beta-2"], "Resume\u0301 beta-2", "beta-2");
+    assertNoMatches("iris");
+  } finally {
+    localeSpy.mockRestore();
   }
 });
 

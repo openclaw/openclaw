@@ -121,7 +121,7 @@ export function NotificationAgentsRow(props: AgentRowProps) {
 }
 
 function normalizeAgentSearchText(value: string): string {
-  return foldSearchCase(value.toLocaleLowerCase()).normalize("NFC");
+  return foldSearchCase(value.normalize("NFC").toLocaleLowerCase());
 }
 
 function AgentSelectionDialog(
@@ -150,12 +150,19 @@ function AgentSelectionDialog(
     return missing.length ? rows.concat(missing) : rows;
   });
   const rows = createMemo(() => {
-    const search = normalizeAgentSearchText(query().trim());
-    return search
-      ? options().filter((agent) =>
-          [agent.name, agent.id].some((value) => normalizeAgentSearchText(value).includes(search)),
-        )
-      : options();
+    const trimmed = query().trim();
+    if (!trimmed) {
+      return options();
+    }
+    const rawSearch = trimmed.toLocaleLowerCase();
+    const search = normalizeAgentSearchText(trimmed);
+    return options().filter((agent) =>
+      [agent.name, agent.id].some(
+        (value) =>
+          value.toLocaleLowerCase().includes(rawSearch) ||
+          normalizeAgentSearchText(value).includes(search),
+      ),
+    );
   });
   const blocked = () =>
     props.disabled ||
