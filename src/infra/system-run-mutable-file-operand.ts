@@ -62,8 +62,16 @@ const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "
 const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 const NODE_DIAGNOSTIC_VALUE_OPTIONS = new Set([
+  "--cpu-prof-dir",
+  "--cpu-prof-interval",
+  "--cpu-prof-name",
   "--diagnostic-dir",
   "--disable-warning",
+  "--heap-prof-dir",
+  "--heap-prof-interval",
+  "--heap-prof-name",
+  "--heapsnapshot-near-heap-limit",
+  "--heapsnapshot-signal",
   "--redirect-warnings",
   "--report-dir",
   "--report-directory",
@@ -76,9 +84,18 @@ const NODE_DIAGNOSTIC_VALUE_OPTIONS = new Set([
 const NODE_DIAGNOSTIC_FLAGS = new Set([
   "--trace-events-enabled",
   ...[
+    "cpu-prof",
     "deprecation",
     "enable-source-maps",
+    "heap-prof",
     "pending-deprecation",
+    "prof",
+    "report-compact",
+    "report-exclude-env",
+    "report-exclude-network",
+    "report-on-fatalerror",
+    "report-on-signal",
+    "report-uncaught-exception",
     "throw-deprecation",
     "trace-deprecation",
     "trace-env",
@@ -91,6 +108,7 @@ const NODE_DIAGNOSTIC_FLAGS = new Set([
     "trace-tls",
     "trace-uncaught",
     "trace-warnings",
+    "track-heap-objects",
     "warnings",
   ].flatMap((name) => ["--" + name, "--no-" + name]),
 ]);

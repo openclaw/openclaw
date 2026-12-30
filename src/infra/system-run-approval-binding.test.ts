@@ -1193,6 +1193,11 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'sh report.sh > report.log'", "report.sh"],
           ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
           ["bash -lc 'node --enable-source-maps ./report.js ./input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --cpu-prof ./report.js ./input.txt >report.log'", "report.js"],
+          [
+            "bash -lc 'node --heap-prof --heap-prof-name report.heapprofile --heap-prof-dir=. -- report.js input.txt >out'",
+            "report.js",
+          ],
           [
             "bash -lc 'node --trace-event-categories node ./report.js ./input.txt >report.log'",
             "report.js",
