@@ -161,7 +161,7 @@ it.each(["npm", "pnpm"] as const)(
       const argv = vi.spyOn(process, "argv", "get");
       const select = (...args: string[]) => {
         argv.mockReturnValue(["node", "openclaw", "--profile", "x", ...args]);
-        return resolveProfileLauncher(root, null);
+        return resolveProfileLauncher(root + path.sep, null);
       };
       await expect(select("--version")).resolves.toBeNull();
       await fs.writeFile(path.join(selected, "dist", "entry.js"), "");
@@ -196,9 +196,9 @@ it.each(["npm", "pnpm"] as const)(
       await expect(select("--version")).resolves.toBeNull();
       expect(service).not.toHaveBeenCalled();
       const shared = path.join(home, ".openclaw", "git-install", "openclaw-launcher.mjs");
-      await expect(resolveProfileLauncher(root, shared)).resolves.toBe(launcher);
+      await expect(resolveProfileLauncher(root + path.sep, shared)).resolves.toBe(launcher);
       await fs.appendFile(launcher, "// local edit");
-      await expect(resolveProfileLauncher(root, shared)).resolves.toBeNull();
+      await expect(resolveProfileLauncher(root + path.sep, shared)).resolves.toBeNull();
     }
   },
 );
