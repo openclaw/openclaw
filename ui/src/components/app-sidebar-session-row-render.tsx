@@ -41,7 +41,11 @@ import type { createSidebarSessionWindow } from "./sidebar-session-window.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
 import "./tooltip.ts";
-import { SessionSourceIcon, SidebarSessionSubtitle } from "./solid/session-presentation.tsx";
+import {
+  hasSessionSourceIcon,
+  SessionSourceIcon,
+  SidebarSessionSubtitle,
+} from "./solid/session-presentation.tsx";
 import { SidebarSessionActions } from "./solid/sidebar-session-actions.tsx";
 
 const SidebarSessionRename = lazy(() => import("./sidebar-session-rename.tsx"));
@@ -324,9 +328,11 @@ function renderRecentSessionRow(params: RecentSessionParams) {
                 style={{
                   "inset-inline-start":
                     host().sessionsShowSourceIcons &&
-                    (session().openClawSession ||
-                      display()?.catalog?.artwork ||
-                      session().channelPresentation)
+                    hasSessionSourceIcon(
+                      display()?.catalog,
+                      session().channelPresentation,
+                      session().openClawSession,
+                    )
                       ? "20px"
                       : undefined,
                 }}

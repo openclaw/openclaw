@@ -92,6 +92,14 @@ const channelArtwork = import.meta.glob<string>(
 const PAIR_TRACE_PATH = "M0 -9.165A10 10 0 1 1 0 9.165A10 10 0 1 1 0 -9.165Z";
 const SessionSourceArtwork = lazy(() => import("./session-source-icon.tsx"));
 
+export function hasSessionSourceIcon(
+  catalog: CatalogBackingSessionDisplay["catalog"] | undefined,
+  channel: SidebarRecentSession["channelPresentation"],
+  openClaw: boolean | undefined,
+) {
+  return Boolean(catalog?.artwork ? catalog.label : channel || (openClaw && !catalog));
+}
+
 export function SessionSourceIcon(props: {
   enabled: boolean;
   catalog?: CatalogBackingSessionDisplay["catalog"];
@@ -105,10 +113,14 @@ export function SessionSourceIcon(props: {
     if (!props.enabled) {
       return linked && <span class="sr-only">{linked}</span>;
     }
-    const label = catalog?.artwork ? catalog.label : linked;
-    if (!label && (!props.openClaw || catalog)) {
+    if (!hasSessionSourceIcon(catalog, channel, props.openClaw)) {
       return null;
     }
+    const label = catalog?.artwork
+      ? linked
+        ? `${catalog.label} · ${linked}`
+        : catalog.label
+      : linked;
     const id = channel?.channel;
     const mark = id === "telegram" ? id : channelArtwork[`./${id}/assets/activity.svg`];
     return (

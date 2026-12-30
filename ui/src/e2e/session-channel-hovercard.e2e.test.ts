@@ -66,6 +66,66 @@ async function withSessions(
 
 suite.define(() => {
   it.each([false, true])(
+    "names the linked channel once on an adopted catalog row (icons: %s)",
+    async (enabled) => {
+      await suite.withPage(pageOptions, async ({ page }) => {
+        const key = "agent:main:telegram:direct:123";
+        const thread = sessionRow(key, "Workshop", now, { channel: "telegram" });
+        await page.addInitScript((show) => {
+          localStorage.setItem("openclaw:sidebar:sessions:show-source-icons", String(show));
+        }, enabled);
+        const host = {
+          hostId: "gateway",
+          kind: "gateway",
+          label: "Shared transcripts",
+          connected: true,
+          sessions: [
+            {
+              threadId: "a".repeat(32),
+              name: "Original",
+              status: "stored",
+              canContinue: true,
+              canArchive: false,
+              sessionKey: key,
+            },
+          ],
+        };
+        await installMockGateway(page, {
+          sessionKey: key,
+          sessions: [thread, selected],
+          featureMethods: [
+            "chat.metadata",
+            "chat.startup",
+            "sessions.catalog.list",
+            "sessions.catalog.read",
+          ],
+          methodResponses: {
+            "sessions.catalog.list": {
+              catalogs: [
+                {
+                  id: "beam",
+                  label: "Beam",
+                  capabilities: { continueSession: true, archive: false },
+                  hosts: [host],
+                },
+              ],
+            },
+          },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        const row = rowFor(page, key).and(page.locator("[data-catalog-session-key]"));
+        await row.waitFor();
+        expect(await row.locator(".session-source-icon").count()).toBe(enabled ? 1 : 0);
+        expect(await row.getByRole("link", { name: /Linked to Telegram/ }).count()).toBe(1);
+        expect(
+          await row.getByRole("link", { name: /Linked to Telegram.*Linked to Telegram/ }).count(),
+        ).toBe(0);
+        expect(await row.getByText("Telegram", { exact: true }).count()).toBe(0);
+      });
+    },
+  );
+
+  it.each([false, true])(
     "keeps a selected channel clear of agent roster actions for All owners (previews: %s)",
     async (preview) => {
       await suite.withPage(pageOptions, async ({ page }) => {
