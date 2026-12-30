@@ -102,7 +102,7 @@ function parseCrabboxProviderCatalogs(stdout: string): CrabboxCatalog[] {
         provider,
         selectors,
         features,
-        coordinatorSupported: entry.coordinator === "supported",
+        coordinatorSupported: entry.coordinator === "supported" || entry.coordinator === "required",
         operatingSystems,
         machines,
       },

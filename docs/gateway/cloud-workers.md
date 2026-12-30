@@ -19,7 +19,7 @@ Cloud workers run a session's commands and file edits on a disposable machine. T
 
 Only administrators see and save suggested backends. Opening the picker does not save configuration or allocate a machine.
 
-A backend shows **Checking backend…** until its read-only `crabbox doctor` check finishes. Your saved profiles stay usable meanwhile. A backend that is not ready stays visible with Crabbox's reason, such as missing sign-in, and is checked again after a minute. A ready result does not prove that allocation will succeed.
+A backend shows **Checking backend…** until its read-only `crabbox doctor` check finishes. Your saved profiles stay usable meanwhile. A backend that is not ready stays visible with Crabbox's reason, such as missing sign-in. After you fix the cause, wait a minute and open **New Session** again. A ready result does not prove that allocation will succeed.
 
 A saved backend profile uses the operating system and size you chose, a 4-hour lifetime, a 45-minute idle timeout and suspend, and warm images. It uses `install: "bundle"` when the Gateway has [prepared runtime dependencies](/gateway/cloud-workers/setup-and-bundle-installation) for that platform, and `install: "npm"` otherwise. Edit it in **Settings → Connections → Cloud environments**.
 

@@ -5,6 +5,7 @@ import { invalidateGatewayRuntimeConfigSchema } from "../../config/runtime-schem
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { writeRestartSentinel } from "../../infra/restart-sentinel.js";
 import { scheduleGatewayRestart } from "../../infra/restart.js";
+import type { SuggestedWorkerProfile } from "../../plugins/worker-profile-suggestion.types.js";
 import { resolveSuggestedWorkerProfiles } from "../../plugins/worker-profile-suggestions.js";
 import { invalidateConfigGetResponseCache } from "../config-get-response.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
@@ -618,12 +619,19 @@ it("passes checking backends through as unavailable and blocks rows without an e
 it("returns saved profiles while suggestion discovery is still loading", async () => {
   vi.useFakeTimers();
   try {
-    vi.mocked(resolveSuggestedWorkerProfiles).mockReturnValue(new Promise(() => {}));
+    const discovery = Promise.withResolvers<SuggestedWorkerProfile[]>();
+    vi.mocked(resolveSuggestedWorkerProfiles).mockReset().mockReturnValueOnce(discovery.promise);
     const { options, respond } = listAsOperator(["operator.admin"]);
     const listing = environmentsHandlers["environments.list"]!(options);
     await vi.advanceTimersByTimeAsync(1_000);
     await listing;
     expectRpcResult(respond, { environments: [], suggestedProfilesChecking: true });
+    discovery.resolve([suggested]);
+    await vi.advanceTimersByTimeAsync(500);
+    respond.mockClear();
+    await environmentsHandlers["environments.list"]!(options);
+    expect(resolveSuggestedWorkerProfiles).toHaveBeenCalledTimes(1);
+    expect(respond.mock.calls[0]?.[1]).toMatchObject({ suggestedProfiles: [{ id: suggested.id }] });
   } finally {
     vi.useRealTimers();
   }

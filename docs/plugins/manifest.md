@@ -415,7 +415,7 @@ Each entry may include `machines` and `operatingSystems` for the picker, and an 
 
 The earlier `discoverWorkerProfile` export, typed as `WorkerProfileSuggestionDiscovery`, remains supported. It returns one entry or `undefined`, and the Gateway calls it only when no cloud profiles exist.
 
-The Gateway loads this module even with `activation.onStartup: false`. Disablement, allowlists, and deny lists still apply. Keep the module lightweight. It may inspect local CLI configuration, machine catalogs, and read-only readiness checks, but must not allocate machines or change configuration. When `refresh` is set, an administrator is adopting the suggestion: check again instead of reusing an earlier result.
+The Gateway loads this module even with `activation.onStartup: false`. Disablement, allowlists, and deny lists still apply. Keep the module lightweight. It may inspect local CLI configuration, machine catalogs, and read-only readiness checks, but must not allocate machines or change configuration. Cache results. When `refresh` is set, an administrator is adopting the suggestion: check again instead of reusing an earlier result.
 
 A suggestion becomes usable only after it is saved to config. It does not prove that allocation will succeed.
 

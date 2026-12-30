@@ -21,6 +21,7 @@ import {
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { resolveAgentSshNodes } from "../../agents/tools/ssh-nodes.js";
 import { readConfigFileSnapshotForWrite, resolveConfigSnapshotHash } from "../../config/io.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { SuggestedWorkerProfile } from "../../plugins/worker-profile-suggestion.types.js";
 import { resolveSuggestedWorkerProfiles } from "../../plugins/worker-profile-suggestions.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../../shared/node-desktop-stream.js";
@@ -108,25 +109,37 @@ function summarizeSuggestedWorkerProfile(
 
 const MAX_SUGGESTED_WORKER_PROFILES = 64;
 const NO_SUGGESTED_WORKER_PROFILES: SuggestedWorkerProfiles = { suggestedProfiles: [] };
-const SUGGESTED_WORKER_PROFILES_WAIT_MS = 1_000;
+const pendingSuggestedWorkerProfiles = new WeakMap<object, Promise<SuggestedWorkerProfiles>>();
 
 async function listSuggestedWorkerProfilesOrChecking(
   context: GatewayRequestContext,
 ): Promise<SuggestedWorkerProfiles> {
+  const config = context.getRuntimeConfig();
+  const discovery =
+    pendingSuggestedWorkerProfiles.get(config) ?? listSuggestedWorkerProfiles(context);
+  pendingSuggestedWorkerProfiles.set(config, discovery);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let stillChecking = false;
   const checking = new Promise<SuggestedWorkerProfiles>((resolve) => {
     timer = setTimeout(
-      () => resolve({ suggestedProfiles: [], suggestedProfilesChecking: true }),
-      SUGGESTED_WORKER_PROFILES_WAIT_MS,
+      () => {
+        stillChecking = true;
+        resolve({ suggestedProfiles: [], suggestedProfilesChecking: true });
+      },
+      resolveTimeoutMs("gateway.cloud-suggestions", 1_000, config),
     );
     timer.unref?.();
   });
   try {
-    return await Promise.race([listSuggestedWorkerProfiles(context), checking]);
+    return await Promise.race([discovery, checking]);
   } finally {
     clearTimeout(timer);
+    if (!stillChecking) {
+      pendingSuggestedWorkerProfiles.delete(config);
+    }
   }
 }
+
 function legacySuggestedWorkerProfile(
   suggestions: readonly SuggestedWorkerProfile[],
   config: { cloudWorkers?: { profiles?: Record<string, unknown> } },
