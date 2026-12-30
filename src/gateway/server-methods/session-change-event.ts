@@ -372,6 +372,10 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
   let publicationStarted = false;
   const broadcast = (read?: SessionRowReadView) => {
     publicationStarted = true;
+    if (change.inputs && projection !== getSessionRowProjection(context)) {
+      invalidate();
+      return;
+    }
     if (incognito && !isCurrentIncognitoEvent(incognito, getSessionRowProjection(context), read)) {
       invalidate();
       return;
@@ -482,7 +486,7 @@ export function emitSessionsChanged(
     rowAlreadyPublished?: boolean;
     preparedPublication?: boolean;
     sessionRows?: SessionRowReadView;
-    inputOwner?: { sessionId: string; storePath: string };
+    inputOwner?: { sessionId: string; storePath: string; lifecycleRevision?: string };
     catalogOnly?: boolean;
   } = {},
 ): void {
@@ -545,6 +549,7 @@ export function emitSessionsChanged(
   const sameInputOwner =
     !inputOwner ||
     (captured?.entry?.sessionId === inputOwner.sessionId &&
+      captured.entry.lifecycleRevision === inputOwner.lifecycleRevision &&
       (captured.storeTarget.storePath === inputOwner.storePath ||
         projection
           ?.physicalPaths(inputOwner.storePath, scope?.[1])

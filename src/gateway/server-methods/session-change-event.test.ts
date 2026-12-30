@@ -290,28 +290,50 @@ describe("sessions.changed coalescing", () => {
     }
   });
 
-  it("does not publish earlier sends under a reset session at the same key", async () => {
-    const sessionKey = "agent:main:chat";
-    const cfg = { agents: { entries: { main: {} } } };
-    const context = createContext(undefined, cfg);
-    const entry = { sessionId: "chat", updatedAt: 1 };
-    const projection = createSessionRowProjectionFixture({ cfg, store: { [sessionKey]: entry } });
-    bindSessionRowProjection(context, () => projection);
-    onTestFinished(() => projection.dispose());
-    const send = (id: string) =>
-      emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [id] });
-    send(inputId(0));
-    send(inputId(1));
-    projection.setEntry(sessionKey, { ...entry, lifecycleRevision: "next", updatedAt: 2 });
-    send(inputId(2));
-    await flushPendingSessionsChangedEvents(context);
-    const delivered = broadcasts(context).map(([, payload]) => payload);
-    expect(delivered).toHaveLength(2);
-    for (const payload of delivered) {
-      expect(payload).toMatchObject({ reason: "send", inputIdsIncomplete: true });
-      expect(payload).not.toHaveProperty("inputIds");
-    }
-  });
+  it.each(["reset", "projection"])(
+    "does not publish earlier sends after %s replacement",
+    async (change) => {
+      const sessionKey = "agent:main:chat";
+      const cfg = { agents: { entries: { main: {} } } };
+      const context = createContext(undefined, cfg);
+      const entry = { sessionId: "chat", updatedAt: 1 };
+      const projection = createSessionRowProjectionFixture({ cfg, store: { [sessionKey]: entry } });
+      bindSessionRowProjection(context, () => projection);
+      onTestFinished(() => projection.dispose());
+      const send = (id: string) =>
+        emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [id] });
+      const entered = createDeferred();
+      const release = createDeferred();
+      const prepare = projection.withPreparedExactRows.bind(projection);
+      vi.spyOn(projection, "withPreparedExactRows").mockImplementationOnce(async (...args) => {
+        entered.resolve();
+        await release.promise;
+        return prepare(...args);
+      });
+      send(inputId(0));
+      send(inputId(1));
+      await entered.promise;
+      if (change === "projection") {
+        const next = createSessionRowProjectionFixture({ cfg, store: { [sessionKey]: entry } });
+        bindSessionRowProjection(context, () => next);
+        onTestFinished(() => next.dispose());
+      } else {
+        projection.setEntry(sessionKey, { ...entry, lifecycleRevision: "next", updatedAt: 2 });
+      }
+      release.resolve();
+      send(inputId(2));
+      await flushPendingSessionsChangedEvents(context);
+      const delivered = broadcasts(context).map(([, payload]) => payload);
+      expect(delivered).toMatchObject(
+        change === "projection"
+          ? [{ reason: "send" }, { reason: "update" }, { reason: "send", inputIdsIncomplete: true }]
+          : Array.from({ length: 2 }, () => ({ reason: "send", inputIdsIncomplete: true })),
+      );
+      for (const payload of delivered) {
+        expect(payload).not.toHaveProperty("inputIds");
+      }
+    },
+  );
 
   it.each(["patch", "send"])("keeps both invalidations with a trailing %s", async (last) => {
     const context = createContext();

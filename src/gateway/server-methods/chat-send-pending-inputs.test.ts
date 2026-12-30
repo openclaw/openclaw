@@ -105,23 +105,29 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
-  it.for(["session", "store"] as const)(
-    "omits staged echo evidence when the accepted %s is replaced before publication",
+  it.for(["session", "store", "generation", "unchanged"] as const)(
+    "binds staged echo evidence to its accepted owner: %s",
     async (replacement) => {
       await using fixture = await createBrowserFollowupFixture();
       fixture.params.inputEchoId = "f7c3dc7a-20f2-46ef-a767-20014e82455a";
       fixture.context.getSessionEventSubscriberConnIds = () => new Set(["observer"]);
+      const physical = (await prepareSqliteScope(fixture.scope)).path;
+      if (!physical) {
+        throw new Error("Expected the durable input database path");
+      }
       const rows = createSessionRowProjectionFixture({
         cfg: fixture.context.getRuntimeConfig(),
-        storePath:
-          replacement === "store" ? "/synthetic/replacement.sqlite" : fixture.scope.storePath,
+        storePath: replacement === "store" ? "/synthetic/replacement.sqlite" : physical,
         store: {
           [fixture.scope.sessionKey]: {
+            ...loadSessionEntry(fixture.scope),
             sessionId: replacement === "session" ? "replacement" : fixture.scope.sessionId,
+            ...(replacement === "generation" ? { lifecycleRevision: "reset" } : {}),
             updatedAt: 1,
           },
         },
       });
+      rows.physicalPaths = (locator) => [locator === fixture.scope.storePath ? physical : locator];
       const stage = pendingInputs.stageSessionPendingInput;
       const staging = vi
         .spyOn(pendingInputs, "stageSessionPendingInput")
@@ -139,8 +145,12 @@ describe("ordinary chat input admission", () => {
           .mock.calls.map(([, payload]) => payload)
           .filter((payload) => isRecord(payload) && payload.reason === "send");
         expect(notices).toHaveLength(1);
-        expect(notices[0]).toMatchObject({ inputIdsIncomplete: true });
-        expect(notices[0]).not.toHaveProperty("inputIds");
+        if (replacement === "unchanged") {
+          expect(notices[0]).toMatchObject({ inputIds: [fixture.params.inputEchoId] });
+        } else {
+          expect(notices[0]).toMatchObject({ inputIdsIncomplete: true });
+          expect(notices[0]).not.toHaveProperty("inputIds");
+        }
       } finally {
         staging.mockRestore();
         rows.dispose();
