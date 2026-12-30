@@ -129,7 +129,7 @@ function tabCursor(line: string, receipts: Receipts) {
     !key ||
     !stamp ||
     stamp.match(timestamp)?.[0] !== stamp ||
-    bareSeparatorKey(line, undefined) !== undefined
+    bareSeparator(line, undefined) !== undefined
   ) {
     return undefined;
   }
@@ -224,14 +224,22 @@ function tabCursor(line: string, receipts: Receipts) {
   };
 }
 
-function bareSeparatorKey(line: string, next: string | undefined) {
-  const [, key, progress = ""] = /^\s*[-*+]\s+(agent:\S+)[.:](?:\s+(.*))?$/u.exec(line) ?? [];
-  return key &&
-    tokens(key)[0] === key &&
-    progressLine(progress) &&
-    markdownProgress(progress, next).dates.length
-    ? key
-    : undefined;
+function bareSeparator(line: string, next: string | undefined) {
+  const [, key, suffix, progress = ""] =
+    /^\s*[-*+]\s+(agent:\S+)([.:])(?:\s+(.*))?$/u.exec(line) ?? [];
+  if (
+    !key ||
+    tokens(key)[0] !== key ||
+    !progressLine(progress) ||
+    !markdownProgress(progress, next).dates.length
+  ) {
+    return undefined;
+  }
+  const exact = progress.trim();
+  return {
+    key,
+    exactKey: exact && exact.match(timestamp)?.[0] === exact ? key + suffix : undefined,
+  };
 }
 
 function markdownProgress(remaining: string, next: string | undefined) {
@@ -241,7 +249,21 @@ function markdownProgress(remaining: string, next: string | undefined) {
 }
 
 function skipEvidence(lines: string[], index: number, remaining: string, explicit: boolean) {
-  const dates = times(remaining);
+  const inlineReason = explicit
+    ? /\b(?:skipped|unread|failed|not (?:read|learned|processed))(?:[ ]*[:=—–]| +-)[ ]*([^\t]*)/iu.exec(
+        remaining,
+      )
+    : undefined;
+  const detail = inlineReason?.[1]?.trimStart();
+  const dates = times(
+    inlineReason &&
+      detail &&
+      !progressLine(detail) &&
+      !qualifiedProgressField.test(detail) &&
+      !namedLastProgressField.test(detail)
+      ? remaining.replace(inlineReason[0], "")
+      : remaining,
+  );
   let annotated = /\d/u.test(remaining) || progressLabel.test(remaining);
   let separated = false;
   for (let i = index + 1; i < lines.length; i++) {
@@ -491,9 +513,21 @@ function replaceOrAppend({ page: { note, lines }, rows }: Location, row: string)
   };
 }
 
-export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receipts: Receipts) {
+export function conversationCheckpoints(
+  notes: ReadonlyMap<number, Note>,
+  receipts: Receipts,
+  listed: ReadonlySet<string> = new Set(),
+) {
   const index = new Map<string, Map<Page, { line: number; alias: boolean }[]>>();
   const owned = new Set<string>();
+  const separators: { page: Page; line: number; key: string; exactKey: string }[] = [];
+  function add(key: string, page: Page, line: number, alias = false) {
+    const pages = index.get(key) ?? new Map<Page, { line: number; alias: boolean }[]>();
+    const positions = pages.get(page) ?? [];
+    positions.push({ line, alias });
+    pages.set(page, positions);
+    index.set(key, pages);
+  }
   let last: Page | undefined;
   let nextPart = 1;
   for (const [part, note] of [...notes].toSorted(([a], [b]) => b - a)) {
@@ -503,7 +537,12 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     for (const [n, line] of page.lines.entries()) {
       const partial = partialCursor(line);
       const tab = partial ? undefined : tabCursor(line, receipts);
-      const separatorKey = tab || partial ? undefined : bareSeparatorKey(line, page.lines[n + 1]);
+      const separator = tab || partial ? undefined : bareSeparator(line, page.lines[n + 1]);
+      if (separator?.exactKey) {
+        separators.push({ page, line: n, key: separator.key, exactKey: separator.exactKey });
+        continue;
+      }
+      const separatorKey = separator?.key;
       const exact = partial?.key ?? (tab ? undefined : (exactLegacySkipKey(line) ?? separatorKey));
       const keys = new Set(
         exact !== undefined ? [exact] : (tab?.names ?? tokens(line).filter(Boolean)),
@@ -534,15 +573,32 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
         keys.add(alias);
       }
       for (const key of keys) {
-        const pages = index.get(key) ?? new Map<Page, { line: number; alias: boolean }[]>();
-        const positions = pages.get(page) ?? [];
-        positions.push({ line: n, alias: aliases.has(key) });
-        pages.set(page, positions);
-        index.set(key, pages);
+        add(key, page, n, aliases.has(key));
       }
     }
   }
+  const ambiguousKeys = new Set<string>();
+  const separatorOwners = [];
+  for (const { page, line, key, exactKey } of separators) {
+    if (!owned.has(key) && !owned.has(exactKey) && listed.has(exactKey) && listed.has(key)) {
+      ambiguousKeys.add(key);
+      ambiguousKeys.add(exactKey);
+      continue;
+    }
+    const owner =
+      listed.has(exactKey) && !listed.has(key) && !owned.has(key) && !owned.has(exactKey)
+        ? exactKey
+        : key;
+    separatorOwners.push(owner);
+    add(owner, page, line);
+  }
+  for (const owner of separatorOwners) {
+    owned.add(owner);
+  }
   return (key: string) => {
+    if (ambiguousKeys.has(key)) {
+      throw ambiguous(key);
+    }
     let target: Location | undefined;
     let tail: Location | undefined = last && { page: last, rows: [] };
     const skipTimes: number[] = [];
@@ -552,10 +608,13 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     const completedLocations = new Map<Page, Location>();
     let newest = -Infinity;
     const latest: { location: Location; entries: Entry[] }[] = [];
-    for (const [page, indexed] of index.get(key) ?? []) {
+    for (const [page, indexed] of [...(index.get(key) ?? [])].toSorted(
+      ([a], [b]) => b.part - a.part,
+    )) {
       const positions = indexed
         .filter((position) => !position.alias || !owned.has(key))
-        .map((position) => position.line);
+        .map((position) => position.line)
+        .toSorted((a, b) => a - b);
       if (!positions.length) {
         continue;
       }

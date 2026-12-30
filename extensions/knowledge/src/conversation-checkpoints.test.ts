@@ -533,6 +533,25 @@ it("keeps distinct exact tab keys even when one ends with punctuation", () => {
   expect(resolve(punctuated).cursor?.through).toBe(later);
 });
 
+it.each([".", ":"])("keeps the cutoff for the only listed key ending in %s", (suffix) => {
+  const full = key + suffix;
+  const pages = new Map([[1, note(1, `- ${full} ${iso}\n`)]]);
+  const resolve = conversationCheckpoints(pages, receipts, new Set([full]));
+  expect(resolve(full).cursor?.through).toBe(through);
+  expect(resolve(key).cursor).toBeUndefined();
+  const updated = resolve(full).write(through + 1, through + 5, nextReceipt);
+  expect(updated.body).not.toContain(`- ${full} `);
+  expect(updated.body).toContain(`${full}\t`);
+});
+
+it("does not give a single bare cutoff to either of two equally plausible listed keys", () => {
+  const full = key + ".";
+  const pages = new Map([[1, note(1, `- ${full} ${iso}\n`)]]);
+  const resolve = conversationCheckpoints(pages, receipts, new Set([key, full]));
+  expect(() => resolve(key)).toThrow("ambiguous");
+  expect(() => resolve(full)).toThrow("ambiguous");
+});
+
 it.each([1, 2])("keeps a Markdown-wrapped punctuation neighbor separate in part %s", (part) => {
   const punctuated = key + ".";
   const later = through + 10_000;
@@ -971,6 +990,14 @@ it("still refuses a tab row with two chat keys in the first field", () => {
   const resolve = conversationCheckpoints(new Map([[1, note(1, row)]]), receipts);
   expect(() => resolve(key)).toThrow("ambiguous");
   expect(() => resolve(other)).toThrow("ambiguous");
+});
+
+it("keeps a saved cursor when the skip reason only mentions an availability date", () => {
+  const later = new Date(through + 10_000).toISOString();
+  const body = `${key}\t${iso}\n- ${key} — skipped: export unavailable until ${later}`;
+  expect(
+    conversationCheckpoints(new Map([[1, note(1, body)]]), receipts)(key).cursor?.through,
+  ).toBe(through);
 });
 
 it("refuses a qualified last-learned continuation after a skip with an inline reason", () => {

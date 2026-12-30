@@ -116,20 +116,25 @@ export class StorageConversations extends StorageIngestion {
     data: Parameters<typeof exactLookup>[0],
     withdrawn: Set<string>,
     access: VaultAccess,
+    listed: ReadonlySet<string>,
   ) {
-    return conversationCheckpoints(checkpointParts(data, withdrawn), {
-      windowId: (key, through, coveredFrom) =>
-        this.windowId(access.agentId, key, through, undefined, coveredFrom),
-      confirmsRefresh: (refreshId, requestId, listedAt) => {
-        if (!Check(requestIdSchema, refreshId)) {
-          return false;
-        }
-        const row = this.store.withDatabase((db) =>
-          this.row(db, scopeKey(access.scope), refreshId),
-        );
-        return row?.state === "published" && row.intent === refreshIntent(requestId, listedAt);
+    return conversationCheckpoints(
+      checkpointParts(data, withdrawn),
+      {
+        windowId: (key, through, coveredFrom) =>
+          this.windowId(access.agentId, key, through, undefined, coveredFrom),
+        confirmsRefresh: (refreshId, requestId, listedAt) => {
+          if (!Check(requestIdSchema, refreshId)) {
+            return false;
+          }
+          const row = this.store.withDatabase((db) =>
+            this.row(db, scopeKey(access.scope), refreshId),
+          );
+          return row?.state === "published" && row.intent === refreshIntent(requestId, listedAt);
+        },
       },
-    });
+      listed,
+    );
   }
 
   async planConversations(
@@ -158,7 +163,12 @@ export class StorageConversations extends StorageIngestion {
       const withdrawn = this.store.withDatabase((db) =>
         withdrawnIds(db, this.retrievalBinding(access)),
       );
-      const resolve = this.checkpoints(data, withdrawn, access);
+      const resolve = this.checkpoints(
+        data,
+        withdrawn,
+        access,
+        new Set(input.sources.map((source) => source.sessionKey)),
+      );
       const previousCursors: NonNullable<ConversationPlan["previousCursors"]> = [];
       const pending: string[] = [],
         covered: ConversationPlan["covered"] = [];
@@ -353,7 +363,7 @@ export class StorageConversations extends StorageIngestion {
           ];
         });
         return {
-          resolve: this.checkpoints(data, withdrawn, access),
+          resolve: this.checkpoints(data, withdrawn, access, new Set([input.sessionKey])),
           excerpts: pendingExcerpts,
           fingerprint: data.ontology?.fingerprint,
         };
