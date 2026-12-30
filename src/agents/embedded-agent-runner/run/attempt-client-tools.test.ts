@@ -468,6 +468,22 @@ describe("prepareEmbeddedAttemptClientTools", () => {
     expect(await run("gateway")).toEqual({ generation: "gated" });
   });
 
+  it("omits an unpaired Android tool even when pinned, without freeing its client name", () => {
+    const nodes = createStubTool("nodes");
+    const pinnedMobileUi = createStubTool("mobile_ui");
+    const options = {
+      mobileUiUnavailable: true,
+      clientTools: [],
+      effectiveTools: [nodes],
+      uncompactedEffectiveTools: [nodes],
+      pinTools: () => [nodes, pinnedMobileUi],
+    };
+    expect(prepare(options).allCustomTools.map(({ name }) => name)).toEqual(["nodes"]);
+    expect(() => prepare({ ...options, clientTools: [clientTool(pinnedMobileUi.name)] })).toThrow(
+      /conflict.*mobile_ui/i,
+    );
+  });
+
   it("hides client tools behind the Tool Search runtime catalog", () => {
     const result = prepare({
       toolSearchRuntimeConfig: TOOL_SEARCH_CONFIG,

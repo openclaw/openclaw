@@ -17,6 +17,7 @@ import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
+import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
@@ -76,6 +77,7 @@ import {
   patchChatSessionSettings,
 } from "./chat-settings-patches.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
+import { renderChatQueueSolid } from "./components/chat-composer-queue.tsx";
 import {
   admitStoredChatComposerQueueItemResult,
   updateStoredChatComposerQueueItems,
@@ -1819,7 +1821,7 @@ it.each(["idle", "active"] as const)(
   },
 );
 
-it.each(["reload", "failed save", "failed Resume"] as const)(
+it.each(["reload", "failed save", "failed Resume", "unverified Resume"] as const)(
   "preserves Stop and explicit Resume through %s",
   async (scenario) => {
     const attachment = createStagedAttachment("paused-attachment");
@@ -1887,12 +1889,34 @@ it.each(["reload", "failed save", "failed Resume"] as const)(
       "waiting-idle",
       "held",
     ]);
-    const resumeSave =
-      scenario === "failed Resume"
-        ? vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+    const failedResume = scenario === "failed Resume" || scenario === "unverified Resume";
+    const storageKey = storageTargetForComposer(host).key;
+    const originalGet = sessionStorage.getItem.bind(sessionStorage);
+    const originalSet = sessionStorage.setItem.bind(sessionStorage);
+    let unavailableReadback = false;
+    const resumeRead = failedResume
+      ? vi.spyOn(sessionStorage, "getItem").mockImplementation((key) => {
+          if (key === storageKey && unavailableReadback) {
+            throw new Error("Storage unavailable");
+          }
+          return originalGet(key);
+        })
+      : undefined;
+    const resumeSave = failedResume
+      ? vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
+          if (key === storageKey && scenario === "failed Resume") {
             throw new DOMException("Storage full", "QuotaExceededError");
-          })
-        : undefined;
+          }
+          originalSet(key, value);
+          if (key === storageKey) {
+            unavailableReadback = true;
+          }
+        })
+      : undefined;
+    onTestFinished(() => {
+      resumeRead?.mockRestore();
+      resumeSave?.mockRestore();
+    });
     if (resumeSave) {
       expect(listStoredChatOutboxes(host)[0]?.queue.map((item) => item.sendPaused)).toEqual([
         true,
@@ -1900,18 +1924,42 @@ it.each(["reload", "failed save", "failed Resume"] as const)(
         true,
       ]);
     }
+    if (failedResume) {
+      host.connected = false;
+    }
     resumeChatQueue(host);
     if (resumeSave) {
-      expect(parkedChatQueueRows(host)).toBeUndefined();
+      expect(parkedChatQueueRows(host)).toEqual(new Set(["first", "second", "review"]));
+      expect(host.chatQueue.map((item) => item.id)).toEqual(["first", "second", "review"]);
       await flushChatQueueForEvent(host);
       expect(requestCalls(host.request, "chat.send")).toEqual([]);
-      expect(listStoredChatOutboxes(host)[0]?.queue.map((item) => item.sendPaused)).toEqual([
-        true,
-        true,
-        true,
-      ]);
+      if (scenario === "unverified Resume") {
+        resumeChatQueue(host);
+        expect(parkedChatQueueRows(host)).toEqual(new Set(["first", "second", "review"]));
+        expect(host.chatQueue.map((item) => item.id)).toEqual(["first", "second", "review"]);
+      }
+      if (scenario === "failed Resume") {
+        expect(listStoredChatOutboxes(host)[0]?.queue.map((item) => item.sendPaused)).toEqual([
+          true,
+          true,
+          true,
+        ]);
+      }
+      resumeRead?.mockRestore();
       resumeSave.mockRestore();
-      await flushChatQueueForEvent(host);
+      if (scenario === "failed Resume") {
+        detach();
+        reloadChatDocumentStorage([attachment]);
+        host = makeChatHost({ requestHandlers });
+        onTestFinished(chatOutboxOwner(host).subscribe(host));
+        advertiseIdle(host);
+        await resumeStoredChatOutboxes(host);
+        expect(parkedChatQueueRows(host)).toEqual(new Set(["first", "second", "review"]));
+        expect(requestCalls(host.request, "chat.send")).toEqual([]);
+      } else {
+        host.connected = true;
+      }
+      resumeChatQueue(host);
     }
     await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(2));
     const sends = requestCalls(host.request, "chat.send").map(([, params]) =>
@@ -1927,59 +1975,158 @@ it.each(["reload", "failed save", "failed Resume"] as const)(
   },
 );
 
-it("keeps Stop through settings completion and admission of retained inputs", async () => {
-  const host = makeChatHost({
-    chatQueue: [queued("settings", "Waiting for settings", 1, "waiting-idle")],
-    requestHandlers: {
-      "sessions.abort": { status: "aborted" },
-      "chat.history": idleChatHistory(),
-      "chat.send": ack("ok"),
-    },
-  });
-  const owner = admitAndSubscribe(host);
-  const settings = createDeferred<boolean>();
-  const delivering = deliverChatQueueItem(host, host.chatQueue[0]!, {
-    pendingSettings: settings.promise,
-  });
-  onTestFinished(async () => {
+it.each(["durable", "volatile Resume", "volatile Retry"] as const)(
+  "keeps Stop through settings completion and retained-input recovery (%s)",
+  async (mode) => {
+    const local = mode !== "durable";
+    const attachment = local ? createStagedAttachment("volatile-pause-attachment") : undefined;
+    const host = makeChatHost({
+      chatQueue: [queued("settings", "Waiting for settings", 1, "waiting-idle")],
+      requestHandlers: {
+        "sessions.abort": { status: "aborted" },
+        "chat.history": idleChatHistory(),
+        "chat.send": (params: unknown) => ({
+          ...ack("ok")(params),
+          ...(local ? { messageSeq: 1 } : {}),
+        }),
+      },
+    });
+    const owner = admitAndSubscribe(host);
+    const settings = createDeferred<boolean>();
+    const delivering = deliverChatQueueItem(host, host.chatQueue[0]!, {
+      pendingSettings: settings.promise,
+    });
+    onTestFinished(async () => {
+      settings.resolve(true);
+      await delivering;
+      setChatQueuePaused(host, false);
+    });
+    await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+    const admission = captureChatOutboxAdmission(host, host.sessionKey);
+    const staged = owner.stage(
+      host,
+      admission.scope,
+      queued("staged", "Awaiting admission", 2, "waiting-idle"),
+    );
+    const volatile = owner.keep(
+      host,
+      admission.scope,
+      queued(
+        "volatile",
+        "Retained locally",
+        local ? 0 : 3,
+        local ? "held" : "waiting-idle",
+        local ? { orderKey: 0, sendRunId: "volatile-run", attachments: [attachment!] } : {},
+      ),
+      true,
+    );
+
+    await handleAbortChat(host, { scope: "session" });
+    expect(owner.admit(host, admission, staged)).toBe("admitted");
+    if (!local) {
+      expect(owner.admit(host, admission, volatile)).toBe("admitted");
+    }
     settings.resolve(true);
     await delivering;
-    setChatQueuePaused(host, false);
-  });
-  await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
-  const admission = captureChatOutboxAdmission(host, host.sessionKey);
-  const staged = owner.stage(
-    host,
-    admission.scope,
-    queued("staged", "Awaiting admission", 2, "waiting-idle"),
-  );
-  const volatile = owner.keep(
-    host,
-    admission.scope,
-    queued("volatile", "Retained locally", 3, "waiting-idle"),
-    true,
-  );
 
-  await handleAbortChat(host, { scope: "session" });
-  expect(owner.admit(host, admission, staged)).toBe("admitted");
-  expect(owner.admit(host, admission, volatile)).toBe("admitted");
-  settings.resolve(true);
-  await delivering;
+    expect(requestCalls(host.request, "chat.send")).toEqual([]);
+    if (!local) {
+      expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+        { id: "settings", sendState: "waiting-idle", sendPaused: true },
+        { id: "staged", sendState: "waiting-idle", sendPaused: true },
+        { id: "volatile", sendState: "waiting-idle", sendPaused: true },
+      ]);
+      resumeChatQueue(host);
+      await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(3));
+      expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+        { message: "Waiting for settings" },
+        { message: "Awaiting admission" },
+        { message: "Retained locally" },
+      ]);
+      return;
+    }
 
-  expect(requestCalls(host.request, "chat.send")).toEqual([]);
-  expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
-    { id: "settings", sendState: "waiting-idle", sendPaused: true },
-    { id: "staged", sendState: "waiting-idle", sendPaused: true },
-    { id: "volatile", sendState: "waiting-idle", sendPaused: true },
-  ]);
-  resumeChatQueue(host);
-  await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(3));
-  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
-    { message: "Waiting for settings" },
-    { message: "Awaiting admission" },
-    { message: "Retained locally" },
-  ]);
-});
+    await loadChatHistory(host);
+    expect(host.chatQueue[0]?.id).toBe("volatile");
+    expect(owner.hasVolatile(host, "volatile")).toBe(true);
+    expect(listStoredChatOutboxes(host)[0]?.queue.map((item) => item.id)).toEqual([
+      "settings",
+      "staged",
+    ]);
+    expect(parkedChatQueueRows(host)).toEqual(new Set(["volatile", "settings", "staged"]));
+    const key = storageTargetForComposer(host).key;
+    const before = sessionStorage.getItem(key);
+    const originalGet = sessionStorage.getItem.bind(sessionStorage);
+    const get = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
+      if (target === key) {
+        throw new Error("Storage unavailable");
+      }
+      return originalGet(target);
+    });
+    const event = new StorageEvent("storage", { key });
+    Object.defineProperty(event, "storageArea", { value: sessionStorage });
+    window.dispatchEvent(event);
+    try {
+      if (mode === "volatile Resume") {
+        resumeChatQueue(host);
+      } else {
+        await retryQueuedChatMessage(host, "volatile", { source: "user" });
+      }
+      expect(parkedChatQueueRows(host)).toEqual(new Set(["settings", "staged"]));
+      if (mode === "volatile Resume") {
+        await flushChatQueueForEvent(host);
+        expect(requestCalls(host.request, "chat.send")).toEqual([]);
+        expect(owner.hasVolatile(host, "volatile")).toBe(true);
+        expect(host.chatQueue.map((item) => item.id)).toEqual(["volatile", "settings", "staged"]);
+        expect(host.chatQueue[0]).toMatchObject({
+          id: "volatile",
+          text: "Retained locally",
+          sendState: "held",
+          sendRunId: "volatile-run",
+          attachments: [attachment!],
+        });
+        expect(originalGet(key)).toBe(before);
+        const retry = vi.fn((id: string) => retryQueuedChatMessage(host, id, { source: "user" }));
+        const view = mountSolid(renderChatQueueSolid, {
+          queue: host.chatQueue,
+          connected: host.connected,
+          pausedQueueIds: parkedChatQueueRows(host),
+          onQueueRetry: retry,
+          onQueueRemove: () => undefined,
+        });
+        onTestFinished(view.dispose);
+        const buttons = view.container.querySelectorAll<HTMLButtonElement>(
+          '[data-chat-queue-item="volatile"] .chat-queue__retry',
+        );
+        expect(buttons).toHaveLength(1);
+        expect(buttons[0]?.disabled).toBe(false);
+        buttons[0]!.click();
+        expect(retry).toHaveBeenCalledExactlyOnceWith("volatile");
+        await retry.mock.results[0]?.value;
+      }
+      await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
+      expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
+        message: "Retained locally",
+        idempotencyKey: expect.any(String),
+        attachments: [
+          { fileName: "brief.pdf", mimeType: "application/pdf", content: "JVBERi0xLjQK" },
+        ],
+      });
+      const sent = requireRecord(requestCalls(host.request, "chat.send")[0]?.[1], "send");
+      expect(sent.idempotencyKey).not.toBe("");
+      expect(owner.hasVolatile(host, "volatile")).toBe(false);
+      await flushChatQueueForEvent(host);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+      expect(originalGet(key)).toBe(before);
+      expect(parkedChatQueueRows(host)).toEqual(new Set(["settings", "staged"]));
+    } finally {
+      get.mockRestore();
+    }
+    owner.syncHost(host);
+    expect(host.chatQueue.map((item) => item.id)).toEqual(["settings", "staged"]);
+    expect(listStoredChatOutboxes(host)[0]?.queue.every((item) => item.sendPaused)).toBe(true);
+  },
+);
 
 it("replays attempted durable and memory-only sends FIFO with their original keys", async () => {
   const attempted = (id: string, createdAt: number, text = `Attempted ${id}`): ChatQueueItem => ({

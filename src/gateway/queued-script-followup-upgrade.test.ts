@@ -28,7 +28,7 @@ import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { buildGatewayCronService } from "./server-cron.js";
-import stableRows from "./standing-approval-upgrade-kinds.fixture.json" with { type: "json" };
+import { stableKindRows as stableRows } from "./standing-approval-upgrade-kinds.test-support.js";
 
 const SESSION_KEY = "agent:main:script-followup";
 
@@ -140,7 +140,7 @@ it.each([
           job_json: string;
         };
         const { accessSource: _accessSource, ...stored } = JSON.parse(row.job_json);
-        const { operatorSource } = stableRows.script.job;
+        const operatorSource = expectDefined(stableRows.script.job.operatorSource, "saved login");
         const released = {
           ...stored,
           operatorSource: {

@@ -2108,8 +2108,42 @@ it("verifies the personal turn's owner device before delegated edits and runs", 
   }, 2);
 });
 
+it.each([true, false])(
+  "preserves Shared-owner edit policy with OpenClaw ID disabled (enabled=%s)",
+  async (enabled) => {
+    await withSharedOwner(async ({ cron, context, tokenAdmin, call, readJobs }) => {
+      const alice = profileWriter("alice");
+      const owner = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
+      const job = await cron.add({ ...jobInput, enabled }, ownedBy(owner));
+      const before = await readJobs();
+      vi.spyOn(context, "getRuntimeConfig").mockReturnValue({});
+      const patch = { payload: { kind: "agentTurn", message: "Write a summary" } };
+      const edit = (fields: Record<string, unknown>) =>
+        call(tokenAdmin, "cron.update", { id: job.id, patch: { ...patch, ...fields } });
+
+      const rewrite = await edit({});
+      const transfer = await edit({ ownerProfileId: "gateway-owner" });
+      if (enabled) {
+        expectDenied(rewrite, "Shared owner cannot take ownership to change what it does");
+        expectDenied(transfer, "Select an available personal profile instead of Shared owner.");
+        expect(rewrite[2]?.code).toBe("INVALID_REQUEST");
+        expect(transfer[2]?.code).toBe("INVALID_REQUEST");
+      } else {
+        for (const reply of [rewrite, transfer]) {
+          expect(reply[0]).toBe(false);
+          expect(reply[2]?.code).toBe("FORBIDDEN");
+          expect(readOperatorRefusalCause(reply[2]?.message)).toBe(
+            "automation-shared-owner-required",
+          );
+        }
+      }
+      expect(await readJobs()).toEqual(before);
+    });
+  },
+);
+
 it("checks OpenClaw ID before offering an active job to Shared owner and permits cancellation when disabled", async () => {
-  await withSharedOwner(async ({ cron, context, call, readJobs }) => {
+  await withSharedOwner(async ({ cron, context, tokenAdmin, call, readJobs }) => {
     const alice = profileWriter("alice");
     const id = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
     const job = await cron.add({ ...jobInput, enabled: true }, { createdActor: profileActor(id) });
@@ -2125,6 +2159,12 @@ it("checks OpenClaw ID before offering an active job to Shared owner and permits
     expect(eligible[0], eligible[2]?.message).toBe(true);
     expect((await readJobs()).jobs[0]?.pendingOwnerProfileId).toBe("gateway-owner");
     expectDenied(await offer("gateway-owner"), "wait for the recipient");
+    const rewrite = await call(tokenAdmin, "cron.update", {
+      id: job.id,
+      patch: { payload: { kind: "agentTurn", message: "Write a summary" } },
+    });
+    expectDenied(rewrite, "This transfer offer is pending.");
+    expect(rewrite[2]?.code).toBe("INVALID_REQUEST");
     const cancel = await offer(id);
     expect(cancel[0], cancel[2]?.message).toBe(true);
     const saved = (await readJobs()).jobs[0];

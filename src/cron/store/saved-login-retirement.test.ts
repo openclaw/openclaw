@@ -7,30 +7,71 @@ const login = (snapshot: Record<string, unknown>) => ({
   executionRevision: "revision",
 });
 const job = { id: "job", name: "Daily report", enabled: true };
+const accessSource = { kind: "gateway" };
+const toolsAllowProvenance = { version: 1, channelRequester: { channel: "telegram" } };
+const sender = { channelId: "telegram", accountId: "default", senderId: "42" };
+const authority = { v: 2, clawId: "claw", generation: "g1", grantId: "grant" };
 
-it("leaves a job without a saved login untouched", () => {
-  expect(retireSavedCronLogin(job)).toEqual({ config: job });
-});
-
-it("keeps a job saved with the Gateway token running for its person", () => {
-  expect(
-    retireSavedCronLogin({
-      ...job,
-      operatorSource: login({ profileId: "gateway-owner", localOperator: true }),
-    }),
-  ).toEqual({
-    config: { ...job, ownerProfileId: "gateway-owner", accessSource: { kind: "gateway" } },
-  });
-});
-
-it("keeps the recorded owner over the person who saved last", () => {
-  expect(
-    retireSavedCronLogin({
-      ...job,
+it.each([
+  { name: "leaves a job without a saved login untouched", saved: {}, retired: {} },
+  {
+    name: "keeps a job saved with the Gateway token running for its person",
+    saved: { operatorSource: login({ profileId: "gateway-owner", localOperator: true }) },
+    retired: { ownerProfileId: "gateway-owner", accessSource },
+  },
+  {
+    name: "keeps the recorded owner over the person who saved last",
+    saved: { ownerProfileId: "alice", operatorSource: login({ profileId: "bob" }) },
+    retired: { ownerProfileId: "alice", accessSource },
+  },
+  {
+    name: "keeps a script copy and a stream with their person",
+    saved: { requiresOperatorSource: true, streamOperatorSource: { profileId: "alice" } },
+    retired: { ownerProfileId: "alice", accessSource },
+  },
+  {
+    name: "keeps a job that records its chat sender",
+    saved: { toolsAllowProvenance, operatorSource: { source: "damaged" } },
+    retired: { toolsAllowProvenance, accessSource },
+  },
+  {
+    name: "remembers that a limited sign-in was not an owner",
+    saved: { operatorSource: login({ profileId: "alice", scopes: ["operator.cron"] }) },
+    retired: { ownerProfileId: "alice", scopeLimit: ["operator.cron"], accessSource },
+  },
+  {
+    name: "does not limit an owner's job",
+    saved: { operatorSource: login({ profileId: "alice", scopes: ["operator.admin"] }) },
+    retired: { ownerProfileId: "alice", accessSource },
+  },
+  {
+    name: "keeps a chat owner's stream on, with the sender counting for the watcher only",
+    saved: { streamOperatorSource: { kind: "channel-owner", sender } },
+    retired: {
+      accessSource: {
+        kind: "gateway",
+        watcher: { version: 1, channel: "telegram", accountId: "default", senderId: "42" },
+      },
+    },
+  },
+  {
+    name: "remembers which OpenClaw ID a job was saved through",
+    saved: {
+      operatorSource: login({
+        profileId: "alice",
+        openclawIdPrincipal: { kind: "owner", peerKey: "peer", authority },
+      }),
+    },
+    retired: {
       ownerProfileId: "alice",
-      operatorSource: login({ profileId: "bob" }),
-    }).config,
-  ).toEqual({ ...job, ownerProfileId: "alice", accessSource: { kind: "gateway" } });
+      accessSource: {
+        kind: "openclaw-id",
+        lineage: { v: 2, clawId: "claw", generation: "g1" },
+      },
+    },
+  },
+])("$name", ({ saved, retired }) => {
+  expect(retireSavedCronLogin({ ...job, ...saved })).toEqual({ config: { ...job, ...retired } });
 });
 
 it.each([
@@ -46,16 +87,6 @@ it.each([
     operatorSource: login({ profileId: signedBy }),
   });
   expect(config.ownerTransferPending ?? false).toBe(waits);
-});
-
-it("keeps a script copy and a stream with their person", () => {
-  expect(
-    retireSavedCronLogin({
-      ...job,
-      requiresOperatorSource: true,
-      streamOperatorSource: { profileId: "alice" },
-    }).config,
-  ).toEqual({ ...job, ownerProfileId: "alice", accessSource: { kind: "gateway" } });
 });
 
 it("keeps a guest's job running within the invitation it was saved under", () => {
@@ -115,66 +146,6 @@ it("switches off a job whose person cannot be read", () => {
   const retired = retireSavedCronLogin({ ...job, operatorSource: { source: "damaged" } });
   expect(retired.config).toEqual({ ...job, enabled: false, accessSource: { kind: "gateway" } });
   expect(retired.disabledError).toContain("This automation has no owner");
-});
-
-it("keeps a job that records its chat sender", () => {
-  const toolsAllowProvenance = { version: 1, channelRequester: { channel: "telegram" } };
-  expect(
-    retireSavedCronLogin({ ...job, toolsAllowProvenance, operatorSource: { source: "damaged" } }),
-  ).toEqual({ config: { ...job, toolsAllowProvenance, accessSource: { kind: "gateway" } } });
-});
-
-it("remembers that a limited sign-in was not an owner", () => {
-  expect(
-    retireSavedCronLogin({
-      ...job,
-      operatorSource: login({ profileId: "alice", scopes: ["operator.cron"] }),
-    }).config,
-  ).toEqual({
-    ...job,
-    ownerProfileId: "alice",
-    scopeLimit: ["operator.cron"],
-    accessSource: { kind: "gateway" },
-  });
-});
-
-it("does not limit an owner's job", () => {
-  expect(
-    retireSavedCronLogin({
-      ...job,
-      operatorSource: login({ profileId: "alice", scopes: ["operator.admin"] }),
-    }).config,
-  ).toEqual({ ...job, ownerProfileId: "alice", accessSource: { kind: "gateway" } });
-});
-
-it("keeps a chat owner's stream on, with the sender counting for the watcher only", () => {
-  const sender = { channelId: "telegram", accountId: "default", senderId: "42" };
-  const retired = retireSavedCronLogin({
-    ...job,
-    streamOperatorSource: { kind: "channel-owner", sender },
-  });
-  expect(retired).toEqual({
-    config: {
-      ...job,
-      accessSource: {
-        kind: "gateway",
-        watcher: { version: 1, channel: "telegram", accountId: "default", senderId: "42" },
-      },
-    },
-  });
-});
-
-it("remembers which OpenClaw ID a job was saved through", () => {
-  const authority = { v: 2, clawId: "claw", generation: "g1", grantId: "grant" };
-  expect(
-    retireSavedCronLogin({
-      ...job,
-      operatorSource: login({
-        profileId: "alice",
-        openclawIdPrincipal: { kind: "owner", peerKey: "peer", authority },
-      }),
-    }).config.accessSource,
-  ).toEqual({ kind: "openclaw-id", lineage: { v: 2, clawId: "claw", generation: "g1" } });
 });
 
 it.each([

@@ -454,7 +454,9 @@ export function NewSessionComposer(props: {
   });
   const PetBoundary = petLoader.Boundary;
   onSettled(() => {
-    petLoader.schedule();
+    if (!isMobileBrowserPlatform()) {
+      petLoader.schedule();
+    }
     return petLoader.dispose;
   });
   const footerControl = createFooterControlRef();

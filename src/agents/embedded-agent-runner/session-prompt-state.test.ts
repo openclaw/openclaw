@@ -906,6 +906,40 @@ describe("session tool surface", () => {
     expect(definitions(surface([listed]))).toEqual(definitions([listed]));
   });
 
+  it("settles Android UI removal and re-pairing without changing other pinned tools", async () => {
+    const entries: SessionEntry[] = [];
+    const nodes = tool("nodes", "Discover nodes.");
+    const mobileUi = tool("mobile_ui", "Control a paired Android device.");
+    expect(surface([nodes], entries).map(({ name }) => name)).toEqual(["nodes"]);
+    await persist(entries);
+    fixture.reload();
+
+    const next = surface([tool("nodes", "Changed discovery."), mobileUi], entries);
+    expect(next.map(({ name, description }) => ({ name, description }))).toEqual([
+      { name: nodes.name, description: nodes.description },
+      { name: mobileUi.name, description: mobileUi.description },
+    ]);
+    await persist(entries);
+    fixture.reload();
+
+    const afterRemoval = prepareSessionToolSurface({
+      state: fixture.state,
+      routeKey,
+      toolPolicy: "policy-a",
+      entries,
+      tools: [nodes],
+      mobileUiUnavailable: true,
+    });
+    expect(afterRemoval.map(({ name }) => name)).toEqual(["nodes"]);
+    await persist(entries);
+    fixture.reload();
+    expect(readSessionSentTools(entries)?.map(({ name }) => name)).toEqual(["nodes"]);
+    expect(surface([nodes, mobileUi], entries).map(({ name }) => name)).toEqual([
+      "nodes",
+      "mobile_ui",
+    ]);
+  });
+
   it("checks a guest's message call against the full schema behind a saved short one", async () => {
     const entries: SessionEntry[] = [];
     const schema = buildMessageToolSchemaFromActions(["send"], {

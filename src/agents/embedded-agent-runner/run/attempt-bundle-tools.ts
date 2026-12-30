@@ -37,6 +37,9 @@ import {
   type RuntimeToolSchemaQuarantineRecorder,
 } from "../../tool-schema-quarantine.js";
 import { captureFinalEffectiveCronCreatorToolAllowlist } from "../../tools/cron-tool-creator-cap.js";
+import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
+import { isBuiltInMobileUiTool } from "../../tools/mobile-ui-tool-name.js";
+import { hasMobileUiNodeCapabilities } from "../../tools/mobile-ui-tool.js";
 import { applyFinalEffectiveToolPolicy } from "../effective-tool-policy.js";
 import { log } from "../logger.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
@@ -50,6 +53,16 @@ import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PreparedToolBase = Awaited<ReturnType<typeof prepareEmbeddedAttemptToolBase>>;
+
+async function localCatalogRulesOutMobileUi() {
+  const context = getGatewayToolCallerIdentity()?.gatewayContextResolver?.();
+  if (!context || context.localEmbedded) {
+    return false;
+  }
+  const { readKnownNodeCatalog } = await import("../../../gateway/node-catalog-read.js");
+  const catalog = await readKnownNodeCatalog(context.nodeRegistry).catch(() => undefined);
+  return catalog !== undefined && !catalog.nodes.some(hasMobileUiNodeCapabilities);
+}
 
 export async function prepareEmbeddedAttemptBundleTools(params: {
   agentDir: string;
@@ -100,6 +113,16 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   const tools = await withRuntimeToolSchemaQuarantine((record) =>
     normalizeTools(toolsEnabled ? toolsRaw : [], record),
   );
+  const replaysToolListing =
+    params.attempt.memoryFlushPin ||
+    params.attempt.sessionForkRequest?.pin ||
+    params.attempt.sessionForkRequest?.preparedRequest;
+  const absentMobileUiRoute =
+    !replaysToolListing &&
+    tools.some(isBuiltInMobileUiTool) &&
+    (await localCatalogRulesOutMobileUi())
+      ? { otherwiseCallable: false }
+      : undefined;
   phases.mark("attempt.bundle-tools.mcp-config");
   const auxiliaryToolsEnabled =
     toolsEnabled &&
@@ -333,6 +356,9 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       });
       const schemaProjection = filterRuntimeCompatibleTools(projectedTools);
       const executable = schemaProjection.tools.filter(isAgentToolExecutionAvailable);
+      if (absentMobileUiRoute) {
+        absentMobileUiRoute.otherwiseCallable = executable.some(isBuiltInMobileUiTool);
+      }
       captureFinalEffectiveCronCreatorToolAllowlist(
         cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
@@ -369,9 +395,13 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         sessionKey: params.attempt.sessionKey,
         sessionId: params.attempt.sessionId,
       });
-      return params.preparedToolBase.messageToolAvailable
+      return params.preparedToolBase.messageToolAvailable && !absentMobileUiRoute
         ? schemaProjection.tools
-        : schemaProjection.tools.filter((tool) => tool.name !== "message");
+        : schemaProjection.tools.filter(
+            (tool) =>
+              (params.preparedToolBase.messageToolAvailable || tool.name !== "message") &&
+              (!absentMobileUiRoute || !isBuiltInMobileUiTool(tool)),
+          );
     };
     phases.mark("attempt.bundle-tools.project");
     const uncompactedEffectiveTools = await withRuntimeToolSchemaQuarantine((record) =>
@@ -380,6 +410,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     return {
       bundleLspRuntime,
       bundleMcpRuntime,
+      ...(absentMobileUiRoute ? { absentMobileUiRoute } : {}),
       requesterMcpListingKey: bundleMcpAcquisition?.runtime.requesterConnect?.requesterListingKey,
       clientTools,
       tools,

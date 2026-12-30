@@ -31,7 +31,7 @@ import {
   buildTypingThreadParams,
   extractTelegramForumFlag,
   resolveTelegramForumFlag,
-  resolveTelegramBotHasTopicsEnabled,
+  usesTelegramDmTopics,
   resolveTelegramMessageThreadSpec,
   resolveTelegramThreadSpec,
 } from "./bot/helpers.js";
@@ -316,9 +316,7 @@ export const buildTelegramMessageContext = async ({
     topicName = topic.topicName;
   }
 
-  const botHasTopicsEnabled =
-    (threadSpec.scope === "dm" && isTelegramDmTopicMessage(msg)) ||
-    resolveTelegramBotHasTopicsEnabled(primaryCtx.me);
+  const botHasTopicsEnabled = usesTelegramDmTopics(msg, primaryCtx.me);
   route = applyTelegramTargetSession({
     cfg,
     route,

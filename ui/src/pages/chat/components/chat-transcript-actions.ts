@@ -124,6 +124,7 @@ export function createTranscriptMessageOptions(
 ): StreamGroupOptions {
   return {
     ...presentation,
+    channelAvatar: props.channelAvatar,
 
     onReply: props.onSetReply ? (target) => context.onSetReply?.(target) : undefined,
     onOpenReply: (replyToId: string) => context.onOpenReply?.(replyToId),
