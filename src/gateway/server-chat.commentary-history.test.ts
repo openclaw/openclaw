@@ -16,6 +16,7 @@ import {
 } from "../../ui/src/pages/chat/chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "../../ui/src/pages/chat/chat-history.ts";
 import { buildChatItems } from "../../ui/src/pages/chat/chat-thread-build.ts";
+import { buildMessageItems } from "../../ui/src/pages/chat/chat-thread-item-identity.ts";
 import { applySessionMessagePayload } from "../../ui/src/pages/chat/session-message-apply.ts";
 import { handleAgentEvent } from "../../ui/src/pages/chat/tool-stream.ts";
 import { createSubscribedSessionHarness } from "../agents/embedded-agent-subscribe.e2e-harness.js";
@@ -100,6 +101,11 @@ it.each(["before", "after", "both", "between"] as const)(
     const saved = structuredClone(pending);
     for (const includeCommentaryFallbacks of [true, false]) {
       const rows = projectChatDisplayMessages([pending], { includeCommentaryFallbacks });
+      if (position === "between" && includeCommentaryFallbacks) {
+        const keys = buildMessageItems(rows).map((item) => item.key);
+        expect(new Set(keys).size).toBe(rows.length);
+        expect(buildMessageItems(structuredClone(rows)).map((item) => item.key)).toEqual(keys);
+      }
       expect(rows.flatMap((row) => row.content)).toEqual([
         ...(includeCommentaryFallbacks && (position === "before" || position === "both")
           ? [before]

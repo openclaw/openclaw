@@ -33,7 +33,7 @@ function deliveryStages(preserveUnclosed: boolean) {
     modelTokens: stripModelSpecialTokens,
     memories: (text) => stripRelevantMemoriesTags(text, preserveUnclosed),
     xml: (text) => stripTools(text, preserveUnclosed),
-    legacy: stripLegacyBracketToolCallBlocks,
+    legacy: (text) => stripLegacyBracketToolCallBlocks(text, preserveUnclosed),
     plain: plainToolCallTransform,
     downgraded: preserveUnclosed ? stripToolCallArguments : stripDowngradedToolCallText,
   });

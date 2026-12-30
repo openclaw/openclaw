@@ -80,13 +80,15 @@ describe("fenced block streaming", () => {
     ["```", "ts", "const n = 1;"],
     ["~~~", "ts", "const n = 1;"],
     ["~~~", "xml", "<tool_call>{}</tool_call>"],
+    ["~~~", "text", "[Tool Result for ID example]\nliteral output"],
   ])(
     "keeps the language on a split %s opener with recovery off: %s",
     async (marker, language, example) => {
       const { emit, subscription, chunks } = fenceHarness(true);
-      const message = textAssistant("<final>\n" + marker);
+      const split = language === "text" ? 2 : marker.length;
+      const message = textAssistant("<final>\n" + marker.slice(0, split));
       const body = language + "\n" + example + "\n" + marker;
-      message.content.push({ type: "text", text: body + "\n</final>" });
+      message.content.push({ type: "text", text: marker.slice(split) + body + "\n</final>" });
       emit({ type: "message_start", message: { role: "assistant" } });
       emit({ type: "message_end", message });
       await subscription.waitForPendingEvents();

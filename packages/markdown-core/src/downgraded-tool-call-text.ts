@@ -149,11 +149,11 @@ export function stripToolCallArguments(text: string): string {
   return scanDowngradedToolCalls(text).text;
 }
 
-export function stripBlockToolResults(blocks: readonly string[]): readonly string[] {
-  if (!blocks.some((part) => /\[Tool Result for ID/i.test(part))) {
-    return blocks;
-  }
-  const source = blocks.join("\n");
+export function stripBlockToolResults(
+  blocks: readonly string[],
+  separators: readonly string[],
+): readonly string[] {
+  const source = blocks.map((block, index) => (separators[index] ?? "") + block).join("");
   const regions = findCodeRegions(source);
   let depth = 0;
   let reasoningStart = 0;
@@ -170,9 +170,9 @@ export function stripBlockToolResults(blocks: readonly string[]): readonly strin
     }
   }
   let offset = 0;
-  return blocks.map((block) => {
-    const start = offset;
-    offset += block.length + 1;
+  return blocks.map((block, index) => {
+    const start = offset + (separators[index]?.length ?? 0);
+    offset = start + block.length;
     if (!block.includes("[")) {
       return block;
     }

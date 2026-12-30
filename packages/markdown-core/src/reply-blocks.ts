@@ -108,16 +108,14 @@ export function assembleReplyBlocks(
   source: readonly string[],
   remainingFromLast?: () => string,
 ): readonly string[] {
-  const blocks = stripBlockToolResults(source);
-  if (blocks.length < 2) {
-    return blocks;
+  if (source.length < 2) {
+    return source;
   }
-  let assembled: string[] | undefined;
-  let owner = 0;
+  const separators: string[] = [];
   let pendingTagFragment: string | undefined;
   let pendingFenceFragment: string | undefined;
   let code: ReturnType<typeof buildCodeSpanIndex> | undefined;
-  for (const [index, block] of blocks.entries()) {
+  for (const [index, block] of source.entries()) {
     const state = {
       pendingTagFragment,
       pendingFenceFragment,
@@ -127,18 +125,12 @@ export function assembleReplyBlocks(
       index > 0
         ? replyBlockSeparator(state, block, () =>
             remainingFromLast
-              ? [...blocks.slice(index, -1), remainingFromLast()].join("\n")
-              : blocks.slice(index).join("\n"),
+              ? [...source.slice(index, -1), remainingFromLast()].join("\n")
+              : source.slice(index).join("\n"),
           )
         : "";
-    if (index > 0 && !separator) {
-      assembled ??= blocks.slice();
-      assembled[owner] = (assembled[owner] ?? "") + block;
-      assembled[index] = "";
-    } else {
-      owner = index;
-    }
-    if (index === blocks.length - 1) {
+    separators.push(separator);
+    if (index === source.length - 1) {
       break;
     }
     const input = (pendingFenceFragment ?? "") + (pendingTagFragment ?? "") + separator + block;
@@ -150,6 +142,20 @@ export function assembleReplyBlocks(
     code = pendingTagFragment
       ? buildCodeSpanIndex(tag.text, code?.inlineState, code?.fenceState)
       : spans;
+  }
+  const blocks = source.some((part) => /\[Tool Result for ID/i.test(part))
+    ? stripBlockToolResults(source, separators)
+    : source;
+  let assembled: string[] | undefined;
+  let owner = 0;
+  for (let index = 1; index < blocks.length; index++) {
+    if (separators[index] || blocks[index - 1] !== source[index - 1]) {
+      owner = index;
+      continue;
+    }
+    assembled ??= blocks.slice();
+    assembled[owner] = (assembled[owner] ?? "") + (blocks[index] ?? "");
+    assembled[index] = "";
   }
   return assembled ?? blocks;
 }

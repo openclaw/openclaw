@@ -147,6 +147,7 @@ export type LegacyBracketBlockScan = {
 export function scanLegacyBracketToolCallBlocks(
   text: string,
   codeRegions: ReturnType<typeof findCodeRegions>,
+  preserveUnclosed = false,
 ): LegacyBracketBlockScan {
   let result = "";
   let cursor = 0;
@@ -180,7 +181,7 @@ export function scanLegacyBracketToolCallBlocks(
       : /\btool\s*=>\s*["'][A-Za-z_][A-Za-z0-9_.:-]{0,119}["']/i.test(payload) &&
         /\bargs\s*=>/i.test(payload);
     pending ||= !closeMatch;
-    if (!isToolPayload) {
+    if (!isToolPayload || (preserveUnclosed && !closeMatch)) {
       continue;
     }
     result += text.slice(cursor, openStart);
@@ -192,11 +193,11 @@ export function scanLegacyBracketToolCallBlocks(
   return { text: result + text.slice(cursor), pending };
 }
 
-export function stripLegacyBracketToolCallBlocks(text: string): string {
+export function stripLegacyBracketToolCallBlocks(text: string, preserveUnclosed = false): string {
   if (!text || !LEGACY_BRACKET_TOOL_BLOCK_QUICK_RE.test(text)) {
     return text;
   }
-  return scanLegacyBracketToolCallBlocks(text, findCodeRegions(text)).text;
+  return scanLegacyBracketToolCallBlocks(text, findCodeRegions(text), preserveUnclosed).text;
 }
 
 export function stripRelevantMemoriesTags(text: string, preserveUnclosed = false): string {
