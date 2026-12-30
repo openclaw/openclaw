@@ -177,6 +177,10 @@ it.skipIf(!ffmpeg || !ffprobe)(
     expect(requests[1]).toContain("about 3.0s");
     expect(count(requests[2]!, '"input_audio"')).toBe(0);
     expect(requests[3]).toMatch(/"type":"input_audio".*"format":"wav"/);
+    for (const request of [requests[4]!, requests[5]!]) {
+      expect(count(request, '"input_audio"')).toBe(0);
+      expect(count(request, "data:audio/")).toBe(0);
+    }
     expect(count(requests[5]!, "data:image/png")).toBe(count(requests[4]!, "data:image/png") + 1);
     const frames = [...requests[5]!.matchAll(/data:image\/png;base64,([^"]+)/g)].map(
       (match) => match[1],
