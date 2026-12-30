@@ -295,6 +295,10 @@ class ToolActivityPresentationTest {
     assertEquals(null, presentation.outputLabel)
     assertEquals(null, presentation.output)
     assertEquals(null, presentation.outcome)
+    val wrapper = ChatTimelineTool("wrapper", tool("exec").copy(activityPrepared = true))
+    val command = ChatTimelineTool("command", tool("exec", buildJsonObject { put("command", "pwd") }))
+    val group = ChatTimelineItem.ToolActivity("command", listOf(wrapper, command), settledToolKeys = setOf(wrapper.identity, command.identity))
+    assertEquals(listOf(command), primaryToolActivityDetails(group, toolActivityDetails(group.tools)))
   }
 
   @Test
@@ -308,10 +312,6 @@ class ToolActivityPresentationTest {
         assertEquals(command, completedCommandText(call, singleLine = false))
         assertEquals(null, presentation.output)
         assertEquals(null, presentation.outcome)
-        val wrapper = ChatTimelineTool("wrapper", tool("exec", result = "Only retained output").copy(activityPrepared = true))
-        val child = ChatTimelineTool("child", call.copy(detail = "command: $command", activity = ChatAgentActivity("child", "tool", "end", "Exec", status = "completed"), activityPrepared = true))
-        val group = ChatTimelineItem.ToolActivity("output", listOf(wrapper, child), settledToolKeys = setOf(wrapper.identity, child.identity))
-        assertEquals(group.tools, primaryToolActivityDetails(group, toolActivityDetails(group.tools)))
       }
     }
   }

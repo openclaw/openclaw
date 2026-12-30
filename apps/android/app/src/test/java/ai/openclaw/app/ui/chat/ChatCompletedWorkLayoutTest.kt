@@ -988,35 +988,59 @@ class ChatCompletedWorkLayoutTest {
     inspectOutput("Execution details", "Only retained execution output.")
     resetLiveTools()
     val primaryItems = """[{"itemId":"tool:primary-command","toolCallId":"primary-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","commandBearing":true}]"""
-    for (output in listOf("", "Primary command output.")) {
+    for ((command, output) in listOf("sleep 10" to "(no output)\n\n(took 10s)", "printf primary-output" to "Primary command output.")) {
       showToolResults(
         listOf(
           toolResult("secondary-exec", "exec", "Wrapper timing and retained output.", false),
-          toolCall("primary-command", "exec", """{"command":"printf primary-output"}"""),
+          toolCall("primary-command", "exec", buildJsonObject { put("command", command) }.toString()),
           toolResult("primary-command-result", "exec", output, false, toolCallId = "primary-command"),
         ),
         preparedActivity("secondary-exec" to "[]", "primary-command-start" to primaryItems, "primary-command-result" to primaryItems),
       )
-      if (output.isEmpty()) {
-        inspectOutput("Execution details", "Wrapper timing and retained output.")
-        resetLiveTools()
-        continue
+      assertions.checkSucceeds {
+        val expanded = toolGroup()
+        expanded.performClick()
+        composeRule
+          .onNode(hasText("Execution details") and hasClickAction())
+          .assertExists("Retained wrapper must remain direct when child result is $output")
+          .assertIsDisplayed()
+          .performClick()
+        composeRule.onNodeWithText("Wrapper timing and retained output.").assertIsDisplayed()
+        composeRule.onNode(hasText(command) and hasClickAction()).assertIsDisplayed().performClick()
+        composeRule.onNodeWithText(output).assertIsDisplayed()
+        capture("secondary-exec-default")
+        expanded.performClick()
       }
-      val folded = toolGroup()
-      folded.performClick()
-      val primary = composeRule.onNode(hasText("printf primary-output") and hasClickAction())
-      primary.assertIsDisplayed().performClick()
-      composeRule.onNodeWithText("Primary command output.").assertIsDisplayed()
-      capture("secondary-exec-default")
-      assertions.checkSucceeds { composeRule.onNodeWithText("Execution details").assertDoesNotExist() }
-      composeRule.onNode(hasText("Show all", substring = true) and hasClickAction()).assertIsDisplayed().performClick()
-      composeRule.onNode(hasText("Execution details") and hasClickAction()).assertIsDisplayed().performClick()
-      composeRule.onNodeWithText("Wrapper timing and retained output.").assertIsDisplayed()
-      composeRule.onNodeWithText("Primary command output.").assertIsDisplayed()
-      capture("secondary-exec-all-output")
-      folded.performClick()
       resetLiveTools()
     }
+    val receipts =
+      (0 until 20).flatMap { index ->
+        val id = "detail-receipt-$index"
+        listOf(toolCall(id, "progress_card", """{"markdown":"Still working"}"""), toolResult("$id-result", "progress_card", "Progress card updated", false, toolCallId = id))
+      }
+    showToolResults(
+      listOf(toolResult("bounded-wrapper", "exec", "Wrapper output before the receipt prefix.", false)) + receipts +
+        listOf(toolCall("late-command", "exec", """{"command":"printf late-output"}"""), toolResult("late-result", "exec", "late-output", false, toolCallId = "late-command")),
+      preparedActivity("bounded-wrapper" to "[]"),
+    )
+    toolGroup().performClick()
+    assertions.checkSucceeds { composeRule.onAllNodes(hasText(nativeString("Progress note updated"))).assertCountEquals(19) }
+    composeRule.onNode(hasText("printf late-output") and hasClickAction()).assertDoesNotExist()
+    assertions.checkSucceeds {
+      val wrapper = hasText("Execution details") and hasClickAction() and hasText(nativeString("Tool activity")).not()
+      composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(wrapper)
+      composeRule.onNode(wrapper).assertIsDisplayed().performClick()
+      composeRule.onNodeWithText("Wrapper output before the receipt prefix.").assertIsDisplayed()
+      composeRule.onNode(wrapper).performClick()
+    }
+    val showAll = hasText("Show all", substring = true) and hasClickAction()
+    composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(showAll)
+    composeRule.onNode(showAll).assertIsDisplayed().performClick()
+    val lateCommand = hasText("printf late-output") and hasClickAction()
+    composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(lateCommand)
+    composeRule.onNode(lateCommand).assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("late-output").assertIsDisplayed()
+    resetLiveTools()
     showToolResults(listOf(toolResult("visibility", "read", "Retained visible output", false)))
     for (hidden in listOf(true, false, true)) {
       composeRule.runOnIdle { controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:visibility","toolCallId":"visibility","name":"read","kind":"tool","phase":"update","title":"Read project","status":"running","hideFromChannelProgress":$hidden}}""") }

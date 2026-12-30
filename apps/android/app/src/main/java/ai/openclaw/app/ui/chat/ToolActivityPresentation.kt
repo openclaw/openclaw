@@ -148,7 +148,6 @@ internal fun primaryToolActivityDetails(
 ): List<ChatTimelineTool> {
   if (details.size < 2) return details
   var primary: MutableList<ChatTimelineTool>? = null
-  var hasPrimary = false
   details.forEachIndexed { index, entry ->
     val tool = entry.activity
     val secondary =
@@ -160,20 +159,13 @@ internal fun primaryToolActivityDetails(
       } else {
         false
       }
-    if (secondary) {
+    if (secondary && !completedToolResultPresentation(tool).expandable) {
       if (primary == null) primary = ArrayList<ChatTimelineTool>(details.size).apply { for (keptIndex in 0 until index) add(details[keptIndex]) }
     } else {
       primary?.add(entry)
-      hasPrimary = hasPrimary || (
-        !tool.result.isNullOrBlank() &&
-          (
-            completedToolKind(tool.name) != CompletedToolKind.Progress || tool.arguments == null ||
-              (tool.activity?.let { it.status != "completed" && it.status != "running" && !(it.status == null && it.unpairedCall) } ?: tool.hasFailedOutcome)
-          )
-      )
     }
   }
-  return if (hasPrimary) primary ?: details else details
+  return primary ?: details
 }
 
 internal fun completedToolGroupSummary(
