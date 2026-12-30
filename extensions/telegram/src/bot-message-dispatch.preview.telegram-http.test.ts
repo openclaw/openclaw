@@ -202,6 +202,65 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     expect(liveTelegramStopButtons.size).toBe(0);
   });
 
+  it.each(["final", "stop"] as const)(
+    "uses a single live partial preview across tools and commentary until %s",
+    async (outcome) => {
+      const abort = new AbortController();
+      const commentary = "I will review the findings before moving on to the next check.";
+      const final = "The review is complete. Both checks passed.";
+      let previewId = 0;
+      const expectSingleLivePreview = (text: string) => {
+        expect([...visibleMessages.keys()]).toEqual([previewId]);
+        expect(visibleMessages.get(previewId)).toContain(text);
+        expect([...visibleMarkup.entries()]).toEqual([
+          [previewId, { inline_keyboard: [[{ text: "⏹ Stop", callback_data: "tgstop" }]] }],
+        ]);
+        expect([...liveTelegramStopButtons]).toEqual([`default:123:${previewId}`]);
+      };
+      await runTurn(
+        async (options) => {
+          await tool(options, "exec", "first-tool", "start", { command: "printf first-check" });
+          await http.waitForContaining("first-check", "sendMessage");
+          previewId = [...visibleMessages.keys()][0]!;
+          await vi.waitFor(() => expectSingleLivePreview("first-check"));
+
+          await options?.onAssistantMessageStart?.();
+          await options?.onPartialReply?.({ text: commentary });
+          await http.waitForText(commentary, "editMessageText");
+          expectSingleLivePreview(commentary);
+
+          await tool(options, "exec", "second-tool", "start", { command: "printf next-check" });
+          await http.waitForContaining("next-check", "editMessageText");
+          expectSingleLivePreview("next-check");
+          expect(sends()).toHaveLength(1);
+
+          if (outcome === "stop") {
+            abort.abort();
+            options?.onAgentRunTerminalOutcome?.("aborted");
+            return;
+          }
+          await options?.onAssistantMessageStart?.();
+          await options?.onPartialReply?.({ text: final });
+          await http.waitForText(final, "editMessageText");
+          expectSingleLivePreview(final);
+        },
+        {
+          toolProgress: true,
+          finalReply: { text: final },
+          turnAdoptionLifecycle: { abortSignal: abort.signal, onAdopted: () => undefined },
+        },
+      );
+      expect(sends()).toHaveLength(1);
+      expect(http.texts()).toEqual(outcome === "final" ? [final] : []);
+      expect([...visibleMarkup.values()]).not.toContainEqual(
+        expect.objectContaining({
+          inline_keyboard: [[expect.objectContaining({ callback_data: "tgstop" })]],
+        }),
+      );
+      expect(liveTelegramStopButtons.has(`default:123:${previewId}`)).toBe(false);
+    },
+  );
+
   it("keeps the same preview after one HTTP 502 edit failure", async () => {
     const initial = "The initial answer is visible while the remaining work completes.";
     const updated = `${initial} More details are ready.`;
