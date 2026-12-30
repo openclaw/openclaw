@@ -276,7 +276,9 @@ export async function handleInvoke(
   try {
     const command = frame.command ?? "";
     const deadline =
-      frame.timeoutMs && frame.timeoutMs > 0 ? performance.now() + frame.timeoutMs : undefined;
+      frame.timeoutMs && frame.timeoutMs > 0
+        ? { at: performance.now() + frame.timeoutMs, timeoutMs: frame.timeoutMs }
+        : undefined;
     const response = createNodeInvokeResponder(invocationClient, frame);
     if (
       (command === NODE_WORKER_DESKTOP_COMPUTER_COMMAND && !runtime.workerComputer) ||

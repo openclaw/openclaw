@@ -5,7 +5,7 @@ import type { NodePermissionDetails } from "../../packages/gateway-protocol/src/
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approvals.js";
 import { CWD_ARG_V2 } from "./exec-command-resolution.js";
-import { EXEC_HOST_RESPONSE_GRACE_MS } from "./exec-host-timeout.js";
+import { EXEC_HOST_INVOKE_GRACE_MS, EXEC_HOST_RESPONSE_GRACE_MS } from "./exec-host-timeout.js";
 import { requestJsonlSocket } from "./jsonl-socket.js";
 
 const EXEC_HOST_MAX_REQUEST_BYTES = 1024 * 1024;
@@ -58,17 +58,32 @@ function signedExecHostMessage(
   return { type, id: crypto.randomUUID(), nonce, ts, hmac, requestJson };
 }
 
+export type ExecHostDeadline = { at: number; timeoutMs: number };
+
+function reservedExecTimeMs(timeoutMs: number, runMs: number): number {
+  if (runMs <= 0 || timeoutMs <= runMs) {
+    return 0;
+  }
+  if (timeoutMs > runMs + EXEC_HOST_INVOKE_GRACE_MS) {
+    return runMs + EXEC_HOST_INVOKE_GRACE_MS;
+  }
+  return timeoutMs > runMs + EXEC_HOST_RESPONSE_GRACE_MS
+    ? runMs + EXEC_HOST_RESPONSE_GRACE_MS
+    : runMs;
+}
+
 export async function supportsExecHostApprovalFormat(
   { socketPath, token }: { socketPath: string; token: string },
   signal?: AbortSignal,
-  deadline = Infinity,
+  deadline?: ExecHostDeadline,
   runTimeoutMs = 0,
 ): Promise<boolean> {
-  const remainingMs = Math.floor(deadline - performance.now());
+  const remainingMs = Math.floor((deadline?.at ?? Infinity) - performance.now());
+  const reservedMs = deadline ? reservedExecTimeMs(deadline.timeoutMs, runTimeoutMs) : 0;
   const timeoutMs = Math.min(
     resolveTimeoutMs("exec.companion-probe", 1_000),
     Math.floor(remainingMs / 2),
-    remainingMs > runTimeoutMs ? remainingMs - runTimeoutMs : remainingMs,
+    remainingMs - reservedMs,
   );
   if (!socketPath || !token || timeoutMs <= 0) {
     return false;
@@ -85,7 +100,7 @@ export async function supportsExecHostApprovalFormat(
       value.id === query.id &&
       value.ok === true,
   });
-  return supported === true;
+  return supported === true && (!deadline || performance.now() < deadline.at - reservedMs);
 }
 
 export async function requestExecHostViaSocket(params: {

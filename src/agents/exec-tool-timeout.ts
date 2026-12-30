@@ -1,5 +1,5 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
-import { EXEC_HOST_RESPONSE_GRACE_MS } from "../infra/exec-host-timeout.js";
+import { EXEC_HOST_INVOKE_GRACE_MS, NODE_INVOKE_GRACE_MS } from "../infra/exec-host-timeout.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
 import { resolveRequestedExecTarget } from "./bash-tools.exec-target.js";
@@ -62,8 +62,10 @@ export function resolveNodeExecTimeouts(
   const runTimeoutSec = resolveExecLifetime(timeoutSec, defaultTimeoutSec, false).killAfterSec;
   const baseTimeoutSec =
     Number.isFinite(runTimeoutSec) && runTimeoutSec > 0 ? runTimeoutSec : defaultTimeoutSec;
-  const responseGraceMs = runTimeoutSec > 0 ? EXEC_HOST_RESPONSE_GRACE_MS : 0;
-  const invokeGraceMs = 5_000 + (execHost === "app" ? companionProbeMs + responseGraceMs : 0);
+  const invokeGraceMs =
+    execHost === "app"
+      ? companionProbeMs + (runTimeoutSec > 0 ? EXEC_HOST_INVOKE_GRACE_MS : NODE_INVOKE_GRACE_MS)
+      : NODE_INVOKE_GRACE_MS;
   const invokeDeadlineMs =
     !Number.isFinite(baseTimeoutSec) || baseTimeoutSec <= 0
       ? 10_000

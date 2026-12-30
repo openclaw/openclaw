@@ -1008,6 +1008,7 @@ it.each([
   { version: "older node", prepareMs: 15_000, probeMs: 1_000 },
   { version: "updated", prepareMs: 65_000, probeMs: 30_000 },
   { version: "updated once", prepareMs: 65_000, probeMs: 30_000 },
+  { version: "slow recheck", prepareMs: 15_000, probeMs: 30_000 },
   { version: "changed after prepare", prepareMs: 8_000, probeMs: 500 },
 ])(
   "checks the permanent approval writer on a delegated node ($version)",
@@ -1033,6 +1034,11 @@ it.each([
     if (version === "changed after prepare") {
       capability.mockResolvedValueOnce(true);
     }
+    if (version === "slow recheck") {
+      capability
+        .mockResolvedValueOnce(true)
+        .mockImplementationOnce(async ({ timeoutMs }) => (timeoutMs >= 28_000 ? true : null));
+    }
     if (version === "older node") {
       afterPrepare = async (payload) => {
         delete payload.appSupportsCwdArgvV2;
@@ -1052,9 +1058,14 @@ it.each([
     expect(prepare?.[1].timeoutMs).toBe(prepareMs);
     expect(prepare?.[2].timeoutMs).toBe(prepareMs);
     expect(prepare?.[3].signal).toBe(signal);
-    expect(capability.mock.calls.map(([probe]) => probe.timeoutMs)).toEqual(
-      once ? [probeMs] : [probeMs, probeMs],
-    );
+    const checks = capability.mock.calls.map(([probe]) => probe.timeoutMs);
+    if (version === "slow recheck") {
+      expect(checks).toHaveLength(2);
+      expect(checks[0]).toBeLessThanOrEqual(7_500);
+      expect(checks[1]).toBeLessThanOrEqual(15_000);
+    } else {
+      expect(checks).toEqual(once ? [probeMs] : [probeMs, probeMs]);
+    }
     const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
     if (unavailable) {
       expect(approval).toMatchObject({
@@ -1064,7 +1075,7 @@ it.each([
     } else {
       expect(approval?.unavailableDecisions).toBeUndefined();
     }
-    if (version === "changed after prepare") {
+    if (version === "changed after prepare" || version === "slow recheck") {
       expect(result.details).toMatchObject({
         aggregated: expect.stringContaining("companion app"),
       });

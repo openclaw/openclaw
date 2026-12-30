@@ -41,6 +41,7 @@ import {
 import {
   requestExecHostViaSocket,
   supportsExecHostApprovalFormat,
+  type ExecHostDeadline,
   type ExecHostRequest,
   type ExecHostRunResult,
 } from "../infra/exec-host.js";
@@ -145,7 +146,7 @@ export async function resolveEffectiveSystemRunExecPolicy(params: {
 type HandleSystemRunInvokeOptions = {
   params: SystemRunParams;
   skillBins: SkillBinsProvider;
-  deadline?: number;
+  deadline?: ExecHostDeadline;
   signal?: AbortSignal;
   runCommand: typeof runCommand;
   sendNodeEvent?: (event: string, payload: ExecEventPayload) => Promise<void>;
