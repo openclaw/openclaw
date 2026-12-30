@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import type { LegacyConfigUpdatePlan } from "../../commands/doctor/legacy-config-repair.js";
@@ -16,6 +18,7 @@ import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
+import { createPrivateSqliteTempDirectory } from "../../infra/sqlite-private-directory.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
 import {
   addAgentInventoryPaths,
@@ -73,6 +76,7 @@ import type {
   ManagedServiceRootRedirect,
   PreManagedServiceStop,
 } from "./update-command-service-context-types.js";
+import { withUpdateEnv } from "./update-command-service-env.js";
 import type { resolveUpdateCommandTarget } from "./update-command-target.js";
 
 type UpdateDryRunFailure = {
@@ -528,23 +532,40 @@ export async function preflightUpdateCommandSchemas(params: {
       const installedContexts = candidateAdmissionChecks?.includes("database-schema")
         ? admission.contexts.filter((context) => !isCandidateAdmissionContextCovered(context.env))
         : admission.contexts;
-      if (opts.dryRun) {
+      if (opts.dryRun && installedContexts.length > 0) {
         const [{ discoverDatabases }, { resolveDatabaseEngineSelection }] = await Promise.all([
           import("../../state/state-upgrade-databases.js"),
           import("../../infra/database-engine/config.js"),
         ]);
-        for (const context of installedContexts) {
-          await resolveDatabaseEngineSelection(context.config, context.env)
-            .then((selection) =>
-              withDatabaseEngineSelection(selection, () =>
-                withArtifactPreservingStateReads(() =>
-                  discoverDatabases(resolveStateDir(context.env), context.config, context.env),
-                ),
-              ),
-            )
-            .catch((error: unknown) =>
-              preflightNotes.push(`Would refuse update: ${formatErrorMessage(error)}`),
-            );
+        const scratch = await createPrivateSqliteTempDirectory(
+          tmpdir(),
+          "openclaw-update-preview-",
+        );
+        try {
+          await withUpdateEnv(
+            { TMPDIR: scratch, TMP: scratch, TEMP: scratch, OPENCLAW_UPDATE_IN_PROGRESS: "1" },
+            async () => {
+              for (const context of installedContexts) {
+                await resolveDatabaseEngineSelection(context.config, context.env)
+                  .then((selection) =>
+                    withDatabaseEngineSelection(selection, () =>
+                      withArtifactPreservingStateReads(() =>
+                        discoverDatabases(
+                          resolveStateDir(context.env),
+                          context.config,
+                          context.env,
+                        ),
+                      ),
+                    ),
+                  )
+                  .catch((error: unknown) =>
+                    preflightNotes.push(`Would refuse update: ${formatErrorMessage(error)}`),
+                  );
+              }
+            },
+          );
+        } finally {
+          await fs.rm(scratch, { recursive: true, force: true });
         }
       }
       const target =
