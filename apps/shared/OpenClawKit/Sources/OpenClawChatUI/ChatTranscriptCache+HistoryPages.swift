@@ -52,6 +52,7 @@ extension OpenClawChatSQLiteTranscriptCache {
     static let maxHistoryPageBytesPerSession = 512 * 1024
     static let maxHistoryPageBytesPerInstallation = 24 * 1024 * 1024
     private static let maxHistoryPagesPerSession = 8
+    static let recentPageDepth = maxHistoryPagesPerSession
     static let maxHistoryPagesPerInstallation = maxHistoryPagesPerSession * maxCachedTranscripts
 
     func loadHistoryPage(sessionKey: String, agentID: String?, cursor: String) async -> [OpenClawChatMessage]? {
@@ -79,15 +80,18 @@ extension OpenClawChatSQLiteTranscriptCache {
         sessionKey: String,
         agentID: String?,
         cursor: String,
-        depth: Int) async
+        depth requestedDepth: Int?) async
     {
         guard !self.isRetired, !Task.isCancelled, let queue = self.databases.historyPageQueue else { return }
         let count = messages.count
         let gateway = self.gatewayID
         let agent = Self.normalizedAgentID(agentID)
-        let now = depth < 0 ? 0 : Date().timeIntervalSince1970
+        let depth = requestedDepth ?? Self.recentPageDepth
+        let now = requestedDepth == nil ? 0 : Date().timeIntervalSince1970
         let data: Data?
-        if depth < Self.maxHistoryPagesPerSession, count <= Self.maxHistoryPageMessagesPerSession {
+        if requestedDepth == nil || depth < Self.maxHistoryPagesPerSession,
+           count <= Self.maxHistoryPageMessagesPerSession
+        {
             let encoder = JSONEncoder()
             encoder.outputFormatting = .withoutEscapingSlashes
             data = try? encoder.encode(messages.map(Self.cacheableMessage))
@@ -112,8 +116,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                     sql: """
                     SELECT SUM(message_count) > ? OR SUM(length(payload)) > ?
                     FROM history_pages
-                    WHERE gateway_id = ? AND agent_id = ? AND session_key = ?
-                        AND depth >= 0 AND depth < ? AND cursor != ?
+                    WHERE gateway_id = ? AND agent_id = ? AND session_key = ? AND depth < ? AND cursor != ?
                     """,
                     arguments: [
                         Self.maxHistoryPageMessagesPerSession - count,
@@ -139,11 +142,10 @@ extension OpenClawChatSQLiteTranscriptCache {
                 DELETE FROM history_pages WHERE rowid IN (
                     SELECT rowid FROM (
                         SELECT rowid,
-                            SUM(message_count) OVER ranked AS messages,
-                            SUM(length(payload)) OVER ranked AS bytes,
-                            ROW_NUMBER() OVER ranked AS pages
+                            SUM(message_count) OVER (ORDER BY depth, touched_at DESC, rowid DESC) AS messages,
+                            SUM(length(payload)) OVER (ORDER BY depth, touched_at DESC, rowid DESC) AS bytes,
+                            ROW_NUMBER() OVER (ORDER BY depth, touched_at DESC, rowid DESC) AS pages
                         FROM history_pages WHERE gateway_id = ? AND agent_id = ? AND session_key = ?
-                        WINDOW ranked AS (ORDER BY depth < 0, depth, touched_at DESC, rowid DESC)
                     ) WHERE messages > ? OR bytes > ? OR pages > ?
                 );
                 """, arguments: [
@@ -181,7 +183,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                 DELETE FROM history_pages WHERE rowid IN (
                     SELECT id FROM (
                         SELECT id, SUM(size) OVER ranked AS bytes, ROW_NUMBER() OVER ranked AS pages
-                        FROM sizes WINDOW ranked AS (ORDER BY depth < 0, depth, touched_at DESC, id DESC)
+                        FROM sizes WINDOW ranked AS (ORDER BY depth, touched_at DESC, id DESC)
                     ) WHERE bytes > ? OR pages > ?
                 )
                 """, arguments: [Self.maxHistoryPageBytesPerInstallation, Self.maxHistoryPagesPerInstallation])

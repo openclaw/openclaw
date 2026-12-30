@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import OpenClawKit
 import os
 import XCTest
 @testable import OpenClaw
@@ -170,6 +171,11 @@ final class ChatSessionSwitchCacheTests: XCTestCase {
         XCTAssertNil(foreign)
         let replaced = await store.recentSelection(paired)
         XCTAssertTrue(replaced.isEmpty)
+        var rewound = row
+        rewound.lifecycleRevision = "replacement"
+        let branch = try XCTUnwrap(OpenClawChatRecentPage(rewound, agentID: "main", profileID: "reader", binding: "a"))
+        let oldBranch = await store.recentSelection(branch)
+        XCTAssertTrue(oldBranch.isEmpty)
         let model = OpenClawChatViewModel(
             sessionKey: "agent:main:from",
             transport: LocalFixtureChatTransport(fixture: .appleReviewDemo),
@@ -185,6 +191,17 @@ final class ChatSessionSwitchCacheTests: XCTestCase {
         let matching = await store.recentSelection(refresh)
         XCTAssertEqual(matching.first?.content.first?.text, "Saved")
         let savedMessages = model.messages
+        let hidden = GatewayResponseError(
+            method: "chat.history",
+            code: "INVALID_REQUEST",
+            message: "Session \"agent:main:recent\" was not found.",
+            details: nil)
+        XCTAssertTrue(hidden.deniesChatHistory)
+        XCTAssertFalse(GatewayResponseError(
+            method: "chat.history",
+            code: "INVALID_REQUEST",
+            message: "Invalid limit",
+            details: nil).deniesChatHistory)
         await model.discardDeniedRecentPage()
         XCTAssertFalse(model.isShowingCachedTranscript)
         XCTAssertFalse(model.messages.contains { $0.id == savedMessages.first?.id })
@@ -223,6 +240,13 @@ final class ChatSessionSwitchCacheTests: XCTestCase {
         XCTAssertTrue(unchanged.isEmpty)
         let retained = await store.recentSelection(first)
         XCTAssertEqual(retained.first?.content.first?.text, "Latest")
+        await store.storeCanonicalTranscript(
+            sessionKey: higher.key,
+            agentID: nil,
+            messages: [],
+            canonicalMessageIdempotencyKeys: [])
+        let afterRewind = await store.loadRecentPage(first)
+        XCTAssertNil(afterRewind)
         await store.storeHistoryPage(savedMessages, sessionKey: "opened-0", agentID: nil, cursor: "older", depth: 0)
         await store.saveRecentPage(page, history: history)
         let saved = await store.loadHistoryPage(sessionKey: "opened-0", agentID: nil, cursor: "older")

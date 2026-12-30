@@ -390,7 +390,6 @@ final class RootSidebarModel {
     private(set) var isSessionRosterComplete = false
     @ObservationIgnored var recentChatTask: Task<Void, Never>?
     private(set) var recentChatRefresh = 0
-    @ObservationIgnored var recentBatch: (owner: IOSSidebarOwner, authority: UInt64, pages: [OpenClawChatRecentPage])?
     private var loadedDrawerRosterAuthority: UInt64?
     private var cachedDrawerAttempt: (identity: String, authority: UInt64)?
     private var loadedDrawerPinsAuthority: UInt64?
@@ -674,7 +673,6 @@ final class RootSidebarModel {
                 if self.applyLoadedRoster(loadedRoster, appModel: appModel, pinsPrepared: true),
                    loadedRoster.isComplete, !loadedRoster.isCached
                 {
-                    self.recentBatch = nil
                     self.recentChatRefresh &+= 1
                 }
             case let .failure(message):

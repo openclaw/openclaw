@@ -1,11 +1,22 @@
 import Foundation
 import GRDB
+import OpenClawKit
+
+extension GatewayResponseError {
+    public var deniesChatHistory: Bool {
+        guard self.method == "chat.history" else { return false }
+        if self.code == "FORBIDDEN" || self.code == "NOT_FOUND" { return true }
+        return self.code == "INVALID_REQUEST" && self.message.hasPrefix("Session \"") &&
+            self.message.hasSuffix("\" was not found.")
+    }
+}
 
 public struct OpenClawChatRecentPage: Sendable, Equatable {
     public let key: String
     public let agentID: String?
     let sessionID: String
     let scope: String
+    let branch: String
     let cursor: String
 
     public func matchesSession(_ other: Self) -> Bool {
@@ -24,7 +35,19 @@ public struct OpenClawChatRecentPage: Sendable, Equatable {
         self.sessionID = sessionID
         let viewer = "\(binding.utf8.count):\(binding):\(profileID.utf8.count):\(profileID)"
         self.scope = "recent:\(viewer):\(sessionID.utf8.count):\(sessionID):"
-        self.cursor = self.scope + String(revision)
+        #if os(iOS)
+        let lifecycle = row.lifecycleRevision ?? ""
+        #else
+        let lifecycle = ""
+        #endif
+        self.branch = self.scope + "\(lifecycle.utf8.count):\(lifecycle):"
+        self.cursor = self.branch + String(revision)
+    }
+
+    func accepts(_ saved: String) -> Bool {
+        if saved.hasPrefix(self.branch) { return true }
+        return self.branch == self.scope + "0::" && saved.hasPrefix(self.scope) &&
+            saved.hasSuffix(":" + String(self.cursor.dropFirst(self.branch.count)))
     }
 }
 
@@ -80,15 +103,19 @@ extension OpenClawChatSQLiteTranscriptCache {
     }
 
     public func discardRecentPage(_ page: OpenClawChatRecentPage) async throws {
+        try await self.discardRecentPage(sessionKey: page.key, agentID: page.agentID, scope: page.scope)
+    }
+
+    func discardRecentPage(sessionKey: String, agentID: String?, scope: String?) async throws {
         guard !self.isRetired, let queue = self.databases.historyPageQueue else { return }
         let gateway = self.gatewayID
         try await queue.write { db in
-            let args: StatementArguments = [gateway, Self.normalizedAgentID(page.agentID), page.key, page.scope]
+            let args: StatementArguments = [gateway, Self.normalizedAgentID(agentID), sessionKey, scope]
             try db.execute(
                 sql: """
                 DELETE FROM history_pages
-                WHERE gateway_id = ?1 AND agent_id = ?2 AND session_key = ?3 AND depth = -1
-                    AND substr(cursor, 1, length(?4)) = ?4
+                WHERE gateway_id = ?1 AND agent_id = ?2 AND session_key = ?3 AND depth = \(Self.recentPageDepth)
+                    AND (?4 IS NULL OR substr(cursor, 1, length(?4)) = ?4)
                 """,
                 arguments: args)
         }
@@ -100,11 +127,11 @@ extension OpenClawChatSQLiteTranscriptCache {
         return try? await queue.read { db in
             let sql = """
             SELECT cursor, payload FROM history_pages
-            WHERE gateway_id = ? AND agent_id = ? AND session_key = ? AND depth = -1
+            WHERE gateway_id = ? AND agent_id = ? AND session_key = ? AND depth = \(Self.recentPageDepth)
             """
             let args: StatementArguments = [gateway, Self.normalizedAgentID(page.agentID), page.key]
             guard let row = try Row.fetchOne(db, sql: sql, arguments: args),
-                  (row["cursor"] as String).hasPrefix(page.scope) else { return nil }
+                  page.accepts(row["cursor"]) else { return nil }
             return try JSONDecoder().decode([OpenClawChatMessage].self, from: row["payload"])
         }
     }
@@ -127,7 +154,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                 db,
                 sql: """
                 SELECT COUNT(*) FROM (
-                    SELECT 1 FROM history_pages WHERE gateway_id = ? AND depth >= 0 GROUP BY agent_id, session_key
+                    SELECT 1 FROM history_pages WHERE gateway_id = ? AND depth < \(Self.recentPageDepth)
+                    GROUP BY agent_id, session_key
                 )
                 """,
                 arguments: [gateway]) ?? 0
@@ -135,7 +163,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                 db,
                 sql: """
                 SELECT COUNT(*) AS pages, COALESCE(SUM(length(payload)), 0) AS bytes
-                FROM history_pages WHERE depth >= 0 OR gateway_id != ?
+                FROM history_pages WHERE depth < \(Self.recentPageDepth) OR gateway_id != ?
                 """,
                 arguments: [gateway]) else { return [] }
             let bytes = Self.maxHistoryPageBytesPerInstallation - (usage["bytes"] as Int)
@@ -147,7 +175,8 @@ extension OpenClawChatSQLiteTranscriptCache {
             let saved = try Row.fetchAll(
                 db,
                 sql: """
-                SELECT session_key, agent_id, cursor FROM history_pages WHERE gateway_id = ? AND depth = -1
+                SELECT session_key, agent_id, cursor FROM history_pages
+                WHERE gateway_id = ? AND depth = \(Self.recentPageDepth)
                 """,
                 arguments: [gateway])
             let unopened = pages.filter { page in
@@ -176,7 +205,7 @@ extension OpenClawChatSQLiteTranscriptCache {
             sessionKey: page.key,
             agentID: page.agentID,
             cursor: page.cursor,
-            depth: -1)
+            depth: nil)
     }
 }
 #endif

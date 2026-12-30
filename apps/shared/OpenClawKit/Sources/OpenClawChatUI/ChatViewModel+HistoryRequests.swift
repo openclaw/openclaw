@@ -407,7 +407,7 @@ extension OpenClawChatViewModel {
             chatUILogger.error("refresh history failed \(error.localizedDescription, privacy: .public)")
             #if os(iOS)
             if let response = error as? GatewayResponseError,
-               response.code == "FORBIDDEN" || response.code == "NOT_FOUND",
+               response.deniesChatHistory,
                self.isCurrentSession(initial.session)
             {
                 await self.discardDeniedRecentPage()
