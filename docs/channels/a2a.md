@@ -147,7 +147,7 @@ To skip discovery and use one version exclusively, set `channels.a2a.peers.herme
 
 By default, OpenClaw checks `/.well-known/agent-card.json` on the same origin without credentials or redirects. The card cannot change the configured destination. OpenClaw prefers 1.0 when the card advertises a matching 1.0 JSON-RPC interface at the exact configured URL. It uses 0.3 for an advertised legacy interface and retains the existing 1.0 first-send behavior when discovery is inconclusive, including HTTP 503, a timeout or an unreadable card. An advertised or pinned 0.3 peer receives `blocking: false`.
 
-Existing 1.0 peer URLs and tokens continue to work without a version pin. Pin `"0.3"` for a known legacy-only peer whose card is unavailable and whose rejection does not echo the request ID. A missing response ID never justifies repeating a send. Check the peer's task status before manually resending an unconfirmed message.
+Existing 1.0 peer URLs and tokens continue to work without a version pin. A peer that answers `SendMessage` with method not found (`-32601`) has not accepted the message, so OpenClaw retries it once as `message/send`, even when that error has no request ID. Check the peer's task status before manually resending an unconfirmed message.
 
 Peers receive only the agent's final replies, not status notices or error details. A failed run marks its task `TASK_STATE_FAILED` with the reason `Agent run failed`.
 
@@ -181,10 +181,9 @@ remains accepted with its task ID, the result omits `contextId`, and
 A delegated read uses the version that accepted the task, even if the Agent Card
 goes offline. An explicit pin takes precedence. In automatic mode, OpenClaw can
 switch once from 1.0 (`SendMessage`, `GetTask`) to 0.3 (`message/send`,
-`tasks/get`) only when a JSON-RPC
-2.0 error echoes the request ID and reports method not found (`-32601`) or
-version not supported (`-32009`). An error without a matching ID cannot trigger
-a second send. Native A2A sends reject `bestEffort: false` before contacting
+`tasks/get`) when the peer reports method not found (`-32601`), or version not
+supported (`-32009`) with the matching request ID. An error with a different ID
+never triggers a second send. Native A2A sends reject `bestEffort: false` before contacting
 the peer because direct delivery cannot guarantee durable queueing.
 
 A read returns `taskId`, `contextId`, normalized `state`, `terminal`,

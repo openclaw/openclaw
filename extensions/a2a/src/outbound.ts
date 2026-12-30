@@ -319,11 +319,12 @@ export async function requestA2aPeer(
         throw new Error(`peer ${peerName} returned an invalid A2A JSON-RPC response`);
       }
 
-      const correlated = parsed.data.jsonrpc === "2.0" && parsed.data.id === request.id;
+      const responseId = parsed.data.id ?? undefined;
+      const correlated = parsed.data.jsonrpc === "2.0" && responseId === request.id;
       if (
         params.method === "SendMessage" &&
-        parsed.data.id !== undefined &&
-        parsed.data.id !== request.id
+        responseId !== undefined &&
+        responseId !== request.id
       ) {
         revokeReportedTask(scope, parsed.data.result, generation);
         throw new Error(`peer ${peerName} returned an A2A response with a mismatched request ID`);
@@ -333,7 +334,11 @@ export async function requestA2aPeer(
       }
 
       if (parsed.data.error) {
-        if (canRetryProtocol && [-32601, -32009].includes(parsed.data.error.code) && correlated) {
+        const methodMissing = parsed.data.error.code === -32601;
+        if (
+          canRetryProtocol &&
+          (methodMissing || (parsed.data.error.code === -32009 && correlated))
+        ) {
           protocolVersion = "0.3";
           if (params.method === "SendMessage") {
             requestId = randomUUID();

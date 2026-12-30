@@ -285,10 +285,7 @@ describe("A2A task reads through real host action admission", () => {
     const pinned = protocol.endsWith("-pinned") || protocol.endsWith("-legacy-pin");
     const pinnedVersion = legacy || protocol.endsWith("-legacy-pin") ? "0.3" : "1.0";
     const ambiguousRejection =
-      protocol === "cardless-legacy" ||
-      protocol === "offline-legacy" ||
-      protocol === "advertised-legacy-idless" ||
-      protocol.includes("-modern-idless");
+      protocol === "advertised-legacy-idless" || protocol.includes("-modern-idless");
     let cardOffline = false;
     const advertisedLegacy = protocol.startsWith("advertised-legacy");
     const f = fixture(advertisedLegacy ? "legacy-task-1" : undefined);
@@ -467,14 +464,12 @@ describe("A2A task reads through real host action admission", () => {
       const read = { ...f.readContext, cfg };
       if (ambiguousRejection) {
         await expect(sendThroughCore(send)).rejects.toThrow("Method not found");
-        expect(requests.map(({ method, version }) => ({ method, version }))).toEqual([
-          pinned || advertisedLegacy
-            ? { method: "message/send", version: "0.3" }
-            : { method: "SendMessage", version: "1.0" },
-        ]);
+        const attempts =
+          pinned || advertisedLegacy ? ["message/send"] : ["SendMessage", "message/send"];
+        expect(requests.map((request) => request.method)).toEqual(attempts);
         expect(cardRequests).toHaveLength(pinned ? 0 : 1);
         await expect(dispatchChannelMessageAction(read)).rejects.toThrow(/receipt/i);
-        expect(requests).toHaveLength(1);
+        expect(requests).toHaveLength(attempts.length);
         expect(cardRequests).toHaveLength(pinned ? 0 : 1);
         return;
       }
@@ -490,9 +485,9 @@ describe("A2A task reads through real host action admission", () => {
         dispatchChannelMessageAction({ ...read, sessionKey: "agent:main:other" }),
       ).rejects.toThrow("exact agent/session");
       const expected = legacy
-        ? protocol === "legacy" || protocol.endsWith("-correlated")
-          ? ["SendMessage", "message/send", "tasks/get"]
-          : ["message/send", "tasks/get"]
+        ? pinned || advertisedLegacy
+          ? ["message/send", "tasks/get"]
+          : ["SendMessage", "message/send", "tasks/get"]
         : ["SendMessage", "GetTask"];
       expect(requests.map((request) => request.method)).toEqual(expected);
       expect(requests.map((request) => request.version)).toEqual(

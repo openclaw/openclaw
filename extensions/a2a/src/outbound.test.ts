@@ -208,24 +208,25 @@ describe("A2A outbound channel delivery", () => {
     },
   );
 
-  it.each([
-    [404, undefined],
-    [404, null],
-    [404, "wrong-id"],
-    [503, undefined],
-    [503, null],
-    [503, "wrong-id"],
-  ] as const)(
-    "never repeats a send after Card HTTP %i and ambiguous rejection (%s)",
-    async (status, id) => {
-      cardFetch.mockResolvedValueOnce(new Response(null, { status }));
-      fetchMock.mockResolvedValueOnce(rpcError(-32601, "Method not found", id));
-      await expect(send()).rejects.toThrow(
-        id === undefined ? "outboundProtocolVersion" : "mismatched request ID",
-      );
-      expect(fetchMock).toHaveBeenCalledOnce();
+  it.each([undefined, null])(
+    "delivers to a legacy peer whose method rejection has request ID %s",
+    async (id) => {
+      cardFetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      fetchMock
+        .mockResolvedValueOnce(rpcError(-32601, "Method not found", id))
+        .mockResolvedValueOnce(rpcTask("legacy"));
+      await expect(send()).resolves.toMatchObject({ messageId: "legacy" });
+      expect(
+        fetchMock.mock.calls.map(([, init]) => parseA2aRequestBody(init?.body).method),
+      ).toEqual(["SendMessage", "message/send"]);
     },
   );
+
+  it("never repeats a send whose response was lost", async () => {
+    fetchMock.mockRejectedValueOnce(new Error("connection reset after dispatch"));
+    await expect(send()).rejects.toThrow("connection reset after dispatch");
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
 
   it("retries the legacy dotted method exactly once when canonical dispatch is unavailable", async () => {
     fetchMock
@@ -341,9 +342,9 @@ describe("A2A outbound channel delivery", () => {
     "uses the released 1.0 default without trusting an unrelated Agent Card ($name)",
     async ({ card }) => {
       cardFetch.mockResolvedValueOnce(card());
-      fetchMock.mockResolvedValueOnce(rpcError());
+      fetchMock.mockResolvedValueOnce(rpcError(-32000, "Peer unavailable"));
 
-      await expect(send()).rejects.toThrow("Method not found");
+      await expect(send()).rejects.toThrow("Peer unavailable");
       expect(cardFetch).toHaveBeenCalledOnce();
       expect(fetchMock).toHaveBeenCalledOnce();
       const [url, init] = fetchMock.mock.calls[0]!;

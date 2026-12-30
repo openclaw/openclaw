@@ -316,15 +316,6 @@ describe("A2A source-bound task reads", () => {
     },
   );
 
-  it("does not retry an uncorrelated method-not-found send", async () => {
-    const f = fixture();
-    f.fetchMock.mockResolvedValueOnce(
-      Response.json({ jsonrpc: "2.0", error: { code: -32601, message: "Method not found" } }),
-    );
-    await expect(handleA2aTaskAction(f.context)).rejects.toThrow("Method not found");
-    expect(f.fetchMock).toHaveBeenCalledOnce();
-  });
-
   it("reads a long task repeatedly without starting work or treating timeout as cancellation", async () => {
     const f = fixture();
     expect((await handleA2aTaskAction(f.context)).details).toMatchObject({
