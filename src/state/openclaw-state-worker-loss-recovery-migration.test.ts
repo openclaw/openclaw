@@ -12,6 +12,7 @@ import {
   writeCurrentStateSchemaMetadata,
   assertOpenClawStateDatabaseForMaintenance,
 } from "./openclaw-state-db-maintenance.js";
+import { withExistingOpenClawStateSchema } from "./openclaw-state-db-schema-policy.js";
 import { readStateSchemaContentVersion } from "./openclaw-state-db-schema-version.js";
 import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
@@ -211,6 +212,12 @@ it("takes a database at the withdrawn v43 back to v42 on a normal open, also aft
     expect(markers(db)).toEqual(withdrawn);
     expect(rows(db)).toEqual(before);
   }
+  await withExistingOpenClawStateSchema({ path: pathname }, async () => {
+    const { db } = openOpenClawStateDatabase({ path: pathname });
+    expect(markers(db)).toEqual({ user: 43, meta: 43, content: 43, index: undefined });
+    expect(rows(db)).toEqual(before);
+    await closeOpenClawStateDatabaseAsync();
+  });
   try {
     const { db } = openOpenClawStateDatabase(options);
     expect(markers(db)).toEqual({

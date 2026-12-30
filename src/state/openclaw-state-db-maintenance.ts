@@ -23,7 +23,6 @@ import {
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { runUpdateSqliteMigration } from "../infra/update-doctor-migration-context.js";
 import { VERSION } from "../version.js";
-import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateRuntimeSchemaAdmission,
   getStateSchemaVersionAdmission,
@@ -87,6 +86,7 @@ import { withdrawStateSchemaVersion } from "./openclaw-state-db-withdrawn-schema
 import type { DB } from "./openclaw-state-db.generated.js";
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
 import {
+  allowWithdrawnStateIndex,
   findMissingLazyStateStartupColumn,
   getOpenClawStateRuntimeSchema,
   OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY,
@@ -261,15 +261,7 @@ export function assertOpenClawStateDatabaseForMaintenance(
     database,
     options.pathname,
     OPENCLAW_STATE_SCHEMA_SQL,
-    contentVersion === WITHDRAWN_STATE_SCHEMA_VERSION
-      ? {
-          ...OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY,
-          allowedMissingIndexes: [
-            ...(OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY.allowedMissingIndexes ?? []),
-            "idx_meeting_transcript_sessions_id",
-          ],
-        }
-      : OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY,
+    allowWithdrawnStateIndex(contentVersion, OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY),
     readTable,
   );
 }

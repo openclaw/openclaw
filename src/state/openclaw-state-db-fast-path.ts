@@ -37,6 +37,7 @@ import {
 import {
   findMissingLazyStateStartupColumn,
   STATE_RUNTIME_SCHEMA_COMPATIBILITY,
+  allowWithdrawnStateIndex,
 } from "./openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
@@ -121,7 +122,10 @@ export function assertCurrentStateRuntimeSchema(
     database,
     pathname,
     OPENCLAW_STATE_SCHEMA_SQL,
-    STATE_RUNTIME_SCHEMA_COMPATIBILITY,
+    allowWithdrawnStateIndex(
+      readStateSchemaContentVersion(database),
+      STATE_RUNTIME_SCHEMA_COMPATIBILITY,
+    ),
     readTable,
   );
 }
