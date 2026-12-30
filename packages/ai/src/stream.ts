@@ -209,13 +209,18 @@ function createRuntime(registry: ApiRegistry, transportHost?: Partial<AiTranspor
     context: Context,
     options?: SimpleStreamOptions,
   ): Promise<AssistantMessage> {
-    const response = streamSimple(model, context, options);
     const observation = providerRequestObservation.get(options);
-    if (!observation?.onCompletionChunk) {
-      return response.result();
+    const observe = observation?.onCompletionChunk;
+    if (!observe) {
+      return streamSimple(model, context, options).result();
     }
-    const finish = observeCompletionStream(response, observation.onCompletionChunk);
+    let finish: ReturnType<typeof observeCompletionStream>;
     try {
+      const response = startStream(() => {
+        const source = resolveApiProvider(model.api).streamSimple(model, context, options);
+        finish = observeCompletionStream(source, observe);
+        return source;
+      });
       return await response.result();
     } finally {
       observation.completionEndAt = finish?.();

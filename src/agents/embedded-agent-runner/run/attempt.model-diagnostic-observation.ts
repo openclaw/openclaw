@@ -84,6 +84,7 @@ type ModelCallObservationState = {
   previews?: ModelToolPreviews;
   resultObserved?: boolean;
   terminalBoundMs?: number;
+  completionMessage?: { value: unknown; elapsed: number };
   pendingTools?: Array<
     OutputArrival & {
       acceptance: { confirmed?: boolean };
@@ -452,6 +453,7 @@ function observeModelResponse(
   observeTiming = false,
   deferredTools?: ReadonlySet<number>,
   timing?: ReturnType<typeof getAssistantEventTimes>,
+  isolated = false,
 ): number {
   const now = Date.now();
   const elapsed = Math.max(0, (timing?.first ?? now) - startedAt);
@@ -499,7 +501,7 @@ function observeModelResponse(
   if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
     state.lastProviderActivityAtMs = now;
   }
-  state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
+  state.timeToFirstByteMs ??= isolated ? elapsed : Math.max(0, now - startedAt);
   if (kind === "chunk") {
     if (state.previews && isRecord(value) && value.type === "start") {
       state.previews.reset();
@@ -540,6 +542,10 @@ function observeModelResponse(
           order: timing?.order,
           delivery: state.delivery,
         });
+      }
+    } else if (isolated && isRecord(value) && (value.type === "done" || value.type === "error")) {
+      if (value.type === "done") {
+        state.completionMessage = { value: value.message, elapsed };
       }
     } else {
       observeOutputMessageContent(state, value, elapsed, observeTiming, deferredTools);
@@ -659,13 +665,6 @@ export function createModelObserver(params: {
       observeTiming: boolean,
     ) {
       const timing = isRecord(chunk) ? getAssistantEventTimes(chunk, observeTiming) : undefined;
-      if (request.onCompletionChunk && timing) {
-        state.timeToFirstByteMs ??= Math.max(0, timing.first - startedAt);
-        if (isRecord(chunk) && (chunk.type === "done" || chunk.type === "error")) {
-          state.lastStreamActivityAtMs = timing.last;
-          return;
-        }
-      }
       const elapsed = observeModelResponse(
         state,
         startedAt,
@@ -675,6 +674,7 @@ export function createModelObserver(params: {
         observeTiming,
         request.deferredToolIndices,
         timing,
+        Boolean(request.onCompletionChunk),
       );
       if (
         !observeTiming ||
@@ -730,7 +730,11 @@ export function createModelObserver(params: {
         const independent = request.deferredToolIndices
           ? modelCallResultOutput(result, request.deferredToolIndices)
           : output;
-        state.terminalBoundMs = independent ? (state.terminalBoundMs ?? elapsed) : undefined;
+        const resultTime =
+          state.completionMessage && state.completionMessage.value === result
+            ? state.completionMessage.elapsed
+            : elapsed;
+        state.terminalBoundMs = independent ? (state.terminalBoundMs ?? resultTime) : undefined;
       }
       if (!state.semanticProgressEmitted && output === "semantic") {
         state.semanticProgressEmitted = true;

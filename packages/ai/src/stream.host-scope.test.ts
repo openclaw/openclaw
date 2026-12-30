@@ -17,6 +17,7 @@ import {
   getDefaultAiTransportHost,
   runWithAiTransportHost,
 } from "./host.js";
+import * as transportHost from "./host.js";
 import * as publicAi from "./index.js";
 import {
   defaultApiRegistry,
@@ -166,6 +167,38 @@ describe("transport host installation and registry", () => {
   });
 });
 describe("runtime-owned transport host", () => {
+  it.each([true, false])(
+    "observes the first native event before a self-draining result: scoped=%s",
+    async (scoped) => {
+      using scope = vi
+        .spyOn(transportHost, "supportsScopedAiTransportHosts")
+        .mockReturnValue(scoped);
+      const output = createAssistantMessageEventStream();
+      const final = message("kept");
+      output.push({ type: "text_delta", contentIndex: 0, delta: "kept" }, 60);
+      output.push({ type: "done", reason: "stop", message: final }, 100);
+      const result = vi.fn(async () => {
+        for await (const event of output) {
+          if (event.type === "done") {
+            return event.message;
+          }
+        }
+        throw new Error("missing terminal event");
+      });
+      output.result = result;
+      const events: unknown[] = [];
+      const runtime = createLlmRuntime(registryForStream(() => output));
+      const options = providerRequestObservation.attach(
+        {},
+        { observeOutputTiming: true, onCompletionChunk: (event) => events.push(event) },
+      );
+      expect(await runtime.completeSimple(model, context, options)).toBe(final);
+      expect(events).toMatchObject([{ type: "text_delta", delta: "kept" }, { type: "done" }]);
+      expect(result).toHaveBeenCalledOnce();
+      expect(scope).toHaveBeenCalled();
+    },
+  );
+
   it.each([false, true])(
     "preserves the completion when its timing observer throws: rejected=%s",
     async (rejected) => {

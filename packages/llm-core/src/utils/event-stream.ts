@@ -1302,7 +1302,7 @@ export class AssistantMessageEventStream
   }
 
   override end(result?: AssistantMessage): void {
-    if (!this.done && getStreamTimingInterest(this) === true) {
+    if (!this.done && getStreamTimingInterest(this) !== false) {
       const completion = eventStreamCompletions.get(this);
       if (completion) {
         completion.endedAt = Date.now();

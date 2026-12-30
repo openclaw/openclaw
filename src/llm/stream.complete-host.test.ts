@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { createApiRegistry, createLlmRuntime } from "@openclaw/ai";
 import type { AssistantMessage, Context, SimpleStreamOptions } from "@openclaw/llm-core";
+import { setStreamTimingInterest } from "@openclaw/llm-core/event-stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import * as providerHttp from "../agents/provider-transport-dispatcher-pool.js";
@@ -8,6 +9,7 @@ import { buildGuardedModelFetch } from "../agents/provider-transport-fetch.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { bindModelLlmRuntime } from "./model-runtime-binding.js";
 import { withModelTransportContext } from "./model-transport-context.js";
 import { admitProviderRateLimitStream } from "./provider-rate-limit-stream.js";
@@ -35,6 +37,9 @@ it.each([
   "rejected",
   "recovered",
   "drained",
+  "terminal only",
+  "passive end",
+  "unstamped recovery",
   "end only",
   "failed",
 ] as const)("isolated completion timing: %s", async (mode) => {
@@ -52,6 +57,12 @@ it.each([
   const rejected = mode === "rejected";
   const opaque = mode === "opaque result" || mode === "opaque ended";
   const failed = mode === "failed" || rejected;
+  const unstamped = mode === "unstamped recovery";
+  const prebuilt =
+    mode === "passive end" || unstamped ? createAssistantMessageEventStream() : undefined;
+  if (prebuilt && unstamped) {
+    setStreamTimingInterest(prebuilt, false);
+  }
   let providerFailure: unknown;
   const final = failed
     ? { ...message, stopReason: "error" as const, errorMessage: "provider failed" }
@@ -76,7 +87,7 @@ it.each([
   let clockReads = 0;
   let timingWrites = 0;
   providerStream.mockImplementationOnce(() => {
-    const output = createAssistantMessageEventStream();
+    const output = prebuilt ?? createAssistantMessageEventStream();
     const produce = () => {
       if (mode === "result only" || opaque) {
         return;
@@ -84,6 +95,19 @@ it.each([
 
       clock.mockReturnValue(origin + 20);
       output.push({ type: "start", partial: message });
+      if (mode === "terminal only" || unstamped) {
+        clock.mockReturnValue(origin + 100);
+        output.push(
+          unstamped
+            ? {
+                type: "error",
+                reason: "error",
+                error: { ...message, stopReason: "error", errorMessage: "discarded" },
+              }
+            : { type: "done", reason: "stop", message },
+        );
+        return;
+      }
       clock.mockReturnValue(origin + 60);
       const before = clock.mock.calls.length;
       const writes = vi.spyOn(WeakMap.prototype, "set");
@@ -108,7 +132,7 @@ it.each([
         output.end();
         return;
       }
-      if (mode === "end only" || mode === "result driven") {
+      if (mode === "end only" || mode === "result driven" || mode === "passive end") {
         output.end(final);
         return;
       }
@@ -124,7 +148,9 @@ it.each([
             : { type: "done", reason: "stop", message },
       );
     };
-    if (mode !== "result driven") {
+    if (mode === "passive end") {
+      runInDetachedAsyncContext(produce);
+    } else if (mode !== "result driven") {
       produce();
     }
     if (mode === "result only" || mode === "opaque ended") {
@@ -155,7 +181,7 @@ it.each([
           }
         }
       }
-      if (mode === "opaque result" || mode === "recovered") {
+      if (mode === "opaque result" || mode === "recovered" || unstamped) {
         return final;
       }
       try {
@@ -205,12 +231,28 @@ it.each([
     });
     expect
       .soft(calls[0])
-      .toHaveProperty("timeToFirstByteMs", mode === "result only" || opaque ? 750 : 20);
+      .toHaveProperty(
+        "timeToFirstByteMs",
+        mode === "result only" || opaque ? 750 : unstamped ? 100 : 20,
+      );
     expect.soft(calls[0]).toHaveProperty("responseStreamBytes", expect.any(Number));
-    if (mode === "result only" || opaque || mode === "buffered") {
+    if (mode === "terminal only") {
+      expect(calls[0]).toHaveProperty(
+        "responseStreamBytes",
+        Buffer.byteLength(JSON.stringify({ type: "start" })) +
+          Buffer.byteLength(JSON.stringify({ type: "done", reason: "stop", message })),
+      );
+    }
+    if (
+      mode === "result only" ||
+      opaque ||
+      mode === "buffered" ||
+      mode === "terminal only" ||
+      unstamped
+    ) {
       expect(calls[0]).toHaveProperty(
         "timeToFirstTokenUpperBoundMs",
-        mode === "buffered" ? 60 : 750,
+        mode === "buffered" ? 60 : mode === "terminal only" ? 100 : 750,
       );
       expect(calls[0]).not.toHaveProperty("timeToFirstTokenMs");
     } else {
@@ -218,6 +260,7 @@ it.each([
       expect(calls[0]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
     }
     if (
+      mode === "passive end" ||
       mode === "traced" ||
       mode === "end only" ||
       mode === "result driven" ||
