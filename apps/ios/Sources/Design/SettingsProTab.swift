@@ -34,6 +34,7 @@ struct SettingsProTab: View {
     @AppStorage(NotificationServingPreference.storageKey) var notificationServingEnabled: Bool =
         NotificationServingPreference.defaultEnabled
     @State var isReconnectingGateway = false
+    @State var manualReconnectGeneration: UInt64?
     @State var isRefreshingGateway = false
     @State var connectingGateway: GatewayConnectionAttempt?
     @State var gatewayRegistry = GatewaySettingsStore.GatewayRegistry.empty

@@ -895,6 +895,8 @@ private func pendingHandoffDiagnostic(
             appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
             appModel.clearGatewayConnectionProblem()
             #expect(appModel.lastGatewayProblem == nil)
+            #expect(GatewayStatusBuilder.reconnectSource(
+                appModel: appModel, stableID: replacement.stableID) == .problem(preconnectTimeoutProblem))
         } else {
             #expect(appModel.lastGatewayProblem == pairingScopeUpgradeProblem)
         }

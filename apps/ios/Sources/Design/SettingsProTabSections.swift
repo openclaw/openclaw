@@ -68,7 +68,15 @@ extension SettingsProTab {
 
     private var gatewayReconnectStatus: GatewayStatusSource {
         if self.isReconnectingGateway { return .progress(.connecting) }
-        return GatewayStatusBuilder.reconnectSource(appModel: self.appModel)
+        return GatewayStatusBuilder.reconnectSource(
+            appModel: self.appModel,
+            stableID: self.gatewayRegistry.activeStableID,
+            pendingID: self.gatewayController.pendingConnectionStableID)
+    }
+
+    private var reconnectButtonBusy: Bool {
+        self.isReconnectingGateway || (self.manualReconnectGeneration == self.appModel.gatewayConnectGeneration &&
+            self.gatewayReconnectStatus.displayState == .connecting)
     }
 
     var gatewayDestination: some View {
@@ -77,22 +85,23 @@ extension SettingsProTab {
                 self.pairedGatewaysCard
                 self.tailscaleIdentityCard
             }
-            if !self.appModel.isOperatorGatewayConnected, !self.gatewayRegistry.entries.isEmpty {
+            if self.gatewayReconnectStatus.displayState != .connected, !self.gatewayRegistry.entries.isEmpty {
                 Section {
                     self.gatewayActionButton(
                         title: "Reconnect",
-                        isBusy: self.gatewayReconnectStatus.displayState == .connecting,
+                        isBusy: self.reconnectButtonBusy,
                         isDisabled: self.appModel.isAppleReviewDemoModeEnabled)
                     {
                         Task {
-                            guard self.gatewayReconnectStatus.displayState != .connecting else { return }
+                            guard !self.reconnectButtonBusy else { return }
                             await self.reconnectGateway()
                         }
                     }
                 } footer: {
                     if self.gatewayActionStatusText == nil,
                        case let .problem(problem) = self.gatewayReconnectStatus,
-                       !problem.isUnreachable || problem != self.appModel.connection.operatorRetryProblem
+                       !problem.isUnreachable || problem.kind == .unknown ||
+                       problem != self.appModel.connection.operatorRetryProblem
                     {
                         SettingsFootnote(verbatim: problem.localizedMessage)
                     }
@@ -107,6 +116,9 @@ extension SettingsProTab {
             } header: {
                 SettingsSectionTitle("Connection")
             }
+        }
+        .onChange(of: self.gatewayReconnectStatus.displayState) { _, state in
+            if state != .connecting { self.manualReconnectGeneration = nil }
         }
     }
 

@@ -67,15 +67,20 @@ import Testing
         #expect(GatewayStatusBuilder.build(appModel: appModel) == .connected)
         #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .connecting)
         #expect(appModel.connection.operator == .connecting(reconnect: true))
-        #expect(GatewayStatusBuilder.reconnectSource(appModel: appModel).displayState == .connecting)
-
-        let problem = GatewayConnectionProblem.unmapped(URLError(.timedOut))
+        let stableID = "manual|gateway.example.com|443"
+        appModel.connectedGatewayID = stableID
+        func status() -> GatewayStatusSource {
+            GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
+        }
+        #expect(status().displayState == .connecting)
+        let problem = GatewayConnectionProblem.operatorFailure(NSError(domain: "Gateway", code: 1))
         appModel.apply(.failed(problem), to: .operator, route: nil)
         appModel.apply(.attemptStarted, to: .operator, route: nil)
-        #expect(GatewayStatusBuilder.reconnectSource(appModel: appModel) == .problem(problem))
+        #expect(status().statusText == "Invalid Gateway response")
+        #expect(problem.localizedMessage == "Check the saved Gateway address and try again.")
         #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .connecting)
         appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
-        #expect(GatewayStatusBuilder.reconnectSource(appModel: appModel).displayState == .connected)
+        #expect(status().displayState == .connected)
     }
 
     @Test func `an action notice stays readable while the node is connected`() {

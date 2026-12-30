@@ -88,13 +88,23 @@ enum GatewayStatusBuilder {
     }
 
     @MainActor
-    static func reconnectSource(appModel: NodeAppModel) -> GatewayStatusSource {
-        let connection = appModel.connection
-        if let progress = appModel.gatewayConnectionProgress { return .progress(progress) }
-        if connection.operator.connectedInfo != nil { return .phase(connection.operator) }
-        if appModel.unresolvedGatewayPreconnectStableID != nil, let problem = appModel.lastGatewayProblem {
-            return .problem(problem)
+    static func reconnectSource(
+        appModel: NodeAppModel,
+        stableID: String?,
+        pendingID: String? = nil) -> GatewayStatusSource
+    {
+        if let progress = appModel.gatewayConnectionProgress, GatewayStableIdentifier.matches(stableID, pendingID) {
+            return .progress(progress)
         }
+        if let failure = appModel.gatewayPreconnectProblem,
+           GatewayStableIdentifier.matches(stableID, failure.stableID)
+        {
+            return .problem(failure.problem)
+        }
+        let route = appModel.activeGatewayConnectConfig?.effectiveStableID ?? appModel.connectedGatewayID
+        guard GatewayStableIdentifier.matches(stableID, route) else { return .phase(.idle) }
+        let connection = appModel.connection
+        if connection.operator.connectedInfo != nil { return .phase(connection.operator) }
         if let problem = connection.pausedProblem ?? connection.operatorRetryProblem { return .problem(problem) }
         if connection.operator == .idle, case .connecting = connection.node {
             return self.source(for: connection.node, appModel: appModel)

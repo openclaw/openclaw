@@ -68,7 +68,7 @@ final class GatewayConnectionController {
     @ObservationIgnored private var pendingForgetCleanups: [
         GatewayStableIdentifier.Key: (id: UUID, task: Task<Bool, Never>)
     ] = [:]
-    private var pendingConnectionStableID: String?
+    private(set) var pendingConnectionStableID: String?
     private let tcpReachabilityProbe: GatewayTCPReachabilityProbe
     private let tlsFingerprintProbe: GatewayTLSFingerprintProbeFunction
     let serviceEndpointResolver: GatewayServiceEndpointResolver?
