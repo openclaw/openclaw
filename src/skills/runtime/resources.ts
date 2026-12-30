@@ -2,6 +2,7 @@ import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Value } from "typebox/value";
 import {
   SKILL_LIBRARY_MAX_BUNDLE_BYTES,
@@ -304,6 +305,8 @@ export async function prepareSkillResourceDelivery(
   }
   const deliveredCandidates = [...required, ...discovery];
   const deliverySlots = Math.max(SKILL_RESOURCE_MAX_SKILLS, required.length);
+  const descriptionSchema =
+    SkillResourceDeliverySchema.properties.skills.items.properties.description;
   let manifests: Awaited<ReturnType<typeof readSkillLibrarySelectionManifests>>;
   for (const [index, skill] of deliveredCandidates.entries()) {
     if (skills.length === deliverySlots) {
@@ -412,7 +415,12 @@ export async function prepareSkillResourceDelivery(
           false) ||
         explicitlySelected,
       ...(skill.displayName ? { displayName: skill.displayName } : {}),
-      description: skill.description,
+      description: truncateUtf16Safe(
+        skill.description,
+        "maxLength" in descriptionSchema && typeof descriptionSchema.maxLength === "number"
+          ? descriptionSchema.maxLength
+          : skill.description.length,
+      ),
       revision: bundle.revision,
       files: bundle.files.map(({ path: filePath, bytes, executable }) => {
         const text = isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
@@ -547,8 +555,9 @@ export async function materializeSkillResources(
     }
     scope?.onPhase?.("files-ready");
     assertCurrent();
+    const rewriteMappings = pathMappings.toSorted(([left], [right]) => right.length - left.length);
     const rewritePaths = (text: string) =>
-      pathMappings.reduce(
+      rewriteMappings.reduce(
         (rewritten, [source, target]) => rewritten.replaceAll(source, target),
         text,
       );

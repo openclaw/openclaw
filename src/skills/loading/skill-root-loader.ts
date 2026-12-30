@@ -258,21 +258,29 @@ export function loadSkillRootRecords(
     }
     return record;
   };
+  let configuredRootLoaded = false;
   if (discovered.configuredRootCandidate) {
     const rootRecord = loadCandidate(discovered.configuredRootCandidate);
     if (rootRecord) {
-      return [rootRecord];
+      if (!params.markdownFiles) {
+        return [rootRecord];
+      }
+      loadedSkills.push(rootRecord);
+      configuredRootLoaded = true;
     }
   }
 
   const additionalSkills: LoadedSkillRecord[] = [];
   for (const candidate of discovered.candidates) {
+    if (configuredRootLoaded && !candidate.fileName) {
+      continue;
+    }
     const directSkill =
       unlimitedDirectSkills && path.dirname(candidate.skillDir) === discoveryRoot.path;
     if (
       params.mode !== "audit" &&
       !directSkill &&
-      !discovered.rootIsSkill &&
+      (!discovered.rootIsSkill || candidate.fileName !== undefined) &&
       loadedSkills.length >= maxSkillsLoadedPerSource
     ) {
       if (!remaining) {
@@ -396,7 +404,11 @@ function selectPluginEntries(
   const unresolved = new Set<string>();
   const knownNames = new Map<string, string>();
   for (const file of files) {
-    if (file.published || confirmedLinks?.get(file.dir) === file.sourceOrder) {
+    if (
+      file.published ||
+      (path.basename(file.filePath) === "SKILL.md" &&
+        confirmedLinks?.get(file.dir) === file.sourceOrder)
+    ) {
       file.linkName = path.basename(file.dir);
     }
     if ("entry" in file) {

@@ -110,6 +110,40 @@ async function expectFile(base: string, name: string, content: string, mode?: nu
     expect((await fs.stat(file)).mode & 0o777).toBe(mode);
   }
 }
+it("bounds only transport descriptions while preserving discovery instructions", async () => {
+  const description = `${"x".repeat(1023)}😀 transport-only tail`;
+  const instructions = `---\ndescription: ${description}\n---\nComplete instructions stay intact.\n`;
+  const directory = await writeSkill("verbose", instructions);
+  await writeSkill("brief");
+  const snapshot = await loadSnapshot({ skills: { limits: { maxSkillsInPrompt: 0 } } });
+  expect(snapshot.resolvedSkills).toEqual([]);
+  expect(snapshot.discoverySkills?.find((skill) => skill.name === "verbose")?.description).toBe(
+    description,
+  );
+  const before = structuredClone(snapshot);
+  for (const explicit of [false, true]) {
+    const delivery = (await prepare(snapshot, explicit ? [selected("verbose", directory)] : []))!;
+    expect(delivery.skills.find((skill) => skill.name === "verbose")?.description).toBe(
+      "x".repeat(1023),
+    );
+    expect(delivery.skills.find((skill) => skill.name === "brief")?.description).toBe(
+      "Workspace procedure",
+    );
+    const bundle = prepareSkillBundle(
+      delivery.skills.find((skill) => skill.name === "verbose")!.files,
+    );
+    expect(bundle.files.find((file) => file.path === "SKILL.md")?.bytes).toEqual(
+      Buffer.from(instructions),
+    );
+    if (!explicit) {
+      const worker = await materialize(delivery);
+      const target = worker.snapshot.resolvedSkills.find((skill) => skill.name === "verbose")!;
+      expect(await read(target.filePath)).toBe(instructions);
+    }
+  }
+  expect(snapshot).toEqual(before);
+  expect(await read(path.join(directory, "SKILL.md"))).toBe(instructions);
+});
 
 it("keeps an oversized skill catalog usable with whole instructions and a delivery note", async () => {
   let lastSupport = "";
