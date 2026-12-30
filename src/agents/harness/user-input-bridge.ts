@@ -9,7 +9,6 @@ import type {
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 import type {
   AgentHarnessUserInputAnswers,
-  AgentHarnessUserInputOption,
   AgentHarnessUserInputQuestion,
 } from "./user-input-types.js";
 
@@ -84,21 +83,17 @@ function formatUserInputPrompt(
       lines.push("", "Options:");
     }
     question.options?.forEach((option, optionIndex) => {
-      lines.push(shownOption(option, optionIndex, formatText));
+      lines.push(
+        `${optionIndex + 1}. ${formatText(option.label)}${
+          option.description ? ` - ${formatText(option.description)}` : ""
+        }`,
+      );
     });
     if (question.isOther) {
       lines.push(options.otherLabel ?? "Other: reply with your own answer.");
     }
   });
   return lines.join("\n");
-}
-
-function shownOption(
-  { label, description }: AgentHarnessUserInputOption,
-  index: number,
-  formatText = (text: string) => text,
-): string {
-  return `${index + 1}. ${formatText(label)}${description ? ` - ${formatText(description)}` : ""}`;
 }
 
 function hasNumberedList(question: AgentHarnessUserInputQuestion): boolean {
@@ -149,12 +144,14 @@ function buildAgentHarnessQuestionPresentation(params: {
   const bulleted = options.some(({ label, description }) =>
     [label, description ?? ""].some((text) => /[\r\n]|^\s*\d+[.)]\s/.test(text)),
   );
+  const separator = bulleted ? ": " : " - ";
   const optionGuidance = [
     ...(!bulleted && hasNumberedList(question) ? ["Options:"] : []),
-    ...options.map((option, optionIndex) =>
-      bulleted
-        ? `- ${formatText(option.label)}${option.description ? `: ${formatText(option.description)}` : ""}`
-        : shownOption(option, optionIndex, formatText),
+    ...options.map(
+      (option, optionIndex) =>
+        `${bulleted ? "-" : `${optionIndex + 1}.`} ${formatText(option.label)}${
+          option.description ? `${separator}${formatText(option.description)}` : ""
+        }`,
     ),
     "",
     questionReplyGuidance(params.questions),
@@ -242,7 +239,8 @@ export function buildAgentHarnessQuestionPromptPayload(params: {
 
 function questionReplyGuidance(questions: readonly AgentHarnessUserInputQuestion[]): string {
   if (questions.length !== 1) {
-    return "Reply by number or question id. Use a declared option where choices are fixed.";
+    const labelWord = questionLabelWord(questions);
+    return `${labelWord ? `Start each line with its label, such as "${labelWord} 1:".` : "Reply by number or question id."} Use a declared option where choices are fixed.`;
   }
   const [question] = questions;
   if (!question || (question.options?.length ?? 0) === 0) {
@@ -291,11 +289,11 @@ export function buildPendingQuestionAnswers(
   isAskUser = false,
 ): AgentHarnessUserInputAnswers {
   const readAnswer = isAskUser ? readAskUserAnswer : normalizeAgentHarnessUserInputAnswers;
-  const numbered = readNumberedReply(questions, inputText, readAnswer);
-  return numbered
+  const labeled = readLabeledReply(questions, inputText, readAnswer);
+  return labeled
     ? {
         answers: Object.fromEntries(
-          questions.map(({ id }, index) => [id, { answers: numbered[index] ?? [] }]),
+          questions.map(({ id }, index) => [id, { answers: labeled[index] ?? [] }]),
         ),
       }
     : readUserInputAnswers(questions, inputText, readAnswer);
@@ -357,7 +355,7 @@ function authoredTexts(questions: readonly AgentHarnessUserInputQuestion[]): str
   ]);
 }
 
-function readNumberedReply(
+function readLabeledReply(
   questions: readonly AgentHarnessUserInputQuestion[],
   inputText: string,
   readAnswer: UserInputAnswerReader,
@@ -366,50 +364,21 @@ function readNumberedReply(
   if (!labelWord || questions.length < 2) {
     return undefined;
   }
-  const dotsAuthored =
-    authoredTexts(questions).some((text) => /^\s*\d+\.\s/.test(text)) ||
-    questions.some(({ id, header, question }) =>
-      [id, header, question].some((name) => /^\s*\d+\s*$/.test(name)),
-    );
-  const linePattern = new RegExp(
-    `^(?:${labelWord} (\\d+)[:.]${dotsAuthored ? "" : "|(\\d+)\\.(?=\\s|$)"})\\s*(?<text>.*)$`,
-    "i",
-  );
-  const lines: Array<{ shown: string; target: number; text: string }> = [];
-  for (const shown of inputText.split(/\r?\n/).flatMap((line) => line.trim() || [])) {
-    const match = shown.match(linePattern);
-    if (!match) {
-      return undefined;
-    }
-    lines.push({ shown, target: Number(match[1] ?? match[2]) - 1, text: match.groups?.text ?? "" });
+  const label = new RegExp(`^\\s*${labelWord} (\\d+)[:.]\\s*(.*?)\\s*$`, "i");
+  const bareNumber = /^\s*\d+\.(?:\s|$)/;
+  const lines = inputText.split(/\r?\n/).filter((line) => line.trim());
+  const labels = lines.map((line) => line.match(label));
+  const hasOnlyBareNumbers =
+    lines.every((line) => bareNumber.test(line)) &&
+    !authoredTexts(questions).some((text) => bareNumber.test(text));
+  if (!hasOnlyBareNumbers && !labels.some(Boolean)) {
+    return undefined;
   }
-
-  const texts = questions.map((_question, index) => {
-    const [line, repeated] = lines.filter(({ target }) => target === index);
-    return line && !repeated ? line.text : "";
-  });
-  const isForeign = lines.some(({ shown, target }) => {
-    const question = questions[target];
-    return (
-      !question ||
-      (questions.some((other) => shows(other, shown)) && !shows(question, shown, target))
-    );
-  });
-  const isCopied =
-    questions.every((question, position) => shows(question, lines[position]?.shown)) &&
-    lines.some(({ text }, position) => text !== texts[position]);
+  const isClear = labels.every((match) => match && questions[Number(match[1]) - 1]);
   return questions.map((question, index) => {
-    const text = texts[index];
-    return text && !isForeign && !isCopied ? readAnswer(text, question) : [];
+    const [match, repeated] = labels.filter((entry) => Number(entry?.[1]) === index + 1);
+    return isClear && match?.[2] && !repeated ? readAnswer(match[2], question) : [];
   });
-}
-
-function shows(question: AgentHarnessUserInputQuestion, line?: string, number?: number): boolean {
-  return (question.options ?? []).some((option, index) =>
-    [option, { label: option.label }].some(
-      (shown) => shownOption(shown, number ?? index).trim() === line,
-    ),
-  );
 }
 
 function normalizeAgentHarnessUserInputAnswers(

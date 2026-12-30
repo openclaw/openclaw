@@ -1,4 +1,4 @@
-title: Ask user numbered text reply
+title: Ask user labeled text reply
 
 scenario:
   id: gateway-ask-user-numbered-text-reply
@@ -8,12 +8,12 @@ scenario:
       - agent-runtime.tool-ask-user
     secondary:
       - gateway.chat-apis
-  objective: Verify a plain-text chat reply can answer a multi-question ask_user prompt with numbered lines, and that replies naming only one question keep the prompt open.
+  objective: Verify a plain-text chat reply can answer a multi-question ask_user prompt with labeled lines, and that incomplete or number-only replies keep the prompt open.
   successCriteria:
     - The model calls ask_user once with three questions and the run stays blocked.
-    - A one-line follow-up "1. Production" is rejected as incomplete and the question stays pending.
-    - A follow-up that names question 1 on every line is rejected even though each line is the first option of its position.
-    - Numbered lines for all three questions resolve the question with the declared option values.
+    - A one-line follow-up that labels only question 1 is rejected as incomplete and the question stays pending.
+    - A follow-up whose lines start with only a number is rejected and the question stays pending.
+    - Labeled lines for all three questions, out of order, resolve the question with the declared option values.
     - The waiting run resumes and the model receives those values in the ask_user result.
   docsRefs:
     - docs/tools/ask-user.md
@@ -24,15 +24,15 @@ scenario:
     - extensions/qa-lab/src/providers/mock-openai/mock-openai-tooling.ts
   execution:
     kind: flow
-    summary: Ask three structured questions over chat.send, reject a one-line and a repeated-number follow-up, then resolve them with one numbered follow-up line per question.
+    summary: Ask three structured questions over chat.send, reject a one-line and a number-only follow-up, then resolve them with one labeled follow-up line per question.
     config:
       requiredProviderMode: mock-openai
       promptNeedle: Where should this deploy?
-      incompleteReply: "1. Production"
+      incompleteReply: "Question 1: Production"
       incompleteNotice: "question 'checks' requires an answer"
-      repeatedReply: "1. Staging\n1. Unit\n1. Routine"
-      repeatedNotice: "question 'deploy_target' requires an answer"
-      completeReply: "1. Production\n2. E2E\n3. Urgent"
+      bareReply: "1. Production\n2. E2E\n3. Urgent"
+      bareNotice: "question 'deploy_target' requires an answer"
+      completeReply: "Question 3: Urgent\nQuestion 1: Production\nQuestion 2: E2E"
       expectedAnswers:
         deploy_target: [Production]
         checks: [E2E]
@@ -53,7 +53,7 @@ scenario:
 
 flow:
   steps:
-    - name: rejects replies that name one question, then binds one numbered line per question
+    - name: rejects incomplete and number-only replies, then binds one labeled line per question
       actions:
         - assert:
             expr: "env.providerMode === config.requiredProviderMode && Boolean(env.mock)"
@@ -104,23 +104,23 @@ flow:
             expr: "openQuestion.question.status === 'pending'"
             message:
               expr: "`an incomplete reply must keep the question open: ${JSON.stringify({ incompleteSend, question: openQuestion.question })}`"
-        - set: repeatedSend
+        - set: bareSend
           value:
-            expr: "await env.gateway.call('chat.send', { sessionKey, message: config.repeatedReply, deliver: false, queueMode: 'followup', idempotencyKey: randomUUID() }, { timeoutMs: liveTurnTimeoutMs(env, 30000) })"
-        - set: repeatedWait
+            expr: "await env.gateway.call('chat.send', { sessionKey, message: config.bareReply, deliver: false, queueMode: 'followup', idempotencyKey: randomUUID() }, { timeoutMs: liveTurnTimeoutMs(env, 30000) })"
+        - set: bareWait
           value:
-            expr: "await env.gateway.call('agent.wait', { runId: repeatedSend.runId, timeoutMs: liveTurnTimeoutMs(env, 30000) }, { timeoutMs: liveTurnTimeoutMs(env, 35000) })"
+            expr: "await env.gateway.call('agent.wait', { runId: bareSend.runId, timeoutMs: liveTurnTimeoutMs(env, 30000) }, { timeoutMs: liveTurnTimeoutMs(env, 35000) })"
         - assert:
-            expr: "repeatedWait?.status === 'error' && String(repeatedWait.error ?? '').includes(config.repeatedNotice)"
+            expr: "bareWait?.status === 'error' && String(bareWait.error ?? '').includes(config.bareNotice)"
             message:
-              expr: "`a repeated question number must be rejected: ${JSON.stringify({ repeatedSend, repeatedWait })}`"
+              expr: "`a number-only reply must be rejected: ${JSON.stringify({ bareSend, bareWait })}`"
         - set: stillOpenQuestion
           value:
             expr: "await env.gateway.call('question.get', { id: pendingQuestion.id })"
         - assert:
             expr: "stillOpenQuestion.question.status === 'pending'"
             message:
-              expr: "`a repeated question number must keep the question open: ${JSON.stringify({ repeatedSend, question: stillOpenQuestion.question })}`"
+              expr: "`a number-only reply must keep the question open: ${JSON.stringify({ bareSend, question: stillOpenQuestion.question })}`"
         - set: completeSend
           value:
             expr: "await env.gateway.call('chat.send', { sessionKey, message: config.completeReply, deliver: false, queueMode: 'followup', idempotencyKey: randomUUID() }, { timeoutMs: liveTurnTimeoutMs(env, 30000) })"
@@ -133,7 +133,7 @@ flow:
         - assert:
             expr: "terminalQuestion.question.status === 'answered' && Object.entries(config.expectedAnswers).every(([id, values]) => JSON.stringify(terminalQuestion.question.answers?.answers?.[id]) === JSON.stringify(values))"
             message:
-              expr: "`numbered lines did not bind each question: ${JSON.stringify({ completeSend, waited, question: terminalQuestion.question })}`"
+              expr: "`labeled lines did not bind each question: ${JSON.stringify({ completeSend, waited, question: terminalQuestion.question })}`"
         - set: resumedRequest
           value:
             expr: "(await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).find((request) => String(request.toolOutput ?? '').includes('Deploy:'))"
@@ -141,4 +141,4 @@ flow:
             expr: "waited?.status === 'ok' && config.expectedToolOutputLines.every((line) => String(resumedRequest?.toolOutput ?? '').includes(line))"
             message:
               expr: "`the resumed run did not receive the declared answers: ${JSON.stringify({ waited: waited?.status, toolOutput: String(resumedRequest?.toolOutput ?? '').slice(0, 600) })}`"
-      detailsExpr: "JSON.stringify({ incompleteNotice: incompleteWait.error, repeatedNotice: repeatedWait.error, answers: terminalQuestion.question.answers, waited: waited?.status })"
+      detailsExpr: "JSON.stringify({ incompleteNotice: incompleteWait.error, bareNotice: bareWait.error, answers: terminalQuestion.question.answers, waited: waited?.status })"
