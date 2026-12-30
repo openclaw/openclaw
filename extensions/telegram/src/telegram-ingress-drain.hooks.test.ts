@@ -157,7 +157,7 @@ describe("Telegram ingress before_channel_ingress", () => {
     });
   });
 
-  it("rejects a failing ingress policy without storing the raw update", async () => {
+  it("refuses a failing ingress policy for that update and stores nothing from it", async () => {
     await withQueue(async ({ queue }) => {
       installIngressPolicy(() => {
         throw new Error("PRIVATE_POLICY_SCOPE_SENTINEL");
@@ -167,9 +167,9 @@ describe("Telegram ingress before_channel_ingress", () => {
       monitor.start();
       await monitor.waitForIdle();
       try {
-        await expect(monitor.admit(updatePayload(32).update)).rejects.toThrow(
-          "Channel ingress transform failed",
-        );
+        await expect(monitor.admit(updatePayload(32).update)).resolves.toMatchObject({
+          kind: "refused",
+        });
         expect(await queue.listPending({ limit: "all" })).toEqual([]);
         expect(await queue.listClaims()).toEqual([]);
         expect(dispatch).not.toHaveBeenCalled();
@@ -179,7 +179,7 @@ describe("Telegram ingress before_channel_ingress", () => {
     });
   });
 
-  it("rejects an ingress transform that changes update_id before durable allocation", async () => {
+  it("refuses an ingress transform that changes update_id before durable allocation", async () => {
     await withQueue(async ({ queue }) => {
       installIngressPolicy((input) => {
         const event = (input as { event: Record<string, unknown> }).event;
@@ -187,11 +187,41 @@ describe("Telegram ingress before_channel_ingress", () => {
       });
       const monitor = makeMonitor(queue, vi.fn());
       await withStartedMonitor(monitor, async () => {
-        await expect(monitor.admit(updatePayload(33).update)).rejects.toThrow(
-          "changed event identity or lane",
-        );
+        await expect(monitor.admit(updatePayload(33).update)).resolves.toMatchObject({
+          kind: "refused",
+        });
         expect(await queue.listPending({ limit: "all" })).toEqual([]);
       });
+    });
+  });
+
+  it("keeps admitting the rest of a polling batch when the policy refuses one update", async () => {
+    await withQueue(async ({ queue }) => {
+      const policy = vi.fn((input: unknown) => {
+        const event = (input as { event: { update_id: number } }).event;
+        if (event.update_id === 52) {
+          throw new Error("PRIVATE_POLICY_SCOPE_SENTINEL");
+        }
+        return undefined;
+      });
+      installIngressPolicy(policy);
+      const dispatch = recordDispatch();
+      const monitor = makeMonitor(queue, dispatch);
+      monitor.start();
+      await monitor.waitForIdle();
+      try {
+        const results = await monitor.admitBatch([
+          updatePayload(51).update,
+          updatePayload(52).update,
+          updatePayload(53).update,
+        ]);
+        expect(results.map((result) => result.kind)).toEqual(["durable", "refused", "durable"]);
+        expect(policy).toHaveBeenCalledTimes(3);
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+        await monitor.waitForIdle();
+      } finally {
+        await monitor.stop();
+      }
     });
   });
 

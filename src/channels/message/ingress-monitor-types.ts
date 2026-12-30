@@ -15,6 +15,7 @@ export type ChannelIngressMonitorDeliveryResult = ChannelIngressDrainDispatchRes
 
 export type ChannelIngressMonitorAdmissionResult<TResult> =
   | { readonly kind: "ignored"; readonly queueResult?: undefined }
+  | { readonly kind: "refused"; readonly error: unknown }
   | { readonly kind: "durable"; readonly queueResult: TResult };
 
 type ChannelIngressMonitorInspectionContext =

@@ -61,11 +61,24 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
           results.push({ kind: "ignored" });
           continue;
         }
-        const transformed = await options.prepareAdmission?.(raw, {
-          facts,
-          receivedAt,
-          signal: options.signal,
-        });
+        const transformation = await (async () => {
+          try {
+            const transformed = await options.prepareAdmission?.(raw, {
+              facts,
+              receivedAt,
+              signal: options.signal,
+            });
+            return { kind: "prepared", transformed } as const;
+          } catch (error) {
+            return { kind: "refused", error } as const;
+          }
+        })();
+        if (transformation.kind === "refused") {
+          await options.onAdmissionFailure?.(raw, transformation.error);
+          results.push(transformation);
+          continue;
+        }
+        const { transformed } = transformation;
         const preparedRaw = transformed ? transformed.raw : raw;
         if (transformed) {
           const currentFacts = await options.inspect(preparedRaw);
@@ -75,7 +88,10 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
             currentFacts.eventId !== facts.eventId ||
             currentFacts.laneKey !== facts.laneKey
           ) {
-            throw new Error("Channel ingress transform changed event identity or lane");
+            const error = new Error("Channel ingress transform changed event identity or lane");
+            await options.onAdmissionFailure?.(raw, error);
+            results.push({ kind: "refused", error });
+            continue;
           }
         }
         const body = options.payload.serialize(preparedRaw, { facts, receivedAt });

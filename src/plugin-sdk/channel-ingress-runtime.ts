@@ -129,6 +129,7 @@ type ChannelIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission">
 type StandardRawEventPayload = { version: 1; rawEvent: string };
 type StandardRawEventAdmission<TInspection> =
   | { kind: "invalid"; message: string }
+  | { kind: "refused"; error: unknown }
   | { kind: "durable" | (null extends TInspection ? "ignored" : never) };
 type StandardRawEventIngressOptions<TRaw, TMetadata, TInspection> = Omit<
   CreateChannelIngressMonitorOptions<TRaw, string, StandardRawEventPayload, TMetadata>,
@@ -187,8 +188,8 @@ export function createStandardRawEventIngressMonitor<
       if (!facts) {
         return { kind: "ignored" } as StandardRawEventAdmission<TInspection>;
       }
-      await monitor.admit(raw, { facts });
-      return { kind: "durable" };
+      const result = await monitor.admit(raw, { facts });
+      return result.kind === "refused" ? result : { kind: "durable" };
     },
     start: monitor.start,
     stop: monitor.stop,

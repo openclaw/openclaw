@@ -215,7 +215,7 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
         throw error;
       }
       if (
-        result.kind === "ignored" ||
+        result.kind !== "durable" ||
         !(result.queueResult.kind === "accepted" || result.queueResult.kind === "pending")
       ) {
         uninstallLiveContext();

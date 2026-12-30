@@ -172,6 +172,9 @@ export function createSmsIngressSpool(params: {
       if (admitted.kind === "ignored") {
         throw new Error("SMS webhook admission was unexpectedly ignored.");
       }
+      if (admitted.kind === "refused") {
+        throw admitted.error;
+      }
       return { kind: admitted.queueResult.kind, duplicate: admitted.queueResult.duplicate };
     },
     start: monitor.start,

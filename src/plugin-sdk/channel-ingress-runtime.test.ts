@@ -1,6 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createInboundDebouncer } from "../auto-reply/inbound-debounce.js";
+import { createChannelIngressQueue } from "../channels/message/ingress-queue.js";
+import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import {
+  createStandardRawEventIngressMonitor,
   fanInChannelIngressLifecycles,
   meetsIdentifierAuthentication,
   resolveChannelMessageIngress,
@@ -50,7 +54,41 @@ async function resolve(input: Partial<ResolveChannelMessageIngressParams> = {}) 
   });
 }
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
 describe("plugin-sdk/channel-ingress-runtime", () => {
+  it("reports policy refusal separately from durable receipt", async () => {
+    const error = new Error("policy refused");
+    const monitor = createStandardRawEventIngressMonitor({
+      queue: createChannelIngressQueue<{ version: 1; rawEvent: string }>({
+        channelId: "test",
+        accountId: "a",
+        stateDir: tempDirs.make("openclaw-ingress-admission-"),
+      }),
+      inspect: (id: string) => ({ eventId: id, laneKey: "lane:a" }),
+      prepareAdmission: async (id) => {
+        if (id === "refused") {
+          throw error;
+        }
+      },
+      classifyAdmissionError: () => undefined,
+      payload: {
+        serialize: (id) => id,
+        deserialize: (id) => id,
+        createClaimError: (kind) => new Error(kind),
+      },
+      deliver: vi.fn(),
+    });
+    monitor.start();
+    try {
+      await expect(monitor.receive("refused")).resolves.toEqual({ kind: "refused", error });
+      await expect(monitor.receive("accepted")).resolves.toEqual({ kind: "durable" });
+    } finally {
+      await monitor.stop();
+      closeOpenClawStateDatabaseForTest();
+    }
+  });
+
   it("compares typed identifier claims through the public SDK", () => {
     const minimum: IdentifierAuthentication = "asserted";
     const subject = {

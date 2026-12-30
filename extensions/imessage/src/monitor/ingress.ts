@@ -259,7 +259,7 @@ export function createIMessageDurableIngress(options: {
           raw,
           ...(receiveOpts?.catchup ? { catchup: true } : {}),
         });
-        if (result.queueResult?.kind !== "accepted") {
+        if (result.kind !== "durable" || result.queueResult.kind !== "accepted") {
           discard?.();
         }
       } catch (error) {
