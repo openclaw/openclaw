@@ -112,13 +112,7 @@ describe("Git backup command agent selection", () => {
       commit: "backup-commit",
       tables: [],
     });
-    vi.spyOn(fs, "realpath").mockImplementation(
-      async (value, options?: string | { encoding?: string | null } | null) => {
-        const resolved = path.resolve(String(value));
-        const encoding = typeof options === "string" ? options : options?.encoding;
-        return encoding === "buffer" ? Buffer.from(resolved) : resolved;
-      },
-    );
+    vi.spyOn(fs, "realpath").mockImplementation(async (value) => path.resolve(String(value)));
   });
 
   afterEach(() => {

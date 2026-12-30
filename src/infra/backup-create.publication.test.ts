@@ -245,6 +245,29 @@ describe("backup traversal", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "checks a configured OAuth directory before treating it as covered by state",
+    async () => {
+      await withBackupFixture({}, async (state) => {
+        const excluded = state.statePath("plugin-skills");
+        const alias = state.path("oauth-parent");
+        await state.writeConfig({});
+        await fs.mkdir(excluded, { recursive: true });
+        await fs.mkdir(rawName(excluded));
+        await fs.mkdir(rawName(excluded, "/oauth"));
+        await fs.writeFile(rawName(excluded, "/oauth/sample.json"), "{}");
+        await fs.symlink(rawName(excluded), alias);
+        vi.stubEnv("OPENCLAW_OAUTH_DIR", path.join(alias, "oauth"));
+
+        await expect(createVerifiedBackup(state)).rejects.toThrow(/oauth-parent.*invalid UTF-8/u);
+        await expectAbsent(state.path("backup.tar.gz"));
+        await expect(createVerifiedBackup(state, { onlyConfig: true })).resolves.toMatchObject({
+          verified: true,
+        });
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "refuses a config-only backup that would read the wrong file through a link",
     async () => {
       await withBackupFixture({}, async (state) => {

@@ -238,7 +238,9 @@ async function resolveBackupPlanFromPaths(params: {
   const agentRoots = onlyConfig ? [] : (params.agentRoots ?? []);
   const canonicalStateDir = await canonicalizePathForContainment(stateDir);
   const configSourcePath = await resolveBackupSourcePath(configPath, stateDir);
-  const oauthSourcePath = await canonicalizePathForContainment(oauthDir);
+  const oauthSourcePath = onlyConfig
+    ? path.resolve(oauthDir)
+    : await resolveBackupSourcePath(oauthDir, stateDir);
   const excludedRawPaths: Buffer[] = [];
   const resolveExclusions = async (paths: readonly string[] = []) => {
     const pairs = await Promise.all(
@@ -555,14 +557,20 @@ function resolveManagedSkillSymlinkTargetCandidates(params: {
 
 export const canonicalizePathForContainment = canonicalizeContainmentRoot;
 
+type AgentRootPurpose = "live" | "archive";
+
 export async function resolveBackupAgentRoot(
   config: OpenClawConfig,
   agentId: string,
+  purpose: AgentRootPurpose = "live",
 ): Promise<BackupAgentRoot> {
   const selectedPath = resolveAgentDir(config, agentId);
   const stateDir = resolveStateDir();
   assertNotUpdateCapturePath(selectedPath, stateDir);
-  const sourcePath = await resolveBackupSourcePath(selectedPath, stateDir);
+  const sourcePath =
+    purpose === "archive"
+      ? await resolveBackupSourcePath(selectedPath, stateDir)
+      : await canonicalizePathForContainment(selectedPath);
   return {
     agentId,
     sourcePath,
@@ -570,9 +578,12 @@ export async function resolveBackupAgentRoot(
   };
 }
 
-export async function resolveBackupAgentRoots(config: OpenClawConfig): Promise<BackupAgentRoot[]> {
+export async function resolveBackupAgentRoots(
+  config: OpenClawConfig,
+  purpose: AgentRootPurpose = "live",
+): Promise<BackupAgentRoot[]> {
   return await Promise.all(
-    listAgentIds(config).map((agentId) => resolveBackupAgentRoot(config, agentId)),
+    listAgentIds(config).map((agentId) => resolveBackupAgentRoot(config, agentId, purpose)),
   );
 }
 
@@ -675,7 +686,7 @@ async function resolveBackupPlanFromState(params: {
     configPath,
     oauthDir,
   }).workspaceDirs;
-  const agentRoots = await resolveBackupAgentRoots(discoverySnapshot.config);
+  const agentRoots = await resolveBackupAgentRoots(discoverySnapshot.config, "archive");
   const discoveryInput = {
     config: discoverySnapshot.config,
     env: process.env,

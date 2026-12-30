@@ -627,6 +627,48 @@ describe("backupRestoreCommand", () => {
     });
   });
 
+  it.runIf(process.platform === "linux")(
+    "restores outside a live agent directory whose physical name is not UTF-8",
+    async () => {
+      await withState(async (state) => {
+        const archivePath = state.path("backup.tar.gz");
+        const target = state.path("fresh");
+        await writeArchive({ archivePath });
+        const agentDir = state.path("agent");
+        const physical = Buffer.concat([Buffer.from(state.path("caf")), Buffer.of(0xe9)]);
+        await fs.mkdir(physical);
+        await fs.symlink(physical, agentDir);
+        await state.writeConfig({ agents: { entries: { main: { agentDir } } } });
+
+        await restore(archivePath, target);
+        expect(await fs.readFile(path.join(target, DEFAULT_PAYLOAD_PATH), "utf8")).toBe("{}\n");
+        await expect(restore(archivePath, path.join(agentDir, "stage"))).rejects.toThrow(
+          /outside the live OpenClaw agent directory/u,
+        );
+        expect(await fs.readdir(physical)).toEqual([]);
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the physical parent of a missing live agent directory during restore",
+    async () => {
+      await withState(async (state) => {
+        const parent = state.path("parent");
+        const physical = state.path("physical");
+        await fs.mkdir(physical);
+        await fs.symlink(physical, parent, "dir");
+        const agentDir = path.join(parent, "pending");
+        await state.writeConfig({ agents: { entries: { main: { agentDir } } } });
+
+        await expect(
+          restore(state.path("missing-backup.tar.gz"), path.join(physical, "pending", "stage")),
+        ).rejects.toThrow(/outside the live OpenClaw agent directory/u);
+        await expect(fs.lstat(agentDir)).rejects.toMatchObject({ code: "ENOENT" });
+      });
+    },
+  );
+
   it("keeps restore available when the live config is malformed", async () => {
     await withState(async (state) => {
       const archivePath = state.path("backup.tar.gz");
