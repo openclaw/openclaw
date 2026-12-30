@@ -61,6 +61,17 @@ export function representedArtifactIds(
   return ids;
 }
 
+export function hasMissingAttachmentMedia(
+  message: unknown,
+  normalized: ReturnType<typeof normalizeMessage>,
+): boolean {
+  return (
+    normalized.content.some((item) => item.type === "omitted_media") ||
+    (normalizeRoleForGrouping(normalized.role) === "assistant" &&
+      Boolean(resolveCappedMessageId(message, normalized.role)))
+  );
+}
+
 export function projectTranscriptAttachments(
   source: ReturnType<typeof readChatTranscriptAttachmentSource>,
   options: MessageMediaOptions & { showMessage?: (id: string) => void },
@@ -71,10 +82,7 @@ export function projectTranscriptAttachments(
   let omittedMedia = false;
   for (const row of buildMessageItems(source.messages)) {
     const normalized = normalizeMessage(row.message);
-    omittedMedia ||=
-      normalized.content.some((item) => item.type === "omitted_media") ||
-      (normalizeRoleForGrouping(normalized.role) === "assistant" &&
-        Boolean(resolveCappedMessageId(row.message, normalized.role)));
+    omittedMedia ||= hasMissingAttachmentMedia(row.message, normalized);
     const media = projectMessageMedia(row.message, normalized.content);
     const timestamp = rawMessageTimestamp(row.message) ?? undefined;
     if (media.nextPairingQrExpiresAt !== undefined) {
