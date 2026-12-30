@@ -661,14 +661,13 @@ export async function prepareEmbeddedAttemptHistory(
           // A prewarm may execute no tool, so its lookup guidance comes from the tools its
           // source's policy builds (deferred ones included), as its source's turns rendered it.
           const lookupTools = cacheReadFork ? replayAllowedToolNames : capabilityToolNames;
-          const owner = cacheReadFork ? sourceEntry : sessionEntry;
-          const ownerId = cacheReadFork
+          const owner = cacheReadFork
             ? viewTarget?.sessionKey === sessionKey && viewTarget.agentId === sessionAgentId
-              ? viewTarget.sessionId
+              ? sourceEntry
               : undefined
-            : attempt.sessionId;
+            : sessionEntry;
           const goal =
-            owner && owner.sessionId === ownerId && !automation && attempt.trigger !== "memory"
+            owner && !automation && attempt.trigger !== "memory"
               ? accountSessionGoalUsage(owner, Date.now())
               : undefined;
           return {
