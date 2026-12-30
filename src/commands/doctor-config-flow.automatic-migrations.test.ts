@@ -12,6 +12,7 @@ import { stageBundledPluginSourceRoot } from "../plugins/test-helpers/vitest-plu
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { getFreePort } from "../test-utils/ports.js";
+import { VERSION } from "../version.js";
 import {
   prepareDoctorContext,
   withDoctorConfigMaintenance,
@@ -455,7 +456,7 @@ it("repairs root metadata and preserves the included gateway during ordinary Doc
 
       const saved = await readConfigFileSnapshot();
       expect(saved.parsed).not.toHaveProperty("meta.lastTouchedAt");
-      expect(saved.parsed).toHaveProperty("meta.lastTouchedVersion", "2026.3.31");
+      expect(saved.parsed).toHaveProperty("meta.lastTouchedVersion", VERSION);
       expect(saved.parsed).toHaveProperty("gateway", include);
       expect(saved.valid).toBe(true);
       expect(saved.sourceConfig.gateway).toEqual({ mode: "local" });

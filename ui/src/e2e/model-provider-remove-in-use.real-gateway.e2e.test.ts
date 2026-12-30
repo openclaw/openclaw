@@ -129,6 +129,14 @@ suite.define(() => {
         const form = page.getByRole("dialog", { name: "Add provider" });
         await form.getByRole("textbox", { name: "API key" }).fill("sk-synthetic-remove-in-use");
         await form.getByRole("button", { name: "Save provider", exact: true }).click();
+        // First-provider activation keeps the dialog open so the user can start a chat.
+        const startChat = form.getByRole("button", { name: /^Start a new chat with / });
+        await startChat.waitFor({ timeout: 30_000 });
+        expect(await form.textContent()).toContain("is ready to chat.");
+        await form
+          .locator("openclaw-modal-actions")
+          .getByRole("button", { name: "Close", exact: true })
+          .click();
         await expect.poll(() => form.isVisible(), { timeout: 30_000 }).toBe(false);
 
         const chat = async (message: string) => {

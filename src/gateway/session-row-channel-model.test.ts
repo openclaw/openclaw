@@ -116,7 +116,7 @@ it("keeps the last run's fallback model separate from the mapped selection", asy
   );
 });
 
-it("reports the configured alias without changing route selection or superseding a lock or pick", async () => {
+it("selects and reports the configured channel alias without superseding a lock or pick", async () => {
   await withOpenClawTestState(
     { scenario: "minimal", label: "row-channel-precedence" },
     async (state) => {
@@ -149,7 +149,11 @@ it("reports the configured alias without changing route selection or superseding
         preparedRuntimeOwnership: null,
       };
       const { inputs } = readSessionRowInputs(params);
-      expect(inputs.selectedModel).toMatchObject({ provider: "openai", model: "gpt-5.6-sol" });
+      expect(inputs.selectedModel).toEqual({
+        provider: "openai",
+        model: "gpt-5.6-luna",
+        storedOverrideSource: null,
+      });
       expect(inputs.rowModelIdentity).toEqual({ provider: "openai", model: "gpt-5.6-luna" });
 
       const locked = { ...entry, modelSelectionLocked: true };
