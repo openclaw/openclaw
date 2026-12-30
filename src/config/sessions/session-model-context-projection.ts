@@ -95,14 +95,12 @@ export function projectModelContextEventSql(
     return /* kysely-allow-raw: Serialize once at the model payload boundary. */ sql<string>`(CASE WHEN ${omitCheckpoint} = 1
       THEN ${bounded} #- '{message,providerReplay}' ELSE ${bounded} END)::text`;
   }
-  const paths = MODEL_CONTEXT_PRIVATE_METADATA_KEYS.map((key) => `$.message.__openclaw.${key}`);
-  const projected = jsonRemovePaths(
-    db,
-    event,
-    paths.map((path) => sql.val(path)),
+  const paths = MODEL_CONTEXT_PRIVATE_METADATA_KEYS.map((key) =>
+    sql.val(`$.message.__openclaw.${key}`),
   );
   const modelEvent = /* kysely-allow-raw: tool result details are not model input; other details can be runtime context. */ sql<string>`CASE WHEN ${role} = 'toolResult'
-    THEN ${jsonRemovePaths(db, projected, [sql.lit("$.message.details")])} ELSE ${projected} END`;
+    THEN ${jsonRemovePaths(db, event, [...paths, sql.lit("$.message.details")])}
+    ELSE ${jsonRemovePaths(db, event, paths)} END`;
   const boundedEvent = toolResultOmission
     ? /* kysely-allow-raw: omit only selected result bodies before hydration; durable rows remain unchanged. */ sql<string>`CASE WHEN ${toolResultOmission} IS NOT NULL AND ${role} = 'toolResult'
       THEN ${jsonSetPath(

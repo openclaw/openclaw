@@ -407,6 +407,37 @@ describe("transcript payload storage boundary", () => {
     }
   });
 
+  it("removes tool details and private metadata in one SQLite projection", () => {
+    const database = openNodeSqliteDatabase(":memory:");
+    try {
+      createTable(database);
+      const retained = { role: "toolResult", content: "résumé", providerReplay: { type: "test" } };
+      const message = {
+        ...retained,
+        details: { text: "tool diagnostics" },
+        __openclaw: { upstreamUserText: "original", runId: "run" },
+      };
+      const input = JSON.stringify({ type: "message", message });
+      insert(database, 0, prepareTranscriptPayload(database, input));
+      const query = getNodeSqliteKysely<PayloadDatabase>(database)
+        .selectFrom("transcript_events")
+        .select(projectModelContextEventSql(database, nativeFixtureEvent, sql.lit(0)).as("event"));
+      expect(executeSqliteQueryTakeFirstSync(database, query)?.event).toBe(
+        JSON.stringify({ type: "message", message: { ...retained, __openclaw: { runId: "run" } } }),
+      );
+
+      const removals: unknown[][] = [];
+      database.function("json_remove", { varargs: true }, (value, ...paths) => {
+        removals.push(paths);
+        return value;
+      });
+      executeSqliteQueryTakeFirstSync(database, query);
+      expect(removals).toEqual([["$.message.__openclaw.upstreamUserText", "$.message.details"]]);
+    } finally {
+      database.close();
+    }
+  });
+
   it("measures raw model bytes once unless the row has replay state to remove", () => {
     const database = openNodeSqliteDatabase(":memory:");
     try {
