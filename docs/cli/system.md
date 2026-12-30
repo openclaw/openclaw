@@ -41,7 +41,8 @@ All subcommands accept these flags:
 | `--session-key <sessionKey>` | Target session, such as `agent:ops:main`. Default: the agent's main session. Subagent sessions are rejected. |
 
 The command returns when the Gateway accepts the event. It does not wait for the
-agent to finish. Ordinary system events are not saved across Gateway restarts.
+agent to finish. The agent can answer `NO_REPLY` when the event needs no reply.
+Ordinary system events are not saved across Gateway restarts.
 
 - **`--mode now`** runs the event after any work already in progress. Use this for
   most cases.

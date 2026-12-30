@@ -320,13 +320,13 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenCl
     compareOpenClawVersions(configBeforeRepair.meta?.lastTouchedVersion, "2026.8.1") === -1 &&
     isQQBotMovedToTencent(cfg);
   const entriesBefore = listQQBotConfigEntries(getRecord(configBeforeRepair.channels?.qqbot) ?? {});
-  for (const { entry, path: entryPath } of accounts) {
+  for (const { entry, path: entryPath, aliasSuffix } of accounts) {
     const listed = normalizeLegacyAllowFrom(entry.allowFrom);
     const accessGroups = listed.filter((id) => /^accessgroup:/iu.test(id));
     const people = listed.filter((id) => !accessGroups.includes(id));
     const [first, second] = people;
     if (accessGroups.length > 0 && entry.dmPolicy !== "open" && entry.dmPolicy !== "disabled") {
-      const text = `The bot doesn't answer direct messages from people who are only in an access group, because QQBot 2 doesn't read access groups in ${entryPath}.allowFrom (${accessGroups.join(", ")}). Add the QQ user IDs of the people who should get answers. They can then also use the admin commands, including changing approvals.`;
+      const text = `The bot doesn't answer direct messages from people who are only in an access group, because QQBot 2 doesn't read access groups in ${entryPath}.allowFrom. Move the groups to ${entryPath}.directSenderAllowFrom, written like "accessGroup:name"${entry.dmPolicy === "pairing" ? "." : `, then run openclaw doctor again. It shows what to check before you set ${entryPath}.dmPolicy to "pairing".`}`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
     const extra = people.filter(
@@ -339,9 +339,10 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenCl
     const groups = normalizeLegacyAllowFrom(entry.groupAllowFrom);
     const before = entriesBefore.find((item) => item.path === entryPath)?.entry ?? entry;
     const named = groups.length > 0 ? groups : normalizeLegacyAllowFrom(before.allowFrom);
+    const groupPolicy = entry.groupPolicy ?? (groups.length > 0 ? "allowlist" : "open");
     if (
       olderConfig &&
-      (entry.groupPolicy ?? "open") === "open" &&
+      groupPolicy === "open" &&
       !Object.hasOwn(entry, "groupSenderAllowFrom") &&
       !named.includes("*") &&
       named.some((id) => id !== APPROVALS_DISABLED_SENTINEL)
@@ -350,23 +351,28 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenCl
       note(sanitizeDoctorNote(text), "QQBot");
     }
     if (
-      olderConfig &&
-      entry.groupPolicy === "allowlist" &&
-      groups.some((id) => id !== "*" && !people.includes(id))
+      groupPolicy === "allowlist" &&
+      groups.length > 0 &&
+      !groups.includes("*") &&
+      (olderConfig || groups.every((id) => people.includes(id)))
     ) {
-      const text = `QQBot 2 reads the IDs in ${entryPath}.groupAllowFrom as groups, not people. If you restored this config from before QQBot 2, move them to ${entryPath}.groupSenderAllowFrom, then remove groupAllowFrom and groupPolicy there. Otherwise the bot doesn't answer these people in groups.`;
+      const text = `QQBot 2 reads the IDs in ${entryPath}.groupAllowFrom as groups, not people. If they are people, for example in a config from before QQBot 2, move them to ${entryPath}.groupSenderAllowFrom, then remove groupAllowFrom and groupPolicy there. Otherwise the bot doesn't answer these people in groups.`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
     if (
-      entry.groupPolicy === "allowlist" &&
-      !(groups.length === 0 && installedQQBotTreatsEmptyListAsEveryone(cfg)) &&
-      groups.every((id) => id !== "*" && people.includes(id))
+      groupPolicy === "allowlist" &&
+      groups.length === 0 &&
+      !installedQQBotTreatsEmptyListAsEveryone(cfg)
     ) {
-      const text = `The bot answers in no group, because ${entryPath}.groupAllowFrom doesn't name one. QQBot 2 expects group OpenIDs there, not people. To allow a group, add its group OpenID. Everyone in that group can then use the bot, unless ${entryPath}.groupSenderAllowFrom is set; then only the people listed there can. To keep groups off, set ${entryPath}.groupPolicy to "disabled".`;
+      const text = `The bot answers in no group, because ${entryPath}.groupAllowFrom doesn't name one. To let only certain people use it in groups, list them in ${entryPath}.groupSenderAllowFrom and remove ${entryPath}.groupPolicy. To let everyone in one group use it, add that group's OpenID to groupAllowFrom instead and leave out groupSenderAllowFrom. To keep groups off, set ${entryPath}.groupPolicy to "disabled".`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
     const locked = first === APPROVALS_DISABLED_SENTINEL && !second;
-    if (locked && (entry.dmPolicy ?? "allowlist") === "allowlist") {
+    const waiting = [entry.directSenderAllowFrom ?? []].flat().map(String).join(", ");
+    if (waiting && (entry.dmPolicy ?? "allowlist") === "allowlist") {
+      const text = `These people can't message the bot directly: ${waiting}. They're in ${entryPath}.directSenderAllowFrom, which only works with ${entryPath}.dmPolicy "pairing". People paired earlier could then message the bot too, so check them first: 1. In any chat where you are an owner, send "/allowlist list dm channel=qqbot account=${aliasSuffix ?? "default"}". 2. To remove someone listed there as paired, set commands.config to true and send "/allowlist remove dm store <ID> channel=qqbot account=${aliasSuffix ?? "default"}". 3. Take anyone who shouldn't have access off directSenderAllowFrom, then set dmPolicy to "pairing".`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    } else if (locked && (entry.dmPolicy ?? "allowlist") === "allowlist") {
       const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers.${operators && !moved ? ` Doctor removes them again if commands.allowFrom doesn't name them for QQBot. If they're missing there, add them to commands.allowFrom.qqbot; if that list doesn't exist yet, first copy the entries of commands.allowFrom["*"] into it.` : ""} They can then also use the admin commands, including changing approvals.`;
       note(sanitizeDoctorNote(text), "QQBot");
     }

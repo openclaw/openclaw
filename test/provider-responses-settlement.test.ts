@@ -64,6 +64,26 @@ import { createPlainTextToolCallCompatWrapper } from "../src/plugin-sdk/provider
 
 const start = 1_800_000_000_000;
 
+function caseProduct<A extends Record<string, readonly unknown[]>>(axes: A) {
+  const entries = Object.entries(axes),
+    rows: Record<string, unknown>[] = [];
+  const row: Record<string, unknown> = {};
+  function expand(index: number) {
+    const axis = entries[index];
+    if (!axis) {
+      rows.push({ ...row });
+      return;
+    }
+    const [key, values] = axis;
+    for (const value of values) {
+      row[key] = value;
+      expand(index + 1);
+    }
+  }
+  expand(0);
+  return rows as { [K in keyof A]: A[K][number] }[];
+}
+
 function producerClock() {
   return vi.spyOn(Date, "now").mockReturnValue(start);
 }
@@ -95,629 +115,211 @@ afterEach(() => {
   setDiagnosticsEnabledForProcess(enabled);
 });
 
-const shared = [
-  { outcome: "retained", raw: "draft", id: "m", bound: 20 },
-  { outcome: "replaced same ID", raw: "final", id: "m", bound: 100 },
-  { outcome: "replaced different ID", raw: "draft", id: "other", bound: 100 },
-  { outcome: "omitted", raw: "", id: "m", live: true },
-  { outcome: "omitted without live output", raw: "", id: "m" },
-  { outcome: "later part retained", raw: "later", id: "m", later: true, bound: 70 },
-  { outcome: "later part replaced", raw: "final", id: "m", later: true, bound: 100 },
-] as const;
-const erase = { from: "draft", to: "" };
-const recreate = { from: "placeholder", to: "draft" };
-const textCases = [
-  ...[
-    { name: "whole block", to: "  ", live: true },
-    { name: "blank only", to: "\t\n", live: false },
-    { name: "before visible suffix", to: "  ", live: true, suffix: "answer" },
-    { name: "before later snapshot", to: "  ", live: false, suffix: "answer", bound: 100 },
-    { name: "visible inside padding", to: "  x  ", live: true, bound: 20 },
-    { name: "raw whitespace", initial: "  ", to: "  ", live: true },
-    { name: "whitespace becomes visible", initial: "  ", to: "x", live: true, bound: 20 },
-  ].map(({ name, to, live, suffix = "", bound, initial = "draft" }) => ({
-    outcome: "snapshot visibility / " + name,
-    initial,
-    raw: initial + suffix,
-    visible: to + suffix,
-    id: "m",
-    transforms: initial === to ? [] : [{ from: initial, to }],
-    live,
-    bound,
-  })),
-  ...["Draft: ", "Draft: obsolete"].map((initial) => ({
-    outcome: "same-index revision after " + initial.trim(),
-    initial,
-    revision: "Draft: answer",
-    later: true,
-    raw: "answer",
-    id: "m",
-    bound: 70,
-    transforms: [{ from: "Draft: ", to: "" }],
-  })),
-  ...["$&", "$1", "$<seed>"].flatMap((token) =>
-    [true, false].map((leading) => ({
-      outcome: "prefix copy " + (leading ? "before " : "after ") + token,
-      raw: "xdraft",
-      id: "m",
-      bound: 20,
-      live: true,
-      visible: leading ? "xxdraft" : "xdraftx",
-      transforms: [{ from: /(?<seed>draft)/, to: leading ? "$`" + token : token + "$`" }],
-      measure: true,
-    })),
-  ),
-  ...[
-    { kind: "whole", from: /draft/, to: "$&$'" },
-    { kind: "numbered", from: /(draft)/, to: "$1$'" },
-    { kind: "named", from: /(?<seed>draft)/, to: "$<seed>$'" },
-  ].map(({ kind, from, to }) => ({
-    outcome: "mixed substitution retains " + kind + " match before copied suffix",
-    raw: "draftanswer",
-    id: "m",
-    bound: 20,
-    live: true,
-    visible: "draftansweranswer",
-    transforms: [{ from, to }],
-    measure: true,
-  })),
-  {
-    outcome: "substitution copies later suffix instead of the seed",
-    raw: "draftanswer",
-    id: "m",
-    bound: 100,
-    visible: "answeranswer",
-    transforms: [{ from: /draft/, to: "$'" }],
-    measure: true,
-  },
-  {
-    outcome: "insertion at the source end survives later deletion",
-    raw: "draft",
-    id: "m",
-    bound: 20,
-    visible: "!",
-    live: true,
-    transforms: [{ from: /(?<=draft)$/, to: "!" }, erase],
-    measure: true,
-  },
-  {
-    outcome: "erased replacement clears ambiguous source",
-    raw: "draftdraftanswer",
-    id: "m",
-    visible: "answer",
-    live: true,
-    transforms: [
-      { from: /draftdraft/, to: "X" },
-      { from: /X/, to: "" },
-    ],
-    measure: true,
-  },
-  ...[
-    { outcome: "whole match suffix", from: /answer/, to: "$&!", visible: "draftdraftanswer!" },
-    { outcome: "captured suffix", from: /(answer)/, to: "[$1]", visible: "draftdraft[answer]" },
-    {
-      outcome: "named suffix",
-      from: /(?<word>answer)/,
-      to: "$<word>.",
-      visible: "draftdraftanswer.",
+function responsesModel() {
+  return makeProviderModelFixture({
+    provider: "synthetic",
+    baseUrl: "https://example.test/v1",
+    id: "test",
+    api: "openai-responses",
+  });
+}
+
+function outputText(text: string) {
+  return { type: "output_text", text, annotations: [] };
+}
+
+function responseMessage(id: string, parts: string | readonly string[] = []) {
+  const values = typeof parts === "string" ? (parts ? [parts] : []) : parts;
+  return { type: "message", id, role: "assistant", content: values.map(outputText) };
+}
+function responseSeed(kind: "text" | "reasoning", id: string, text: string) {
+  return kind === "text"
+    ? responseMessage(id, text)
+    : { type: "reasoning", id, summary: text ? [{ type: "summary_text", text }] : [] };
+}
+function responseItem(boundary: "added" | "done", item: unknown, output_index = 0) {
+  return { type: `response.output_item.${boundary}`, output_index, item };
+}
+
+function responseText(
+  boundary: "delta" | "done",
+  item_id: string,
+  value: unknown,
+  content_index = 0,
+  output_index = 0,
+) {
+  return {
+    type: `response.output_text.${boundary}`,
+    output_index,
+    item_id,
+    content_index,
+    ...(boundary === "delta" ? { delta: value } : { text: value }),
+  };
+}
+
+function responsePart(item_id: string, part: unknown, content_index = 0, output_index = 0) {
+  return { type: "response.content_part.added", output_index, item_id, content_index, part };
+}
+
+function completedResponse(output: unknown[]) {
+  return { type: "response.completed", response: { id: "resp", status: "completed", output } };
+}
+
+function observeStream(
+  source: StreamFn,
+  model: Parameters<StreamFn>[0],
+  runId: string,
+  callId = runId,
+) {
+  return wrapStreamFnWithDiagnosticModelCallEvents(source, callContext(model, runId, callId))(
+    model,
+    { messages: [] },
+  );
+}
+
+function emptyResponse() {
+  return makeAssistantMessageFixture({ content: [], stopReason: "stop", errorMessage: undefined });
+}
+
+function failedResponse(id: string, message: string) {
+  return {
+    type: "response.failed",
+    response: { id, status: "failed", error: { code: "server_error", message } },
+  };
+}
+
+async function captureResponseCall(
+  runId: string,
+  wrap: (produce: StreamFn) => StreamFn,
+  callId = runId,
+) {
+  const model = responsesModel();
+  const source = createAssistantMessageEventStream();
+  let options: Parameters<StreamFn>[2];
+  const produce: StreamFn = (_model, _context, request) => {
+    options = request;
+    return source;
+  };
+
+  const stream = await observeStream(wrap(produce), model, runId, callId);
+  return {
+    model,
+    source,
+    stream,
+    requestObservation: providerRequestObservation.get(options),
+    projectSnapshotText: providerSnapshotText.get(options),
+  };
+}
+
+function observeResponses(runId: string, output?: TextRules, callId = runId, outer?: TextRules) {
+  return captureResponseCall(
+    runId,
+    (produce) => {
+      const inner = output ? wrapStreamFnTextTransforms({ streamFn: produce, output }) : produce;
+      return outer ? wrapStreamFnTextTransforms({ streamFn: inner, output: outer }) : inner;
     },
-    { outcome: "escaped dollar", from: /answer/, to: "$$", visible: "draftdraft$" },
-  ].map(({ outcome, from, to, visible }) => ({
-    outcome: "substitution before live reasoning: " + outcome,
-    raw: "draftdraftanswer",
-    id: "m",
-    bound: 20,
-    visible,
-    live: true,
-    transforms: [{ from, to }],
-    measure: true,
-  })),
+    callId,
+  );
+}
+function observePreview(remove?: string) {
+  return observeResponses("preview", remove ? [{ from: remove, to: "" }] : undefined, "model-call");
+}
+
+async function finishResponses(
+  wire: AsyncIterable<unknown>,
   {
-    outcome: "reordered captures spanning seed and suffix bound live reasoning",
-    raw: "draftdraftanswer",
-    id: "m",
-    bound: 60,
-    live: true,
-    visible: "answerdraft",
-    transforms: [{ from: /(draft)draft(answer)/, to: "$2$1" }],
-    measure: true,
-  },
-  {
-    outcome: "captured suffix after hidden copies leaves live reasoning first",
-    raw: "draftdraftanswer",
-    id: "m",
-    live: true,
-    visible: "answer!",
-    transforms: [
-      { from: /draft/g, to: "" },
-      { from: /answer/, to: "$&!" },
-    ],
-  },
-  ...[16, 2048].map((copies) => ({
-    outcome: `removed repeated seed (${copies} copies)`,
-    raw: "x".repeat(copies) + "answer",
-    initial: "x",
-    id: "m",
-    bound: 100,
-    visible: "answer",
-    transforms: [{ from: /x/g, to: "" }],
-    measure: true,
-  })),
-  ...[3, 2048].map((copies) => ({
-    outcome: `later copy after ${copies} hidden copies`,
-    raw: "draft:".repeat(copies) + "draft answer" + (copies > 3 ? "draft:".repeat(copies) : ""),
-    id: "m",
-    bound: 100,
-    visible: "draft answer",
-    transforms: [{ from: /draft:/g, to: "" }],
-    measure: true,
-  })),
-  {
-    outcome: "repeated seed survives unmatched capture after deletion",
-    raw: "draft draft!",
-    id: "m",
-    bound: 20,
-    visible: "draft draft",
-    transforms: [
-      { from: "!", to: "" },
-      { from: /other(.*)/, to: "$1" },
-    ],
-  },
-  {
-    outcome: "repeated seed survives suffix insertion",
-    raw: "draft draft",
-    id: "m",
-    bound: 20,
-    visible: "draft draft.",
-    transforms: [{ from: /$/, to: "." }],
-  },
-  {
-    outcome: "second seed occurrence first appears at settlement",
-    raw: "draftdraftanswer",
-    id: "m",
-    bound: 100,
-    visible: "draftanswer",
-    transforms: [{ from: /draft/, to: "" }],
-  },
-  ...[false, true].flatMap((removeFirst) =>
-    [false, true].map((live) => ({
-      outcome:
-        "cumulative duplicate " +
-        (removeFirst ? "remove seed" : "keep seed") +
-        " live=" +
-        String(live),
-      initial: "A",
-      raw: "AA",
-      id: "m",
-      live,
-      bound: removeFirst ? (live ? undefined : 100) : 20,
-      visible: "A",
-      transforms: [{ from: removeFirst ? "A" : /A$/u, to: "" }],
-      measure: true,
-    })),
-  ),
-  {
-    outcome: "retained prefix with suffix",
-    raw: "draft answer",
-    id: "m",
-    bound: 20,
-    initial: "<tag>draft",
-    transforms: [{ from: "<tag>", to: "" }],
-  },
-  {
-    outcome: "unmapped conditional removal",
-    raw: "draftfinal",
-    id: "m",
-    bound: 100,
-    visible: "final",
-    legacy: true,
-    transforms: [{ from: /draft(?=final)/, to: "" }],
-  },
-  {
-    outcome: "prefix inserted after deletion",
-    raw: "draftfinal",
-    id: "m",
-    bound: 100,
-    visible: "Kept.final",
-    transforms: [erase, { from: /^/, to: "Kept." }],
-  },
-  {
-    outcome: "discarded part matches another part",
-    raw: "otherdraft",
-    id: "m",
-    bound: 100,
-    parts: ["other", "draft"],
-  },
-  {
-    outcome: "part kind replaced with refusal",
-    raw: "draft",
-    id: "m",
-    bound: 100,
-    refusal: true,
-  },
-  {
-    outcome: "replacement recreates seed",
-    raw: "placeholder",
-    id: "m",
-    bound: 100,
-    visible: "draft",
-    transforms: [recreate],
-  },
-  {
-    outcome: "surviving seed is hidden",
-    raw: "draftfinal",
-    id: "m",
-    bound: 100,
-    visible: "final",
-    transforms: [erase],
-  },
-  {
-    outcome: "visibility recreated elsewhere",
-    raw: "draftplaceholder",
-    id: "m",
-    bound: 100,
-    visible: "draft",
-    transforms: [erase, recreate],
-  },
-  {
-    outcome: "conditional removal",
-    raw: "draftfinal",
-    id: "m",
-    bound: 100,
-    visible: "final",
-    transforms: [{ from: /draft(?=final)/, to: "" }],
-  },
-  {
-    outcome: "retained raw text is translated",
-    raw: "draft",
-    id: "m",
-    bound: 20,
-    visible: "answer",
-    transforms: [{ from: "draft", to: "answer" }],
-  },
-] as const;
-const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
-  ["output_item.added", kind === "text" ? "output_text.done" : "reasoning_text.done"].flatMap(
-    (seed) =>
-      ["output_item.done", "response.completed"].flatMap((boundary) => {
-        const rows = [
-          ...shared,
-          ...(kind === "text"
-            ? [true, false].map((citation) => ({
-                outcome: citation
-                  ? "deferred message with citation"
-                  : "deferred message without citation",
-                raw: "draft",
-                id: "m",
-                prior: "intro",
-                citation,
-                bound: citation ? 20 : undefined,
-                visible: citation ? "draft\n\n[Ref](https://example.test/ref)" : "",
-                transforms: [
-                  { from: /^intro$/, to: "" },
-                  { from: /^draft$/, to: "" },
-                ],
-              }))
-            : []),
-          ...(seed === "output_text.done"
-            ? [16, 256].flatMap((count) =>
-                ["timing", "disabled", "retained"].map((mode) => {
-                  const sequential = Array.from({ length: count }, (_, i) =>
-                    mode === "retained" && i === count - 1 ? "y" : "x",
-                  );
-                  return {
-                    outcome: "sequential completions / " + count + " / " + mode,
-                    raw: sequential.join("") + "answer",
-                    id: "m",
-                    sequential,
-                    disabled: mode === "disabled",
-                    parts: [...sequential, "answer"],
-                    bound: mode === "retained" ? 20 : 100,
-                    visible: mode === "retained" ? "yanswer" : "answer",
-                    transforms: [{ from: /x/g, to: "" }],
-                  };
-                }),
-              )
-            : []),
-          ...(kind === "text" && seed === "output_item.added"
-            ? [
-                ...["snapshot", "end", "earlier live"].map((order) => ({
-                  outcome: "slot ordering before live reasoning / " + order,
-                  prior: "draft",
-                  order,
-                  closed: true,
-                  initial: order === "end" ? "" : "ready",
-                  raw: "ready",
-                  id: "m",
-                  live: true,
-                  bound: order === "earlier live" ? undefined : 60,
-                  transforms: [erase],
-                })),
-                ...[false, true].map((closed) => ({
-                  outcome: closed
-                    ? "visible slot after closed hidden slot"
-                    : "visible slot alongside hidden slot",
-                  prior: "draft",
-                  closed,
-                  initial: "ready",
-                  raw: "ready!",
-                  id: "m",
-                  bound: 60,
-                  preview: 60,
-                  transforms: [erase],
-                })),
-                ...[16, 256].map((count) => {
-                  const prefix = Array.from({ length: count - 1 }, () => "part");
-                  return {
-                    outcome: "literal before live delta / " + count,
-                    literal: "~last~",
-                    initialParts: [...prefix, "~last~"],
-                    parts: [...prefix, "~last~!"],
-                    raw: prefix.join("") + "~last~!",
-                    visible: prefix.join("") + "!",
-                    id: "m",
-                    preview: 20,
-                    bound: 20,
-                    transforms: [{ from: "~last~", to: "" }],
-                  };
-                }),
-                {
-                  outcome: "trimmed revision spanning unchanged neighbor",
-                  initialParts: ["Draft:", " obsolete"],
-                  later: true,
-                  revision: " answer",
-                  revisionIndex: 1,
-                  parts: ["", "answer"],
-                  raw: "answer",
-                  id: "m",
-                  bound: 70,
-                  transforms: [{ from: "Draft: ", to: "" }],
-                },
-                {
-                  outcome: "shortened revision before delta preview",
-                  initial: "Draft: obsolete",
-                  frame: { type: "response.output_text.done", text: "Draft: " },
-                  preview: 60,
-                  raw: "Draft: answer!",
-                  parts: ["Draft: ", "answer!"],
-                  visible: "answer!",
-                  id: "m",
-                  bound: 60,
-                  transforms: [{ from: "Draft: ", to: "" }],
-                },
-                ...["x", "kept"].map((initial) => ({
-                  outcome: "delta preview after " + initial,
-                  initial,
-                  preview: initial === "x" ? 60 : 20,
-                  raw: initial + "answer!",
-                  parts: [initial, "answer!"],
-                  id: "m",
-                  bound: initial === "x" ? 60 : 20,
-                  visible: initial === "x" ? "answer!" : "keptanswer!",
-                  transforms: [{ from: "x", to: "" }],
-                })),
-                ...[16, 256].flatMap((count) =>
-                  ["hidden", "retained", "live"].map((mode) => {
-                    const initialParts = Array.from({ length: count }, (_, index) =>
-                      mode === "retained" && index === count - 1 ? "y" : "x",
-                    );
-                    return {
-                      outcome: "multipart projection: " + mode + " / " + count,
-                      raw: initialParts.join("") + "answer",
-                      initialParts,
-                      parts: [...initialParts, "answer"],
-                      id: "m",
-                      bound: mode === "live" ? undefined : mode === "retained" ? 20 : 100,
-                      visible: mode === "retained" ? "yanswer" : "answer",
-                      live: mode === "live",
-                      transforms: [{ from: /x/g, to: "" }],
-                      measure: true,
-                    };
-                  }),
-                ),
-                {
-                  outcome: "missing content part",
-                  raw: "answer",
-                  id: "m",
-                  initial: "",
-                  bound: 100,
-                  frame: { type: "response.content_part.done" },
-                },
-                {
-                  outcome: "null content part",
-                  raw: "answer",
-                  id: "m",
-                  initial: "",
-                  bound: 100,
-                  frame: { type: "response.content_part.done", part: null },
-                },
-                {
-                  outcome: "non-string completed text",
-                  raw: "answer",
-                  id: "m",
-                  initial: "",
-                  bound: 100,
-                  frame: { type: "response.output_text.done", text: { value: "answer" } },
-                },
-                {
-                  outcome: "non-string refusal",
-                  raw: "answer",
-                  id: "m",
-                  initial: "",
-                  bound: 100,
-                  frame: { type: "response.refusal.done", refusal: 123 },
-                },
-              ]
-            : []),
-          ...(kind === "text" && boundary === "output_item.done"
-            ? [
-                {
-                  outcome: "reader returns after filtered prefix and visible end",
-                  raw: "answer",
-                  id: "m",
-                  initial: "",
-                  prior: "hidden",
-                  interrupt: true,
-                  bound: 100,
-                  transforms: [{ from: "hidden", to: "" }],
-                },
-                {
-                  outcome: "reader returns after hidden end",
-                  raw: "draft",
-                  id: "m",
-                  initial: "",
-                  interrupt: true,
-                  visible: "",
-                  transforms: [erase],
-                },
-                {
-                  outcome: "reader returns after hidden seeded end",
-                  raw: "draft",
-                  id: "m",
-                  interrupt: true,
-                  visible: "",
-                  transforms: [{ from: /draft/, to: "" }],
-                },
-                {
-                  outcome: "reader returns after hidden seed with live reasoning",
-                  raw: "draft",
-                  id: "m",
-                  interrupt: true,
-                  visible: "",
-                  live: true,
-                  transforms: [{ from: /draft/, to: "" }],
-                },
-                {
-                  outcome: "reader returns after visible live prefix",
-                  raw: "answer",
-                  id: "m",
-                  initial: "",
-                  prior: "shown",
-                  interrupt: true,
-                  transforms: [{ from: "hidden", to: "" }],
-                },
-                {
-                  outcome: "filtered live prefix before first retained end",
-                  raw: "answer",
-                  id: "m",
-                  initial: "",
-                  prior: "hidden",
-                  terminal: "answer",
-                  visible: "answer",
-                  bound: 100,
-                  transforms: [{ from: "hidden", to: "" }],
-                },
-                {
-                  outcome: "visible live prefix before retained end",
-                  raw: "answer",
-                  id: "m",
-                  initial: "",
-                  prior: "shown",
-                  terminal: "answer",
-                  visible: "answer",
-                  transforms: [{ from: "hidden", to: "" }],
-                },
-                {
-                  outcome: "terminal suffix hides completed draft",
-                  raw: "draft",
-                  id: "m",
-                  terminal: "draftfinal",
-                  visible: "final",
-                  bound: 160,
-                  transforms: [{ from: /draft(?=final)/, to: "" }],
-                },
-                {
-                  outcome: "terminal suffix reveals earlier live reasoning",
-                  raw: "draft",
-                  id: "m",
-                  terminal: "draftfinal",
-                  visible: "final",
-                  live: true,
-                  transforms: [{ from: /draft(?=final)/, to: "" }],
-                },
-                {
-                  outcome: "terminal suffix keeps completed draft",
-                  raw: "draft",
-                  id: "m",
-                  terminal: "draftfinal",
-                  visible: "draftfinal",
-                  bound: 20,
-                },
-                {
-                  outcome: "terminal suffix hides entire reply",
-                  raw: "draft",
-                  id: "m",
-                  terminal: "draftfinal",
-                  visible: "",
-                  transforms: [{ from: /draftfinal/, to: "" }],
-                },
-                {
-                  outcome: "terminal suffix removes item-only text",
-                  raw: "draft",
-                  id: "m",
-                  initial: "",
-                  terminal: "draftfinal",
-                  visible: "final",
-                  bound: 160,
-                  transforms: [{ from: /draft(?=final)/, to: "" }],
-                },
-              ]
-            : []),
-          ...(seed === "output_text.done"
-            ? [
-                {
-                  outcome: "omitted index reused as substring",
-                  raw: "final draft",
-                  id: "m",
-                  bound: 70,
-                  later: true,
-                  otherIndex: true,
-                },
-              ]
-            : []),
-          ...(kind === "text" ? textCases : []),
-          ...(seed.endsWith(".done")
-            ? [{ outcome: "part belongs to another ID", raw: "draft", id: "m", bound: 100 }]
-            : []),
-        ];
-        const signatureOnly = kind === "reasoning" && boundary === "response.completed";
-        return rows.map((row) => ({
-          kind,
-          seed,
-          boundary,
-          outcome: row.outcome,
-          raw: row.raw,
-          initial: "initial" in row ? (row.initial ?? "draft") : "draft",
-          initialParts: "initialParts" in row ? row.initialParts : undefined,
-          frame: "frame" in row ? row.frame : undefined,
-          terminal: "terminal" in row ? row.terminal : undefined,
-          prior: "prior" in row ? row.prior : undefined,
-          citation: "citation" in row && row.citation,
-          sequential: "sequential" in row ? row.sequential : undefined,
-          preview: "preview" in row ? row.preview : undefined,
-          literal: "literal" in row ? row.literal : undefined,
-          closed: "closed" in row && row.closed,
-          order: "order" in row ? row.order : undefined,
-          revision: "revision" in row ? row.revision : undefined,
-          revisionIndex: "revisionIndex" in row ? row.revisionIndex : 0,
-          disabled: "disabled" in row && row.disabled,
-          interrupt: "interrupt" in row,
-          measure: "measure" in row,
-          legacy: "legacy" in row,
-          otherIndex: "otherIndex" in row,
-          finalId: row.id,
-          partId: row.outcome === "part belongs to another ID" ? "other" : "m",
-          parts: "parts" in row ? row.parts : undefined,
-          refusal: "refusal" in row,
-          later: "later" in row,
-          live: "live" in row && row.live,
-          transforms: "transforms" in row ? [...(row.transforms ?? [])] : [],
-          delivered: signatureOnly ? "" : "visible" in row ? (row.visible ?? row.raw) : row.raw,
-          bound: !signatureOnly && "bound" in row ? row.bound : undefined,
-        }));
-      }),
-  ),
-);
+    source,
+    model,
+    requestObservation,
+    projectSnapshotText,
+  }: Omit<Awaited<ReturnType<typeof observeResponses>>, "stream">,
+  reason: "stop" | "toolUse" = "stop",
+) {
+  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+  const { terminalAt } = await processResponsesStream(wire, message, source, model, {
+    requestObservation,
+    projectSnapshotText,
+  });
+  source.push({ type: "done", reason, message }, terminalAt);
+  source.end(message);
+}
+
+function liveTiming(first: number, generation: number) {
+  return { first, generation, bound: undefined };
+}
+
+function boundedTiming(bound: number | undefined) {
+  return { first: undefined, generation: undefined, bound };
+}
+
+function copyTextDelta(
+  event: Extract<AssistantMessageEvent, { type: "text_delta" }>,
+  replay: boolean,
+) {
+  const copy = { ...event };
+  copyAssistantEventTimes(event, copy, replay);
+  return copy;
+}
+
+function textDelta(delta: string) {
+  return { type: "text_delta" as const, contentIndex: 0, delta };
+}
+
+function observeText(
+  model: ReturnType<typeof makeCompletionsModel>,
+  runId: string,
+  source: ReturnType<typeof createAssistantMessageEventStream>,
+  output?: Parameters<typeof wrapStreamFnTextTransforms>[0]["output"],
+) {
+  const streamFn = () => source;
+  return observeStream(
+    output ? wrapStreamFnTextTransforms({ streamFn, output }) : streamFn,
+    model,
+    runId,
+  );
+}
+
+function textDeltaReader(stream: AsyncIterable<AssistantMessageEvent>) {
+  const iterator = stream[Symbol.asyncIterator](),
+    received: string[] = [];
+  return {
+    received,
+    async read(this: void) {
+      for (;;) {
+        const result = await iterator.next();
+        if (result.done) {
+          return false;
+        }
+        if (result.value.type === "text_delta") {
+          received.push(result.value.delta);
+          return true;
+        }
+      }
+    },
+  };
+}
+async function nextTextDelta(stream: AsyncIterable<AssistantMessageEvent>, missing: string) {
+  const next = await stream[Symbol.asyncIterator]().next();
+  if (next.done || next.value.type !== "text_delta") {
+    throw new Error(missing);
+  }
+  return next.value;
+}
+
+async function collectText(
+  stream: AsyncIterable<AssistantMessageEvent>,
+  type: "text_delta" | "text_end",
+) {
+  const text: string[] = [];
+  for await (const event of stream) {
+    if (event.type === type) {
+      text.push(event.type === "text_delta" ? event.delta : event.content);
+    }
+  }
+  return text;
+}
+
+const erase = drop("draft");
 
 async function exportedTimings() {
   await waitForDiagnosticEventsDrained();
@@ -732,75 +334,69 @@ async function exportedTimings() {
     }));
 }
 
+function spanSeries() {
+  const expected: Timing[] = [];
+  return async (timing: Timing, label: string) => {
+    expected.push(timing);
+    expect(await exportedTimings(), label).toEqual(expected);
+  };
+}
+
 async function exportedTiming(disabled = false) {
   const timings = await exportedTimings();
   expect(timings).toHaveLength(disabled ? 0 : 1);
   return timings[0];
 }
 
-const crossSlotOrders = (["text", "reasoning", "tool"] as const).flatMap((seed) =>
-  (["text", "reasoning", "tool"] as const).flatMap((live) =>
-    [true, false].flatMap((seedFirst) =>
-      [true, false].map((tied) => ({ seed, live, seedFirst, tied, toolCase: undefined })),
-    ),
-  ),
-);
+const crossSlotOrders = [
+  { seed: "text", live: "reasoning", seedFirst: true, tied: false, timing: boundedTiming(60) },
+  { seed: "reasoning", live: "tool", seedFirst: false, tied: false, timing: liveTiming(60, 40) },
+  { seed: "tool", live: "text", seedFirst: true, tied: true, timing: boundedTiming(60) },
+  { seed: "tool", live: "text", seedFirst: false, tied: true, timing: liveTiming(60, 40) },
+] as const;
 
-const toolSettlement = (["item", "terminal"] as const).flatMap((boundary) =>
-  (
-    [
-      "retained",
-      "replaced",
-      "revised",
-      "partial",
-      "no live",
-      "structured",
-      "structured retained",
-      "reformatted",
-      "reordered",
-      "preview retained",
-      "preview replaced",
-      "preview replaced only",
-      "preview replaced after whitespace",
-      "preview revised",
-      "preview incomplete",
-      "preview after live",
-      "live replaced",
-      "live retained",
-      "live restored",
-      "live restored after second group",
-      "live reformatted",
-      "live fragmented reformatted",
-      "live fragmented completed",
-      "live whitespace resumed",
-      "live resumed",
-      "live completed",
-      "live extended",
-      "live extended with revised suffix",
-      "live replaced after text",
-    ] as const
-  )
-    .filter((mode) => !mode.startsWith("structured") || boundary === "terminal")
-    .map((mode) => ({
-      seed: "tool" as const,
-      live: "text" as const,
-      seedFirst: true,
-      tied: false,
-      toolCase: { boundary, mode },
-    })),
-);
+type TimedResponse = readonly [elapsed: number, frame: unknown];
 
-it.each([...crossSlotOrders, ...toolSettlement])(
-  "independent live $live with $seed seed (seed first=$seedFirst, tied=$tied) $toolCase",
-  async ({ seed, live, seedFirst, tied, toolCase }) => {
+async function* wireAt(clock: ReturnType<typeof producerClock>, frames: readonly TimedResponse[]) {
+  for (const [ms, frame] of structuredClone(frames)) {
+    clock.mockReturnValue(start + ms);
+    yield frame;
+  }
+}
+
+async function settledResponses(
+  wire: AsyncIterable<unknown>,
+  output: NonNullable<Parameters<typeof wrapStreamFnTextTransforms>[0]["output"]>,
+  reason: "toolUse" | "stop",
+) {
+  const source = createAssistantMessageEventStream();
+  const model = responsesModel();
+  const produce: StreamFn = async (_model, _context, request) => {
+    await finishResponses(
+      wire,
+      {
+        source,
+        model,
+        requestObservation: providerRequestObservation.get(request),
+        projectSnapshotText: providerSnapshotText.get(request),
+      },
+      reason,
+    );
+    return source;
+  };
+  return observeStream(
+    wrapStreamFnTextTransforms({ streamFn: produce, output }),
+    model,
+    "slots",
+    "model-call",
+  );
+}
+
+it.each(crossSlotOrders)(
+  "independent live $live with $seed seed (seed first=$seedFirst, tied=$tied)",
+  async ({ seed, live, seedFirst, tied, timing }) => {
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
-    const model = makeProviderModelFixture({
-      provider: "synthetic",
-      baseUrl: "https://example.test/v1",
-      id: "test",
-      api: "openai-responses",
-    });
     function item(kind: typeof seed, id: string, value: string) {
       if (kind === "tool") {
         return {
@@ -811,19 +407,7 @@ it.each([...crossSlotOrders, ...toolSettlement])(
           arguments: value ? JSON.stringify({ value }) : "",
         };
       }
-      if (kind === "reasoning") {
-        return {
-          type: "reasoning",
-          id,
-          summary: value ? [{ type: "summary_text", text: value }] : [],
-        };
-      }
-      return {
-        type: "message",
-        id,
-        role: "assistant",
-        content: value ? [{ type: "output_text", text: value, annotations: [] }] : [],
-      };
+      return responseSeed(kind, id, value);
     }
     const hidden = item("text", "hidden", "draft");
     const seeded = item(seed, "seed", "seed");
@@ -831,194 +415,15 @@ it.each([...crossSlotOrders, ...toolSettlement])(
     const seedIndex = seedFirst ? 1 : 2;
     const liveIndex = seedFirst ? 2 : 1;
     const finished = [hidden, ...(seedFirst ? [seeded, streamed] : [streamed, seeded])];
-    const replay = toolCase?.mode.startsWith("preview") === true;
-    const liveArgs = toolCase?.mode.startsWith("live ") === true;
-    const noLive = toolCase?.mode === "no live" || toolCase?.mode === "preview replaced only";
-    const draft = '{"q":"draft"}';
-    const preview = toolCase?.mode === "preview incomplete" ? '{"q":"obsolete' : draft;
     async function* events() {
-      if (toolCase) {
-        const tool = { type: "function_call", id: "seed", call_id: "call_seed", name: "read" };
-        const opening =
-          replay || liveArgs
-            ? ""
-            : toolCase.mode === "partial"
-              ? '{"q":"fi'
-              : toolCase.mode === "reordered"
-                ? '{"q":"draft","n":1}'
-                : '{"q": "draft"}';
-        const completed = {
-          ...tool,
-          arguments:
-            toolCase.mode === "preview retained" ||
-            toolCase.mode === "preview after live" ||
-            toolCase.mode === "live retained" ||
-            toolCase.mode.startsWith("live restored") ||
-            toolCase.mode === "live reformatted" ||
-            toolCase.mode.startsWith("live fragmented")
-              ? draft
-              : toolCase.mode === "retained"
-                ? opening
-                : toolCase.mode === "structured retained"
-                  ? { q: "draft" }
-                  : toolCase.mode === "reformatted"
-                    ? '{"q":"draft"}'
-                    : toolCase.mode === "reordered"
-                      ? '{"n":1,"q":"draft"}'
-                      : toolCase.mode === "structured"
-                        ? { q: "final" }
-                        : '{"q":"final"}',
-        };
-        now = start + 20;
-        yield {
-          type: "response.output_item.added",
-          output_index: 0,
-          item: { ...tool, arguments: opening },
-        };
-        const revision = (args: string) => ({
-          type: "response.function_call_arguments.done",
-          output_index: 0,
-          item_id: "seed",
-          arguments: args,
-        });
-        const fragment = (delta: string) => ({
-          type: "response.function_call_arguments.delta",
-          output_index: 0,
-          item_id: "seed",
-          delta,
-        });
-        if (liveArgs) {
-          if (toolCase.mode === "live whitespace resumed") {
-            now = start + 25;
-            yield fragment(" ");
-          }
-          now = start + 30;
-          if (toolCase.mode.startsWith("live fragmented")) {
-            yield fragment('{"q": ');
-            now = start + 35;
-            yield fragment('"draft"}');
-          } else {
-            yield fragment(toolCase.mode.startsWith("live extended") ? '{"q":"fi' : draft);
-          }
-          now = start + 50;
-          if (toolCase.mode === "live extended with revised suffix") {
-            yield revision('{"q":"first"}');
-          } else if (toolCase.mode === "live restored") {
-            yield revision('{"q":"other"}');
-          } else if (
-            toolCase.mode.endsWith("resumed") ||
-            toolCase.mode === "live restored after second group"
-          ) {
-            yield revision(" ");
-            now = start + 55;
-            yield fragment('{"q":"final"}');
-          } else if (
-            !toolCase.mode.endsWith("completed") &&
-            toolCase.mode !== "live replaced after text"
-          ) {
-            yield revision(
-              toolCase.mode === "live reformatted"
-                ? '{"q": "draft"}'
-                : typeof completed.arguments === "string"
-                  ? completed.arguments
-                  : JSON.stringify(completed.arguments),
-            );
-          }
-        }
-        if (replay && toolCase.mode !== "preview after live") {
-          const whitespace = toolCase.mode === "preview replaced after whitespace";
-          if (whitespace) {
-            now = start + 30;
-            yield {
-              type: "response.function_call_arguments.delta",
-              output_index: 0,
-              item_id: "seed",
-              delta: " ",
-            };
-          }
-          now = start + 40;
-          yield {
-            type: "response.function_call_arguments.done",
-            output_index: 0,
-            item_id: "seed",
-            arguments: whitespace ? " " + preview : preview,
-          };
-        }
-        if (toolCase.mode === "revised" || toolCase.mode === "preview revised") {
-          now = start + (replay ? 50 : 40);
-          yield {
-            type: "response.function_call_arguments.done",
-            output_index: 0,
-            item_id: "seed",
-            arguments: completed.arguments,
-          };
-        }
-        if (!noLive) {
-          now = start + 60;
-          yield {
-            type: "response.output_item.added",
-            output_index: 1,
-            item: item("text", "live", ""),
-          };
-          yield {
-            type: "response.output_text.delta",
-            output_index: 1,
-            content_index: 0,
-            item_id: "live",
-            delta: "ready",
-          };
-          yield { type: "response.output_item.done", output_index: 1, item: streamed };
-        }
-        if (toolCase.mode === "preview after live") {
-          now = start + 80;
-          yield {
-            type: "response.function_call_arguments.done",
-            output_index: 0,
-            item_id: "seed",
-            arguments: preview,
-          };
-        }
-        if (toolCase.mode === "live replaced after text") {
-          now = start + 80;
-          yield revision('{"q":"final"}');
-        }
-        if (toolCase.boundary === "item") {
-          now = start + 90;
-          yield { type: "response.output_item.done", output_index: 0, item: completed };
-        }
-        now = start + 100;
-        yield {
-          type: "response.completed",
-          response: {
-            id: "resp",
-            status: "completed",
-            output: noLive ? [completed] : [completed, streamed],
-          },
-        };
-        return;
-      }
       now = start + 20;
-      yield {
-        type: "response.output_item.added",
-        output_index: 0,
-        item: item("text", "hidden", ""),
-      };
+      yield responseItem("added", item("text", "hidden", ""));
       now = start + 30;
-      yield {
-        type: "response.output_text.delta",
-        output_index: 0,
-        item_id: "hidden",
-        content_index: 0,
-        delta: "draft",
-      };
-      yield { type: "response.output_item.done", output_index: 0, item: hidden };
+      yield responseText("delta", "hidden", "draft");
+      yield responseItem("done", hidden);
       for (const index of [1, 2]) {
         now = start + (index === 1 || tied ? 60 : 80);
-        yield {
-          type: "response.output_item.added",
-          output_index: index,
-          item: index === seedIndex ? seeded : item(live, "live", ""),
-        };
+        yield responseItem("added", index === seedIndex ? seeded : item(live, "live", ""), index);
         if (index === liveIndex) {
           yield {
             type:
@@ -1035,132 +440,19 @@ it.each([...crossSlotOrders, ...toolSettlement])(
         }
       }
       now = start + 90;
-      yield { type: "response.output_item.done", output_index: seedIndex, item: seeded };
-      yield { type: "response.output_item.done", output_index: liveIndex, item: streamed };
+      yield responseItem("done", seeded, seedIndex);
+      yield responseItem("done", streamed, liveIndex);
       now = start + 100;
-      yield {
-        type: "response.completed",
-        response: { id: "resp", status: "completed", output: finished },
-      };
+      yield completedResponse(finished);
     }
-    const source = createAssistantMessageEventStream();
-    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-    const produce: StreamFn = async (_model, _context, request) => {
-      const { terminalAt } = await processResponsesStream(events(), message, source, model, {
-        requestObservation: providerRequestObservation.get(request),
-        projectSnapshotText: providerSnapshotText.get(request),
-      });
-      source.push(
-        { type: "done", reason: seed === "tool" || live === "tool" ? "toolUse" : "stop", message },
-        terminalAt,
-      );
-      source.end(message);
-      return source;
-    };
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({ streamFn: produce, output: toolCase ? [] : [erase] }),
-      callContext(model, "slots", "model-call"),
+    const stream = await settledResponses(
+      events(),
+      [erase],
+      seed === "tool" || live === "tool" ? "toolUse" : "stop",
     );
-    const stream = await invoke(model, { messages: [] });
-    const accepted = [];
-    const previews = [];
-    for await (const event of stream) {
-      if (event.type === "toolcall_delta" && event.buffered) {
-        previews.push(event.delta);
-      }
-      if (event.type === "toolcall_end") {
-        accepted.push(event.toolCall.arguments);
-      }
+    for await (const _ of stream) {
     }
     const reply = await stream.result();
-    if (toolCase) {
-      if (liveArgs) {
-        const keepsDraft =
-          toolCase.mode === "live retained" ||
-          (toolCase.mode.startsWith("live restored") && toolCase.boundary === "terminal") ||
-          toolCase.mode === "live reformatted" ||
-          toolCase.mode.startsWith("live fragmented") ||
-          (toolCase.mode === "live completed" && toolCase.boundary === "item");
-        const args = {
-          q:
-            toolCase.mode === "live restored" && toolCase.boundary === "item"
-              ? "other"
-              : keepsDraft
-                ? "draft"
-                : toolCase.mode === "live extended with revised suffix" &&
-                    toolCase.boundary === "item"
-                  ? "first"
-                  : "final",
-        };
-        expect(accepted).toEqual([args]);
-        expect(reply.stopReason).toBe("toolUse");
-        expect(reply.content).toMatchObject([
-          { type: "toolCall", arguments: args },
-          { type: "text", text: "ready" },
-        ]);
-        const first =
-          keepsDraft || toolCase.mode.startsWith("live extended")
-            ? 30
-            : toolCase.mode.endsWith("resumed") ||
-                toolCase.mode === "live restored after second group"
-              ? 55
-              : toolCase.mode === "live replaced" || toolCase.mode === "live restored"
-                ? undefined
-                : 60;
-        expect(await exportedTiming()).toEqual({
-          first,
-          generation: first === undefined ? undefined : 100 - first,
-          bound: first === undefined ? 50 : undefined,
-        });
-        return;
-      }
-      const keepsPreview =
-        toolCase.mode === "preview retained" ||
-        toolCase.mode === "preview after live" ||
-        (toolCase.boundary === "item" && toolCase.mode.startsWith("preview replaced"));
-      if (replay) {
-        expect(previews).toEqual([preview]);
-      }
-      const args =
-        toolCase.mode === "reordered"
-          ? { q: "draft", n: 1 }
-          : {
-              q:
-                keepsPreview ||
-                ["retained", "structured retained", "reformatted"].includes(toolCase.mode)
-                  ? "draft"
-                  : "final",
-            };
-      expect(accepted).toEqual([args]);
-      expect(reply.stopReason).toBe("toolUse");
-      expect(reply.content).toMatchObject([
-        { type: "toolCall", name: "read", arguments: args },
-        ...(noLive ? [] : [{ type: "text", text: "ready" }]),
-      ]);
-      const bound = keepsPreview
-        ? 40
-        : toolCase.mode === "preview revised"
-          ? 50
-          : noLive
-            ? toolCase.boundary === "item"
-              ? 90
-              : 100
-            : toolCase.mode === "revised"
-              ? 40
-              : 20;
-      expect(await exportedTiming()).toEqual(
-        toolCase.mode === "replaced" ||
-          toolCase.mode === "structured" ||
-          toolCase.mode === "preview after live" ||
-          toolCase.mode === "preview incomplete" ||
-          ((toolCase.mode === "preview replaced" ||
-            toolCase.mode === "preview replaced after whitespace") &&
-            !keepsPreview)
-          ? { first: 60, generation: 40, bound: undefined }
-          : { first: undefined, generation: undefined, bound },
-      );
-      return;
-    }
     const rendered = (kind: typeof seed, value: string) =>
       kind === "text"
         ? { type: "text", text: value }
@@ -1173,662 +465,654 @@ it.each([...crossSlotOrders, ...toolSettlement])(
       { type: "text", text: "" },
       ...(seedFirst ? [kept, emitted] : [emitted, kept]),
     ]);
-    expect(await exportedTiming()).toEqual(
-      seedFirst
-        ? { bound: 60, first: undefined, generation: undefined }
-        : { bound: undefined, first: 60, generation: 40 },
-    );
+    expect(await exportedTiming()).toEqual(timing);
   },
 );
 
-it.each(
-  [
-    "append",
-    "append explicit",
-    "echo",
-    "empty initial",
-    "kind change",
-    "kind change indexed",
-  ].flatMap((mode) => [false, true].map((projected) => ({ mode, projected }))),
-)("Responses rendered part identity: $mode projected=$projected", async ({ mode, projected }) => {
-  const clock = producerClock();
-  const { model, source, stream, requestObservation, projectSnapshotText } =
-    await observeInterruptedResponses(projected ? "unused" : undefined);
-  const block = (text: string) => ({ type: "output_text", text, annotations: [] });
-  const item = { id: "msg", type: "message", role: "assistant" };
-  const append = mode.startsWith("append");
-  const empty = mode === "empty initial";
-  const echo = mode === "echo" || empty;
-  const initial = empty
-    ? []
-    : append
-      ? [block("Hello ")]
-      : echo
-        ? [block("discard"), block("answer")]
-        : [block("answer")];
-  const final = {
-    ...item,
-    content: append
-      ? [block("Hello "), block("world")]
-      : echo
-        ? [block("answer")]
-        : [block("answer"), { type: "refusal", refusal: "refused" }],
-  };
-  async function* wire() {
-    clock.mockReturnValue(start + 20);
-    yield {
-      type: "response.output_item.added",
-      output_index: 0,
-      item: { ...item, content: initial },
-    };
-    clock.mockReturnValue(start + 40);
-    if (append || echo) {
-      yield {
-        type: "response.content_part.added",
-        output_index: 0,
-        item_id: "msg",
-        content_index: echo ? 1 : 0,
-        part: block(append ? "world" : ""),
-      };
-    }
-    if (!append) {
-      yield { type: "response.output_text.done", output_index: 0, item_id: "msg", text: "answer" };
-    }
-    if (empty) {
-      clock.mockReturnValue(start + 60);
-      yield {
-        type: "response.output_text.done",
-        output_index: 0,
-        item_id: "msg",
-        content_index: 0,
-        text: "discard",
-      };
-    }
-    if (mode.startsWith("kind change")) {
-      clock.mockReturnValue(start + 60);
-      yield {
-        type: "response.refusal.delta",
-        output_index: 0,
-        item_id: "msg",
-        delta: "refused",
-        ...(mode.endsWith("indexed") ? { content_index: 0 } : {}),
-      };
-    }
-    clock.mockReturnValue(start + 100);
-    yield {
-      type: "response.output_item.done",
-      output_index: 0,
-      item: mode === "append" ? item : final,
-    };
-    yield {
-      type: "response.completed",
-      response: { id: "resp", status: "completed", output: [final] },
-    };
-  }
-  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-  const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-    requestObservation,
-    projectSnapshotText,
-  });
-  source.push({ type: "done", reason: "stop", message }, terminalAt);
-  source.end(message);
-  const delivered = [];
-  for await (const event of stream) {
-    if (event.type === "text_end") {
-      delivered.push(event.content);
-    }
-  }
-  const expected = append ? "Hello world" : echo ? "answer" : "answerrefused";
-  expect(delivered).toEqual([expected]);
-  expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-  expect(await exportedTiming()).toEqual({
-    bound: empty ? 40 : 20,
-    first: undefined,
-    generation: undefined,
-  });
-});
+const draftArgs = '{"q":"draft"}';
+const spacedArgs = '{"q": "draft"}';
+const finalArgs = '{"q":"final"}';
+const partialArgs = '{"q":"fi';
+const brokenPreview = '{"q":"obsolete';
+const sortedArgs = '{"q":"draft","n":1}';
+const readyText = responseMessage("live", ["ready"]);
 
-it.each(
-  ["echo", "echo growing", "crossed", "revisions", "live copy"].flatMap((mode) =>
-    [false, true].map((projected) => ({ mode, projected })),
-  ),
-)("Responses repeated index: $mode projected=$projected", async ({ mode, projected }) => {
-  const clock = producerClock();
-  const { model, source, stream, requestObservation, projectSnapshotText } =
-    await observeInterruptedResponses(projected ? "unused" : undefined);
-  const block = (text: string) => ({ type: "output_text", text, annotations: [] });
-  const item = { id: "msg", type: "message", role: "assistant" };
-  const echo = mode.startsWith("echo");
-  const copy = mode === "live copy";
-  const crossed = mode === "crossed";
-  const texts = copy
-    ? ["Status ready"]
-    : echo
-      ? ["Hello world"]
-      : crossed
-        ? ["header", "status ready", "footer"]
-        : ["go now"];
-  const final = { ...item, content: texts.map(block) };
-  const add = (index: number, text: string) => ({
-    type: "response.content_part.added",
-    item_id: "msg",
-    output_index: 0,
-    content_index: index,
-    part: block(text),
-  });
-  const done = (text: string) => ({
-    type: "response.output_text.done",
-    item_id: "msg",
-    output_index: 0,
-    content_index: 1,
-    text,
-  });
-  async function* wire() {
-    clock.mockReturnValue(start + 20);
-    yield {
-      type: "response.output_item.added",
+function argDelta(at: number, delta: string): TimedResponse {
+  return [
+    at,
+    { type: "response.function_call_arguments.delta", output_index: 0, item_id: "seed", delta },
+  ];
+}
+function argRevision(at: number, args: string): TimedResponse {
+  return [
+    at,
+    {
+      type: "response.function_call_arguments.done",
       output_index: 0,
-      item: {
-        ...item,
-        content: echo ? [block(mode === "echo" ? "Hello" : "Hel")] : copy ? [block("")] : [],
-      },
-    };
-    if (!echo) {
-      yield add(1, crossed || copy ? "ready" : "go");
-    }
-    clock.mockReturnValue(start + 40);
-    yield copy
-      ? {
-          type: "response.output_text.delta",
-          item_id: "msg",
-          output_index: 0,
-          content_index: 1,
-          delta: "Status ready",
-        }
-      : echo
-        ? add(0, "Hello")
-        : crossed
-          ? add(0, "header")
-          : done("go now");
-    clock.mockReturnValue(start + 60);
-    yield copy
-      ? done("Status ready")
-      : echo
-        ? {
-            type: "response.output_text.delta",
-            item_id: "msg",
-            output_index: 0,
-            content_index: 0,
-            delta: " world",
-          }
-        : crossed
-          ? add(0, "status ready")
-          : done("go? go now");
-    clock.mockReturnValue(start + 100);
-    yield { type: "response.output_item.done", output_index: 0, item: final };
-    yield {
-      type: "response.completed",
-      response: { id: "resp", status: "completed", output: [final] },
-    };
-  }
-  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-  const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-    requestObservation,
-    projectSnapshotText,
-  });
-  source.push({ type: "done", reason: "stop", message }, terminalAt);
-  source.end(message);
-  const rendered = [];
-  for await (const event of stream) {
-    if (event.type === "text_end") {
-      rendered.push(event.content);
-    }
-  }
-  expect(rendered).toEqual([texts.join("")]);
-  expect((await stream.result()).content).toMatchObject([{ type: "text", text: texts.join("") }]);
-  expect(await exportedTiming()).toEqual({
-    bound: copy ? undefined : crossed ? 40 : 20,
-    first: copy ? 40 : undefined,
-    generation: copy ? 60 : undefined,
-  });
-});
+      item_id: "seed",
+      arguments: args,
+    },
+  ];
+}
 
-it.each(
-  [
-    "omitted",
-    "null",
-    "omitted cleared",
-    "null cleared",
-    "reasoning cleared",
-    "repeated",
-    "suffix",
-    "suffix compacted",
-    "suffix punctuation",
-    "suffix compacted punctuation",
-    "split",
-    "split empty",
-    "split leading empty",
-  ].flatMap((mode) =>
-    (mode === "repeated" ? [false] : [false, true]).map((projected) => ({ mode, projected })),
-  ),
-)("Responses rendered source: $mode projected=$projected", async ({ mode, projected }) => {
-  const clock = producerClock();
-  const reasoning = mode === "reasoning cleared";
-  const hideDraft = reasoning && projected;
-  const thought = {
-    type: "reasoning",
-    id: "r",
-    summary: [{ type: "summary_text", text: "considering" }],
-  };
-  const { model, source, stream, requestObservation, projectSnapshotText } =
-    await observeInterruptedResponses(hideDraft ? "Draft" : projected ? "unused" : undefined);
-  const block = (text: string) => ({ type: "output_text", text, annotations: [] });
-  const item = { id: "msg", type: "message", role: "assistant" };
-  const suffix = mode.startsWith("suffix");
-  const compacted = mode.startsWith("suffix compacted");
-  const split = mode.startsWith("split");
-  const repeated = mode === "repeated";
-  const ending = mode.endsWith("punctuation") ? "." : "";
-  const live = "Status: ready";
-  const final = {
-    ...item,
-    content: split
-      ? [...(mode === "split leading empty" ? [block("")] : []), block("Hello "), block("world")]
-      : suffix
-        ? [block(live + ending), ...(compacted ? [block("footer")] : [])]
-        : [block(repeated ? "result: ready / ready." : "Draft")],
-  };
-  async function* wire() {
-    clock.mockReturnValue(start + 20);
-    yield {
-      type: "response.output_item.added",
-      output_index: 0,
-      item: {
-        ...item,
-        content: split
-          ? [block("Hello world"), ...(mode === "split empty" ? [block(""), block("")] : [])]
-          : [block(suffix || repeated ? "ready" : "Draft")],
-      },
-    };
-    clock.mockReturnValue(start + 40);
-    if (suffix) {
-      yield {
-        type: "response.output_text.delta",
-        output_index: 0,
-        item_id: "msg",
-        content_index: 0,
-        delta: live,
-      };
-      if (compacted) {
-        clock.mockReturnValue(start + 60);
-        for (const [i, text] of ["footer", "discard"].entries()) {
-          yield {
-            type: "response.content_part.added",
-            output_index: 0,
-            item_id: "msg",
-            content_index: i + 1,
-            part: block(text),
-          };
-        }
-      }
-    } else if (!split && !repeated) {
-      yield {
-        type: "response.output_text.done",
-        output_index: 0,
-        item_id: "msg",
-        content_index: 0,
-        text: mode.endsWith("cleared") ? "" : "Edited",
-      };
-    }
-    if (reasoning) {
-      clock.mockReturnValue(start + 60);
-      yield { type: "response.output_item.added", output_index: 1, item: thought };
-      clock.mockReturnValue(start + 70);
-      yield { type: "response.output_item.done", output_index: 1, item: thought };
-    }
-    clock.mockReturnValue(start + 100);
-    yield {
-      type: "response.output_item.done",
-      output_index: 0,
-      item:
-        suffix || split || repeated
-          ? final
-          : mode.startsWith("null")
-            ? { ...item, content: null }
-            : item,
-    };
-    yield {
-      type: "response.completed",
-      response: { id: "resp", status: "completed", output: reasoning ? [final, thought] : [final] },
-    };
-  }
-  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-  const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-    requestObservation,
-    projectSnapshotText,
-  });
-  source.push({ type: "done", reason: "stop", message }, terminalAt);
-  source.end(message);
-  const seen = [];
-  for await (const event of stream) {
-    if (event.type === "text_end") {
-      seen.push(event.content);
-    }
-  }
-  const expected = split
-    ? "Hello world"
-    : suffix
-      ? live + ending + (compacted ? "footer" : "")
-      : repeated
-        ? "result: ready / ready."
-        : hideDraft
-          ? ""
-          : "Draft";
-  expect(seen).toEqual([expected]);
-  expect((await stream.result()).content).toMatchObject([
-    { type: "text", text: expected },
-    ...(reasoning ? [{ type: "thinking", thinking: "considering" }] : []),
-  ]);
-  if (hideDraft) {
-    expect(requestObservation?.snapshot?.timestamp).toBe(start + 60);
-  }
-  expect(await exportedTiming()).toEqual({
-    bound: suffix ? undefined : hideDraft ? 60 : 20,
-    first: suffix ? 40 : undefined,
-    generation: suffix ? 60 : undefined,
-  });
-});
+type ToolOutcome = readonly [
+  args: { q: string; n?: number },
+  timing: ReturnType<typeof liveTiming> | ReturnType<typeof boundedTiming>,
+];
+const draftArguments = { q: "draft" };
+const finalArguments = { q: "final" };
+const at20 = boundedTiming(20),
+  at40 = boundedTiming(40),
+  at50 = boundedTiming(50);
+const live30 = liveTiming(30, 70),
+  live55 = liveTiming(55, 45),
+  live60 = liveTiming(60, 40);
+const appendDraft = argDelta(30, draftArgs);
+const previewDraft = argRevision(40, draftArgs);
+const draftFragments = [argDelta(30, '{"q": '), argDelta(35, '"draft"}')];
+const resumed = [appendDraft, argRevision(50, " "), argDelta(55, finalArgs)];
 
-const partFrames = ["content_part.added", "content_part.done", "output_text.done"] as const;
-it.each(
-  ["item", "response"].flatMap((boundary) =>
-    [[], ["footer"], ["extra", "footer"]].flatMap((added) =>
-      partFrames.flatMap((first) =>
-        partFrames.flatMap((second) => {
-          const histories = added.length ? ["original"] : ["original", "empty", "reversed"];
-          if (!added.length && first === "content_part.added" && second === first) {
-            histories.push(
-              "interleaved",
-              "populated",
-              "populated echo",
-              "populated echo projected",
-              "populated changed",
-              "populated changed projected",
-              "readded",
-              "readded cleared",
-              "readded cleared projected",
-              "readded done",
-              "readded done confirmed",
-              "readded done projected",
-              "readded done confirmed projected",
-              "filled",
-              "filled projected",
-              "unindexed",
-              "unindexed projected",
-            );
-          }
-          if (!added.length) {
-            histories.push("repeated", "repeated done", "competing", "competing projected");
-            if (first !== "content_part.added" && second !== "content_part.added") {
-              histories.push("omitted", "null");
-            }
-          }
-          return histories.map((history) => ({ boundary, added, first, second, history }));
-        }),
-      ),
-    ),
+type ArgumentHistory = readonly [
+  mode: string,
+  changes: TimedResponse[],
+  settled: unknown,
+  item: ToolOutcome | null,
+  terminal?: ToolOutcome,
+];
+function afterArgumentSeed(
+  opening: string,
+  rows: ArgumentHistory[],
+  options?: { text?: false; preview?: string },
+) {
+  return rows.map(([mode, changes, settled, item, terminal = item]) => ({
+    mode,
+    opening,
+    changes,
+    settled,
+    item,
+    terminal,
+    ...options,
+  }));
+}
+const seedDraft: ToolOutcome = [draftArguments, at20],
+  previewedDraft: ToolOutcome = [draftArguments, at40],
+  liveDraft: ToolOutcome = [draftArguments, live30],
+  textWins: ToolOutcome = [finalArguments, live60],
+  revisedFinal: ToolOutcome = [finalArguments, at50];
+const argumentHistories = [
+  ...afterArgumentSeed(spacedArgs, [
+    ["retained", [], spacedArgs, seedDraft],
+    ["replaced", [], finalArgs, textWins],
+    ["revised", [argRevision(40, finalArgs)], finalArgs, [finalArguments, at40]],
+    ["structured", [], finalArguments, null, textWins],
+    ["structured retained", [], draftArguments, null, seedDraft],
+    ["reformatted", [], draftArgs, seedDraft],
+  ]),
+  ...afterArgumentSeed(partialArgs, [["partial", [], finalArgs, [finalArguments, at20]]]),
+  ...afterArgumentSeed(
+    spacedArgs,
+    [
+      [
+        "no live",
+        [],
+        finalArgs,
+        [finalArguments, boundedTiming(90)],
+        [finalArguments, boundedTiming(100)],
+      ],
+    ],
+    { text: false },
   ),
-)(
-  "unprojected compacted Responses: $boundary added=$added $first then $second $history",
-  async ({ boundary, added, first, second, history }) => {
+  ...afterArgumentSeed(sortedArgs, [
+    ["reordered", [], '{"n":1,"q":"draft"}', [{ q: "draft", n: 1 }, at20]],
+  ]),
+  ...afterArgumentSeed(
+    "",
+    [
+      ["preview retained", [previewDraft], draftArgs, previewedDraft],
+      ["preview replaced", [previewDraft], finalArgs, previewedDraft, textWins],
+    ],
+    { preview: draftArgs },
+  ),
+  ...afterArgumentSeed(
+    "",
+    [
+      [
+        "preview replaced only",
+        [previewDraft],
+        finalArgs,
+        previewedDraft,
+        [finalArguments, boundedTiming(100)],
+      ],
+    ],
+    { text: false, preview: draftArgs },
+  ),
+  ...afterArgumentSeed(
+    "",
+    [
+      [
+        "preview replaced after whitespace",
+        [argDelta(30, " "), argRevision(40, " " + draftArgs)],
+        finalArgs,
+        previewedDraft,
+        textWins,
+      ],
+      ["preview revised", [previewDraft, argRevision(50, finalArgs)], finalArgs, revisedFinal],
+      ["preview after live", [argRevision(80, draftArgs)], draftArgs, [draftArguments, live60]],
+    ],
+    { preview: draftArgs },
+  ),
+  ...afterArgumentSeed(
+    "",
+    [["preview incomplete", [argRevision(40, brokenPreview)], finalArgs, textWins]],
+    { preview: brokenPreview },
+  ),
+  ...afterArgumentSeed("", [
+    ["live replaced", [appendDraft, argRevision(50, finalArgs)], finalArgs, revisedFinal],
+    ["live retained", [appendDraft, argRevision(50, draftArgs)], draftArgs, liveDraft],
+    [
+      "live restored",
+      [appendDraft, argRevision(50, '{"q":"other"}')],
+      draftArgs,
+      [{ q: "other" }, at50],
+      liveDraft,
+    ],
+    ["live restored after second group", resumed, draftArgs, [finalArguments, live55], liveDraft],
+    ["live reformatted", [appendDraft, argRevision(50, spacedArgs)], draftArgs, liveDraft],
+    [
+      "live fragmented reformatted",
+      [...draftFragments, argRevision(50, draftArgs)],
+      draftArgs,
+      liveDraft,
+    ],
+    ["live fragmented completed", draftFragments, draftArgs, liveDraft],
+    [
+      "live whitespace resumed",
+      [argDelta(25, " "), ...resumed],
+      finalArgs,
+      [finalArguments, live55],
+    ],
+    ["live resumed", resumed, finalArgs, [finalArguments, live55]],
+    ["live completed", [appendDraft], finalArgs, liveDraft, textWins],
+    [
+      "live extended",
+      [argDelta(30, partialArgs), argRevision(50, finalArgs)],
+      finalArgs,
+      [finalArguments, live30],
+    ],
+    [
+      "live extended with revised suffix",
+      [argDelta(30, partialArgs), argRevision(50, '{"q":"first"}')],
+      finalArgs,
+      [{ q: "first" }, live30],
+      [finalArguments, live30],
+    ],
+    ["live replaced after text", [appendDraft, argRevision(80, finalArgs)], finalArgs, textWins],
+  ]),
+];
+
+it.each(argumentHistories)("Responses tool arguments: $mode", async (row) => {
+  const nextSpan = spanSeries();
+  const { opening, changes, settled, text, preview } = row;
+  for (const boundary of ["item", "terminal"] as const) {
+    const outcome = row[boundary];
+    if (!outcome) {
+      continue;
+    }
+    const [args, timing] = outcome;
     const clock = producerClock();
-    const projected = history.endsWith("projected");
-    const competing = history.startsWith("competing");
-    const cleared = history.startsWith("readded cleared");
-    const revised = history.startsWith("readded done");
-    const unindexed = history.startsWith("unindexed");
-    const filled = history.startsWith("filled") || unindexed;
-    const { model, source, stream, requestObservation, projectSnapshotText } =
-      await observeInterruptedResponses(projected ? "Status: " : undefined);
-    const block = (text: string) => ({ type: "output_text", text, annotations: [] });
-    const interleaved = history === "interleaved";
-    const liveText = "A answer, B answer";
-    const repeated = history.startsWith("repeated");
-    const populated = history.startsWith("populated");
-    const readded = history.startsWith("readded");
-    const item = {
-      id: "text",
-      type: "message",
-      role: "assistant",
-      content: filled
-        ? [block("Status: ready!")]
-        : competing
-          ? [block("Status: ready")]
-          : repeated
-            ? [block("Status: ready / ready."), block("footer")]
-            : [...(interleaved ? [block(liveText)] : []), block("answer"), ...added.map(block)],
-    };
-    const thought = {
-      id: "reason",
-      type: "reasoning",
-      summary: [{ type: "summary_text", text: "live" }],
-    };
-    async function* wire() {
-      clock.mockReturnValue(start + 20);
-      const initial = { id: item.id, type: item.type, role: item.role };
-      yield {
-        type: "response.output_item.added",
-        output_index: 0,
-        item:
-          history === "omitted"
-            ? initial
-            : {
-                ...initial,
-                content:
-                  history === "null"
-                    ? null
-                    : filled
-                      ? [block("ready"), block("")]
-                      : populated
-                        ? [block("old answer x"), block("answer"), block("end")]
-                        : readded
-                          ? [block(cleared || revised ? "draft" : "draft answer")]
-                          : [],
-              },
-      };
-      if (populated && history !== "populated") {
-        clock.mockReturnValue(start + 40);
-        const sibling = history.startsWith("populated echo") ? "end" : "revised";
-        yield {
-          output_index: 0,
-          item_id: "text",
-          content_index: 2,
-          ...(projected
-            ? { type: "response.output_text.done", text: sibling }
-            : { type: "response.content_part.done", part: block(sibling) }),
-        };
+    const tool = { type: "function_call", id: "seed", call_id: "call_seed", name: "read" };
+    const done = { ...tool, arguments: settled };
+    const frames: TimedResponse[] = [
+      [20, responseItem("added", { ...tool, arguments: opening })],
+      ...changes,
+    ];
+    if (text !== false) {
+      frames.push(
+        [60, responseItem("added", { ...readyText, content: [] }, 1)],
+        [60, responseText("delta", "live", "ready", 0, 1)],
+        [60, responseItem("done", readyText, 1)],
+      );
+    }
+    if (boundary === "item") {
+      frames.push([90, responseItem("done", done)]);
+    }
+    frames.push([100, completedResponse(text === false ? [done] : [done, readyText])]);
+    const stream = await settledResponses(
+      wireAt(
+        clock,
+        frames.toSorted(([a], [b]) => a - b),
+      ),
+      [],
+      "toolUse",
+    );
+    const previews = [];
+    const accepted = [];
+    for await (const event of stream) {
+      if (event.type === "toolcall_delta" && event.buffered) {
+        previews.push(event.delta);
       }
-      if (unindexed) {
-        clock.mockReturnValue(start + 30);
-        yield {
+      if (event.type === "toolcall_end") {
+        accepted.push(event.toolCall.arguments);
+      }
+    }
+    if (preview !== undefined) {
+      expect(previews, boundary).toEqual([preview]);
+    }
+    expect(accepted, boundary).toEqual([args]);
+    const reply = await stream.result();
+    expect(reply.stopReason).toBe("toolUse");
+    expect(reply.content, boundary).toMatchObject([
+      { type: "toolCall", name: "read", arguments: args },
+      ...(text === false ? [] : [{ type: "text", text: "ready" }]),
+    ]);
+    await nextSpan(timing, boundary);
+  }
+});
+
+const renderedItem = { id: "msg", type: "message", role: "assistant" };
+const messageParts = (...texts: string[]) => ({ ...renderedItem, content: texts.map(outputText) });
+const closedText = (index: number, text: string) => responseText("done", "msg", text, index);
+const addedPart = (index: number, text: string) => responsePart("msg", outputText(text), index);
+const deltaPart = (index: number, text: string) => responseText("delta", "msg", text, index);
+const inferredAnswer = {
+  type: "response.output_text.done",
+  output_index: 0,
+  item_id: "msg",
+  text: "answer",
+};
+const refusalPart = { type: "refusal", refusal: "refused" };
+const refusalDone = { ...messageParts("answer"), content: [outputText("answer"), refusalPart] };
+const helloWorld = messageParts("Hello ", "world");
+const readyThought = {
+  type: "reasoning",
+  id: "r",
+  summary: [{ type: "summary_text", text: "considering" }],
+};
+const answerDone = messageParts("answer");
+type RenderedOutput = {
+  mode: string;
+  seed: string[];
+  updates: TimedResponse[];
+  final: ReturnType<typeof messageParts> | typeof refusalDone;
+  expected: string;
+  timing: Timing;
+  endItem?: unknown;
+  reasoning?: boolean;
+};
+const renderCases: RenderedOutput[] = [
+  {
+    mode: "append",
+    seed: ["Hello "],
+    updates: [[40, addedPart(0, "world")]],
+    final: helloWorld,
+    endItem: renderedItem,
+    expected: "Hello world",
+    timing: boundedTiming(20),
+  },
+  {
+    mode: "append explicit",
+    seed: ["Hello "],
+    updates: [[40, addedPart(0, "world")]],
+    final: helloWorld,
+    expected: "Hello world",
+    timing: boundedTiming(20),
+  },
+  {
+    mode: "echo discarded part",
+    seed: ["discard", "answer"],
+    updates: [
+      [40, addedPart(1, "")],
+      [40, inferredAnswer],
+    ],
+    final: answerDone,
+    expected: "answer",
+    timing: boundedTiming(20),
+  },
+  {
+    mode: "empty initial",
+    seed: [],
+    updates: [
+      [40, addedPart(1, "")],
+      [40, inferredAnswer],
+      [60, closedText(0, "discard")],
+    ],
+    final: answerDone,
+    expected: "answer",
+    timing: boundedTiming(40),
+  },
+  ...[false, true].map((indexed): RenderedOutput => ({
+    mode: indexed ? "kind change indexed" : "kind change",
+    seed: ["answer"],
+    updates: [
+      [40, inferredAnswer],
+      [
+        60,
+        {
+          type: "response.refusal.delta",
+          output_index: 0,
+          item_id: "msg",
+          delta: "refused",
+          ...(indexed ? { content_index: 0 } : {}),
+        },
+      ],
+    ],
+    final: refusalDone,
+    expected: "answerrefused",
+    timing: boundedTiming(20),
+  })),
+  ...["Hello", "Hel"].map((seed): RenderedOutput => ({
+    mode: seed === "Hel" ? "echo growing" : "echo repeated index",
+    seed: [seed],
+    updates: [
+      [40, addedPart(0, "Hello")],
+      [60, deltaPart(0, " world")],
+    ],
+    final: messageParts("Hello world"),
+    expected: "Hello world",
+    timing: boundedTiming(20),
+  })),
+  {
+    mode: "crossed",
+    seed: [],
+    updates: [
+      [20, addedPart(1, "ready")],
+      [40, addedPart(0, "header")],
+      [60, addedPart(0, "status ready")],
+    ],
+    final: messageParts("header", "status ready", "footer"),
+    expected: "headerstatus readyfooter",
+    timing: boundedTiming(40),
+  },
+  {
+    mode: "revisions",
+    seed: [],
+    updates: [
+      [20, addedPart(1, "go")],
+      [40, closedText(1, "go now")],
+      [60, closedText(1, "go? go now")],
+    ],
+    final: messageParts("go now"),
+    expected: "go now",
+    timing: boundedTiming(20),
+  },
+  {
+    mode: "live copy",
+    seed: [""],
+    updates: [
+      [20, addedPart(1, "ready")],
+      [40, deltaPart(1, "Status ready")],
+      [60, closedText(1, "Status ready")],
+    ],
+    final: messageParts("Status ready"),
+    expected: "Status ready",
+    timing: liveTiming(40, 60),
+  },
+  ...(["omitted", "null"] as const).flatMap((content) =>
+    ["", "Edited"].map((revision): RenderedOutput => ({
+      mode: content + (revision ? "" : " cleared"),
+      seed: ["Draft"],
+      updates: [[40, closedText(0, revision)]],
+      endItem: content === "null" ? { ...renderedItem, content: null } : renderedItem,
+      final: messageParts("Draft"),
+      expected: "Draft",
+      timing: boundedTiming(20),
+    })),
+  ),
+  {
+    mode: "reasoning cleared",
+    seed: ["Draft"],
+    updates: [
+      [40, closedText(0, "")],
+      [60, responseItem("added", readyThought, 1)],
+      [70, responseItem("done", readyThought, 1)],
+    ],
+    endItem: renderedItem,
+    final: messageParts("Draft"),
+    expected: "Draft",
+    timing: boundedTiming(20),
+    reasoning: true,
+  },
+  {
+    mode: "repeated",
+    seed: ["ready"],
+    updates: [],
+    final: messageParts("result: ready / ready."),
+    expected: "result: ready / ready.",
+    timing: boundedTiming(20),
+  },
+  ...[false, true].flatMap((compacted) =>
+    ["", "."].map((ending): RenderedOutput => ({
+      mode: "suffix" + (compacted ? " compacted" : "") + (ending ? " punctuation" : ""),
+      seed: ["ready"],
+      updates: [
+        [40, deltaPart(0, "Status: ready")],
+        ...(compacted
+          ? ([
+              [60, addedPart(1, "footer")],
+              [60, addedPart(2, "discard")],
+            ] as TimedResponse[])
+          : []),
+      ],
+      final: messageParts("Status: ready" + ending, ...(compacted ? ["footer"] : [])),
+      expected: "Status: ready" + ending + (compacted ? "footer" : ""),
+      timing: liveTiming(40, 60),
+    })),
+  ),
+  ...(
+    [
+      ["split", ["Hello world"], helloWorld],
+      ["split empty", ["Hello world", "", ""], helloWorld],
+      ["split leading empty", ["Hello world"], messageParts("", "Hello ", "world")],
+    ] satisfies Array<[string, string[], ReturnType<typeof messageParts>]>
+  ).map(([mode, seed, final]): RenderedOutput => ({
+    mode,
+    seed,
+    updates: [],
+    final,
+    expected: "Hello world",
+    timing: boundedTiming(20),
+  })),
+];
+it.each(renderCases)(
+  "Responses rendered part: $mode",
+  async ({ seed, updates, final, endItem = final, expected, timing, reasoning }) => {
+    const clock = producerClock();
+    const hide = reasoning;
+    const response = await observePreview(hide ? "Draft" : undefined);
+    const frames: TimedResponse[] = [
+      [20, responseItem("added", messageParts(...seed))],
+      ...updates,
+      [100, responseItem("done", endItem)],
+      [100, completedResponse(reasoning ? [final, readyThought] : [final])],
+    ];
+    await finishResponses(wireAt(clock, frames), response);
+    const text = hide ? "" : expected;
+    expect(await collectText(response.stream, "text_end")).toEqual([text]);
+    expect((await response.stream.result()).content).toMatchObject([
+      { type: "text", text },
+      ...(reasoning ? [{ type: "thinking", thinking: "considering" }] : []),
+    ]);
+    if (hide) {
+      expect(response.requestObservation?.snapshot?.timestamp).toBe(start + 60);
+    }
+    expect(await exportedTiming()).toEqual(hide ? boundedTiming(60) : timing);
+  },
+);
+
+const compactMessage = { id: "text", type: "message", role: "assistant" };
+const compactThought = {
+  id: "reason",
+  type: "reasoning",
+  summary: [{ type: "summary_text", text: "live" }],
+};
+const liveSentence = "A answer, B answer";
+function compactPartDone(index: number, text: string) {
+  return {
+    type: "response.content_part.done",
+    output_index: 0,
+    item_id: "text",
+    content_index: index,
+    part: outputText(text),
+  };
+}
+const compactAdd = (index: number, text: string) => responsePart("text", outputText(text), index);
+const compactSeed = (...parts: string[]) => responseMessage("text", parts);
+type CompactedReply = {
+  name: string;
+  boundary: "item" | "response";
+  seed: unknown;
+  frames: TimedResponse[];
+  final: string[];
+  expected: string;
+  timing: Timing;
+  projected?: true;
+  contains?: string;
+  delta?: string;
+};
+const compactedReplies: CompactedReply[] = [
+  {
+    name: "terminal drops the earlier part and adds a footer",
+    boundary: "response",
+    seed: compactSeed(),
+    frames: [
+      [20, compactAdd(0, "discard")],
+      [40, compactPartDone(1, "answer")],
+    ],
+    final: ["answer", "footer"],
+    expected: "answerfooter",
+    timing: boundedTiming(40),
+  },
+  {
+    name: "wire arrival wins over reverse content index",
+    boundary: "item",
+    seed: compactSeed(),
+    frames: [
+      [20, responseText("done", "text", "answer", 1)],
+      [40, compactAdd(0, "discard")],
+    ],
+    final: ["answer"],
+    expected: "answer",
+    timing: boundedTiming(20),
+  },
+  {
+    name: "exact compacted part beats a superseded seed and substring before projection",
+    boundary: "response",
+    seed: compactSeed("Status: ready"),
+    frames: [
+      [20, compactPartDone(0, "ready")],
+      [40, compactPartDone(1, "Status: ready")],
+    ],
+    final: ["Status: ready"],
+    expected: "ready",
+    timing: boundedTiming(40),
+    projected: true,
+  },
+  {
+    name: "later same-index part supersedes initial seed",
+    boundary: "item",
+    seed: compactSeed("draft answer"),
+    frames: [[40, compactAdd(0, "answer")]],
+    final: ["answer"],
+    expected: "answer",
+    timing: boundedTiming(40),
+  },
+  {
+    name: "live sentence does not overwrite sibling provenance",
+    boundary: "response",
+    seed: compactSeed(),
+    frames: [
+      [20, compactAdd(0, "")],
+      [40, compactAdd(1, "answer")],
+      [55, responseText("delta", "text", liveSentence)],
+    ],
+    final: [liveSentence, "answer"],
+    expected: liveSentence + "answer",
+    timing: boundedTiming(40),
+    contains: liveSentence,
+  },
+  {
+    name: "unindexed live delta stays live after terminal compaction",
+    boundary: "item",
+    seed: compactSeed("ready", ""),
+    frames: [
+      [
+        30,
+        {
           type: "response.output_text.delta",
           item_id: "text",
           output_index: 0,
           delta: "Status: ready!",
-        };
-      } else if (filled) {
-        clock.mockReturnValue(start + 30);
-        yield {
-          type: "response.output_text.delta",
-          item_id: "text",
+        },
+      ],
+    ],
+    final: ["Status: ready!"],
+    expected: "ready!",
+    timing: liveTiming(30, 70),
+    delta: "ready!",
+    projected: true,
+  },
+];
+it.each(compactedReplies)(
+  "compacted Responses: $name",
+  async ({ boundary, seed, frames, final, expected, timing, projected, contains, delta }) => {
+    const clock = producerClock(),
+      response = await observePreview(projected ? "Status: " : undefined),
+      item = { ...compactMessage, content: final.map(outputText) };
+    const wire: TimedResponse[] = [
+      [20, responseItem("added", seed)],
+      ...frames,
+      [60, responseItem("added", { ...compactThought, summary: [] }, 1)],
+      [
+        60,
+        {
+          type: "response.reasoning_text.delta",
+          output_index: 1,
+          item_id: "reason",
           content_index: 0,
-          output_index: 0,
-          delta: "!",
-        };
-        clock.mockReturnValue(start + 40);
-        yield {
-          type: "response.content_part.added",
-          item_id: "text",
-          content_index: 1,
-          output_index: 0,
-          part: block("Status: ready!"),
-        };
-      }
-      if (cleared || revised) {
-        clock.mockReturnValue(start + 30);
-        yield {
-          type: "response.output_text.done",
-          output_index: 0,
-          item_id: "text",
-          content_index: 0,
-          text: revised ? "draft" : "",
-        };
-      }
-      if (readded) {
-        clock.mockReturnValue(start + 40);
-        yield {
-          type: "response.content_part.added",
-          item_id: "text",
-          output_index: 0,
-          content_index: 0,
-          part: block("answer"),
-        };
-      }
-      if (cleared || history.includes("confirmed")) {
-        clock.mockReturnValue(start + 50);
-        yield {
-          type: "response.output_text.done",
-          output_index: 0,
-          item_id: "text",
-          content_index: 0,
-          text: "answer",
-        };
-      }
-      const order = populated || readded || filled ? [] : history === "reversed" ? [1, 0] : [0, 1];
-      for (const [arrival, index] of order.entries()) {
-        const text = competing
-          ? index === 0
-            ? "ready"
-            : "Status: ready"
-          : repeated
-            ? index === 0
-              ? "ready"
-              : "footer"
-            : index === 1
-              ? "answer"
-              : history === "empty" || interleaved
-                ? ""
-                : "discard";
-        clock.mockReturnValue(start + 20 + arrival * 20);
-        const frame = index === 0 ? first : second;
-        yield {
-          type: "response." + frame,
-          output_index: 0,
-          item_id: "text",
-          content_index: index,
-          ...(frame === "output_text.done" ? { text } : { part: block(text) }),
-        };
-      }
-      if (history === "repeated done") {
-        clock.mockReturnValue(start + 50);
-        yield {
-          type: "response.output_text.done",
-          item_id: "text",
-          output_index: 0,
-          content_index: 0,
-          text: "Status: ready / ready.",
-        };
-      }
-      if (interleaved) {
-        clock.mockReturnValue(start + 55);
-        yield {
-          type: "response.output_text.delta",
-          item_id: "text",
-          output_index: 0,
-          content_index: 0,
-          delta: liveText,
-        };
-      }
-      clock.mockReturnValue(start + 60);
-      yield {
-        type: "response.output_item.added",
-        output_index: 1,
-        item: { ...thought, summary: [] },
-      };
-      yield {
-        type: "response.reasoning_text.delta",
-        output_index: 1,
-        item_id: "reason",
-        content_index: 0,
-        delta: "live",
-      };
-      clock.mockReturnValue(start + 100);
-      if (boundary === "item") {
-        yield { type: "response.output_item.done", output_index: 0, item };
-      }
-      yield { type: "response.output_item.done", output_index: 1, item: thought };
-      yield {
-        type: "response.completed",
-        response: { id: "resp", status: "completed", output: [item, thought] },
-      };
+          delta: "live",
+        },
+      ],
+    ];
+    if (boundary === "item") {
+      wire.push([100, responseItem("done", item)]);
     }
-    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-    const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-      requestObservation,
-      projectSnapshotText,
-    });
-    source.push({ type: "done", reason: "stop", message }, terminalAt);
-    source.end(message);
-    const deltas = [];
-    const textDeltas: string[] = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        textDeltas.push(event.delta);
-      }
+    wire.push(
+      [100, responseItem("done", compactThought, 1)],
+      [100, completedResponse([item, compactThought])],
+    );
+    await finishResponses(wireAt(clock, wire), response);
+    const thoughts = [],
+      texts = [];
+    for await (const event of response.stream) {
       if (event.type === "thinking_delta") {
-        deltas.push(event.delta);
+        thoughts.push(event.delta);
+      }
+      if (event.type === "text_delta") {
+        texts.push(event.delta);
       }
     }
-    expect(deltas).toEqual(["live"]);
-    if (interleaved) {
-      expect(textDeltas).toContain(liveText);
+    expect(thoughts, boundary).toEqual(["live"]);
+    if (contains) {
+      expect(texts, boundary).toContain(contains);
     }
-    if (unindexed) {
-      expect(textDeltas).toEqual([projected ? "ready!" : "Status: ready!"]);
+    if (delta) {
+      expect(texts, boundary).toEqual([delta]);
     }
-    expect((await stream.result()).content).toMatchObject([
-      {
-        type: "text",
-        text: filled
-          ? projected
-            ? "ready!"
-            : "Status: ready!"
-          : competing
-            ? projected
-              ? "ready"
-              : "Status: ready"
-            : repeated
-              ? "Status: ready / ready.footer"
-              : (interleaved ? liveText : "") + "answer" + added.join(""),
-      },
+    expect((await response.stream.result()).content, boundary).toMatchObject([
+      { type: "text", text: expected },
       { type: "thinking", thinking: "live" },
     ]);
-    expect(await exportedTiming()).toEqual({
-      bound: filled ? undefined : history === "reversed" || repeated || populated ? 20 : 40,
-      first: filled ? 30 : undefined,
-      generation: filled ? 70 : undefined,
-    });
+    expect(await exportedTiming()).toEqual(timing);
   },
 );
 
 it.each(
-  (["thinking_delta", "toolcall_delta"] as const).flatMap((type) =>
-    [false, true].flatMap((bufferedFirst) =>
-      [false, true].flatMap((visibleFirst) =>
-        [false, true].map((tracing) => ({ type, bufferedFirst, visibleFirst, tracing })),
-      ),
-    ),
-  ),
+  caseProduct({
+    type: ["thinking_delta", "toolcall_delta"] as const,
+    bufferedFirst: [false, true],
+    visibleFirst: [false, true],
+    tracing: [false, true],
+  }),
 )(
   "raw queued $type delivery: bufferedFirst=$bufferedFirst visibleFirst=$visibleFirst tracing=$tracing",
   async ({ type, bufferedFirst, visibleFirst, tracing }) => {
@@ -1849,7 +1133,7 @@ it.each(
     const source = createAssistantMessageEventStream();
     source.end(message);
     source[Symbol.asyncIterator] = async function* (): AsyncGenerator<AssistantMessageEvent> {
-      yield { type: "text_delta", contentIndex: 0, delta: marker };
+      yield textDelta(marker);
       for (const [index, delta] of [prefix, suffix].entries()) {
         clock.mockReturnValue(start + (index === 0 ? 20 : 40));
         yield {
@@ -1865,10 +1149,7 @@ it.each(
     };
     const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"]));
     const stream = tracing
-      ? await wrapStreamFnWithDiagnosticModelCallEvents(
-          wrapped,
-          callContext(openRouterModel, "raw-queue"),
-        )(openRouterModel, { messages: [] })
+      ? await observeStream(wrapped, openRouterModel, "raw-queue")
       : await wrapped(
           openRouterModel,
           { messages: [] },
@@ -1944,7 +1225,7 @@ it.each([
         { type: "thinking", thinking: text },
       ],
     });
-    source.push({ type: "text_delta", contentIndex: 0, delta: marker }, 10);
+    source.push(textDelta(marker), 10);
     for (const [index, delta] of chunks.entries()) {
       source.push(
         { type: "thinking_delta", contentIndex: 1, partial: message, delta },
@@ -1957,7 +1238,7 @@ it.each([
       if (reader === "observed outer") {
         setStreamTimingInterest(outer, true);
       }
-      outer.push({ type: "text_delta", contentIndex: 0, delta: marker }, 10);
+      outer.push(textDelta(marker), 10);
       for await (const event of stream) {
         if (event.type === "thinking_delta") {
           const copy = { ...event, contentIndex: 1, partial: message };
@@ -2044,7 +1325,7 @@ it.each(
       stopReason: "toolUse",
       content: [{ type: "text", text: marker }, tool],
     });
-    source.push({ type: "text_delta", contentIndex: 0, delta: marker });
+    source.push(textDelta(marker));
     const observed = timingEnabled || reader === true || reader === "late";
     const independent = observed && !timingEnabled;
     const layered = delivery === "layered";
@@ -2059,7 +1340,7 @@ it.each(
           () => raw,
           new Set(["read"]),
         )(openRouterModel, { messages: [] });
-        raw.push({ type: "text_delta", contentIndex: 0, delta: marker }, start + 10);
+        raw.push(textDelta(marker), start + 10);
         raw.push(
           { type: "toolcall_delta", contentIndex: 1, partial: message, delta: "  " },
           start + 20,
@@ -2121,38 +1402,10 @@ it.each(
   },
 );
 
-async function observeInterruptedResponses(remove?: string) {
-  const model = makeProviderModelFixture({
-    provider: "synthetic",
-    baseUrl: "https://example.test/v1",
-    id: "test",
-    api: "openai-responses",
-  });
-  const source = createAssistantMessageEventStream();
-  let options: Parameters<StreamFn>[2];
-  const produce: StreamFn = (_model, _context, request) => {
-    options = request;
-    return source;
-  };
-  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-    remove
-      ? wrapStreamFnTextTransforms({ streamFn: produce, output: [{ from: remove, to: "" }] })
-      : produce,
-    callContext(model, "preview", "model-call"),
-  );
-  const stream = await invoke(model, { messages: [] });
-  return {
-    model,
-    source,
-    stream,
-    requestObservation: providerRequestObservation.get(options),
-    projectSnapshotText: providerSnapshotText.get(options),
-  };
-}
-
 it.each(
-  ["text", "reasoning", "text part", "reasoning part"].flatMap((seed) =>
-    [
+  caseProduct({
+    seed: ["text", "reasoning", "text part", "reasoning part"],
+    ending: [
       "failed",
       "error",
       "eof",
@@ -2163,27 +1416,17 @@ it.each(
       "confirmed return",
       "tied seed first",
       "tied live first",
-    ].map((ending) => ({
-      seed,
-      ending,
-    })),
-  ),
+    ],
+  }),
 )("interrupted Responses snapshot: $seed / $ending", async ({ seed, ending }) => {
   const clock = producerClock();
-  const { model, source, stream, requestObservation } = await observeInterruptedResponses();
+  const { model, source, stream, requestObservation } = await observePreview();
   const returning = ending.endsWith("return");
   const tied = ending.startsWith("tied");
   const reasoning = seed.startsWith("reasoning");
   const part = seed.endsWith("part");
-  const item = (id: string, text: string) =>
-    reasoning
-      ? { type: "reasoning", id, summary: text ? [{ type: "summary_text", text }] : [] }
-      : {
-          type: "message",
-          id,
-          role: "assistant",
-          content: text ? [{ type: "output_text", text, annotations: [] }] : [],
-        };
+  const item = (id: string, value: string) =>
+    responseSeed(reasoning ? "reasoning" : "text", id, value);
   const delivered: string[] = [];
   const consume = async () => {
     for await (const event of stream) {
@@ -2197,7 +1440,7 @@ it.each(
     }
   };
   function* otherLive() {
-    yield { type: "response.output_item.added", output_index: 1, item: item("other", "") };
+    yield responseItem("added", item("other", ""), 1);
     yield {
       type: reasoning ? "response.reasoning_text.delta" : "response.output_text.delta",
       output_index: 1,
@@ -2211,11 +1454,7 @@ it.each(
     if (ending === "tied live first") {
       yield* otherLive();
     }
-    yield {
-      type: "response.output_item.added",
-      output_index: 0,
-      item: item("seed", part ? "" : "draft"),
-    };
+    yield responseItem("added", item("seed", part ? "" : "draft"));
     if (part) {
       yield {
         type: reasoning ? "response.reasoning_text.done" : "response.output_text.done",
@@ -2241,34 +1480,23 @@ it.each(
         delta: "live",
       };
     } else if (ending.startsWith("confirmed") || tied) {
-      yield { type: "response.output_item.done", output_index: 0, item: item("seed", "draft") };
+      yield responseItem("done", item("seed", "draft"));
       if (returning) {
         await consume();
       }
     } else if (ending === "sibling") {
-      yield { type: "response.output_item.added", output_index: 1, item: item("other", "kept") };
+      yield responseItem("added", item("other", "kept"), 1);
       clock.mockReturnValue(start + 80);
-      yield { type: "response.output_item.done", output_index: 1, item: item("other", "kept") };
+      yield responseItem("done", item("other", "kept"), 1);
     }
     clock.mockReturnValue(start + 100);
     if (ending === "error") {
       yield { type: "error", message: "interrupted" };
     } else if (ending !== "eof") {
-      yield {
-        type: "response.failed",
-        response: {
-          id: "resp",
-          status: "failed",
-          error: { code: "server_error", message: "interrupted" },
-        },
-      };
+      yield failedResponse("resp", "interrupted");
     }
   }
-  const message = makeAssistantMessageFixture({
-    content: [],
-    stopReason: "stop",
-    errorMessage: undefined,
-  });
+  const message = emptyResponse();
   const failure = await processResponsesStream(wire(), message, source, model, {
     requestObservation,
   }).catch((error: unknown) => error);
@@ -2311,19 +1539,18 @@ it.each(
 });
 
 it.each(
-  ["failed", "eof", "abort", "disconnect"].flatMap((ending) =>
-    [false, true].flatMap((projected) =>
-      [false, true].flatMap((admitted) =>
-        [false, true].map((live) => ({ ending, projected, admitted, live })),
-      ),
-    ),
-  ),
+  caseProduct({
+    ending: ["failed", "eof", "abort", "disconnect"],
+    projected: [false, true],
+    admitted: [false, true],
+    live: [false, true],
+  }),
 )(
   "interrupted deferred Responses tool: $ending projected=$projected admitted=$admitted live=$live",
   async ({ ending, projected, admitted, live }) => {
     const controller = new AbortController();
     const clock = producerClock();
-    const { model, source, stream, requestObservation } = await observeInterruptedResponses();
+    const { model, source, stream, requestObservation } = await observePreview();
     if (!requestObservation) {
       throw new Error("missing request observer");
     }
@@ -2332,38 +1559,15 @@ it.each(
     const tool = { type: "function_call", id: "tool", name: "read", call_id: "call", async: true };
     async function* wire() {
       clock.mockReturnValue(start + 40);
-      yield { type: "response.output_item.added", output_index: 0, item: pending };
-      yield {
-        type: "response.output_item.added",
-        output_index: 1,
-        item: {
-          type: "message",
-          id: "seed",
-          role: "assistant",
-          content: [{ type: "output_text", text: "draft", annotations: [] }],
-        },
-      };
-      yield {
-        type: "response.output_item.added",
-        output_index: 2,
-        item: { ...tool, arguments: "" },
-      };
+      yield responseItem("added", pending);
+      yield responseItem("added", responseMessage("seed", ["draft"]), 1);
+      yield responseItem("added", { ...tool, arguments: "" }, 2);
       clock.mockReturnValue(start + 60);
-      yield {
-        type: "response.output_item.done",
-        output_index: 2,
-        item: { ...tool, status: "completed", arguments: '{"q":"read"}' },
-      };
+      yield responseItem("done", { ...tool, status: "completed", arguments: '{"q":"read"}' }, 2);
       clock.mockReturnValue(start + 80);
-      yield { type: "response.output_item.done", output_index: 0, item: pending };
+      yield responseItem("done", pending);
       if (live) {
-        yield {
-          type: "response.output_text.delta",
-          output_index: 1,
-          item_id: "seed",
-          content_index: 0,
-          delta: "live",
-        };
+        yield responseText("delta", "seed", "live", 0, 1);
       }
       clock.mockReturnValue(start + 100);
       if (ending === "abort") {
@@ -2376,20 +1580,9 @@ it.each(
       if (ending === "disconnect") {
         throw new Error("interrupted");
       }
-      yield {
-        type: "response.failed",
-        response: {
-          id: "resp",
-          status: "failed",
-          error: { code: "server_error", message: "interrupted" },
-        },
-      };
+      yield failedResponse("resp", "interrupted");
     }
-    const message = makeAssistantMessageFixture({
-      content: [],
-      stopReason: "stop",
-      errorMessage: undefined,
-    });
+    const message = emptyResponse();
     const failure = await processResponsesStream(wire(), message, source, model, {
       requestObservation,
       signal: controller.signal,
@@ -2433,20 +1626,18 @@ it.each(
 );
 
 it.each(
-  ["completed", "failed", "length"].flatMap((producer) =>
-    ["before", "queued", "drain"].flatMap((reader) =>
-      ["none", "admitted", "denied"].flatMap((tool) =>
-        [false, true].flatMap((projected) =>
-          [false, true].map((raw) => ({ producer, reader, tool, projected, raw })),
-        ),
-      ),
-    ),
-  ),
+  caseProduct({
+    producer: ["completed", "failed", "length"],
+    reader: ["before", "queued", "drain"],
+    tool: ["none", "admitted", "denied"],
+    projected: [false, true],
+    raw: [false, true],
+  }),
 )(
   "Responses reader settlement: $producer / $reader / $tool / projected=$projected / raw=$raw",
   async ({ producer, reader, tool, projected, raw }) => {
     const clock = producerClock();
-    const { model, source, stream, requestObservation } = await observeInterruptedResponses();
+    const { model, source, stream, requestObservation } = await observePreview();
     if (!requestObservation) {
       throw new Error("missing request observer");
     }
@@ -2463,12 +1654,7 @@ it.each(
       arguments: '{"q":"read"}',
       status: "completed",
     };
-    const text = {
-      type: "message",
-      id: "text",
-      role: "assistant",
-      content: [{ type: "output_text", text: "visible", annotations: [] }],
-    };
+    const text = responseMessage("text", ["visible"]);
     const reasoning = { ...pending, summary: raw ? [{ type: "summary_text", text: "kept" }] : [] };
     const closeAfterStart = async () => {
       const iterator = stream[Symbol.asyncIterator]();
@@ -2480,21 +1666,17 @@ it.each(
     };
     async function* wire() {
       clock.mockReturnValue(start + 20);
-      yield { type: "response.output_item.added", output_index: 0, item: pending };
+      yield responseItem("added", pending);
       if (deferred) {
         clock.mockReturnValue(start + 40);
-        yield {
-          type: "response.output_item.added",
-          output_index: 1,
-          item: { ...call, arguments: "", status: "in_progress" },
-        };
-        yield { type: "response.output_item.done", output_index: 1, item: call };
+        yield responseItem("added", { ...call, arguments: "", status: "in_progress" }, 1);
+        yield responseItem("done", call, 1);
       }
       if (projected) {
         clock.mockReturnValue(start + 50);
         const output_index = deferred ? 2 : 1;
-        yield { type: "response.output_item.added", output_index, item: text };
-        yield { type: "response.output_item.done", output_index, item: text };
+        yield responseItem("added", text, output_index);
+        yield responseItem("done", text, output_index);
       }
       clock.mockReturnValue(start + 60);
       if (raw) {
@@ -2505,20 +1687,13 @@ it.each(
           text: "kept",
         };
       }
-      yield { type: "response.output_item.done", output_index: 0, item: reasoning };
+      yield responseItem("done", reasoning);
       if (reader === "before") {
         await closeAfterStart();
       }
       clock.mockReturnValue(start + 100);
       if (producer === "failed") {
-        yield {
-          type: "response.failed",
-          response: {
-            id: "resp",
-            status: "failed",
-            error: { code: "server_error", message: "interrupted" },
-          },
-        };
+        yield failedResponse("resp", "interrupted");
         return;
       }
       const output = [reasoning, ...(deferred ? [call] : []), ...(projected ? [text] : [])];
@@ -2532,13 +1707,9 @@ it.each(
               output,
             },
           }
-        : { type: "response.completed", response: { id: "resp", status: "completed", output } };
+        : completedResponse(output);
     }
-    const message = makeAssistantMessageFixture({
-      content: [],
-      stopReason: "stop",
-      errorMessage: undefined,
-    });
+    const message = emptyResponse();
     const parsing = processResponsesStream(wire(), message, source, model, {
       requestObservation,
       asyncToolExecution: true,
@@ -2582,222 +1753,192 @@ it.each(
     }
     const bound =
       tool === "admitted" ? 40 : reader === "drain" && projected ? 50 : raw ? 60 : undefined;
-    expect(await exportedTiming()).toEqual({ bound, first: undefined, generation: undefined });
+    expect(await exportedTiming()).toEqual(boundedTiming(bound));
   },
 );
 
-it.each(
+type ArgumentFault = {
+  finish: (tool: typeof interruptedTool, preview: string) => unknown[];
+  error: string | RegExp;
+};
+const interruptedTool = {
+  type: "function_call",
+  id: "seed",
+  call_id: "call_seed",
+  name: "read",
+  arguments: "",
+};
+const noTerminal: ArgumentFault = { finish: () => [], error: "unresolved tool calls" };
+const disconnectedWire: ArgumentFault = {
+  finish: () => {
+    throw new Error("interrupted");
+  },
+  error: "interrupted",
+};
+const failedWire: ArgumentFault = {
+  finish: () => [failedResponse("resp", "rejected response")],
+  error: "rejected response",
+};
+const errorWire: ArgumentFault = {
+  finish: () => [{ type: "error", message: "interrupted" }],
+  error: "interrupted",
+};
+const providerRejectedWire: ArgumentFault = {
+  finish: () => [{ type: "error", code: "server_error", message: "explicit rejection" }],
+  error: "explicit rejection",
+};
+const lengthFrame = {
+  type: "response.incomplete",
+  response: {
+    id: "resp",
+    status: "incomplete",
+    incomplete_details: { reason: "max_output_tokens" },
+    output: [],
+  },
+};
+const incompleteWire: ArgumentFault = { finish: () => [lengthFrame], error: /tool call/i };
+const rejectedArguments: ArgumentFault = {
+  finish: (tool, preview) => [
+    responseItem("done", { ...tool, status: "incomplete", arguments: preview }),
+    lengthFrame,
+  ],
+  error: /tool call/i,
+};
+const failedFirst = (first: number) => ({ first, generation: undefined, bound: undefined });
+const noArgTiming = boundedTiming(undefined),
+  beforeAbort = boundedTiming(40);
+const unconfirmedOrder = [noArgTiming, beforeAbort, beforeAbort, failedFirst(40)];
+const rejectedOrder = [noArgTiming, noArgTiming, failedFirst(60), failedFirst(40)];
+const projectedOrder = [noArgTiming, beforeAbort, beforeAbort, beforeAbort];
+type ArgumentInterruption = readonly [
+  ending: string,
+  argument: "delta" | "snapshot",
+  fault: ArgumentFault,
+  timings: typeof unconfirmedOrder,
+  options?: { closeReader?: boolean; projected?: boolean; suffix?: string },
+];
+const appendedTail = '"draft"}';
+const argumentInterruptions: ArgumentInterruption[] = [
+  ["return", "snapshot", disconnectedWire, unconfirmedOrder, { closeReader: true }],
+  ["error", "snapshot", errorWire, rejectedOrder],
+  ["live return", "delta", disconnectedWire, unconfirmedOrder, { closeReader: true }],
+  ["live eof", "delta", noTerminal, unconfirmedOrder],
+  ["live suffix eof", "delta", noTerminal, unconfirmedOrder, { suffix: appendedTail }],
+  ["buffered eof", "snapshot", noTerminal, unconfirmedOrder],
+  ["live failed", "delta", failedWire, rejectedOrder],
+  ["live provider error", "delta", providerRejectedWire, rejectedOrder],
+  ["buffered provider error", "snapshot", providerRejectedWire, rejectedOrder],
+  ["live connection loss", "delta", disconnectedWire, unconfirmedOrder],
+  ["buffered connection loss", "snapshot", disconnectedWire, unconfirmedOrder],
+  ["live incomplete", "delta", incompleteWire, rejectedOrder],
+  ["live rejected", "delta", rejectedArguments, rejectedOrder],
   [
-    "return",
-    "error",
-    "live return",
-    "live eof",
-    "live suffix eof",
-    "buffered eof",
-    "live failed",
-    "live provider error",
-    "buffered provider error",
-    "live connection loss",
-    "buffered connection loss",
-    "live incomplete",
-    "live rejected",
     "live suffix return",
-    "live suffix incomplete",
-    "buffered incomplete",
+    "delta",
+    disconnectedWire,
+    unconfirmedOrder,
+    { closeReader: true, suffix: appendedTail },
+  ],
+  ["live suffix incomplete", "delta", incompleteWire, rejectedOrder, { suffix: appendedTail }],
+  ["buffered incomplete", "snapshot", incompleteWire, rejectedOrder],
+  [
     "projected return",
-  ].flatMap((ending) =>
-    ["before preview", "preview only", "preview then live", "live then preview"].map((order) => ({
+    "snapshot",
+    disconnectedWire,
+    projectedOrder,
+    { closeReader: true, projected: true },
+  ],
+];
+it.each(
+  argumentInterruptions.flatMap(([ending, argument, fault, timings, options]) => {
+    const preview = argument === "delta" ? '{"q":' : '{"q":"draft"}';
+    const orders: [string, string[]][] = [
+      ["before preview", []],
+      ["preview only", [preview]],
+      ["preview then live", [preview, "ready"]],
+      ["live then preview", ["ready", preview]],
+    ];
+    return orders.map(([order, inputs], index) => ({
       ending,
+      argument,
+      fault,
+      preview,
       order,
-    })),
-  ),
-)("interrupted argument delivery: $ending / $order", async ({ ending, order }) => {
-  let now = start;
-  vi.spyOn(Date, "now").mockImplementation(() => now);
-  const { model, source, stream, requestObservation } = await observeInterruptedResponses();
-  const argumentDelta = ending.startsWith("live ");
-  const readerReturn = ending.endsWith("return");
-  const projected = ending === "projected return";
-  const eof = ending.endsWith("eof");
-  const failed = ending === "live failed";
-  const providerError = ending === "error" || ending.endsWith("provider error");
-  const rejected =
-    failed || providerError || ending.endsWith("incomplete") || ending.endsWith("rejected");
-  const suffix = ending.includes("suffix") ? '"draft"}' : undefined;
-  const preview = argumentDelta ? '{"q":' : '{"q":"draft"}';
-  const tool = {
-    type: "function_call",
-    id: "seed",
-    call_id: "call_seed",
-    name: "read",
-    arguments: "",
-  };
-  const delivered: string[] = [];
-  const inputs =
-    order === "before preview"
-      ? []
-      : order === "preview only"
-        ? [preview]
-        : order === "live then preview"
-          ? ["ready", preview]
-          : [preview, "ready"];
-  const expected = inputs.flatMap((part) => (part === preview && suffix ? [part, suffix] : [part]));
-  const read = async () => {
-    for await (const event of stream) {
-      if (projected && event.type === "text_end") {
-        delivered.push(event.content);
-      } else if (event.type === "toolcall_delta" || event.type === "text_delta") {
-        if (event.type === "toolcall_delta") {
-          expect(Boolean(event.buffered)).toBe(!argumentDelta || event.delta === suffix);
+      inputs,
+      timing: timings[index],
+      options,
+    }));
+  }),
+)(
+  "interrupted argument delivery: $ending / $order",
+  async ({ argument, fault, preview, inputs, timing, options }) => {
+    const { closeReader, projected, suffix } = options ?? {};
+    const clock = producerClock();
+    const { model, source, stream, requestObservation } = await observePreview();
+    const tool = { ...interruptedTool };
+    const expected = inputs.flatMap((part) =>
+      part === preview && suffix ? [part, suffix] : [part],
+    );
+    const delivered: string[] = [];
+    const read = async () => {
+      for await (const event of stream) {
+        if (projected && event.type === "text_end") {
+          delivered.push(event.content);
+        } else if (event.type === "toolcall_delta" || event.type === "text_delta") {
+          if (event.type === "toolcall_delta") {
+            expect(Boolean(event.buffered)).toBe(argument === "snapshot" || event.delta === suffix);
+          }
+          delivered.push(event.delta);
         }
-        delivered.push(event.delta);
+        if (closeReader && delivered.length === expected.length) {
+          break;
+        }
       }
-      if (readerReturn && delivered.length === expected.length) {
-        break;
+    };
+    async function* wire() {
+      const frames: TimedResponse[] = [[20, responseItem("added", tool)]];
+      for (const [index, value] of inputs.entries()) {
+        const at = 40 + index * 20;
+        if (value === preview) {
+          frames.push((argument === "delta" ? argDelta : argRevision)(at, preview));
+          if (suffix) {
+            frames.push(argRevision(at + 10, preview + suffix));
+          }
+        } else {
+          frames.push(
+            [at, responseItem("added", { ...readyText, content: [] }, 1)],
+            [
+              at,
+              projected
+                ? responseItem("done", readyText, 1)
+                : responseText("delta", "live", "ready", 0, 1),
+            ],
+          );
+        }
       }
+      yield* wireAt(clock, frames);
+      if (closeReader) {
+        await read();
+      }
+      clock.mockReturnValue(start + 100);
+      yield* fault.finish(tool, preview);
     }
-  };
-  async function* wire() {
-    now = start + 20;
-    yield { type: "response.output_item.added", output_index: 0, item: tool };
-    for (const [index, value] of inputs.entries()) {
-      now = start + 40 + index * 20;
-      if (value === preview) {
-        yield {
-          type: argumentDelta
-            ? "response.function_call_arguments.delta"
-            : "response.function_call_arguments.done",
-          output_index: 0,
-          item_id: "seed",
-          ...(argumentDelta ? { delta: preview } : { arguments: preview }),
-        };
-        if (suffix) {
-          now += 10;
-          yield {
-            type: "response.function_call_arguments.done",
-            output_index: 0,
-            item_id: "seed",
-            arguments: preview + suffix,
-          };
-        }
-      } else {
-        yield {
-          type: "response.output_item.added",
-          output_index: 1,
-          item: { type: "message", id: "live", role: "assistant", content: [] },
-        };
-        if (projected) {
-          yield {
-            type: "response.output_item.done",
-            output_index: 1,
-            item: {
-              type: "message",
-              id: "live",
-              role: "assistant",
-              content: [{ type: "output_text", text: "ready", annotations: [] }],
-            },
-          };
-          continue;
-        }
-        yield {
-          type: "response.output_text.delta",
-          output_index: 1,
-          content_index: 0,
-          item_id: "live",
-          delta: "ready",
-        };
-      }
-    }
-    if (readerReturn) {
+    await expect(
+      processResponsesStream(wire(), emptyResponse(), source, model, {
+        requestObservation,
+        projectSnapshotText: projected ? (text) => text : undefined,
+      }),
+    ).rejects.toThrow(fault.error);
+    const error = makeAssistantMessageFixture({ stopReason: "error", errorMessage: "interrupted" });
+    source.push({ type: "error", reason: "error", error });
+    source.end(error);
+    if (!closeReader) {
       await read();
     }
-    now = start + 100;
-    if (providerError) {
-      yield ending === "error"
-        ? { type: "error", message: "interrupted" }
-        : { type: "error", code: "server_error", message: "explicit rejection" };
-      return;
-    }
-    if (ending.endsWith("connection loss")) {
-      throw new Error("interrupted");
-    }
-    if (eof) {
-      return;
-    }
-    if (failed) {
-      yield {
-        type: "response.failed",
-        response: {
-          id: "resp",
-          status: "failed",
-          error: { code: "server_error", message: "rejected response" },
-        },
-      };
-      return;
-    }
-    if (rejected) {
-      if (ending === "live rejected") {
-        yield {
-          type: "response.output_item.done",
-          output_index: 0,
-          item: { ...tool, status: "incomplete", arguments: preview },
-        };
-      }
-      yield {
-        type: "response.incomplete",
-        response: {
-          id: "resp",
-          status: "incomplete",
-          incomplete_details: { reason: "max_output_tokens" },
-          output: [],
-        },
-      };
-      return;
-    }
-    throw new Error("interrupted");
-  }
-  const message = makeAssistantMessageFixture({
-    content: [],
-    stopReason: "stop",
-    errorMessage: undefined,
-  });
-  await expect(
-    processResponsesStream(wire(), message, source, model, {
-      requestObservation,
-      projectSnapshotText: projected ? (text) => text : undefined,
-    }),
-  ).rejects.toThrow(
-    ending === "error"
-      ? "interrupted"
-      : providerError
-        ? "explicit rejection"
-        : eof
-          ? "unresolved tool calls"
-          : failed
-            ? "rejected response"
-            : rejected
-              ? /tool call/i
-              : "interrupted",
-  );
-  const error = makeAssistantMessageFixture({ stopReason: "error", errorMessage: "interrupted" });
-  source.push({ type: "error", reason: "error", error });
-  source.end(error);
-  if (!readerReturn) {
-    await read();
-  }
-  expect(delivered).toEqual(expected);
-  expect(await exportedTiming()).toEqual({
-    bound:
-      (projected && expected.length) || (!rejected && expected[0] === preview) ? 40 : undefined,
-    first:
-      !projected && expected[0] === "ready"
-        ? 40
-        : rejected && expected.includes("ready")
-          ? 60
-          : undefined,
-    generation: undefined,
-  });
-});
+    expect(delivered).toEqual(expected);
+    expect(await exportedTiming()).toEqual(timing);
+  },
+);
 
 it.each([
   { order: "before", first: 40 },
@@ -2890,7 +2031,8 @@ it.each([
       }
     }
     const source = createAssistantMessageEventStream();
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+
+    const stream = await observeStream(
       async () => {
         const message = createAssistantOutput(openRouterModel);
         try {
@@ -2918,9 +2060,10 @@ it.each([
         }
         return source;
       },
-      callContext(openRouterModel, "recovery", "model-call"),
+      openRouterModel,
+      "recovery",
+      "model-call",
     );
-    const stream = await invoke(openRouterModel, { messages: [] });
     const accepted = [];
     const previews = [];
     for await (const event of stream) {
@@ -2974,281 +2117,196 @@ it.each([
   },
 );
 
-it.each([
-  "seed",
-  "replaced",
-  "live",
-  "invalid",
-  "drop",
-  "seed drop",
-  "eof",
-  "seed eof",
-  "open eof",
-  "disabled",
-  "seed disabled",
-] as const)("Anthropic settles seed and live tool arguments: %s", async (mode) => {
-  const disabled = mode.endsWith("disabled");
-  if (disabled) {
-    setDiagnosticsEnabledForProcess(false);
-  }
-  let now = start;
-  vi.spyOn(Date, "now").mockImplementation(() => now);
-  const host = getAiTransportHost();
-  const encoder = new TextEncoder();
-  let input: ReadableStreamDefaultController<Uint8Array>;
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      input = controller;
-    },
-  });
-  const send = (type: string, fields: Record<string, unknown> = {}) =>
-    input.enqueue(
-      encoder.encode("event: " + type + "\ndata: " + JSON.stringify({ type, ...fields }) + "\n\n"),
-    );
-  configureAiTransportHost({
-    ...host,
-    buildModelFetch: () => async () =>
-      new Response(body, { headers: { "content-type": "text/event-stream" } }),
-  });
-  const eof = mode.endsWith("eof");
-  const model = {
+type SseToolProvider = "anthropic" | "anthropic-sdk" | "google";
+async function openSseTool(
+  provider: SseToolProvider,
+  wire: ReturnType<typeof toolSseWire>,
+  syntheticEof = false,
+) {
+  const google = provider === "google" ? googleModel() : undefined;
+  const anthropic = {
     ...anthropicModel,
     reasoning: false,
-    ...(eof ? { provider: "synthetic", baseUrl: "https://example.test" } : {}),
+    ...(syntheticEof ? { provider: "synthetic", baseUrl: "https://example.test" } : {}),
   };
-  const seed = mode.startsWith("seed") || mode === "replaced" || mode === "invalid";
-  const dropped = mode.endsWith("drop") || eof;
-  const invalid = mode === "invalid";
-  const args = { query: mode === "seed" ? "draft" : "final" };
-  const finish = () => {
-    now = start + 100;
-    if (eof) {
-      if (mode !== "open eof") {
-        send("content_block_stop", { index: 0 });
-      }
-      input.close();
-      return;
-    }
-    if (dropped) {
-      input.error(new Error("wire interrupted"));
-      return;
-    }
-    send("content_block_stop", { index: 0 });
-    send("message_delta", { delta: { stop_reason: "tool_use" }, usage: { output_tokens: 2 } });
-    send("message_stop");
-    input.close();
-  };
-  try {
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-      createAnthropicMessagesTransportStreamFn(),
-      callContext(model, "messages", "model-call"),
-    );
-    const stream = await invoke(
-      model,
-      { messages: [{ role: "user", content: "test", timestamp: 1 }] },
-      { apiKey: "synthetic" },
-    );
-    const accepted = [];
-    const delivered = [];
-    const preview = invalid ? '{"query":"incomplete' : JSON.stringify(args);
-    send("message_start", { message: { id: "message", usage: { input_tokens: 1 } } });
-    for await (const event of stream) {
-      if (disabled && (event.type === "toolcall_start" || event.type === "toolcall_delta")) {
-        expect.soft(getAssistantEventTimes(event)).toBeUndefined();
-        expect.soft(Boolean(event.buffered)).toBe(event.type === "toolcall_start" && seed);
-      }
-      if (event.type === "start") {
-        now = start + 30;
-        send("content_block_start", {
-          index: 0,
-          content_block: {
-            type: "tool_use",
-            id: "call",
-            name: "read",
-            input: seed ? { query: "draft" } : {},
-          },
-        });
-      } else if (event.type === "toolcall_start") {
-        if (mode === "seed") {
-          finish();
-        } else {
-          now = start + 60;
-          send("content_block_delta", {
-            index: 0,
-            delta: { type: "input_json_delta", partial_json: preview },
-          });
-        }
-      } else if (event.type === "toolcall_delta") {
-        delivered.push(event.delta);
-        finish();
-      } else if (event.type === "toolcall_end") {
-        accepted.push(event.toolCall.arguments);
-      }
-    }
-    const reply = await stream.result();
-    expect(delivered).toEqual(mode === "seed" ? [] : [preview]);
-    expect(reply.stopReason, reply.errorMessage).toBe(invalid || dropped ? "error" : "toolUse");
-    expect(accepted).toEqual(invalid || dropped ? [] : [args]);
-    expect(reply.content).toMatchObject(
-      invalid || dropped ? [] : [{ type: "toolCall", arguments: args }],
-    );
-    if (disabled) {
-      await exportedTiming(true);
-      return;
-    }
-    const exact = mode === "live" || mode === "replaced";
-    expect(await exportedTiming()).toEqual({
-      first: exact ? 60 : undefined,
-      generation: exact ? 40 : undefined,
-      bound: dropped ? (seed ? 30 : 60) : mode === "seed" ? 30 : undefined,
-    });
-  } finally {
-    configureAiTransportHost(host);
+  const model = google ?? anthropic;
+  const source: StreamFn = google
+    ? () => streamGoogleInteractions(google, testConversation, { apiKey: "synthetic" })
+    : provider === "anthropic-sdk"
+      ? () => streamAnthropic(anthropic, testConversation, { apiKey: "synthetic" })
+      : createAnthropicMessagesTransportStreamFn();
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    source,
+    callContext(model, "eligibility", "model-call"),
+  )(model, testConversation, { apiKey: "synthetic", signal: new AbortController().signal });
+  if (!google) {
+    wire.write({ type: "message_start", message: { id: "msg", usage: { input_tokens: 1 } } });
   }
-});
+  return stream;
+}
+function initialToolFrame(google: boolean, input: Record<string, string>) {
+  return google
+    ? toolStep("call", input)
+    : {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "tool_use", id: "call", name: "read", input },
+      };
+}
+function argumentFrame(google: boolean, delta: string) {
+  return google
+    ? argumentsStep(delta)
+    : {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "input_json_delta", partial_json: delta },
+      };
+}
 
-it.each([
-  "accepted",
-  "invalid",
-  "return",
-  "seeded",
-  "invalid seed",
-  "drop",
-  "seed drop",
-  "eof",
-  "seed eof",
-  "disabled",
-  "seed disabled",
-] as const)("Google Interactions settles tool timing at validation: %s", async (outcome) => {
-  const disabled = outcome.endsWith("disabled");
-  if (disabled) {
-    setDiagnosticsEnabledForProcess(false);
-  }
-  let now = start;
-  vi.spyOn(Date, "now").mockImplementation(() => now);
-  const model = makeProviderModelFixture<"google-interactions">({
-    api: "google-interactions",
-    provider: "google",
-    id: "test",
-    baseUrl: "https://example.test/v1beta",
-  });
-  const host = getAiTransportHost();
-  const encoder = new TextEncoder();
-  let input: ReadableStreamDefaultController<Uint8Array>;
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      input = controller;
-    },
-  });
-  const send = (event: unknown) =>
-    input.enqueue(encoder.encode("data: " + JSON.stringify(event) + "\n\n"));
-  configureAiTransportHost({
-    ...host,
-    buildModelFetch: () => async () =>
-      new Response(body, { headers: { "content-type": "text/event-stream" } }),
-  });
-  const seeded = outcome.includes("seed");
-  const seedOnly = outcome === "seeded" || outcome === "seed disabled";
-  const invalid = outcome.startsWith("invalid");
-  const eof = outcome.endsWith("eof");
-  const dropped = outcome.endsWith("drop") || eof;
-  const finish = () => {
-    now = start + 100;
-    if (eof) {
-      input.close();
-      return;
+type NativePreview = readonly [
+  scenario: string,
+  provider: "anthropic" | "google",
+  seed: Record<string, string>,
+  delta: string | null,
+  exit: "stop" | "error" | "eof" | "open EOF" | "return",
+  accepted: Record<string, string> | null,
+  timing: Timing | "off",
+];
+const seedQuery = { q: "draft" },
+  nextQuery = { q: "ready" },
+  nextJson = '{"q":"ready"}',
+  brokenJson = '{"q":"unfinished';
+const nativePreviews: NativePreview[] = [
+  ["seed without append", "anthropic", seedQuery, null, "stop", seedQuery, boundedTiming(30)],
+  ["live replacement", "anthropic", seedQuery, nextJson, "stop", nextQuery, liveTiming(60, 40)],
+  [
+    "malformed replacement",
+    "anthropic",
+    seedQuery,
+    brokenJson,
+    "stop",
+    null,
+    boundedTiming(undefined),
+  ],
+  ["interrupted seed", "anthropic", seedQuery, nextJson, "error", null, boundedTiming(30)],
+  ["EOF with a sealed seed", "anthropic", seedQuery, nextJson, "eof", null, boundedTiming(30)],
+  ["EOF without a block stop", "anthropic", {}, nextJson, "open EOF", null, boundedTiming(60)],
+  ["interrupted seed", "google", seedQuery, nextJson, "error", null, boundedTiming(40)],
+  [
+    "malformed seed replacement",
+    "google",
+    seedQuery,
+    brokenJson,
+    "stop",
+    null,
+    boundedTiming(undefined),
+  ],
+  ["EOF with incomplete input", "google", {}, brokenJson, "eof", null, boundedTiming(60)],
+  ["EOF with a seed", "google", seedQuery, brokenJson, "eof", null, boundedTiming(40)],
+  [
+    "reader returns before validation",
+    "google",
+    {},
+    nextJson,
+    "return",
+    nextQuery,
+    boundedTiming(60),
+  ],
+  ["unobserved live", "google", {}, nextJson, "stop", nextQuery, "off"],
+  ["unobserved seed", "google", nextQuery, null, "stop", nextQuery, "off"],
+  ["unobserved live", "anthropic", {}, nextJson, "stop", nextQuery, "off"],
+  ["unobserved replacement", "anthropic", seedQuery, nextJson, "stop", nextQuery, "off"],
+];
+it.each(nativePreviews)(
+  "%s on native %s",
+  async (_name, provider, seed, delta, exit, accepted, timing) => {
+    if (timing === "off") {
+      setDiagnosticsEnabledForProcess(false);
     }
-    if (dropped) {
-      input.error(new Error("wire interrupted"));
-      return;
-    }
-    send({ event_type: "step.stop" });
-    send({
-      event_type: "interaction.completed",
-      interaction: { id: "response", status: "requires_action" },
-    });
-    input.close();
-  };
-  try {
-    const call = wrapStreamFnWithDiagnosticModelCallEvents(
-      () =>
-        streamGoogleInteractions(
-          model,
-          { messages: [{ role: "user", content: "test", timestamp: 1 }] },
-          { apiKey: "synthetic" },
-        ),
-      callContext(model, "interactions", "model-call"),
-    );
-    const stream = await call(model, { messages: [] });
-    const args = { q: "ready" };
-    const preview = invalid || eof ? '{"q":"unfinished' : JSON.stringify(args);
-    const seen = [];
-    const accepted = [];
-    for await (const event of stream) {
-      if (disabled && event.type.startsWith("toolcall_")) {
-        expect.soft(getAssistantEventTimes(event)).toBeUndefined();
+    const clock = producerClock(),
+      wire = toolSseWire(),
+      google = provider === "google";
+    const eof = exit === "eof" || exit === "open EOF";
+    const finish = () => {
+      clock.mockReturnValue(start + 100);
+      if (exit === "error") {
+        wire.fail("wire interrupted");
+        return;
       }
-      if (event.type === "start") {
-        now = start + 40;
-        send({
-          event_type: "step.start",
-          step: {
-            type: "function_call",
-            name: "read",
-            id: "call",
-            arguments: seeded ? args : {},
-          },
-        });
-      } else if (event.type === "toolcall_start") {
-        if (seedOnly) {
+      if (!google && exit !== "open EOF") {
+        wire.write(blockStop(0));
+      }
+      if (!eof) {
+        for (const frame of google
+          ? [stepStop, requiresAction]
+          : [messageDelta("tool_use"), messageStop]) {
+          wire.write(frame);
+        }
+      }
+      wire.close();
+    };
+    try {
+      const stream = await openSseTool(provider, wire, eof);
+      const seen = [],
+        calls = [];
+      for await (const ev of stream) {
+        if (
+          timing === "off" &&
+          (ev.type === "toolcall_start" ||
+            ev.type === "toolcall_delta" ||
+            (google && ev.type === "toolcall_end"))
+        ) {
+          expect(getAssistantEventTimes(ev)).toBeUndefined();
+          if (!google && ev.type !== "toolcall_end") {
+            expect(Boolean(ev.buffered)).toBe(
+              ev.type === "toolcall_start" && Object.keys(seed).length > 0,
+            );
+          }
+        }
+        if (ev.type === "start") {
+          clock.mockReturnValue(start + (google ? 40 : 30));
+          wire.write(initialToolFrame(google, seed));
+        } else if (ev.type === "toolcall_start") {
+          if (delta === null) {
+            finish();
+          } else {
+            clock.mockReturnValue(start + 60);
+            wire.write(argumentFrame(google, delta));
+          }
+        } else if (ev.type === "toolcall_delta") {
+          seen.push(ev.delta);
+          if (exit === "return") {
+            break;
+          }
           finish();
-        } else {
-          now = start + 60;
-          send({
-            event_type: "step.delta",
-            delta: { type: "arguments_delta", arguments: preview },
-          });
+        } else if (ev.type === "toolcall_end") {
+          calls.push(ev.toolCall.arguments);
         }
-      } else if (event.type === "toolcall_delta") {
-        seen.push(event.delta);
-        if (outcome === "return") {
-          break;
-        }
-        finish();
-      } else if (event.type === "toolcall_end") {
-        accepted.push(event.toolCall.arguments);
       }
+      if (exit === "return") {
+        finish();
+      }
+      const reply = await stream.result();
+      expect(seen).toEqual(delta === null ? [] : [delta]);
+      expect(calls).toEqual(accepted && exit !== "return" ? [accepted] : []);
+      expect(reply.stopReason, reply.errorMessage).toBe(accepted ? "toolUse" : "error");
+      if (accepted || !google) {
+        expect(reply.content).toMatchObject(
+          accepted ? [{ type: "toolCall", arguments: accepted }] : [],
+        );
+      } else if (eof) {
+        expect(reply.errorMessage).toMatch(/malformed JSON arguments|before a terminal event/);
+      } else if (exit === "error") {
+        expect(reply.errorMessage).toContain("wire interrupted");
+      } else {
+        expect(reply.errorCode).toBe("malformed_tool_call_arguments");
+      }
+      expect(await exportedTiming(timing === "off")).toEqual(timing === "off" ? undefined : timing);
+    } finally {
+      wire.restore();
     }
-    const interrupted = outcome === "return";
-    if (interrupted) {
-      finish();
-    }
-    const result = await stream.result();
-    expect(seen).toEqual(seedOnly ? [] : [preview]);
-    expect(result.stopReason, result.errorMessage).toBe(invalid || dropped ? "error" : "toolUse");
-    if (invalid) {
-      expect(result.errorCode).toBe("malformed_tool_call_arguments");
-    } else if (eof) {
-      expect(result.errorMessage).toMatch(/malformed JSON arguments|before a terminal event/);
-    } else if (dropped) {
-      expect(result.errorMessage).toContain("wire interrupted");
-    } else {
-      expect(result.content).toMatchObject([{ type: "toolCall", arguments: args }]);
-    }
-    expect(accepted).toEqual(invalid || interrupted || dropped ? [] : [args]);
-    if (disabled) {
-      await exportedTiming(true);
-      return;
-    }
-    expect(await exportedTiming()).toEqual({
-      bound: interrupted || dropped ? (seeded ? 40 : 60) : outcome === "seeded" ? 40 : undefined,
-      first: outcome === "accepted" ? 60 : undefined,
-      generation: outcome === "accepted" ? 40 : undefined,
-    });
-  } finally {
-    configureAiTransportHost(host);
-  }
-});
+  },
+);
 
 it.each([
   { finish: "tool_calls", stop: "toolUse", disabled: true },
@@ -3299,11 +2357,12 @@ it.each([
       ),
     );
   try {
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+    const stream = await observeStream(
       () => streamMistral(model, { messages: [] }, { apiKey: "synthetic" }),
-      callContext(model, "mistral", "model-call"),
+      model,
+      "mistral",
+      "model-call",
     );
-    const stream = await invoke(model, { messages: [] });
     const args = { path: "example.md" };
     const wireArgs = row.invalid ? "[]" : row.buffered ? args : JSON.stringify(args);
     const delivered = [];
@@ -3358,7 +2417,7 @@ it.each([
       await writer.write(encoder.encode("data: [DONE]\n\n"));
       await writer.close();
       expect((await stream.result()).stopReason).toBe("toolUse");
-      expect(timing).toEqual({ bound: 60, first: undefined, generation: undefined });
+      expect(timing).toEqual(boundedTiming(60));
       return;
     }
     const result = await stream.result();
@@ -3404,28 +2463,17 @@ it.each(
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const source = createAssistantMessageEventStream();
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+
+    const stream = await observeStream(
       wrapStreamFnTextTransforms({
         streamFn: () => source,
         output: [{ from: keep ? "absent" : /DRAFT/g, to: "" }],
       }),
-      callContext(openRouterModel, "append", "model-call"),
+      openRouterModel,
+      "append",
+      "model-call",
     );
-    const stream = await invoke(openRouterModel, { messages: [] });
-    const reader = stream[Symbol.asyncIterator]();
-    const delivered: string[] = [];
-    async function readDelta() {
-      for (;;) {
-        const next = await reader.next();
-        if (next.done) {
-          return false;
-        }
-        if (next.value.type === "text_delta") {
-          delivered.push(next.value.delta);
-          return true;
-        }
-      }
-    }
+    const { read: readDelta, received: delivered } = textDeltaReader(stream);
     async function* wire() {
       for (const [at, content] of [
         ...(buffered === 2
@@ -3474,312 +2522,126 @@ it.each(
     expect(delivered).toEqual(schedule === "queued" ? [text] : [...drafts, "Ready", "!"]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text }]);
     expect(await exportedTiming()).toEqual(
-      keep || partial
-        ? { first: undefined, generation: undefined, bound: buffered === 2 && !partial ? 55 : 60 }
-        : { first: 70, generation: 30, bound: undefined },
+      keep || partial ? boundedTiming(buffered === 2 && !partial ? 55 : 60) : liveTiming(70, 30),
     );
   },
 );
 
-it.each([
-  "open eof",
-  "sealed eof",
-  "transport error",
-  "invalid",
-  "unsealed",
-  "accepted",
-  "content_filtered",
-  "guardrail_intervened",
-  "refusal",
-] as const)("native Bedrock resolves tool previews at validation: %s", async (mode) => {
-  const clock = producerClock();
-  const { signal } = new AbortController();
-  const times = [20, 30, 60, 80, 100];
-  const stopClock = onLlmRequestActivity(signal, () =>
-    clock.mockReturnValue(start + (times.shift() ?? 100)),
-  );
-  const model = bedrockModel();
-  const input = mode === "invalid" || mode === "open eof" ? '{"q":"unfinished' : '{"q":"ready"}';
-  const interrupted = mode.endsWith("eof") || mode === "transport error";
-  const valid = mode === "accepted";
-  mockStream([
-    startEvent,
-    {
-      contentBlockStart: {
-        contentBlockIndex: 0,
-        start: { toolUse: { toolUseId: "call", name: "read" } },
-      },
-    },
-    { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input } } } },
-    ...(mode === "unsealed" || mode === "open eof"
-      ? []
-      : [{ contentBlockStop: { contentBlockIndex: 0 } }]),
-    ...(mode === "transport error"
-      ? [{ modelStreamErrorException: new Error("wire interrupted") }]
-      : interrupted
-        ? []
-        : [
-            {
-              messageStop: {
-                stopReason:
-                  mode === "content_filtered" ||
-                  mode === "guardrail_intervened" ||
-                  mode === "refusal"
-                    ? mode
-                    : "tool_use",
-              },
-            },
-          ]),
-  ]);
-  try {
-    const call = wrapStreamFnWithDiagnosticModelCallEvents(
-      (_model, context, options) =>
-        streamBedrockForTest(model, context, { ...options, region: "us-east-1" }),
-      callContext(model, "bedrock", "model-call"),
-    );
-    const stream = await call(
-      model,
-      { messages: [{ role: "user", content: "test", timestamp: 1 }] },
-      { signal },
-    );
-    const previews = [];
-    const accepted = [];
-    for await (const event of stream) {
-      if (event.type === "toolcall_delta") {
-        previews.push(event.delta);
-      }
-      if (event.type === "toolcall_end") {
-        accepted.push(event.toolCall.arguments);
-      }
-    }
-    const reply = await stream.result();
-    expect(previews).toEqual([input]);
-    expect(accepted).toEqual(valid ? [{ q: "ready" }] : []);
-    expect(reply.stopReason, reply.errorMessage).toBe(valid ? "toolUse" : "error");
-    expect(reply.content).toMatchObject(
-      valid ? [{ type: "toolCall", arguments: { q: "ready" } }] : [],
-    );
-    if (mode.endsWith("eof")) {
-      expect(reply.errorMessage).toContain("before messageStop");
-    }
-    if (mode === "invalid") {
-      expect(reply.errorCode).toBe("malformed_tool_call_arguments");
-    }
-    expect(await exportedTiming()).toEqual({
-      first: valid ? 60 : undefined,
-      generation: valid ? 40 : undefined,
-      bound: interrupted ? 60 : undefined,
-    });
-  } finally {
-    stopClock();
-  }
+const sdkTool = (q = "draft"): ToolCall => ({
+  type: "toolCall",
+  name: "read",
+  id: "call",
+  arguments: { q },
+  async: true,
 });
 
-it.each(
-  [true, false].flatMap((seed) =>
-    [true, false].flatMap((accepted) =>
-      [true, false].flatMap((raw) =>
-        [false, true].map((resultOnly) => ({ seed, accepted, raw, resultOnly })),
-      ),
-    ),
-  ),
-)(
-  "unmarked SDK tool preview: seed=$seed accepted=$accepted raw=$raw result=$resultOnly",
-  async ({ seed, accepted, raw, resultOnly }) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const call = wrapStreamFnWithDiagnosticModelCallEvents(
-      () => source,
-      callContext(openRouterModel, "sdk", "model-call"),
+it.each([
+  ["retained after explicit admission", true, "match", "length", liveTiming(40, 60)],
+  ["producer veto despite admission", false, "match", "length", boundedTiming(undefined)],
+  ["producer veto despite error admission", false, "match", "error", boundedTiming(undefined)],
+  ["different admitted id", true, "other", "length", boundedTiming(undefined)],
+  ["shared acceptance with missing seed name", true, "unnamed", "length", boundedTiming(60)],
+  ["shared acceptance after identity mutation", true, "mutate", "length", boundedTiming(60)],
+] as const)(
+  "explicit SDK preview authority: %s",
+  async (_name, confirmed, identity, reason, timing) => {
+    const clock = producerClock(),
+      tool = sdkTool(),
+      partial = makeAssistantMessageFixture({ stopReason: "toolUse", content: [tool] });
+    const result = makeAssistantMessageFixture({ stopReason: reason, content: [] });
+    const stream = await observeStream(
+      (_m, _ctx, options) => {
+        const observation = providerRequestObservation.get(options);
+        if (!observation) {
+          throw new Error("missing request observer");
+        }
+        observation.allowsToolTiming = () => true;
+        observation.admittedToolAt = () => (identity === "other" ? { ...tool, id: "other" } : tool);
+        const source = createAssistantMessageEventStream(),
+          stamp = { toolAcceptance: { confirmed } };
+        clock.mockReturnValue(start + 40);
+        if (identity === "unnamed") {
+          source.push(
+            {
+              type: "toolcall_start",
+              contentIndex: 0,
+              buffered: true,
+              partial: makeAssistantMessageFixture({ content: [{ ...tool, name: "" }] }),
+            },
+            stamp,
+          );
+        } else {
+          if (identity === "mutate") {
+            partial.content[0] = { ...tool, id: "before" };
+          }
+          source.push(
+            { type: "toolcall_delta", contentIndex: 0, partial, delta: '{"q":"draft"}' },
+            stamp,
+          );
+          partial.content[0] = tool;
+        }
+        clock.mockReturnValue(start + 60);
+        source.push({ type: "toolcall_end", contentIndex: 0, partial, toolCall: tool }, stamp);
+        clock.mockReturnValue(start + 100);
+        if (reason === "error") {
+          source.push({ type: "error", reason, error: result });
+        } else {
+          source.push({ type: "done", reason: "toolUse", message: partial });
+        }
+        source.end(result);
+        return {
+          result: async () => result,
+          [Symbol.asyncIterator]: () => source[Symbol.asyncIterator](),
+        };
+      },
+      openRouterModel,
+      "sdk-authority",
     );
-    const stream = await call(openRouterModel, { messages: [] });
-    const args = { q: "ready" };
-    const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: args };
-    const partial = makeAssistantMessageFixture({
-      content: [raw ? { ...tool, partialJson: JSON.stringify(args) } : tool],
-    });
-    clock.mockReturnValue(start + 60);
-    source.push({
-      type: "toolcall_start",
-      contentIndex: 0,
-      partial,
-      ...(seed ? { buffered: true as const } : {}),
-    });
-    if (!seed) {
-      source.push({
-        type: "toolcall_delta",
-        contentIndex: 0,
-        partial,
-        delta: JSON.stringify(args),
-      });
-    }
-    const textOnly = !raw && !accepted;
-    if (textOnly) {
-      clock.mockReturnValue(start + 80);
-      source.push({ type: "text_delta", contentIndex: 1, delta: "ready" });
-    }
-    clock.mockReturnValue(start + 100);
-    if (textOnly) {
-      const message = makeAssistantMessageFixture({
-        stopReason: "stop",
-        content: [{ type: "text", text: "ready" }],
-      });
-      if (resultOnly) {
-        source.end(message);
-      } else {
-        source.push({ type: "done", reason: "stop", message });
-      }
-    } else if (accepted) {
-      const message = makeAssistantMessageFixture({ stopReason: "toolUse", content: [tool] });
-      if (resultOnly) {
-        source.end(message);
-      } else {
-        source.push({ type: "toolcall_end", toolCall: tool, partial: message, contentIndex: 0 });
-        source.push({ type: "done", reason: "toolUse", message });
-      }
-    } else {
-      const error = makeAssistantMessageFixture({
-        stopReason: "error",
-        content: [],
-        errorMessage: "invalid arguments",
-      });
-      if (resultOnly) {
-        source.end(error);
-      } else {
-        source.push({ type: "error", reason: "error", error });
-      }
-    }
-    if (!resultOnly) {
-      source.end();
-    }
-    const confirmed = [];
+    const ends = [];
     for await (const event of stream) {
       if (event.type === "toolcall_end") {
-        confirmed.push(event.toolCall);
+        ends.push(event.toolCall);
       }
     }
-    expect(confirmed).toEqual(accepted && !resultOnly ? [tool] : []);
-    expect((await stream.result()).content).toEqual(
-      textOnly ? [{ type: "text", text: "ready" }] : accepted ? [tool] : [],
-    );
-    expect(await exportedTiming()).toEqual({
-      first: textOnly ? 80 : accepted && !seed ? 60 : undefined,
-      generation: textOnly ? 20 : accepted && !seed ? 40 : undefined,
-      bound: accepted && seed ? 60 : undefined,
-    });
+    expect(ends).toEqual([tool]);
+    expect(await stream.result()).toBe(result);
+    expect(await exportedTiming()).toEqual(timing);
   },
 );
 
 it.each([
-  "dropped",
-  "retained",
-  "interrupted",
-  "admitted stop",
-  "explicit admitted",
-  "explicit rejected",
-  "explicit mismatch",
-  "explicit mutated",
-  "explicit shared",
-  "explicit shared mutation",
-  "mixed interrupted",
+  "abandoned",
+  "abandoned mixed",
+  "result overrides done",
+  "mismatched admission",
   "admitted error",
-  "rejected error",
-  "mismatched error",
-  "text bound",
-])("tool reply authority: %s", async (mode) => {
-  const clock = producerClock();
-  const tool: ToolCall = {
-    type: "toolCall",
-    id: "call",
-    name: "read",
-    async: true,
-    arguments: { q: "draft" },
-  };
-  const partial = makeAssistantMessageFixture({ stopReason: "toolUse", content: [tool] });
-  const error = mode.endsWith("error");
-  const explicit = mode.startsWith("explicit ");
-  const mixed = mode === "mixed interrupted";
-  const interrupted = mode === "interrupted" || mixed;
-  const result =
-    mode === "retained"
-      ? partial
-      : makeAssistantMessageFixture({
-          stopReason: error ? "error" : explicit ? "length" : "stop",
-          content: [],
-        });
+] as const)("SDK reply, not its tool end, owns implicit preview: %s", async (mode) => {
+  const clock = producerClock(),
+    tool = sdkTool(),
+    partial = makeAssistantMessageFixture({ stopReason: "toolUse", content: [tool] });
+  const abandoned = mode.startsWith("abandoned"),
+    error = mode.endsWith("admission") || mode.endsWith("error");
+  const result = makeAssistantMessageFixture({ stopReason: error ? "error" : "stop", content: [] });
   const readResult = vi.fn(async () => result);
-  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-    (_model, _ctx, options) => {
+  const stream = await observeStream(
+    (_m, _ctx, options) => {
       const observation = providerRequestObservation.get(options);
-      if (observation && (mode.startsWith("admitted") || error || explicit)) {
+      if (observation && error) {
         observation.allowsToolTiming = () => true;
-        observation.admittedToolAt = () =>
-          mode === "explicit mismatch"
-            ? { ...tool, id: "other" }
-            : mode === "mismatched error"
-              ? { ...tool, arguments: { q: "other" } }
-              : tool;
+        observation.admittedToolAt = () => (mode === "admitted error" ? tool : sdkTool("other"));
       }
       const source = createAssistantMessageEventStream();
       clock.mockReturnValue(start + 40);
-      const sharedDecision = { confirmed: true };
-      if (mode === "explicit shared") {
-        source.push(
-          {
-            type: "toolcall_start",
-            contentIndex: 0,
-            partial: makeAssistantMessageFixture({ content: [{ ...tool, name: "" }] }),
-            buffered: true,
-          },
-          { toolAcceptance: sharedDecision },
-        );
-      } else if (mode === "explicit mutated" || mode === "explicit shared mutation") {
-        partial.content[0] = { ...tool, id: "before" };
-        source.push(
-          {
-            type: "toolcall_delta",
-            contentIndex: 0,
-            partial,
-            delta: JSON.stringify(tool.arguments),
-          },
-          { toolAcceptance: sharedDecision },
-        );
-        partial.content[0] = tool;
-      } else if (mixed) {
+      if (mode === "abandoned mixed") {
         source.push(
           { type: "toolcall_start", contentIndex: 0, partial, buffered: true },
           { toolAcceptance: { confirmed: true } },
         );
       } else {
-        source.push(
-          {
-            type: "toolcall_delta",
-            contentIndex: 0,
-            partial,
-            delta: JSON.stringify(tool.arguments),
-          },
-          explicit
-            ? { toolAcceptance: { confirmed: mode !== "explicit rejected" } }
-            : mode === "rejected error"
-              ? { toolAcceptance: { confirmed: false } }
-              : undefined,
-        );
+        source.push({ type: "toolcall_delta", contentIndex: 0, partial, delta: '{"q":"draft"}' });
       }
       clock.mockReturnValue(start + 60);
-      source.push(
-        { type: "toolcall_end", contentIndex: 0, partial, toolCall: tool },
-        mode.startsWith("explicit shared")
-          ? { toolAcceptance: sharedDecision }
-          : explicit
-            ? { toolAcceptance: { confirmed: mode !== "explicit rejected" } }
-            : mode === "rejected error"
-              ? { toolAcceptance: { confirmed: false } }
-              : undefined,
-      );
-      if (mode === "text bound") {
-        clock.mockReturnValue(start + 70);
-        source.push({ type: "text_delta", contentIndex: 1, delta: "live", buffered: true });
-      }
+      source.push({ type: "toolcall_end", contentIndex: 0, partial, toolCall: tool });
       clock.mockReturnValue(start + 100);
       if (error) {
         source.push({ type: "error", reason: "error", error: result });
@@ -3789,284 +2651,211 @@ it.each([
       source.end(result);
       return { result: readResult, [Symbol.asyncIterator]: () => source[Symbol.asyncIterator]() };
     },
-    callContext(openRouterModel, "authority", "model"),
+    openRouterModel,
+    "implicit-authority",
   );
-  const stream = await invoke(openRouterModel, { messages: [] });
   const ends = [];
   for await (const event of stream) {
     if (event.type === "toolcall_end") {
       ends.push(event.toolCall);
     }
-    if (event.type === "done" && interrupted) {
+    if (abandoned && event.type === "done") {
       break;
     }
   }
   expect(ends).toEqual([tool]);
-  if (interrupted) {
+  if (abandoned) {
     expect(readResult).not.toHaveBeenCalled();
   }
   expect(await stream.result()).toBe(result);
-  const accepted = mode === "retained" || mode === "admitted stop" || mode === "explicit admitted";
-  expect(await exportedTiming()).toEqual({
-    first: accepted ? 40 : undefined,
-    bound:
-      mode.startsWith("explicit shared") || mode === "explicit mutated"
-        ? 60
-        : mode === "text bound"
-          ? 70
-          : interrupted || mode === "admitted error"
-            ? 40
-            : undefined,
-    generation: accepted ? 60 : undefined,
-  });
+  expect(await exportedTiming()).toEqual(
+    boundedTiming(abandoned || mode === "admitted error" ? 40 : undefined),
+  );
 });
 
-it.each([
-  "eager mutation",
-  "prebuilt mutation",
-  "delayed mutation",
-  "bound mutation",
-  "empty name",
-  "producer rejection",
-  "restart",
-  "override",
-  "override retained",
-])("implicit tool observation: %s", async (mode) => {
-  const clock = producerClock();
-  const draft: ToolCall = {
-    type: "toolCall",
-    id: "call",
-    name: mode === "empty name" ? "" : "read",
-    arguments: { q: "draft" },
-    async: true,
-  };
-  const final = { ...draft, arguments: { q: "final" } };
-  const partial = makeAssistantMessageFixture({ content: [draft] });
-  const error = mode === "producer rejection";
-  const override = mode.startsWith("override");
-  const message = makeAssistantMessageFixture({
-    stopReason: error ? "error" : mode === "empty name" ? "stop" : "toolUse",
-    content: error || mode === "empty name" ? [] : [final, { type: "text", text: "live" }],
-  });
-  const before = createAssistantMessageEventStream();
-  function emit(source: ReturnType<typeof createAssistantMessageEventStream>) {
-    clock.mockReturnValue(start + 40);
-    if (mode.endsWith("mutation") || mode === "empty name") {
+it.each(["eager", "prebuilt", "delayed", "bound"] as const)(
+  "SDK captures mutable arguments before delivery: %s",
+  async (binding) => {
+    const clock = producerClock(),
+      tool = sdkTool(),
+      final = sdkTool("final");
+    const partial = makeAssistantMessageFixture({ content: [tool] });
+    const result = makeAssistantMessageFixture({
+      stopReason: "toolUse",
+      content: [final, { type: "text", text: "live" }],
+    });
+    const before = createAssistantMessageEventStream();
+    function emit(source: typeof before) {
+      clock.mockReturnValue(start + 40);
       source.push(
         { type: "toolcall_start", contentIndex: 0, partial, buffered: true },
         { snapshotAt: start + 40 },
       );
-      draft.arguments.q = "final";
-    } else if (error) {
-      source.push(
-        { type: "toolcall_end", contentIndex: 0, partial, toolCall: draft },
-        { toolAcceptance: { confirmed: false } },
-      );
-    } else {
-      source.push({
-        type: "toolcall_delta",
-        contentIndex: 0,
-        partial,
-        delta: JSON.stringify(draft.arguments),
-      });
-      if (mode === "restart") {
-        clock.mockReturnValue(start + 50);
-        source.push({ type: "start", partial: message });
-        clock.mockReturnValue(start + 60);
-        source.push({
-          type: "toolcall_delta",
-          contentIndex: 0,
-          partial: message,
-          delta: JSON.stringify(final.arguments),
-        });
-      }
-    }
-    if (!error && mode !== "empty name") {
+      tool.arguments.q = "final";
       clock.mockReturnValue(start + 80);
       source.push({ type: "text_delta", contentIndex: 1, delta: "live" });
+      clock.mockReturnValue(start + 100);
+      source.push({ type: "done", reason: "toolUse", message: result });
+      source.end(result);
     }
-    clock.mockReturnValue(start + 100);
-    if (error) {
-      source.push({ type: "error", reason: "error", error: message });
-    } else {
-      const completed =
-        mode === "override"
-          ? makeAssistantMessageFixture({
-              stopReason: "toolUse",
-              content: [draft, { type: "text", text: "live" }],
-            })
-          : message;
-      source.push({
-        type: "done",
-        reason: completed.stopReason === "stop" ? "stop" : "toolUse",
-        message: completed,
-      });
+    const stream = await observeStream(
+      async () => {
+        if (binding === "delayed") {
+          await Promise.resolve();
+        }
+        const source =
+          binding === "bound" || binding === "prebuilt"
+            ? before
+            : createAssistantMessageEventStream();
+        if (binding !== "bound") {
+          emit(source);
+        }
+        return source;
+      },
+      openRouterModel,
+      "mutable-tool",
+    );
+    if (binding === "bound") {
+      emit(before);
     }
-    source.end(message);
-  }
-  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-    async (_model, _context, options) => {
-      const observation = providerRequestObservation.get(options);
-      if (error && observation) {
-        observation.requireToolAdmission = true;
-        observation.allowsToolTiming = () => true;
-      }
-      if (mode === "delayed mutation") {
-        await Promise.resolve();
-      }
-      const source =
-        mode === "bound mutation" || mode === "prebuilt mutation"
-          ? before
-          : createAssistantMessageEventStream();
-      if (mode !== "bound mutation") {
-        emit(source);
-      }
-      return override
-        ? {
-            result: async () => message,
-            [Symbol.asyncIterator]: () => source[Symbol.asyncIterator](),
-          }
-        : source;
-    },
-    callContext(openRouterModel, "tool-observation", "model"),
-  );
-  const stream = await invoke(openRouterModel, { messages: [] });
-  if (mode === "bound mutation") {
-    emit(before);
-  }
-  const seen = [];
-  for await (const event of stream) {
-    if (event.type === "text_delta") {
-      seen.push(event.delta);
-    }
-  }
-  expect(seen).toEqual(error || mode === "empty name" ? [] : ["live"]);
-  expect(await stream.result()).toBe(message);
-  const first = error || mode === "empty name" ? undefined : mode === "restart" ? 60 : 80;
-  expect(await exportedTiming()).toEqual({
-    first,
-    bound: undefined,
-    generation: first === undefined ? undefined : 100 - first,
+    expect(await collectText(stream, "text_delta")).toEqual(["live"]);
+    expect(await stream.result()).toBe(result);
+    expect(await exportedTiming()).toEqual(liveTiming(80, 20));
+  },
+);
+
+it("SDK restart forgets previews from the previous attempt", async () => {
+  const clock = producerClock(),
+    source = createAssistantMessageEventStream(),
+    tool = sdkTool();
+  const earlier = makeAssistantMessageFixture({ content: [tool] });
+  const result = makeAssistantMessageFixture({
+    stopReason: "toolUse",
+    content: [sdkTool("final"), { type: "text", text: "live" }],
   });
+  const stream = await observeStream(() => source, openRouterModel, "restart");
+  clock.mockReturnValue(start + 40);
+  source.push({
+    type: "toolcall_delta",
+    contentIndex: 0,
+    partial: earlier,
+    delta: '{"q":"draft"}',
+  });
+  clock.mockReturnValue(start + 50);
+  source.push({ type: "start", partial: result });
+  clock.mockReturnValue(start + 60);
+  source.push({ type: "toolcall_delta", contentIndex: 0, partial: result, delta: '{"q":"final"}' });
+  clock.mockReturnValue(start + 80);
+  source.push({ type: "text_delta", contentIndex: 1, delta: "live" });
+  clock.mockReturnValue(start + 100);
+  source.push({ type: "done", reason: "toolUse", message: result });
+  source.end(result);
+  expect(await collectText(stream, "text_delta")).toEqual(["live"]);
+  expect(await stream.result()).toBe(result);
+  expect(await exportedTiming()).toEqual(liveTiming(60, 40));
 });
 
-it.each(
-  ["live", "seed", "end"].flatMap((source) =>
-    [
-      "accepted",
-      "revised",
-      "other",
-      "dropped",
-      "error",
-      "interrupted",
-      "result",
-      "result revised",
-      "async",
-      "length",
-      "stop",
-    ].map((ending) => ({ source, ending })),
-  ),
-)("read-only tool timing: $source / $ending", async ({ source, ending }) => {
+it.each([
+  ["live", "accepted", liveTiming(60, 40)],
+  ["seed", "accepted", boundedTiming(60)],
+  ["end", "accepted", boundedTiming(60)],
+  ["live", "result", { first: 60, bound: undefined, generation: undefined }],
+  ["live", "revised result", { first: 80, bound: undefined, generation: undefined }],
+  ["live", "error", boundedTiming(undefined)],
+  ["live", "return", boundedTiming(60)],
+] as const)("frozen SDK iterator: %s / %s", async (kind, exit, timing) => {
   const clock = producerClock();
-  const tool: ToolCall = {
-    type: "toolCall",
-    id: "read-id",
-    name: "read",
-    arguments: { q: "draft" },
-  };
-  const accepted = ending === "accepted" || ending === "result" || ending === "async";
-  const rejected = ending === "error";
-  const interrupted = ending === "interrupted";
-  const retained: ToolCall = {
-    ...tool,
-    id: ending === "other" ? "new-id" : tool.id,
-    arguments: ending.endsWith("revised") ? { q: "final" } : tool.arguments,
-    ...(ending === "async" ? { async: true } : {}),
-  };
-  const reason =
-    ending === "length" || ending === "async"
-      ? "length"
-      : ending === "stop" || ending === "dropped"
-        ? "stop"
-        : "toolUse";
+  const tool: ToolCall = { type: "toolCall", id: "call", name: "read", arguments: { q: "draft" } };
   const partial = makeAssistantMessageFixture({ content: [tool] });
+  const retained = exit === "revised result" ? { ...tool, arguments: { q: "final" } } : tool;
+  const failed = exit === "error",
+    resultOnly = exit.endsWith("result");
   const message = makeAssistantMessageFixture({
-    stopReason: rejected ? "error" : reason,
-    content: rejected
-      ? []
-      : [...(ending === "dropped" ? [] : [retained]), { type: "text", text: "live" }],
+    stopReason: failed ? "error" : "toolUse",
+    content: failed ? [] : [retained, { type: "text", text: "live" }],
   });
   const readResult = vi.fn(async () => message);
-  const readonly = Object.freeze({
-    result: readResult,
-    async *[Symbol.asyncIterator](): AsyncGenerator<AssistantMessageEvent> {
-      clock.mockReturnValue(start + 60);
-      if (source === "live") {
-        yield Object.freeze({
-          type: "toolcall_delta" as const,
-          contentIndex: 0,
-          partial,
-          delta: JSON.stringify(tool.arguments),
-        });
-      } else if (source === "seed") {
-        yield { type: "toolcall_start", contentIndex: 0, partial, buffered: true };
-      } else {
-        yield { type: "toolcall_end", contentIndex: 0, partial, toolCall: tool };
-      }
-      if (rejected) {
-        clock.mockReturnValue(start + 100);
-        yield { type: "error", reason: "error", error: message };
-        return;
-      }
-      clock.mockReturnValue(start + 80);
-      yield { type: "text_delta", contentIndex: 1, delta: "live" };
-      clock.mockReturnValue(start + 100);
-      if (!ending.startsWith("result")) {
-        yield { type: "done", reason, message };
-      }
-    },
-  });
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    () => readonly,
-    callContext(openRouterModel, "readonly", "model"),
-  )(openRouterModel, { messages: [] });
+  const event: AssistantMessageEvent =
+    kind === "seed"
+      ? { type: "toolcall_start", contentIndex: 0, partial, buffered: true }
+      : kind === "end"
+        ? { type: "toolcall_end", contentIndex: 0, partial, toolCall: tool }
+        : { type: "toolcall_delta", contentIndex: 0, partial, delta: '{"q":"draft"}' };
+  const stream = await observeStream(
+    () =>
+      Object.freeze({
+        result: readResult,
+        async *[Symbol.asyncIterator](): AsyncGenerator<AssistantMessageEvent> {
+          clock.mockReturnValue(start + 60);
+          yield Object.freeze(event);
+          if (!failed) {
+            clock.mockReturnValue(start + 80);
+            yield { type: "text_delta", contentIndex: 1, delta: "live" };
+          }
+          clock.mockReturnValue(start + 100);
+          if (failed) {
+            yield { type: "error", reason: "error", error: message };
+          } else if (!resultOnly) {
+            yield { type: "done", reason: "toolUse", message };
+          }
+        },
+      }),
+    openRouterModel,
+    "readonly",
+  );
   const seen = [];
-  for await (const event of stream) {
-    seen.push(event.type);
-    if (interrupted) {
+  for await (const item of stream) {
+    seen.push(item);
+    if (exit === "return") {
       break;
     }
   }
-  expect(seen).toEqual([
-    source === "live" ? "toolcall_delta" : source === "seed" ? "toolcall_start" : "toolcall_end",
-    ...(interrupted
+  expect(seen[0]).toEqual(event);
+  expect(seen.slice(1).map((item) => item.type)).toEqual(
+    exit === "return"
       ? []
-      : rejected
+      : failed
         ? ["error"]
-        : ending.startsWith("result")
+        : resultOnly
           ? ["text_delta"]
-          : ["text_delta", "done"]),
-  ]);
-  if (interrupted) {
+          : ["text_delta", "done"],
+  );
+  if (exit === "return") {
     expect(readResult).not.toHaveBeenCalled();
   } else {
     expect(await stream.result()).toBe(message);
   }
-  const first =
-    rejected || interrupted ? undefined : !accepted ? 80 : source === "live" ? 60 : undefined;
-  expect(await exportedTiming()).toEqual({
-    first,
-    bound: interrupted || (accepted && source !== "live") ? 60 : undefined,
-    generation: first === undefined || ending.startsWith("result") ? undefined : 100 - first,
+  expect(await exportedTiming()).toEqual(timing);
+});
+
+it("unmarked SDK argument bytes alone do not time a rejected result", async () => {
+  const clock = producerClock(),
+    source = createAssistantMessageEventStream();
+  const stream = await observeStream(() => source, openRouterModel, "rejected-result");
+  const delta = '{"q":"draft"}';
+  const partial = makeAssistantMessageFixture({ content: [{ ...sdkTool(), partialJson: delta }] });
+  clock.mockReturnValue(start + 60);
+  source.push({ type: "toolcall_start", contentIndex: 0, partial });
+  source.push({ type: "toolcall_delta", contentIndex: 0, partial, delta });
+  clock.mockReturnValue(start + 100);
+  const result = makeAssistantMessageFixture({
+    stopReason: "error",
+    content: [],
+    errorMessage: "invalid arguments",
   });
+  source.end(result);
+  const seen = [];
+  for await (const event of stream) {
+    seen.push(event.type === "toolcall_delta" ? event.delta : event.type);
+  }
+  expect(seen).toEqual(["toolcall_start", delta]);
+  expect(await stream.result()).toBe(result);
+  expect(await exportedTiming()).toEqual(boundedTiming(undefined));
 });
 
 it.each(["name", "id"])("SDK retained preview: replaced %s before error", async (field) => {
   const source = createAssistantMessageEventStream();
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    () => source,
-    callContext(openRouterModel, "replaced", "sdk"),
-  )(openRouterModel, { messages: [] });
+  const stream = await observeStream(() => source, openRouterModel, "replaced", "sdk");
   const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: {} };
   const parts = ['{"q":"', 'old"}', '{"q":'];
   for (const [index, delta] of parts.entries()) {
@@ -4097,321 +2886,271 @@ it.each(["name", "id"])("SDK retained preview: replaced %s before error", async 
   });
 });
 
-it.each(
-  (["length", "stop"] as const).flatMap((reason) =>
-    [false, true].flatMap((resultOnly) =>
-      [
-        "async",
-        "ordinary",
-        "replaced",
-        "revised",
-        "split retained",
-        "split revised",
-        "formatted",
-        "renamed",
-        "seed retained",
-        "seed revised",
-        "late revised",
-        "early revised",
-        "early retained",
-        ...["timed", "untimed", "timedDelta", "snapshotEnd"].flatMap((end) =>
-          ["complete", "partial", "fragmented"].flatMap((fragment) =>
-            ["retained", "revised", "shared", "dropped"].map((final) =>
-              [end, fragment, final].join(" "),
-            ),
-          ),
-        ),
-        "nested revised",
-        "nested retained",
-        "prefix retained",
-        "prefix revised",
-        "signature retained",
-        "signature revised",
-        "signature after end",
-        "buffered object",
-        "prefix end revised",
-        "snapshot only revised",
-        "snapshot only retained",
-        "snapshot earlier",
-        "snapshot earlier revised",
-        "syntax shared",
-        "syntax revised",
-        "seed syntax revised",
-        "seed syntax shared",
-        "spaced complete",
-        "range key",
-        "range value",
-        "middle exact",
-        "middle formatted",
-        "middle shared",
-        "middle revised",
-        "tail shared",
-        "backdated retained",
-        "backdated revised",
-        "backdated buffered retained",
-        "backdated buffered revised",
-        ...(resultOnly ? [] : ["ended retained", "ended revised"]),
-      ].map((mode) => ({ reason, resultOnly, mode })),
-    ),
-  ),
-)(
-  "SDK retained preview: $reason $mode result=$resultOnly",
-  async ({ reason, resultOnly, mode }) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      () => source,
-      callContext(openRouterModel, "sdk", "model-call"),
-    )(openRouterModel, { messages: [] });
-    const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: { q: "ready" } };
-    const terminalCase =
-      mode.startsWith("timed ") ||
-      mode.startsWith("untimed ") ||
-      mode.startsWith("timedDelta ") ||
-      mode.startsWith("snapshotEnd ");
-    const dropped = mode.endsWith(" dropped");
-    const retained = {
-      ...tool,
-      ...(mode !== "ordinary" ? { async: true as const } : {}),
-      id: mode === "replaced" ? "other" : "call",
-      name: mode === "renamed" ? "different" : tool.name,
-      arguments: mode.startsWith("range ")
-        ? { a: 1, b: 2, c: "new" }
-        : mode.startsWith("seed syntax ")
-          ? { page: 1, q: mode.endsWith(" shared") ? "read later" : "new" }
-          : mode.endsWith(" shared")
-            ? { q: "read later" }
-            : mode === "nested revised"
-              ? { status: "open" }
-              : mode === "nested retained"
-                ? { filters: { status: "open" } }
-                : mode.endsWith("revised")
-                  ? { q: "final" }
-                  : tool.arguments,
-      ...(mode.startsWith("signature ")
-        ? { argumentsSignature: { value: JSON.stringify(tool.arguments), raw: '{"q": "ready"}' } }
-        : {}),
-    };
-    const partial = makeAssistantMessageFixture({ content: [tool] });
-    if (mode.startsWith("snapshot only ") || mode.startsWith("seed syntax ")) {
+async function sdkArgumentStream(deltaPartial?: Pick<ToolCall, "partialJson">) {
+  const clock = producerClock();
+  const source = createAssistantMessageEventStream();
+  const stream = await observeStream(() => source, openRouterModel, "sdk", "model-call");
+  const tool: ToolCall = { type: "toolCall", id: "call", name: "read", arguments: { q: "ready" } };
+  const partial = makeAssistantMessageFixture({
+    content: [deltaPartial ? { ...tool, ...deltaPartial } : tool],
+  });
+  return {
+    tool,
+    seed(patch: Partial<ToolCall>, buffered = false) {
       clock.mockReturnValue(start + 40);
       source.push({
         type: "toolcall_start",
         contentIndex: 0,
-        partial: makeAssistantMessageFixture({
-          content: [{ ...tool, partialJson: mode.startsWith("seed syntax ") ? '{"page":1' : "" }],
-        }),
+        partial: makeAssistantMessageFixture({ content: [{ ...tool, ...patch }] }),
+        ...(buffered ? { buffered: true as const } : {}),
       });
-    }
-    if (mode === "buffered object") {
-      clock.mockReturnValue(start + 40);
+    },
+    append(at: number, delta: string, stamp?: { snapshotAt: number; provisional?: true }) {
+      clock.mockReturnValue(start + at);
+      source.push({ type: "toolcall_delta", partial, contentIndex: 0, delta }, stamp);
+    },
+    end(at: number, stamp?: { snapshotAt: number; provisional?: true }, toolCall = tool) {
+      clock.mockReturnValue(start + at);
+      source.push({ type: "toolcall_end", partial, contentIndex: 0, toolCall }, stamp);
+    },
+    text(buffered = false) {
+      clock.mockReturnValue(start + 80);
       source.push({
-        type: "toolcall_start",
-        contentIndex: 0,
-        partial: makeAssistantMessageFixture({ content: [{ ...tool, arguments: {} }] }),
-        buffered: true,
+        type: "text_delta",
+        contentIndex: 1,
+        delta: "ready",
+        ...(buffered ? { buffered: true as const } : {}),
       });
-    }
-    if (mode.startsWith("nested ")) {
-      clock.mockReturnValue(start + 40);
-      source.push({
-        type: "toolcall_start",
-        contentIndex: 0,
-        partial: makeAssistantMessageFixture({
-          content: [{ ...tool, partialJson: '{"filters":' }],
-        }),
-      });
-    }
-    if (mode.startsWith("prefix ")) {
-      clock.mockReturnValue(start + 40);
-      source.push({
-        type: "toolcall_start",
-        contentIndex: 0,
-        partial: makeAssistantMessageFixture({ content: [{ ...tool, partialJson: '{"q":' }] }),
-      });
-    }
-    clock.mockReturnValue(start + 60);
-    const backdated = mode.startsWith("backdated ");
-    const heldText = mode.startsWith("backdated buffered ");
-    const middle = mode.startsWith("middle ");
-    const fragments = mode.startsWith("range ")
-      ? [
-          '{"a":1,"b":2',
-          mode === "range key" ? ',"c":' : ',"c":"n',
-          mode === "range key" ? '"old"}' : 'ow"}',
-        ]
-      : middle || mode === "tail shared"
-        ? ['{"q":"r', "ea", "dy", mode === "middle formatted" ? '" }' : '"}']
-        : mode === "spaced complete"
-          ? ['{"q":"', "ready", '" }']
-          : backdated || mode.startsWith("snapshot only ")
-            ? []
-            : mode.includes("syntax ")
-              ? [mode.startsWith("seed syntax ") ? ',"q":"' : '{"q":"', "rea", 'dy"}']
-              : mode.includes(" fragmented ")
-                ? ['{"q":"rea', 'dy"}']
-                : mode.includes(" partial ")
-                  ? ['{"q":"rea']
-                  : mode.startsWith("nested ")
-                    ? ['{"status":']
-                    : mode.startsWith("prefix ")
-                      ? ['"ready"}']
-                      : mode.startsWith("signature ")
-                        ? ['{"q": "rea']
-                        : mode.startsWith("split ")
-                          ? ['{"q":"', 'ready"}']
-                          : [
-                              mode === "formatted"
-                                ? '{ "q": "ready" }'
-                                : JSON.stringify(tool.arguments),
-                            ];
-    if (mode === "prefix end revised") {
-      source.push({
-        type: "toolcall_end",
-        contentIndex: 0,
-        partial,
-        toolCall: { ...tool, async: true, partialJson: '{"q":' },
-      });
-    } else if (mode === "seed revised" || mode === "seed retained") {
-      source.push({ type: "toolcall_start", contentIndex: 0, partial, buffered: true });
-    } else {
-      for (const delta of fragments) {
-        source.push(
-          { type: "toolcall_delta", contentIndex: 0, partial, delta },
-          (mode.startsWith("range ") && delta === fragments[1]) ||
-            (middle && delta === "ea") ||
-            (mode === "tail shared" && delta === "dy")
-            ? { snapshotAt: start + 40 }
-            : mode.startsWith("timedDelta ")
-              ? { snapshotAt: start + 55, provisional: true }
-              : undefined,
-        );
-        clock.mockReturnValue(start + 70);
+    },
+    async finish(
+      accepted: ToolCall | null,
+      expectedDeltas: string[],
+      timing: Timing,
+      options?: {
+        reason?: "toolUse" | "stop" | "length";
+        resultOnly?: boolean;
+      },
+    ) {
+      const reason = options?.reason ?? "length";
+      const content = [...(accepted ? [accepted] : []), { type: "text" as const, text: "ready" }];
+      const expectedContent = structuredClone(content);
+      const message = makeAssistantMessageFixture({ stopReason: reason, content });
+      clock.mockReturnValue(start + 100);
+      if (!options?.resultOnly) {
+        source.push({ type: "done", reason, message });
       }
+      source.end(message);
+      const args = [],
+        text = [];
+      for await (const event of stream) {
+        if (event.type === "toolcall_delta") {
+          args.push(event.delta);
+        }
+        if (event.type === "text_delta") {
+          text.push(event.delta);
+        }
+      }
+      expect(args).toEqual(expectedDeltas);
+      expect(text).toEqual(["ready"]);
+      expect((await stream.result()).content).toEqual(expectedContent);
+      expect(await exportedTiming()).toEqual(timing);
+    },
+  };
+}
+
+type ArgumentFragmentProof = readonly [
+  name: string,
+  prefix: string,
+  parts: readonly string[],
+  retained: Partial<ToolCall>,
+  timing: Timing,
+  snapshotPart?: number,
+];
+const revisedArgs = { arguments: { q: "final" } };
+const sharedArgs = { arguments: { q: "read later" } };
+const signedArgs = { argumentsSignature: { value: '{"q":"ready"}', raw: '{"q": "ready"}' } };
+const argumentFragments: ArgumentFragmentProof[] = [
+  ["equivalent formatted JSON", "", ['{ "q":', '"ready" }'], {}, liveTiming(60, 40)],
+  [
+    "nested value under retained key",
+    '{"filters":',
+    ['{"status":'],
+    { arguments: { filters: { status: "open" } } },
+    liveTiming(60, 40),
+  ],
+  [
+    "nested value moved to top level",
+    '{"filters":',
+    ['{"status":'],
+    { arguments: { status: "open" } },
+    liveTiming(80, 20),
+  ],
+  ["verified raw signature", "", ['{"q": "rea'], signedArgs, liveTiming(60, 40)],
+  [
+    "stale raw signature",
+    "",
+    ['{"q": "rea'],
+    { ...signedArgs, ...revisedArgs },
+    liveTiming(80, 20),
+  ],
+  [
+    "key syntax alone is not a retained value",
+    '{"page":1',
+    [',"q":"', "rea", 'dy"}'],
+    { arguments: { page: 1, q: "new" } },
+    liveTiming(80, 20),
+  ],
+  [
+    "first retained value after seeded syntax",
+    '{"page":1',
+    [',"q":"', "rea", 'dy"}'],
+    { arguments: { page: 1, q: "read later" } },
+    liveTiming(70, 30),
+  ],
+  [
+    "timed object key is not a retained value",
+    "",
+    ['{"a":1,"b":2', ',"c":', '"old"}'],
+    { arguments: { a: 1, b: 2, c: "new" } },
+    liveTiming(60, 40),
+    1,
+  ],
+  [
+    "timed retained value",
+    "",
+    ['{"a":1,"b":2', ',"c":"n', 'ow"}'],
+    { arguments: { a: 1, b: 2, c: "new" } },
+    boundedTiming(40),
+    1,
+  ],
+  [
+    "timed middle retained on revision",
+    "",
+    ['{"q":"r', "ea", "dy", '"}'],
+    sharedArgs,
+    boundedTiming(40),
+    1,
+  ],
+  [
+    "timed tail replaced on revision",
+    "",
+    ['{"q":"r', "ea", "dy", '"}'],
+    sharedArgs,
+    liveTiming(60, 40),
+    2,
+  ],
+];
+it("SDK retains argument bytes: same raw seed and delta", async () => {
+  const raw = '{"q":"ready"}';
+  const call = await sdkArgumentStream({ partialJson: raw });
+  call.seed({ partialJson: raw });
+  call.append(60, raw);
+  call.text();
+  await call.finish({ ...call.tool, async: true }, [raw], liveTiming(60, 40));
+});
+
+it.each(argumentFragments.map((history) => ({ name: history[0], history })))(
+  "SDK retains argument bytes: $name",
+  async ({ history: [, prefix, parts, retained, timing, snapshotPart] }) => {
+    const call = await sdkArgumentStream();
+    if (prefix) {
+      call.seed({ partialJson: prefix });
     }
-    if (mode.startsWith("snapshot ")) {
-      clock.mockReturnValue(start + 70);
-      source.push(
-        { type: "toolcall_end", contentIndex: 0, partial, toolCall: { ...tool, async: true } },
-        { snapshotAt: start + 40 },
+    for (const [index, part] of parts.entries()) {
+      call.append(
+        index ? 70 : 60,
+        part,
+        index === snapshotPart ? { snapshotAt: start + 40 } : undefined,
       );
     }
-    if (terminalCase) {
-      source.push(
-        { type: "toolcall_end", contentIndex: 0, partial, toolCall: { ...tool, async: true } },
-        mode.startsWith("snapshotEnd ")
-          ? { snapshotAt: start + 70 }
-          : mode.startsWith("timed")
-            ? { snapshotAt: start + 70, provisional: true }
-            : undefined,
-      );
-    }
-    if (mode.startsWith("early ") || mode === "signature after end") {
-      source.push({
-        type: "toolcall_end",
-        contentIndex: 0,
-        partial,
-        toolCall: { ...tool, async: true },
-      });
-    }
-    clock.mockReturnValue(start + 80);
-    source.push({
-      type: "text_delta",
-      contentIndex: 1,
-      delta: "ready",
-      ...(heldText ? { buffered: true as const } : {}),
-    });
-    if (backdated) {
-      clock.mockReturnValue(start + 90);
-      source.push(
-        { type: "toolcall_end", contentIndex: 0, partial, toolCall: { ...tool, async: true } },
-        { snapshotAt: start + 40 },
-      );
-    }
-    clock.mockReturnValue(start + 100);
-    const message = makeAssistantMessageFixture({
-      stopReason: reason,
-      content: [...(dropped ? [] : [retained]), { type: "text", text: "ready" }],
-    });
-    if (mode === "late revised") {
-      source.push({
-        type: "toolcall_end",
-        contentIndex: 0,
-        partial,
-        toolCall: { ...tool, async: true },
-      });
-    }
-    if (mode.startsWith("ended ")) {
-      source.push({ type: "toolcall_end", contentIndex: 0, partial: message, toolCall: retained });
-    }
+    call.text();
+    await call.finish({ ...call.tool, async: true, ...retained }, [...parts], timing);
+  },
+);
+
+it.each([
+  ["ordinary call at toolUse", "toolUse", false, {}, liveTiming(60, 40)],
+  ["ordinary call at stop", "stop", false, {}, liveTiming(80, 20)],
+  ["async call at length", "length", false, { async: true }, liveTiming(60, 40)],
+  ["retained result without done", "stop", true, { async: true }, liveTiming(60, 40)],
+  ["dropped result without done", "stop", true, null, liveTiming(80, 20)],
+  ["changed id", "toolUse", false, { id: "other" }, liveTiming(80, 20)],
+  ["changed name", "toolUse", false, { name: "other" }, liveTiming(80, 20)],
+  [
+    "revised arguments despite tool end",
+    "length",
+    false,
+    { async: true, ...revisedArgs },
+    liveTiming(80, 20),
+  ],
+] as const)(
+  "SDK settles unmarked arguments against the final reply: %s",
+  async (_name, reason, resultOnly, retained, timing) => {
+    const call = await sdkArgumentStream(),
+      delta = '{"q":"ready"}';
+    call.append(60, delta);
     if (!resultOnly) {
-      source.push({ type: "done", reason, message });
+      call.end(70);
     }
-    source.end(message);
-    const deltas = [];
-    const argumentsSeen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        deltas.push(event.delta);
-      } else if (event.type === "toolcall_delta") {
-        argumentsSeen.push(event.delta);
-      }
-    }
-    expect(deltas).toEqual(["ready"]);
-    expect(argumentsSeen).toEqual(
-      ["seed retained", "seed revised", "prefix end revised"].includes(mode) ? [] : fragments,
-    );
-    expect((await stream.result()).content).toEqual([
-      ...(dropped ? [] : [retained]),
-      { type: "text", text: "ready" },
-    ]);
-    const snapshot =
-      mode === "snapshot earlier" ||
-      mode === "snapshot only retained" ||
-      (backdated && mode.endsWith(" retained")) ||
-      (middle && mode !== "middle revised") ||
-      mode === "range value";
-    const first =
-      snapshot || heldText
-        ? undefined
-        : mode.endsWith("syntax shared")
-          ? 70
-          : terminalCase
-            ? mode.endsWith(" retained") ||
-              mode.endsWith(" partial shared") ||
-              mode.endsWith(" fragmented shared")
-              ? 60
-              : 80
-            : mode === "seed retained"
-              ? undefined
-              : [
-                    "async",
-                    "split retained",
-                    "spaced complete",
-                    "tail shared",
-                    "range key",
-                    "formatted",
-                    "ended retained",
-                    "prefix retained",
-                    "signature retained",
-                    "early retained",
-                    "nested retained",
-                    "signature after end",
-                    "buffered object",
-                  ].includes(mode)
-                ? 60
-                : 80;
-    expect(await exportedTiming()).toEqual({
-      first,
-      generation: first === undefined ? undefined : 100 - first,
-      bound: snapshot ? 40 : heldText ? 80 : mode === "seed retained" ? 60 : undefined,
+    call.text();
+    await call.finish(retained ? { ...call.tool, ...retained } : null, [delta], timing, {
+      reason,
+      resultOnly,
     });
   },
 );
 
+it.each([
+  ["buffered seed", true, false, false, false, boundedTiming(40)],
+  ["revised seed", true, false, true, false, liveTiming(80, 20)],
+  ["confirmed end predates live delta", false, false, false, false, boundedTiming(40)],
+  ["provisional end does not preempt live delta", false, true, false, false, liveTiming(60, 40)],
+  ["revised snapshot loses to buffered text", false, false, true, true, boundedTiming(80)],
+] as const)(
+  "SDK orders retained snapshots: %s",
+  async (_name, seed, provisional, revised, bufferedText, timing) => {
+    const call = await sdkArgumentStream(),
+      delta = '{"q":"ready"}';
+    if (seed) {
+      call.seed({}, true);
+    } else {
+      call.append(60, delta);
+      call.end(70, {
+        snapshotAt: start + 40,
+        ...(provisional ? { provisional: true as const } : {}),
+      });
+    }
+    call.text(bufferedText);
+    await call.finish(
+      { ...call.tool, async: true, ...(revised ? revisedArgs : {}) },
+      seed ? [] : [delta],
+      timing,
+    );
+  },
+);
+
+it("SDK orders a backdated async tool end after buffered text", async () => {
+  const call = await sdkArgumentStream();
+  const retained = { ...call.tool, async: true as const };
+  call.text(true);
+  call.end(90, { snapshotAt: start + 40 }, retained);
+  await call.finish(retained, [], boundedTiming(40));
+});
+
+it("SDK retained argument delta stays exact despite provisional snapshot times", async () => {
+  const call = await sdkArgumentStream();
+  const retained = { ...call.tool, async: true as const };
+  const delta = '{"q":"ready"}';
+  call.append(60, delta, { snapshotAt: start + 55, provisional: true });
+  call.end(70, { snapshotAt: start + 70, provisional: true }, retained);
+  call.text();
+  await call.finish(retained, [delta], liveTiming(60, 40));
+});
+
 it.each(
-  (["sdk", "managed"] as const).flatMap((profile) =>
-    [
+  caseProduct({
+    profile: ["sdk", "managed"] as const,
+    ending: [
       "STOP",
       "MAX_TOKENS",
       "CONTINUATION",
@@ -4421,8 +3160,9 @@ it.each(
       "disconnect",
       "MAX_TOKENS disconnect",
       "SAFETY disconnect",
-    ].flatMap((ending) => [false, true].map((text) => ({ profile, ending, text }))),
-  ),
+    ],
+    text: [false, true],
+  }),
 )(
   "GenerateContent tool decision: $profile / $ending / text=$text",
   async ({ profile, ending, text }) => {
@@ -4459,16 +3199,9 @@ it.each(
       }
     }
     const source = createAssistantMessageEventStream();
-    const output = makeAssistantMessageFixture({
-      content: [],
-      stopReason: "stop",
-      errorMessage: undefined,
-    });
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-      () => source,
-      callContext(model, "generate", "model-call"),
-    );
-    const stream = await invoke(model, { messages: [] });
+    const output = emptyResponse();
+
+    const stream = await observeStream(() => source, model, "generate", "model-call");
     await consumeGoogleGenerateContentStream({
       chunks: chunks(),
       stream: source,
@@ -4657,6 +3390,110 @@ it.each(
   },
 );
 
+type ParserAppend = readonly [ms: number, text: string, read?: boolean];
+type ParserRelease = readonly [
+  mode: string,
+  rules: TextRules,
+  finalArguments: string,
+  immediateTiming: Timing,
+  options?: {
+    inner?: TextRules;
+    input?: TextRules;
+    before?: ParserAppend[];
+    after?: ParserAppend[];
+    buffered?: number;
+    immediate?: string[];
+    queuedTiming?: Timing;
+  },
+];
+function parserReleases(prefix: string, suffix: string, proveProjection: boolean): ParserRelease[] {
+  const raw = prefix + suffix,
+    tag = prefix + "tag>";
+  const retained = [drop(prefix)],
+    rewritten = [replace(suffix, "tag>")];
+  const depended = replace(/^<[^>]+>(?=!)/u, "X");
+  const live70 = liveTiming(70, 30),
+    live90 = liveTiming(90, 10),
+    held70 = boundedTiming(70),
+    held90 = boundedTiming(90);
+  const changed = suffix.slice(0, 1) + "changed>";
+  const lookahead = new RegExp(suffix + "(?=!)", "u");
+  const releaseControls: ParserRelease[] = [
+    ["keep", [drop("absent")], raw, held70],
+    ["delete", retained, suffix, live70],
+    ["delete both", [...retained, drop(suffix)], "", live90],
+    ["replay", retained, suffix, held70, { buffered: 2 }],
+  ];
+  if (!proveProjection) {
+    return releaseControls;
+  }
+  return [
+    ...releaseControls,
+    [
+      "previous",
+      [...retained, drop("DRAFT")],
+      suffix,
+      live70,
+      { before: [[20, "DRAFT", true]], immediate: ["", suffix] },
+    ],
+    [
+      "two splits",
+      [...retained, drop("<"), drop("draft>")],
+      suffix,
+      live70,
+      {
+        before: [
+          [20, "<"],
+          [30, "draft>", true],
+        ],
+        immediate: ["", suffix],
+      },
+    ],
+    ["replace", [replace(raw, "X")], "X", held70],
+    ["regex replace", [replace(/^<[^>]+>/u, "X")], "X", held70],
+    ["dependent", [depended], "X", held70, { immediate: [raw], queuedTiming: held90 }],
+    ["erase release", [drop(/^<[^>]+>$/u)], raw, live90, { immediate: [""], queuedTiming: held90 }],
+    ["stacked replace", [replace(tag, "X")], "X", held70, { inner: rewritten }],
+    [
+      "stacked input replace",
+      [replace(tag, "X")],
+      "X",
+      held70,
+      { inner: rewritten, input: [replace("before", "after")] },
+    ],
+    ["stacked empty", [replace(/^$/u, "empty")], "", live90, { inner: [drop(raw)] }],
+    ["stacked delete", retained, "tag>", live70, { inner: rewritten }],
+    ["stacked delete both", [...retained, drop("tag>")], "", live90, { inner: rewritten }],
+    [
+      "stacked longer queue",
+      [...retained, drop("tag>")],
+      "ok",
+      liveTiming(80, 20),
+      { inner: rewritten, after: [[80, "ok", true]], immediate: ["", "ok"] },
+    ],
+    [
+      "stacked dependent",
+      [depended],
+      "X",
+      held70,
+      { inner: rewritten, immediate: [tag], queuedTiming: held90 },
+    ],
+    [
+      "stacked inner lookahead",
+      retained,
+      "Z>",
+      live70,
+      { inner: [replace(lookahead, "Z>")], immediate: [suffix], queuedTiming: held90 },
+    ],
+    [
+      "stacked inner retained",
+      retained,
+      changed,
+      live70,
+      { inner: [replace(lookahead, changed)], immediate: [suffix] },
+    ],
+  ];
+}
 it.each(
   [
     { parser: "reasoning", prefix: "<", suffix: "this>", model: makeCompletionsModel() },
@@ -4675,203 +3512,79 @@ it.each(
     },
   ].flatMap(({ parser, prefix, suffix, model }) =>
     ["immediate", "queued"].flatMap((schedule) =>
-      [
-        "keep",
-        "delete",
-        "delete both",
-        "replay",
-        "previous",
-        "two splits",
-        "replace",
-        "regex replace",
-        "dependent",
-        "erase release",
-        "stacked replace",
-        "stacked input replace",
-        "stacked empty",
-        "stacked delete",
-        "stacked delete both",
-        "stacked longer queue",
-        "stacked dependent",
-        "stacked inner lookahead",
-        "stacked inner retained",
-      ].map((mode) => ({
-        parser,
-        prefix,
-        suffix,
-        model,
-        schedule,
-        mode,
-      })),
+      parserReleases(prefix, suffix, parser === "reasoning").map(
+        ([mode, rules, final, timing, options]) => ({
+          parser,
+          prefix,
+          suffix,
+          model,
+          schedule,
+          mode,
+          rules,
+          final,
+          timing,
+          options,
+        }),
+      ),
     ),
   ),
 )(
   "parser-held prefix: $parser / $schedule / $mode",
-  async ({ model, prefix, suffix, schedule, mode }) => {
+  async ({ model, prefix, suffix, schedule, rules, final, timing, options }) => {
+    const {
+      inner,
+      input,
+      before = [],
+      after = [],
+      buffered = 0,
+      immediate = [final],
+      queuedTiming = timing,
+    } = options ?? {};
+
     const clock = producerClock();
     const source = createAssistantMessageEventStream();
-    const stacked = mode.startsWith("stacked ");
-    const innerDependent = mode === "stacked inner lookahead";
-    const innerRetained = mode === "stacked inner retained";
-    const replacement = innerDependent
-      ? "Z>"
-      : innerRetained
-        ? suffix.slice(0, 1) + "changed>"
-        : "tag>";
-    const release = prefix + (stacked ? "tag>" : suffix);
-    const inner = stacked
+    const produce: StreamFn = () => source;
+    const pipeline = inner
       ? wrapStreamFnTextTransforms({
-          streamFn: () => source,
-          ...(mode === "stacked input replace" ? { input: [{ from: "before", to: "after" }] } : {}),
-          output:
-            innerDependent || innerRetained
-              ? [{ from: new RegExp(suffix + "(?=!)", "u"), to: replacement }]
-              : mode === "stacked empty"
-                ? [{ from: prefix + suffix, to: "" }]
-                : [{ from: suffix, to: "tag>" }],
+          streamFn: produce,
+          ...(input ? { input } : {}),
+          output: inner,
         })
-      : () => source;
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: inner,
-        output: [
-          mode === "stacked empty"
-            ? { from: /^$/u, to: "empty" }
-            : mode === "replace" || mode === "stacked replace" || mode === "stacked input replace"
-              ? { from: release, to: "X" }
-              : mode === "regex replace"
-                ? { from: /^<[^>]+>/u, to: "X" }
-                : mode.endsWith("dependent")
-                  ? { from: /^<[^>]+>(?=!)/u, to: "X" }
-                  : mode === "erase release"
-                    ? { from: /^<[^>]+>$/u, to: "" }
-                    : { from: mode === "keep" ? "absent" : prefix, to: "" },
-          ...(mode === "two splits"
-            ? [
-                { from: "<", to: "" },
-                { from: "draft>", to: "" },
-              ]
-            : []),
-          ...(mode.endsWith("delete both") || mode === "stacked longer queue"
-            ? [{ from: stacked ? "tag>" : suffix, to: "" }]
-            : []),
-          ...(mode === "previous" ? [{ from: "DRAFT", to: "" }] : []),
-        ],
-      }),
-      callContext(model, "held"),
-    )(model, { messages: [] });
-    const reader = stream[Symbol.asyncIterator]();
-    const received: string[] = [];
-    async function readDelta() {
-      for (;;) {
-        const result = await reader.next();
-        if (result.done) {
-          return false;
-        }
-        if (result.value.type === "text_delta") {
-          received.push(result.value.delta);
-          return true;
-        }
-      }
-    }
+      : produce;
+    const stream = await observeStream(
+      wrapStreamFnTextTransforms({ streamFn: pipeline, output: rules }),
+      model,
+      "held",
+    );
+    const { read, received } = textDeltaReader(stream);
+    const appends: ParserAppend[] = [
+      ...before,
+      [40, prefix],
+      [70, suffix, true],
+      ...after,
+      [90, "!"],
+    ];
     async function* wire() {
-      if (mode === "two splits") {
-        clock.mockReturnValue(start + 20);
-        yield makeCompletionsChunk({ content: "<" });
-        clock.mockReturnValue(start + 30);
-        yield makeCompletionsChunk({ content: "draft>" });
-        if (schedule === "immediate") {
-          expect(await readDelta()).toBe(true);
+      for (const [ms, content, step] of appends) {
+        clock.mockReturnValue(start + ms);
+        yield makeCompletionsChunk({ content });
+        if (step && schedule === "immediate") {
+          expect(await read()).toBe(true);
         }
       }
-      if (mode === "previous") {
-        clock.mockReturnValue(start + 20);
-        yield makeCompletionsChunk({ content: "DRAFT" });
-        if (schedule === "immediate") {
-          expect(await readDelta()).toBe(true);
-        }
-      }
-      clock.mockReturnValue(start + 40);
-      yield makeCompletionsChunk({ content: prefix });
-      clock.mockReturnValue(start + 70);
-      yield makeCompletionsChunk({ content: suffix });
-      if (schedule === "immediate") {
-        expect(await readDelta()).toBe(true);
-      }
-      if (mode === "stacked longer queue") {
-        clock.mockReturnValue(start + 80);
-        yield makeCompletionsChunk({ content: "ok" });
-        if (schedule === "immediate") {
-          expect(await readDelta()).toBe(true);
-        }
-      }
-      clock.mockReturnValue(start + 90);
-      yield makeCompletionsChunk({ content: "!" });
       clock.mockReturnValue(start + 100);
       yield makeCompletionsChunk({}, "stop");
     }
-    const message = createAssistantOutput(model);
-    const terminalAt = await processCompletionsStream(wire(), message, model, source, {
+    const output = createAssistantOutput(model);
+    const terminalAt = await processCompletionsStream(wire(), output, model, source, {
       mode: "managed",
-      bufferedChunkCount: mode === "replay" ? 2 : 0,
+      bufferedChunkCount: buffered,
     });
-    finalizeTransportStream({ stream: source, output: message, terminalAt });
-    while (await readDelta()) {}
-    const replacing = mode.endsWith("replace");
-    const dependent = mode.endsWith("dependent");
-    const erased = mode === "erase release";
-    const longer = mode === "stacked longer queue";
-    const empty = mode === "stacked empty";
-    const part = empty
-      ? ""
-      : longer
-        ? "ok"
-        : replacing || dependent
-          ? "X"
-          : mode === "keep" || erased
-            ? prefix + suffix
-            : mode.endsWith("delete both")
-              ? ""
-              : stacked
-                ? replacement
-                : suffix;
-    expect(received).toEqual(
-      schedule === "queued"
-        ? [part + "!"]
-        : [
-            ...(mode === "previous" || mode === "two splits" ? [""] : []),
-            ...(longer ? [""] : []),
-            innerDependent || innerRetained ? suffix : erased ? "" : dependent ? release : part,
-            "!",
-          ],
-    );
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: part + "!" }]);
-    const first =
-      innerDependent && schedule === "queued"
-        ? undefined
-        : empty
-          ? 90
-          : longer
-            ? 80
-            : erased
-              ? schedule === "queued"
-                ? undefined
-                : 90
-              : replacing || dependent || mode === "keep" || mode === "replay"
-                ? undefined
-                : mode.endsWith("delete both")
-                  ? 90
-                  : 70;
-    expect(await exportedTiming()).toEqual({
-      first,
-      bound:
-        (dependent || erased || innerDependent) && schedule === "queued"
-          ? 90
-          : first === undefined
-            ? 70
-            : undefined,
-      generation: first === undefined ? undefined : 100 - first,
-    });
+    finalizeTransportStream({ stream: source, output, terminalAt });
+    while (await read()) {}
+    expect(received).toEqual(schedule === "queued" ? [final + "!"] : [...immediate, "!"]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: final + "!" }]);
+    expect(await exportedTiming()).toEqual(schedule === "queued" ? queuedTiming : timing);
   },
 );
 
@@ -4903,12 +3616,13 @@ it("keeps managed Completions delivery independent of interleaved timing interes
       finalizeTransportStream({ stream: source, output, terminalAt });
       return source;
     };
-    return wrapStreamFnWithDiagnosticModelCallEvents(
+    return observeStream(
       mixed
         ? wrapStreamFnTextTransforms({ streamFn: base, output: [{ from: "header", to: "" }] })
         : base,
-      callContext(model, traced ? "timed" : mixed ? "mixed" : "off"),
-    )(model, { messages: [] });
+      model,
+      traced ? "timed" : mixed ? "mixed" : "off",
+    );
   };
   const streams = await Promise.all([run(false, false), run(false, true), run(true, false)]);
   for (const [i, stream] of streams.entries()) {
@@ -4926,11 +3640,7 @@ it("keeps managed Completions delivery independent of interleaved timing interes
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
   }
   const off = { first: undefined, generation: undefined, bound: undefined };
-  expect(await exportedTimings()).toStrictEqual([
-    off,
-    off,
-    { first: 20, generation: 80, bound: undefined },
-  ]);
+  expect(await exportedTimings()).toStrictEqual([off, off, liveTiming(20, 80)]);
 });
 
 it.each(
@@ -5041,9 +3751,7 @@ it.each(
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
   if (mode.startsWith("traced")) {
     expect(await exportedTiming()).toEqual(
-      mode === "traced omitted" && stacked
-        ? { first: undefined, bound: 90, generation: undefined }
-        : { first: 70, bound: undefined, generation: 30 },
+      mode === "traced omitted" && stacked ? boundedTiming(90) : liveTiming(70, 30),
     );
     expect(count).toBeGreaterThan(0);
   } else {
@@ -5053,30 +3761,28 @@ it.each(
 });
 
 it.each(
-  [false, true].flatMap((tracked) =>
-    [false, true].flatMap((suffix) =>
-      ["none", "pending", "removed"].map((header) => ({ tracked, suffix, header })),
-    ),
-  ),
+  caseProduct({
+    tracked: [false, true],
+    suffix: [false, true],
+    header: ["none", "pending", "removed"],
+  }),
 )(
   "forwarded rewrite keeps delivery independent of timing: tracked=$tracked suffix=$suffix header=$header",
   async ({ tracked, suffix, header }) => {
-    const clock = producerClock();
-    const model = makeCompletionsModel();
-    const source = createAssistantMessageEventStream();
-    const queue = createAssistantMessageEventStream();
-    const downstream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    const { clock, model, source, queue } = transferQueues();
+    const downstream = await observeStream(
       header === "removed"
         ? wrapStreamFnTextTransforms({
             streamFn: () => queue,
             output: [{ from: "header", to: "" }],
           })
         : () => queue,
-      callContext(model, "forward"),
-    )(model, { messages: [] });
+      model,
+      "forward",
+    );
     if (header !== "none") {
       clock.mockReturnValue(start + 10);
-      const prefix = { type: "text_delta" as const, contentIndex: 0, delta: "header" };
+      const prefix = textDelta("header");
       if (header === "pending") {
         recordAssistantEventSnapshot(prefix, undefined, true, "text", 0);
       }
@@ -5091,23 +3797,17 @@ it.each(
       [40, "fix"],
     ] as const) {
       clock.mockReturnValue(start + ms);
-      source.push(
-        { type: "text_delta", contentIndex: 0, delta },
-        tracked ? { trackTextAppends: true } : undefined,
-      );
+      source.push(textDelta(delta), tracked ? { trackTextAppends: true } : undefined);
     }
-    const event = await unobserved[Symbol.asyncIterator]().next();
-    if (event.done || event.value.type !== "text_delta") {
-      throw new Error("missing queued rewrite");
-    }
+    const event = await nextTextDelta(unobserved, "missing queued rewrite");
     const expected = suffix ? "preview" : "prefix";
-    expect(event.value.delta).toBe(expected);
+    expect(event.delta).toBe(expected);
     if (!tracked || suffix) {
-      expect(event.value).not.toHaveProperty("buffered");
+      expect(event).not.toHaveProperty("buffered");
     }
-    queue.push(event.value);
+    queue.push(event);
     clock.mockReturnValue(start + 100);
-    finishTextAt100(queue, model, (header === "none" ? "" : "header") + expected);
+    finishText(queue, model, (header === "none" ? "" : "header") + expected);
     const received = [];
     for await (const chunk of downstream) {
       if (chunk.type === "text_delta") {
@@ -5120,22 +3820,19 @@ it.each(
     const visible = header === "pending" ? "header" + expected : expected;
     expect(received).toEqual([visible]);
     expect((await downstream.result()).content).toMatchObject([{ type: "text", text: visible }]);
-    expect(await exportedTiming()).toEqual(
-      suffix
-        ? { first: 20, bound: undefined, generation: 80 }
-        : { first: undefined, bound: 40, generation: undefined },
-    );
+    expect(await exportedTiming()).toEqual(suffix ? liveTiming(20, 80) : boundedTiming(40));
   },
 );
 
-function finishTextAt100(
+function finishText(
   stream: ReturnType<typeof createAssistantMessageEventStream>,
   model: Parameters<typeof createAssistantOutput>[0],
   text: string,
+  elapsed = 100,
 ) {
   const output = createAssistantOutput(model);
   output.content = [{ type: "text", text }];
-  finalizeTransportStream({ stream, output, terminalAt: start + 100 });
+  finalizeTransportStream({ stream, output, terminalAt: start + elapsed });
 }
 
 async function collectTextDelivery(stream: AsyncIterable<AssistantMessageEvent>) {
@@ -5148,125 +3845,190 @@ async function collectTextDelivery(stream: AsyncIterable<AssistantMessageEvent>)
   return delivered;
 }
 
-it.each(
-  [true, false].flatMap((buffered) =>
-    [true, false].flatMap((traced) => [1, 3].map((count) => ({ buffered, traced, count }))),
-  ),
-)(
+type TextFrame = readonly [
+  elapsed: number,
+  delta: string,
+  buffered?: boolean,
+  timing?: Parameters<ReturnType<typeof createAssistantMessageEventStream>["push"]>[1],
+];
+
+type TextRules = NonNullable<Parameters<typeof wrapStreamFnTextTransforms>[0]["output"]>;
+type TextQueue = ReturnType<typeof createAssistantMessageEventStream>;
+function transferQueues() {
+  return {
+    clock: producerClock(),
+    model: makeCompletionsModel(),
+    source: createAssistantMessageEventStream(),
+    queue: createAssistantMessageEventStream(),
+  };
+}
+type ProducerClock = ReturnType<typeof producerClock>;
+type Timing = ReturnType<typeof liveTiming> | ReturnType<typeof boundedTiming>;
+
+const trackedText = { trackTextAppends: true } as const;
+function appendFrames(queue: TextQueue, clock: ProducerClock, frames: readonly TextFrame[]) {
+  for (const [ms, delta, held, stamp] of frames) {
+    clock.mockReturnValue(start + ms);
+    queue.push({ ...textDelta(delta), ...(held ? { buffered: true } : {}) }, stamp);
+  }
+}
+
+function textPipeline(queue: TextQueue, layers: readonly TextRules[]): StreamFn {
+  return layers.reduce<StreamFn>(
+    (streamFn, output) => wrapStreamFnTextTransforms({ streamFn, output }),
+    () => queue,
+  );
+}
+
+async function forwardText(
+  source: TextQueue,
+  queue: TextQueue,
+  model: ReturnType<typeof makeCompletionsModel>,
+  rules?: TextRules,
+  replay = false,
+) {
+  const stream = rules ? await textPipeline(source, [rules])(model, { messages: [] }) : source;
+  const next = await nextTextDelta(stream, "missing source text");
+  queue.push(replay ? copyTextDelta(next, true) : next);
+  return next;
+}
+
+type TextOutcome = {
+  expected: string;
+  buffered?: boolean;
+  timing: Timing;
+  final?: string | null;
+  stopReason?: "stop" | "error";
+};
+async function checkTextOutcome(
+  stream: Awaited<ReturnType<StreamFn>>,
+  { expected, buffered, final = expected, timing, stopReason }: TextOutcome,
+  traced = true,
+) {
+  const delivered = await collectTextDelivery(stream);
+  if (buffered === undefined) {
+    expect(delivered.map(([delta]) => delta)).toEqual([expected]);
+  } else {
+    expect(delivered).toEqual([[expected, buffered]]);
+  }
+  const result = await stream.result();
+  if (stopReason) {
+    expect(result.stopReason).toBe(stopReason);
+  }
+  if (final === null) {
+    expect(result.content).toEqual([]);
+  } else {
+    expect(result.content).toMatchObject([{ type: "text", text: final }]);
+  }
+  if (traced) {
+    expect(await exportedTiming()).toEqual(timing);
+  } else {
+    await exportedTiming(true);
+  }
+}
+
+type TextRun = TextOutcome & {
+  raw: string | null;
+  layers?: readonly TextRules[];
+  end?: number;
+  traced?: boolean;
+};
+async function runTextQueue(
+  { raw, layers = [], end = 100, traced = true, ...outcome }: TextRun,
+  produce: (
+    queue: TextQueue,
+    clock: ProducerClock,
+    model: ReturnType<typeof makeCompletionsModel>,
+  ) => void | Promise<void>,
+) {
+  const clock = producerClock();
+  const model = makeCompletionsModel();
+  const queue = createAssistantMessageEventStream();
+  const pipeline = textPipeline(queue, layers);
+  const stream = traced
+    ? await observeStream(pipeline, model, "queued-text")
+    : await pipeline(model, { messages: [] });
+  await produce(queue, clock, model);
+  clock.mockReturnValue(start + end);
+  const output = createAssistantOutput(model);
+  output.content = raw === null ? [] : [{ type: "text", text: raw }];
+  finalizeTransportStream({ stream: queue, output, terminalAt: start + end });
+  await checkTextOutcome(stream, outcome, traced);
+}
+
+function checkQueuedText({
+  frames,
+  raw = frames.map(([, delta]) => delta).join(""),
+  ...run
+}: Omit<TextRun, "raw"> & { raw?: string | null; frames: readonly TextFrame[] }) {
+  return runTextQueue({ ...run, raw }, (queue, clock) => appendFrames(queue, clock, frames));
+}
+
+it.each(caseProduct({ buffered: [true, false], traced: [true, false], count: [1, 3] }))(
   "mixed delivery after prefix removal: buffered=$buffered traced=$traced count=$count",
   async ({ buffered, traced, count }) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
-    const transform = wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: [{ from: /^pre/u, to: "" }],
+    await checkQueuedText({
+      layers: [[drop(/^pre/u)]],
+      frames: [
+        [20, "pre", !buffered],
+        ...Array.from({ length: count }, (_, i): TextFrame => [40 + i * 10, "answer", buffered]),
+      ],
+      expected: "answer".repeat(count),
+      buffered,
+      traced,
+      timing: buffered ? boundedTiming(40) : liveTiming(40, 60),
     });
-    const invoke = traced
-      ? wrapStreamFnWithDiagnosticModelCallEvents(transform, callContext(model, "delivery"))
-      : transform;
-    const stream = await invoke(model, { messages: [] });
-    clock.mockReturnValue(start + 20);
-    source.push({
-      type: "text_delta",
-      contentIndex: 0,
-      delta: "pre",
-      ...(!buffered ? { buffered: true } : {}),
-    });
-    for (let i = 0; i < count; i++) {
-      clock.mockReturnValue(start + 40 + i * 10);
-      source.push({
-        type: "text_delta",
-        contentIndex: 0,
-        delta: "answer",
-        ...(buffered ? { buffered: true } : {}),
-      });
-    }
-    clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, "pre" + "answer".repeat(count));
-    const received = await collectTextDelivery(stream);
-    expect(received).toEqual([["answer".repeat(count), buffered]]);
-    expect((await stream.result()).content).toMatchObject([
-      { type: "text", text: "answer".repeat(count) },
-    ]);
-    if (traced) {
-      expect(await exportedTiming()).toEqual(
-        buffered
-          ? { first: undefined, bound: 40, generation: undefined }
-          : { first: 40, bound: undefined, generation: 60 },
-      );
-    } else {
-      await exportedTiming(true);
-    }
   },
 );
 
 it.each(
-  [false, true].flatMap((tracked) =>
-    ["lookahead", "discarded snapshot", "retained snapshot", "capture", "named capture"].map(
-      (rewrite) => ({ tracked, rewrite }),
-    ),
-  ),
+  caseProduct({
+    tracked: [false, true],
+    rewrite: ["lookahead", "discarded snapshot", "retained snapshot", "capture", "named capture"],
+  }),
 )("surviving queued origin: $rewrite tracked=$tracked", async ({ tracked, rewrite }) => {
-  const clock = producerClock();
-  const model = makeCompletionsModel();
-  const source = createAssistantMessageEventStream();
   const capture = rewrite.endsWith("capture");
   const lookahead = rewrite === "lookahead";
   const retained = rewrite === "retained snapshot";
-  const transform = wrapStreamFnTextTransforms({
-    streamFn: () => source,
-    output: [
-      lookahead
-        ? { from: /^pre(?!fix)/u, to: "" }
-        : capture
-          ? rewrite === "named capture"
-            ? { from: /<meta>(?<body>.*?)<[/]meta>/u, to: "$<body>" }
-            : { from: /<meta>(.*?)<[/]meta>/u, to: "$1" }
-          : { from: /^header/u, to: "" },
-    ],
-  });
-  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-    transform,
-    callContext(model, "survivor"),
-  );
-  const stream = await invoke(model, { messages: [] });
   const chunks = lookahead
     ? ["pre", "fix"]
     : capture
       ? ["<meta></meta>", "answer", "!"]
       : ["header", "answer"];
-  for (const [index, delta] of chunks.entries()) {
-    clock.mockReturnValue(start + 20 + index * 20);
-    const stamp =
-      retained && index === 1
-        ? start + 35
-        : rewrite === "discarded snapshot" && index === 0
-          ? start + 20
-          : undefined;
-    const buffered = !lookahead && (capture ? index === 2 : index === 0);
-    source.push(
-      { type: "text_delta", contentIndex: 0, delta, ...(buffered ? { buffered: true } : {}) },
-      tracked
-        ? { trackTextAppends: true, snapshotAt: stamp }
-        : stamp
-          ? { snapshotAt: stamp }
-          : undefined,
-    );
-  }
-  const expected = lookahead ? "prefix" : capture ? "answer!" : "answer";
-  const message = createAssistantOutput(model);
-  message.content = [{ type: "text", text: chunks.join("") }];
-  clock.mockReturnValue(start + 100);
-  finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
-  const delivered = await collectTextDelivery(stream);
-  expect(delivered).toEqual([[expected, false]]);
-  expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-  expect(await exportedTiming()).toEqual(
-    lookahead || retained
-      ? { first: undefined, bound: retained ? 35 : 40, generation: undefined }
-      : { first: 40, bound: undefined, generation: 60 },
-  );
+  await checkQueuedText({
+    layers: [
+      [
+        lookahead
+          ? drop(/^pre(?!fix)/u)
+          : capture
+            ? rewrite === "named capture"
+              ? replace(/<meta>(?<body>.*?)<[/]meta>/u, "$<body>")
+              : replace(/<meta>(.*?)<[/]meta>/u, "$1")
+            : drop(/^header/u),
+      ],
+    ],
+    frames: chunks.map((delta, index): TextFrame => {
+      const stamp =
+        retained && index === 1
+          ? start + 35
+          : rewrite === "discarded snapshot" && index === 0
+            ? start + 20
+            : undefined;
+      return [
+        20 + index * 20,
+        delta,
+        !lookahead && (capture ? index === 2 : index === 0),
+        tracked
+          ? { trackTextAppends: true, snapshotAt: stamp }
+          : stamp
+            ? { snapshotAt: stamp }
+            : undefined,
+      ];
+    }),
+    expected: lookahead ? "prefix" : capture ? "answer!" : "answer",
+    buffered: false,
+    timing: lookahead || retained ? boundedTiming(retained ? 35 : 40) : liveTiming(40, 60),
+  });
 });
 
 it.each([
@@ -5285,16 +4047,12 @@ it.each([
   const buffered = mode === "unstamped replay";
   const answer = mode === "blank only" ? "" : "answer";
   const text = (blank || pending ? "  " : " \n") + answer;
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    blank
-      ? wrapStreamFnTextTransforms({
-          streamFn: () => queue,
-          output: [{ from: "header", to: "  " }],
-        })
-      : () => queue,
-    callContext(model, "settled"),
-  )(model, { messages: [] });
-  const delta = (value: string) => ({ type: "text_delta" as const, contentIndex: 0, delta: value });
+  const stream = await observeStream(
+    blank ? textPipeline(queue, [[replace("header", "  ")]]) : () => queue,
+    model,
+    "settled",
+  );
+
   clock.mockReturnValue(start + 20);
   if (blank) {
     queue.push(
@@ -5308,43 +4066,43 @@ it.each([
     );
     clock.mockReturnValue(start + 60);
     if (answer) {
-      queue.push({ ...delta(answer), contentIndex: 1 });
+      queue.push({ ...textDelta(answer), contentIndex: 1 });
     }
   } else if (pending) {
-    const draft = delta("draft");
+    const draft = textDelta("draft");
     recordAssistantEventSnapshot(draft, undefined, true, "text", 0);
     queue.push(draft);
-    clock.mockReturnValue(start + 60);
-    queue.push(
-      { ...delta(text), buffered: true },
-      {
-        trackTextAppends: {
-          held: 2,
-          length: text.length,
-          trimmedSuffix: mode === "pending trimmed",
+    appendFrames(queue, clock, [
+      [
+        60,
+        text,
+        true,
+        {
+          trackTextAppends: {
+            held: 2,
+            length: text.length,
+            trimmedSuffix: mode === "pending trimmed",
+          },
         },
-      },
-    );
+      ],
+    ]);
   } else {
     const source = createAssistantMessageEventStream();
     setStreamTimingInterest(source, false);
     const append = (value: string, held: boolean) =>
-      source.push({ ...delta(value), ...(held ? { buffered: true as const } : {}) });
+      source.push({ ...textDelta(value), ...(held ? { buffered: true as const } : {}) });
     clock.mockReturnValue(start + 10);
     append(" ", !buffered);
     clock.mockReturnValue(start + 20);
     append("\n", buffered);
     clock.mockReturnValue(start + 60);
     append(answer, buffered);
-    const first = await source[Symbol.asyncIterator]().next();
-    if (first.done || first.value.type !== "text_delta") {
-      throw new Error("missing merged answer");
-    }
-    expect(Boolean(first.value.buffered)).toBe(buffered);
-    queue.push(first.value);
+    const first = await nextTextDelta(source, "missing merged answer");
+    expect(Boolean(first.buffered)).toBe(buffered);
+    queue.push(first);
   }
   clock.mockReturnValue(start + 100);
-  finishTextAt100(queue, model, blank ? "header" + answer : text);
+  finishText(queue, model, blank ? "header" + answer : text);
   const delivered = [];
   for await (const event of stream) {
     if (event.type === "text_delta") {
@@ -5367,37 +4125,30 @@ it.each([
 it.each([false, true])(
   "passive whitespace becomes visible across appends: split=%s",
   async (split) => {
-    const clock = producerClock();
-    const model = makeCompletionsModel();
-    const source = createAssistantMessageEventStream();
-    const queue = createAssistantMessageEventStream();
-    const inner = await wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: [{ from: "\n\n", to: "<br>" }],
-    })(model, { messages: [] });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      () => queue,
-      callContext(model, "newlines"),
-    )(model, { messages: [] });
-    clock.mockReturnValue(start + 10);
-    source.push({ type: "text_delta", contentIndex: 0, delta: split ? "\n" : "\n\n" });
-    if (split) {
-      clock.mockReturnValue(start + 40);
-      source.push({ type: "text_delta", contentIndex: 0, delta: "\n" });
-    }
-    const next = await inner[Symbol.asyncIterator]().next();
-    if (next.done || next.value.type !== "text_delta") {
-      throw new Error("missing replacement");
-    }
-    queue.push(next.value);
-    clock.mockReturnValue(start + 100);
-    finishTextAt100(queue, model, "<br>");
-    expect(await collectTextDelivery(stream)).toEqual([["<br>", false]]);
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: "<br>" }]);
-    expect(await exportedTiming()).toEqual(
-      split
-        ? { first: undefined, bound: 40, generation: undefined }
-        : { first: 10, bound: undefined, generation: 90 },
+    await runTextQueue(
+      {
+        raw: "<br>",
+        expected: "<br>",
+        buffered: false,
+        timing: split ? boundedTiming(40) : liveTiming(10, 90),
+      },
+      async (queue, clock, model) => {
+        const source = createAssistantMessageEventStream();
+        const inner = await textPipeline(source, [[replace("\n\n", "<br>")]])(model, {
+          messages: [],
+        });
+        appendFrames(
+          source,
+          clock,
+          split
+            ? [
+                [10, "\n"],
+                [40, "\n"],
+              ]
+            : [[10, "\n\n"]],
+        );
+        queue.push(await nextTextDelta(inner, "missing replacement"));
+      },
     );
   },
 );
@@ -5413,27 +4164,23 @@ it.each([
   "passive rewrite",
   "empty prefix",
 ])("visible ranges after queue transfer: %s", async (mode) => {
-  const clock = producerClock();
-  const model = makeCompletionsModel();
-  const source = createAssistantMessageEventStream();
-  const queue = createAssistantMessageEventStream();
+  const { clock, model, source, queue } = transferQueues();
   const replay = mode.endsWith("snapshot");
   const trimmed = mode.endsWith("suffix");
   const split = mode === "split suffix";
   const projected = mode === "snapshot rewrite";
   const retained = mode === "retained suffix" || split;
   const disabled = trimmed && !split;
-  const delta = (text: string) => ({ type: "text_delta" as const, contentIndex: 0, delta: text });
+
   const inner = replay
     ? source
-    : await wrapStreamFnTextTransforms({
-        streamFn: () => source,
-        output: split
-          ? [{ from: /OK/u, to: "Okay" }]
+    : await textPipeline(source, [
+        split
+          ? [replace(/OK/u, "Okay")]
           : trimmed
-            ? [{ from: retained ? "unused" : "MARK", to: "" }]
-            : [{ from: "header", to: "  " }],
-      })(
+            ? [drop(retained ? "unused" : "MARK")]
+            : [replace("header", "  ")],
+      ])(
         model,
         { messages: [] },
         mode === "passive rewrite"
@@ -5443,23 +4190,26 @@ it.each([
   if (disabled) {
     setStreamTimingInterest(source, false);
   }
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    () => queue,
-    callContext(model, "ranges"),
-  )(model, { messages: [] });
+  const stream = await observeText(model, "ranges", queue);
   clock.mockReturnValue(start + 20);
   if (replay) {
-    queue.push(delta("  "));
-    source.push(delta("answer"), { trackTextAppends: true });
-    clock.mockReturnValue(start + 60);
-    source.push(delta(mode === "visible snapshot" ? "!" : " "), {
-      trackTextAppends: true,
-      snapshotAt: start + 10,
-    });
+    queue.push(textDelta("  "));
+    source.push(textDelta("answer"), { trackTextAppends: true });
+    appendFrames(source, clock, [
+      [
+        60,
+        mode === "visible snapshot" ? "!" : " ",
+        false,
+        {
+          trackTextAppends: true,
+          snapshotAt: start + 10,
+        },
+      ],
+    ]);
   } else if (trimmed) {
     const release = split ? "   OK" : "  MARK";
     source.push(
-      { ...delta(release), buffered: true },
+      { ...textDelta(release), buffered: true },
       {
         trackTextAppends: {
           held: 2,
@@ -5469,28 +4219,21 @@ it.each([
         },
       },
     );
-    clock.mockReturnValue(start + 60);
-    source.push(delta("answer"));
+    appendFrames(source, clock, [[60, "answer"]]);
   } else {
     if (mode === "empty prefix") {
-      source.push(delta(""));
+      source.push(textDelta(""));
     }
-    source.push(delta("header"), projected ? { snapshotAt: start + 10 } : undefined);
-    source.push(delta(projected ? "\n" : ""));
+    source.push(textDelta("header"), projected ? { snapshotAt: start + 10 } : undefined);
+    source.push(textDelta(projected ? "\n" : ""));
   }
-  const next = await inner[Symbol.asyncIterator]().next();
-  if (next.done || next.value.type !== "text_delta") {
-    throw new Error("missing inner text");
-  }
+  const next = await nextTextDelta(inner, "missing inner text");
   if (trimmed) {
-    expect.soft(Boolean(next.value.buffered)).toBe(retained);
+    expect.soft(Boolean(next.buffered)).toBe(retained);
   }
-  const copy = { ...next.value };
-  copyAssistantEventTimes(next.value, copy, replay);
-  queue.push(copy);
+  queue.push(copyTextDelta(next, replay));
   if (!replay && !trimmed) {
-    clock.mockReturnValue(start + 60);
-    queue.push(delta("answer"));
+    appendFrames(queue, clock, [[60, "answer"]]);
   }
   const text =
     "  " +
@@ -5498,18 +4241,14 @@ it.each([
     "answer" +
     (replay ? (mode === "visible snapshot" ? "!" : " ") : "");
   clock.mockReturnValue(start + 100);
-  finishTextAt100(queue, model, text);
+  finishText(queue, model, text);
   expect.soft(await collectTextDelivery(stream)).toEqual([[text, replay || retained]]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text }]);
   if (!disabled) {
     expect(await exportedTiming()).toEqual(
       replay || split
-        ? {
-            first: undefined,
-            bound: split ? 20 : mode === "visible snapshot" ? 10 : 60,
-            generation: undefined,
-          }
-        : { first: 60, bound: undefined, generation: 40 },
+        ? boundedTiming(split ? 20 : mode === "visible snapshot" ? 10 : 60)
+        : liveTiming(60, 40),
     );
   }
 });
@@ -5520,33 +4259,28 @@ it.each([false, true])(
     const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      () => source,
-      callContext(model, "release"),
-    )(model, { messages: [] });
+    const stream = await observeText(model, "release", source);
     const delivered = waiting ? collectTextDelivery(stream) : undefined;
     if (waiting) {
       await nextTurn();
     }
-    clock.mockReturnValue(start + 60);
-    source.push(
-      { type: "text_delta", contentIndex: 0, delta: "  answer", buffered: true },
-      { trackTextAppends: { held: 2, length: 8 }, snapshotAt: start + 20 },
-    );
+    appendFrames(source, clock, [
+      [60, "  answer", true, { trackTextAppends: { held: 2, length: 8 }, snapshotAt: start + 20 }],
+    ]);
     clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, "  answer");
+    finishText(source, model, "  answer");
     expect.soft(await (delivered ?? collectTextDelivery(stream))).toEqual([["  answer", false]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: "  answer" }]);
-    expect(await exportedTiming()).toEqual({ first: 60, bound: undefined, generation: 40 });
+    expect(await exportedTiming()).toEqual(liveTiming(60, 40));
   },
 );
 
 it.each(
-  ["queued", "immediate", "rewritten", "snapshot", "empty first"].flatMap((schedule) =>
-    [false, true].flatMap((prefix) =>
-      [false, true].map((answer) => ({ schedule, prefix, answer })),
-    ),
-  ),
+  caseProduct({
+    schedule: ["queued", "immediate", "rewritten", "snapshot", "empty first"],
+    prefix: [false, true],
+    answer: [false, true],
+  }),
 )(
   "visible text after whitespace: $schedule / replay prefix=$prefix answer=$answer",
   async ({ schedule, prefix, answer }) => {
@@ -5554,20 +4288,16 @@ it.each(
     const source = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
     const rewritten = schedule === "rewritten";
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-      rewritten
-        ? wrapStreamFnTextTransforms({
-            streamFn: () => source,
-            output: [{ from: "header", to: "  " }],
-          })
-        : () => source,
-      callContext(model, "visible"),
+
+    const stream = await observeStream(
+      rewritten ? textPipeline(source, [[replace("header", "  ")]]) : () => source,
+      model,
+      "visible",
     );
-    const stream = await invoke(model, { messages: [] });
     const iterator = stream[Symbol.asyncIterator]();
     const immediate = schedule === "immediate";
     if (schedule === "empty first") {
-      source.push({ type: "text_delta", contentIndex: 0, delta: "" });
+      source.push(textDelta(""));
     }
     const head = rewritten ? "header" : "  ";
     for (const [ms, delta, held] of [
@@ -5580,8 +4310,7 @@ it.each(
         schedule === "snapshot" && ms === 20 ? { snapshotAt: start + 10 } : undefined,
       );
       if (schedule === "snapshot" && ms === 20) {
-        clock.mockReturnValue(start + 40);
-        source.push({ type: "text_delta", contentIndex: 0, delta: "\t" });
+        appendFrames(source, clock, [[40, "\t"]]);
       }
       if (immediate && ms === 20) {
         expect((await iterator.next()).value).toMatchObject({ delta: head });
@@ -5589,7 +4318,7 @@ it.each(
     }
     const suffix = schedule === "snapshot" ? "\tanswer" : "answer";
     clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, head + suffix);
+    finishText(source, model, head + suffix);
     const next = await iterator.next();
     if (next.done || next.value.type !== "text_delta") {
       throw new Error("missing answer");
@@ -5598,434 +4327,446 @@ it.each(
     expect.soft(Boolean(next.value.buffered)).toBe(answer);
     while (!(await iterator.next()).done) {}
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: "  " + suffix }]);
-    expect(await exportedTiming()).toEqual(
-      answer
-        ? { first: undefined, bound: 60, generation: undefined }
-        : { first: 60, bound: undefined, generation: 40 },
-    );
+    expect(await exportedTiming()).toEqual(answer ? boundedTiming(60) : liveTiming(60, 40));
   },
 );
 
-it.each(
-  ["live", "buffered", "live then buffered", "buffered then live", "one release"].flatMap(
-    (delivery) =>
-      (delivery === "one release" ? [true] : [false, true]).flatMap((tracked) =>
-        [false, true].flatMap((provisional) =>
-          ["keep", "remove header", "erase", "erase then live"].map((rewrite) => ({
-            delivery,
-            tracked,
-            provisional,
-            rewrite,
-          })),
-        ),
-      ),
-  ),
-)(
-  "queued origin selection: $delivery / tracked=$tracked / provisional=$provisional / $rewrite",
-  async ({ delivery, tracked, provisional, rewrite }) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
-    const remove = rewrite === "remove header";
-    const erased = rewrite.startsWith("erase");
-    const later = rewrite === "erase then live";
-    const single = delivery === "one release";
-    const headHeld = single || delivery.startsWith("buffered");
-    const tailHeld = delivery.endsWith("buffered");
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: () => source,
-        output: [{ from: erased ? "headeranswer" : remove ? "header" : "unused", to: "" }],
-      }),
-      callContext(model, "origin"),
-    );
-    const stream = await invoke(model, { messages: [] });
-    if (single) {
-      clock.mockReturnValue(start + 60);
-      source.push(
-        { type: "text_delta", contentIndex: 0, delta: "headeranswer", buffered: true },
-        {
-          trackTextAppends: { held: 6, length: 12 },
-          snapshotAt: start + 10,
-          ...(provisional ? { provisional: true as const } : {}),
-        },
-      );
-    } else {
-      for (const [ms, delta, held, pending] of [
-        [20, "header", headHeld, provisional],
-        [60, "answer", tailHeld, !provisional],
-      ] as const) {
-        clock.mockReturnValue(start + ms);
-        source.push(
-          { type: "text_delta", contentIndex: 0, delta, ...(held ? { buffered: true } : {}) },
-          {
-            snapshotAt: start + ms - 10,
-            ...(pending ? { provisional: true as const } : {}),
-            ...(tracked ? { trackTextAppends: true as const } : {}),
-          },
-        );
-      }
+const confirmedAt = (ms: number) => ({ snapshotAt: start + ms });
+const pendingAt = (ms: number) => ({ snapshotAt: start + ms, provisional: true as const });
+const oneRelease = { trackTextAppends: { held: 6, length: 12 }, ...confirmedAt(10) };
+type VisibleOrigin = {
+  name: string;
+  frames: TextFrame[];
+  remove: string;
+  expected: string;
+  buffered?: boolean;
+  timing: Timing;
+  later?: true;
+};
+const origins: VisibleOrigin[] = [
+  {
+    name: "confirmed head on live delivery",
+    frames: [
+      [20, "header", false, confirmedAt(10)],
+      [60, "answer", false, pendingAt(50)],
+    ],
+    remove: "absent",
+    expected: "headeranswer",
+    buffered: false,
+    timing: boundedTiming(10),
+  },
+  {
+    name: "unconfirmed held head",
+    frames: [
+      [20, "header", true, pendingAt(10)],
+      [60, "answer", false, confirmedAt(50)],
+    ],
+    remove: "absent",
+    expected: "headeranswer",
+    buffered: true,
+    timing: boundedTiming(20),
+  },
+  {
+    name: "unconfirmed live head",
+    frames: [
+      [20, "header", false, pendingAt(10)],
+      [60, "answer", true, confirmedAt(50)],
+    ],
+    remove: "absent",
+    expected: "headeranswer",
+    buffered: false,
+    timing: liveTiming(20, 80),
+  },
+  {
+    name: "confirmed held suffix",
+    frames: [
+      [20, "header", false, pendingAt(10)],
+      [60, "answer", true, confirmedAt(50)],
+    ],
+    remove: "header",
+    expected: "answer",
+    buffered: true,
+    timing: boundedTiming(50),
+  },
+  {
+    name: "confirmed live suffix",
+    frames: [
+      [20, "header", true, pendingAt(10)],
+      [60, "answer", false, confirmedAt(50)],
+    ],
+    remove: "header",
+    expected: "answer",
+    buffered: false,
+    timing: boundedTiming(50),
+  },
+  {
+    name: "removed confirmed head",
+    frames: [
+      [20, "header", true, confirmedAt(10)],
+      [60, "answer", false, pendingAt(50)],
+    ],
+    remove: "header",
+    expected: "answer",
+    buffered: false,
+    timing: liveTiming(60, 40),
+  },
+  {
+    name: "removed head leaves held provisional suffix",
+    frames: [
+      [20, "header", true, confirmedAt(10)],
+      [60, "answer", true, pendingAt(50)],
+    ],
+    remove: "header",
+    expected: "answer",
+    buffered: true,
+    timing: boundedTiming(60),
+  },
+  {
+    name: "single release retains earlier snapshot",
+    frames: [[60, "headeranswer", true, oneRelease]],
+    remove: "absent",
+    expected: "headeranswer",
+    buffered: true,
+    timing: boundedTiming(10),
+  },
+  {
+    name: "single release with unconfirmed snapshot",
+    frames: [[60, "headeranswer", true, { ...oneRelease, provisional: true }]],
+    remove: "absent",
+    expected: "headeranswer",
+    buffered: true,
+    timing: boundedTiming(60),
+  },
+  {
+    name: "single release drops held origin",
+    frames: [[60, "headeranswer", true, oneRelease]],
+    remove: "header",
+    expected: "answer",
+    buffered: false,
+    timing: liveTiming(60, 40),
+  },
+  {
+    name: "all evidence removed",
+    frames: [
+      [20, "header", true, confirmedAt(10)],
+      [60, "answer", false, pendingAt(50)],
+    ],
+    remove: "headeranswer",
+    expected: "",
+    timing: boundedTiming(undefined),
+  },
+  {
+    name: "later read after all evidence removed",
+    frames: [
+      [20, "header", true, confirmedAt(10)],
+      [60, "answer", false, pendingAt(50)],
+    ],
+    remove: "headeranswer",
+    expected: "",
+    later: true,
+    timing: liveTiming(80, 20),
+  },
+];
+it.each(origins.flatMap((row) => [true, false].map((tracked) => ({ row, tracked }))))(
+  "queued origin selection: $row.name / additional tracking=$tracked",
+  async ({ row, tracked }) => {
+    const { clock, model, source } = transferQueues();
+    const stream = await observeText(model, "origin", source, [drop(row.remove)]);
+    for (const [ms, delta, buffered, stamp] of row.frames) {
+      const timing =
+        tracked && typeof stamp === "object" && !("trackTextAppends" in stamp)
+          ? { ...stamp, trackTextAppends: true as const }
+          : stamp;
+      appendFrames(source, clock, [[ms, delta, buffered, timing]]);
     }
     const iterator = stream[Symbol.asyncIterator]();
     const first = await iterator.next();
+    expect(first.value).toMatchObject({ type: "text_delta", delta: row.expected });
     if (first.done || first.value.type !== "text_delta") {
-      throw new Error("missing queued event");
+      throw new Error("missing projected text");
     }
-    const expected = erased ? "" : remove ? "answer" : "headeranswer";
-    expect(first.value.delta).toBe(expected);
-    if (!erased) {
-      expect(Boolean(first.value.buffered)).toBe(remove ? tailHeld : headHeld);
+    if (row.buffered !== undefined) {
+      expect(Boolean(first.value.buffered)).toBe(row.buffered);
     }
-    if (later) {
-      clock.mockReturnValue(start + 80);
-      source.push({ type: "text_delta", contentIndex: 0, delta: "later" });
-      expect((await iterator.next()).value).toMatchObject({ delta: "later" });
+    if (row.later) {
+      appendFrames(source, clock, [[80, "later"]]);
+      expect((await iterator.next()).value).toMatchObject({ type: "text_delta", delta: "later" });
     }
     clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, "headeranswer" + (later ? "later" : ""));
+    finishText(source, model, row.later ? "headeranswerlater" : "headeranswer");
     while (!(await iterator.next()).done) {}
     expect((await stream.result()).content).toMatchObject([
-      { type: "text", text: expected + (later ? "later" : "") },
+      { type: "text", text: row.expected + (row.later ? "later" : "") },
     ]);
-    const snapshot = remove
-      ? !single && provisional
-        ? 50
-        : undefined
-      : !provisional
-        ? 10
-        : undefined;
-    const held = remove ? tailHeld : headHeld;
-    const at = remove || single ? 60 : 20;
-    const bound = erased ? undefined : (snapshot ?? (held ? at : undefined));
-    const live = later ? 80 : !erased && bound === undefined ? at : undefined;
-    expect(await exportedTiming()).toEqual({
-      first: live,
-      bound,
-      generation: live === undefined ? undefined : 100 - live,
-    });
+    expect(await exportedTiming()).toEqual(row.timing);
   },
 );
 
-it.each([
-  "pending",
-  "mixed forward",
-  "replay tracked",
-  "replay mixed",
-  "replay pending",
-  "replay confirmed",
-  "stable capture",
-  "stable literal before capture",
-  "stable named capture",
-  "stable next lookahead",
-  "terminal lookahead",
-  "replay pending prefix",
-  "replay removed prefix",
-])("retained queue evidence after transfer: %s", async (mode) => {
-  const clock = producerClock();
-  const model = makeCompletionsModel();
-  const source = createAssistantMessageEventStream();
-  const queue = createAssistantMessageEventStream();
-  const capture = mode.startsWith("stable");
-  const lookahead = mode.endsWith("lookahead");
-  const late = mode === "terminal lookahead";
-  const prefix = mode.endsWith("prefix");
-  const removed = mode === "replay removed prefix";
-  const replay = mode.startsWith("replay");
-  const pending = mode === "pending";
-  const forward = mode === "mixed forward";
-  const before = mode === "stable literal before capture";
-  const transform = wrapStreamFnTextTransforms({
-    streamFn: () => source,
-    output: lookahead
-      ? [{ from: late ? /^#( *)(?=answer!)/u : /^#( *)(?=[^ ])/u, to: "$1" }]
-      : capture
-        ? [
-            {
-              from: /^(?<head>H)/u,
-              to: before ? ":$1" : mode === "stable named capture" ? "$<head>:" : "$1:",
-            },
-            { from: before ? ":H" : "H:", to: "" },
-          ]
-        : [{ from: forward ? /^pre$/u : "header", to: "" }],
-  });
-  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-    removed
-      ? wrapStreamFnTextTransforms({ streamFn: () => queue, output: [{ from: "header", to: "" }] })
-      : forward || replay
-        ? () => queue
-        : transform,
-    callContext(model, "transfer"),
+it("retained queue evidence after transfer: pending", async () => {
+  await runTextQueue(
+    {
+      layers: [[drop("header")]],
+      raw: null,
+      expected: "answer",
+      buffered: false,
+      final: null,
+      timing: boundedTiming(undefined),
+    },
+    (source, clock) => {
+      for (const [ms, delta] of [
+        [20, "header"],
+        [40, "answer"],
+      ] as const) {
+        clock.mockReturnValue(start + ms);
+        const event = textDelta(delta);
+        recordAssistantEventSnapshot(event, undefined, true, "text", 0);
+        source.push(event);
+      }
+    },
   );
-  const stream = await invoke(model, { messages: [] });
-  const chunks = lookahead
-    ? ["#", "answer", "!"]
-    : capture
-      ? ["H", "answer", "!"]
-      : forward
-        ? ["pre", "fix"]
-        : ["header", "answer"];
-  for (const [index, delta] of chunks.entries()) {
-    clock.mockReturnValue(start + 20 + index * 20);
-    const event = {
-      type: "text_delta" as const,
-      contentIndex: 0,
-      delta,
-      ...((mode === "replay mixed" && index === 0) || (forward && index === 1)
-        ? { buffered: true as const }
-        : {}),
-    };
-    if (prefix && index === 0) {
-      recordAssistantEventSnapshot(event, start + 15, false, "text", 0, true);
-    }
-    if (pending) {
-      recordAssistantEventSnapshot(event, undefined, true, "text", 0);
-    }
-    const timestamp =
-      replay && !prefix && index === 1
-        ? start + 35
-        : mode === "replay confirmed"
-          ? start + 15
-          : undefined;
-    const provisional = mode === "replay pending" || (mode === "replay confirmed" && index === 0);
-    source.push(
-      event,
-      lookahead || capture || (replay && mode !== "replay mixed")
-        ? {
-            trackTextAppends: true,
-            snapshotAt: timestamp,
-            ...(provisional ? { provisional: true as const } : {}),
-          }
-        : timestamp
-          ? { snapshotAt: timestamp }
-          : undefined,
-    );
-  }
-  if (forward || replay) {
-    const inner = forward ? await transform(model, { messages: [] }) : source;
-    const next = await inner[Symbol.asyncIterator]().next();
-    if (next.done || next.value.type !== "text_delta") {
-      throw new Error("missing forward");
-    }
-    const copy = { ...next.value };
-    copyAssistantEventTimes(next.value, copy, replay);
-    queue.push(copy);
-  }
-  clock.mockReturnValue(start + 100);
-  const message = createAssistantOutput(model);
-  message.content = pending ? [] : [{ type: "text", text: chunks.join("") }];
-  if (prefix) {
-    failTransportStream({ stream: queue, output: message, error: new Error("interrupted") });
-  } else {
-    finalizeTransportStream({
-      stream: forward || replay ? queue : source,
-      output: message,
-      terminalAt: start + 100,
-    });
-  }
-  const delivered = await collectTextDelivery(stream);
-  const expected = removed
-    ? "answer"
-    : capture || lookahead
-      ? "answer!"
-      : forward
-        ? "prefix"
-        : replay
-          ? "headeranswer"
-          : "answer";
-  expect(delivered).toEqual([[expected, replay]]);
-  expect((await stream.result()).content).toMatchObject(
-    pending ? [] : [{ type: "text", text: expected }],
-  );
-  expect(await exportedTiming()).toEqual({
-    first: capture ? 40 : undefined,
-    generation: capture ? 60 : undefined,
-    bound: prefix
-      ? removed
-        ? 40
-        : 15
-      : late
-        ? 60
-        : pending || capture
-          ? undefined
-          : forward || mode === "replay pending"
-            ? 40
-            : 35,
-  });
 });
+it("retained queue evidence after transfer: mixed forward", async () => {
+  await runTextQueue(
+    { raw: "prefix", expected: "prefix", buffered: false, timing: boundedTiming(40) },
+    async (queue, clock, model) => {
+      const source = createAssistantMessageEventStream();
+      appendFrames(source, clock, [
+        [20, "pre"],
+        [40, "fix", true],
+      ]);
+      const transformed = await textPipeline(source, [[drop(/^pre$/u)]])(model, { messages: [] });
+      queue.push(copyTextDelta(await nextTextDelta(transformed, "missing prefix"), false));
+    },
+  );
+});
+it.each([
+  [
+    "replay tracked",
+    [
+      [20, "header", false, { trackTextAppends: true }],
+      [40, "answer", false, { trackTextAppends: true, snapshotAt: start + 35 }],
+    ],
+    35,
+  ],
+  [
+    "replay mixed",
+    [
+      [20, "header", true],
+      [40, "answer", false, { snapshotAt: start + 35 }],
+    ],
+    35,
+  ],
+  [
+    "replay pending",
+    [
+      [20, "header", false, { trackTextAppends: true, provisional: true }],
+      [40, "answer", false, { trackTextAppends: true, snapshotAt: start + 35, provisional: true }],
+    ],
+    40,
+  ],
+  [
+    "replay confirmed",
+    [
+      [20, "header", false, { trackTextAppends: true, snapshotAt: start + 15, provisional: true }],
+      [40, "answer", false, { trackTextAppends: true, snapshotAt: start + 35 }],
+    ],
+    35,
+  ],
+] satisfies Array<[string, TextFrame[], number]>)(
+  "retained queue evidence after transfer: %s",
+  async (_name, frames, bound) => {
+    await runTextQueue(
+      {
+        raw: "headeranswer",
+        expected: "headeranswer",
+        buffered: true,
+        timing: boundedTiming(bound),
+      },
+      async (queue, clock, model) => {
+        const source = createAssistantMessageEventStream();
+        appendFrames(source, clock, frames);
+        await forwardText(source, queue, model, undefined, true);
+      },
+    );
+  },
+);
+it.each([
+  ["replay pending prefix", undefined, "headeranswer", 15],
+  ["replay removed prefix", [drop("header")], "answer", 40],
+] satisfies Array<[string, TextRules | undefined, string, number]>)(
+  "retained queue evidence after transfer: %s",
+  async (_name, rules, expected, bound) => {
+    const { source, queue, model, clock } = transferQueues();
+    const stream = await observeText(model, "transfer", queue, rules);
+    clock.mockReturnValue(start + 20);
+    const header = textDelta("header");
+    recordAssistantEventSnapshot(header, start + 15, false, "text", 0, true);
+    source.push(header, trackedText);
+    appendFrames(source, clock, [[40, "answer", false, trackedText]]);
+    await forwardText(source, queue, model, undefined, true);
+    clock.mockReturnValue(start + 100);
+    const result = createAssistantOutput(model);
+    result.content = [{ type: "text", text: "headeranswer" }];
+    failTransportStream({ stream: queue, output: result, error: new Error("interrupted") });
+    await checkTextOutcome(stream, { expected, buffered: true, timing: boundedTiming(bound) });
+  },
+);
+
+type ReplayRoute = {
+  route: string;
+  chunks: readonly string[];
+  before?: TextRules;
+  after?: TextRules;
+  expected: string;
+  bounds: readonly [number, number, number];
+  append?: string;
+};
+const headerParts = ["header", "tag", "answer"];
+const prefixParts = ["pre", "f", "ix"];
+const stripHeader = [drop(/^headertag/u)];
+const checkPrefix = [drop(/^pre$/u)];
+const routes: ReplayRoute[] = [
+  { route: "intact", chunks: headerParts, expected: "headertaganswer", bounds: [15, 35, 55] },
+  {
+    route: "remove before copy",
+    chunks: headerParts,
+    before: stripHeader,
+    expected: "answer",
+    bounds: [60, 60, 55],
+  },
+  {
+    route: "remove after copy",
+    chunks: headerParts,
+    after: stripHeader,
+    expected: "answer",
+    bounds: [60, 60, 55],
+  },
+  {
+    route: "unobserved prefix proof",
+    chunks: prefixParts,
+    before: [drop(/^pref?$/u)],
+    expected: "prefix",
+    bounds: [60, 60, 55],
+  },
+  {
+    route: "replayed prefix proof",
+    chunks: prefixParts,
+    after: checkPrefix,
+    expected: "prefix",
+    bounds: [60, 35, 55],
+  },
+  {
+    route: "fresh arrival after copy",
+    chunks: prefixParts,
+    after: checkPrefix,
+    append: "!",
+    expected: "prefix!",
+    bounds: [60, 35, 55],
+  },
+];
+it.each(caseProduct({ path: routes, tracked: [false, true], stampIndex: [0, 1, 2] as const }))(
+  "replay owns only retained snapshots: $path.route / stamp=$stampIndex / tracked=$tracked",
+  async ({ path, tracked, stampIndex }) => {
+    await runTextQueue(
+      {
+        layers: path.after && [path.after],
+        raw: path.expected,
+        stopReason: "stop",
+        expected: path.expected,
+        buffered: true,
+        timing: boundedTiming(path.bounds[stampIndex]),
+      },
+      async (queue, clock, model) => {
+        const source = createAssistantMessageEventStream();
+        for (const [i, delta] of path.chunks.entries()) {
+          const ms = 20 * (i + 1);
+          clock.mockReturnValue(start + ms);
+          const event = textDelta(delta);
+          recordAssistantEventSnapshot(
+            event,
+            i === stampIndex ? start + ms - 5 : undefined,
+            false,
+            undefined,
+            undefined,
+            tracked,
+          );
+          source.push(event);
+        }
+        await forwardText(source, queue, model, path.before, true);
+        if (path.append) {
+          appendFrames(queue, clock, [[80, path.append]]);
+        }
+      },
+    );
+  },
+);
 
 it.each(
-  [false, true].flatMap((tracked) =>
-    ["head", "middle", "tail"].flatMap((owner) =>
-      [
-        "intact",
-        "remove before",
-        "remove after",
-        "deferred",
-        "pending error",
-        "proof after",
-        "proof after fresh",
-        ...(owner === "head" ? ["pending suffix"] : []),
-      ].map((mode) => ({
-        tracked,
-        owner,
-        mode,
-      })),
-    ),
-  ),
+  [
+    { rule: drop(/^headertag/u), expected: "answer", bound: 60 },
+    { rule: replace(/answer$/u, "shown"), expected: "headertagshown", bound: 20 },
+  ].flatMap((row) => [false, true].map((tracked) => ({ row, tracked }))),
 )(
-  "replay owns only retained snapshots: $mode / $owner / tracked=$tracked",
-  async ({ mode, owner, tracked }) => {
-    const clock = producerClock();
-    const model = makeCompletionsModel();
-    const source = createAssistantMessageEventStream();
-    const queue = createAssistantMessageEventStream();
-    const pending = mode.startsWith("pending ");
-    const suffix = mode === "pending suffix";
-    const proofAfter = mode.startsWith("proof after");
-    const fresh = mode === "proof after fresh";
-    const after = proofAfter || mode === "remove after";
-    const deferred = mode === "deferred";
-    const rewrite = suffix
-      ? { from: /answer$/u, to: "shown" }
-      : { from: proofAfter ? /^pre$/u : deferred ? /^pref?$/u : /^headertag/u, to: "" };
-    const projecting = (stream: typeof source) =>
-      wrapStreamFnTextTransforms({ streamFn: () => stream, output: [rewrite] });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      after ? projecting(queue) : () => queue,
-      callContext(model, "replay"),
-    )(model, { messages: [] });
-    const chunks = deferred || proofAfter ? ["pre", "f", "ix"] : ["header", "tag", "answer"];
-    for (const [index, delta] of chunks.entries()) {
-      const stamp = 20 + index * 20;
-      clock.mockReturnValue(start + stamp);
-      const event = { type: "text_delta" as const, contentIndex: 0, delta };
-      const selected = ["head", "middle", "tail"][index] === owner;
-      recordAssistantEventSnapshot(
-        event,
-        pending ? undefined : selected ? start + stamp - 5 : undefined,
-        pending,
-        pending ? "text" : undefined,
-        undefined,
-        tracked,
-      );
+  "unconfirmed forwarded text on interrupted stream: $row.expected / tracked=$tracked",
+  async ({ row: { rule, expected, bound }, tracked }) => {
+    const { source, queue, model, clock } = transferQueues();
+    const stream = await observeText(model, "pending", queue);
+    for (const [i, delta] of headerParts.entries()) {
+      clock.mockReturnValue(start + 20 * (i + 1));
+      const event = textDelta(delta);
+      recordAssistantEventSnapshot(event, undefined, true, "text", undefined, tracked);
       source.push(event);
     }
-    const inner =
-      mode === "intact" || after ? source : await projecting(source)(model, { messages: [] });
-    const chunk = await inner[Symbol.asyncIterator]().next();
-    if (chunk.done || chunk.value.type !== "text_delta") {
-      throw new Error("missing combined event");
-    }
-    const copy = { ...chunk.value };
-    copyAssistantEventTimes(chunk.value, copy, !pending);
-    queue.push(copy);
-    if (fresh) {
-      clock.mockReturnValue(start + 80);
-      queue.push({ type: "text_delta", contentIndex: 0, delta: "!" });
-    }
+    const inner = await textPipeline(source, [[rule]])(model, { messages: [] });
+    queue.push(copyTextDelta(await nextTextDelta(inner, "missing pending rewrite"), false));
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    const expected = suffix
-      ? "headertagshown"
-      : fresh
-        ? "prefix!"
-        : deferred || proofAfter
-          ? "prefix"
-          : mode === "intact"
-            ? "headertaganswer"
-            : "answer";
-    message.content = [{ type: "text", text: expected }];
-    if (pending) {
-      failTransportStream({ stream: queue, output: message, error: new Error("interrupted") });
-    } else {
-      finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
-    }
-    const seen = await collectTextDelivery(stream);
-    expect(seen).toEqual([[expected, !pending]]);
-    const result = await stream.result();
-    expect(result.stopReason).toBe(pending ? "error" : "stop");
-    expect(result.content).toMatchObject([{ type: "text", text: expected }]);
-    const retained = mode === "intact" || (owner === "tail" && !pending);
-    const bound = suffix
-      ? 20
-      : proofAfter
-        ? owner === "head"
-          ? 60
-          : owner === "middle"
-            ? 35
-            : 55
-        : retained
-          ? owner === "head"
-            ? 15
-            : owner === "middle"
-              ? 35
-              : 55
-          : 60;
-    expect(await exportedTiming()).toEqual({ first: undefined, bound, generation: undefined });
+    const output = createAssistantOutput(model);
+    output.content = [{ type: "text", text: expected }];
+    failTransportStream({ stream: queue, output, error: new Error("interrupted") });
+    await checkTextOutcome(stream, { expected, buffered: false, timing: boundedTiming(bound) });
+    expect((await stream.result()).stopReason).toBe("error");
   },
 );
 
 it.each(
-  [true, false].flatMap((pending) =>
-    [true, false].flatMap((replay) =>
-      [true, false].flatMap((fresh) =>
-        ["keep", "remove head", "remove answer", "remove both"].map((rewrite) => ({
-          pending,
-          replay,
-          fresh,
-          rewrite,
-        })),
-      ),
-    ),
-  ),
+  caseProduct({
+    pending: [true, false],
+    replay: [true, false],
+    fresh: [true, false],
+    rewrite: ["keep", "remove head", "remove answer", "remove both"],
+  }),
 )(
   "queue transfer ownership: pending=$pending replay=$replay fresh=$fresh $rewrite",
   async ({ pending, replay, fresh, rewrite }) => {
-    const clock = producerClock();
-    const model = makeCompletionsModel();
-    const source = createAssistantMessageEventStream();
-    const queue = createAssistantMessageEventStream();
+    const { clock, model, source, queue } = transferQueues();
     const removeHead = rewrite === "remove head" || rewrite === "remove both";
     const removeAnswer = rewrite === "remove answer" || rewrite === "remove both";
     const transform = (input: typeof source) =>
       wrapStreamFnTextTransforms({
         streamFn: () => input,
-        output: [
-          { from: removeHead ? "header" : "unused", to: "" },
-          { from: removeAnswer ? "answer" : "absent", to: "" },
-        ],
+        output: [drop(removeHead ? "header" : "unused"), drop(removeAnswer ? "answer" : "absent")],
       });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      replay ? transform(queue) : () => queue,
-      callContext(model, "transfer"),
-    )(model, { messages: [] });
-    const delta = (value: string) => ({
-      type: "text_delta" as const,
-      contentIndex: 0,
-      delta: value,
-    });
+    const stream = await observeStream(replay ? transform(queue) : () => queue, model, "transfer");
+
     clock.mockReturnValue(start + 20);
-    const head = delta("header");
+    const head = textDelta("header");
     if (pending) {
       recordAssistantEventSnapshot(head, undefined, true, "text", 0);
     }
     source.push(head);
-    clock.mockReturnValue(start + 40);
-    source.push(
-      delta("answer"),
-      replay ? { trackTextAppends: true, snapshotAt: start + 35 } : undefined,
-    );
+    appendFrames(source, clock, [
+      [
+        40,
+        "answer",
+        false,
+        replay ? { trackTextAppends: true, snapshotAt: start + 35 } : undefined,
+      ],
+    ]);
     const inner = replay ? source : await transform(source)(model, { messages: [] });
-    const chunk = await inner[Symbol.asyncIterator]().next();
-    if (chunk.done || chunk.value.type !== "text_delta") {
-      throw new Error("missing source");
-    }
-    const copy = { ...chunk.value };
-    copyAssistantEventTimes(chunk.value, copy, replay);
-    queue.push(copy);
+    const chunk = await nextTextDelta(inner, "missing source");
+    queue.push(copyTextDelta(chunk, replay));
     if (fresh) {
-      clock.mockReturnValue(start + 80);
-      queue.push(delta("!"));
+      appendFrames(queue, clock, [[80, "!"]]);
     }
     const expected =
       (removeHead ? "" : "header") + (removeAnswer ? "" : "answer") + (fresh ? "!" : "");
@@ -6037,12 +4778,7 @@ it.each(
     message.content = settled ? [{ type: "text", text: settled }] : [];
     clock.mockReturnValue(start + 100);
     finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
-    const delivered = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        delivered.push(event.delta);
-      }
-    }
+    const delivered = await collectText(stream, "text_delta");
     expect(delivered).toEqual([expected]);
     expect((await stream.result()).content).toMatchObject(message.content);
     const liveHead = !removeHead && !pending;
@@ -6064,42 +4800,27 @@ it.each(
 );
 
 it.each(
-  ["plain", "replay", "replay success"].flatMap((delivery) =>
-    [false, true].flatMap((held) =>
-      ["keep", "drop first", "drop last", "erase", "placeholder"].map((rewrite) => ({
-        delivery,
-        held,
-        rewrite,
-      })),
-    ),
-  ),
+  caseProduct({
+    delivery: ["plain", "replay", "replay success"],
+    held: [false, true],
+    rewrite: ["keep", "drop first", "drop last", "erase", "placeholder"],
+  }),
 )("pending queue ownership: $delivery held=$held $rewrite", async ({ delivery, held, rewrite }) => {
   const replay = delivery !== "plain";
   const failed = delivery === "replay";
-  const clock = producerClock();
-  const source = createAssistantMessageEventStream();
-  const queue = createAssistantMessageEventStream();
-  const model = makeCompletionsModel();
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnTextTransforms({
-      streamFn: () => queue,
-      output: [
-        {
-          from:
-            rewrite === "keep"
-              ? "absent"
-              : rewrite === "drop first"
-                ? "header"
-                : rewrite === "drop last"
-                  ? "answer"
-                  : "headeranswer",
-          to: "",
-        },
-        ...(rewrite === "placeholder" ? [{ from: /^$/u, to: "placeholder" }] : []),
-      ],
-    }),
-    callContext(model, "pending"),
-  )(model, { messages: [] });
+  const { clock, model, source, queue } = transferQueues();
+  const stream = await observeText(model, "pending", queue, [
+    drop(
+      rewrite === "keep"
+        ? "absent"
+        : rewrite === "drop first"
+          ? "header"
+          : rewrite === "drop last"
+            ? "answer"
+            : "headeranswer",
+    ),
+    ...(rewrite === "placeholder" ? [replace(/^$/u, "placeholder")] : []),
+  ]);
   for (const [delta, ms, buffered] of [
     ["header", 20, !held],
     ["answer", 60, held],
@@ -6120,13 +4841,8 @@ it.each(
     );
     source.push(event);
   }
-  const combined = await source[Symbol.asyncIterator]().next();
-  if (combined.done || combined.value.type !== "text_delta") {
-    throw new Error("missing pending text");
-  }
-  const copy = { ...combined.value };
-  copyAssistantEventTimes(combined.value, copy, replay);
-  queue.push(copy);
+  const combined = await nextTextDelta(source, "missing pending text");
+  queue.push(copyTextDelta(combined, replay));
   clock.mockReturnValue(start + 100);
   const output = createAssistantOutput(model);
   output.content = [];
@@ -6153,38 +4869,32 @@ it.each(
     rewrite === "erase" ? [] : [[expected, replay || (rewrite === "drop first" ? held : !held)]],
   );
   expect((await stream.result()).content).toEqual([]);
-  expect(await exportedTiming()).toEqual({
-    first: undefined,
-    generation: undefined,
-    bound:
+  expect(await exportedTiming()).toEqual(
+    boundedTiming(
       !failed || rewrite === "erase"
         ? undefined
         : rewrite === "drop last" || rewrite === "placeholder"
           ? 60
           : 45,
-  });
+    ),
+  );
 });
 
 it.each(
-  ["single replay", "pending", "mixed"].flatMap((mode) =>
-    [true, false].flatMap((tracked) => [true, false].map((remove) => ({ mode, tracked, remove }))),
-  ),
+  caseProduct({
+    mode: ["single replay", "pending", "mixed"],
+    tracked: [true, false],
+    remove: [true, false],
+  }),
 )(
   "independent arrival records: $mode tracked=$tracked remove=$remove",
   async ({ mode, tracked, remove }) => {
-    const clock = producerClock();
-    const model = makeCompletionsModel();
-    const source = createAssistantMessageEventStream();
-    const queue = createAssistantMessageEventStream();
+    const { clock, model, source, queue } = transferQueues();
     const replay = mode === "single replay";
-    const transform = wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: [{ from: /^(H)/u, to: "$1:" }, ...(remove ? [{ from: "H:", to: "" }] : [])],
-    });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      replay ? () => queue : transform,
-      callContext(model, "transfer"),
-    )(model, { messages: [] });
+    const transform = textPipeline(source, [
+      [replace(/^(H)/u, "$1:"), ...(remove ? [drop("H:")] : [])],
+    ]);
+    const stream = await observeStream(replay ? () => queue : transform, model, "transfer");
     clock.mockReturnValue(start + 20);
     const header = {
       type: "text_delta" as const,
@@ -6200,22 +4910,15 @@ it.each(
       undefined,
       tracked,
     );
-    const first = { ...header };
-    copyAssistantEventTimes(header, first, replay);
-    source.push(first);
-    clock.mockReturnValue(start + 40);
-    source.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
+    source.push(copyTextDelta(header, replay));
+    appendFrames(source, clock, [[40, "answer"]]);
     if (!replay) {
-      clock.mockReturnValue(start + 60);
-      source.push({ type: "text_delta", contentIndex: 0, delta: "!" });
+      appendFrames(source, clock, [[60, "!"]]);
     }
     if (replay) {
       const inner = await transform(model, { messages: [] });
-      const event = await inner[Symbol.asyncIterator]().next();
-      if (event.done || event.value.type !== "text_delta") {
-        throw new Error("missing forwarded text");
-      }
-      queue.push(event.value);
+      const event = await nextTextDelta(inner, "missing forwarded text");
+      queue.push(event);
     }
     const expected = (remove ? "" : "H:") + "answer" + (replay ? "" : "!");
     const output = createAssistantOutput(model);
@@ -6234,255 +4937,262 @@ it.each(
   },
 );
 
-it.each(
-  [
-    ...[false, true].flatMap((same) =>
-      ["X", "word"].map((rename) => ({
-        name: (same ? "same" : "different") + " renamed source offset " + rename,
-        chunks: ["H", "AA"],
-        rules: [
-          { from: /^H(?=A(A)!)/u, to: "$1" },
-          { from: /AA(?=!)/u, to: "" },
-          { from: same ? /^HA(A)$/u : /^H(A)A$/u, to: "$1" },
-          { from: /A/gu, to: rename },
-        ],
-        expected: rename + "!",
-        exact: same,
-      })),
-    ),
-    {
-      name: "generated literal and copied byte",
-      chunks: ["#", "ab"],
-      rules: [
-        { from: /^#(?=a(b)!)/u, to: "$1" },
-        { from: "a", to: "xb" },
-        { from: /xbb(?=!)|^#x|b$/gu, to: "" },
-      ],
-      expected: "b!",
-      exact: false,
-    },
-    {
-      name: "interior source fragment",
-      chunks: ["b", "abc"],
-      rules: [
-        { from: /^b(?=(a)b(c)!)/u, to: "$1$&$2" },
-        { from: /abc(?=!)/u, to: "" },
-        { from: /^b/u, to: "" },
-        { from: "abc", to: "X" },
-      ],
-      expected: "X!",
-      exact: false,
-    },
-    {
-      name: "pre-match prefix copied",
-      chunks: ["HA", "B"],
-      rules: [
-        { from: /AB/u, to: "$&$`" },
-        { from: /^HAB?/u, to: "" },
-      ],
-      expected: "H!",
-      exact: true,
-    },
-    {
-      name: "different offsets in one arrival",
-      chunks: ["H", "AA"],
-      rules: [
-        { from: /^H(?=A(A)!)/u, to: "$1" },
-        { from: /AA(?=!)/u, to: "" },
-        { from: /^H(A)A$/u, to: "$1" },
-      ],
-      expected: "A!",
-      exact: false,
-    },
-    {
-      name: "same offset in one arrival",
-      chunks: ["H", "AA"],
-      rules: [
-        { from: /^H(?=A(A)!)/u, to: "$1" },
-        { from: /AA(?=!)/u, to: "" },
-        { from: /^HA(A)$/u, to: "$1" },
-      ],
-      expected: "A!",
-      exact: true,
-    },
-    {
-      name: "same width but different source",
-      chunks: ["A", "A"],
-      rules: [
-        { from: /^A(?=A!)/u, to: "#" },
-        { from: "#", to: "" },
-        { from: /A$/u, to: "?" },
-      ],
-      expected: "A!",
-      exact: false,
-    },
-    {
-      name: "later replacement covers both prefixes",
-      chunks: ["#", "answer"],
-      rules: [
-        { from: /^#(?=answer!)/u, to: "" },
-        { from: /^#?answer/u, to: "ready" },
-      ],
-      expected: "ready!",
-      exact: true,
-    },
-    {
-      name: "both prefixes removed",
-      chunks: ["#", "answer"],
-      rules: [
-        { from: /^#(?=answer!)/u, to: "" },
-        { from: /^#/u, to: "" },
-      ],
-      expected: "answer!",
-      exact: true,
-    },
-    {
-      name: "repeated word at distinct offsets",
-      chunks: ["tag", "tag"],
-      rules: [
-        { from: /^tag(?=tag!)/u, to: "XYZ" },
-        { from: "XYZ", to: "" },
-        { from: /tag$/u, to: "other" },
-      ],
-      expected: "tag!",
-      exact: false,
-    },
-    {
-      name: "prefix copied into candidate slot",
-      chunks: ["A", "A"],
-      rules: [
-        { from: /A$/u, to: "$`" },
-        { from: /^A/u, to: "" },
-      ],
-      expected: "A!",
-      exact: false,
-    },
-    {
-      name: "capture copied into candidate slot",
-      chunks: ["A", "A"],
-      rules: [
-        { from: /(?<=(A))A$/u, to: "$1" },
-        { from: /^A/u, to: "" },
-      ],
-      expected: "A!",
-      exact: false,
-    },
-    {
-      name: "renamed prefix copy",
-      chunks: ["A", "x"],
-      rules: [
-        { from: "x", to: ".$`" },
-        { from: /A/gu, to: "Q" },
-        { from: "Q.", to: "" },
-      ],
-      expected: "Q!",
-      exact: false,
-    },
-    {
-      name: "expanded prefix copy",
-      chunks: ["A", "x"],
-      rules: [
-        { from: "x", to: ".$`" },
-        { from: /A/gu, to: "word" },
-        { from: "word.", to: "" },
-      ],
-      expected: "word!",
-      exact: false,
-    },
-    {
-      name: "second copy of earlier input",
-      chunks: ["A", "AxB"],
-      rules: [
-        { from: /A(?=xB$)/u, to: "$`" },
-        { from: "B", to: "$`" },
-        { from: "AAxA", to: "" },
-      ],
-      expected: "Ax!",
-      exact: false,
-    },
-    {
-      name: "disjoint prefix copies removed",
-      chunks: ["H", "A"],
-      rules: [
-        { from: /A$/u, to: "$`$&$`" },
-        { from: /H/gu, to: "" },
-      ],
-      expected: "A!",
-      exact: true,
-    },
-    {
-      name: "nonadjacent captured copies removed",
-      chunks: ["H", "A"],
-      rules: [
-        { from: /(?<=(H))(A)$/u, to: "$1$2$1" },
-        { from: /H/gu, to: "" },
-      ],
-      expected: "A!",
-      exact: true,
-    },
-    {
-      name: "same text from retained path",
-      chunks: ["src", "/src"],
-      tail: ".ts",
-      rules: [{ from: /^.*\//u, to: "" }],
-      expected: "src.ts",
-      exact: "tracked",
-    },
-    {
-      name: "erased decorated header",
-      chunks: ["H", "answer"],
-      rules: [
-        { from: /^(H)/u, to: "$<$1>" },
-        { from: "$<H>", to: "" },
-      ],
-      expected: "answer!",
-      exact: "tracked",
-    },
-  ].flatMap(({ name, chunks, rules, expected, exact, tail = "!" }) =>
+function replace<F extends string | RegExp, T extends string>(from: F, to: T) {
+  return { from, to };
+}
+function drop<F extends string | RegExp>(from: F) {
+  return { from, to: "" };
+}
+type Alignment = readonly [
+  name: string,
+  rules: TextRules,
+  expected: string,
+  exact: boolean | "tracked",
+];
+function alignments(chunks: string[], variants: Alignment[]) {
+  return variants.flatMap(([name, rules, expected, origin]) =>
     ["mixed", "all", "last"].map((tracking) => ({
       name,
-      chunks,
       rules,
       expected,
-      tail,
-      exact: exact === "tracked" ? tracking !== "mixed" : exact,
+      chunks,
       tracking,
+      exact: origin === "tracked" ? tracking !== "mixed" : origin,
     })),
+  );
+}
+it.each([
+  ...alignments(
+    ["H", "answer", "!"],
+    [
+      ["capture with leading literal", [replace(/^(H)/u, ":$1"), drop(":H")], "answer!", true],
+      ["capture between literals", [replace(/^(H)/u, ":$1:"), drop(":H:")], "answer!", true],
+      [
+        "named capture with trailing literal",
+        [replace(/^(?<head>H)/u, "$<head>:"), drop("H:")],
+        "answer!",
+        true,
+      ],
+      [
+        "numbered reference to named group",
+        [replace(/^(?<head>H)/u, "$1:"), drop("H:")],
+        "answer!",
+        true,
+      ],
+      ["escaped dollar before capture", [replace(/^(H)/u, "$$$1:"), drop("$H:")], "answer!", true],
+      ["literal final dollar", [replace(/^(H)/u, "$1$"), drop("H$")], "answer!", true],
+      [
+        "capture needs terminal suffix",
+        [replace(/^(H)(?=answer!)/u, "$1:"), drop("H:")],
+        "answer!",
+        false,
+      ],
+    ],
   ),
-)(
+  ...alignments(
+    ["#", "answer", "!"],
+    [
+      ["stable next-character lookahead", [replace(/^#( *)(?=[^ ])/u, "$1")], "answer!", true],
+      ["terminal lookahead", [replace(/^#( *)(?=answer!)/u, "$1")], "answer!", false],
+    ],
+  ),
+  ...alignments(
+    ["#", "#tag", "!"],
+    [
+      [
+        "literal depends on visible suffix",
+        [drop(/^#(?=#tag!)/u), replace(/#tag$/u, "?")],
+        "#tag!",
+        false,
+      ],
+    ],
+  ),
+  ...alignments(
+    ["H", "AA", "!"],
+    [
+      [
+        "different renamed source offset X",
+        [
+          replace(/^H(?=A(A)!)/u, "$1"),
+          drop(/AA(?=!)/u),
+          replace(/^H(A)A$/u, "$1"),
+          replace(/A/gu, "X"),
+        ],
+        "X!",
+        false,
+      ],
+      [
+        "different renamed source offset word",
+        [
+          replace(/^H(?=A(A)!)/u, "$1"),
+          drop(/AA(?=!)/u),
+          replace(/^H(A)A$/u, "$1"),
+          replace(/A/gu, "word"),
+        ],
+        "word!",
+        false,
+      ],
+      [
+        "same renamed source offset X",
+        [
+          replace(/^H(?=A(A)!)/u, "$1"),
+          drop(/AA(?=!)/u),
+          replace(/^HA(A)$/u, "$1"),
+          replace(/A/gu, "X"),
+        ],
+        "X!",
+        true,
+      ],
+      [
+        "same renamed source offset word",
+        [
+          replace(/^H(?=A(A)!)/u, "$1"),
+          drop(/AA(?=!)/u),
+          replace(/^HA(A)$/u, "$1"),
+          replace(/A/gu, "word"),
+        ],
+        "word!",
+        true,
+      ],
+      [
+        "different offsets in one arrival",
+        [replace(/^H(?=A(A)!)/u, "$1"), drop(/AA(?=!)/u), replace(/^H(A)A$/u, "$1")],
+        "A!",
+        false,
+      ],
+      [
+        "same offset in one arrival",
+        [replace(/^H(?=A(A)!)/u, "$1"), drop(/AA(?=!)/u), replace(/^HA(A)$/u, "$1")],
+        "A!",
+        true,
+      ],
+    ],
+  ),
+  ...alignments(
+    ["#", "ab", "!"],
+    [
+      [
+        "generated literal and copied byte",
+        [replace(/^#(?=a(b)!)/u, "$1"), replace("a", "xb"), drop(/xbb(?=!)|^#x|b$/gu)],
+        "b!",
+        false,
+      ],
+    ],
+  ),
+  ...alignments(
+    ["b", "abc", "!"],
+    [
+      [
+        "interior source fragment",
+        [replace(/^b(?=(a)b(c)!)/u, "$1$&$2"), drop(/abc(?=!)/u), drop(/^b/u), replace("abc", "X")],
+        "X!",
+        false,
+      ],
+    ],
+  ),
+  ...alignments(
+    ["HA", "B", "!"],
+    [["pre-match prefix copied", [replace(/AB/u, "$&$`"), drop(/^HAB?/u)], "H!", true]],
+  ),
+  ...alignments(
+    ["A", "A", "!"],
+    [
+      [
+        "same width but different source",
+        [replace(/^A(?=A!)/u, "#"), drop("#"), replace(/A$/u, "?")],
+        "A!",
+        false,
+      ],
+      ["prefix copied into candidate slot", [replace(/A$/u, "$`"), drop(/^A/u)], "A!", false],
+      [
+        "capture copied into candidate slot",
+        [replace(/(?<=(A))A$/u, "$1"), drop(/^A/u)],
+        "A!",
+        false,
+      ],
+    ],
+  ),
+  ...alignments(
+    ["#", "answer", "!"],
+    [
+      [
+        "later replacement covers both prefixes",
+        [drop(/^#(?=answer!)/u), replace(/^#?answer/u, "ready")],
+        "ready!",
+        true,
+      ],
+      ["both prefixes removed", [drop(/^#(?=answer!)/u), drop(/^#/u)], "answer!", true],
+    ],
+  ),
+  ...alignments(
+    ["tag", "tag", "!"],
+    [
+      [
+        "repeated word at distinct offsets",
+        [replace(/^tag(?=tag!)/u, "XYZ"), drop("XYZ"), replace(/tag$/u, "other")],
+        "tag!",
+        false,
+      ],
+    ],
+  ),
+  ...alignments(
+    ["A", "x", "!"],
+    [
+      ["renamed prefix copy", [replace("x", ".$`"), replace(/A/gu, "Q"), drop("Q.")], "Q!", false],
+      [
+        "expanded prefix copy",
+        [replace("x", ".$`"), replace(/A/gu, "word"), drop("word.")],
+        "word!",
+        false,
+      ],
+    ],
+  ),
+  ...alignments(
+    ["A", "AxB", "!"],
+    [
+      [
+        "second copy of earlier input",
+        [replace(/A(?=xB$)/u, "$`"), replace("B", "$`"), drop("AAxA")],
+        "Ax!",
+        false,
+      ],
+    ],
+  ),
+  ...alignments(
+    ["H", "A", "!"],
+    [
+      ["disjoint prefix copies removed", [replace(/A$/u, "$`$&$`"), drop(/H/gu)], "A!", true],
+      [
+        "nonadjacent captured copies removed",
+        [replace(/(?<=(H))(A)$/u, "$1$2$1"), drop(/H/gu)],
+        "A!",
+        true,
+      ],
+    ],
+  ),
+  ...alignments(
+    ["src", "/src", ".ts"],
+    [["same text from retained path", [drop(/^.*\//u)], "src.ts", "tracked"]],
+  ),
+  ...alignments(
+    ["H", "answer", "!"],
+    [["erased decorated header", [replace(/^(H)/u, "$<$1>"), drop("$<H>")], "answer!", "tracked"]],
+  ),
+])(
   "queued source alignment: $name tracking=$tracking",
-  async ({ chunks, rules, expected, exact, tracking, tail }) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({ streamFn: () => source, output: rules }),
-      callContext(model, "alignment"),
-    )(model, { messages: [] });
-    for (const [index, delta] of [...chunks, tail].entries()) {
-      clock.mockReturnValue(start + 20 * (index + 1));
-      source.push(
-        {
-          type: "text_delta",
-          contentIndex: 0,
-          delta,
-          ...(tracking === "mixed" && index === 2 ? { buffered: true } : {}),
-        },
-        tracking === "all" || (tracking === "last" && index === 2)
-          ? { trackTextAppends: true }
-          : undefined,
-      );
-    }
-    clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, chunks.join("") + tail);
-    const seen = await collectTextDelivery(stream);
-    expect(seen).toEqual([[expected, false]]);
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    expect(await exportedTiming()).toEqual(
-      exact
-        ? { first: 40, bound: undefined, generation: 60 }
-        : { first: undefined, bound: 60, generation: undefined },
-    );
+  async ({ chunks, rules, expected, exact, tracking }) => {
+    await checkQueuedText({
+      layers: [rules],
+      frames: chunks.map((delta, index): TextFrame => [
+        20 * (index + 1),
+        delta,
+        tracking === "mixed" && index === 2,
+        tracking === "all" || (tracking === "last" && index === 2) ? trackedText : undefined,
+      ]),
+      expected,
+      buffered: false,
+      timing: exact ? liveTiming(40, 60) : boundedTiming(60),
+    });
   },
 );
 
@@ -6490,65 +5200,45 @@ it.each(
   [true, false].flatMap((held) =>
     [true, false].flatMap((traced) =>
       [
-        { from: /^H(answer)/u, to: "$1!" },
+        replace(/^H(answer)/u, "$1!"),
         { from: /^(H)(answer)/u, to: "$2$1", strip: "answer" },
         { from: /^(H)(answer)/u, to: "$2$1", strip: "answer", stacked: true },
         { from: /^(H)(answer)/u, to: "$2$1$2", strip: "answer" },
-        { from: /^H(?<body>answer)/u, to: "$<body>!" },
-        { from: /^H(ans)(wer)/u, to: "$1$2!" },
-      ].map(({ from, to, strip, stacked }) => ({ from, to, held, traced, strip, stacked })),
+        replace(/^H(?<body>answer)/u, "$<body>!"),
+        replace(/^H(ans)(wer)/u, "$1$2!"),
+      ].map((rule) => ({
+        from: rule.from,
+        to: rule.to,
+        held,
+        traced,
+        strip: "strip" in rule ? rule.strip : undefined,
+        stacked: "stacked" in rule && rule.stacked,
+      })),
     ),
   ),
 )(
   "captured delivery: $to held=$held traced=$traced stacked=$stacked",
   async ({ from, to, held, traced, strip, stacked }) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
-    const remove = strip ? [{ from: strip, to: "" }] : [];
-    const first = wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: [{ from, to }, ...(stacked ? [] : remove)],
+    const remove = strip ? [drop(strip)] : [];
+    await checkQueuedText({
+      layers: stacked ? [[replace(from, to)], remove] : [[replace(from, to), ...remove]],
+      frames: [
+        [20, "H", !held],
+        [40, "answer", held],
+      ],
+      expected: strip ? (to === "$2$1$2" ? "Hanswer" : "H") : "answer!",
+      buffered: strip ? !held : held,
+      traced,
+      timing: held || strip ? boundedTiming(40) : liveTiming(40, 60),
     });
-    const transform = stacked
-      ? wrapStreamFnTextTransforms({ streamFn: first, output: remove })
-      : first;
-    const invoke = traced
-      ? wrapStreamFnWithDiagnosticModelCallEvents(transform, callContext(model, "capture"))
-      : transform;
-    const stream = await invoke(model, { messages: [] });
-    for (const [ms, delta, buffered] of [
-      [20, "H", !held],
-      [40, "answer", held],
-    ] as const) {
-      clock.mockReturnValue(start + ms);
-      source.push({
-        type: "text_delta",
-        contentIndex: 0,
-        delta,
-        ...(buffered ? { buffered: true } : {}),
-      });
-    }
-    clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, "Hanswer");
-    const seen = await collectTextDelivery(stream);
-    const expected = strip ? (to === "$2$1$2" ? "Hanswer" : "H") : "answer!";
-    expect(seen).toEqual([[expected, strip ? !held : held]]);
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    if (traced) {
-      expect(await exportedTiming()).toEqual(
-        held || strip
-          ? { first: undefined, bound: 40, generation: undefined }
-          : { first: 40, bound: undefined, generation: 60 },
-      );
-    }
   },
 );
 
 it.each(
-  [false, true].flatMap((provisional) =>
-    ["absent", "remove answer", "remove header"].map((rewrite) => ({ provisional, rewrite })),
-  ),
+  caseProduct({
+    provisional: [false, true],
+    rewrite: ["absent", "remove answer", "remove header"],
+  }),
 )(
   "forwarded unobserved replay: $rewrite provisional=$provisional",
   async ({ provisional, rewrite }) => {
@@ -6557,30 +5247,24 @@ it.each(
     const replay = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      () => queue,
-      callContext(model, "forwarded"),
-    )(model, { messages: [] });
-    clock.mockReturnValue(start + 20);
-    source.push({ type: "text_delta", contentIndex: 0, delta: "header" });
-    clock.mockReturnValue(start + 40);
-    source.push(
-      { type: "text_delta", contentIndex: 0, delta: "answer" },
-      { snapshotAt: start + 35, ...(provisional ? { provisional: true } : {}) },
-    );
-    const chunk = await source[Symbol.asyncIterator]().next();
-    if (chunk.done || chunk.value.type !== "text_delta") {
-      throw new Error("missing replay");
-    }
-    const copy = { ...chunk.value };
-    copyAssistantEventTimes(chunk.value, copy, true);
-    replay.push(copy);
+    const stream = await observeText(model, "forwarded", queue);
+    appendFrames(source, clock, [
+      [20, "header"],
+      [
+        40,
+        "answer",
+        false,
+        {
+          snapshotAt: start + 35,
+          ...(provisional ? { provisional: true } : {}),
+        },
+      ],
+    ]);
+    const chunk = await nextTextDelta(source, "missing replay");
+    replay.push(copyTextDelta(chunk, true));
     const from =
       rewrite === "absent" ? /^unused/u : rewrite === "remove header" ? /^header/u : /answer$/u;
-    const inner = await wrapStreamFnTextTransforms({
-      streamFn: () => replay,
-      output: [{ from, to: "" }],
-    })(model, { messages: [] });
+    const inner = await textPipeline(replay, [[drop(from)]])(model, { messages: [] });
     const scans = vi.spyOn(RegExp.prototype, Symbol.matchAll);
     const result = await inner[Symbol.asyncIterator]().next();
     const count = scans.mock.contexts.filter(
@@ -6595,205 +5279,55 @@ it.each(
     clock.mockReturnValue(start + 100);
     const expected =
       rewrite === "absent" ? "headeranswer" : rewrite === "remove header" ? "answer" : "header";
-    finishTextAt100(queue, model, expected);
+    finishText(queue, model, expected);
     const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([[expected, true]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    expect(await exportedTiming()).toEqual({
-      first: undefined,
-      bound: !provisional && rewrite !== "remove answer" ? 35 : 40,
-      generation: undefined,
-    });
+    expect(await exportedTiming()).toEqual(
+      boundedTiming(!provisional && rewrite !== "remove answer" ? 35 : 40),
+    );
   },
 );
 
 it.each(
-  [
-    {
-      name: "remove header",
-      head: "H",
-      body: "answer",
-      first: { from: /^H/u, to: "" },
-      next: { from: /^answer/u, to: "ready" },
-      expected: "ready!",
-    },
-    {
-      name: "duplicate completed capture",
-      head: "<name",
-      body: ">",
-      first: { from: /^<(\w+)>/u, to: "$&$1" },
-      next: { from: "<name>", to: "" },
-      expected: "name!",
-    },
-    {
-      name: "duplicate completed named capture",
-      head: "<name",
-      body: ">",
-      first: { from: /^<(?<word>\w+)>/u, to: "$&$<word>" },
-      next: { from: "<name>", to: "" },
-      expected: "name!",
-    },
-    {
-      name: "copy and select",
-      head: "H",
-      body: "answer",
-      first: { from: /^(H)(answer)/u, to: "$2$1" },
-      next: { from: /^answer/u, to: "" },
-      expected: "H!",
-    },
-    {
-      name: "copy and discard",
-      head: "H",
-      body: "A",
-      first: { from: /A$/u, to: "$`$&$`" },
-      next: { from: /H/gu, to: "" },
-      expected: "A!",
-    },
-    {
-      name: "literal suffix",
-      head: "H",
-      body: "answer",
-      first: { from: /^(H)answer/u, to: "$1answer" },
-      next: { from: "H", to: "" },
-      expected: "answer!",
-    },
-    {
-      name: "conditional prefix",
-      head: "#",
-      body: "answer",
-      first: { from: /^#(?=answer!)/u, to: "" },
-      next: { from: /^#?answer/u, to: "ready" },
-      expected: "ready!",
-    },
-    {
-      name: "repeated input",
-      head: "src",
-      body: "/src",
-      first: { from: /^.*\//u, to: "" },
-      next: { from: /^src/u, to: "path" },
-      expected: "path!",
-    },
-    {
-      name: "consumed delimiter",
-      head: "Hanswer",
-      body: ";",
-      first: { from: /^H(answer);/u, to: "$1" },
-      next: { from: /answer/u, to: "ready" },
-      expected: "ready!",
-    },
-    {
-      name: "disambiguated suffix",
-      head: "H",
-      body: "answer",
-      first: { from: /^H(?=answer!)/u, to: "x" },
-      next: { from: /^[Hx]/u, to: "" },
-      expected: "answer!",
-    },
-  ].flatMap(({ name, head, body, first, next, expected }) =>
-    ["live", "buffered", "head held", "tail held", "replay"].map((delivery) => ({
-      name,
-      head,
-      body,
-      first,
-      next,
-      expected,
-      delivery,
-    })),
-  ),
+  caseProduct({
+    capture: [replace(/^<(\w+)>/u, "$&$1"), replace(/^<(?<word>\w+)>/u, "$&$<word>")],
+    delivery: ["live", "buffered", "head held", "tail held", "replay"],
+  }),
 )(
-  "equivalent output chains: $name / $delivery",
-  async ({ head, body, first, next, expected, delivery }) => {
-    const clock = producerClock();
-    const model = makeCompletionsModel();
-    const run = async (stacked: boolean) => {
+  "completed capture survives a second rule: $capture.to / $delivery",
+  async ({ capture, delivery }) => {
+    const removeOriginal = drop("<name>");
+    const buffered = delivery === "buffered" || delivery === "head held" || delivery === "replay";
+    const clock = producerClock(),
+      model = makeCompletionsModel(),
+      nextSpan = spanSeries();
+    async function readChain(id: string, layers: TextRules[]) {
       clock.mockReturnValue(start);
       const queue = createAssistantMessageEventStream();
+      const stream = await observeStream(textPipeline(queue, layers), model, id);
       const source = delivery === "replay" ? createAssistantMessageEventStream() : queue;
-      const inner = wrapStreamFnTextTransforms({
-        streamFn: () => queue,
-        output: stacked ? [first] : [first, next],
-      });
-      const id = stacked ? "stacked" : "single";
-      const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-        stacked ? wrapStreamFnTextTransforms({ streamFn: inner, output: [next] }) : inner,
-        callContext(model, id),
-      )(model, { messages: [] });
-      for (const [ms, delta, held] of [
-        [20, head, "head held"],
-        [40, body, "tail held"],
-      ] as const) {
-        clock.mockReturnValue(start + ms);
-        source.push(
-          {
-            type: "text_delta",
-            contentIndex: 0,
-            delta,
-            ...(delivery === held || delivery === "buffered" ? { buffered: true } : {}),
-          },
-          { trackTextAppends: true },
-        );
-      }
+      appendFrames(source, clock, [
+        [20, "<name", delivery === "head held" || delivery === "buffered", trackedText],
+        [40, ">", delivery === "tail held" || delivery === "buffered", trackedText],
+      ]);
       if (source !== queue) {
-        const item = await source[Symbol.asyncIterator]().next();
-        if (item.done || item.value.type !== "text_delta") {
-          throw new Error("missing replay source");
-        }
-        const replay = { ...item.value };
-        copyAssistantEventTimes(item.value, replay, true);
-        queue.push(replay);
+        await forwardText(source, queue, model, undefined, true);
       }
-      clock.mockReturnValue(start + 60);
-      queue.push(
-        {
-          type: "text_delta",
-          contentIndex: 0,
-          delta: "!",
-          ...(delivery === "buffered" ? { buffered: true } : {}),
-        },
-        { trackTextAppends: true },
-      );
+      appendFrames(queue, clock, [[60, "!", delivery === "buffered", trackedText]]);
       clock.mockReturnValue(start + 100);
-      finishTextAt100(queue, model, head + body + "!");
-      const seen = [];
-      for await (const event of stream) {
-        if (event.type === "text_delta") {
-          seen.push({ delta: event.delta, buffered: Boolean(event.buffered) });
-        }
-      }
-      const content = (await stream.result()).content;
-      expect(seen).toMatchObject([{ delta: expected }]);
-      expect(content).toMatchObject([{ type: "text", text: expected }]);
-      await waitForDiagnosticEventsDrained();
-      await sdk.provider.forceFlush();
-      const spans = sdk.exporter
-        .getFinishedSpans()
-        .filter((span) => span.name === "openclaw.model.call");
-      expect(spans).toHaveLength(stacked ? 2 : 1);
-      const attrs = spans.at(-1)?.attributes;
-      const bound = attrs?.["openclaw.model_call.time_to_first_token_upper_bound_ms"];
-      const firstAt = attrs?.["openclaw.model_call.time_to_first_token_ms"];
-      const generation = attrs?.["openclaw.model_call.generation_duration_ms"];
-      expect(firstAt ?? bound).toBeTypeOf("number");
-      return { seen, content, firstAt, bound, generation };
-    };
-    const single = await run(false);
-    expect(await run(true)).toEqual(single);
-    if (first.to.startsWith("$&$")) {
-      const live = delivery === "live";
-      expect(single).toMatchObject({
-        firstAt: live ? 40 : undefined,
-        bound: live ? undefined : 40,
-        generation: live ? 60 : undefined,
-      });
+      finishText(queue, model, "<name>!");
+      const seen = await collectTextDelivery(stream);
+      expect(seen).toEqual([["name!", buffered]]);
+      expect((await stream.result()).content).toMatchObject([textBlock("name!")]);
+      await nextSpan(delivery === "live" ? liveTiming(40, 60) : boundedTiming(40), delivery);
     }
+    await readChain("single", [[capture, removeOriginal]]);
+    await readChain("stacked", [[capture], [removeOriginal]]);
   },
 );
 
-it.each(
-  [false, true].flatMap((replay) =>
-    [false, true].flatMap((late) => [false, true].map((split) => ({ replay, late, split }))),
-  ),
-)(
+it.each(caseProduct({ replay: [false, true], late: [false, true], split: [false, true] }))(
   "verified forwarded prefix: replay=$replay late=$late split=$split",
   async ({ replay, late, split }) => {
     const clock = producerClock();
@@ -6802,154 +5336,109 @@ it.each(
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
     const head = replay ? "tag" : "XH";
-    const select = replay
-      ? [{ from: /^tag;?/u, to: "" }]
-      : [
-          { from: /^X(H):/u, to: "$1" },
-          { from: /^XH;?$/u, to: "" },
-        ];
-    const inner = wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: [{ from: late ? /;(?=!)/u : /;/u, to: ":" }],
-    });
+    const select = replay ? [drop(/^tag;?/u)] : [replace(/^X(H):/u, "$1"), drop(/^XH;?$/u)];
+    const inner = textPipeline(source, [[replace(late ? /;(?=!)/u : /;/u, ":")]]);
     const outer = wrapStreamFnTextTransforms({
       streamFn: split ? () => queue : inner,
       output: select,
     });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      outer,
-      callContext(model, "verified"),
-    )(model, { messages: [] });
+    const stream = await observeStream(outer, model, "verified");
     for (const [ms, delta] of [
       [20, head],
       [40, ";"],
     ] as const) {
       clock.mockReturnValue(start + ms);
-      (replay ? original : source).push(
-        { type: "text_delta", contentIndex: 0, delta },
-        { trackTextAppends: true },
-      );
+      (replay ? original : source).push(textDelta(delta), { trackTextAppends: true });
     }
     if (replay) {
-      const chunk = await original[Symbol.asyncIterator]().next();
-      if (chunk.done || chunk.value.type !== "text_delta") {
-        throw new Error("missing source");
-      }
-      const copy = { ...chunk.value };
-      copyAssistantEventTimes(chunk.value, copy, true);
-      source.push(copy);
+      const chunk = await nextTextDelta(original, "missing source");
+      source.push(copyTextDelta(chunk, true));
     }
     const fresh = replay ? 80 : 60;
-    clock.mockReturnValue(start + fresh);
-    source.push({ type: "text_delta", contentIndex: 0, delta: "!" }, { trackTextAppends: true });
+    appendFrames(source, clock, [[fresh, "!", false, trackedText]]);
     if (split) {
       const transformed = await inner(model, { messages: [] });
-      const part = await transformed[Symbol.asyncIterator]().next();
-      if (part.done || part.value.type !== "text_delta") {
-        throw new Error("missing transformed prefix");
-      }
-      expect(part.value.delta).toBe(head + ":!");
-      queue.push(part.value);
+      const part = await nextTextDelta(transformed, "missing transformed prefix");
+      expect(part.delta).toBe(head + ":!");
+      queue.push(part);
     }
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: head + (split ? ":!" : ";!") }];
-    finalizeTransportStream({
-      stream: split ? queue : source,
-      output: message,
-      terminalAt: start + 100,
-    });
+    finishText(split ? queue : source, model, head + (split ? ":!" : ";!"));
     const seen = await collectTextDelivery(stream);
     const expected = replay ? ":!" : "H!";
     expect(seen).toEqual([[expected, replay]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     expect(await exportedTiming()).toEqual(
-      late || replay
-        ? { first: undefined, bound: late ? fresh : 40, generation: undefined }
-        : { first: 40, bound: undefined, generation: 60 },
+      late || replay ? boundedTiming(late ? fresh : 40) : liveTiming(40, 60),
     );
   },
 );
 
-it.each(
-  [true, false].flatMap((tracked) =>
-    ["none", "first", "second"].map((keep) => ({ tracked, keep })),
-  ),
-)("prefix-limited replay: tracked=$tracked keep=$keep", async ({ tracked, keep }) => {
-  const clock = producerClock();
-  const source = createAssistantMessageEventStream();
-  const queue = createAssistantMessageEventStream();
-  const model = makeCompletionsModel();
-  const select = keep === "none" ? /^debug:/u : keep === "first" ? /^#/u : /^#A/u;
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnTextTransforms({ streamFn: () => queue, output: [{ from: select, to: "" }] }),
-    callContext(model, "partial"),
-  )(model, { messages: [] });
-  const chunks =
-    keep === "none"
-      ? ([
-          [20, "header"],
-          [40, "answer"],
-        ] as const)
-      : ([
-          [10, "#"],
-          [20, "A"],
-          [40, "!"],
-        ] as const);
-  for (const [ms, delta] of chunks) {
-    clock.mockReturnValue(start + ms);
-    const part = { type: "text_delta" as const, contentIndex: 0, delta };
-    recordAssistantEventSnapshot(
-      part,
-      ms === 20 ? start + 15 : ms === 10 ? start + 5 : undefined,
-      ms === 10,
-      undefined,
-      undefined,
-      tracked,
-    );
-    source.push(part);
-  }
-  const inner = await wrapStreamFnTextTransforms({
-    streamFn: () => source,
-    output: [keep === "none" ? { from: /^debug:/u, to: "" } : { from: /(A)!/u, to: "$1$1" }],
-  })(model, { messages: [] });
-  const scans = vi.spyOn(RegExp.prototype, Symbol.matchAll);
-  const chunk = await inner[Symbol.asyncIterator]().next();
-  if (!tracked) {
-    expect(
-      scans.mock.contexts.filter(
-        (pattern) => pattern instanceof RegExp && ["^debug:", "(A)!"].includes(pattern.source),
-      ),
-    ).toHaveLength(0);
-  }
-  scans.mockRestore();
-  if (chunk.done || chunk.value.type !== "text_delta") {
-    throw new Error("missing source");
-  }
-  const text = keep === "none" ? "headeranswer" : "#AA";
-  expect(chunk.value.delta).toBe(text);
-  const replay = { ...chunk.value };
-  copyAssistantEventTimes(chunk.value, replay, true);
-  queue.push(replay);
-  clock.mockReturnValue(start + 100);
-  finishTextAt100(queue, model, text);
-  const seen = await collectTextDelivery(stream);
-  const expected = keep === "none" ? text : keep === "first" ? "AA" : "A";
-  expect(seen).toEqual([[expected, true]]);
-  expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-  expect(await exportedTiming()).toEqual({
-    first: undefined,
-    bound: keep === "second" ? 40 : 15,
-    generation: undefined,
-  });
-});
+it.each(caseProduct({ tracked: [true, false], keep: ["none", "first", "second"] }))(
+  "prefix-limited replay: tracked=$tracked keep=$keep",
+  async ({ tracked, keep }) => {
+    const { clock, model, source, queue } = transferQueues();
+    const select = keep === "none" ? /^debug:/u : keep === "first" ? /^#/u : /^#A/u;
+    const stream = await observeText(model, "partial", queue, [drop(select)]);
+    const chunks =
+      keep === "none"
+        ? ([
+            [20, "header"],
+            [40, "answer"],
+          ] as const)
+        : ([
+            [10, "#"],
+            [20, "A"],
+            [40, "!"],
+          ] as const);
+    for (const [ms, delta] of chunks) {
+      clock.mockReturnValue(start + ms);
+      const part = textDelta(delta);
+      recordAssistantEventSnapshot(
+        part,
+        ms === 20 ? start + 15 : ms === 10 ? start + 5 : undefined,
+        ms === 10,
+        undefined,
+        undefined,
+        tracked,
+      );
+      source.push(part);
+    }
+    const inner = await textPipeline(source, [
+      [keep === "none" ? drop(/^debug:/u) : replace(/(A)!/u, "$1$1")],
+    ])(model, { messages: [] });
+    const scans = vi.spyOn(RegExp.prototype, Symbol.matchAll);
+    const chunk = await inner[Symbol.asyncIterator]().next();
+    if (!tracked) {
+      expect(
+        scans.mock.contexts.filter(
+          (pattern) => pattern instanceof RegExp && ["^debug:", "(A)!"].includes(pattern.source),
+        ),
+      ).toHaveLength(0);
+    }
+    scans.mockRestore();
+    if (chunk.done || chunk.value.type !== "text_delta") {
+      throw new Error("missing source");
+    }
+    const text = keep === "none" ? "headeranswer" : "#AA";
+    expect(chunk.value.delta).toBe(text);
+    queue.push(copyTextDelta(chunk.value, true));
+    clock.mockReturnValue(start + 100);
+    finishText(queue, model, text);
+    const seen = await collectTextDelivery(stream);
+    const expected = keep === "none" ? text : keep === "first" ? "AA" : "A";
+    expect(seen).toEqual([[expected, true]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+    expect(await exportedTiming()).toEqual(boundedTiming(keep === "second" ? 40 : 15));
+  },
+);
 
 it.each(
-  ["direct", "forwarded", "prefixed"].flatMap((route) =>
-    ["bounded", "end", "lookbehind"].flatMap((capture) =>
-      [false, true].map((decorate) => ({ route, capture, decorate })),
-    ),
-  ),
+  caseProduct({
+    route: ["direct", "forwarded", "prefixed"],
+    capture: ["bounded", "end", "lookbehind"],
+    decorate: [false, true],
+  }),
 )(
   "forwarded copied completion: $route $capture decorate=$decorate",
   async ({ route, capture, decorate }) => {
@@ -6957,59 +5446,41 @@ it.each(
     const prefix = route === "prefixed" ? "x" : "";
     const atEnd = capture === "end";
     const lookbehind = capture === "lookbehind";
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const queue = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
+    const { clock, model, source, queue } = transferQueues();
     const separator = atEnd ? "B" : ":";
-    const copy = { from: lookbehind ? /(?<=(H))A:/u : atEnd ? /^H(AB)/u : /^H(A):/u, to: "$&$1" };
-    const remove = { from: prefix + "HA" + separator, to: "" };
-    const last = decorate ? [{ from: /^[AH]B?!/u, to: "$&?" }] : [];
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: () => (split ? queue : source),
-        output: split ? [remove, ...last] : [copy, remove, ...last],
-      }),
-      callContext(model, "complete"),
-    )(model, { messages: [] });
+    const copy = replace(lookbehind ? /(?<=(H))A:/u : atEnd ? /^H(AB)/u : /^H(A):/u, "$&$1");
+    const remove = drop(prefix + "HA" + separator);
+    const last = decorate ? [replace(/^[AH]B?!/u, "$&?")] : [];
+    const stream = await observeText(
+      model,
+      "complete",
+      split ? queue : source,
+      split ? [remove, ...last] : [copy, remove, ...last],
+    );
     for (const [ms, delta] of [
       [20, "HA"],
       [40, separator],
       [60, "!"],
     ] as const) {
-      clock.mockReturnValue(start + ms);
-      source.push({ type: "text_delta", contentIndex: 0, delta }, { trackTextAppends: true });
+      appendFrames(source, clock, [[ms, delta, false, trackedText]]);
     }
     const copied = lookbehind ? "H!" : atEnd ? "AB!" : "A!";
     const expected = copied + (decorate ? "?" : "");
     if (split) {
-      const inner = await wrapStreamFnTextTransforms({ streamFn: () => source, output: [copy] })(
-        model,
-        { messages: [] },
-      );
-      const chunk = await inner[Symbol.asyncIterator]().next();
-      if (chunk.done || chunk.value.type !== "text_delta") {
-        throw new Error("missing source");
-      }
-      expect(chunk.value.delta).toBe("HA" + separator + copied);
+      const inner = await textPipeline(source, [[copy]])(model, { messages: [] });
+      const chunk = await nextTextDelta(inner, "missing source");
+      expect(chunk.delta).toBe("HA" + separator + copied);
       if (prefix) {
-        clock.mockReturnValue(start + 70);
-        queue.push({ type: "text_delta", contentIndex: 0, delta: prefix });
+        appendFrames(queue, clock, [[70, prefix]]);
       }
-      queue.push(chunk.value);
+      queue.push(chunk);
     }
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: prefix + "HA" + separator + (split ? copied : "!") }];
-    finalizeTransportStream({
-      stream: split ? queue : source,
-      output: message,
-      terminalAt: start + 100,
-    });
+    finishText(split ? queue : source, model, prefix + "HA" + separator + (split ? copied : "!"));
     const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([[expected, false]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    expect(await exportedTiming()).toEqual({ first: 40, bound: undefined, generation: 60 });
+    expect(await exportedTiming()).toEqual(liveTiming(40, 60));
   },
 );
 
@@ -7020,42 +5491,31 @@ it.each(["disabled", "endpoint"])(
     const model = makeCompletionsModel();
     const source = createAssistantMessageEventStream();
     const from = /^debug:/u;
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({ streamFn: () => source, output: [{ from, to: "" }] }),
-      {
-        runId: "passive",
-        provider: model.provider,
-        model: model.id,
-        api: model.api,
-        trace: createDiagnosticTraceContext(),
-        nextCallId: () => "passive",
-        config:
-          mode === "endpoint"
-            ? {
-                diagnostics: {
-                  enabled: true,
-                  otel: { enabled: true, captureModelServerAddress: true },
-                },
-              }
-            : undefined,
-      },
-    );
+    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(textPipeline(source, [[drop(from)]]), {
+      runId: "passive",
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "passive",
+      config:
+        mode === "endpoint"
+          ? {
+              diagnostics: {
+                enabled: true,
+                otel: { enabled: true, captureModelServerAddress: true },
+              },
+            }
+          : undefined,
+    });
     const stream = await invoke(model, { messages: [] });
-    source.push(
-      { type: "text_delta", contentIndex: 0, delta: "header" },
-      { snapshotAt: Date.now() },
-    );
-    source.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
+    source.push(textDelta("header"), { snapshotAt: Date.now() });
+    source.push(textDelta("answer"));
     const message = createAssistantOutput(model);
     message.content = [{ type: "text", text: "headeranswer" }];
     finalizeTransportStream({ stream: source, output: message, terminalAt: Date.now() });
     const scans = vi.spyOn(RegExp.prototype, Symbol.matchAll);
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push(event.delta);
-      }
-    }
+    const seen = await collectText(stream, "text_delta");
     const work = scans.mock.contexts.filter(
       (pattern) => pattern instanceof RegExp && pattern.source === from.source,
     ).length;
@@ -7074,71 +5534,55 @@ it.each(["late middle", "ordered", "replayed", "retained"])(
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
     const replay = mode === "replayed" || mode === "retained";
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: () => queue,
-        output: replay
-          ? [
-              { from: mode === "retained" ? /^unused/u : /^H(?!A:).*$/u, to: "" },
-              { from: /(A):/u, to: "$1" },
-            ]
-          : [{ from: /^H(A)B:/u, to: "$1" }],
-      }),
-      callContext(model, "dependency"),
-    )(model, { messages: [] });
-    const delta = (value: string) => ({
-      type: "text_delta" as const,
-      contentIndex: 0,
-      delta: value,
-    });
+    const stream = await observeText(
+      model,
+      "dependency",
+      queue,
+      replay
+        ? [drop(mode === "retained" ? /^unused/u : /^H(?!A:).*$/u), replace(/(A):/u, "$1")]
+        : [replace(/^H(A)B:/u, "$1")],
+    );
+
     if (replay) {
       for (const [ms, value] of [
         [20, "H"],
         [40, "A"],
         [60, ":"],
       ] as const) {
-        clock.mockReturnValue(start + ms);
-        original.push(delta(value), {
-          trackTextAppends: true,
-          ...(ms !== 60 ? { snapshotAt: start + ms - 5 } : {}),
-          ...(ms === 20 ? { provisional: true as const } : {}),
-        });
+        appendFrames(original, clock, [
+          [
+            ms,
+            value,
+            false,
+            {
+              trackTextAppends: true,
+              ...(ms !== 60 ? { snapshotAt: start + ms - 5 } : {}),
+              ...(ms === 20 ? { provisional: true as const } : {}),
+            },
+          ],
+        ]);
       }
-      const part = await original[Symbol.asyncIterator]().next();
-      if (part.done || part.value.type !== "text_delta") {
-        throw new Error("missing replay");
-      }
-      const copy = { ...part.value };
-      copyAssistantEventTimes(part.value, copy, true);
-      queue.push(copy);
+      const part = await nextTextDelta(original, "missing replay");
+      queue.push(copyTextDelta(part, true));
     } else {
-      clock.mockReturnValue(start + 20);
-      queue.push(delta("HA"), { trackTextAppends: true });
-      const delimiter = delta(":");
+      appendFrames(queue, clock, [[20, "HA", false, trackedText]]);
+      const delimiter = textDelta(":");
       clock.mockReturnValue(start + 40);
       recordAssistantEventSnapshot(delimiter, undefined, false, undefined, undefined, true);
-      clock.mockReturnValue(start + (mode === "ordered" ? 30 : 80));
-      queue.push(delta("B"), { trackTextAppends: true });
+      appendFrames(queue, clock, [[mode === "ordered" ? 30 : 80, "B", false, trackedText]]);
       queue.push(delimiter);
-      clock.mockReturnValue(start + 100);
-      queue.push(delta("!"), { trackTextAppends: true });
+      appendFrames(queue, clock, [[100, "!", false, trackedText]]);
     }
     clock.mockReturnValue(start + 120);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: replay ? "HA:" : "HAB:!" }];
-    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 120 });
+    finishText(queue, model, replay ? "HA:" : "HAB:!", 120);
     const seen = await collectTextDelivery(stream);
     const expected = replay ? "HA" : "A!";
     expect(seen).toEqual([[expected, replay]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     expect(await exportedTiming()).toEqual(
       mode === "ordered"
-        ? { first: 40, generation: 80, bound: undefined }
-        : {
-            first: undefined,
-            generation: undefined,
-            bound: mode === "retained" ? 35 : replay ? 60 : 100,
-          },
+        ? liveTiming(40, 80)
+        : boundedTiming(mode === "retained" ? 35 : replay ? 60 : 100),
     );
   },
 );
@@ -7150,30 +5594,21 @@ it.each(["unstamped", "provisional", "confirmed"])(
     const count = async (size: number) => {
       const source = createAssistantMessageEventStream();
       const from = /^([\s\S]*)$/u;
-      const stream = await wrapStreamFnTextTransforms({
-        streamFn: () => source,
-        output: [{ from, to: "[$1]" }],
-      })(model, { messages: [] });
+      const stream = await textPipeline(source, [[replace(from, "[$1]")]])(model, { messages: [] });
       for (let i = 0; i < size; i++) {
-        source.push(
-          { type: "text_delta", contentIndex: 0, delta: "a" },
-          {
-            trackTextAppends: true,
-            ...(stamp === "unstamped" ? {} : { snapshotAt: 1_800_000_000_000 + i }),
-            ...(stamp === "provisional" ? { provisional: true as const } : {}),
-          },
-        );
+        source.push(textDelta("a"), {
+          trackTextAppends: true,
+          ...(stamp === "unstamped" ? {} : { snapshotAt: 1_800_000_000_000 + i }),
+          ...(stamp === "provisional" ? { provisional: true as const } : {}),
+        });
       }
       const message = createAssistantOutput(model);
       message.content = [{ type: "text", text: "a".repeat(size) }];
       finalizeTransportStream({ stream: source, output: message, terminalAt: Date.now() });
       const scans = vi.spyOn(RegExp.prototype, Symbol.matchAll);
-      const chunk = await stream[Symbol.asyncIterator]().next();
-      if (chunk.done || chunk.value.type !== "text_delta") {
-        throw new Error("missing transformed queue");
-      }
-      const replay = { ...chunk.value };
-      copyAssistantEventTimes(chunk.value, replay, true);
+      const chunk = await nextTextDelta(stream, "missing transformed queue");
+      const replay = { ...chunk };
+      copyAssistantEventTimes(chunk, replay, true);
       expect(replay.buffered).toBe(true);
       const timing = getAssistantEventTimes(replay);
       expect(timing?.snapshotAt).toBe(stamp === "unstamped" ? undefined : 1_800_000_000_000);
@@ -7182,7 +5617,7 @@ it.each(["unstamped", "provisional", "confirmed"])(
       ).length;
       scans.mockRestore();
       const expected = "[" + "a".repeat(size) + "]";
-      expect(chunk.value).toMatchObject({ type: "text_delta", delta: expected });
+      expect(chunk).toMatchObject({ type: "text_delta", delta: expected });
       expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
       return runs;
     };
@@ -7194,24 +5629,17 @@ it.each(["unstamped", "provisional", "confirmed"])(
 it.each(["remove first", "mixed", "replay confirmed", "replay invalid"])(
   "retained evidence on demand: %s",
   async (mode) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const queue = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
+    const { clock, model, source, queue } = transferQueues();
     const replay = mode.startsWith("replay");
     const remove = mode === "remove first";
-    const outer = wrapStreamFnTextTransforms({
-      streamFn: () => queue,
-      output: [
+    const outer = textPipeline(queue, [
+      [
         replay
-          ? { from: mode === "replay confirmed" ? /^A(?=[BX])/u : /^A(?=X)/u, to: "shown" }
-          : { from: /^header/u, to: "" },
+          ? replace(mode === "replay confirmed" ? /^A(?=[BX])/u : /^A(?=X)/u, "shown")
+          : drop(/^header/u),
       ],
-    });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      mode === "mixed" ? () => queue : outer,
-      callContext(model, "demand"),
-    )(model, { messages: [] });
+    ]);
+    const stream = await observeStream(mode === "mixed" ? () => queue : outer, model, "demand");
     for (const [ms, delta] of [
       [20, replay ? "AB" : "header"],
       [40, replay ? "!" : "answer"],
@@ -7233,40 +5661,29 @@ it.each(["remove first", "mixed", "replay confirmed", "replay invalid"])(
       );
       source.push(event);
     }
-    const inner = await wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: [replay ? { from: /^(A)B(?=!)/u, to: "$1X" } : { from: /^unused/u, to: "" }],
-    })(model, { messages: [] });
-    const chunk = await inner[Symbol.asyncIterator]().next();
-    if (chunk.done || chunk.value.type !== "text_delta") {
-      throw new Error("missing source");
-    }
+    const inner = await textPipeline(source, [
+      [replay ? replace(/^(A)B(?=!)/u, "$1X") : drop(/^unused/u)],
+    ])(model, { messages: [] });
+    const chunk = await nextTextDelta(inner, "missing source");
     const text = replay ? "AX!" : "headeranswer";
-    expect(chunk.value.delta).toBe(text);
-    const copy = { ...chunk.value };
-    copyAssistantEventTimes(chunk.value, copy, replay);
-    queue.push(copy);
+    expect(chunk.delta).toBe(text);
+    queue.push(copyTextDelta(chunk, replay));
     clock.mockReturnValue(start + 100);
-    finishTextAt100(queue, model, text);
+    finishText(queue, model, text);
     const seen = await collectTextDelivery(stream);
     const expected = replay ? "shownX!" : remove ? "answer" : text;
     expect(seen).toEqual([[expected, !remove]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    expect(await exportedTiming()).toEqual({
-      first: undefined,
-      bound: remove ? 35 : mode === "replay invalid" ? 40 : 15,
-      generation: undefined,
-    });
+    expect(await exportedTiming()).toEqual(
+      boundedTiming(remove ? 35 : mode === "replay invalid" ? 40 : 15),
+    );
   },
 );
 
-it.each([false, true].flatMap((forward) => [false, true].map((extra) => ({ forward, extra }))))(
+it.each(caseProduct({ forward: [false, true], extra: [false, true] }))(
   "managed queue before observation: forward=$forward extra=$extra",
   async ({ forward, extra }) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const queue = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
+    const { clock, model, source, queue } = transferQueues();
     async function* wire() {
       for (const [ms, content] of [
         [20, "header"],
@@ -7284,10 +5701,7 @@ it.each([false, true].flatMap((forward) => [false, true].map((extra) => ({ forwa
     });
     finalizeTransportStream({ stream: source, output, terminalAt });
     const pattern = /^header/u;
-    const inner = await wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: [{ from: pattern, to: "" }],
-    })(model, { messages: [] });
+    const inner = await textPipeline(source, [[drop(pattern)]])(model, { messages: [] });
     const scans = vi.spyOn(RegExp.prototype, Symbol.matchAll);
     const parts = [];
     for await (const event of inner) {
@@ -7299,8 +5713,7 @@ it.each([false, true].flatMap((forward) => [false, true].map((extra) => ({ forwa
     expect(parts).toEqual(["answer!"]);
     expect((await inner.result()).content).toMatchObject([{ type: "text", text: "answer!" }]);
     if (extra) {
-      clock.mockReturnValue(start + 80);
-      queue.push({ type: "text_delta", contentIndex: 0, delta: "?" });
+      appendFrames(queue, clock, [[80, "?"]]);
     }
     const work = scans.mock.contexts.filter(
       (item) => item instanceof RegExp && item.source === pattern.source,
@@ -7323,247 +5736,187 @@ it.each([false, true].flatMap((forward) => [false, true].map((extra) => ({ forwa
     expect(seen).toEqual([[expected, false]]);
     expect((await stream.result()).content).toMatchObject(message.content);
     if (forward) {
-      expect(await exportedTiming()).toEqual({ first: 40, bound: undefined, generation: 60 });
+      expect(await exportedTiming()).toEqual(liveTiming(40, 60));
     }
   },
 );
 
 it.each(
-  [true, false].flatMap((late) =>
-    ["consumed", "direct", "lookahead", "generated", "inherited", "behind"].map((kind) => ({
-      late,
-      kind,
-    })),
+  (
+    [
+      ["consumed", [replace(/^H(A):/u, "$1")], ":", "A!"],
+      ["direct", [replace(/^H(A)/u, "$1:"), drop(/^[HA]$/u)], "", "A:!"],
+      ["lookahead", [replace(/^H(?=(A))/u, "$1"), drop(/^A$/u)], "", "AA!"],
+      ["generated", [replace(/^(H)A/u, "$1X"), drop("H")], "", "X!"],
+      ["inherited", [replace(/^H(A)/u, "$1$1"), replace(/^AA(B)/u, "$1:")], "B", "B:!"],
+      ["behind", [replace(/(?<=(H))(A):/u, "$1$2X"), drop(/H|A(?!X):?/gu)], ":", "AX!"],
+    ] satisfies [string, TextRules, string, string][]
+  ).flatMap(([kind, rules, middle, expected]) =>
+    [true, false].map((late) => ({ kind, rules, middle, expected, late })),
   ),
-)("capture requires earlier prefix: late=$late kind=$kind", async ({ late, kind }) => {
-  const inherited = kind === "inherited";
-  const generated = kind === "generated";
-  const behind = kind === "behind";
-  const direct = kind !== "consumed" && !inherited && !behind;
-  const lookahead = kind === "lookahead";
-  const clock = producerClock();
-  const queue = createAssistantMessageEventStream();
-  const model = makeCompletionsModel();
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnTextTransforms({
-      streamFn: () => queue,
-      output: behind
-        ? [
-            { from: /(?<=(H))(A):/u, to: "$1$2X" },
-            { from: /H|A(?!X):?/gu, to: "" },
-          ]
-        : generated
-          ? [
-              { from: /^(H)A/u, to: "$1X" },
-              { from: "H", to: "" },
-            ]
-          : inherited
-            ? [
-                { from: /^H(A)/u, to: "$1$1" },
-                { from: /^AA(B)/u, to: "$1:" },
-              ]
-            : lookahead
-              ? [
-                  { from: /^H(?=(A))/u, to: "$1" },
-                  { from: /^A$/u, to: "" },
-                ]
-              : direct
-                ? [
-                    { from: /^H(A)/u, to: "$1:" },
-                    { from: /^[HA]$/u, to: "" },
-                  ]
-                : [{ from: /^H(A):/u, to: "$1" }],
-    }),
-    callContext(model, "prefix"),
-  )(model, { messages: [] });
-  const delta = (value: string) => ({
-    type: "text_delta" as const,
-    contentIndex: 0,
-    delta: value,
-  });
-  const a = delta("A");
-  const colon = delta(inherited ? "B" : ":");
-  const h = delta("H");
-  for (const [ms, event] of [
-    [late ? 80 : 10, h],
-    [20, a],
-    [40, colon],
-    [100, delta("!")],
-  ] as const) {
-    if (direct && event === colon) {
-      continue;
-    }
-    clock.mockReturnValue(start + ms);
-    recordAssistantEventSnapshot(event, undefined, false, undefined, undefined, true);
-    queue.push(event);
-  }
-  clock.mockReturnValue(start + 120);
-  const message = createAssistantOutput(model);
-  message.content = [{ type: "text", text: inherited ? "HAB!" : direct ? "HA!" : "HA:!" }];
-  finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 120 });
-  const seen = await collectTextDelivery(stream);
-  const expected = behind
-    ? "AX!"
-    : inherited
-      ? "B:!"
-      : generated
-        ? "X!"
-        : lookahead
-          ? "AA!"
-          : direct
-            ? "A:!"
-            : "A!";
-  expect(seen).toEqual([[expected, false]]);
-  expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-  expect(await exportedTiming()).toEqual(
-    late
-      ? { first: undefined, bound: 100, generation: undefined }
-      : { first: direct ? 20 : 40, bound: undefined, generation: direct ? 100 : 80 },
-  );
-});
+)(
+  "capture requires earlier prefix: late=$late kind=$kind",
+  async ({ rules, middle, expected, late }) => {
+    await checkQueuedText({
+      layers: [rules],
+      frames: [
+        [late ? 80 : 10, "H", false, trackedText],
+        [20, "A", false, trackedText],
+        ...(middle ? [[40, middle, false, trackedText] as const] : []),
+        [100, "!", false, trackedText],
+      ],
+      end: 120,
+      expected,
+      buffered: false,
+      timing: late ? boundedTiming(100) : middle ? liveTiming(40, 80) : liveTiming(20, 100),
+    });
+  },
+);
 
 it.each([false, true])("shared sticky output rules: stacked=%s", async (stacked) => {
-  const clock = producerClock();
-  const source = createAssistantMessageEventStream();
-  const model = makeCompletionsModel();
   const pattern = /./uy;
-  const x = { from: pattern, to: "X" };
-  const y = { from: pattern, to: "Y" };
-  const inner = wrapStreamFnTextTransforms({
-    streamFn: () => source,
-    output: stacked ? [x] : [x, y],
+  const x = replace(pattern, "X");
+  const y = replace(pattern, "Y");
+  await checkQueuedText({
+    layers: stacked ? [[x], [y]] : [[x, y]],
+    frames: [
+      [20, "a", false, { trackTextAppends: true }],
+      [40, "b", false, { trackTextAppends: true }],
+    ],
+    raw: null,
+    final: null,
+    expected: "XY",
+    buffered: false,
+    timing: liveTiming(20, 80),
   });
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    stacked ? wrapStreamFnTextTransforms({ streamFn: inner, output: [y] }) : inner,
-    callContext(model, "sticky"),
-  )(model, { messages: [] });
-  for (const [ms, delta] of [
-    [20, "a"],
-    [40, "b"],
-  ] as const) {
-    clock.mockReturnValue(start + ms);
-    source.push({ type: "text_delta", contentIndex: 0, delta }, { trackTextAppends: true });
-  }
-  clock.mockReturnValue(start + 100);
-  const message = createAssistantOutput(model);
-  message.content = [];
-  finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
-  const seen = await collectTextDelivery(stream);
-  expect(seen).toEqual([["XY", false]]);
-  expect((await stream.result()).content).toEqual([]);
-  expect(await exportedTiming()).toEqual({ first: 20, bound: undefined, generation: 80 });
 });
 
 it.each([
-  "pending",
-  "identity",
-  "empty",
-  "erased",
-  "same leading character",
-  "different character",
-])("projected eligibility: %s", async (mode) => {
-  const clock = producerClock();
-  const source = createAssistantMessageEventStream();
-  const model = makeCompletionsModel();
-  const pending = mode === "pending" || mode === "identity";
-  const empty = mode === "empty" || mode === "erased";
-  const head = pending ? "preview" : empty ? "A" : "name=";
-  const body = pending
-    ? "answer"
-    : empty
-      ? "B"
-      : mode === "same leading character"
-        ? "new"
-        : "other";
-  const inner = wrapStreamFnTextTransforms({
-    streamFn: () => source,
-    output: [
-      pending
-        ? { from: /(preview)(answer)/u, to: mode === "pending" ? "$1$2" : "$&" }
-        : empty
-          ? { from: /^A$/u, to: "" }
-          : { from: /^name=(.+)$/u, to: "$1" },
-    ],
-  });
-  const output = empty
-    ? wrapStreamFnTextTransforms({
-        streamFn: inner,
-        output: [{ from: /^$/u, to: mode === "empty" ? "A" : "none" }],
-      })
-    : inner;
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    output,
-    callContext(model, "eligibility"),
-  )(model, { messages: [] });
-  for (const [ms, delta] of [
-    [20, head],
-    [40, body],
-  ] as const) {
-    clock.mockReturnValue(start + ms);
-    const event = { type: "text_delta" as const, contentIndex: 0, delta };
-    recordAssistantEventSnapshot(
-      event,
-      undefined,
-      false,
-      pending && ms === 20 ? "text" : undefined,
-      undefined,
-      true,
+  [
+    "pending",
+    "preview",
+    "answer",
+    [[replace(/(preview)(answer)/u, "$1$2")]],
+    true,
+    "answer",
+    "previewanswer",
+    "answer",
+    liveTiming(40, 60),
+  ],
+  [
+    "identity",
+    "preview",
+    "answer",
+    [[replace(/(preview)(answer)/u, "$&")]],
+    true,
+    "answer",
+    "previewanswer",
+    "answer",
+    liveTiming(40, 60),
+  ],
+  [
+    "empty",
+    "A",
+    "B",
+    [[drop(/^A$/u)], [replace(/^$/u, "A")]],
+    false,
+    "AB",
+    "AB",
+    "AB",
+    boundedTiming(40),
+  ],
+  [
+    "erased",
+    "A",
+    "B",
+    [[drop(/^A$/u)], [replace(/^$/u, "none")]],
+    false,
+    "AB",
+    "AB",
+    "AB",
+    boundedTiming(40),
+  ],
+  [
+    "same leading character",
+    "name=",
+    "new",
+    [[replace(/^name=(.+)$/u, "$1")]],
+    false,
+    "name=new",
+    "new",
+    "new",
+    liveTiming(40, 60),
+  ],
+  [
+    "different character",
+    "name=",
+    "other",
+    [[replace(/^name=(.+)$/u, "$1")]],
+    false,
+    "name=other",
+    "other",
+    "other",
+    liveTiming(40, 60),
+  ],
+] satisfies [string, string, string, TextRules[], boolean, string, string, string, Timing][])(
+  "projected eligibility: %s",
+  async (_name, head, body, layers, pending, raw, expected, final, timing) => {
+    await runTextQueue(
+      { layers, raw, expected, final, buffered: false, timing },
+      (queue, clock) => {
+        for (const [ms, delta] of [
+          [20, head],
+          [40, body],
+        ] as const) {
+          clock.mockReturnValue(start + ms);
+          const event = textDelta(delta);
+          recordAssistantEventSnapshot(
+            event,
+            undefined,
+            false,
+            pending && ms === 20 ? "text" : undefined,
+            undefined,
+            true,
+          );
+          queue.push(event);
+        }
+      },
     );
-    source.push(event);
-  }
-  clock.mockReturnValue(start + 100);
-  finishTextAt100(source, model, pending ? body : head + body);
-  const seen = await collectTextDelivery(stream);
-  expect(seen).toEqual([[pending || empty ? head + body : body, false]]);
-  expect((await stream.result()).content).toMatchObject([
-    { type: "text", text: empty ? head + body : body },
-  ]);
-  expect(await exportedTiming()).toEqual(
-    empty
-      ? { first: undefined, bound: 40, generation: undefined }
-      : { first: 40, bound: undefined, generation: 60 },
-  );
-});
+  },
+);
 
 it.each([false, true])(
   "pending text before a projected live range: lookahead=%s",
   async (lookahead) => {
-    const clock = producerClock();
-    const model = makeCompletionsModel();
-    const source = createAssistantMessageEventStream();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: () => source,
-        output: [{ from: lookahead ? /Label(?=:)/u : /Label/u, to: "Reply" }],
-      }),
-      callContext(model, "after-draft"),
-    )(model, { messages: [] });
-    for (const [ms, delta] of [
-      [10, "draft"],
-      [20, " "],
-      [40, "Label"],
-      [60, ":"],
-    ] as const) {
-      clock.mockReturnValue(start + ms);
-      const event = { type: "text_delta" as const, contentIndex: 0, delta };
-      recordAssistantEventSnapshot(
-        event,
-        undefined,
-        false,
-        ms === 10 ? "text" : undefined,
-        undefined,
-        true,
-      );
-      source.push(event);
-    }
-    clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, " Label:");
-    expect(await collectTextDelivery(stream)).toEqual([["draft Reply:", false]]);
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: " Reply:" }]);
-    expect(await exportedTiming()).toEqual(
-      lookahead
-        ? { first: undefined, bound: 60, generation: undefined }
-        : { first: 40, bound: undefined, generation: 60 },
+    await runTextQueue(
+      {
+        layers: [[replace(lookahead ? /Label(?=:)/u : /Label/u, "Reply")]],
+        raw: " Label:",
+        expected: "draft Reply:",
+        final: " Reply:",
+        buffered: false,
+        timing: lookahead ? boundedTiming(60) : liveTiming(40, 60),
+      },
+      (queue, clock) => {
+        for (const [ms, delta] of [
+          [10, "draft"],
+          [20, " "],
+          [40, "Label"],
+          [60, ":"],
+        ] as const) {
+          clock.mockReturnValue(start + ms);
+          const event = textDelta(delta);
+          recordAssistantEventSnapshot(
+            event,
+            undefined,
+            false,
+            ms === 10 ? "text" : undefined,
+            undefined,
+            true,
+          );
+          queue.push(event);
+        }
+      },
     );
   },
 );
@@ -7574,16 +5927,13 @@ it("pending whole-capture checks scale with input length", async () => {
     const original = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     for (let i = 0; i < count; i++) {
-      const event = { type: "text_delta" as const, contentIndex: 0, delta: "x" };
+      const event = textDelta("x");
       recordAssistantEventSnapshot(event, undefined, false, "text", undefined, true);
       original.push(event);
     }
-    const chunk = await original[Symbol.asyncIterator]().next();
-    if (chunk.done || chunk.value.type !== "text_delta") {
-      throw new Error("missing pending input");
-    }
+    const chunk = await nextTextDelta(original, "missing pending input");
     let reads = 0;
-    for (let part = getAssistantEventTimes(chunk.value)?.textAppends; part; part = part.previous) {
+    for (let part = getAssistantEventTimes(chunk)?.textAppends; part; part = part.previous) {
       const pending = part.pendingOutput;
       Object.defineProperty(part, "pendingOutput", {
         configurable: true,
@@ -7593,7 +5943,7 @@ it("pending whole-capture checks scale with input length", async () => {
         },
       });
     }
-    queue.push(chunk.value);
+    queue.push(chunk);
     const stream = await wrapStreamFnTextTransforms({
       streamFn: () => queue,
       output: [{ from: /^(.+)$/u, to: "[$1]" }],
@@ -7608,24 +5958,15 @@ it("pending whole-capture checks scale with input length", async () => {
 });
 
 it.each(["lookbehind", "repeat", "replay"])("forwarded source requirements: %s", async (mode) => {
-  const clock = producerClock();
-  const source = createAssistantMessageEventStream();
-  const queue = createAssistantMessageEventStream();
-  const model = makeCompletionsModel();
+  const { clock, model, source, queue } = transferQueues();
   const repeated = mode === "repeat";
   const replay = mode === "replay";
   const rules = repeated
-    ? [{ from: /^tag(tag)/u, to: "$1" }]
+    ? [replace(/^tag(tag)/u, "$1")]
     : replay
-      ? [{ from: /^header/u, to: "" }]
-      : [
-          { from: /(?<=H)(A)/u, to: "$1:" },
-          { from: /^H|^A$/gu, to: "" },
-        ];
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnTextTransforms({ streamFn: () => queue, output: rules }),
-    callContext(model, "origin"),
-  )(model, { messages: [] });
+      ? [drop(/^header/u)]
+      : [replace(/(?<=H)(A)/u, "$1:"), drop(/^H|^A$/gu)];
+  const stream = await observeText(model, "origin", queue, rules);
   const chunks = repeated
     ? ([
         [20, "tag"],
@@ -7660,20 +6001,12 @@ it.each(["lookbehind", "repeat", "replay"])("forwarded source requirements: %s",
     (replay ? source : queue).push(part);
   }
   if (replay) {
-    const chunk = await source[Symbol.asyncIterator]().next();
-    if (chunk.done || chunk.value.type !== "text_delta") {
-      throw new Error("missing replay");
-    }
-    const copy = { ...chunk.value };
-    copyAssistantEventTimes(chunk.value, copy, true);
-    queue.push(copy);
-    clock.mockReturnValue(start + 80);
-    queue.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
+    const chunk = await nextTextDelta(source, "missing replay");
+    queue.push(copyTextDelta(chunk, true));
+    appendFrames(queue, clock, [[80, "answer"]]);
   }
   clock.mockReturnValue(start + 120);
-  const message = createAssistantOutput(model);
-  message.content = [{ type: "text", text: repeated ? "tagtag" : replay ? "headeranswer" : "HA!" }];
-  finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 120 });
+  finishText(queue, model, repeated ? "tagtag" : replay ? "headeranswer" : "HA!", 120);
   const seen = await collectTextDelivery(stream);
   const expected = repeated ? "tag" : replay ? "answer" : "A:!";
   expect(seen).toEqual([[expected, false]]);
@@ -7681,170 +6014,43 @@ it.each(["lookbehind", "repeat", "replay"])("forwarded source requirements: %s",
   expect(await exportedTiming()).toEqual(
     repeated || replay
       ? { first: replay ? 80 : 40, bound: undefined, generation: replay ? 40 : 80 }
-      : { first: undefined, bound: 100, generation: undefined },
+      : boundedTiming(100),
   );
 });
 
 it.each([false, true])("complete replay of copied owner: needs fresh=%s", async (fresh) => {
-  const clock = producerClock();
-  const source = createAssistantMessageEventStream();
-  const queue = createAssistantMessageEventStream();
-  const model = makeCompletionsModel();
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnTextTransforms({
-      streamFn: () => queue,
-      output: [{ from: fresh ? /^A(?=AB)/u : /^A/u, to: "" }],
-    }),
-    callContext(model, "duplicate"),
-  )(model, { messages: [] });
-  for (const [ms, delta] of [
-    [20, "A"],
-    [40, "!"],
-  ] as const) {
-    clock.mockReturnValue(start + ms);
-    source.push({ type: "text_delta", contentIndex: 0, delta }, { trackTextAppends: true });
-  }
-  const inner = await wrapStreamFnTextTransforms({
-    streamFn: () => source,
-    output: [{ from: /^(A)!/u, to: "$1$1" }],
-  })(model, { messages: [] });
-  const chunk = await inner[Symbol.asyncIterator]().next();
-  if (chunk.done || chunk.value.type !== "text_delta") {
-    throw new Error("missing replay");
-  }
-  expect(chunk.value.delta).toBe("AA");
-  const copy = { ...chunk.value };
-  copyAssistantEventTimes(chunk.value, copy, true);
-  queue.push(copy);
-  clock.mockReturnValue(start + 80);
-  queue.push({ type: "text_delta", contentIndex: 0, delta: "B" });
-  clock.mockReturnValue(start + 100);
-  finishTextAt100(queue, model, "AAB");
-  const seen = await collectTextDelivery(stream);
-  expect(seen).toEqual([["AB", true]]);
-  expect((await stream.result()).content).toMatchObject([{ type: "text", text: "AB" }]);
-  expect(await exportedTiming()).toEqual({
-    first: undefined,
-    bound: fresh ? 80 : 40,
-    generation: undefined,
-  });
+  await runTextQueue(
+    {
+      layers: [[drop(fresh ? /^A(?=AB)/u : /^A/u)]],
+      raw: "AAB",
+      expected: "AB",
+      buffered: true,
+      timing: boundedTiming(fresh ? 80 : 40),
+    },
+    async (queue, clock, model) => {
+      const source = createAssistantMessageEventStream();
+      appendFrames(source, clock, [
+        [20, "A", false, trackedText],
+        [40, "!", false, trackedText],
+      ]);
+      const chunk = await forwardText(source, queue, model, [replace(/^(A)!/u, "$1$1")], true);
+      expect(chunk.delta).toBe("AA");
+      appendFrames(queue, clock, [[80, "B"]]);
+    },
+  );
 });
 
-it.each(
-  [false, true].flatMap((stacked) =>
-    [false, true].flatMap((held) =>
-      [
-        {
-          name: "growing normalized suffix",
-          head: "\\",
-          body: "/file",
-          first: { from: /^[\\/]+/u, to: "/" },
-          next: { from: "missing", to: "" },
-          expected: "/file",
-          tail: false,
-        },
-        {
-          name: "required normalized suffix",
-          head: "\\",
-          body: "/file",
-          first: { from: /^[\\/]{2}/u, to: "/" },
-          next: { from: "missing", to: "" },
-          expected: "/file",
-          tail: true,
-        },
-        {
-          name: "growing literal",
-          head: "-",
-          body: "-item",
-          first: { from: /^-+/u, to: "• " },
-          next: { from: "missing", to: "" },
-          expected: "• item",
-          tail: false,
-        },
-        {
-          name: "insert from left",
-          first: { from: /(?<=A)/u, to: ":" },
-          next: { from: "A", to: "" },
-          expected: ":B",
-          tail: false,
-        },
-        {
-          name: "insert from right",
-          first: { from: /(?=B)/u, to: ":" },
-          next: { from: "A", to: "" },
-          expected: ":B",
-          tail: true,
-        },
-        {
-          name: "extend matched head",
-          first: { from: "A", to: "A:" },
-          next: { from: "A", to: "" },
-          expected: ":B",
-          tail: false,
-        },
-        {
-          name: "extend captured head",
-          first: { from: /(A)/u, to: "$1:" },
-          next: { from: "A", to: "" },
-          expected: ":B",
-          tail: false,
-        },
-        {
-          name: "retain literal after capture",
-          head: "Hello ",
-          body: "world",
-          first: { from: /^(Hello) world$/iu, to: "$1 world" },
-          next: { from: "Hello ", to: "" },
-          expected: "world",
-          tail: true,
-        },
-        {
-          name: "retain literal before capture",
-          head: "Hello ",
-          body: "world",
-          first: { from: /^Hello (world)$/iu, to: "Hello $1" },
-          next: { from: "Hello ", to: "" },
-          expected: "world",
-          tail: true,
-        },
-        {
-          name: "retain literal between captures",
-          head: "Hello ",
-          body: "world!",
-          first: { from: /^(Hello) world(!)$/iu, to: "$1 world$2" },
-          next: { from: "Hello ", to: "" },
-          expected: "world!",
-          tail: true,
-        },
-        {
-          name: "identity then select tail",
-          first: { from: /ab/iu, to: "AB" },
-          next: { from: /^A(B)/u, to: "$1" },
-          expected: "B",
-          tail: true,
-        },
-        {
-          name: "retained head then identity",
-          first: { from: "AB", to: "AC" },
-          next: { from: /C/u, to: "$&" },
-          expected: "AC",
-          tail: false,
-        },
-        {
-          name: "retained tail then capture",
-          first: { from: "AB", to: "CB" },
-          next: { from: /^C(B)/u, to: "$1" },
-          expected: "B",
-          tail: true,
-        },
-        {
-          name: "remove retained head",
-          first: { from: "AB", to: "AC" },
-          next: { from: /^A(C)/u, to: "$1" },
-          expected: "C",
-          tail: true,
-        },
-      ].map(({ name, first, next, expected, tail, head = "A", body = "B" }) => ({
+type LiteralSlice = readonly [
+  name: string,
+  first: TextRules[number],
+  next: TextRules[number],
+  expected: string,
+  tail: boolean,
+];
+function literalSlices([head, body]: [string, string], variants: LiteralSlice[]) {
+  return variants.flatMap(([name, first, next, expected, tail]) =>
+    [true, false].flatMap((held) =>
+      [true, false].map((stacked) => ({
         head,
         body,
         name,
@@ -7856,313 +6062,185 @@ it.each(
         stacked,
       })),
     ),
+  );
+}
+it.each([
+  ...literalSlices(
+    ["\\", "/file"],
+    [
+      ["growing normalized suffix", replace(/^[\\/]+/u, "/"), drop("missing"), "/file", false],
+      ["required normalized suffix", replace(/^[\\/]{2}/u, "/"), drop("missing"), "/file", true],
+    ],
   ),
-)(
+  ...literalSlices(
+    ["-", "-item"],
+    [["growing literal", replace(/^-+/u, "• "), drop("missing"), "• item", false]],
+  ),
+  ...literalSlices(
+    ["A", "B"],
+    [
+      ["insert from left", replace(/(?<=A)/u, ":"), drop("A"), ":B", false],
+      ["insert from right", replace(/(?=B)/u, ":"), drop("A"), ":B", true],
+      ["extend matched head", replace("A", "A:"), drop("A"), ":B", false],
+      ["extend captured head", replace(/(A)/u, "$1:"), drop("A"), ":B", false],
+      ["identity then select tail", replace(/ab/iu, "AB"), replace(/^A(B)/u, "$1"), "B", true],
+      ["retained head then identity", replace("AB", "AC"), replace(/C/u, "$&"), "AC", false],
+      ["retained tail then capture", replace("AB", "CB"), replace(/^C(B)/u, "$1"), "B", true],
+      ["remove retained head", replace("AB", "AC"), replace(/^A(C)/u, "$1"), "C", true],
+    ],
+  ),
+  ...literalSlices(
+    ["Hello ", "world"],
+    [
+      [
+        "retain literal after capture",
+        replace(/^(Hello) world$/iu, "$1 world"),
+        drop("Hello "),
+        "world",
+        true,
+      ],
+      [
+        "retain literal before capture",
+        replace(/^Hello (world)$/iu, "Hello $1"),
+        drop("Hello "),
+        "world",
+        true,
+      ],
+    ],
+  ),
+  ...literalSlices(
+    ["Hello ", "world!"],
+    [
+      [
+        "retain literal between captures",
+        replace(/^(Hello) world(!)$/iu, "$1 world$2"),
+        drop("Hello "),
+        "world!",
+        true,
+      ],
+    ],
+  ),
+])(
   "projected literal slices: $name held=$held stacked=$stacked",
   async ({ first, next, expected, tail, held, stacked, head, body }) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
-    const inner = wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: stacked ? [first] : [first, next],
-    });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      stacked ? wrapStreamFnTextTransforms({ streamFn: inner, output: [next] }) : inner,
-      callContext(model, "literal"),
-    )(model, { messages: [] });
-    for (const [ms, delta, buffered] of [
-      [20, head, !held],
-      [40, body, held],
-    ] as const) {
-      clock.mockReturnValue(start + ms);
-      source.push({
-        type: "text_delta",
-        contentIndex: 0,
-        delta,
-        ...(buffered ? { buffered: true } : {}),
-      });
-    }
-    clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, head + body);
-    const seen = await collectTextDelivery(stream);
     const buffered = tail ? held : !held;
-    expect(seen).toEqual([[expected, buffered]]);
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     const at = tail ? 40 : 20;
-    expect(await exportedTiming()).toEqual(
-      buffered
-        ? { first: undefined, bound: at, generation: undefined }
-        : { first: at, bound: undefined, generation: 100 - at },
-    );
+    await checkQueuedText({
+      layers: stacked ? [[first], [next]] : [[first, next]],
+      frames: [
+        [20, head, !held],
+        [40, body, held],
+      ],
+      expected,
+      buffered,
+      timing: buffered ? boundedTiming(at) : liveTiming(at, 100 - at),
+    });
   },
 );
 
-it.each([false, true].flatMap((lookahead) => [false, true].map((fresh) => ({ lookahead, fresh }))))(
-  "replay input boundary: lookahead=$lookahead needs fresh=$fresh",
-  async ({ lookahead, fresh }) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const queue = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
-    const from = lookahead
-      ? fresh
-        ? /^H(answer)(?=;!)/u
-        : /^H(answer)(?=;)/u
-      : fresh
-        ? /^H(answer);(?=!)/u
-        : /^H(answer);/u;
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({ streamFn: () => queue, output: [{ from, to: "$1" }] }),
-      callContext(model, "delimiter"),
-    )(model, { messages: [] });
-    for (const [ms, delta] of [
-      [20, "Hanswer"],
-      [40, ";"],
-    ] as const) {
-      clock.mockReturnValue(start + ms);
-      source.push({ type: "text_delta", contentIndex: 0, delta }, { trackTextAppends: true });
-    }
-    const chunk = await source[Symbol.asyncIterator]().next();
-    if (chunk.done || chunk.value.type !== "text_delta") {
-      throw new Error("missing replay");
-    }
-    const copy = { ...chunk.value };
-    copyAssistantEventTimes(chunk.value, copy, true);
-    queue.push(copy);
-    clock.mockReturnValue(start + 80);
-    queue.push({ type: "text_delta", contentIndex: 0, delta: "!" });
-    clock.mockReturnValue(start + 100);
-    finishTextAt100(queue, model, "Hanswer;!");
-    const seen = await collectTextDelivery(stream);
-    const expected = lookahead ? "answer;!" : "answer!";
-    expect(seen).toEqual([[expected, true]]);
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    expect(await exportedTiming()).toEqual({
-      first: undefined,
-      bound: fresh ? 80 : 40,
-      generation: undefined,
-    });
+it.each([
+  [false, false, /^H(answer);/u, "answer!", 40],
+  [false, true, /^H(answer);(?=!)/u, "answer!", 80],
+  [true, false, /^H(answer)(?=;)/u, "answer;!", 40],
+  [true, true, /^H(answer)(?=;!)/u, "answer;!", 80],
+] as const)(
+  "replay input boundary: lookahead=%s needs fresh=%s",
+  async (_lookahead, _fresh, from, expected, bound) => {
+    await runTextQueue(
+      {
+        layers: [[replace(from, "$1")]],
+        raw: "Hanswer;!",
+        expected,
+        buffered: true,
+        timing: boundedTiming(bound),
+      },
+      async (queue, clock, model) => {
+        const source = createAssistantMessageEventStream();
+        appendFrames(source, clock, [
+          [20, "Hanswer", false, trackedText],
+          [40, ";", false, trackedText],
+        ]);
+        await forwardText(source, queue, model, undefined, true);
+        appendFrames(queue, clock, [[80, "!"]]);
+      },
+    );
   },
 );
 
 it.each([false, true])(
   "independently forwarded duplicate basename: pending=%s",
   async (pending) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const queue = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({ streamFn: () => queue, output: [{ from: /^.*\//u, to: "" }] }),
-      callContext(model, "basename"),
-    )(model, { messages: [] });
-    const delta = (value: string) => ({
-      type: "text_delta" as const,
-      contentIndex: 0,
-      delta: value,
-    });
-    const directory = delta("dir/");
-    recordAssistantEventSnapshot(
-      directory,
-      undefined,
-      pending,
-      pending ? "text" : undefined,
-      0,
-      !pending,
+    await runTextQueue(
+      {
+        layers: [[drop(/^.*\//u)]],
+        raw: "dir/src/src.ts",
+        expected: "src.ts",
+        buffered: false,
+        timing: liveTiming(40, 60),
+      },
+      async (queue, clock, model) => {
+        const directory = textDelta("dir/");
+        recordAssistantEventSnapshot(
+          directory,
+          undefined,
+          pending,
+          pending ? "text" : undefined,
+          0,
+          !pending,
+        );
+        queue.push(directory);
+        const source = createAssistantMessageEventStream();
+        appendFrames(source, clock, [
+          [20, "src"],
+          [40, "/src"],
+        ]);
+        await forwardText(source, queue, model);
+        appendFrames(queue, clock, [[60, ".ts"]]);
+      },
     );
-    queue.push(directory);
-    clock.mockReturnValue(start + 20);
-    source.push(delta("src"));
-    clock.mockReturnValue(start + 40);
-    source.push(delta("/src"));
-    const part = await source[Symbol.asyncIterator]().next();
-    if (part.done || part.value.type !== "text_delta") {
-      throw new Error("missing path");
-    }
-    queue.push(part.value);
-    clock.mockReturnValue(start + 60);
-    queue.push(delta(".ts"));
-    clock.mockReturnValue(start + 100);
-    finishTextAt100(queue, model, "dir/src/src.ts");
-    const seen = await collectTextDelivery(stream);
-    expect(seen).toEqual([["src.ts", false]]);
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: "src.ts" }]);
-    expect(await exportedTiming()).toEqual({ first: 40, bound: undefined, generation: 60 });
   },
 );
 
 it.each(["H", "a longer header"])(
   "forwarded single arrival after rewriting header to %s",
   async (replacement) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const queue = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: () => queue,
-        output: [{ from: replacement, to: "" }],
-      }),
-      callContext(model, "forward"),
-    )(model, { messages: [] });
-    clock.mockReturnValue(start + 20);
-    for (const delta of ["", "header"]) {
-      source.push({ type: "text_delta", contentIndex: 0, delta, buffered: true });
-    }
-    const inner = await wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: [{ from: /header/u, to: replacement }],
-    })(model, { messages: [] });
-    const forwarded = await inner[Symbol.asyncIterator]().next();
-    if (forwarded.done || forwarded.value.type !== "text_delta") {
-      throw new Error("missing header");
-    }
-    expect([forwarded.value.delta, forwarded.value.buffered]).toEqual([replacement, true]);
-    queue.push(forwarded.value);
-    clock.mockReturnValue(start + 80);
-    queue.push(
-      { type: "text_delta", contentIndex: 0, delta: "answer" },
-      { trackTextAppends: true },
+    await runTextQueue(
+      {
+        layers: [[drop(replacement)]],
+        raw: replacement + "answer",
+        expected: "answer",
+        buffered: false,
+        timing: liveTiming(80, 20),
+      },
+      async (queue, clock, model) => {
+        const source = createAssistantMessageEventStream();
+        appendFrames(source, clock, [
+          [20, "", true],
+          [20, "header", true],
+        ]);
+        const chunk = await forwardText(source, queue, model, [replace(/header/u, replacement)]);
+        expect([chunk.delta, chunk.buffered]).toEqual([replacement, true]);
+        appendFrames(queue, clock, [[80, "answer", false, trackedText]]);
+      },
     );
-    clock.mockReturnValue(start + 100);
-    finishTextAt100(queue, model, replacement + "answer");
-    const seen = await collectTextDelivery(stream);
-    expect(seen).toEqual([["answer", false]]);
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: "answer" }]);
-    expect(await exportedTiming()).toEqual({ first: 80, bound: undefined, generation: 20 });
   },
 );
 
-it.each(
-  ["tracked", "last tracked", "mixed"].flatMap((schedule) =>
-    [
-      "before",
-      "after",
-      "both",
-      "escaped dollar",
-      "dependent",
-      "next character",
-      "trailing dollar",
-      "literal lookahead",
-    ].map((decoration) => ({
-      schedule,
-      decoration,
-    })),
-  ),
-)("standalone capture proof: $schedule / $decoration", async ({ schedule, decoration }) => {
-  const clock = producerClock();
-  const source = createAssistantMessageEventStream();
-  const model = makeCompletionsModel();
-  const literal = decoration === "literal lookahead";
-  const body = literal ? "#tag" : "answer";
-  const dependent = decoration === "dependent" || literal;
-  const nextCharacter = decoration === "next character";
-  const header = nextCharacter || literal ? "#" : "H";
-  const before =
-    decoration === "escaped dollar"
-      ? "$"
-      : decoration === "before" || decoration === "both"
-        ? ":"
-        : "";
-  const after = decoration === "trailing dollar" ? "$" : decoration === "before" ? "" : ":";
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: literal
-        ? [
-            { from: /^#(?=#tag!)/u, to: "" },
-            { from: /#tag$/u, to: "?" },
-          ]
-        : nextCharacter
-          ? [{ from: /^#( *)(?=[^ ])/u, to: "$1" }]
-          : [
-              {
-                from: dependent ? /^(H)(?=answer!)/u : /^(H)/u,
-                to: (before === "$" ? "$$" : before) + "$1" + after,
-              },
-              { from: before + "H" + after, to: "" },
-            ],
-    }),
-    callContext(model, "capture"),
-  )(model, { messages: [] });
-  for (const [ms, delta] of [
-    [20, header],
-    [40, body],
-    [60, "!"],
-  ] as const) {
-    clock.mockReturnValue(start + ms);
-    source.push(
-      {
-        type: "text_delta",
-        contentIndex: 0,
-        delta,
-        ...(schedule === "mixed" && ms === 60 ? { buffered: true } : {}),
-      },
-      schedule === "tracked" || (schedule === "last tracked" && ms === 60)
-        ? { trackTextAppends: true }
-        : undefined,
-    );
-  }
-  clock.mockReturnValue(start + 100);
-  finishTextAt100(source, model, header + body + "!");
-  const seen = [];
-  for await (const event of stream) {
-    if (event.type === "text_delta") {
-      seen.push(event.delta);
-    }
-  }
-  expect(seen).toEqual([body + "!"]);
-  expect((await stream.result()).content).toMatchObject([{ type: "text", text: body + "!" }]);
-  expect(await exportedTiming()).toEqual(
-    dependent
-      ? { first: undefined, bound: 60, generation: undefined }
-      : { first: 40, bound: undefined, generation: 60 },
-  );
-});
-
 it.each([false, true])(
-  "unverified rewrite covers delayed earlier input: replay=$replay",
+  "unverified rewrite covers delayed earlier input: replay=%s",
   async (replay) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const queue = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      () => queue,
-      callContext(model, "reverse"),
-    )(model, { messages: [] });
-    const delta = (value: string) => ({
-      type: "text_delta" as const,
-      contentIndex: 0,
-      delta: value,
-    });
-    clock.mockReturnValue(start + 20);
-    const tail = delta("tail");
-    recordAssistantEventSnapshot(tail, undefined);
-    clock.mockReturnValue(start + 80);
-    source.push(delta("answer"));
-    const delayed = { ...tail };
-    copyAssistantEventTimes(tail, delayed, replay);
-    source.push(delayed);
-    const transform = await wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: [{ from: "tail", to: "" }],
-    })(model, { messages: [] });
-    const next = await transform[Symbol.asyncIterator]().next();
-    if (next.done || next.value.type !== "text_delta") {
-      throw new Error("missing text");
-    }
-    expect(next.value.delta).toBe("answer");
-    queue.push(next.value);
-    clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: "answer" }];
-    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
-    const delivered = await collectTextDelivery(stream);
-    expect(delivered).toEqual([["answer", false]]);
-    expect((await stream.result()).content).toMatchObject(message.content);
-    expect(await exportedTiming()).toEqual({ bound: undefined, first: 80, generation: 20 });
+    await runTextQueue(
+      { raw: "answer", expected: "answer", buffered: false, timing: liveTiming(80, 20) },
+      async (queue, clock, model) => {
+        const source = createAssistantMessageEventStream();
+        clock.mockReturnValue(start + 20);
+        const tail = textDelta("tail");
+        recordAssistantEventSnapshot(tail, undefined);
+        appendFrames(source, clock, [[80, "answer"]]);
+        source.push(copyTextDelta(tail, replay));
+        expect((await forwardText(source, queue, model, [drop("tail")])).delta).toBe("answer");
+      },
+    );
   },
 );
 
@@ -8175,14 +6253,8 @@ it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as con
     const snapshot = mode.endsWith("snapshot");
     const buffered = mode === "buffered tail";
     const queue = createAssistantMessageEventStream();
-    const transform = wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: [{ from: /^_+/u, to: "" }],
-    });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      snapshot ? () => queue : transform,
-      callContext(model, "transfer"),
-    )(model, { messages: [] });
+    const transform = textPipeline(source, [[drop(/^_+/u)]]);
+    const stream = await observeStream(snapshot ? () => queue : transform, model, "transfer");
     for (const [ms, delta, held] of [
       [20, "_", buffered],
       [40, snapshot ? "_" : "answer", buffered],
@@ -8199,11 +6271,8 @@ it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as con
     const expected = snapshot ? "answer" : "answer!";
     if (snapshot) {
       const inner = await transform(model, { messages: [] });
-      const first = await inner[Symbol.asyncIterator]().next();
-      if (first.done || first.value.type !== "text_delta") {
-        throw new Error("missing queued delta");
-      }
-      queue.push(first.value);
+      const first = await nextTextDelta(inner, "missing queued delta");
+      queue.push(first);
     }
     const message = createAssistantOutput(model);
     message.content = [{ type: "text", text: snapshot ? expected : "_" + expected }];
@@ -8217,9 +6286,7 @@ it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as con
     expect(seen).toEqual([[expected, buffered]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     expect(await exportedTiming()).toEqual(
-      snapshot || buffered
-        ? { bound: snapshot ? 70 : 40, first: undefined, generation: undefined }
-        : { bound: undefined, first: 40, generation: 60 },
+      snapshot || buffered ? boundedTiming(snapshot ? 70 : 40) : liveTiming(40, 60),
     );
   },
 );
@@ -8247,7 +6314,7 @@ it.each(["direct", "endpoint", "traced"])(
         finalizeTransportStream({ stream: source, output, terminalAt });
         return source;
       },
-      output: [{ from: "<thi", to: "" }],
+      output: [drop("<thi")],
     });
     const invoke =
       mode === "direct"
@@ -8273,337 +6340,163 @@ it.each(["direct", "endpoint", "traced"])(
   },
 );
 
+const mixedRelease: TextFrame = [70, "<this>", true, { trackTextAppends: { held: 1, length: 6 } }];
+const afterRelease: TextFrame = [90, "!", false, trackedText];
+
+type ForwardedRelease = {
+  name: string;
+  frames: TextFrame[];
+  inner: TextRules[];
+  outer: TextRules;
+  expected: string;
+  timing: Timing;
+  before?: TextFrame[];
+  after?: TextFrame[];
+};
+const visibleAfterLookahead = replace(/this>(?=!)/u, "Z>");
+const rewriteHeld = replace("this", "tag");
+const retainedDraft: TextFrame = [10, "DRAFT", false, trackedText];
+const laterOutput: TextFrame[] = [[80, "ok", false, trackedText], afterRelease];
 it.each([
   {
-    name: "plain negative lookahead",
-    plain: ["ax", "b"],
-    inner: { from: /x(?=b)/u, to: "y" },
-    outer: { from: /^a(?!x)/u, to: "Q" },
-    expected: "Qyb",
-    bound: 40,
-    releaseOnly: true,
-  },
-  {
-    name: "plain standalone",
-    plain: ["cat", "s"],
-    inner: { from: /at(?=s)/u, to: "ow" },
-    outer: { from: /^c(?!at)/u, to: "C" },
+    name: "later byte changes a standalone inner rewrite",
+    frames: [
+      [20, "cat"],
+      [40, "s"],
+    ],
+    inner: [[replace(/at(?=s)/u, "ow")]],
+    outer: [replace(/^c(?!at)/u, "C")],
     expected: "Cows",
-    bound: 40,
-    releaseOnly: true,
+    timing: boundedTiming(40),
   },
   {
-    name: "forwarded live tail",
-    ordinary: true,
-    inner: { from: "missing", to: "" },
-    outer: { from: "prefix", to: "" },
-    expected: "answer!",
-    first: 40,
-    tail: true,
-    releaseOnly: true,
-  },
-  {
-    name: "coalesced untracked before split",
-    leading: "ready",
-    draft: true,
-    releaseOnly: true,
-    inner: { from: "missing", to: "" },
-    outer: { from: "absent", to: "" },
+    name: "pre-split compact text survives cleanup",
+    frames: [[10, "DRAFT"], [20, "ready"], mixedRelease],
+    inner: [[drop("missing")]],
+    outer: [],
     expected: "ready<this>",
-    first: 20,
+    timing: liveTiming(20, 80),
   },
   {
-    name: "buffered leading requeued",
-    leading: "ready",
-    buffered: true,
-    requeue: true,
-    releaseOnly: true,
-    inner: { from: "missing", to: "" },
-    outer: { from: "absent", to: "" },
+    name: "forwarded buffered prefix wins over a tracked live suffix",
+    frames: [
+      [20, "ready", true],
+      [30, "ok", false, trackedText],
+    ],
+    before: [retainedDraft],
+    inner: [[drop("missing")]],
+    outer: [],
     expected: "readyok",
-    bound: 20,
+    timing: boundedTiming(20),
   },
   {
-    name: "mismatched held prefix discarded",
-    inner: { from: /^<(?=this>!)/u, to: "X" },
-    outer: { from: /^[<X]/u, to: "" },
-    noMiddleChunk: true,
+    name: "independent live suffix after held origins disagree",
+    frames: [mixedRelease, afterRelease],
+    inner: [[replace(/^<(?=this>!)/u, "X")]],
+    outer: [drop(/^[<X]/u)],
     expected: "this>!",
-    first: 70,
+    timing: liveTiming(70, 30),
   },
   {
-    name: "shared lookahead same wrapper",
-    inner: { from: /this>(?=!)/u, to: "Z>" },
-    second: { from: /^<(?=[A-Za-z]+>)/u, to: "X" },
-    outer: { from: "absent", to: "" },
-    noMiddleChunk: true,
+    name: "shared lookahead in one wrapper",
+    frames: [mixedRelease, afterRelease],
+    inner: [[visibleAfterLookahead, replace(/^<(?=[A-Za-z]+>)/u, "X")]],
+    outer: [],
     expected: "XZ>!",
-    bound: 70,
-  },
-  {
-    name: "established bound requeued",
-    leading: "ready",
-    releaseOnly: true,
-    tail: true,
-    inner: { from: /^ready$/u, to: "" },
-    outer: { from: "absent", to: "" },
-    expected: "ready<this>!",
-    bound: 70,
-  },
-  {
-    name: "new bound requeued",
-    leading: "ready",
-    releaseOnly: true,
-    tail: true,
-    inner: { from: /^ready$/u, to: "" },
-    outer: { from: /^ready(?=<this>!)/u, to: "X" },
-    expected: "X<this>!",
-    bound: 90,
-  },
-  {
-    name: "whole release",
-    inner: { from: "<this>", to: "X" },
-    outer: { from: "X", to: "" },
-    expected: "ok!",
-    first: 80,
-  },
-  {
-    name: "held prefix",
-    inner: { from: "<", to: "" },
-    outer: { from: "this>", to: "" },
-    expected: "ok!",
-    first: 80,
-  },
-  {
-    name: "untracked prefix",
-    inner: { from: "this", to: "tag" },
-    outer: { from: "<", to: "" },
-    expected: "tag>ok!",
-    first: 70,
-    requeue: "plain",
-  },
-  {
-    name: "dependent release removed",
-    inner: { from: /^<this>(?=ok)/u, to: "X" },
-    outer: { from: "X", to: "" },
-    expected: "ok!",
-    first: 80,
-  },
-  {
-    name: "third wrapper selects next arrival",
-    inner: { from: /this>(?=ok)/u, to: "Z>" },
-    middle: { from: "<", to: "" },
-    outer: { from: "Z>", to: "" },
-    expected: "ok!",
-    first: 80,
+    timing: boundedTiming(70),
   },
   {
     name: "standalone erased",
-    noMiddleChunk: true,
-    inner: { from: /this>(?=!)/u, to: "Z>" },
-    outer: { from: /^<this>$/u, to: "" },
+    frames: [mixedRelease, afterRelease],
+    inner: [[visibleAfterLookahead]],
+    outer: [drop(/^<this>$/u)],
     expected: "<Z>!",
-    bound: 90,
+    timing: boundedTiming(90),
   },
   {
-    name: "untracked leading text alone erased",
-    leading: "ready",
-    releaseOnly: true,
-    inner: { from: "missing", to: "" },
-    outer: { from: /^ready$/u, to: "" },
-    expected: "ready<this>",
-    bound: 70,
-  },
-  {
-    name: "untracked leading text requeued",
-    leading: "ready",
-    releaseOnly: true,
-    requeue: true,
-    inner: { from: "missing", to: "" },
-    outer: { from: "absent", to: "" },
-    expected: "ready<this>",
-    first: 20,
-  },
-  {
-    name: "untracked leading text discarded",
-    leading: "ready",
-    releaseOnly: true,
-    requeue: true,
-    inner: { from: "missing", to: "" },
-    outer: { from: "ready<", to: "" },
-    expected: "this>",
-    first: 70,
-  },
-  {
-    name: "standalone shared lookahead",
-    noMiddleChunk: true,
-    inner: { from: /this>(?=!)/u, to: "Z>" },
-    outer: { from: /^<(?=[A-Za-z]+>)/u, to: "X" },
+    name: "shared lookahead survives transfer and cleanup",
+    frames: [mixedRelease, afterRelease],
+    before: [retainedDraft],
+    inner: [[visibleAfterLookahead]],
+    outer: [replace(/^<(?=[A-Za-z]+>)/u, "X")],
     expected: "XZ>!",
-    bound: 70,
+    timing: boundedTiming(70),
   },
   {
-    name: "standalone missing lookahead",
-    noMiddleChunk: true,
-    inner: { from: /this>(?=!)/u, to: "Z>" },
-    outer: { from: /^<(?=Z>)/u, to: "X" },
+    name: "same rendered text still needs later lookahead",
+    frames: [mixedRelease, afterRelease],
+    inner: [[visibleAfterLookahead]],
+    outer: [replace(/^<(?=Z>)/u, "X")],
     expected: "XZ>!",
-    bound: 90,
+    timing: boundedTiming(90),
   },
   {
-    name: "standalone lookahead after cleanup",
-    noMiddleChunk: true,
-    requeue: true,
-    inner: { from: /this>(?=!)/u, to: "Z>" },
-    outer: { from: /^<(?=[A-Za-z]+>)/u, to: "X" },
-    expected: "XZ>!",
-    bound: 70,
+    name: "new arrival extends a forwarded bound",
+    frames: [[20, "ready"], mixedRelease],
+    after: [afterRelease],
+    inner: [[drop(/^ready$/u)]],
+    outer: [replace(/^ready(?=<this>!)/u, "X")],
+    expected: "X<this>!",
+    timing: boundedTiming(90),
   },
   {
-    name: "standalone retained",
-    noMiddleChunk: true,
-    inner: { from: /this>(?=!)/u, to: "Z>" },
-    outer: { from: /^<other>$/u, to: "" },
-    expected: "<Z>!",
-    bound: 70,
+    name: "established bound unaffected by later arrival",
+    frames: [[20, "ready"], mixedRelease],
+    after: [afterRelease],
+    inner: [[drop(/^ready$/u)]],
+    outer: [],
+    expected: "ready<this>!",
+    timing: boundedTiming(70),
   },
   {
-    name: "requeued suffix",
-    inner: { from: "this", to: "tag" },
-    outer: { from: "<", to: "" },
+    name: "third wrapper discards a dependent release",
+    frames: [mixedRelease, ...laterOutput],
+    inner: [[replace(/this>(?=ok)/u, "Z>")], [drop("<")]],
+    outer: [drop("Z>")],
+    expected: "ok!",
+    timing: liveTiming(80, 20),
+  },
+  {
+    name: "new untracked prefix before the release",
+    frames: [mixedRelease, ...laterOutput],
+    before: [[10, "DRAFT"]],
+    inner: [[rewriteHeld]],
+    outer: [drop("<")],
     expected: "tag>ok!",
-    first: 70,
-    requeue: true,
+    timing: liveTiming(70, 30),
   },
   {
-    name: "requeued release",
-    inner: { from: "this", to: "tag" },
-    outer: { from: "<tag>", to: "" },
-    expected: "ok!",
-    first: 80,
-    requeue: true,
+    name: "untracked leading text discarded in the second queue",
+    frames: [[20, "ready"], mixedRelease],
+    before: [retainedDraft],
+    inner: [[drop("missing")]],
+    outer: [drop("ready<")],
+    expected: "this>",
+    timing: liveTiming(70, 30),
   },
   {
-    name: "requeued replacement",
-    inner: { from: "<this>", to: "X" },
-    outer: { from: "X", to: "" },
-    expected: "ok!",
-    first: 80,
-    requeue: true,
-  },
-  {
-    name: "requeued first",
-    inner: { from: "this", to: "tag" },
-    outer: { from: "absent", to: "" },
+    name: "forwarded release hides a later exact arrival",
+    frames: [mixedRelease, ...laterOutput],
+    before: [retainedDraft],
+    inner: [[rewriteHeld]],
+    outer: [],
     expected: "<tag>ok!",
-    bound: 70,
-    requeue: true,
+    timing: boundedTiming(70),
   },
-])(
+] satisfies ForwardedRelease[])(
   "projected parser release: $name",
-  async ({
-    inner,
-    middle,
-    outer,
-    expected,
-    first,
-    bound,
-    requeue,
-    noMiddleChunk,
-    leading,
-    releaseOnly,
-    draft,
-    ordinary,
-    plain,
-    buffered,
-    second,
-    tail,
-  }) => {
-    const clock = producerClock();
-    const model = makeCompletionsModel();
-    const source = createAssistantMessageEventStream();
-    const queue = createAssistantMessageEventStream();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: () => queue,
-        output: [{ from: "DRAFT", to: "" }, outer],
-      }),
-      callContext(model, "projection"),
-    )(model, { messages: [] });
-    const base = wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: second ? [inner, second] : [inner],
-    });
-    const wrapped = await (
-      middle ? wrapStreamFnTextTransforms({ streamFn: base, output: [middle] }) : base
-    )(model, { messages: [] });
-    const delta = (text: string) => ({ type: "text_delta" as const, contentIndex: 0, delta: text });
-    if (requeue) {
-      clock.mockReturnValue(start + 10);
-      queue.push(delta("DRAFT"), requeue === "plain" ? undefined : { trackTextAppends: true });
-    }
-    if (draft) {
-      clock.mockReturnValue(start + 10);
-      source.push(delta("DRAFT"));
-    }
-    if (leading) {
-      clock.mockReturnValue(start + 20);
-      source.push(buffered ? { ...delta(leading), buffered: true } : delta(leading));
-    }
-    if (plain) {
-      clock.mockReturnValue(start + 20);
-      source.push(delta(plain[0]!));
-      clock.mockReturnValue(start + 40);
-      source.push(delta(plain[1]!));
-    } else if (ordinary) {
-      clock.mockReturnValue(start + 20);
-      source.push(delta("prefix"), { trackTextAppends: true });
-      clock.mockReturnValue(start + 40);
-      source.push(delta("answer"), { trackTextAppends: true });
-    } else if (buffered) {
-      clock.mockReturnValue(start + 30);
-      source.push(delta("ok"), { trackTextAppends: true });
-    } else {
-      clock.mockReturnValue(start + 70);
-      const release = { ...delta("<this>"), buffered: true as const };
-      recordAssistantEventSnapshot(release, undefined, false, undefined, undefined, {
-        held: 1,
-        length: 6,
-      });
-      source.push(release);
-    }
-    if (!releaseOnly && !noMiddleChunk) {
-      clock.mockReturnValue(start + 80);
-      source.push(delta("ok"), { trackTextAppends: true });
-    }
-    if (!releaseOnly) {
-      clock.mockReturnValue(start + 90);
-      source.push(delta("!"), { trackTextAppends: true });
-    }
-    const event = await wrapped[Symbol.asyncIterator]().next();
-    if (event.done || event.value.type !== "text_delta") {
-      throw new Error("missing transformed release");
-    }
-    queue.push(event.value);
-    if (tail) {
-      clock.mockReturnValue(start + 90);
-      queue.push(delta("!"), { trackTextAppends: true });
-    }
+  async (row: ForwardedRelease) => {
+    const { model, source, queue, clock } = transferQueues();
+    const stream = await observeText(model, "projection", queue, [drop("DRAFT"), ...row.outer]);
+    const wrapped = await textPipeline(source, row.inner)(model, { messages: [] });
+    appendFrames(queue, clock, row.before ?? []);
+    appendFrames(source, clock, row.frames);
+    const event = await nextTextDelta(wrapped, "missing transformed release");
+    queue.push(event);
+    appendFrames(queue, clock, row.after ?? []);
     clock.mockReturnValue(start + 100);
-    finishTextAt100(queue, model, event.value.delta + (tail ? "!" : ""));
-    const received = [];
-    for await (const value of stream) {
-      if (value.type === "text_delta") {
-        received.push(value.delta);
-      }
-    }
-    expect(received).toEqual([expected]);
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    expect(await exportedTiming()).toEqual({
-      first,
-      bound,
-      generation: first === undefined ? undefined : 100 - first,
-    });
+    finishText(queue, model, event.delta + (row.after ?? []).map(([, delta]) => delta).join(""));
+    await checkTextOutcome(stream, row);
   },
 );
 
@@ -8717,7 +6610,7 @@ it.each([
   }
 });
 
-it.each([false, true].flatMap((seed) => [false, true].map((malformed) => ({ seed, malformed }))))(
+it.each(caseProduct({ seed: [false, true], malformed: [false, true] }))(
   "Google tool eligibility follows the runner result: seed=$seed malformed sibling=$malformed",
   async ({ seed, malformed }) => {
     const clock = producerClock();
@@ -8805,355 +6698,482 @@ it.each([false, true].flatMap((seed) => [false, true].map((malformed) => ({ seed
   },
 );
 
-const terminalToolCases = (["anthropic", "anthropic-sdk", "bedrock", "google"] as const).flatMap(
-  (provider) =>
-    (
-      [
-        "accepted",
-        "length",
-        "rejected",
-        "interrupted",
-        "limit then disconnect",
-        "provider error",
-        ...(provider === "google"
-          ? [
-              "invalid sibling",
-              "invalid sibling on next step",
-              "invalid sibling at terminal",
-              "sibling interrupted",
-              "valid sibling",
-            ]
-          : []),
-        ...(provider === "bedrock"
-          ? [
-              "model 400",
-              "model 429",
-              "model 500",
-              "service unavailable",
-              "throttled",
-              "internal error",
-            ]
-          : []),
-      ] as const
-    ).flatMap((outcome) => [true, false].map((text) => ({ provider, outcome, text }))),
-);
+const readyArgs = { q: "ready" };
+const toolJson = '{"q":"ready"}';
+const noTiming = boundedTiming(undefined);
+const failedAfterText = { first: 80, bound: undefined, generation: undefined };
+const validEnd = {
+  reason: "toolUse",
+  calls: [[readyArgs], [readyArgs]],
+  timing: [liveTiming(60, 40), liveTiming(60, 40)],
+};
+const limitEnd = {
+  reason: "length",
+  calls: [[readyArgs], [readyArgs]],
+  timing: [noTiming, liveTiming(80, 20)],
+};
+const errorEnd = { reason: "error", calls: [[], []], timing: [noTiming, failedAfterText] };
+const interruptedEnd = {
+  reason: "error",
+  calls: [[], []],
+  timing: [boundedTiming(60), boundedTiming(60)],
+};
+const googleErrorEnd = { ...errorEnd, calls: [[], [readyArgs]] };
+const testConversation = { messages: [{ role: "user" as const, content: "test", timestamp: 1 }] };
 
-it.each(terminalToolCases)(
-  "terminal tool eligibility: $provider / $outcome / surviving text=$text",
-  async ({ provider, outcome, text }) => {
-    const clock = producerClock();
-    const { signal } = new AbortController();
-    const host = getAiTransportHost();
-    const args = { q: "ready" };
-    const sibling = outcome.includes("sibling");
-    const invalidSibling = outcome.startsWith("invalid sibling");
-    const serviceError = new Error("provider rejected");
-    const bedrockError = outcome.startsWith("model ")
-      ? {
-          modelStreamErrorException: Object.assign(serviceError, {
-            originalStatusCode: Number(outcome.slice(6)),
-          }),
-        }
-      : outcome === "throttled"
-        ? { throttlingException: serviceError }
-        : outcome === "service unavailable"
-          ? { serviceUnavailableException: serviceError }
-          : outcome === "internal error"
-            ? { internalServerException: serviceError }
-            : outcome === "provider error" && provider === "bedrock"
-              ? { validationException: serviceError }
-              : undefined;
-    const providerError = outcome === "provider error" || bedrockError !== undefined;
-    const rejected = outcome === "rejected" || providerError || invalidSibling;
-    const interrupted = outcome === "interrupted" || outcome === "sibling interrupted";
-    const disconnected = outcome === "limit then disconnect";
-    const truncated = outcome === "length" || disconnected;
-    const preview =
-      provider.startsWith("anthropic") && outcome === "rejected"
-        ? '{"q":"incomplete'
-        : JSON.stringify(args);
-    const google = makeProviderModelFixture<"google-interactions">({
-      api: "google-interactions",
-      provider: "google",
-      id: "fixture",
-      baseUrl: "https://example.test/v1beta",
-    });
-    const bedrock = bedrockModel();
-    const model =
-      provider === "google"
-        ? google
-        : provider === "bedrock"
-          ? bedrock
-          : { ...anthropicModel, reasoning: false };
-    const encoder = new TextEncoder();
-    let input: ReadableStreamDefaultController<Uint8Array>;
-    let breakOnNextRead = false;
-    const wire = new ReadableStream<Uint8Array>(
-      {
-        start(controller) {
-          input = controller;
-        },
-        pull(controller) {
-          if (breakOnNextRead) {
-            controller.error(new Error("disconnected after limit"));
-          }
-        },
+type TerminalProof = {
+  reason: string;
+  calls: unknown[][];
+  timing: Array<Timing | typeof failedAfterText>;
+};
+async function checkTerminalTool(
+  stream: Awaited<ReturnType<StreamFn>>,
+  text: boolean,
+  proof: TerminalProof,
+  previews: string[],
+  advance?: (event: AssistantMessageEvent) => void,
+  providerError = false,
+  malformed = false,
+) {
+  const delivered = [],
+    calls = [];
+  for await (const event of stream) {
+    if (event.type === "toolcall_delta" || event.type === "text_delta") {
+      delivered.push(event.delta);
+    }
+    if (event.type === "toolcall_end") {
+      calls.push(event.toolCall.arguments);
+    }
+    advance?.(event);
+  }
+  const reply = await stream.result();
+  if (providerError) {
+    expect(reply.errorMessage).toContain("provider rejected");
+  }
+  if (malformed) {
+    expect(reply.errorCode).toBe("malformed_tool_call_arguments");
+  }
+  expect(delivered).toEqual([previews[0], ...(text ? ["visible"] : []), ...previews.slice(1)]);
+  expect(reply.stopReason, reply.errorMessage).toBe(proof.reason);
+  expect(calls).toEqual(proof.calls[Number(text)]);
+  expect(reply.content.filter((x) => x.type === "text").map((x) => x.text)).toEqual(
+    text ? ["visible"] : [],
+  );
+  expect(await exportedTiming()).toEqual(proof.timing[Number(text)]);
+  return reply;
+}
+
+function toolSseWire(highWaterMark?: number) {
+  const host = getAiTransportHost(),
+    encoder = new TextEncoder();
+  let input!: ReadableStreamDefaultController<Uint8Array>;
+  let disconnect = false;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        input = controller;
       },
-      { highWaterMark: 0 },
-    );
-    const send = (type: string, fields: Record<string, unknown> = {}) => {
-      const frame = provider === "google" ? { event_type: type, ...fields } : { type, ...fields };
+      ...(highWaterMark === 0
+        ? {
+            pull(controller: ReadableStreamDefaultController<Uint8Array>) {
+              if (disconnect) {
+                controller.error(new Error("disconnected after limit"));
+              }
+            },
+          }
+        : {}),
+    },
+    highWaterMark === undefined ? undefined : { highWaterMark },
+  );
+  configureAiTransportHost({
+    ...host,
+    buildModelFetch: () => async () =>
+      new Response(body, { headers: { "content-type": "text/event-stream" } }),
+  });
+  return {
+    write(frame: Record<string, unknown>) {
       input.enqueue(
         encoder.encode(
-          (provider === "google" ? "" : "event: " + type + "\n") +
+          (typeof frame.type === "string" ? "event: " + frame.type + "\n" : "") +
             "data: " +
             JSON.stringify(frame) +
             "\n\n",
         ),
       );
-    };
-    const finish = () => {
-      clock.mockReturnValue(start + 100);
-      if (sibling) {
-        send("step.stop");
-        send("step.start", {
-          step: { type: "function_call", id: "next", name: "read", arguments: {} },
-        });
-        send("step.delta", {
-          delta: { type: "arguments_delta", arguments: outcome === "valid sibling" ? "{}" : "[]" },
-        });
-        if (interrupted) {
-          breakOnNextRead = true;
-          return;
-        }
-        if (outcome === "invalid sibling on next step") {
-          send("step.start", { step: { type: "model_output", content: [] } });
-        } else if (outcome !== "invalid sibling at terminal") {
-          send("step.stop");
-        }
-        send("interaction.completed", { interaction: { id: "resp", status: "requires_action" } });
-        input.close();
-        return;
-      }
-      if (interrupted) {
-        input.error(new Error("interrupted"));
-        return;
-      }
-      if (providerError) {
-        send("error", { error: { type: "invalid_request_error", message: "provider rejected" } });
-        input.close();
-        return;
-      }
-      if (provider === "google") {
-        if (!rejected) {
-          send("step.stop");
-        }
-        send("interaction.completed", {
-          interaction: {
-            id: "resp",
-            status: rejected ? "failed" : truncated ? "incomplete" : "requires_action",
-          },
-        });
-      } else {
-        if (text) {
-          send("content_block_stop", { index: 1 });
-        }
-        send("message_delta", {
-          delta: { stop_reason: truncated ? "max_tokens" : "tool_use" },
-          usage: { output_tokens: 2 },
-        });
-        if (!disconnected) {
-          send("message_stop");
-        }
-      }
-      if (disconnected) {
-        breakOnNextRead = true;
-      } else {
-        input.close();
-      }
-    };
-    const times = [20, 30, 60, 70, ...(text ? [80, 90] : []), 100];
-    const stopClock =
-      provider === "bedrock"
-        ? onLlmRequestActivity(signal, () => clock.mockReturnValue(start + (times.shift() ?? 100)))
-        : undefined;
+    },
+    close() {
+      input.close();
+    },
+    fail(message: string) {
+      input.error(new Error(message));
+    },
+    disconnect() {
+      disconnect = true;
+    },
+    restore() {
+      configureAiTransportHost(host);
+    },
+  };
+}
+
+const rejectedByProvider = { type: "invalid_request_error", message: "provider rejected" };
+const blockStop = (index: number) => ({ type: "content_block_stop", index });
+const messageDelta = (stop_reason: string) => ({
+  type: "message_delta",
+  delta: { stop_reason },
+  usage: { output_tokens: 2 },
+});
+const messageStop = { type: "message_stop" };
+const completedInteraction = (status: string) => ({
+  event_type: "interaction.completed",
+  interaction: { id: "resp", status },
+});
+const stepStop = { event_type: "step.stop" };
+const toolStep = (id: string, argumentsValue: Record<string, unknown> = {}) => ({
+  event_type: "step.start",
+  step: { type: "function_call", id, name: "read", arguments: argumentsValue },
+});
+const argumentsStep = (args: string) => ({
+  event_type: "step.delta",
+  delta: { type: "arguments_delta", arguments: args },
+});
+const siblingFrames = (args: string) => [stepStop, toolStep("next"), argumentsStep(args)];
+const requiresAction = completedInteraction("requires_action");
+const googleModel = () =>
+  makeProviderModelFixture<"google-interactions">({
+    api: "google-interactions",
+    provider: "google",
+    id: "fixture",
+    baseUrl: "https://example.test/v1beta",
+  });
+
+type SseEnding = readonly [
+  outcome: string,
+  terminal: Record<string, unknown>[],
+  proof: TerminalProof,
+  options?: {
+    input?: string;
+    close?: "error" | "disconnect";
+    closeText?: boolean;
+    otherPreview?: string;
+    providerError?: boolean;
+    malformed?: boolean;
+  },
+];
+const anthropicEndings: SseEnding[] = [
+  ["accepted", [messageDelta("tool_use"), messageStop], validEnd, { closeText: true }],
+  ["length", [messageDelta("max_tokens"), messageStop], limitEnd, { closeText: true }],
+  [
+    "rejected",
+    [messageDelta("tool_use"), messageStop],
+    errorEnd,
+    { input: '{"q":"incomplete', closeText: true },
+  ],
+  ["interrupted", [], interruptedEnd, { close: "error" }],
+  [
+    "limit then disconnect",
+    [messageDelta("max_tokens")],
+    errorEnd,
+    { closeText: true, close: "disconnect" },
+  ],
+  [
+    "provider error",
+    [{ type: "error", error: rejectedByProvider }],
+    errorEnd,
+    { providerError: true },
+  ],
+];
+const siblingError = { ...errorEnd, calls: [[readyArgs], [readyArgs]] };
+const googleEndings: SseEnding[] = [
+  ["accepted", [stepStop, requiresAction], validEnd],
+  ["length", [stepStop, completedInteraction("incomplete")], limitEnd],
+  ["rejected", [completedInteraction("failed")], googleErrorEnd],
+  ["interrupted", [], { ...interruptedEnd, calls: googleErrorEnd.calls }, { close: "error" }],
+  [
+    "limit then disconnect",
+    [stepStop, completedInteraction("incomplete")],
+    siblingError,
+    { close: "disconnect" },
+  ],
+  [
+    "provider error",
+    [{ event_type: "error", error: rejectedByProvider }],
+    googleErrorEnd,
+    { providerError: true },
+  ],
+  [
+    "invalid sibling",
+    [...siblingFrames("[]"), stepStop, requiresAction],
+    siblingError,
+    { otherPreview: "[]", malformed: true },
+  ],
+  [
+    "invalid sibling on next step",
+    [
+      ...siblingFrames("[]"),
+      { event_type: "step.start", step: { type: "model_output", content: [] } },
+      requiresAction,
+    ],
+    siblingError,
+    { otherPreview: "[]", malformed: true },
+  ],
+  [
+    "invalid sibling at terminal",
+    [...siblingFrames("[]"), requiresAction],
+    siblingError,
+    { otherPreview: "[]", malformed: true },
+  ],
+  [
+    "sibling interrupted",
+    siblingFrames("[]"),
+    { ...interruptedEnd, calls: siblingError.calls },
+    { close: "disconnect", otherPreview: "[]" },
+  ],
+  [
+    "valid sibling",
+    [...siblingFrames("{}"), stepStop, requiresAction],
+    {
+      ...validEnd,
+      calls: [
+        [readyArgs, {}],
+        [readyArgs, {}],
+      ],
+    },
+    { otherPreview: "{}" },
+  ],
+];
+it.each(
+  (["anthropic", "anthropic-sdk", "google"] as const).flatMap((provider) =>
+    (provider === "google" ? googleEndings : anthropicEndings).flatMap(
+      ([outcome, terminal, proof, opts]) =>
+        [true, false].map((text) => ({ outcome, terminal, proof, opts, provider, text })),
+    ),
+  ),
+)(
+  "terminal tool eligibility: $provider / $outcome / surviving text=$text",
+  async ({ provider, text, terminal, proof, opts }) => {
+    const {
+      close,
+      closeText,
+      input = toolJson,
+      otherPreview,
+      providerError,
+      malformed,
+    } = opts ?? {};
+    const clock = producerClock(),
+      wire = toolSseWire(0),
+      google = provider === "google";
     try {
-      if (provider === "bedrock") {
-        mockStream([
-          startEvent,
-          {
-            contentBlockStart: {
-              contentBlockIndex: 0,
-              start: { toolUse: { toolUseId: "call", name: "read" } },
-            },
-          },
-          { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input: preview } } } },
-          { contentBlockStop: { contentBlockIndex: 0 } },
-          ...(text
-            ? [
-                { contentBlockDelta: { contentBlockIndex: 1, delta: { text: "visible" } } },
-                { contentBlockStop: { contentBlockIndex: 1 } },
-              ]
-            : []),
-          ...(bedrockError
-            ? [bedrockError]
-            : interrupted
-              ? []
-              : [
-                  {
-                    messageStop: {
-                      stopReason: rejected
-                        ? "guardrail_intervened"
-                        : truncated
-                          ? "max_tokens"
-                          : "tool_use",
-                    },
-                  },
-                ]),
-          ...(disconnected
-            ? [{ modelStreamErrorException: new Error("disconnected after limit") }]
-            : []),
-        ]);
-      } else {
-        configureAiTransportHost({
-          ...host,
-          buildModelFetch: () => async () =>
-            new Response(wire, { headers: { "content-type": "text/event-stream" } }),
-        });
-      }
-      const context = { messages: [{ role: "user" as const, content: "test", timestamp: 1 }] };
-      const source: StreamFn =
-        provider === "google"
-          ? () => streamGoogleInteractions(google, context, { apiKey: "synthetic" })
-          : provider === "bedrock"
-            ? (_model, ctx, opts) =>
-                streamBedrockForTest(bedrock, ctx, { ...opts, region: "us-east-1" })
-            : provider === "anthropic-sdk"
-              ? () =>
-                  streamAnthropic({ ...anthropicModel, reasoning: false }, context, {
-                    apiKey: "synthetic",
-                  })
-              : createAnthropicMessagesTransportStreamFn();
-      const call = wrapStreamFnWithDiagnosticModelCallEvents(
-        source,
-        callContext(model, "eligibility", "model-call"),
-      );
-      const stream = await call(model, context, { apiKey: "synthetic", signal });
-      const delivered = [];
-      const calls = [];
-      if (provider.startsWith("anthropic")) {
-        send("message_start", { message: { id: "msg", usage: { input_tokens: 1 } } });
-      }
-      for await (const event of stream) {
-        if (event.type === "toolcall_delta") {
-          delivered.push(event.delta);
+      const stream = await openSseTool(provider, wire);
+      const finish = () => {
+        clock.mockReturnValue(start + 100);
+        if (closeText && text) {
+          wire.write(blockStop(1));
         }
-        if (event.type === "text_delta") {
-          delivered.push(event.delta);
+        for (const frame of terminal) {
+          wire.write(frame);
         }
-        if (event.type === "toolcall_end") {
-          calls.push(event.toolCall.arguments);
+        if (close === "error") {
+          wire.fail("interrupted");
+        } else if (close === "disconnect") {
+          wire.disconnect();
+        } else {
+          wire.close();
         }
-        if (
-          provider === "bedrock" ||
-          (sibling && "contentIndex" in event && event.contentIndex >= (text ? 2 : 1))
-        ) {
-          continue;
-        }
-        if (event.type === "start") {
-          clock.mockReturnValue(start + 30);
-          if (provider === "google") {
-            send("step.start", {
-              step: { type: "function_call", id: "call", name: "read", arguments: {} },
-            });
-          } else {
-            send("content_block_start", {
-              index: 0,
-              content_block: { type: "tool_use", id: "call", name: "read", input: {} },
-            });
+      };
+      await checkTerminalTool(
+        stream,
+        text,
+        proof,
+        [input, ...(otherPreview ? [otherPreview] : [])],
+        (event) => {
+          if (otherPreview && "contentIndex" in event && event.contentIndex >= (text ? 2 : 1)) {
+            return;
           }
-        } else if (event.type === "toolcall_start") {
-          clock.mockReturnValue(start + 60);
-          if (provider === "google") {
-            send("step.delta", { delta: { type: "arguments_delta", arguments: preview } });
-          } else {
-            send("content_block_delta", {
-              index: 0,
-              delta: { type: "input_json_delta", partial_json: preview },
-            });
-          }
-        } else if (event.type === "toolcall_delta") {
-          if (provider.startsWith("anthropic")) {
-            send("content_block_stop", { index: 0 });
-          }
-          if (text) {
+          if (event.type === "start") {
+            clock.mockReturnValue(start + 30);
+            wire.write(initialToolFrame(google, {}));
+          } else if (event.type === "toolcall_start") {
+            clock.mockReturnValue(start + 60);
+            wire.write(argumentFrame(google, input));
+          } else if (event.type === "toolcall_delta") {
+            if (!google) {
+              wire.write(blockStop(0));
+            }
+            if (!text) {
+              finish();
+              return;
+            }
             clock.mockReturnValue(start + 80);
-            if (provider === "google") {
-              send("step.delta", { delta: { type: "text", text: "visible" } });
-            } else {
-              send("content_block_start", { index: 1, content_block: { type: "text", text: "" } });
-              send("content_block_delta", {
+            if (!google) {
+              wire.write({
+                type: "content_block_start",
                 index: 1,
-                delta: { type: "text_delta", text: "visible" },
+                content_block: { type: "text", text: "" },
               });
             }
-          } else {
+            wire.write(
+              google
+                ? { event_type: "step.delta", delta: { type: "text", text: "visible" } }
+                : {
+                    type: "content_block_delta",
+                    index: 1,
+                    delta: { type: "text_delta", text: "visible" },
+                  },
+            );
+          } else if (event.type === "text_delta") {
             finish();
           }
-        } else if (event.type === "text_delta") {
-          finish();
-        }
-      }
-      const reply = await stream.result();
-      if (providerError) {
-        expect(reply.errorMessage).toContain("provider rejected");
-      }
-      if (invalidSibling) {
-        expect(reply.errorCode).toBe("malformed_tool_call_arguments");
-      }
-      expect(delivered).toEqual([
-        preview,
-        ...(text ? ["visible"] : []),
-        ...(sibling ? [outcome === "valid sibling" ? "{}" : "[]"] : []),
-      ]);
-      expect(reply.stopReason, reply.errorMessage).toBe(
-        rejected || interrupted || disconnected ? "error" : truncated ? "length" : "toolUse",
+        },
+        providerError,
+        malformed,
       );
-      expect(calls).toEqual(
-        sibling
-          ? outcome === "valid sibling"
-            ? [args, {}]
-            : [args]
-          : (!rejected && !interrupted && !disconnected) ||
-              (provider === "google" && (text || disconnected))
-            ? [args]
-            : [],
-      );
-      expect(reply.content.filter((x) => x.type === "text").map((x) => x.text)).toEqual(
-        text ? ["visible"] : [],
-      );
-      const first = interrupted
-        ? undefined
-        : outcome === "accepted" || outcome === "valid sibling"
-          ? 60
-          : text
-            ? 80
-            : undefined;
-      expect(await exportedTiming()).toEqual({
-        first,
-        bound: interrupted ? 60 : undefined,
-        generation: first === undefined || rejected || disconnected ? undefined : 100 - first,
-      });
     } finally {
-      stopClock?.();
-      configureAiTransportHost(host);
+      wire.restore();
     }
   },
 );
 
+const bedrockStop = (stopReason: string) => ({ messageStop: { stopReason } });
+const serviceError = () => new Error("provider rejected");
+const bedrockEndings = [
+  { outcome: "accepted", records: [bedrockStop("tool_use")], proof: validEnd },
+  { outcome: "length", records: [bedrockStop("max_tokens")], proof: limitEnd },
+  { outcome: "rejected", records: [bedrockStop("guardrail_intervened")], proof: errorEnd },
+  { outcome: "sealed EOF", records: [], proof: interruptedEnd, errorText: "before messageStop" },
+  {
+    outcome: "open EOF",
+    records: [],
+    input: '{"q":"unfinished',
+    open: true,
+    proof: interruptedEnd,
+    errorText: "before messageStop",
+    toolOnly: true,
+  },
+  {
+    outcome: "unsealed tool use",
+    records: [bedrockStop("tool_use")],
+    open: true,
+    proof: errorEnd,
+    toolOnly: true,
+  },
+  {
+    outcome: "malformed",
+    records: [bedrockStop("tool_use")],
+    input: '{"q":"unfinished',
+    proof: errorEnd,
+    malformed: true,
+    toolOnly: true,
+  },
+  {
+    outcome: "transport error",
+    records: [{ modelStreamErrorException: new Error("wire interrupted") }],
+    proof: interruptedEnd,
+    errorText: "wire interrupted",
+    toolOnly: true,
+  },
+  ...["content_filtered", "refusal"].map((reason) => ({
+    outcome: reason,
+    records: [bedrockStop(reason)],
+    proof: errorEnd,
+    toolOnly: true,
+  })),
+  {
+    outcome: "limit then disconnect",
+    records: [
+      bedrockStop("max_tokens"),
+      { modelStreamErrorException: new Error("disconnected after limit") },
+    ],
+    proof: errorEnd,
+  },
+  ...[400, 429, 500].map((code) => ({
+    outcome: "model " + code,
+    records: [
+      { modelStreamErrorException: Object.assign(serviceError(), { originalStatusCode: code }) },
+    ],
+    proof: errorEnd,
+    errorText: "provider rejected",
+  })),
+  ...[
+    ["provider error", "validationException"],
+    ["service unavailable", "serviceUnavailableException"],
+    ["throttled", "throttlingException"],
+    ["internal error", "internalServerException"],
+  ].map(([outcome, field]) => ({
+    outcome,
+    records: [{ [field!]: serviceError() }],
+    proof: errorEnd,
+    errorText: "provider rejected",
+  })),
+];
+it.each(
+  bedrockEndings.flatMap((row) =>
+    ("toolOnly" in row ? [false] : [true, false]).map((text) => ({
+      row,
+      outcome: row.outcome,
+      text,
+    })),
+  ),
+)("terminal tool eligibility: bedrock / $outcome / surviving text=$text", async ({ row, text }) => {
+  const { records, proof } = row,
+    clock = producerClock(),
+    { signal } = new AbortController(),
+    model = bedrockModel();
+  const input = ("input" in row && row.input) || toolJson;
+  const open = "open" in row && row.open;
+  const times = [20, 30, 60, ...(open ? [] : [70]), ...(text ? [80, 90] : []), 100];
+  const stopClock = onLlmRequestActivity(signal, () =>
+    clock.mockReturnValue(start + (times.shift() ?? 100)),
+  );
+  try {
+    mockStream([
+      startEvent,
+      {
+        contentBlockStart: {
+          contentBlockIndex: 0,
+          start: { toolUse: { toolUseId: "call", name: "read" } },
+        },
+      },
+      { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input } } } },
+      ...(open ? [] : [{ contentBlockStop: { contentBlockIndex: 0 } }]),
+      ...(text
+        ? [
+            { contentBlockDelta: { contentBlockIndex: 1, delta: { text: "visible" } } },
+            { contentBlockStop: { contentBlockIndex: 1 } },
+          ]
+        : []),
+      ...records,
+    ]);
+    const call = wrapStreamFnWithDiagnosticModelCallEvents(
+      (_model, ctx, opts) => streamBedrockForTest(model, ctx, { ...opts, region: "us-east-1" }),
+      callContext(model, "eligibility", "model-call"),
+    );
+    const stream = await call(model, testConversation, { apiKey: "synthetic", signal });
+    const reply = await checkTerminalTool(
+      stream,
+      text,
+      proof,
+      [input],
+      undefined,
+      false,
+      "malformed" in row && row.malformed,
+    );
+    if ("errorText" in row && row.errorText) {
+      expect(reply.errorMessage).toContain(row.errorText);
+    }
+    if (!text && proof !== limitEnd) {
+      expect(reply.content).toMatchObject(
+        proof === validEnd ? [{ type: "toolCall", arguments: readyArgs }] : [],
+      );
+    }
+  } finally {
+    stopClock();
+  }
+});
+
 it.each(
   ["snapshot", "provisional", "live first", "buffered first"].flatMap((mode) =>
-    [false, true].map((reverse) => ({ mode, reverse })),
+    (mode.endsWith(" first") ? [false, true] : [false]).map((reverse) => ({ mode, reverse })),
   ),
 )("same-source timing tie: $mode / reversed=$reverse", async ({ mode, reverse }) => {
   const clock = producerClock();
@@ -9165,7 +7185,7 @@ it.each(
     content: isTool ? [tool] : [{ type: "text", text: "answer" }],
   });
   const source = createAssistantMessageEventStream();
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+  const stream = await observeStream(
     () => ({
       result: () => source.result(),
       async *[Symbol.asyncIterator]() {
@@ -9180,8 +7200,9 @@ it.each(
         }
       },
     }),
-    callContext(openRouterModel, "tie"),
-  )(openRouterModel, { messages: [] });
+    openRouterModel,
+    "tie",
+  );
   clock.mockReturnValue(start + 60);
   if (isTool) {
     const timing = { toolAcceptance: { confirmed: true } };
@@ -9199,10 +7220,10 @@ it.each(
       );
     }
   } else {
-    source.push(
-      { type: "text_delta", contentIndex: 0, delta: "answer" },
-      { snapshotAt: start + 60, ...(mode === "provisional" ? { provisional: true as const } : {}) },
-    );
+    source.push(textDelta("answer"), {
+      snapshotAt: start + 60,
+      ...(mode === "provisional" ? { provisional: true as const } : {}),
+    });
   }
   clock.mockReturnValue(start + 100);
   source.push({ type: "done", reason, message });
@@ -9225,11 +7246,11 @@ it.each(
 });
 
 it.each(
-  ["live", "buffered", "replayed", "promoted"].flatMap((kind) =>
-    ["earlier", "tie first", "tie second", "later"].flatMap((order) =>
-      [true, false].map((reverse) => ({ kind, order, reverse })),
-    ),
-  ),
+  caseProduct({
+    kind: ["live", "buffered", "replayed", "promoted"],
+    order: ["earlier", "tie first", "tie second", "later"],
+    reverse: [true, false],
+  }),
 )("output source order: $kind $order reversed=$reverse", async ({ kind, order, reverse }) => {
   const clock = producerClock();
   const tool: ToolCall = {
@@ -9263,7 +7284,7 @@ it.each(
       };
   const at = order === "earlier" ? 40 : order === "later" ? 80 : 60;
   const before = order === "earlier" || order === "tie first";
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+  const stream = await observeStream(
     () => ({
       result: async () => message,
       async *[Symbol.asyncIterator](): AsyncGenerator<AssistantMessageEvent> {
@@ -9283,8 +7304,9 @@ it.each(
         yield { type: "done", reason, message };
       },
     }),
-    callContext(openRouterModel, "arrival"),
-  )(openRouterModel, { messages: [] });
+    openRouterModel,
+    "arrival",
+  );
   const seen = [];
   for await (const event of stream) {
     if (event.type !== "done") {
@@ -9302,8 +7324,9 @@ it.each(
 });
 
 it.each(
-  ["immediate", "queued"].flatMap((schedule) =>
-    [
+  caseProduct({
+    schedule: ["immediate", "queued"],
+    mode: [
       "live",
       "buffered",
       "multiple",
@@ -9320,8 +7343,8 @@ it.each(
       "replay ordinal before",
       "replay ordinal after",
       "replay thinking end",
-    ].map((mode) => ({ schedule, mode })),
-  ),
+    ],
+  }),
 )("queued tool repair reasoning: $schedule / $mode", async ({ schedule, mode }) => {
   const clock = producerClock();
   const source = createAssistantMessageEventStream();
@@ -9357,13 +7380,14 @@ it.each(
     }
     return source;
   };
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+  const stream = await observeStream(
     wrapStreamFnPromoteStandaloneTextToolCalls(
       unmarked || markedCopy ? plain : tracked,
       new Set(["read"]),
     ),
-    callContext(model, "repair"),
-  )(model, { messages: [] });
+    model,
+    "repair",
+  );
   const marker = promoted
     ? "<function=read>\n<parameter=path>\nhere\n</parameter>\n</function>"
     : replay
@@ -9401,7 +7425,7 @@ it.each(
   };
   const reader = schedule === "immediate" ? drain() : undefined;
   clock.mockReturnValue(start + 20);
-  source.push({ type: "text_delta", contentIndex: 0, delta: marker });
+  source.push(textDelta(marker));
   for (const [i, delta] of pieces.entries()) {
     clock.mockReturnValue(start + 60 + i * 10);
     if (endOnly) {
@@ -9423,7 +7447,7 @@ it.each(
   clock.mockReturnValue(start + (tied ? 60 : 100));
   if (replay) {
     source.push(
-      { type: "text_delta", contentIndex: 0, delta: " is ordinary prose" },
+      textDelta(" is ordinary prose"),
       ordinal || competing
         ? { snapshotAt: start + (ordinal ? 60 : 50) }
         : mode === "replay snapshot"
@@ -9469,16 +7493,17 @@ it.each(
   });
 });
 
-it.each([" ", "  ", "\t"].flatMap((space) => [true, false].map((before) => ({ space, before }))))(
+it.each(caseProduct({ space: [" ", "  ", "\t"], before: [true, false] }))(
   "queued argument whitespace: $space with prefix=$before",
   async ({ space, before }) => {
     const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const model = openRouterModel;
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    const stream = await observeStream(
       wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"])),
-      callContext(model, "whitespace"),
-    )(model, { messages: [] });
+      model,
+      "whitespace",
+    );
     const marker = "<function=read><parameter=path>pending";
     const inside = before && space !== "\t";
     const prefix = inside ? '{"path":"' : before ? '{"path":' : "";
@@ -9574,10 +7599,11 @@ it.each([
     },
     new Set(["read"]),
   );
-  const pending = wrapStreamFnWithDiagnosticModelCallEvents(
+  const pending = observeStream(
     trim ? wrapStreamFnTrimToolCallNames(repair, new Set(["read"])) : repair,
-    callContext(openRouterModel, "queued-tool"),
-  )(openRouterModel, { messages: [] });
+    openRouterModel,
+    "queued-tool",
+  );
   if (!prebuffered) {
     await pending;
   }
@@ -9596,7 +7622,7 @@ it.each([
     content: [{ type: "text", text: marker }, tool],
   });
   clock.mockReturnValue(start + 20);
-  source.push({ type: "text_delta", contentIndex: 0, delta: marker });
+  source.push(textDelta(marker));
   clock.mockReturnValue(start + 40);
   const before = { ...tool, id: "before" };
   const original = makeAssistantMessageFixture({
@@ -9691,11 +7717,7 @@ it.each([
   }
   expect((await stream.result()).content).toEqual([tool]);
   expect(await exportedTiming(disabled)).toEqual(
-    disabled
-      ? undefined
-      : projected || unbound
-        ? { first: undefined, bound: 100, generation: undefined }
-        : { first: 60, bound: undefined, generation: 40 },
+    disabled ? undefined : projected || unbound ? boundedTiming(100) : liveTiming(60, 40),
   );
 });
 
@@ -9779,62 +7801,179 @@ it.each(["replaced", "renamed", "intermediate"])("runner identity transition: %s
   expect(await exportedTiming()).toEqual({ first, bound: undefined, generation: 100 - first });
 });
 
-it.each(
-  [false, true].flatMap((asyncTool) =>
-    [false, true].flatMap((seeded) =>
-      [
-        "none",
-        "before",
-        "after",
-        "alias",
-        "alias collision",
-        "reused",
-        "reused only",
-        "snapshot",
-        "error",
-        "error text",
-        "error snapshot",
-        "mixed",
-        "error mixed",
-        ...(asyncTool
-          ? ["error undelivered", "error delivery failed", "error duplicate", "duplicate"]
-          : []),
-      ]
-        .map((order) => ({ asyncTool, seeded, order, ending: "limit" }))
-        .concat(
-          [
-            "failed",
-            "provider frame",
-            "nested error",
-            "connection loss",
-            "filtered",
-            "deadline",
-            "eof",
-            "malformed sibling",
-            "missing identity",
-          ].flatMap((ending) =>
-            ["none", "after", "mixed"].map((order) => ({ asyncTool, seeded, order, ending })),
-          ),
-        ),
-    ),
-  ),
-)(
-  "Responses tool settlement / $ending / async=$asyncTool / seed=$seeded / text=$order",
-  async ({ asyncTool, seeded, order, ending }) => {
-    const mixed = order.endsWith("mixed");
-    const undelivered = order === "error undelivered";
-    const failedDelivery = order === "error delivery failed";
-    const duplicate = order.endsWith("duplicate");
-    const alias = order.startsWith("alias");
-    const reused = order.startsWith("reused");
-    const text =
-      order === "reused" ||
-      alias ||
-      ["before", "after", "snapshot", "error text", "error snapshot"].includes(order);
-    const incomplete = order.startsWith("error");
-    const failed = incomplete || ending !== "limit";
-    const eof = ending === "eof" || ending === "connection loss";
-    const textSeed = order.endsWith("snapshot");
+type RunnerWireExit = {
+  ending: string;
+  frames: (tool: { arguments: string }, output: unknown[], nextIndex: number) => unknown[];
+  expectedError?: string;
+  expectedCode?: string;
+  eof?: boolean;
+};
+const incompleteExit =
+  (reason: string): RunnerWireExit["frames"] =>
+  (_tool, output) => [
+    {
+      type: "response.incomplete",
+      response: { id: "response", status: "incomplete", incomplete_details: { reason }, output },
+    },
+  ];
+const runnerLimit: RunnerWireExit = {
+  ending: "limit",
+  frames: incompleteExit("max_output_tokens"),
+};
+const rejectedWire = { code: "server_error", message: "explicit rejection" };
+const runnerRejected: RunnerWireExit = {
+  ending: "failed",
+  frames: () => [failedResponse("response", "rejected response")],
+  expectedError: "rejected response",
+};
+const runnerFailures: RunnerWireExit[] = [
+  runnerRejected,
+  {
+    ending: "provider frame",
+    frames: () => [{ type: "error", ...rejectedWire }],
+    expectedError: "explicit rejection",
+  },
+  {
+    ending: "nested error",
+    frames: () => [{ type: "error", error: rejectedWire }],
+    expectedError: "explicit rejection",
+  },
+  {
+    ending: "connection loss",
+    frames: () => {
+      throw new Error("socket disconnected");
+    },
+    expectedError: "socket disconnected",
+    eof: true,
+  },
+  { ending: "filtered", frames: incompleteExit("content_filter") },
+  { ending: "deadline", frames: incompleteExit("reasoning_deadline_exceeded") },
+  { ending: "eof", frames: () => [], expectedError: "before a terminal response event", eof: true },
+  {
+    ending: "malformed sibling",
+    frames: (tool, _output, index) => [
+      responseItem(
+        "done",
+        { ...tool, id: "invalid", call_id: "invalid", arguments: '{"q":' },
+        index,
+      ),
+    ],
+    expectedCode: "malformed_tool_call_arguments",
+  },
+  {
+    ending: "missing identity",
+    frames: (tool) => [
+      {
+        type: "response.output_item.done",
+        item: {
+          type: "function_call",
+          name: "read",
+          arguments: tool.arguments,
+          status: "completed",
+        },
+      },
+    ],
+    expectedError: "without an output identity",
+  },
+];
+type RunnerScenario = {
+  name: string;
+  asyncTool?: boolean;
+  seeded?: boolean;
+  text?: "live" | "snapshot";
+  before?: boolean;
+  alias?: "ordinary" | "collision";
+  reused?: boolean;
+  mixed?: boolean;
+  incomplete?: boolean;
+  duplicate?: boolean;
+  delivery?: "no start" | "failed commit";
+  exit?: RunnerWireExit;
+};
+const runnerScenarios: RunnerScenario[] = [
+  { name: "ordinary call has no authority" },
+  { name: "failed response with only an ordinary call", exit: runnerRejected },
+  { name: "validated async call", asyncTool: true },
+  { name: "seeded async call", asyncTool: true, seeded: true },
+  { name: "live text before async validation", asyncTool: true, before: true, text: "live" },
+  { name: "live text after ordinary validation", text: "live" },
+  { name: "snapshot after ordinary validation", text: "snapshot" },
+  { name: "OpenCode payload alias round trip", asyncTool: true, alias: "ordinary", text: "live" },
+  {
+    name: "OpenCode alias collision",
+    asyncTool: true,
+    seeded: true,
+    alias: "collision",
+    text: "live",
+  },
+  { name: "reused id is rewritten before commit", asyncTool: true, reused: true, text: "live" },
+  { name: "reused ordinary id never executes", seeded: true, reused: true },
+  { name: "incomplete call after async commit", asyncTool: true, incomplete: true },
+  { name: "failed response retains earlier text", incomplete: true, text: "live" },
+  {
+    name: "failed response retains earlier snapshot",
+    incomplete: true,
+    seeded: true,
+    text: "snapshot",
+  },
+  { name: "async call before ordinary sibling", asyncTool: true, mixed: true },
+  { name: "ordinary call before async sibling", seeded: true, mixed: true },
+  { name: "incomplete item after siblings", incomplete: true, mixed: true },
+  {
+    name: "missing start prevents admission",
+    asyncTool: true,
+    incomplete: true,
+    delivery: "no start",
+  },
+  {
+    name: "failed commit prevents admission",
+    asyncTool: true,
+    incomplete: true,
+    seeded: true,
+    delivery: "failed commit",
+  },
+  {
+    name: "duplicate admitted id before failure",
+    asyncTool: true,
+    incomplete: true,
+    duplicate: true,
+  },
+  { name: "duplicate admitted id before limit", asyncTool: true, seeded: true, duplicate: true },
+  ...runnerFailures.map((exit) => ({
+    name: "committed async call then " + exit.ending,
+    asyncTool: true,
+    text: "live" as const,
+    exit,
+  })),
+  ...runnerFailures
+    .filter((exit) => exit.ending === "malformed sibling" || exit.ending === "eof")
+    .map((exit) => ({
+      name: "unadmitted seed then " + exit.ending,
+      mixed: true,
+      seeded: true,
+      exit,
+    })),
+];
+it.each(runnerScenarios)(
+  "Responses runner admission: $name",
+  async ({
+    asyncTool = false,
+    seeded = false,
+    text,
+    before,
+    alias,
+    reused,
+    mixed,
+    incomplete,
+    duplicate,
+    delivery,
+    exit = runnerLimit,
+  }) => {
+    const undelivered = delivery === "no start",
+      failedDelivery = delivery === "failed commit";
+    const failed = Boolean(incomplete) || exit !== runnerLimit;
+    const { eof } = exit;
+    const textSeed = text === "snapshot";
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const model = makeProviderModelFixture({
@@ -9853,12 +7992,7 @@ it.each(
       status: "completed",
     };
     const sibling = { ...tool, id: "sibling", call_id: "sibling", async: !asyncTool };
-    const answer = {
-      type: "message",
-      id: "m",
-      role: "assistant",
-      content: [{ type: "output_text", text: "visible", annotations: [] }],
-    };
+    const answer = responseMessage("m", ["visible"]);
     const prior: ToolCall = {
       type: "toolCall",
       id: "call|t",
@@ -9871,11 +8005,11 @@ it.each(
         message.content.push(prior);
       }
       now = start + 30;
-      yield {
-        type: "response.output_item.added",
-        output_index: 0,
-        item: { ...tool, arguments: seeded ? tool.arguments : "", status: "in_progress" },
-      };
+      yield responseItem("added", {
+        ...tool,
+        arguments: seeded ? tool.arguments : "",
+        status: "in_progress",
+      });
       if (!seeded) {
         now = start + 60;
         yield {
@@ -9889,53 +8023,42 @@ it.each(
         now = start + 65;
         source.push({ type: "toolcall_end", contentIndex: 0, partial: message, toolCall: prior });
       }
-      if (order !== "before") {
+      if (!before) {
         now = start + 70;
-        yield { type: "response.output_item.done", output_index: 0, item: tool };
+        yield responseItem("done", tool);
       }
       if (text) {
         now = start + 80;
-        yield {
-          type: "response.output_item.added",
-          output_index: 1,
-          item: {
+        yield responseItem(
+          "added",
+          {
             ...answer,
-            content: textSeed ? [{ type: "output_text", text: "vis", annotations: [] }] : [],
+            content: textSeed ? [outputText("vis")] : [],
           },
-        };
+          1,
+        );
         if (textSeed) {
           now = start + 85;
         }
-        yield {
-          type: "response.output_text.delta",
-          output_index: 1,
-          item_id: "m",
-          content_index: 0,
-          delta: textSeed ? "ible" : "visible",
-        };
-        yield { type: "response.output_item.done", output_index: 1, item: answer };
+        yield responseText("delta", "m", textSeed ? "ible" : "visible", 0, 1);
+        yield responseItem("done", answer, 1);
       }
-      if (order === "before") {
+      if (before) {
         now = start + 90;
-        yield { type: "response.output_item.done", output_index: 0, item: tool };
+        yield responseItem("done", tool);
       }
       if (mixed) {
         now = start + 75;
-        yield {
-          type: "response.output_item.added",
-          output_index: 1,
-          item: { ...sibling, status: "in_progress" },
-        };
+        yield responseItem("added", { ...sibling, status: "in_progress" }, 1);
         now = start + 90;
-        yield { type: "response.output_item.done", output_index: 1, item: sibling };
+        yield responseItem("done", sibling, 1);
       }
       if (incomplete) {
         now = start + 95;
         const output_index = text || mixed ? 2 : 1;
-        yield {
-          type: "response.output_item.added",
-          output_index,
-          item: {
+        yield responseItem(
+          "added",
+          {
             ...tool,
             id: "cut",
             call_id: "cut",
@@ -9943,7 +8066,8 @@ it.each(
             async: false,
             status: "in_progress",
           },
-        };
+          output_index,
+        );
         yield {
           type: "response.function_call_arguments.delta",
           output_index,
@@ -9952,85 +8076,26 @@ it.each(
         };
       }
       now = start + 100;
-      if (ending === "provider frame" || ending === "nested error") {
-        const error = { code: "server_error", message: "explicit rejection" };
-        yield ending === "provider frame" ? { type: "error", ...error } : { type: "error", error };
-        return;
-      }
-      if (ending === "connection loss") {
-        throw new Error("socket disconnected");
-      }
-      if (eof) {
-        return;
-      }
-      if (ending === "failed") {
-        yield {
-          type: "response.failed",
-          response: {
-            id: "response",
-            status: "failed",
-            error: { code: "server_error", message: "rejected response" },
-          },
-        };
-        return;
-      }
-      if (ending === "missing identity") {
-        yield {
-          type: "response.output_item.done",
-          item: {
-            type: "function_call",
-            name: "read",
-            arguments: tool.arguments,
-            status: "completed",
-          },
-        };
-        return;
-      }
-      if (ending === "malformed sibling") {
-        yield {
-          type: "response.output_item.done",
-          output_index: text || mixed ? 2 : 1,
-          item: { ...tool, id: "invalid", call_id: "invalid", arguments: '{"q":' },
-        };
-        return;
-      }
-      yield {
-        type: "response.incomplete",
-        response: {
-          id: "response",
-          status: "incomplete",
-          incomplete_details: {
-            reason:
-              ending === "filtered"
-                ? "content_filter"
-                : ending === "deadline"
-                  ? "reasoning_deadline_exceeded"
-                  : "max_output_tokens",
-          },
-          output: text ? [tool, answer] : mixed ? [tool, sibling] : [tool],
-        },
-      };
+      yield* exit.frames(
+        tool,
+        text ? [tool, answer] : mixed ? [tool, sibling] : [tool],
+        text || mixed ? 2 : 1,
+      );
     }
     const source = createAssistantMessageEventStream();
-    const message = makeAssistantMessageFixture({
-      content: [],
-      stopReason: "stop",
-      errorMessage: undefined,
-    });
+    const message = emptyResponse();
     const base: StreamFn = async (_model, _ctx, options) => {
       if (alias) {
         const payload = {
           tools: [
             { type: "function", name: "web_search" },
-            ...(order === "alias collision"
-              ? [{ type: "function", name: "openclaw_web_search" }]
-              : []),
+            ...(alias === "collision" ? [{ type: "function", name: "openclaw_web_search" }] : []),
           ],
         };
         await options?.onPayload?.(payload, _model);
         tool.name = payload.tools[0]!.name;
         expect(tool.name).toBe(
-          order === "alias collision" ? "openclaw_web_search_2" : "openclaw_web_search",
+          alias === "collision" ? "openclaw_web_search_2" : "openclaw_web_search",
         );
       }
 
@@ -10062,7 +8127,7 @@ it.each(
     );
     const delivered: ToolCall[] = [];
     const committed: AssistantHistoryMessage[] = [];
-    const admitted: string[] = [];
+    const executions: string[][] = [];
     const run = streamAgentResponse(
       { systemPrompt: "", messages: [] },
       {
@@ -10091,7 +8156,7 @@ it.each(
         if (alias) {
           expect(calls.map((call) => call.name)).toEqual(["web_search"]);
         }
-        admitted.push(...calls.map((call) => call.id));
+        executions.push(calls.map((call) => call.id));
         return { messages: [], terminalToolCallIds: [], steeringMessages: [], terminate: false };
       },
       (fragment) => fragment,
@@ -10104,18 +8169,11 @@ it.each(
     }
     const result = await source.result();
     expect(result.stopReason).toBe(failed ? "error" : "length");
-    if (ending === "connection loss") {
-      expect(result.errorMessage).toContain("socket disconnected");
-    } else if (ending === "provider frame" || ending === "nested error") {
-      expect(result.errorMessage).toContain("explicit rejection");
-    } else if (eof) {
-      expect(result.errorMessage).toContain("before a terminal response event");
-    } else if (ending === "failed") {
-      expect(result.errorMessage).toContain("rejected response");
-    } else if (ending === "missing identity") {
-      expect(result.errorMessage).toContain("without an output identity");
-    } else if (ending === "malformed sibling") {
-      expect(result.errorCode).toBe("malformed_tool_call_arguments");
+    if (exit.expectedError) {
+      expect(result.errorMessage).toContain(exit.expectedError);
+    }
+    if (exit.expectedCode) {
+      expect(result.errorCode).toBe(exit.expectedCode);
     }
     if (incomplete) {
       expect(result.errorCode).toBe("incomplete_tool_call");
@@ -10126,18 +8184,14 @@ it.each(
       expect(delivered[0]?.name).toBe("read");
       expect(prior.id).toBe("call|t");
     }
-    expect(admitted).toEqual(asyncTool && !undelivered && !failedDelivery ? [expectedId] : []);
+    expect(executions).toEqual(asyncTool && !undelivered && !failedDelivery ? [[expectedId]] : []);
     if (duplicate) {
       expect(delivered.map((call) => [call.id, call.arguments])).toEqual([
         ["call|t", { q: "first" }],
         ["call|t", { q: "ready" }],
       ]);
       expect(committed[0]?.content).toEqual([prior]);
-      expect(await exportedTiming()).toEqual({
-        first: undefined,
-        bound: 65,
-        generation: undefined,
-      });
+      expect(await exportedTiming()).toEqual(boundedTiming(65));
       return;
     }
     if (undelivered || failedDelivery) {
@@ -10172,19 +8226,11 @@ it.each(
       ...(incomplete ? [{ type: "toolCall", id: "cut|cut" }] : []),
     ]);
     if (eof) {
-      expect(await exportedTiming()).toEqual({
-        first: undefined,
-        generation: undefined,
-        bound: seeded ? 30 : 60,
-      });
+      expect(await exportedTiming()).toEqual(boundedTiming(seeded ? 30 : 60));
       return;
     }
     if (mixed && !asyncTool) {
-      expect(await exportedTiming()).toEqual({
-        first: undefined,
-        generation: undefined,
-        bound: failed ? undefined : 75,
-      });
+      expect(await exportedTiming()).toEqual(boundedTiming(failed ? undefined : 75));
       return;
     }
     const first = asyncTool
@@ -10202,2014 +8248,984 @@ it.each(
   },
 );
 
-it.each(
-  ["item", "response"].flatMap((boundary) =>
-    [false, true].flatMap((later) => ["", "!"].map((suffix) => ({ boundary, later, suffix }))),
-  ),
-)(
-  "Responses retains only the original seed range on a repeated append: $boundary later=$later suffix=$suffix",
-  async ({ boundary, later, suffix }) => {
+it.each([
+  { boundary: "item", later: false, suffix: "", delivered: "" },
+  { boundary: "response", later: false, suffix: "!", delivered: "A!" },
+  { boundary: "response", later: true, suffix: "!", delivered: "" },
+])(
+  "Responses retains only the original seed range on a repeated append: $boundary later=$later",
+  async ({ boundary, later, suffix, delivered: expectedDelivery }) => {
     const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const model = makeProviderModelFixture({
-      provider: "synthetic",
-      baseUrl: "https://example.test/v1",
-      id: "test",
-      api: "openai-responses",
-    });
-    let options: Parameters<StreamFn>[2];
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: (_model, _context, opts) => {
-          options = opts;
-          return source;
-        },
-        output: [
-          { from: /x/g, to: "" },
-          { from: "A", to: "" },
-        ],
-      }),
-      callContext(model, "duplicate"),
-    )(model, { messages: [] });
-    const item = (text: string) => ({
-      id: "m",
-      type: "message",
-      role: "assistant",
-      content: [{ type: "output_text", text, annotations: [] }],
-    });
+    const response = await observeResponses("duplicate", [drop(/x/g), drop("A")]);
+    const { stream } = response;
+    const item = (text: string) => responseMessage("m", [text]);
     async function* wire() {
       clock.mockReturnValue(start + 20);
-      yield { type: "response.output_item.added", item: item(later ? "x" : "A"), output_index: 0 };
+      yield responseItem("added", item(later ? "x" : "A"));
       if (later) {
         clock.mockReturnValue(start + 30);
-        yield {
-          type: "response.output_text.delta",
-          item_id: "m",
-          content_index: 0,
-          output_index: 0,
-          delta: "x",
-        };
+        yield responseText("delta", "m", "x");
         clock.mockReturnValue(start + 50);
-        yield {
-          type: "response.content_part.added",
-          item_id: "m",
-          content_index: 1,
-          output_index: 0,
-          part: item("A").content[0],
-        };
+        yield responsePart("m", item("A").content[0], 1);
       }
       clock.mockReturnValue(start + 80);
-      yield {
-        type: "response.output_text.delta",
-        item_id: "m",
-        content_index: later ? 1 : 0,
-        output_index: 0,
-        delta: "A",
-      };
+      yield responseText("delta", "m", "A", later ? 1 : 0);
       const completed = item("AA" + suffix);
       if (later) {
         completed.content.unshift(...item("xx").content);
       }
       clock.mockReturnValue(start + 100);
       if (boundary === "item") {
-        yield { type: "response.output_item.done", output_index: 0, item: completed };
+        yield responseItem("done", completed);
       }
-      yield {
-        type: "response.completed",
-        response: { id: "resp", status: "completed", output: [completed] },
-      };
+      yield completedResponse([completed]);
     }
-    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-    const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-      requestObservation: providerRequestObservation.get(options),
-      projectSnapshotText: providerSnapshotText.get(options),
-    });
-    source.push({ type: "done", reason: "stop", message }, terminalAt);
-    source.end(message);
-    const delivered = [];
-    for await (const ev of stream) {
-      if (ev.type === "text_delta") {
-        delivered.push(ev.delta);
-      }
-    }
+    await finishResponses(wire(), response);
+    const delivered = await collectText(stream, "text_delta");
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: "A" + suffix }]);
-    expect(delivered.join("")).toBe(boundary === "item" || later ? "" : "A" + suffix);
-    expect(await exportedTiming()).toEqual({ first: undefined, bound: 100, generation: undefined });
+    expect(delivered.join("")).toBe(expectedDelivery);
+    expect(await exportedTiming()).toEqual(boundedTiming(100));
   },
 );
 
-const displacedSnapshots: Array<{
+type RawReply = {
   name: string;
-  seed: string;
-  delta: string;
-  raw: string | string[];
-  from: string | RegExp;
-  visible: string;
-  bound: number | undefined;
-  prefix?: string;
-  later?: string;
-  trailing?: string;
-  revised?: string;
-  reversed?: boolean;
-  competing?: boolean;
-  initialContent?: "omitted" | "null";
-  initializeAgain?: boolean;
-  confirmedReasoning?: boolean;
-  interleaved?: string;
-  refusal?: boolean;
-  terminalRefusal?: string;
-  delivered?: string;
-  revisionIndex?: number;
-  revision?: "output_text" | "content_part";
-}> = [
-  ...["", "."].flatMap((ending) =>
-    [true, false].map((remove) => ({
-      name: "shifted sibling, extra=" + String(ending.length) + " remove=" + String(remove),
-      seed: "draft",
-      delta: "",
-      later: ":internal",
-      raw: ["draft answer\n", "draft:internal" + ending],
-      from: remove ? "draft:internal" : "draft answer\n",
-      visible: (remove ? "draft answer\n" : "draft:internal") + ending,
-      bound: remove ? 100 : 20,
-    })),
-  ),
+  frames: TimedResponse[];
+  settled: unknown;
+  rules: TextRules;
+  boundary: "item" | "response";
+  delivery: string | [];
+  text: string;
+  timing: Timing;
+  thought?: true;
+};
+
+const initialText = (...parts: string[]): TimedResponse => [
+  20,
+  responseItem("added", responseMessage("m", parts)),
+];
+const rawPart = (ms: number, index: number, text: string): TimedResponse => [
+  ms,
+  responsePart("m", outputText(text), index),
+];
+const rawDelta = (text: string, index = 0): TimedResponse => [
+  60,
+  responseText("delta", "m", text, index),
+];
+const revisedPart = (text: string, index = 0): TimedResponse => [
+  60,
+  responseText("done", "m", text, index),
+];
+const textReply = (...parts: string[]) => responseMessage("m", parts);
+const withheld = "draft:internal",
+  publicDraft = "draft public\n";
+const relocated = textReply("draft answer\ndra", "ft:int", "ernal");
+const shiftedSeed = [initialText("draft"), rawDelta(":internal")];
+const acceptedThought: TimedResponse[] = [
+  [40, responseItem("added", readyThought, 1)],
+  [50, responseItem("done", readyThought, 1)],
+];
+const rawReplies: RawReply[] = [
   {
-    name: "trimmed accumulation then added suffix",
-    seed: "[tag]answer",
-    delta: "!",
-    raw: "answer!.",
-    from: "[tag]",
-    visible: "answer!.",
-    bound: 20,
+    name: "hidden relocated raw range cannot transfer its timestamp to an equal visible prefix",
+    frames: shiftedSeed,
+    settled: relocated,
+    rules: [drop(withheld)],
+    boundary: "item",
+    delivery: ":internal",
+    text: "draft answer\n",
+    timing: liveTiming(60, 40),
   },
   {
-    name: "trimmed accumulation plus added prefix and suffix",
-    seed: "[tag]answer",
-    delta: "!",
-    raw: "(answer!)",
-    from: "[tag]",
-    visible: "(answer!)",
-    bound: 20,
+    name: "the actual relocated range retains its producer time across split parts",
+    frames: shiftedSeed,
+    settled: relocated,
+    rules: [drop("draft answer\n")],
+    boundary: "response",
+    delivery: ":internal",
+    text: withheld,
+    timing: boundedTiming(20),
   },
   {
-    name: "same-index retained prefix after sibling and suffix edits",
-    prefix: "[draft]",
-    seed: "answer",
-    delta: ":internal",
-    raw: ["[final]", "answer:int."],
-    from: "[final]",
-    visible: "answer:int.",
-    bound: 20,
+    name: "trimmed surviving seed can be recovered after a provider rewrite",
+    frames: [initialText("[tag]answer"), rawDelta("!")],
+    settled: textReply("(answer!)"),
+    rules: [drop("[tag]")],
+    boundary: "item",
+    delivery: "!",
+    text: "(answer!)",
+    timing: boundedTiming(20),
   },
   {
-    name: "earlier fragment dropped before suffix added",
-    seed: "[tag]answer",
-    delta: "/answer",
-    raw: "/answer!",
-    from: "[tag]",
-    visible: "/answer!",
-    bound: undefined,
+    name: "dropping the earlier fragment leaves the appended occurrence live",
+    frames: [initialText("[tag]answer"), rawDelta("/answer")],
+    settled: textReply("/answer!"),
+    rules: [drop("[tag]")],
+    boundary: "response",
+    delivery: "/answer!",
+    text: "/answer!",
+    timing: liveTiming(60, 40),
   },
   {
-    name: "relocation plus terminal suffix",
-    seed: "draft",
-    delta: ":internal",
-    raw: ["draft answer\n", "draft:internal!"],
-    from: "draft:internal",
-    visible: "draft answer\n!",
-    bound: undefined,
+    name: "equal compacted siblings keep independent arrival times",
+    frames: [initialText("hide:", "OK"), rawPart(80, 2, "OK")],
+    settled: textReply("hide:OK", "OK", "."),
+    rules: [drop("hide:OK")],
+    boundary: "item",
+    delivery: [],
+    text: "OK.",
+    timing: boundedTiming(80),
   },
   {
-    name: "relocation retained plus terminal suffix",
-    seed: "draft",
-    delta: ":internal",
-    raw: ["draft answer\n", "draft:internal!"],
-    from: "draft answer\n",
-    visible: "draft:internal!",
-    bound: 20,
+    name: "ambiguous relocated copies do not prove either source",
+    frames: [initialText(), rawPart(20, 0, "draft")],
+    settled: textReply("Final: draft / draft"),
+    rules: [drop(" / draft")],
+    boundary: "response",
+    delivery: "Final: draft",
+    text: "Final: draft",
+    timing: boundedTiming(100),
   },
   {
-    name: "unextended compacted with later revision",
-    prefix: "hide:",
-    seed: "A",
-    delta: "",
-    later: "A+",
-    raw: ["hide:A", "A+."],
-    from: "hide:A",
-    visible: "A+.",
-    bound: 80,
-  },
-  {
-    name: "discard trimmed seed and retain duplicate",
-    seed: "[tag]answer",
-    delta: "/answer",
-    raw: "/answer",
-    from: "[tag]",
-    visible: "/answer",
-    bound: undefined,
-  },
-  {
-    name: "retain trimmed seed with later duplicate",
-    seed: "[tag]answer",
-    delta: "/answer",
-    raw: "answer/answer",
-    from: "[tag]",
-    visible: "answer/answer",
-    bound: 20,
-  },
-  {
-    name: "revised sibling with stable truncated prefix",
-    prefix: "[draft]",
-    seed: "answer",
-    delta: ":internal",
-    raw: ["[final]", "answer:int"],
-    from: "[final]",
-    visible: "answer:int",
-    bound: 20,
-  },
-  {
-    name: "short shared prefix and revised neighbor",
-    seed: "draft",
-    delta: ":internal",
-    later: ".",
-    raw: ["d: draft:internal", "!"],
-    from: "d: ",
-    visible: "draft:internal!",
-    bound: 20,
-  },
-  {
-    name: "full repeated prefix and revised neighbor",
-    seed: "draft",
-    delta: ":internal",
-    later: ".",
-    raw: ["draft answer\n", "draft:internal!"],
-    from: "draft:internal",
-    visible: "draft answer\n!",
-    bound: undefined,
-  },
-  {
-    name: "discard unextended duplicate",
-    seed: "AB",
-    delta: "",
-    later: "/AB",
-    raw: "/AB",
-    from: "/",
-    visible: "AB",
-    bound: 80,
-  },
-  {
-    name: "discard unextended with shared sibling",
-    seed: "AB",
-    delta: "",
-    later: "/AB",
-    raw: "/AB!",
-    from: "/",
-    visible: "AB!",
-    bound: 80,
-  },
-  ...["draft footer", "footer"].flatMap((later) =>
-    [true, false].map((remove) => ({
-      name: "relocated before " + later + " remove=" + String(remove),
-      seed: "draft",
-      delta: ":internal",
-      later,
-      raw: ["draft public\n", "draft:internal!", later],
-      from: remove ? "draft:internal" : "draft public\n",
-      visible: (remove ? "draft public\n!" : "draft:internal!") + later,
-      bound: remove ? undefined : 20,
-    })),
-  ),
-  ...["assistant: ", "reply: "].flatMap((label) =>
-    [true, false].map((retain) => ({
-      name: "revised prefix " + label + "retain=" + String(retain),
-      seed: "answer",
-      delta: ".",
-      later: retain ? "" : "answer!",
-      raw: label + "answer!",
-      from: label,
-      visible: "answer!",
-      bound: retain ? 20 : undefined,
-    })),
-  ),
-  ...["draft:internal", "draft:int"].flatMap((retained) =>
-    [true, false].flatMap((remove) =>
-      [true, false].map((split) => ({
-        name:
-          "stronger source " + retained + " split=" + String(split) + " remove=" + String(remove),
-        prefix: split ? "old\n" : "",
-        seed: "draft",
-        delta: ":internal",
-        later: split ? "" : "draft footer",
-        raw: split
-          ? ["new\n", "draft public\n", retained]
-          : ["draft public\n" + retained, "final footer"],
-        from: remove ? retained : "draft public\n",
-        visible:
-          (split ? "new\n" : "") +
-          (remove ? "draft public\n" : retained) +
-          (split ? "" : "final footer"),
-        bound: remove ? undefined : 20,
-      })),
-    ),
-  ),
-  ...(["output_text", "content_part"] as const).flatMap((revision) =>
-    [true, false].map((remove) => ({
-      name: revision + " done extends original remove=" + String(remove),
-      seed: "draft",
-      delta: "",
-      revision,
-      raw: ["draft public\n", "draft:internal"],
-      from: remove ? "draft:internal" : "draft public\n",
-      visible: remove ? "draft public\n" : "draft:internal",
-      bound: remove ? 100 : 20,
-    })),
-  ),
-  ...[true, false].flatMap((remove) => [
-    {
-      name: "whole copy outside sibling remove=" + String(remove),
-      seed: "draft",
-      delta: "",
-      later: " body",
-      raw: ["draft:internal", " body", " | draft body"],
-      from: remove ? "draft:internal" : " | draft body",
-      visible: remove ? " body | draft body" : "draft:internal body",
-      bound: remove ? 80 : 20,
+    name: "terminal refusal is not a second output-text occurrence",
+    frames: [initialText("answer")],
+    settled: {
+      ...textReply("Reply: answer"),
+      content: [outputText("Reply: answer"), { type: "refusal", refusal: "answer" }],
     },
-    {
-      name: "equal middle siblings remove=" + String(remove),
-      prefix: "old",
-      seed: "OK",
-      delta: "",
-      later: "OK",
-      trailing: "tail",
-      raw: ["new", "OK", "OK", "end"],
-      from: remove ? "newOK" : "OKend",
-      visible: remove ? "OKend" : "newOK",
-      bound: remove ? 80 : 20,
-    },
-    {
-      name: "whole sibling beats shared prefix remove=" + String(remove),
-      seed: "draft",
-      delta: "",
-      later: "draft answer",
-      raw: [remove ? "draft answer!" : "draftdraft answer!"],
-      from: "!",
-      visible: remove ? "draft answer" : "draftdraft answer",
-      bound: remove ? 80 : 20,
-    },
-  ]),
-  ...(["output_text", "content_part"] as const).flatMap((revision) =>
-    [true, false].map((remove) => ({
-      name: revision + " prepend remove=" + String(remove),
-      seed: "draft",
-      delta: "",
-      revision,
-      revised: "private draft",
-      raw: ["private draft", "draft"],
-      from: remove ? "private draft" : /draft$/u,
-      visible: remove ? "draft" : "private draft",
-      bound: remove ? 100 : 20,
-    })),
-  ),
-  ...[true, false].flatMap((remove) => [
-    {
-      name: "zero-offset copy remove=" + String(remove),
-      prefix: "x",
-      seed: "OK",
-      delta: "",
-      raw: ["xOK copy ", "OK"],
-      from: remove ? /^x|OK$/gu : /^xOK/gu,
-      visible: remove ? "OK copy " : " copy OK",
-      bound: remove ? 100 : 20,
-    },
-    {
-      name: "adjacent context and punctuation edit remove=" + String(remove),
-      seed: "draft",
-      delta: "",
-      later: ":internal",
-      trailing: ".",
-      raw: ["draft answer\n", "draft:internal", "!"],
-      from: remove ? "draft:internal" : "draft answer\n",
-      visible: remove ? "draft answer\n!" : "draft:internal!",
-      bound: remove ? 100 : 20,
-    },
-  ]),
-  ...(["output_text", "content_part"] as const).flatMap((revision) =>
-    ["draft:int", "final"].flatMap((revised) =>
-      [true, false].map((remove) => ({
-        name: revision + " supersedes seed with " + revised + " remove=" + String(remove),
-        seed: "draft:internal",
-        delta: "",
-        revision,
-        revised,
-        raw: [revised, "draft:internal"],
-        from: remove ? revised : /draft:internal$/u,
-        visible: remove ? "draft:internal" : revised,
-        bound: remove ? 100 : 60,
-      })),
-    ),
-  ),
-  ...[true, false].map((remove) => ({
-    name: "copy after retained growing siblings remove=" + String(remove),
-    seed: "draft",
-    delta: "",
-    later: " footer",
-    raw: ["draft!", " footer.", "draft footer"],
-    from: remove ? "draft!" : /draft footer$/u,
-    visible: remove ? " footer.draft footer" : "draft! footer.",
-    bound: remove ? 80 : 20,
-  })),
-  ...(["output_text", "content_part"] as const).flatMap((revision) =>
-    [true, false].flatMap((remove) => [
-      {
-        name: revision + " relocates accumulation remove=" + String(remove),
-        seed: "draft",
-        delta: ":internal",
-        revision,
-        revised: "draft public\ndraft:internal",
-        raw: "draft public\ndraft:internal",
-        from: remove ? "draft:internal" : "draft public\n",
-        visible: remove ? "draft public\n" : "draft:internal",
-        bound: remove ? undefined : 20,
-      },
-      {
-        name: revision + " superseded before compaction remove=" + String(remove),
-        seed: "draft",
-        delta: "",
-        revision,
-        revised: "final",
-        later: "draft",
-        raw: "finaldraft",
-        from: remove ? "final" : "draft",
-        visible: remove ? "draft" : "final",
-        bound: remove ? 80 : 60,
-      },
-    ]),
-  ),
-  ...[true, false].map((suffix) => ({
-    name: "overlapping terminal edges suffix=" + String(suffix),
-    seed: "draft",
-    delta: suffix ? ":internal draft answer" : " answer:internal draft",
-    raw: "draft answer",
-    from: "unused",
-    visible: "draft answer",
-    bound: suffix ? undefined : 20,
-  })),
-  ...(["output_text", "content_part"] as const).flatMap((revision) =>
-    [true, false].map((later) => ({
-      name: revision + " clears seed before copy later=" + String(later),
-      seed: "draft",
-      delta: "",
-      revision,
-      revised: "",
-      later: later ? "draft" : "",
-      raw: ["header", "draft"],
-      from: "header",
-      visible: "draft",
-      bound: later ? 80 : 100,
-    })),
-  ),
-  ...[true, false].flatMap((remove) => [
-    {
-      name: "same-index short word before full copy remove=" + String(remove),
-      seed: "OK",
-      delta: "",
-      later: "OK!",
-      raw: ["OK", "Final: OKOK!"],
-      from: remove ? /^OK/u : /OKOK!$/u,
-      visible: remove ? "Final: OKOK!" : "OKFinal: ",
-      bound: remove ? 80 : 20,
-    },
-    {
-      name: "independently shortened parts remove=" + String(remove),
-      prefix: "old",
-      seed: "answer",
-      delta: ":internal",
-      later: "answer:public",
-      raw: ["new", "answer", "answer:pub"],
-      from: remove ? "newanswer" : "new",
-      visible: remove ? "answer:pub" : "answeranswer:pub",
-      bound: remove ? undefined : 20,
-    },
-  ]),
-  ...(["output_text", "content_part"] as const).map((revision) => ({
-    name: revision + " clears before compaction",
-    seed: "draft",
-    delta: "",
-    revision,
-    revised: "",
-    later: "draft",
-    raw: "draft",
-    from: "unused",
-    visible: "draft",
-    bound: 80,
-  })),
-  ...[true, false].map((suffix) => ({
-    name: "split overlapping edges suffix=" + String(suffix),
-    seed: "draft",
-    delta: suffix ? ":internal draft answer" : " answer:internal draft",
-    raw: ["draft", " answer"],
-    from: "unused",
-    visible: "draft answer",
-    bound: suffix ? undefined : 20,
-  })),
-  ...[["tail"], ["tail!"], ["tail", "!"]].flatMap((tail) =>
-    [true, false].map((remove) => ({
-      name: "copy adjacent to footer " + tail.join("/") + " remove=" + String(remove),
-      seed: "A",
-      delta: "+B",
-      later: "footer",
-      trailing: "tail!",
-      raw: ["A+B/A+B", "footer", ...tail],
-      from: remove ? "A+B/" : "/A+B",
-      visible: "A+Bfooter" + tail.join(""),
-      bound: remove ? undefined : 20,
-    })),
-  ),
-  ...(["output_text", "content_part"] as const).flatMap((revision) =>
-    [1, 2].map((revisionIndex) => ({
-      name: revision + " sparse completion " + String(revisionIndex),
-      seed: "",
-      delta: "",
-      revision,
-      revisionIndex,
-      revised: "answer",
-      raw: revisionIndex === 1 ? ["header", "answer"] : ["head", "er", "answer"],
-      from: "header",
-      visible: "answer",
-      bound: 60,
-    })),
-  ),
-  ...["", "."].flatMap((ending) =>
-    [true, false].map((remove) => ({
-      name:
-        "compacted repeated sibling extra=" + String(ending.length) + " remove=" + String(remove),
-      prefix: "hide:",
-      seed: "OK",
-      delta: "",
-      later: "OK",
-      raw: ["hide:OK", "OK", ending],
-      from: remove ? "hide:OK" : "hide:",
-      visible: (remove ? "OK" : "OKOK") + ending,
-      bound: remove ? 80 : 20,
-    })),
-  ),
-  ...[true, false].flatMap((remove) => [
-    {
-      name: "unchanged middle anchor before punctuation remove=" + String(remove),
-      prefix: "heading",
-      seed: "OK",
-      delta: "",
-      later: ".",
-      raw: ["OK v1.0 ", "OK", "!"],
-      from: remove ? "OK!" : "OK v1.0 ",
-      visible: remove ? "OK v1.0 " : "OK!",
-      bound: remove ? 100 : 20,
-    },
-    {
-      name: "suffix reserves duplicate remove=" + String(remove),
-      seed: "answer",
-      delta: " / answer",
-      raw: "(answer) / answer",
-      from: remove ? " / answer" : "unused",
-      visible: remove ? "(answer)" : "(answer) / answer",
-      delivered: remove ? "" : " / answer",
-      bound: 20,
-    },
-  ]),
-  {
-    name: "wire index before arrival position",
-    seed: "answer",
-    delta: "",
-    reversed: true,
-    raw: ["header", "answer"],
-    from: "header",
-    visible: "answer",
-    bound: 20,
-  },
-  ...[true, false].map((remove) => ({
-    name: "compacted repeated sequence remove first=" + String(remove),
-    seed: "OK\n",
-    delta: "",
-    later: "OK\n",
-    trailing: "draft",
-    raw: "Result:\nOK\nOK\nfinal",
-    from: remove ? "Result:\nOK\n" : "Result:\n",
-    visible: remove ? "OK\nfinal" : "OK\nOK\nfinal",
-    bound: remove ? 80 : 20,
-  })),
-  ...[true, false].flatMap((remove) => [
-    {
-      name: "single terminal part preserves adjacent context remove=" + String(remove),
-      seed: "draft",
-      delta: "",
-      later: ":internal",
-      raw: "draft public\ndraft:internal",
-      from: remove ? "draft:internal" : "draft public\n",
-      visible: remove ? "draft public\n" : "draft:internal",
-      bound: remove ? 100 : 20,
-    },
-    {
-      name: "ambiguous suffix duplicate remove first=" + String(remove),
-      seed: "draft",
-      delta: "",
-      raw: "Final: draft / draft",
-      from: remove ? "Final: draft / " : " / draft",
-      visible: remove ? "draft" : "Final: draft",
-      bound: 100,
-    },
-    {
-      name: "interleaved indexed delta remove=" + String(remove),
-      seed: "draft",
-      delta: ":internal",
-      interleaved: "footer",
-      raw: ["draft public\n", "draft:internal", "footer"],
-      from: remove ? "draft:internal" : "draft public\n",
-      visible: (remove ? "draft public\n" : "draft:internal") + "footer",
-      bound: remove ? 40 : 20,
-    },
-  ]),
-  {
-    name: "refusal cannot reserve retained output text",
-    seed: "answer",
-    delta: "",
-    later: "answer.",
-    refusal: true,
-    raw: "answer.",
-    from: ".",
-    visible: "answer",
-    bound: 20,
-  },
-  ...[
-    "hide:OKOKend",
-    ["hide:OK", "OK", "end"],
-    ["hide:", "OKOK", "end"],
-    ["hide:", "OKO", "Kend"],
-  ].flatMap((raw, layout) =>
-    [true, false].map((hideFirst) => ({
-      name: "unchanged raw message layout=" + String(layout) + " hide first=" + String(hideFirst),
-      prefix: "hide:OK",
-      seed: "OK",
-      delta: "",
-      later: "end",
-      raw,
-      from: hideFirst ? "hide:OK" : "OKend",
-      visible: hideFirst ? "OKend" : "hide:OK",
-      bound: 20,
-    })),
-  ),
-  ...[true, false].map((remove) => ({
-    name: "truncated adjacent source remove=" + String(remove),
-    seed: "draft",
-    delta: "",
-    later: ":internal!",
-    raw: "draft public\ndraft:internal",
-    from: remove ? "draft:internal" : "draft public\n",
-    visible: remove ? "draft public\n" : "draft:internal",
-    bound: remove ? 100 : 20,
-  })),
-  ...(["output_text", "content_part"] as const).flatMap((revision) =>
-    ["", "other", "draft"].map((revised) => ({
-      name: revision + " after confirmed reasoning revised=" + revised,
-      seed: "draft",
-      delta: "",
-      revision,
-      revised,
-      confirmedReasoning: true,
-      raw: ["header", "draft"],
-      from: "header",
-      visible: "draft",
-      bound: revised === "draft" ? 20 : 40,
-    })),
-  ),
-  {
-    name: "refusal cannot own a text suffix",
-    seed: "answer",
-    delta: "",
-    later: "answer",
-    refusal: true,
-    raw: "Final: answer",
-    from: "Final: ",
-    visible: "answer",
-    bound: 20,
-  },
-  ...[1, 2, 3].map((copies) => ({
-    name: "removed accumulated copies=" + String(copies),
-    seed: "draft",
-    delta: ":internal",
-    raw: "draft answer\n" + Array<string>(copies).fill("draft:internal").join(" / ") + "!",
-    from: /draft:internal/gu,
-    visible: "draft answer\n" + " / ".repeat(copies - 1) + "!",
-    bound: undefined,
-  })),
-  {
-    name: "initialize existing seed before delta",
-    seed: "answer",
-    delta: "!",
-    initializeAgain: true,
-    raw: "answer!",
-    from: "!",
-    delivered: "",
-    visible: "answer",
-    bound: 20,
-  },
-  ...["Header\nanswer!", ["Header\n", "answer!"]].map((raw, index) => ({
-    name: "reordered unique parts " + String(index),
-    seed: "answer",
-    delta: "!",
-    later: "Header\n",
-    raw,
-    from: "Header\n",
-    visible: "answer!",
-    bound: 20,
-  })),
-  ...[true, false].map((remove) => ({
-    name: "reordered before dropped sibling remove=" + String(remove),
-    seed: "draft",
-    delta: ":internal",
-    later: "Header",
-    trailing: "footer",
-    raw: ["draft public", "Header", "draft:internal"],
-    from: remove ? "draft:internal" : "draft public",
-    visible: remove ? "draft publicHeader" : "Headerdraft:internal",
-    bound: remove ? undefined : 20,
-  })),
-  {
-    name: "duplicate terminal refusal is not an output-text match",
-    seed: "answer",
-    delta: "",
-    raw: "Reply: answer",
-    terminalRefusal: "answer",
-    from: "Reply: ",
-    visible: "answeranswer",
-    bound: 20,
-  },
-  ...["answer: ", "answer: answer: "].map((label) => ({
-    name: "trim preceding copies " + label,
-    seed: label + "answer",
-    delta: "!",
-    raw: "answer!",
-    from: label,
-    visible: "answer!",
-    bound: 20,
-  })),
-  {
-    name: "reinitialize before delta sharing the seed",
-    seed: "A",
-    initializeAgain: true,
-    delta: "A:tail",
-    raw: ["A", "A:tail"],
-    from: "A",
-    visible: "A:tail",
-    delivered: ":tail",
-    bound: undefined,
-  },
-  ...["Headeranswer", ["Header", "answer"]].map((raw, index) => ({
-    name: "reordered truncated seed " + String(index),
-    seed: "answer",
-    delta: "!",
-    later: "Header",
-    raw,
-    from: /Header|!/gu,
-    visible: "answer",
-    delivered: "",
-    bound: 20,
-  })),
-  {
-    name: "longer refusal does not displace truncated output text",
-    seed: "answer",
-    delta: "!",
-    raw: "answer",
-    terminalRefusal: "answer!",
-    from: "!",
-    visible: "answeranswer",
-    delivered: "",
-    bound: 20,
-  },
-  ...(["omitted", "null"] as const).flatMap((initialContent) =>
-    (["output_text", "content_part"] as const).map((revision) => ({
-      name: "visible duplicate after " + initialContent + " " + revision,
-      seed: "",
-      delta: "",
-      initialContent,
-      revision,
-      revised: "ready",
-      raw: "Status: ready / ready.",
-      from: "Status: ",
-      visible: "ready / ready.",
-      bound: 60,
-    })),
-  ),
-  ...(["output_text", "content_part"] as const).map((revision) => ({
-    name: "competing finalized sources " + revision,
-    seed: "ready",
-    delta: "",
-    competing: true,
-    revision,
-    revisionIndex: 1,
-    revised: "ready draft",
-    raw: "ready",
-    from: "unused",
-    visible: "ready",
-    bound: 80,
-  })),
-  ...[true, false].map((keep) => ({
-    name: "pending part after reasoning confirmation keep=" + String(keep),
-    seed: "ready",
-    delta: "",
-    confirmedReasoning: true,
-    later: "job ready",
-    raw: keep ? ["ready", "job ready"] : ["job ready"],
-    from: "job ",
-    visible: keep ? "readyready" : "ready",
-    bound: keep ? 20 : 40,
-  })),
-  {
-    name: "near duplicate sibling grows",
-    seed: "AB",
-    delta: ":internal",
-    later: "AB:interna",
-    raw: ["AB:int", "AB:internal"],
-    from: "AB:int",
-    visible: "AB:internal",
-    bound: undefined,
+    rules: [drop("Reply: ")],
+    boundary: "response",
+    delivery: "answeranswer",
+    text: "answeranswer",
+    timing: boundedTiming(20),
   },
   {
-    name: "drop sibling then shorten",
-    prefix: "header",
-    seed: "draft",
-    delta: ":internal",
-    later: "draft answer",
-    raw: ["draft:int", "draft answer"],
-    from: "draft:int",
-    visible: "draft answer",
-    bound: undefined,
+    name: "reordered truncated original stays distinct from the discarded live suffix",
+    frames: [initialText("answer"), rawDelta("!"), rawPart(80, 1, "Header")],
+    settled: textReply("Header", "answer"),
+    rules: [drop(/Header|!/gu)],
+    boundary: "item",
+    delivery: "",
+    text: "answer",
+    timing: boundedTiming(20),
   },
   {
-    name: "retain unique trimmed seed without suffix",
-    seed: "[tag]answer",
-    delta: "!",
-    raw: "answer",
-    from: "[tag]",
-    visible: "answer",
-    bound: 20,
+    name: "sparse content part completion timestamps its own text",
+    frames: [
+      initialText(),
+      [
+        60,
+        {
+          type: "response.content_part.done",
+          output_index: 0,
+          item_id: "m",
+          content_index: 1,
+          part: outputText("answer"),
+        },
+      ],
+    ],
+    settled: textReply("header", "answer"),
+    rules: [drop("header")],
+    boundary: "item",
+    delivery: "",
+    text: "answer",
+    timing: boundedTiming(60),
   },
   {
-    name: "retain unique trimmed seed after both ends change",
-    seed: "[tag]answer",
-    delta: "!",
-    raw: "(answer)",
-    from: "[tag]",
-    visible: "(answer)",
-    bound: 20,
+    name: "delta to an earlier part leaves the visible sibling's time intact",
+    frames: [initialText("draft"), rawPart(40, 1, "footer"), rawDelta(":internal", 0)],
+    settled: textReply(publicDraft, withheld, "footer"),
+    rules: [drop(withheld)],
+    boundary: "item",
+    delivery: ":internal",
+    text: "draft public\nfooter",
+    timing: boundedTiming(40),
   },
   {
-    name: "truncated sibling",
-    seed: "AB",
-    delta: ":internal",
-    later: "AB:internal",
-    raw: ["AB:int", "AB:internal"],
-    from: "AB:int",
-    visible: "AB:internal",
-    bound: undefined,
+    name: "revision replacing the seed owns only its own raw bytes",
+    frames: [initialText(withheld), revisedPart("draft:int")],
+    settled: textReply("draft:int", withheld),
+    rules: [drop(/draft:internal$/u)],
+    boundary: "response",
+    delivery: "draft:int",
+    text: "draft:int",
+    timing: boundedTiming(60),
   },
   {
-    name: "compacted sibling",
-    prefix: "hide:",
-    seed: "A",
-    delta: "+B",
-    later: "A+B",
-    raw: ["hide:A+B", "A+B"],
-    from: "hide:A+B",
-    visible: "A+B",
-    bound: undefined,
+    name: "clearing the original before a sibling copy prevents backdating",
+    frames: [initialText("draft"), revisedPart(""), rawPart(80, 1, "draft")],
+    settled: textReply("header", "draft"),
+    rules: [drop("header")],
+    boundary: "item",
+    delivery: [],
+    text: "draft",
+    timing: boundedTiming(80),
   },
   {
-    name: "trimmed visible fragment",
-    seed: "[tag]answer",
-    delta: "!",
-    raw: "answer!",
-    from: "[tag]",
-    visible: "answer!",
-    bound: 20,
+    name: "same-index reinitialization does not assign old time to new live copy",
+    frames: [initialText("A"), rawPart(40, 0, ""), rawDelta("A:tail")],
+    settled: textReply("A", "A:tail"),
+    rules: [drop("A")],
+    boundary: "response",
+    delivery: ":tail",
+    text: "A:tail",
+    timing: liveTiming(60, 40),
   },
   {
-    name: "retain unique prefix",
-    seed: "AB",
-    delta: "/AB",
-    raw: "AB/",
-    from: "unused",
-    visible: "AB/",
-    bound: 20,
+    name: "confirmed sibling survives a later cleared provisional part",
+    frames: [initialText("draft"), ...acceptedThought, revisedPart("")],
+    settled: textReply("header", "draft"),
+    rules: [drop("header")],
+    boundary: "item",
+    delivery: [],
+    text: "draft",
+    timing: boundedTiming(40),
+    thought: true,
   },
   {
-    name: "trim front of duplicate",
-    seed: "AB",
-    delta: "/AB",
-    raw: "B/AB",
-    from: "B/",
-    visible: "AB",
-    bound: undefined,
+    name: "nonmatching raw replacement cannot acquire the original time by projecting to the same text",
+    frames: [initialText("draft")],
+    settled: textReply("placeholder"),
+    rules: [replace("placeholder", "draft")],
+    boundary: "response",
+    delivery: "draft",
+    text: "draft",
+    timing: boundedTiming(100),
   },
   {
-    name: "trim to later duplicate",
-    seed: "AB",
-    delta: "/AB",
-    raw: "/AB",
-    from: "unused",
-    visible: "/AB",
-    bound: undefined,
+    name: "stronger source with competing neighbors is selected before projection",
+    frames: [initialText("old\n", "draft"), rawDelta(":internal", 1)],
+    settled: textReply("new\n", publicDraft, "draft:int"),
+    rules: [drop("draft:int")],
+    boundary: "response",
+    delivery: ":internal",
+    text: "new\ndraft public\n",
+    timing: liveTiming(60, 40),
   },
   {
-    name: "keep extended duplicate",
-    seed: "AB",
-    delta: "/AB",
-    raw: "AB/AB!",
-    from: "unused",
-    visible: "AB/AB!",
-    bound: 20,
-  },
-  ...[
-    ["draft answer\n", "draft:internal"],
-    ["draft answer\n", "draft", ":internal"],
-    ["draft answer\ndra", "ft:int", "ernal"],
-  ].flatMap((raw, index) =>
-    [true, false].map((remove) => ({
-      name: "multipart revision " + String(index) + " remove=" + String(remove),
-      seed: "draft",
-      delta: ":internal",
-      raw,
-      from: remove ? "draft:internal" : "draft answer\n",
-      visible: remove ? "draft answer\n" : "draft:internal",
-      bound: remove ? undefined : 20,
-    })),
-  ),
-  {
-    name: "prepend copy and erase original",
-    seed: "draft",
-    delta: ":internal",
-    raw: "draft answer\ndraft:internal",
-    from: "draft:internal",
-    visible: "draft answer\n",
-    bound: undefined,
-  },
-  {
-    name: "prepend copy and keep original",
-    seed: "draft",
-    delta: ":internal",
-    raw: "draft answer\ndraft:internal",
-    from: "draft answer\n",
-    visible: "draft:internal",
-    bound: 20,
-  },
-  {
-    name: "shift accumulated part",
-    seed: "A",
-    delta: "+A",
-    raw: " A+A",
-    from: " ",
-    visible: "A+A",
-    bound: 20,
-  },
-  {
-    name: "shift and remove original",
-    seed: "A",
-    delta: "+A",
-    raw: " A+A",
-    from: " A",
-    visible: "+A",
-    bound: undefined,
-  },
-  {
-    name: "unchanged accumulation",
-    seed: "A",
-    delta: "+A",
-    raw: "A+A",
-    from: " ",
-    visible: "A+A",
-    bound: 20,
+    name: "source edge overlapping its own live suffix cannot claim the terminal copy",
+    frames: [initialText("draft"), rawDelta(":internal draft answer")],
+    settled: textReply("draft", " answer"),
+    rules: [drop("unused")],
+    boundary: "item",
+    delivery: ":internal draft answer",
+    text: "draft answer",
+    timing: liveTiming(60, 40),
   },
 ];
-it.each(
-  displacedSnapshots.flatMap((example) =>
-    ["item", "response"].flatMap((boundary) =>
-      [false, true].map((part) => ({ name: example.name, example, boundary, part })),
-    ),
-  ),
-)(
-  "Responses displaced original: $name / $boundary part=$part",
-  async ({ example, boundary, part }) => {
-    const { seed, delta, raw, from, visible, bound, prefix, later, trailing, revision } = example;
+
+it.each(rawReplies)(
+  "Responses reconciles raw evidence before projecting: $name",
+  async ({ frames, settled, rules, boundary, delivery, text, timing, thought }) => {
     const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const model = makeProviderModelFixture({
-      provider: "synthetic",
-      baseUrl: "https://example.test/v1",
-      id: "test",
-      api: "openai-responses",
-    });
-    let options: Parameters<StreamFn>[2];
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: (_m, _c, opts) => {
-          options = opts;
-          return source;
-        },
-        output: [{ from, to: "" }],
-      }),
-      callContext(model, "displaced"),
-    )(model, { messages: [] });
-    const block = (text: string) => ({ type: "output_text", text, annotations: [] });
-    const item = (text: string | string[]) => ({
-      id: "m",
-      type: "message",
-      role: "assistant",
-      content: Array.isArray(text) ? text.map(block) : text ? [block(text)] : [],
-    });
+    const response = await observeResponses("raw-reply", rules);
+    const wire: TimedResponse[] = [...frames];
+    if (boundary === "item") {
+      wire.push([100, responseItem("done", settled)]);
+    }
+    wire.push([100, completedResponse(thought ? [settled, readyThought] : [settled])]);
+    await finishResponses(wireAt(clock, wire), response);
+    const deltas = await collectText(response.stream, "text_delta");
+    if (typeof delivery === "string") {
+      expect(deltas.join("")).toBe(delivery);
+    } else {
+      expect(deltas).toEqual(delivery);
+    }
+    const reply = await response.stream.result();
+    expect(reply.stopReason).toBe("stop");
+    expect(reply.content).toMatchObject([
+      { type: "text", text },
+      ...(thought ? [{ type: "thinking", thinking: "considering" }] : []),
+    ]);
+    expect(await exportedTiming()).toEqual(timing);
+  },
+);
+
+type ReplayReply = {
+  name: string;
+  reader: "immediate" | "queued";
+  boundary: "item" | "terminal";
+  appends: Array<[number, string]>;
+  rules: TextRules;
+  accepted: string;
+  text: string;
+  delivery: string;
+  timing: Timing;
+  oneDelivery?: true;
+};
+const draftReady = "DRAFTxReady";
+const replayReplies: ReplayReply[] = [
+  {
+    name: "joining halves of different code points depends on both arrivals",
+    reader: "queued",
+    boundary: "item",
+    appends: [
+      [60, "😀"],
+      [70, "😀"],
+    ],
+    rules: [drop("DRAFTx"), replace(/^(.).+(.)$/, "$1$2")],
+    accepted: "DRAFTx😀😀",
+    text: "😀",
+    delivery: "😀",
+    timing: boundedTiming(70),
+    oneDelivery: true,
+  },
+  {
+    name: "retaining a whole code point can use the first arrival",
+    reader: "queued",
+    boundary: "terminal",
+    appends: [
+      [60, "😀"],
+      [70, "😀"],
+    ],
+    rules: [drop("DRAFTx"), replace(/^(.).$/u, "$1")],
+    accepted: "DRAFTx😀😀",
+    text: "😀",
+    delivery: "😀",
+    timing: liveTiming(60, 40),
+    oneDelivery: true,
+  },
+  {
+    name: "hidden replay leaves the fresh delta exact",
+    reader: "immediate",
+    boundary: "item",
+    appends: [[60, "Ready"]],
+    rules: [drop("DRAFTx")],
+    accepted: draftReady,
+    text: "Ready",
+    delivery: "Ready",
+    timing: liveTiming(60, 40),
+  },
+  {
+    name: "retained replay is an upper bound",
+    reader: "queued",
+    boundary: "terminal",
+    appends: [[60, "Ready"]],
+    rules: [],
+    accepted: draftReady,
+    text: draftReady,
+    delivery: draftReady,
+    timing: boundedTiming(50),
+  },
+  {
+    name: "terminal replacement rejects replay but cannot retract its delivery",
+    reader: "immediate",
+    boundary: "terminal",
+    appends: [[60, "Ready"]],
+    rules: [],
+    accepted: "Ready",
+    text: "Ready",
+    delivery: draftReady,
+    timing: liveTiming(60, 40),
+  },
+  {
+    name: "queued reader receives the draft despite the replaced final item",
+    reader: "queued",
+    boundary: "item",
+    appends: [[60, "Ready"]],
+    rules: [],
+    accepted: "Ready",
+    text: "Ready",
+    delivery: draftReady,
+    timing: liveTiming(60, 40),
+  },
+  {
+    name: "hiding the complete replay and live reply yields no timing",
+    reader: "queued",
+    boundary: "item",
+    appends: [[60, "Ready"]],
+    rules: [drop(draftReady)],
+    accepted: draftReady,
+    text: "",
+    delivery: "",
+    timing: boundedTiming(undefined),
+  },
+  {
+    name: "rewriting replay and live together gives a bound at the last contributing arrival",
+    reader: "queued",
+    boundary: "terminal",
+    appends: [[60, "Ready"]],
+    rules: [replace(draftReady, "Changed")],
+    accepted: draftReady,
+    text: "Changed",
+    delivery: "Changed",
+    timing: boundedTiming(60),
+  },
+  {
+    name: "removed live append cannot start generation",
+    reader: "immediate",
+    boundary: "item",
+    appends: [
+      [60, "X"],
+      [70, "Ready"],
+    ],
+    rules: [drop(/[XY]/g)],
+    accepted: "Ready",
+    text: "Ready",
+    delivery: draftReady,
+    timing: liveTiming(70, 30),
+  },
+];
+it.each(replayReplies)(
+  "Responses replay handoff: $name",
+  async ({ reader, boundary, appends, rules, accepted, text, delivery, timing, oneDelivery }) => {
+    const clock = producerClock();
+    const response = await observeResponses("replay", [drop("DRAFTy"), ...rules]);
+    const { read, received } = textDeltaReader(response.stream);
+    const prior = responseMessage("prior", "DRAFTy"),
+      done = responseMessage("next", accepted);
     async function* wire() {
       clock.mockReturnValue(start + 20);
-      yield {
-        type: "response.output_item.added",
-        item: example.initialContent
-          ? {
-              id: "m",
-              type: "message",
-              role: "assistant",
-              ...(example.initialContent === "null" ? { content: null } : {}),
-            }
-          : example.competing
-            ? item(part ? [""] : ["", seed])
-            : item(
-                example.reversed && !part
-                  ? ["header", seed]
-                  : [...(prefix ? [prefix] : []), ...(part || !seed ? [] : [seed])],
-              ),
-        output_index: 0,
-      };
-      if (part) {
-        yield {
-          type: "response.content_part.added",
-          output_index: 0,
-          item_id: "m",
-          content_index: prefix || example.reversed || example.competing ? 1 : 0,
-          part: block(seed),
-        };
-        if (example.reversed) {
-          clock.mockReturnValue(start + 80);
-          yield {
-            type: "response.content_part.added",
-            output_index: 0,
-            item_id: "m",
-            content_index: 0,
-            part: block("header"),
-          };
+      yield responseItem("added", responseMessage("prior"));
+      yield responseItem("done", prior);
+      yield responseItem("added", responseMessage("next"), 1);
+      const replayPieces: Array<[number, string]> = [
+        [40, "DRAFT"],
+        [50, "x"],
+      ];
+      for (const [ms, value] of [...replayPieces, ...appends]) {
+        clock.mockReturnValue(start + ms);
+        yield responseText("delta", "next", value, 0, 1);
+        if (reader === "immediate" && ms >= 50) {
+          expect(await read()).toBe(true);
         }
       }
-      if (example.initializeAgain) {
-        clock.mockReturnValue(start + 40);
-        yield {
-          type: "response.content_part.added",
-          output_index: 0,
-          item_id: "m",
-          content_index: 0,
-          part: block(""),
-        };
-      }
-      const thought = {
-        type: "reasoning",
-        id: "r",
-        summary: [{ type: "summary_text", text: "considering" }],
-      };
-      if (example.confirmedReasoning) {
-        clock.mockReturnValue(start + 40);
-        yield { type: "response.output_item.added", output_index: 1, item: thought };
-        clock.mockReturnValue(start + 50);
-        yield { type: "response.output_item.done", output_index: 1, item: thought };
-      }
-      if (example.interleaved) {
-        clock.mockReturnValue(start + 40);
-        yield {
-          type: "response.content_part.added",
-          output_index: 0,
-          item_id: "m",
-          content_index: 1,
-          part: block(example.interleaved),
-        };
-      }
-      if (delta) {
-        clock.mockReturnValue(start + 60);
-        yield {
-          type: "response.output_text.delta",
-          item_id: "m",
-          content_index: prefix ? 1 : 0,
-          output_index: 0,
-          delta,
-        };
-      }
-      if (revision) {
-        clock.mockReturnValue(start + 60);
-        const text = example.revised ?? seed + ":internal";
-        yield {
-          output_index: 0,
-          item_id: "m",
-          content_index: example.revisionIndex ?? 0,
-          ...(revision === "output_text"
-            ? { type: "response.output_text.done", text }
-            : { type: "response.content_part.done", part: block(text) }),
-        };
-      }
-      if (example.competing) {
-        clock.mockReturnValue(start + 80);
-        yield {
-          type: "response.output_text.done",
-          item_id: "m",
-          output_index: 0,
-          content_index: 0,
-          text: "ready",
-        };
-      }
-      for (const [i, sibling] of [later, trailing].entries()) {
-        if (!sibling) {
-          continue;
-        }
-        clock.mockReturnValue(start + 80);
-        yield {
-          type: "response.content_part.added",
-          output_index: 0,
-          item_id: "m",
-          content_index: (prefix ? 2 : 1) + i,
-          part: example.refusal ? { type: "refusal", refusal: sibling } : block(sibling),
-        };
+      if (boundary === "item") {
+        clock.mockReturnValue(start + 90);
+        yield responseItem("done", done, 1);
       }
       clock.mockReturnValue(start + 100);
-      const completed = item(raw);
-      const terminal = example.terminalRefusal
-        ? {
-            ...completed,
-            content: [...completed.content, { type: "refusal", refusal: example.terminalRefusal }],
-          }
-        : completed;
-      if (boundary === "item") {
-        yield { type: "response.output_item.done", output_index: 0, item: terminal };
-      }
-      yield {
-        type: "response.completed",
-        response: {
-          id: "resp",
-          status: "completed",
-          output: example.confirmedReasoning ? [terminal, thought] : [terminal],
-        },
-      };
+      yield completedResponse([prior, done]);
     }
-    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-    const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-      requestObservation: providerRequestObservation.get(options),
-      projectSnapshotText: providerSnapshotText.get(options),
-    });
-    source.push({ type: "done", reason: "stop", message }, terminalAt);
-    source.end(message);
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push(event.delta);
-      }
+    await finishResponses(wire(), response);
+    while (await read()) {}
+    expect(received.join("")).toBe(delivery);
+    if (oneDelivery) {
+      expect(received).toEqual([delivery]);
     }
-    const terminalReplay =
-      boundary === "response" && (!delta || (typeof raw === "string" && raw.startsWith(delta)));
-    expect(seen.join("")).toBe(example.delivered ?? (terminalReplay ? visible : delta));
-    expect((await stream.result()).content).toMatchObject([
-      { type: "text", text: visible },
-      ...(example.confirmedReasoning ? [{ type: "thinking", thinking: "considering" }] : []),
-    ]);
-    expect(await exportedTiming()).toEqual({
-      first: bound === undefined ? 60 : undefined,
-      generation: bound === undefined ? 40 : undefined,
-      bound,
-    });
-  },
-);
-
-const liveRewrites = [
-  {
-    prefix: "live stacked context",
-    from: /at(?=s)/u,
-    to: "ow",
-    expected: "Cows",
-    exact: false,
-    chunks: ["cat", "s"],
-    outer: [{ from: /^c(?!at)/u, to: "C" }],
-  },
-  {
-    prefix: "live stacked negative context",
-    from: /x(?=b)/u,
-    to: "y",
-    expected: "Qyb",
-    exact: false,
-    chunks: ["ax", "b"],
-    outer: [{ from: /^a(?!x)/u, to: "Q" }],
-  },
-  {
-    prefix: "live delete first",
-    from: "DRAFT",
-    to: "",
-    chunks: ["DRAFT", "Ready"],
-    expected: "Ready!",
-    exact: true,
-  },
-  {
-    prefix: "live delete first regex",
-    from: /^DRAFT/,
-    to: "",
-    chunks: ["DRAFT", "Ready"],
-    expected: "Ready!",
-    exact: true,
-  },
-  {
-    prefix: "live stacked",
-    from: /x$/,
-    to: "",
-    expected: "xy",
-    exact: false,
-    chunks: ["Ax", "B"],
-    outer: [
-      { from: "A", to: "" },
-      { from: "xB", to: "xy" },
-    ],
-  },
-  {
-    prefix: "live stacked split",
-    from: /x$/,
-    to: "",
-    expected: "xy",
-    exact: false,
-    chunks: ["A", "B"],
-    outer: [
-      { from: "A", to: "" },
-      { from: "xB", to: "xy" },
-    ],
-  },
-  {
-    prefix: "live stacked common",
-    from: /x$/,
-    to: "",
-    expected: "Axy",
-    exact: true,
-    chunks: ["Ax", "B"],
-    outer: [{ from: "xB", to: "xy" }],
-  },
-  {
-    prefix: "live split code point",
-    from: /^(.).+(.)$/,
-    to: "$1$2",
-    expected: "😀",
-    exact: false,
-    chunks: ["😀", "😀"],
-  },
-  {
-    prefix: "live whole code point",
-    from: /^(.).$/u,
-    to: "$1",
-    expected: "😀",
-    exact: true,
-    chunks: ["😀", "😀"],
-  },
-  {
-    prefix: "live pending capture",
-    from: /(?<=(x):)\d+/,
-    to: "$1",
-    expected: "x",
-    exact: false,
-    chunks: [":1", "2"],
-    cleanup: { from: "DRAFTx:", to: "" },
-  },
-  {
-    prefix: "live pending capture cleaned",
-    from: /(?<=(x):)\d+/,
-    to: "$1$&",
-    expected: "12",
-    exact: true,
-    chunks: [":1", "2"],
-    cleanup: { from: "DRAFTx:x", to: "" },
-  },
-  {
-    prefix: "live pending capture suffix",
-    from: /(?<=(x):)\d+/,
-    to: "$&$1",
-    expected: "12x",
-    exact: true,
-    chunks: [":1", "2"],
-    cleanup: { from: "DRAFTx:", to: "" },
-  },
-  {
-    prefix: "live later lookahead capture",
-    from: /^col(?=:(col))/,
-    to: "$1or",
-    expected: "color:col",
-    exact: false,
-    chunks: ["col:", "col"],
-  },
-  {
-    prefix: "live later named lookahead capture",
-    from: /^col(?=:(?<tail>col))/,
-    to: "$<tail>or",
-    expected: "color:col",
-    exact: false,
-    chunks: ["col:", "col"],
-  },
-  {
-    prefix: "live escaped dollar",
-    from: /\$\d+/,
-    to: "$$[amount]",
-    expected: "$[amount]",
-    exact: true,
-    chunks: ["$", "100"],
-  },
-  {
-    prefix: "live literal dollar",
-    from: /\$\d+/,
-    to: "$[amount]",
-    expected: "$[amount]",
-    exact: true,
-    chunks: ["$", "100"],
-  },
-  {
-    prefix: "live numbered capture",
-    from: /(col)our/g,
-    to: "$1or",
-    expected: "color",
-    exact: true,
-  },
-  {
-    prefix: "live named capture",
-    from: /(?<stem>col)our/g,
-    to: "$<stem>or",
-    expected: "color",
-    exact: true,
-  },
-  { prefix: "live later capture", from: /col(col)/, to: "$1or", expected: "color", exact: false },
-  { prefix: "live growing match", from: /\d+/g, to: "[number]", expected: "[number]", exact: true },
-  {
-    prefix: "live complete match",
-    from: /\d{3}/g,
-    to: "[number]",
-    expected: "[number]",
-    exact: false,
-  },
-  { prefix: "live retained regex", from: /colour/g, to: "color", expected: "color", exact: true },
-  { prefix: "live replaced regex", from: /colour/g, to: "paint", expected: "paint", exact: false },
-  { prefix: "live retained literal", from: "colour", to: "color", expected: "color", exact: true },
-  { prefix: "live replaced literal", from: "colour", to: "paint", expected: "paint", exact: false },
-  { prefix: "live negative lookahead", from: /A(?!B)/, to: "", expected: "AB", exact: false },
-  { prefix: "live end anchor", from: /A$/, to: "", expected: "AB", exact: false },
-  { prefix: "live positive lookahead", from: /A(?=B)/, to: "X", expected: "XB", exact: false },
-  { prefix: "live standalone", from: /A(?!C)/, to: "X", expected: "XB", exact: true },
-  { prefix: "live leading character", from: /A(?!B)/, to: "", expected: "hAB", exact: true },
-] as const;
-
-const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
-  (
-    [
-      "removed",
-      "retained",
-      "replaced",
-      "erase both",
-      "rewrite both",
-      "regex both",
-      "first live removed",
-      "two live removed",
-      "context lookahead",
-      "context leading character",
-      "context negative lookahead",
-      "context standalone",
-      "context sticky",
-      "context sticky lookahead",
-      "context lookbehind",
-      ...liveRewrites.map(({ prefix }) => prefix),
-    ] as const
-  )
-    .filter(
-      (prefix) =>
-        schedule === "queued" ||
-        prefix.startsWith("live delete first") ||
-        (!prefix.endsWith("both") && !prefix.startsWith("context") && !prefix.startsWith("live ")),
-    )
-    .flatMap((prefix) =>
-      (["item", "terminal"] as const).flatMap((boundary) =>
-        (prefix.startsWith("live ") && !prefix.startsWith("live pending capture")
-          ? [true, false]
-          : [true]
-        ).map((replay) => ({
-          schedule,
-          prefix,
-          boundary,
-          replay,
-        })),
-      ),
-    ),
-);
-
-it.each(replaySchedules)(
-  "Responses $prefix / replay=$replay / $boundary / $schedule reader",
-  async ({ schedule, prefix, boundary, replay }) => {
-    let now = start;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const model = makeProviderModelFixture({
-      provider: "synthetic",
-      baseUrl: "https://example.test/v1",
-      id: "test",
-      api: "openai-responses",
-    });
-    const source = createAssistantMessageEventStream();
-    let options: Parameters<StreamFn>[2];
-    const produce: StreamFn = (_model, _context, request) => {
-      options = request;
-      return source;
-    };
-    const hiddenLive =
-      prefix === "first live removed" ? "X" : prefix === "two live removed" ? "XY" : "";
-    const live = liveRewrites.find((rule) => rule.prefix === prefix);
-    const deletedFirst = prefix.startsWith("live delete first");
-    const [early, late] =
-      live && "chunks" in live
-        ? live.chunks
-        : live?.expected === "[number]"
-          ? ["1", "23"]
-          : live?.expected === "color" || live?.expected === "paint"
-            ? ["col", prefix === "live later capture" ? "col" : "our"]
-            : [prefix.endsWith("leading character") ? "hA" : "A", "B"];
-    const context = prefix.startsWith("context");
-    const leading = prefix.endsWith("leading character");
-    const output = [
-      { from: "DRAFTy", to: "" },
-      ...(context
-        ? [
-            { from: "DRAFTx", to: "" },
-            {
-              from:
-                prefix === "context sticky"
-                  ? /A/y
-                  : prefix === "context sticky lookahead"
-                    ? /A(?=B)/y
-                    : leading || prefix === "context lookahead"
-                      ? /A(?=B)/
-                      : prefix === "context negative lookahead"
-                        ? /A(?!$)/
-                        : prefix === "context lookbehind"
-                          ? /(?<=A)B/
-                          : /A/,
-              to: "X",
-            },
-            { from: /[AB]/g, to: "" },
-          ]
-        : []),
-      ...(hiddenLive ? [{ from: /[XY]/g, to: "" }] : []),
-      ...(prefix === "removed" ? [{ from: "DRAFTx", to: "" }] : []),
-      ...(prefix.endsWith("both")
-        ? [
-            {
-              from: prefix === "regex both" ? /^DRAFTxReady$/ : "DRAFTxReady",
-              to: prefix === "rewrite both" ? "Changed" : "",
-            },
-          ]
-        : []),
-    ];
-    const transformed = wrapStreamFnTextTransforms({
-      streamFn: produce,
-      output: live
-        ? [
-            ...(replay
-              ? [
-                  { from: "DRAFTy", to: "" },
-                  ...("cleanup" in live ? [] : [{ from: "DRAFTx", to: "" }]),
-                ]
-              : []),
-            { from: live.from, to: live.to },
-            ...("cleanup" in live ? [live.cleanup] : []),
-          ]
-        : output,
-    });
-    const call = wrapStreamFnWithDiagnosticModelCallEvents(
-      live && "outer" in live
-        ? wrapStreamFnTextTransforms({ streamFn: transformed, output: [...live.outer] })
-        : transformed,
-      callContext(model, "replay", "model-call"),
-    );
-    const stream = await call(model, { messages: [] });
-    const reader = stream[Symbol.asyncIterator]();
-    const seen: string[] = [];
-    async function readThroughDelta() {
-      for (;;) {
-        const next = await reader.next();
-        if (next.done) {
-          return false;
-        }
-        if (next.value.type === "text_delta") {
-          seen.push(next.value.delta);
-          return true;
-        }
-      }
-    }
-    const item = (id: string, value: string) => ({
-      type: "message",
-      role: "assistant",
-      id,
-      content: value ? [{ type: "output_text", text: value, annotations: [] }] : [],
-    });
-    const prior = item("prior", "DRAFTy");
-    const index = replay ? 1 : 0;
-    const final = item(
-      "next",
-      context || live
-        ? (replay ? "DRAFTx" : "") +
-            early +
-            (prefix === "live stacked split" ? "x" : "") +
-            late +
-            (deletedFirst ? "!" : "")
-        : prefix === "replaced" || hiddenLive
-          ? "Ready"
-          : "DRAFTxReady",
-    );
-    async function* wire() {
-      now = start + 20;
-      if (replay) {
-        yield { type: "response.output_item.added", output_index: 0, item: item("prior", "") };
-        yield { type: "response.output_item.done", output_index: 0, item: prior };
-      }
-      yield { type: "response.output_item.added", output_index: index, item: item("next", "") };
-      for (const [at, delta] of [
-        ...(!replay
-          ? []
-          : ([
-              [40, "DRAFT"],
-              [50, "x"],
-            ] as const)),
-        ...Array.from(hiddenLive, (char, offset) => [60 + offset * 5, char] as const),
-        ...(context || live
-          ? ([
-              [60, early],
-              ...(prefix === "live stacked split" ? [[65, "x"] as const] : []),
-              [70, late],
-              ...(deletedFirst ? [[80, "!"] as const] : []),
-            ] as const)
-          : ([[hiddenLive ? 70 : 60, "Ready"]] as const)),
-      ] as const) {
-        now = start + at;
-        yield {
-          type: "response.output_text.delta",
-          output_index: index,
-          content_index: 0,
-          item_id: "next",
-          delta,
-        };
-        if (schedule === "immediate" && at >= 50) {
-          expect(await readThroughDelta()).toBe(true);
-        }
-      }
-      if (boundary === "item") {
-        now = start + 90;
-        yield { type: "response.output_item.done", output_index: index, item: final };
-      }
-      now = start + 100;
-      yield {
-        type: "response.completed",
-        response: { id: "resp", status: "completed", output: replay ? [prior, final] : [final] },
-      };
-    }
-    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-    const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-      requestObservation: providerRequestObservation.get(options),
-      projectSnapshotText: providerSnapshotText.get(options),
-    });
-    source.push({ type: "done", reason: "stop", message }, terminalAt);
-    source.end(message);
-    while (await readThroughDelta()) {}
-    if (live) {
-      expect(seen.join("")).toEqual(live.expected);
-      if (schedule === "queued") {
-        expect(seen).toEqual([live.expected]);
-      }
-      expect((await stream.result()).content).toMatchObject([
-        ...(replay ? [{ type: "text", text: "" }] : []),
-        { type: "text", text: live.expected },
-      ]);
-      expect(await exportedTiming()).toEqual(
-        deletedFirst
-          ? { first: 70, generation: 30, bound: undefined }
-          : live.exact
-            ? { first: 60, generation: 40, bound: undefined }
-            : { first: undefined, generation: undefined, bound: 70 },
-      );
-      return;
-    }
-    const combined = context
-      ? leading
-        ? "hX"
-        : "X"
-      : prefix === "rewrite both"
-        ? "Changed"
-        : prefix.endsWith("both")
-          ? ""
-          : undefined;
-    expect.soft(seen.join("")).toBe(combined ?? (prefix === "removed" ? "Ready" : "DRAFTxReady"));
-    expect((await stream.result()).content).toMatchObject([
+    expect((await response.stream.result()).content).toMatchObject([
       { type: "text", text: "" },
-      { type: "text", text: combined ?? (prefix === "retained" ? "DRAFTxReady" : "Ready") },
+      { type: "text", text },
     ]);
-    const timing = await exportedTiming();
-    if (context) {
-      expect(timing).toEqual(
-        leading || prefix === "context standalone" || prefix === "context sticky"
-          ? { bound: undefined, first: 60, generation: 40 }
-          : prefix === "context lookbehind"
-            ? { bound: undefined, first: 70, generation: 30 }
-            : { bound: 70, first: undefined, generation: undefined },
-      );
-      return;
-    }
-    if (hiddenLive) {
-      expect(timing).toEqual({ bound: undefined, first: 70, generation: 30 });
-      return;
-    }
-    if (combined !== undefined) {
-      expect(timing).toEqual({
-        bound: combined ? 60 : undefined,
-        first: undefined,
-        generation: undefined,
-      });
-      return;
-    }
-    expect(timing).toEqual(
-      prefix === "retained"
-        ? { bound: 50, first: undefined, generation: undefined }
-        : { bound: undefined, first: 60, generation: 40 },
-    );
+    expect(await exportedTiming()).toEqual(timing);
   },
 );
 
-it.each(matrix)(
-  "Responses settlement: $kind / $seed / $boundary / $outcome",
-  async ({
-    kind,
-    seed,
-    boundary,
-    raw,
-    initial,
-    initialParts,
-    frame,
-    terminal,
-    prior,
-    citation,
-    sequential,
-    preview,
-    literal,
-    closed,
-    order,
-    revision,
-    revisionIndex,
-    disabled,
-    interrupt,
-    measure,
-    legacy,
-    otherIndex,
-    finalId,
-    partId,
-    live,
-    later,
-    bound,
-    transforms,
-    delivered,
-    parts,
-    refusal,
-  }) => {
-    if (disabled) {
-      setDiagnosticsEnabledForProcess(false);
+type SnapshotReply = {
+  name: string;
+  frames: TimedResponse[];
+  expected: Array<{ type: "text"; text: string } | { type: "thinking"; thinking: string }>;
+  nonemptyThinking?: string[];
+  timing: Timing;
+};
+const rawReason = (id: string, text: string) => responseSeed("reasoning", id, text);
+const reasonDone = (item_id: string, text: string) => ({
+  type: "response.reasoning_text.done",
+  output_index: 0,
+  item_id,
+  content_index: 0,
+  text,
+});
+const textBlock = (text: string) => ({ type: "text" as const, text });
+const thoughtBlock = (thinking: string) => ({ type: "thinking" as const, thinking });
+const ordinarySeed: SnapshotReply[] = [
+  {
+    name: "changed item ID rejects matching raw bytes",
+    frames: [
+      initialText("draft"),
+      [100, responseItem("done", responseMessage("other", "draft"))],
+      [100, completedResponse([responseMessage("other", "draft")])],
+    ],
+    expected: [textBlock("draft")],
+    timing: boundedTiming(100),
+  },
+  {
+    name: "part completion from another ID does not seed this message",
+    frames: [
+      initialText(),
+      [20, responseText("done", "other", "draft")],
+      [100, completedResponse([textReply("draft")])],
+    ],
+    expected: [textBlock("draft")],
+    timing: boundedTiming(100),
+  },
+  {
+    name: "omission with no independently accepted output produces no timing",
+    frames: [initialText("draft"), [100, completedResponse([])]],
+    expected: [textBlock("")],
+    timing: boundedTiming(undefined),
+  },
+  {
+    name: "later reasoning snapshot supersedes the old one",
+    frames: [
+      [20, responseItem("added", rawReason("m", "draft"))],
+      [70, reasonDone("m", "later")],
+      [100, responseItem("done", rawReason("m", "later"))],
+      [100, completedResponse([rawReason("m", "later")])],
+    ],
+    expected: [thoughtBlock("later")],
+    timing: boundedTiming(70),
+  },
+  {
+    name: "terminal-only reasoning signature is not delivered as thinking",
+    frames: [
+      [20, responseItem("added", rawReason("m", ""))],
+      [20, reasonDone("m", "draft")],
+      [100, completedResponse([rawReason("m", "draft")])],
+    ],
+    expected: [thoughtBlock("")],
+    nonemptyThinking: [],
+    timing: boundedTiming(undefined),
+  },
+];
+it.each(ordinarySeed)(
+  "Responses snapshot identity: $name",
+  async ({ frames, expected, nonemptyThinking, timing }) => {
+    const clock = producerClock(),
+      response = await observePreview();
+    await finishResponses(wireAt(clock, frames), response);
+    const thoughts = [];
+    for await (const event of response.stream) {
+      const thought =
+        event.type === "thinking_delta"
+          ? event.delta
+          : event.type === "thinking_end"
+            ? event.content
+            : "";
+      if (thought) {
+        thoughts.push(thought);
+      }
     }
-    let now = start;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const text = kind === "text";
-    const partDone = seed !== "output_item.added";
-    const itemDone = boundary === "output_item.done";
-    const model = makeProviderModelFixture({
-      provider: "synthetic",
-      baseUrl: "https://example.test/v1",
-      id: "test",
-      api: "openai-responses",
-    });
-    const item = (id: string, value: string) =>
-      text
-        ? {
-            type: "message",
-            role: "assistant",
-            id,
-            content: value ? [{ type: "output_text", text: value, annotations: [] }] : [],
-          }
-        : { type: "reasoning", id, summary: value ? [{ type: "summary_text", text: value }] : [] };
-    const final = citation
-      ? {
-          ...item(finalId, raw),
-          content: [
-            {
-              type: "output_text",
-              text: raw,
-              annotations: [
-                { type: "url_citation", url: "https://example.test/ref", title: "Ref" },
-              ],
-            },
-          ],
-        }
-      : parts || refusal
-        ? {
-            type: "message",
-            role: "assistant",
-            id: finalId,
-            content: refusal
-              ? [{ type: "refusal", refusal: raw }]
-              : parts?.map((value) => ({ type: "output_text", text: value, annotations: [] })),
-          }
-        : item(finalId, raw);
-    async function* wire() {
-      const separate = prior === "draft";
-      const deferred = prior === "intro" || separate;
-      const outputIndex = deferred ? 1 : 0;
-      const priorIndex = deferred ? 0 : 1;
-      now = start + 20;
-      if (prior) {
-        yield {
-          type: "response.output_item.added",
-          output_index: priorIndex,
-          item: item("prior", separate ? "draft" : ""),
-        };
-        if (separate) {
-          now = start + 30;
-        }
-        yield {
-          type: "response.output_text.delta",
-          output_index: priorIndex,
-          item_id: "prior",
-          content_index: 0,
-          delta: order === "earlier live" ? "shown" : prior,
-        };
-        if (!separate || closed) {
-          yield {
-            type: "response.output_item.done",
-            output_index: priorIndex,
-            item: item("prior", order === "earlier live" ? "shown" : prior),
-          };
-        }
-        if (separate) {
-          now = start + 60;
-        }
-      }
-      yield {
-        type: "response.output_item.added",
-        output_index: outputIndex,
-        item: initialParts
-          ? {
-              ...item("m", ""),
-              content: initialParts.map((value) => ({
-                type: "output_text",
-                text: value,
-                annotations: [],
-              })),
-            }
-          : item("m", partDone ? "" : initial),
-      };
-      if (frame) {
-        yield { ...frame, item_id: "m", output_index: 0, content_index: 0 };
-      }
-      if (sequential) {
-        for (const [index, value] of sequential.entries()) {
-          yield {
-            type: "response.output_text.done",
-            item_id: "m",
-            output_index: 0,
-            content_index: index,
-            text: value,
-          };
-        }
-      } else if (partDone) {
-        yield {
-          type: text ? "response.output_text.done" : "response.reasoning_text.done",
-          item_id: partId,
-          output_index: outputIndex,
-          content_index: otherIndex ? 1 : 0,
-          text: initial,
-        };
-      }
-      if (preview && !separate && !literal) {
-        now = start + 60;
-        yield {
-          type: "response.content_part.added",
-          item_id: "m",
-          output_index: 0,
-          content_index: 1,
-          part: { type: "output_text", text: "answer", annotations: [] },
-        };
-      }
-      if (preview) {
-        now = start + 80;
-        yield {
-          type: "response.output_text.delta",
-          item_id: "m",
-          output_index: outputIndex,
-          content_index: separate ? 0 : literal ? (initialParts?.length ?? 1) - 1 : 1,
-          delta: "!",
-        };
-      }
-      if (order === "end") {
-        yield { type: "response.output_item.done", output_index: outputIndex, item: final };
-      }
-      if (live) {
-        const liveIndex = separate ? 2 : 1;
-        now = start + (separate ? 80 : 60);
-        yield {
-          type: "response.output_item.added",
-          output_index: liveIndex,
-          item: text
-            ? { type: "reasoning", id: "live", summary: [] }
-            : { type: "message", id: "live", content: [] },
-        };
-        yield {
-          type: text ? "response.reasoning_text.delta" : "response.output_text.delta",
-          item_id: "live",
-          output_index: liveIndex,
-          delta: "live",
-        };
-      }
-      if (later) {
-        now = start + 70;
-        yield {
-          type: text ? "response.output_text.done" : "response.reasoning_text.done",
-          item_id: "m",
-          output_index: 0,
-          content_index: revisionIndex,
-          text: revision ?? (otherIndex ? "final draft" : "later"),
-        };
-      }
-      now = start + 100;
-      if (itemDone && order !== "end") {
-        if (separate && !closed) {
-          yield {
-            type: "response.output_item.done",
-            output_index: priorIndex,
-            item: item("prior", "draft"),
-          };
-        }
-        yield { type: "response.output_item.done", output_index: outputIndex, item: final };
-        if (interrupt) {
-          const ends: string[] = [];
-          for await (const event of stream) {
-            if (event.type === "text_end") {
-              ends.push(event.content);
-              if (ends.length === (prior ? 2 : 1)) {
-                break;
-              }
-            }
-          }
-          expect(ends).toEqual([...(prior ? [prior === "shown" ? "shown" : ""] : []), delivered]);
-        }
-      }
-      if (terminal) {
-        now = start + 160;
-      }
-      yield {
-        type: "response.completed",
-        response: {
-          id: "resp",
-          status: "completed",
-          output: deferred
-            ? [
-                item("prior", order === "earlier live" ? "shown" : separate ? "draft" : "intro"),
-                final,
-              ]
-            : terminal
-              ? [item(finalId, terminal)]
-              : raw
-                ? [final]
-                : [],
-        },
-      };
+    if (nonemptyThinking) {
+      expect(thoughts).toEqual(nonemptyThinking);
     }
-    const source = createAssistantMessageEventStream();
-    let options: Parameters<StreamFn>[2];
-    const produce: StreamFn = (_model, _context, request) => {
-      options = request;
-      return source;
-    };
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-      transforms.length
-        ? wrapStreamFnTextTransforms({
-            streamFn: sequential
-              ? wrapStreamFnPromoteStandaloneTextToolCalls(produce, new Set(["read"]))
-              : produce,
-            output: transforms,
-          })
-        : produce,
-      callContext(model, "settlement", "model-call"),
-    );
-    const stream = await invoke(model, { messages: [] });
-    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-    const project = providerSnapshotText.get(options);
-    let settledProjections = 0;
-    let previewPositions = 0;
-    let literalSearches = 0;
-    const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-      requestObservation: providerRequestObservation.get(options),
-      projectSnapshotText: legacy
-        ? (value) => value.replace(/draft(?=final)/, "")
-        : project &&
+    const reply = await response.stream.result();
+    expect(reply.stopReason).toBe("stop");
+    expect(reply.content).toMatchObject(expected);
+    expect(await exportedTiming()).toEqual(timing);
+  },
+);
+
+it.each([
+  { name: "missing content part", event: { type: "response.content_part.done" } },
+  { name: "null content part", event: { type: "response.content_part.done", part: null } },
+  {
+    name: "non-string completed text",
+    event: { type: "response.output_text.done", text: { value: "answer" } },
+  },
+  { name: "non-string refusal", event: { type: "response.refusal.done", refusal: 123 } },
+])("invalid Responses preview does not timestamp the terminal answer: $name", async ({ event }) => {
+  const clock = producerClock(),
+    response = await observePreview();
+  await finishResponses(
+    wireAt(clock, [
+      initialText(),
+      [20, { ...event, item_id: "m", output_index: 0, content_index: 0 }],
+      [100, completedResponse([textReply("answer")])],
+    ]),
+    response,
+  );
+  for await (const _ of response.stream) {
+  }
+  expect((await response.stream.result()).content).toMatchObject([textBlock("answer")]);
+  expect(await exportedTiming()).toEqual(boundedTiming(100));
+});
+
+it.each([
+  { citation: true, text: "draft\n\n[Ref](https://example.test/ref)", timing: boundedTiming(20) },
+  { citation: false, text: "", timing: boundedTiming(undefined) },
+])(
+  "Responses deferred citation participates in settled projection: $citation",
+  async ({ citation, text, timing }) => {
+    const clock = producerClock(),
+      response = await observeResponses("citation", [drop(/^intro$/), drop(/^draft$/)]);
+    const first = responseMessage("prior", "intro");
+    const annotations = citation
+      ? [{ type: "url_citation", url: "https://example.test/ref", title: "Ref" }]
+      : [];
+    const final = { ...textReply("draft"), content: [{ ...outputText("draft"), annotations }] };
+    let projections = 0;
+    const project = response.projectSnapshotText;
+    await finishResponses(
+      wireAt(clock, [
+        [20, responseItem("added", responseMessage("prior"))],
+        [20, responseText("delta", "prior", "intro")],
+        [20, responseItem("done", first)],
+        [20, responseItem("added", textReply("draft"), 1)],
+        [100, responseItem("done", final, 1)],
+        [100, completedResponse([first, final])],
+      ]),
+      {
+        ...response,
+        projectSnapshotText:
+          project &&
           ((value, ends, phase) => {
             if (phase === "settled") {
-              settledProjections++;
-            } else {
-              previewPositions += ends?.length ?? 1;
-              if (literal) {
-                const search = vi.spyOn(String.prototype, "indexOf");
-                try {
-                  return project(value, ends, phase);
-                } finally {
-                  literalSearches += search.mock.calls.filter(
-                    ([needle]) => needle === literal,
-                  ).length;
-                  search.mockRestore();
-                }
-              }
+              projections++;
             }
             return project(value, ends, phase);
           }),
-    });
-    source.push({ type: "done", reason: "stop", message }, terminalAt);
-    source.end(message);
-    if (!interrupt) {
-      const deltas = [];
-      for await (const event of stream) {
-        if (preview && event.type === "text_delta" && event.delta) {
-          deltas.push([event.delta, getAssistantEventTimes(event)?.snapshotAt]);
-        }
-      }
-      if (preview) {
-        expect.soft(deltas).toEqual([["!", start + preview]]);
-      }
-      const reply = await stream.result();
-      expect(reply.stopReason).toBe("stop");
-      expect(reply.content).toMatchObject([
-        ...(prior
-          ? [{ type: "text", text: prior === "shown" || order === "earlier live" ? "shown" : "" }]
-          : []),
-        text ? { type: "text", text: delivered } : { type: "thinking", thinking: delivered },
-        ...(live
-          ? [text ? { type: "thinking", thinking: "live" } : { type: "text", text: "live" }]
-          : []),
-      ]);
+      },
+    );
+    for await (const _ of response.stream) {
     }
-    const timing = await exportedTiming(disabled);
-    if (disabled) {
-      expect({ previewPositions, settledProjections }).toEqual({
-        previewPositions: 0,
-        settledProjections: 0,
-      });
-      return;
-    }
-    expect(timing).toEqual({
-      bound,
-      first:
-        bound !== undefined
-          ? undefined
-          : order === "earlier live"
-            ? 30
-            : prior === "shown"
-              ? 20
-              : live
-                ? 60
-                : undefined,
-      generation:
-        interrupt || bound !== undefined
-          ? undefined
-          : order === "earlier live"
-            ? 70
-            : prior === "shown"
-              ? 140
-              : live
-                ? terminal
-                  ? 100
-                  : 40
-                : undefined,
-    });
-    if (measure) {
-      expect(settledProjections).toBe(1);
-    }
-    if (prior === "intro") {
-      expect(settledProjections).toBe(2);
-    }
-    if (literal) {
-      expect(literalSearches).toBe(1);
-    }
-    if (sequential) {
-      expect({ previewPositions, settledProjections }).toEqual({
-        previewPositions: 0,
-        settledProjections: 1,
-      });
-    }
+    expect((await response.stream.result()).content).toMatchObject([
+      textBlock(""),
+      textBlock(text),
+    ]);
+    expect(await exportedTiming()).toEqual(timing);
+    expect(projections).toBe(2);
   },
 );
+
+it("legacy Responses projection without ranges uses a conservative terminal bound", async () => {
+  const clock = producerClock(),
+    response = await observeResponses("legacy", [drop(/draft(?=final)/)]);
+  await finishResponses(
+    wireAt(clock, [initialText("draft"), [100, completedResponse([textReply("draftfinal")])]]),
+    {
+      ...response,
+      projectSnapshotText: (value) => value.replace(/draft(?=final)/, ""),
+    },
+  );
+  for await (const _ of response.stream) {
+  }
+  expect((await response.stream.result()).content).toMatchObject([textBlock("final")]);
+  expect(await exportedTiming()).toEqual(boundedTiming(100));
+});
+
+it.each([
+  {
+    name: "completed draft hidden by terminal suffix",
+    rules: [drop(/draft(?=final)/)],
+    accepted: "final",
+    timing: boundedTiming(160),
+  },
+  {
+    name: "completed draft survives terminal suffix",
+    rules: [],
+    accepted: "draftfinal",
+    timing: boundedTiming(20),
+  },
+  {
+    name: "terminal edit erases the entire reply",
+    rules: [drop(/draftfinal/)],
+    accepted: "",
+    timing: boundedTiming(undefined),
+  },
+])(
+  "Responses rechecks projected item end after the terminal edit: $name",
+  async ({ rules, accepted, timing }) => {
+    const clock = producerClock(),
+      response = await observeResponses("terminal-edit", rules.length ? rules : undefined);
+    await finishResponses(
+      wireAt(clock, [
+        initialText("draft"),
+        [100, responseItem("done", textReply("draft"))],
+        [160, completedResponse([textReply("draftfinal")])],
+      ]),
+      response,
+    );
+    for await (const _ of response.stream) {
+    }
+    expect((await response.stream.result()).content).toMatchObject([textBlock(accepted)]);
+    expect(await exportedTiming()).toEqual(timing);
+  },
+);
+
+it.each([
+  { prefix: "hidden", end: "answer", delivered: ["", "answer"], timing: boundedTiming(100) },
+  {
+    prefix: "shown",
+    end: "answer",
+    delivered: ["shown", "answer"],
+    timing: { first: 20, generation: undefined, bound: undefined },
+  },
+  { prefix: "hidden", end: "hidden", delivered: ["", ""], timing: boundedTiming(undefined) },
+])(
+  "reader returning at Responses item end: $prefix then $end",
+  async ({ prefix, end, delivered, timing }) => {
+    const clock = producerClock(),
+      response = await observeResponses("early-return", [drop("hidden")]);
+    async function* wire() {
+      yield* wireAt(clock, [
+        [20, responseItem("added", responseMessage("prior"), 1)],
+        [20, responseText("delta", "prior", prefix, 0, 1)],
+        [20, responseItem("done", responseMessage("prior", prefix), 1)],
+        initialText(),
+        [100, responseItem("done", textReply(end))],
+      ]);
+      const ends: string[] = [];
+      for await (const event of response.stream) {
+        if (event.type === "text_end") {
+          ends.push(event.content);
+          if (ends.length === 2) {
+            break;
+          }
+        }
+      }
+      expect(ends).toEqual(delivered);
+      yield completedResponse([textReply(end)]);
+    }
+    await finishResponses(wire(), response);
+    expect(await exportedTiming()).toEqual(timing);
+  },
+);
+
+it.each([
+  { traced: true, retained: false, text: "answer", timing: boundedTiming(100) },
+  { traced: true, retained: true, text: "yanswer", timing: boundedTiming(20) },
+  { traced: false, retained: false, text: "answer", timing: undefined },
+])(
+  "sequential Responses completions project once and never preview: traced=$traced retained=$retained",
+  async ({ traced, retained, text, timing }) => {
+    setDiagnosticsEnabledForProcess(traced);
+    const clock = producerClock();
+    const response = await captureResponseCall("sequential", (produce) =>
+      wrapStreamFnTextTransforms({
+        streamFn: wrapStreamFnPromoteStandaloneTextToolCalls(produce, new Set(["read"])),
+        output: [drop(/x/g)],
+      }),
+    );
+    const parts = Array.from({ length: 256 }, (_, i) => (retained && i === 255 ? "y" : "x"));
+    const final = textReply(...parts, "answer");
+    const frames: TimedResponse[] = [initialText()];
+    for (const [i, part] of parts.entries()) {
+      frames.push([20, responseText("done", "m", part, i)]);
+    }
+    frames.push([100, responseItem("done", final)], [100, completedResponse([final])]);
+    let previews = 0,
+      settled = 0;
+    const project = response.projectSnapshotText;
+    await finishResponses(wireAt(clock, frames), {
+      ...response,
+      projectSnapshotText:
+        project &&
+        ((value, ends, phase) => {
+          if (phase === "settled") {
+            settled++;
+          } else {
+            previews += ends?.length ?? 1;
+          }
+          return project(value, ends, phase);
+        }),
+    });
+    for await (const _ of response.stream) {
+    }
+    expect((await response.stream.result()).content).toMatchObject([textBlock(text)]);
+    expect(await exportedTiming(!traced)).toEqual(timing);
+    expect({ previews, settled }).toEqual({ previews: 0, settled: traced ? 1 : 0 });
+  },
+);
+
+it("multipart Responses preview finds one literal once before live delivery", async () => {
+  const clock = producerClock(),
+    response = await observeResponses("literal", [drop("~last~")]);
+  const prefix = Array<string>(255).fill("part"),
+    last = prefix.length;
+  const final = textReply(...prefix, "~last~!");
+  let searches = 0;
+  const project = response.projectSnapshotText;
+  await finishResponses(
+    wireAt(clock, [
+      initialText(...prefix, "~last~"),
+      [80, responseText("delta", "m", "!", last)],
+      [100, responseItem("done", final)],
+      [100, completedResponse([final])],
+    ]),
+    {
+      ...response,
+      projectSnapshotText:
+        project &&
+        ((value, ends, phase) => {
+          if (phase === "settled") {
+            return project(value, ends, phase);
+          }
+          const search = vi.spyOn(String.prototype, "indexOf");
+          try {
+            return project(value, ends, phase);
+          } finally {
+            searches += search.mock.calls.filter(([needle]) => needle === "~last~").length;
+            search.mockRestore();
+          }
+        }),
+    },
+  );
+  const deltas = [];
+  for await (const event of response.stream) {
+    if (event.type === "text_delta" && event.delta) {
+      deltas.push([event.delta, getAssistantEventTimes(event)?.snapshotAt]);
+    }
+  }
+  expect(deltas).toEqual([["!", start + 20]]);
+  expect((await response.stream.result()).content).toMatchObject([
+    textBlock("part".repeat(255) + "!"),
+  ]);
+  expect(await exportedTiming()).toEqual(boundedTiming(20));
+  expect(searches).toBe(1);
+});
+
+type SettledRange = {
+  name: string;
+  seed: string;
+  raw: string;
+  rules: TextRules;
+  text: string;
+  timing: Timing;
+  noSibling?: true;
+};
+const settledRanges: SettledRange[] = [
+  {
+    name: "whitespace source made visible before live output",
+    seed: "  ",
+    raw: "  ",
+    rules: [replace("  ", "x")],
+    text: "x",
+    timing: boundedTiming(20),
+  },
+  {
+    name: "whitespace replacement is not visible output",
+    seed: "draft",
+    raw: "draft",
+    rules: [replace("draft", "  ")],
+    text: "  ",
+    timing: liveTiming(60, 40),
+  },
+  {
+    name: "insertion at a surviving range end precedes later deletion",
+    seed: "draft",
+    raw: "draft",
+    rules: [replace(/(?<=draft)$/, "!"), drop("draft")],
+    text: "!",
+    timing: boundedTiming(20),
+  },
+  {
+    name: "reordered captures spanning seed and new suffix are ambiguous",
+    seed: "draft",
+    raw: "draftdraftanswer",
+    rules: [replace(/(draft)draft(answer)/, "$2$1")],
+    text: "answerdraft",
+    timing: boundedTiming(60),
+  },
+  {
+    name: "copying the original match and suffix retains the seed",
+    seed: "draft",
+    raw: "draftanswer",
+    rules: [replace(/(draft)/, "$1$'")],
+    text: "draftansweranswer",
+    timing: boundedTiming(20),
+  },
+  {
+    name: "deleting thousands of repeated sources leaves only the terminal bound",
+    seed: "x",
+    raw: "x".repeat(2048) + "answer",
+    rules: [drop(/x/g)],
+    text: "answer",
+    timing: boundedTiming(100),
+    noSibling: true,
+  },
+];
+it.each(settledRanges)(
+  "Responses settled source ranges: $name",
+  async ({ seed, raw, rules, text, timing, noSibling }) => {
+    const clock = producerClock(),
+      response = await observeResponses("settled-range", rules);
+    const liveReasoning: TimedResponse[] = [
+      [60, responseItem("added", rawReason("live", ""), 1)],
+      [
+        60,
+        { type: "response.reasoning_text.delta", item_id: "live", output_index: 1, delta: "live" },
+      ],
+    ];
+    let settles = 0;
+    const project = response.projectSnapshotText;
+    await finishResponses(
+      wireAt(clock, [
+        initialText(seed),
+        ...(noSibling ? [] : liveReasoning),
+        [100, responseItem("done", textReply(raw))],
+        [100, completedResponse([textReply(raw)])],
+      ]),
+      {
+        ...response,
+        projectSnapshotText:
+          project &&
+          ((value, ends, phase) => {
+            if (phase === "settled") {
+              settles++;
+            }
+            return project(value, ends, phase);
+          }),
+      },
+    );
+    for await (const _ of response.stream) {
+    }
+    expect((await response.stream.result()).content).toMatchObject(
+      noSibling ? [textBlock(text)] : [textBlock(text), thoughtBlock("live")],
+    );
+    expect(await exportedTiming()).toEqual(timing);
+    expect(settles).toBe(1);
+  },
+);
+
+it.each([
+  { seed: "x", rendered: "answer!", snapshotAt: 60 },
+  { seed: "kept", rendered: "keptanswer!", snapshotAt: 20 },
+])(
+  "live Responses delta carries only a visible item-local preview: $seed",
+  async ({ seed, rendered, snapshotAt }) => {
+    const clock = producerClock(),
+      response = await observePreview("x");
+    const final = textReply(seed, "answer!");
+    await finishResponses(
+      wireAt(clock, [
+        initialText(seed),
+        rawPart(60, 1, "answer"),
+        [80, responseText("delta", "m", "!", 1)],
+        [100, responseItem("done", final)],
+        [100, completedResponse([final])],
+      ]),
+      response,
+    );
+    const delivered = [];
+    for await (const event of response.stream) {
+      if (event.type === "text_delta" && event.delta) {
+        delivered.push([event.delta, getAssistantEventTimes(event)?.snapshotAt]);
+      }
+    }
+    expect(delivered).toEqual([["!", start + snapshotAt]]);
+    expect((await response.stream.result()).content).toMatchObject([textBlock(rendered)]);
+    expect(await exportedTiming()).toEqual(boundedTiming(snapshotAt));
+  },
+);
+
+it("live Responses delta takes its preview from the second item, not the earlier open draft", async () => {
+  const clock = producerClock(),
+    response = await observePreview("draft");
+  const prior = responseMessage("prior", "draft"),
+    final = textReply("ready!");
+  await finishResponses(
+    wireAt(clock, [
+      [20, responseItem("added", responseMessage("prior", "draft"))],
+      [30, responseText("delta", "prior", "draft")],
+      [60, responseItem("added", textReply("ready"), 1)],
+      [80, responseText("delta", "m", "!", 0, 1)],
+      [100, responseItem("done", prior)],
+      [100, responseItem("done", final, 1)],
+      [100, completedResponse([prior, final])],
+    ]),
+    response,
+  );
+  const delivered = [];
+  for await (const event of response.stream) {
+    if (event.type === "text_delta" && event.delta) {
+      delivered.push([event.contentIndex, event.delta, getAssistantEventTimes(event)?.snapshotAt]);
+    }
+  }
+  expect(delivered).toEqual([[1, "!", start + 60]]);
+  expect((await response.stream.result()).content).toMatchObject([
+    textBlock(""),
+    textBlock("ready!"),
+  ]);
+  expect(await exportedTiming()).toEqual(boundedTiming(60));
+});

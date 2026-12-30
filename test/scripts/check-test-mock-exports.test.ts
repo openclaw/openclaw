@@ -177,5 +177,21 @@ describe("first-party mock export ratchet", () => {
       'vi.mock("example/value", async () => ({...await vi.importActual("../src/value.js")}));',
     );
     expect(main(root, ["--base", "HEAD"])).toBe(0);
+
+    const spyOnly = path.join(root, "test/spy-only.test.ts");
+    write(spyOnly, "const fn = vi.fn(); expect(fn.mock.calls).toEqual([]);\n");
+    expect(main(root, ["--base", "HEAD"])).toBe(0);
+
+    for (const variant of [
+      'vi\n  .mock("example/value", () => ({ read: vi.fn() }));\n',
+      'vi./* keep */mock("example/value", () => ({ read: vi.fn() }));\n',
+      'vi.mock<Record<string, unknown>>("example/value", () => ({ read: vi.fn() }));\n',
+      'vi.doMock("example/value", () => ({ read: vi.fn() }));\n',
+    ]) {
+      write(spyOnly, variant);
+      expect(main(root, ["--base", "HEAD"])).toBe(1);
+    }
+    fs.rmSync(spyOnly);
+    expect(main(root, ["--base", "HEAD"])).toBe(0);
   });
 });

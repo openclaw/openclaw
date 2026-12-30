@@ -35,7 +35,6 @@ export function prepareSessionPortalToolAccess(input: {
   senderIsOwner?: boolean;
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   operationalRunInstance?: OperationalRunInstanceRef;
-  isTurnTainted?: () => boolean;
   sandboxed: boolean;
   runId?: string;
   cronSelfRemoveOnlyJobId?: string;
@@ -68,29 +67,20 @@ export function prepareSessionPortalToolAccess(input: {
       ),
     ].filter((name) => !hasIndependentAuthority(name));
   const ownerOnlyCoreToolDenylist = withoutIndependentAuthority(
-    resolveGatewayOwnerOnlyToolDenylist(
-      input.senderIsOwner,
-      operatorAuthority,
-      input.isTurnTainted?.(),
-    ),
+    resolveGatewayOwnerOnlyToolDenylist(input.senderIsOwner, operatorAuthority),
   );
   return {
     sessionPortalTarget,
     ownerOnlyCoreToolDenylist,
     childOwnerOnlyToolDenylist: scheduledOwner
-      ? withoutIndependentAuthority(resolveScheduledChildOwnerToolDenylist(input.isTurnTainted?.()))
+      ? withoutIndependentAuthority(resolveScheduledChildOwnerToolDenylist())
       : ownerOnlyCoreToolDenylist,
     ownerToolCurrentAssertion: operatorAuthority
       ? (toolName: string) =>
           hasIndependentAuthority(toolName)
             ? undefined
             : () =>
-                assertGatewayOwnerToolAuthority(
-                  toolName,
-                  input.senderIsOwner,
-                  operatorAuthority,
-                  input.isTurnTainted?.(),
-                )
+                assertGatewayOwnerToolAuthority(toolName, input.senderIsOwner, operatorAuthority)
       : undefined,
     cronCreatorAuthorityResolver,
   };
