@@ -6,6 +6,7 @@ import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/tim
 import { resolveTelegramApiBase } from "./fetch.js";
 import { createTelegramLinkCode } from "./link-code.js";
 import {
+  createTelegramDiagnosticBudget,
   fetchTelegramDiagnosticJson,
   resolveProbeTransport,
   type TelegramProbeOptions,
@@ -65,10 +66,9 @@ export async function linkTelegramOwner(params: {
   const url = `https://t.me/${botUsername}?start=${code}`;
   const fetcher = resolveProbeTransport(token, connection).fetch;
   const findSender = async () => {
-    const timeoutMs = resolveTimeoutMs(
-      "plugin.telegram.owner-link-request",
+    const budget = createTelegramDiagnosticBudget(
+      resolveTimeoutMs("plugin.telegram.owner-link-request", 0, connection.cfg),
       20_000,
-      connection.cfg,
     );
     const { response, reply } = await fetchTelegramDiagnosticJson(
       `${resolveTelegramApiBase(connection.apiRoot)}/bot${token}/getUpdates`,
@@ -80,12 +80,12 @@ export async function linkTelegramOwner(params: {
           timeout: resolveTelegramLongPollTimeoutSeconds(
             resolveTimeoutSeconds("plugin.telegram.owner-link-long-poll", 5, connection.cfg),
             connection.cfg,
-            timeoutMs,
+            budget.timeoutMs,
           ),
           limit: UPDATE_BATCH_LIMIT,
         }),
       },
-      performance.now() + timeoutMs,
+      budget,
       fetcher,
     );
     if (!isRecord(reply) || !Array.isArray(reply.result)) {

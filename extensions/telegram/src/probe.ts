@@ -122,13 +122,26 @@ export async function readTelegramDiagnosticJson(
   return reply;
 }
 
+export function createTelegramDiagnosticBudget(configuredMs: number, defaultPhaseMs: number) {
+  const sharedDeadlineMs = configuredMs ? performance.now() + configuredMs : undefined;
+  return {
+    timeoutMs: configuredMs || defaultPhaseMs,
+    sharedDeadlineMs,
+    phaseTimeoutMs: () =>
+      sharedDeadlineMs === undefined
+        ? defaultPhaseMs
+        : remainingTelegramDiagnosticMs(sharedDeadlineMs),
+  };
+}
+
 export async function fetchTelegramDiagnosticJson(
   url: string,
   init: RequestInit,
-  deadlineMs: number,
+  budget: ReturnType<typeof createTelegramDiagnosticBudget>,
   fetcher: typeof fetch,
 ): Promise<{ response: Response; reply: unknown }> {
-  const timeoutMs = remainingTelegramDiagnosticMs(deadlineMs);
+  const timeoutMs = budget.phaseTimeoutMs();
+  let deadlineMs = budget.sharedDeadlineMs ?? performance.now() + timeoutMs;
   const controller = new AbortController();
   const signal = init.signal
     ? AbortSignal.any([init.signal, controller.signal])
@@ -141,6 +154,11 @@ export async function fetchTelegramDiagnosticJson(
   try {
     signal.throwIfAborted();
     const response = await fetcher(url, { ...init, signal });
+    const headersAt = performance.now();
+    if (budget.sharedDeadlineMs === undefined && headersAt < deadlineMs) {
+      deadlineMs = headersAt + timeoutMs;
+      timeout.refresh();
+    }
     const reply = await readTelegramDiagnosticJson(response, deadlineMs, {
       request: { signal, chunkTimeoutMs: timeoutMs / 2 },
     });

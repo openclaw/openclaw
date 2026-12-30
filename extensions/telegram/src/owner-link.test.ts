@@ -326,7 +326,10 @@ describe("connecting your own Telegram account during setup", () => {
 
   it.each([
     ["default", undefined, 19_000, 19_999, true, false],
-    ["default expired", undefined, 19_000, 20_001, false, false],
+    ["fresh default body window", undefined, 19_000, 20_001, true, false],
+    ["explicit twenty seconds", 20_000, 19_000, 20_001, false, false],
+    ["default expired headers", undefined, 20_000, 20_000, false, true],
+    ["default expired body", undefined, 19_000, 39_000, false, true],
     ["short", 4_000, 3_500, 4_500, false, false],
     ["longer", 40_000, 29_000, 30_000, true, false],
     ["longer expired", 40_000, 39_000, 40_001, false, false],

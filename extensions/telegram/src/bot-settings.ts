@@ -3,6 +3,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveTelegramApiBase } from "./fetch.js";
 import {
+  createTelegramDiagnosticBudget,
   fetchTelegramDiagnosticJson,
   probeTelegram,
   remainingTelegramDiagnosticMs,
@@ -16,9 +17,10 @@ export async function setTelegramReadsAllGroupMessages(params: {
   connection: TelegramProbeOptions;
 }): Promise<void> {
   const { token, readAll, connection } = params;
-  const configuredMs = resolveTimeoutMs("plugin.telegram.bot-settings", 0, connection.cfg);
-  const timeoutMs = configuredMs || 10_000;
-  const deadlineMs = performance.now() + timeoutMs;
+  const budget = createTelegramDiagnosticBudget(
+    resolveTimeoutMs("plugin.telegram.bot-settings", 0, connection.cfg),
+    10_000,
+  );
   let detail = "Telegram still reports the old setting";
   try {
     const { response, reply } = await fetchTelegramDiagnosticJson(
@@ -29,7 +31,7 @@ export async function setTelegramReadsAllGroupMessages(params: {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ can_read_all_group_messages: readAll }),
       },
-      deadlineMs,
+      budget,
       resolveProbeTransport(token, connection).fetch,
     );
     if (!response.ok || !isRecord(reply) || reply.ok !== true) {
@@ -39,10 +41,9 @@ export async function setTelegramReadsAllGroupMessages(params: {
           : `setMySettings failed (${response.status})`,
       );
     }
-    const verificationMs = configuredMs ? remainingTelegramDiagnosticMs(deadlineMs) : timeoutMs;
-    const probe = await probeTelegram(token, verificationMs, connection);
-    if (configuredMs) {
-      remainingTelegramDiagnosticMs(deadlineMs);
+    const probe = await probeTelegram(token, budget.phaseTimeoutMs(), connection);
+    if (budget.sharedDeadlineMs !== undefined) {
+      remainingTelegramDiagnosticMs(budget.sharedDeadlineMs);
     }
     connection.abortSignal?.throwIfAborted();
     if (probe.bot?.canReadAllGroupMessages === readAll) {
