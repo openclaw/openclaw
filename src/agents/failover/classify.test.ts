@@ -221,6 +221,46 @@ describe("failover classification", () => {
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
   });
 
+  it.each([
+    ...[
+      "Unrecognized request argument supplied: logprobs",
+      "Unknown field 'logprobs'",
+      "Unsupported 'logprobs' parameter",
+      "invalid_parameter: logprobs",
+      "Invalid value for parameter `logprobs`",
+      "The 'logprobs' option was not accepted",
+      "Parameter logprobs is not currently supported by this model",
+      "Request fields are invalid",
+      "'logprobs' is not a valid parameter",
+    ].map((message) => [message, "format"] as const),
+    ...[
+      "The request could not be completed",
+      "The model is temporarily unavailable",
+      "Service unavailable, retry in 15 seconds",
+      "The request could not be processed, server overloaded",
+      "Parameter server is temporarily unavailable",
+      "Unknown error while loading model parameters",
+      "Unsupported region right now; this option will return shortly",
+    ].map((message) => [message, "retry"] as const),
+  ])("reads a named outage with the message: %s", (message, expected) => {
+    const send = (text: string, body: string) =>
+      buildAssistantFailoverSignal(
+        recordProviderFailure({
+          status: 503,
+          message: `503 ${text}`,
+          headers: new Headers({ "retry-after": "15" }),
+          error: { ...catalogMiss, message: body },
+        }),
+      );
+    for (const signal of [send(message, message), send(message, catalogMiss.message)]) {
+      const classification = classifyFailoverSignal(signal, noPlugin);
+      expect(classification?.kind === "reason" && classification.reason === "format").toBe(
+        expected === "format",
+      );
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(expected === "retry");
+    }
+  });
+
   const generic = validation.errorType;
   const types = [generic, "not_found_error", undefined];
   const outage = { code: catalogMiss.code };
@@ -229,7 +269,6 @@ describe("failover classification", () => {
   const wrappedInvalid = JSON.stringify({ error: invalid });
   const diagnostic = "Provider detail. ".repeat(40);
   const rejectedArgument = "Unrecognized request argument supplied: 'temporarily unavailable'";
-  const unlisted = "The 'logprobs' option was not accepted";
   const hinted = `${catalogMiss.message} (scheduler hint: {"retryDelay":"15s"})`;
   type Layout = {
     name: string;
@@ -255,19 +294,8 @@ describe("failover classification", () => {
     {
       name: "outage, rejected argument",
       fields: { ...outage, message: rejectedArgument },
-      lifted: true,
-    },
-    {
-      name: "outage, unlisted wording",
-      fields: { ...outage, message: unlisted },
-      lifted: true,
     },
     { name: "outage, no Retry-After", fields: outage, retryAfter: false },
-    {
-      name: "outage, unlisted, no Retry-After",
-      fields: { ...outage, message: unlisted },
-      retryAfter: false,
-    },
     {
       name: "outage, Retry-After in message",
       fields: { ...outage, message: "Request rejected. Retry-After: 15 seconds" },

@@ -256,6 +256,20 @@ function hasIndependentTransientMessage(
 
 const OUTAGE_CODE_RE = /(?:^|_)temporarily_unavailable$/i;
 
+const REQUEST_FIELD = "(?:argument|parameter|field|option)s?";
+const QUOTED = "[\"'`][^\"'`]{1,80}[\"'`]";
+const FIELD_NAME = `(?:${QUOTED}|[\\w.[\\]-]{1,80})`;
+const REJECTED = "(?:unrecogni[sz]ed|unknown|unsupported|unexpected|invalid)";
+const ACCEPTED = "(?:accepted|allowed|known|permitted|recogni[sz]ed|supported|valid)";
+const REJECTED_FIELD_RE = new RegExp(
+  [
+    `\\b${REJECTED}[\\s_-]+(?:value\\s+for\\s+)?(?:(?:request|keyword|input|model)[\\s_-]+|${QUOTED}\\s+)?${REQUEST_FIELD}\\b`,
+    `\\b${REQUEST_FIELD}:?\\s+(?:${FIELD_NAME}\\s+)?(?:(?:is|are|was|were)\\s+)?(?:not\\s+(?:currently\\s+)?${ACCEPTED}|${REJECTED})\\b`,
+    `\\bnot\\s+an?\\s+${ACCEPTED}\\s+(?:request\\s+)?${REQUEST_FIELD}\\b`,
+  ].join("|"),
+  "i",
+);
+
 function isOutageTypedAsInvalidRequest(signal: FailoverSignal, status: number): boolean {
   const { code, type, message, ...rest }: Record<string, unknown> =
     safeParseJsonRecord(signal.details?.[0] ?? "") ?? {};
@@ -268,6 +282,7 @@ function isOutageTypedAsInvalidRequest(signal: FailoverSignal, status: number): 
     Object.values(rest).every((value) => value === null) &&
     [signal.message ?? "", message].every(
       (text) =>
+        !REJECTED_FIELD_RE.test(text) &&
         failoverReasonFromClassification(
           classifyFailoverDetailCandidates([text], signal.provider, status, true),
         ) !== "format",
