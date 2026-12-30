@@ -233,23 +233,16 @@ it.skipIf(process.platform === "win32")(
       await fs.mkdir(path.join(root, "checkouts"));
       const url = `${path.relative(process.cwd(), root)}/checkouts/../source.git`;
       const absolute = `${process.cwd()}/${url}`;
-      const acquire = (repoDir: string) =>
+      const acquire = (repoDir: string, pwd = process.cwd()) =>
         acquireGitSource({
           url,
           label: "fixture",
           repoDir,
           refMode: "resolve-remote",
-          commandEnv: () => ({ env: { GIT_CONFIG_GLOBAL: config } }),
+          commandEnv: () => ({ env: { GIT_CONFIG_GLOBAL: config, PWD: pwd } }),
           resolveOriginPath: (value) => path.resolve(value.toString()),
         });
-      await git(
-        root,
-        "config",
-        "--file",
-        config,
-        `url.${path.join(root, "retired")}.insteadOf`,
-        url,
-      );
+      await git(root, "config", "--file", config, `url.${mirror}.insteadOf`, url);
       const original = await acquire(path.join(root, "original"));
       expect(original).toMatchObject({
         ok: true,
@@ -262,6 +255,22 @@ it.skipIf(process.platform === "win32")(
         ok: true,
         commit: await git(mirror, "rev-parse", "HEAD"),
         origins: [{ originPath: mirror }],
+      });
+      const logical = path.join(root, "logical");
+      await fs.symlink(process.cwd(), logical);
+      await git(root, "config", "--file", config, `url.${source}.insteadOf`, `${logical}/${url}`);
+      const aliased = await acquire(path.join(root, "aliased"), logical);
+      expect(aliased).toMatchObject({
+        ok: true,
+        origins: [{ originPath: mirror }, { originPath: source }],
+      });
+      await git(root, "config", "--file", config, "clone.defaultRemoteName", "upstream");
+      await git(root, "config", "--file", config, "remote.upstream.url", source);
+      const configured = await acquire(path.join(root, "configured"));
+      expect(configured).toMatchObject({
+        ok: true,
+        commit: await git(source, "rev-parse", "HEAD"),
+        origins: [{ originPath: source }],
       });
     });
   },

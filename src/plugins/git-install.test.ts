@@ -657,8 +657,23 @@ describe("installPluginFromGitSpec", () => {
     const target = expectedGitRepoDir(gitDir, normalizedDemoSpec);
     await fs.mkdir(target, { recursive: true });
     await fs.writeFile(path.join(target, "note"), "keep");
-    mockGitCommands("", "", { code: 1, stderr: "no remote https://token:secret@example.invalid" });
-    const result = await install({ spec: normalizedDemoSpec, gitDir, mode: "update" });
+    mockGitCommands("", "origin", "", {
+      code: 1,
+      stderr: "no remote https://token:secret@example.invalid",
+    });
+    const result = await install({
+      spec: normalizedDemoSpec,
+      gitDir,
+      mode: "update",
+      timeoutMs: 50,
+      workTimeoutMs: null,
+    });
+    expect(runCommandWithTimeoutMock.mock.calls.map(([, options]) => options.timeoutMs)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
     expectFailure(result, "no remote");
     expect(result.error).not.toContain("secret");
     await expect(read(target, "note")).resolves.toBe("keep");
@@ -669,7 +684,7 @@ describe("installPluginFromGitSpec", () => {
     const target = expectedGitRepoDir(gitDir, normalizedDemoSpec);
     await fs.mkdir(target, { recursive: true });
     await fs.writeFile(path.join(target, "note"), "keep");
-    mockGitCommands("", "", "file://", "", "", "file://");
+    mockGitCommands("", "origin", "", "file://", "", "", "file://");
     const result = await install({ spec: normalizedDemoSpec, gitDir, mode: "update" });
     expectFailure(result, "Check the checkout path and Git URL rewrites, then retry.");
     await expect(read(target, "note")).resolves.toBe("keep");
@@ -682,7 +697,7 @@ describe("installPluginFromGitSpec", () => {
     await fs.mkdir(existingRepoDir, { recursive: true });
     await fs.writeFile(markerPath, "keep");
     const url = "https://github.com/acme/demo.git\n";
-    mockGitCommands("", "", url, "", "", url, "", "abc123\n", {
+    mockGitCommands("", "origin", "", url, "", "", url, "", "abc123\n", {
       code: 1,
       stderr: "npm failed",
     });
