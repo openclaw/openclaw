@@ -179,6 +179,11 @@ export type WorkerEnvironmentServiceContract = {
     | undefined;
   machineShapeVersion(): number;
   supportsExecutionMode(profileId: string, mode: WorkerPlacementExecutionMode): boolean;
+  resolveNodeRuntimeTarget?(
+    profileId: string,
+    machineClass?: string,
+    os?: string,
+  ): { platform: string; arch?: string } | undefined;
   sandboxExecTargetError?(
     profileId: string,
     machineClass?: string,

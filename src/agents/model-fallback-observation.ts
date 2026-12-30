@@ -8,6 +8,7 @@ import type {
   ModelFallbackRouteOrigin,
   ModelFallbackRouteResolution,
 } from "./model-fallback.types.js";
+import type { PreparedPluginGenerationFailure } from "./prepared-model-runtime-admission-errors.js";
 import { readAgentRunAbortCause, type ChatAbortDiagnosticReason } from "./run-termination.js";
 
 const decisionLog = createSubsystemLogger("model-fallback").child("decision");
@@ -296,6 +297,7 @@ export type ModelFallbackChainStopReason =
 
 export function logModelFallbackChainStopped(params: {
   reason: ModelFallbackChainStopReason;
+  pluginGenerationFailure?: PreparedPluginGenerationFailure;
   provider: string;
   model: string;
   sessionId?: string;
@@ -307,6 +309,7 @@ export function logModelFallbackChainStopped(params: {
     return;
   }
   let errorName: string | undefined;
+  const { pluginGenerationFailure } = params;
   try {
     const name: unknown = params.error instanceof Error ? params.error.name : undefined;
     errorName = typeof name === "string" && name ? name : undefined;
@@ -324,6 +327,7 @@ export function logModelFallbackChainStopped(params: {
     lane: params.lane,
     reason: params.reason,
     ...(abortCause ? { abortCause } : {}),
+    ...(pluginGenerationFailure ? { pluginGenerationFailure } : {}),
     candidateProvider: params.provider,
     candidateModel: params.model,
     errorName,
@@ -331,6 +335,7 @@ export function logModelFallbackChainStopped(params: {
       `model fallback chain stopped: reason=${params.reason} ` +
       `candidate=${sanitizeForLog(params.provider)}/${sanitizeForLog(params.model)}` +
       (errorName ? ` errorName=${sanitizeForLog(errorName)}` : "") +
+      (pluginGenerationFailure ? ` pluginGenerationFailure=${pluginGenerationFailure}` : "") +
       (abortCause ? ` abortCause=${abortCause}` : ""),
   });
 }

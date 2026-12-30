@@ -188,7 +188,7 @@ export class DraftGatewayState {
     options: { background?: boolean } = {},
   ): Promise<void> {
     this.#cloudProfileArgs = args;
-    const [client, _connectionEpoch, canWrite, isAdmin, _recoveryScope, _runtimeId, policy] = args;
+    const [client, _connectionEpoch, canWrite, isAdmin, _recoveryScope, runtimeId, policy] = args;
     const request = {};
     this.#cloudProfileRequest = request;
     globalThis.clearTimeout(this.#suggestionCheckTimer);
@@ -211,7 +211,7 @@ export class DraftGatewayState {
             suggestedProfiles: [],
             suggestedProfilesChecking: false,
           })
-        : requestPlaceCatalog(client, undefined, { projection: "profiles" }).then(
+        : requestPlaceCatalog(client, runtimeId || undefined, { projection: "profiles" }).then(
             (placeCatalog) => ({
               ...placeCatalog,
               profiles: placeCatalog.profiles,
@@ -231,6 +231,7 @@ export class DraftGatewayState {
           this.#suggestedProfilesValue = placeCatalog.suggestedProfiles;
         }
         this.#cloudProfilesReadyValue = true;
+        this.#suggestionCheckAttempt = 0;
         if (
           placeCatalog.suggestedProfilesChecking ||
           placeCatalog.suggestedProfiles.some((suggestion) => suggestion.checking)
