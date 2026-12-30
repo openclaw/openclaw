@@ -316,6 +316,10 @@ div.chat-thread:where(.chat-thread--annotations) {
 }
 
 @container chat-conversation (max-width: 768px) {
+  .sidebar-region__primary[data-region="side"] .chat-footer {
+    --chat-composer-avatar-gutter: 0px;
+  }
+
   .sidebar-region__primary[data-region="side"] .chat-group {
     --chat-group-inset: 0px;
     --chat-avatar-column: 0px;

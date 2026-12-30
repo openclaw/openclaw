@@ -1117,7 +1117,7 @@
   .chat-footer[data-avatar-gutter] > .agent-chat__composer-shell {
     max-width: min(
       var(--chat-thread-max-width, 48rem),
-      var(--chat-footer-column-width, 100%) - 2 * (4px + 36px + 10px)
+      var(--chat-footer-column-width, 100%) - 2 * var(--chat-composer-avatar-gutter, 50px)
     );
   }
 }

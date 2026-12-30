@@ -54,6 +54,10 @@ suite.define(() => {
         await openScrolledUp(page, "direct");
         const latest = page.locator(".chat-scroll-to-bottom");
         const box = (await latest.boundingBox())!;
+        const thread = (await page.locator(".chat-thread").boundingBox())!;
+        expect(thread.y + thread.height, "transcript ends above the button").toBeLessThanOrEqual(
+          box.y,
+        );
         const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
         if (touch) {
           const hits = await page.evaluate(
@@ -70,7 +74,6 @@ suite.define(() => {
           );
           expect(hits, "44px touch target").toBe(true);
         }
-        // Whatever paints behind the button is what it covers.
         await latest.evaluate((button) => {
           button.style.opacity = "0";
         });
@@ -164,7 +167,6 @@ suite.define(() => {
         await viewport.locator("button").focus();
         await page.keyboard.press("ArrowRight");
         await expect.poll(async () => (await scroll()).left).toBeGreaterThan(0);
-        // The ring belongs to the scroll frame, which cannot clip it.
         expect(await viewport.evaluate((element) => getComputedStyle(element).outlineStyle)).toBe(
           "solid",
         );

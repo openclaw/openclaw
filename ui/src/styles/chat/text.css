@@ -1454,7 +1454,6 @@
 }
 
 .chat-text :where(.markdown-diagram-viewport) {
-  /* A panned diagram is wider than its frame, so the frame draws the focus ring. */
   margin-top: 0.75em;
   display: block;
   width: 100%;
@@ -1493,7 +1492,6 @@
 }
 
 .chat-thread .chat-text :where(p, li):has(> code) {
-  /* A chip split at the line end can hang its end padding past the measure. */
   padding-inline-end: 0.2em;
 }
 
@@ -1551,6 +1549,10 @@
 }
 
 .chat-text > :where(:has(+ :is(h1, h2, h3, h4, h5, h6))) {
+  margin-block-end: calc(var(--chat-block-gap) * 1.5);
+}
+
+.chat-thread .chat-text > :where(:has(+ :is(h1, h2, h3, h4, h5, h6))) {
   margin-block-end: calc(var(--chat-block-gap) * 1.75);
 }
 
@@ -1588,14 +1590,26 @@
 }
 
 .chat-text :where(h1) {
+  font-size: 1.6em;
+}
+
+.chat-thread .chat-text :where(h1) {
   font-size: 1.75em;
 }
 
 .chat-text :where(h2) {
+  font-size: 1.3em;
+}
+
+.chat-thread .chat-text :where(h2) {
   font-size: 1.45em;
 }
 
 .chat-text :where(h3) {
+  font-size: 1.125em;
+}
+
+.chat-thread .chat-text :where(h3) {
   font-size: 1.2em;
 }
 
