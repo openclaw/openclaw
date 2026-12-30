@@ -86,12 +86,17 @@ import {
   delegateCompactionToRuntime,
 } from "openclaw/plugin-sdk/core";
 
+// `commitAcceptedTurn` is your own helper, not part of the plugin SDK.
 export default function (api) {
   api.registerContextEngine("my-memory-engine", (ctx) => ({
     info: {
       id: "my-memory-engine",
       name: "My Memory Engine",
       ownsCompaction: false,
+      transcriptSemantics: {
+        currentTurnFence: "before-current-turn-entry-v1",
+        turnAdvancementIdempotency: "atomic-idempotent-v1",
+      },
     },
     async ingest() {
       return { ingested: true };
@@ -110,9 +115,17 @@ export default function (api) {
     async compact(params) {
       return await delegateCompactionToRuntime(params);
     },
+    async commitTurn({ advancementKey, messages }) {
+      // Resolves to { status: "committed" }, or { status: "duplicate" } for a repeated key.
+      return await commitAcceptedTurn({ advancementKey, messages });
+    },
   }));
 }
 ```
+
+`commitTurn` must store the turn and key in one atomic write. If it or either
+`transcriptSemantics` declaration is missing, durable turns use the `legacy` engine. See
+[Durable turns](/concepts/context-engine#durable-turns) for the full contract.
 
 ### Recovery request boundary
 
