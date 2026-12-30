@@ -32,6 +32,7 @@ import {
 } from "../chat-thread.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { saveChatSessionScrollPosition } from "../scroll.ts";
+import { projectChatTranscriptMetadata } from "../session-message-cache.ts";
 import { settleChatMount } from "../test-helpers/chat-mount-frames.ts";
 import {
   render,
@@ -94,6 +95,43 @@ function updatingThread(props: ReturnType<typeof threadProps>) {
 
 describe("chat transcript invalidation", () => {
   useTranscriptDom();
+
+  it.each([
+    ["Home", "agent:main:main", undefined, 0],
+    ["another agent's Home", "agent:writer:home", undefined, 0],
+    ["global Home", "global", undefined, 0],
+    ["a side chat from Home", "agent:main:dashboard:side", "agent:main:main", 0],
+    ["another session", "agent:main:dashboard:task", undefined, 1],
+    ["a side chat from another session", "agent:main:dashboard:side", "agent:main:task", 1],
+  ])(
+    "shows attached context labels outside Home only: %s",
+    async (_, sessionKey, source, count) => {
+      const props = threadProps("pane-attached-context", sessionKey, [
+        {
+          role: "user",
+          content: "What is left here?",
+          timestamp: 1_000,
+          __openclaw: { workContext: { snapshot: { page: "chat", title: "Parser work" } } },
+        },
+      ]);
+      props.mainKey = "home";
+      const session = selectedSession(
+        props,
+        source ? { forkSource: { sessionKey: source, sessionId: "source" } } : {},
+      );
+      props.transcriptMetadata = projectChatTranscriptMetadata(session);
+      const { container, rerender } = threadFixture(props);
+      const expectLabels = async () => {
+        rerender();
+        await waitForSolid(() => expect(container.textContent).toContain("What is left here?"));
+        expect(container.querySelectorAll(".chat-context-attachment")).toHaveLength(count);
+      };
+      await expectLabels();
+      props.transcriptMetadata = undefined;
+      props.selectedSession = session;
+      await expectLabels();
+    },
+  );
 
   it.each(["ready", "delayed"])(
     "updates settled avatars when only the theme hat changes with a %s palette",

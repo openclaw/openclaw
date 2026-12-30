@@ -59,6 +59,7 @@ export async function prepareEmbeddedRunTransport(input: {
     context?: Omit<Parameters<NonNullable<RunEmbeddedAgentParams["onExecutionPhase"]>>[0], "phase">,
   ) => void;
   fallbackConfigured: boolean;
+  rateLimitRotation?: Parameters<typeof prepareEmbeddedRunAuthPlan>[0]["rateLimitRotation"];
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   refreshTransport?: {
     provider: string;
@@ -178,6 +179,7 @@ export async function prepareEmbeddedRunTransport(input: {
   let pluginHarnessOwnsTransport = agentHarness.id !== "openclaw";
   const preparedAuthPlan = await prepareEmbeddedRunAuthPlan({
     assertCurrent: input.assertCurrent,
+    rateLimitRotation: input.rateLimitRotation,
     runParams: params,
     provider,
     modelId,
@@ -277,6 +279,11 @@ export async function prepareEmbeddedRunTransport(input: {
       provider,
       modelId,
       profileIds: profileCandidates.filter((id): id is string => Boolean(id)),
+      authAliasLookupParams: {
+        config: params.config,
+        workspaceDir: input.workspaceDir,
+        metadataSnapshot: pluginMetadataSnapshot,
+      },
     });
   const forwardedPluginHarnessProfileId = pluginHarnessOwnsTransport
     ? activePreparedAuthPlan.forwardedAuthProfileId
@@ -307,7 +314,7 @@ export async function prepareEmbeddedRunTransport(input: {
           ? undefined
           : (params.requestedThinkLevel ?? params.thinkLevel),
       admittedLevel: params.thinkLevel,
-      rotated,
+      rotated: rotated || preparedAuthPlan.resumedRotation,
       modelSelectionChangedByHook,
       config: params.config,
       agentId: params.agentId,
@@ -356,7 +363,7 @@ export async function prepareEmbeddedRunTransport(input: {
         : preparedAuthAttempts[attemptIndex];
     return attempt?.profileId === profileId ? attempt : undefined;
   };
-  let preparedProfileAttempted = false;
+  let preparedProfileAttempted = preparedAuthPlan.priorProfileAttempted;
   const prepareAuthAttempt = async (attempt: (typeof preparedAuthAttempts)[number]) => {
     if (
       !canRunPreparedAgentRuntimeAuthAttempt({

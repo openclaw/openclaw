@@ -101,6 +101,10 @@ describe("createLazyGatewayCronState", () => {
     const residentJobs: CronJob[] = [];
     cron.getLoadedJobs.mockReturnValue(residentJobs);
     expect(lazy.cron.getLoadedJobs()).toBe(residentJobs);
+    const check = { scriptOwnerKey: "agent:main:fork:room" };
+    cron.readCreatorChannels.mockResolvedValueOnce(check);
+    await expect(lazy.cron.readCreatorChannels("job", check)).resolves.toBe(check);
+    expect(cron.readCreatorChannels).toHaveBeenCalledWith("job", check);
     expect(lazy.cron.openClawIdResetImpact?.(lineage)).toEqual({ enabled: 1, disabled: 2 });
     expect(cron.openClawIdResetImpact).toHaveBeenCalledWith(lineage);
     expect(lazy.readHeartbeatSummary).toBe(state.readHeartbeatSummary);
@@ -368,6 +372,7 @@ function createCronService() {
     openClawIdResetImpact: vi.fn(() => ({ enabled: 1, disabled: 2 })),
     getLoadedJobs: vi.fn<GatewayCronServiceContract["getLoadedJobs"]>(() => undefined),
     readJob: vi.fn(async () => undefined),
+    readCreatorChannels: vi.fn<GatewayCronServiceContract["readCreatorChannels"]>(),
     readScratch: vi.fn(async () => ({ currentRevision: 0 })),
     writeScratch: vi.fn(async () => ({ ok: true, currentRevision: 1 }) as never),
     getDefaultAgentId: vi.fn(() => "default"),

@@ -338,6 +338,7 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
         defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
         fetchFn: fetch,
         provider: "novita",
+        taskId,
         label: "Novita generated video download",
         requestFailedMessage: "Novita generated video download failed",
         maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "video"),

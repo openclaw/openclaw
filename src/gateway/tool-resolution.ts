@@ -19,6 +19,7 @@ import {
   resolveConversationQuestionInputMode,
   resolveManifestToolProfileNames,
 } from "../agents/conversation-capability-profile.js";
+import { withSourceBoundCompletionMessage } from "../agents/conversation-tool-policy-pipeline.js";
 import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
@@ -46,6 +47,7 @@ import { applySwarmCollectorToolContract } from "../agents/subagents/swarm/swarm
 import { resolveCoreToolFactoryFamily } from "../agents/tool-catalog.js";
 import { filterToolOperations, filterToolsByPolicy } from "../agents/tool-operation-policy.js";
 import { buildDeclaredToolAllowlistContext } from "../agents/tool-policy-declared-context.js";
+import { isToolAllowedByPolicyName } from "../agents/tool-policy-match.js";
 import {
   applyToolPolicyPipeline,
   buildDefaultToolPolicyPipelineSteps,
@@ -201,9 +203,18 @@ export async function resolveGatewayScopedTools(
       nodeExecSurface || (surface === "loopback" && params.nodeExecAllowed === true),
     accountId: gatewayCaller.accountId,
   });
-  const { groupPolicy, senderPolicy, subagentPolicy, inheritedToolPolicy } = requesterPolicies;
+  const {
+    groupPolicy,
+    senderPolicy,
+    subagentPolicy,
+    inheritedToolPolicy,
+    sessionInheritedToolPolicy,
+  } = requesterPolicies;
   const completionHandoff =
     stableSessionSurface && requesterPolicies.requesterPolicySource === "completion-handoff";
+  const sourceBoundCompletion =
+    requesterPolicies.requesterPolicySource === "completion-handoff" &&
+    sourceReplyDeliveryMode === "message_tool_only";
   const sessionPermissionPolicy = params.sessionPermissionPolicy;
   const sandboxRuntime = await resolveSandboxRuntimeStatusAsync({
     cfg: params.cfg,
@@ -307,7 +318,10 @@ export async function resolveGatewayScopedTools(
   } = configuredToolPolicies;
   const sessionPolicies = [profilePolicy, providerProfilePolicy, ...overridePolicies];
   const basePolicies = [...sessionPolicies, inheritedToolPolicy];
-  const catalogPolicies = [...sessionPolicies, completionHandoff ? undefined : inheritedToolPolicy];
+  const catalogPolicies = [
+    ...sessionPolicies,
+    completionHandoff ? sessionInheritedToolPolicy : inheritedToolPolicy,
+  ];
   const gatewayDenyPolicies = [
     defaultGatewayDeny.length > 0 ? { deny: defaultGatewayDeny } : undefined,
     Array.isArray(gatewayToolsCfg?.deny) ? { deny: gatewayToolsCfg.deny } : undefined,
@@ -321,7 +335,14 @@ export async function resolveGatewayScopedTools(
     ? collectExplicitDenylist([...catalogPolicies, ...gatewayDenyPolicies])
     : explicitDenylist;
   const inheritedToolDenylist = [
-    ...explicitDenylist,
+    ...new Set([
+      ...explicitDenylist,
+      ...scheduledTools.ownerOnlyDeny(
+        senderIsOwner,
+        sessionPortalTarget !== undefined,
+        sessionControlAuthority,
+      ),
+    ]),
     ...(requesterPolicies.inheritedToolPolicyForSpawn?.deny ?? []),
   ];
   const inheritedToolAllowlist: string[] = [];
@@ -454,7 +475,7 @@ export async function resolveGatewayScopedTools(
     gatewayCallerChannel: gatewayCaller.channel,
     gatewayCallerLocal: gatewayCaller.local,
     ...scheduledTools.toolOptions,
-    sourceReplyOnly: params.sourceReplyOnly,
+    sourceReplyOnly: params.sourceReplyOnly || sourceBoundCompletion,
     agentTo: params.agentTo,
     agentThreadId: params.agentThreadId,
     loopbackDeliveryThreadId: surface === "loopback" ? params.currentThreadTs : undefined,
@@ -778,10 +799,17 @@ export async function resolveGatewayScopedTools(
         { policy: sandboxPolicy, label: "sandbox tools.allow" },
         { policy: subagentPolicy, label: "subagent tools.allow" },
         {
-          policy: scope === "session" && completionHandoff ? undefined : inheritedToolPolicy,
+          policy:
+            scope === "session" && completionHandoff
+              ? sessionInheritedToolPolicy
+              : inheritedToolPolicy,
           label: "inherited tools",
         },
-      ],
+      ].map((step) =>
+        sourceBoundCompletion
+          ? Object.assign(step, { policy: withSourceBoundCompletionMessage(step.policy) })
+          : step,
+      ),
       declaredToolAllowlist,
       onFilter,
     });
@@ -827,9 +855,18 @@ export async function resolveGatewayScopedTools(
         hostSystemTurn: isHostSystemTurn(params),
       })
     : { tools: turnTools, exportedTools: turnTools };
+  const messageInheritable =
+    !sourceBoundCompletion ||
+    [
+      mergeAlsoAllowPolicy(profilePolicy, configuredToolPolicies.profileAlsoAllow),
+      mergeAlsoAllowPolicy(providerProfilePolicy, configuredToolPolicies.providerProfileAlsoAllow),
+      ...overridePolicies,
+      inheritedToolPolicy,
+    ].every((policy) => isToolAllowedByPolicyName("message", policy));
   const inheritableTools = exportedTools.filter(
     (tool) =>
       isAgentToolExecutionAvailable(tool) &&
+      (messageInheritable || tool.name !== "message") &&
       (!includeNodeExecTool || tool.name.trim().toLowerCase() !== "exec"),
   );
   if (shouldInheritEffectiveToolAllowlist) {

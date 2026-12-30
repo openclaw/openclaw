@@ -11,7 +11,6 @@ type MatrixStartupClient = Pick<
   | "getOwnDeviceVerificationStatus"
   | "getUserProfile"
   | "listOwnDevices"
-  | "restoreRoomKeyBackup"
   | "setAvatarUrl"
   | "setDisplayName"
   | "uploadContent"

@@ -108,7 +108,9 @@ it("isolates the main-only scheduling canary while preserving cleanup admission"
   expect(recover.id).toBe("recovery");
   expect(provision.with?.["runner-token"]).toBe("${{ steps.recovery.outputs.token }}");
   expect(provisionSteps.indexOf(recover)).toBeLessThan(provisionSteps.indexOf(provision));
+  expect(recover.if).toBeUndefined();
   expect(recover["continue-on-error"]).toBeUndefined();
+  expect(provision.if).toBeUndefined();
   expect(recover["timeout-minutes"]).toBe(10);
   expect(nightly.jobs.boat_nightly_runner["timeout-minutes"]).toBe(40);
   expect(nightly.jobs.boat_nightly_runner.name).toBe("Provision Boat nightly runner");
@@ -319,6 +321,7 @@ it("pins candidate, tooling and qualification inputs through the SHA-pinned help
     targetRef: "",
     trustedWorkflowRef: "main",
     keepBranch: false,
+    failOnBlocked: true,
     dryRun: false,
   });
   const { validation_purpose, ...wireInputs } = args.inputs;

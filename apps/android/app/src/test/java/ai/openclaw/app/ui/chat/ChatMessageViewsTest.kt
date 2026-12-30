@@ -307,6 +307,20 @@ class ChatMessageViewsTest {
   }
 
   @Test
+  fun onlyAStoppedReplyShowsTheInterruptedLabel() {
+    composeRule.setContent {
+      Column {
+        GeometryTranscriptBubble("stopped", "assistant", "stopped reply", interrupted = true)
+        GeometryTranscriptBubble("finished", "assistant", "finished reply")
+      }
+    }
+
+    composeRule.onNode(hasText("stopped reply") and hasText("Interrupted")).assertIsDisplayed()
+    composeRule.onNodeWithText("finished reply").assertIsDisplayed()
+    composeRule.onAllNodesWithText("Interrupted", useUnmergedTree = true).assertCountEquals(1)
+  }
+
+  @Test
   fun transcriptBubblesExposeSpeakerWithoutReplacingMessageText() {
     val messages =
       listOf(
@@ -687,6 +701,7 @@ class ChatMessageViewsTest {
     role: String,
     text: String,
     live: Boolean = false,
+    interrupted: Boolean = false,
     content: List<ChatMessageContent> = listOf(ChatMessageContent(type = "text", text = text)),
   ) {
     ChatBubble(
@@ -696,6 +711,7 @@ class ChatMessageViewsTest {
       live = live,
       content = content,
       timestampMs = null,
+      interrupted = interrupted,
       onReplyMessage = {},
       sessionActionsEnabled = false,
       onRewindMessage = {},

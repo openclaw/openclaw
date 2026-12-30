@@ -1,3 +1,4 @@
+import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
@@ -64,7 +65,8 @@ import {
   isHiddenChatCommentary,
   type ChatItemsFacts,
 } from "./chat-thread-facts.ts";
-import { placeChatInputs, type ChatInputOrderState } from "./chat-thread-inputs.ts";
+import { placeChatInputs } from "./chat-thread-inputs.ts";
+import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import {
   appendCanvasBlockToAssistantMessage,
   appendActiveRunItem,
@@ -98,14 +100,13 @@ import {
   createStreamSegmentProjector,
 } from "./chat-thread-stream-projection.ts";
 import { readProjectedContinuation, safeNormalizeMessage } from "./chat-turn-boundary.ts";
-import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
+import { persistedSteerTargetRunId, steerTargetRunId } from "./stream-causal-boundary.ts";
 import { readNoticeContent } from "./system-notice-kinds.ts";
 
 export type { BuildChatItemsProps } from "./chat-thread-build.types.ts";
 
 export function buildChatItems(
   props: BuildChatItemsProps,
-  inputOrder: ChatInputOrderState = { keys: [] },
   mode: "transcript" | "history" = "transcript",
   facts?: ChatItemsFacts,
 ): Array<ChatItem | MessageGroup> {
@@ -132,6 +133,7 @@ export function buildChatItems(
       handedOff ? segments.filter((segment) => segment.runId !== handedOff) : segments,
       handedOff ? tools.filter((message) => message.runId !== handedOff) : tools,
       props.initialTurnId ?? null,
+      props.liveContinuation?.runId === props.soleActiveRunId ? props.soleActiveRunId : undefined,
     );
     return progress;
   };
@@ -199,8 +201,8 @@ export function buildChatItems(
   const compactionRunIdentity = createCompactionRunLookup(history, props.runId);
   let hasPersistedCompaction = false;
   let latestResetAt: number | undefined;
-  let lastModelTransition: string | undefined;
-  const projectSubmittedModel = createSubmittedModelNoticeProjector();
+  let lastModelTransition = facts?.seed?.fallback;
+  const projectSubmittedModel = createSubmittedModelNoticeProjector(facts?.seed?.model);
   // A recorded switch view relabels the turn's last model change into the model that received it
   // (a fallback after a selected model, when both happen); a fallback notice may follow the reply
   // that records the view. A view with no change shown in its turn (a changed default) adds one.
@@ -512,6 +514,9 @@ export function buildChatItems(
       items.push(inline);
     }
   }
+  if (facts) {
+    facts.end = { model: projectSubmittedModel.state(), fallback: lastModelTransition };
+  }
   // The latest turn shows the view its running request was sent until a saved reply records it.
   if (live && (!props.runId || props.runId === live.runId) && !handoffs.has(live.route)) {
     addHandoff(
@@ -549,11 +554,10 @@ export function buildChatItems(
       ? resolveProgress().runId
       : null);
   const historyTurnBounds = findCurrentTurnBounds(items);
-  const { pendingKeys, historicalKeys, activeInputKey, steersCurrentRun } = placeChatInputs(
+  const { pendingKeys, historicalKeys, activeInputKey } = placeChatInputs(
     items,
     history,
     props,
-    inputOrder,
     currentRunId,
     hideSearchMiss,
   );
@@ -885,17 +889,25 @@ export function buildChatItems(
       ...optionalRunIdentity(workingRunId),
     };
     const contentEnd = insertionIndexesForBounds(items, activeTurnBounds).maximum;
-    let progressIndex = contentEnd;
-    while (progressIndex < items.length && steersCurrentRun(items[progressIndex]!)) {
-      progressIndex++;
-    }
+    const isInput = (item: ChatItem) =>
+      item.kind === "message" && readSessionMessageIdentity(item.message)?.role === "user";
+    const following = items.slice(contentEnd);
+    const answered = following.findIndex((item) => !isInput(item));
+    const isRead = (item: ChatItem) =>
+      isInput(item) &&
+      item.kind === "message" &&
+      (steerTargetRunId(item.message) === currentRunId ||
+        (answered < 0 && persistedMessageEntryId(item.message) !== null));
+    const unread = following.findIndex((item) => !isRead(item));
+    const progressIndex = unread < 0 ? items.length : contentEnd + unread;
     if (
       facts &&
       !activeReasoning &&
       !searchFiltering &&
       progressIndex === contentEnd &&
       !widgetTails.length &&
-      !completedWidgets.length
+      !completedWidgets.length &&
+      !automation
     ) {
       streamOnset = prepareChatStreamOnset(props, items, indicator, hasEmptyLiveStream);
     }

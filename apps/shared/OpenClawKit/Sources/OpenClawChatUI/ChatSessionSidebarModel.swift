@@ -446,7 +446,8 @@ public enum ChatSessionSidebarModel {
         let declaredAttention = agentStatus?.attention == nil ? nil : agentStatus?.note
         let failedAttention = self.unreadFailureReason(for: session)
         let statusNote = agentStatus?.note
-        let queued = ChatPayloadDecoding.trimmedNonEmptyString(session.status)?.lowercased() == "queued"
+        let queued = !session.awaitsPromisedResult &&
+            ChatPayloadDecoding.trimmedNonEmptyString(session.status)?.lowercased() == "queued"
             ? String(localized: "Waiting for a concurrency slot")
             : nil
         let observer = self.visibleObserverDigest(for: session)?.headline

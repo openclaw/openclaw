@@ -391,8 +391,8 @@ See [Multiple Gateways](/gateway/multiple-gateways).
 | `issuerUrl`, `discoveryUrl`, `loaderDomain` | unset   | Services required for remote access.                                        |
 | `relayUrl`, `relayUrls`                     | unset   | One iroh relay, or a nonempty list that overrides it.                       |
 | `clientId`                                  | unset   | Public PKCE client that enables Sign in with OpenClaw ID in the Control UI. |
-| `ownerDeviceInactivityDays`                 | `90`    | Days before an unused owner device is removed.                              |
-| `memberDeviceInactivityDays`                | `30`    | Days before a member's unused browser is removed.                           |
+| `ownerDeviceInactivityDays`                 | `90`    | Days before an unused owner device is removed. Devices it approved stay.    |
+| `memberDeviceInactivityDays`                | `30`    | Days before a member's unused browser is removed. Devices it approved stay. |
 
 Turning it on or off applies without a restart. Restart after changing any other setting here. To keep new setups on v1:
 

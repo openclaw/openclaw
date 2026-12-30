@@ -208,7 +208,7 @@ suite.define(() => {
           expect(await pending()).toMatchObject({ queued: true, waitingFor: "automation" });
           await rpc("sessions.patch", { key: fixture.key, elevatedLevel: "off" });
           await composer.fill("QUEUE_EXPLICIT");
-          await composer.press("Control+Enter");
+          await pane.getByRole("button", { name: "Steer this reply", exact: true }).click();
           const explicit = await wire.waitFor(
             ({ request }) =>
               request.method === "chat.send" &&

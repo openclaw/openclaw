@@ -1,5 +1,7 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
-import { afterEach, expect, it, vi } from "vitest";
+import type { BoardGetParams } from "@openclaw/gateway-protocol";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import type { ControlUiViewContext } from "../../../../src/plugin-sdk/control-ui.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -8,6 +10,7 @@ import {
   createGatewayHarness,
   createTestSessionCapability,
 } from "../../lib/sessions/session-capability.test-support.ts";
+import { createInertViewHost } from "../../plugins/control-ui-view.test-support.ts";
 import {
   createApplicationContextProvider,
   createApplicationGateway,
@@ -75,10 +78,12 @@ const selectOps = async (view: HTMLElementTagNameMap["openclaw-board-view"]) => 
   await waitForSolid(() => expect(view.activeTabId).toBe("ops"));
 };
 
+const describeGlobal = async () => ({
+  session: { key: "global", agentId: "work", kind: "global" as const, updatedAt: 1 },
+});
+
 it("binds an acknowledged conversation only while the dashboard document is mounted", async () => {
-  const describe = vi.fn(async () => ({
-    session: { key: "global", agentId: "work", kind: "global" as const, updatedAt: 1 },
-  }));
+  const describe = vi.fn(describeGlobal);
   const request = vi.fn(async () => ({
     sessionKey: "agent:work:global",
     revision: 1,
@@ -128,6 +133,103 @@ it("binds an acknowledged conversation only while the dashboard document is moun
   document.body.append(element);
   await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   expect(request).toHaveBeenLastCalledWith("board.get", { sessionKey: "global", agentId: "work" });
+});
+
+it("keeps the mobile panel through page navigation and board updates until a saved tab is focused", async () => {
+  vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const signal = new AbortController().signal;
+  const host = createInertViewHost(signal);
+  host.navigation.openPage = vi.fn();
+  const panel = {
+    key: "example/inbox",
+    pluginId: "example",
+    host,
+    signal,
+    value: {
+      id: "inbox",
+      label: "Inbox",
+      mount(container: HTMLElement, view: ControlUiViewContext<BoardGetParams>) {
+        const link = document.createElement("button");
+        link.textContent = view.props.sessionKey;
+        link.addEventListener("click", () =>
+          view.host.navigation.openPage({ id: "console", params: { tab: "commands" } }),
+        );
+        container.append(link);
+      },
+    },
+  };
+  const page = {
+    ...panel,
+    key: "example/console",
+    value: {
+      id: "console",
+      label: "Console",
+      mount(container: HTMLElement, view: ControlUiViewContext<Record<string, string>>) {
+        const back = document.createElement("button");
+        back.textContent = [view.props.tab, view.host.sessions.selectedKey].join(" ");
+        back.addEventListener("click", () =>
+          view.host.ui.openPanel("inbox", { sessionKey: view.host.sessions.selectedKey }),
+        );
+        container.append(back);
+      },
+    },
+  };
+  let board = snapshot({ sessionKey: "global", tabs: [], widgets: [] });
+  const client = createTestGatewayClient(async () => board);
+  const source = createGatewayHarness(client);
+  client.addEventListener = source.gateway.subscribeEvents;
+  const gatewaySnapshot = connected(client, gatewayHelloForMethods(["board.get"]));
+  const provider = createApplicationContextProvider({
+    gateway: createApplicationGateway(gatewaySnapshot).gateway,
+    plugins: {
+      registrations: (kind: string) =>
+        kind === "panels" ? [panel] : kind === "pages" ? [page] : [],
+      subscribe: () => () => {},
+    },
+  } as unknown as ApplicationContext);
+  const element = mountDocument(
+    {
+      sessions: {
+        ...createTestSessionCapability(source.gateway),
+        describe: describeGlobal,
+      },
+      sessionKey: "agent:work:main",
+      gatewaySnapshot,
+    },
+    provider,
+  );
+  const button = (label: string) =>
+    waitForSolid(() => {
+      const match = Array.from(element.querySelectorAll("button")).find(
+        (node) => node.textContent === label && !node.closest("[hidden]"),
+      );
+      expect(match, label).toBeDefined();
+      return match!;
+    });
+  (await button("global")).click();
+  (await button("commands agent:work:main")).click();
+  await button("global");
+
+  board = snapshot({ sessionKey: "global", revision: 2 });
+  source.emitEvent({ type: "event", event: "board.changed", payload: { sessionKey: "global" } });
+  const view = await waitForView(element, 2);
+  expect(view.active).toBe(false);
+  source.emitEvent({
+    type: "event",
+    event: "board.command",
+    payload: {
+      sessionKey: "global",
+      agentId: "work",
+      command: { kind: "focus_tab", tabId: "ops" },
+    },
+  });
+  await waitForSolid(() => {
+    expect(view.activeTabId).toBe("ops");
+    expect(view.active).toBe(true);
+  });
 });
 
 it("uses a prepared gallery session without describing it again", async () => {

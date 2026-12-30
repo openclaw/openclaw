@@ -75,6 +75,8 @@ export async function createPluginReloadRecoveryFixture(
     abortOnCandidateStart?: boolean;
     waitForDrain?: boolean;
     automatic?: boolean;
+    turnHandover?: boolean;
+    drainSettled?: boolean;
     drainSignal?: AbortSignal;
     checkpoint?: Parameters<typeof reloadGatewayPlugins>[1]["checkpoint"];
     prepareAttached?: () => Promise<void>;
@@ -137,6 +139,7 @@ export async function createPluginReloadRecoveryFixture(
     const record = createPluginRecord({
       id: pluginId(id),
       generationOverlap: id === "first" ? options.generationOverlap : options.siblingOverlap,
+      turnHandover: options.turnHandover,
     });
     previous.registry.plugins.push(record);
     const api = previous.createApi(record, { config });
@@ -161,14 +164,17 @@ export async function createPluginReloadRecoveryFixture(
   const preparePlugins = async ({
     cfg,
     replacePluginIds = new Set<string>(),
-    loadModules = true,
+    loadModules: requestedLoadModules = true,
+    stagedArtifacts,
     moduleRecoveries,
   }: {
     cfg: OpenClawConfig;
     replacePluginIds?: ReadonlySet<string>;
     loadModules?: boolean;
+    stagedArtifacts?: { capturing: boolean };
     moduleRecoveries?: ReadonlyMap<string, unknown>;
   }) => {
+    const loadModules = requestedLoadModules && !stagedArtifacts?.capturing;
     const candidate = createBuilder();
     if (loadModules) {
       (moduleRecoveries ? recoveries : candidates).push(candidate);
@@ -189,6 +195,7 @@ export async function createPluginReloadRecoveryFixture(
       const record = createPluginRecord({
         id: pluginId(id),
         generationOverlap: id === "first" ? options.generationOverlap : options.siblingOverlap,
+        turnHandover: options.turnHandover,
       });
       candidate.registry.plugins.push(record);
       if (loadModules) {
@@ -330,6 +337,11 @@ export async function createPluginReloadRecoveryFixture(
           nextConfig,
           sourceConfig: nextConfig,
           changedPaths,
+          drainedPluginInstances: options.drainSettled
+            ? new Set(
+                previous.registry.plugins.flatMap((record) => getPluginInstance(record) ?? []),
+              )
+            : undefined,
           checkpoint: ownership?.checkpoint ?? options.checkpoint,
           prepareConfigEffects:
             options.prepareConfigEffects ??

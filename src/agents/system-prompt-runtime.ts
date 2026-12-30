@@ -1,9 +1,9 @@
-import fs from "node:fs";
 import {
   normalizePromptCapabilityIds,
   SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END,
 } from "@openclaw/ai/internal/shared";
 import { internalSessionEffectsBaseKey } from "../config/sessions/internal-session-key.js";
+import { realpathOrUndefined } from "../infra/realpath-or-undefined.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import { sanitizeForPromptLiteral } from "./sanitize-for-prompt.js";
@@ -31,14 +31,6 @@ export function blindRuntime(
     ...environment
   } = runtimeInfo;
   return environment;
-}
-
-function realpathOrUndefined(value: string): string | undefined {
-  try {
-    return fs.realpathSync.native(value);
-  } catch {
-    return undefined;
-  }
 }
 
 export function blindWorkspace(

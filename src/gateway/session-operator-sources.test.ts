@@ -16,8 +16,15 @@ import { createSessionActorMemoryState } from "../config/sessions/session-actor-
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  captureRealIngressOperator,
+  principalGatewayPolicy,
+} from "../cron/isolated-agent/run.operator-restart.test-support.js";
 import { registerInternalHook, unregisterInternalHook } from "../hooks/internal-hooks.js";
-import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  SessionAccessRefusedError,
+} from "../infra/operator-authority-error.js";
 import {
   retireSessionControllerInput,
   submitSessionControllerInput,
@@ -753,6 +760,61 @@ it("starts a job's queued command result for an owner who may manage automations
       job.release();
     }
   }));
+
+it.each([
+  { access: "write", refused: false },
+  { access: "view", refused: true },
+] as const)(
+  "checks a remote sign-in's waiting message against today's $access access to the chat",
+  ({ access, refused }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const creator = ensureProfileForEmail("chat-creator@example.test");
+      const person = ensureProfileForEmail("remote-person@example.test");
+      setUserProfileRole(person.id, "writer");
+      const config = (others: "write" | "view"): OpenClawConfig => ({
+        gateway: {
+          ...principalGatewayPolicy(),
+          ...gatewayWithRole("writer", {
+            scopes: ["operator.read", "operator.write"],
+            agents: "*",
+            sessions: { others },
+          }),
+        },
+      });
+      setRuntimeConfigSnapshot(config("write"));
+      const { context, target, setConfig } = await recoveryFixture(stateDir, creator.id, {
+        config: config("write"),
+        device: pairedOperator(),
+        scopes: ["operator.read", "operator.write"],
+      });
+      const remote = await captureRealIngressOperator({
+        context,
+        config: config("write"),
+        profileId: person.id,
+        scopes: ["operator.read", "operator.write"],
+      });
+      const run: FollowupRun = createQueueTestRun({ prompt: "carry on" }, target);
+      run.operatorAuthority = remote.authority;
+      run.controllerInput = submitSessionControllerInput(target.sessionKey, run, {
+        mode: "followup",
+      });
+      try {
+        expect(markFollowupRunEnqueued(run)).toBe(true);
+        setConfig(config(access));
+        const start = prepareFollowupRunOperatorAuthority(run, context);
+        if (refused) {
+          await expect(start).rejects.toBeInstanceOf(SessionAccessRefusedError);
+        } else {
+          await start;
+          expect(run.operatorAuthority).not.toBe(remote.authority);
+          expect(run.operatorAuthority?.profileId).toBe(person.id);
+        }
+      } finally {
+        retireSessionControllerInput(run.controllerInput);
+        remote.release();
+      }
+    }),
+);
 
 it("saves a v2 member's automation source without scopes and keeps their own", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {

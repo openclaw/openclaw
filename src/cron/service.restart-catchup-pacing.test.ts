@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { keepsLearning, learningProgress } from "../agents/knowledge-scribe-scope.js";
 import {
   cronTestDeps,
   cronTestInput,
@@ -56,6 +57,318 @@ function pacedServices(
 }
 
 describe("CronService restart catch-up with dynamic cadence", () => {
+  const learning = cronTestInput({
+    ...pacedReminder("learn", "0 12 * * *", false),
+    declarationKey: "knowledge:scribe:conversations",
+    payload: {
+      kind: "agentTurn",
+      message:
+        "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
+    },
+  });
+  it("settles callback-only writes before webhook delivery and failure alerts", async () => {
+    const { storePath } = await makeStorePath();
+    const sendCronWebhook = vi.fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>(async () => ({
+      status: "delivered",
+    }));
+    const sendCronFailureAlert = vi.fn().mockResolvedValue(undefined);
+    const cron = restartService(storePath, {
+      sendCronWebhook,
+      sendCronFailureAlert,
+      runIsolatedAgentJob: async ({ onPotentialSideEffects }) => {
+        onPotentialSideEffects?.();
+        return { status: "ok", summary: "Scribe status: failed — incomplete" };
+      },
+    });
+    try {
+      await cron.start();
+      const url = "https://example.com/test";
+      const job = await cron.add({
+        ...learning,
+        delivery: { mode: "webhook", to: url },
+        failureAlert: { mode: "webhook", to: url, after: 1 },
+      });
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      const saved = await cron.readJob(job.id);
+      expect(saved?.state).toMatchObject({
+        lastRunStatus: "error",
+        nextRunAtMs: FIRST_RUN_AT + 24 * 60 * MINUTE,
+      });
+      expect(sendCronWebhook.mock.calls[0]?.[0].event).toMatchObject({
+        status: "error",
+        error: saved?.state.lastError,
+      });
+      expect(sendCronFailureAlert).not.toHaveBeenCalled();
+    } finally {
+      cron.stop();
+    }
+  });
+  it("does not continue on an unverified model status", async () => {
+    const { storePath } = await makeStorePath();
+    const cron = restartService(storePath, {
+      runIsolatedAgentJob: async () => ({
+        status: "ok",
+        summary: "Scribe status: on — 8 learned, 0 skipped, 0 incomplete, 12 remaining",
+      }),
+    });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
+    } finally {
+      cron.stop();
+    }
+  });
+  it("leaves shared and retargeted sessions on their fixed schedule", () => {
+    expect(keepsLearning({ ...learning, sessionTarget: "current" })).toBe(true);
+    expect(keepsLearning({ ...learning, sessionTarget: "main" })).toBe(false);
+    expect(keepsLearning({ ...learning, sessionTarget: "session:agent:main:review" })).toBe(false);
+  });
+  const productiveRun = () =>
+    vi.fn<CronServiceDeps["runIsolatedAgentJob"]>().mockImplementationOnce(async () => {
+      const summary = "Scribe status: on — 8 learned, 0 skipped, 0 incomplete, 12 remaining";
+      Object.assign(learningProgress.getStore()!, {
+        report: summary,
+        advanced: true,
+        remaining: 12,
+        incomplete: 0,
+      });
+      return { status: "ok", summary };
+    });
+  it("keeps a caught-up job's after-hours activity pending until opening", async () => {
+    const { storePath } = await makeStorePath();
+    const run = productiveRun();
+    const cron = restartService(storePath, { runIsolatedAgentJob: run });
+    try {
+      await cron.start();
+      const job = await cron.add({
+        ...learning,
+        schedule: { kind: "cron", expr: "0 4 * * *", tz: "UTC", staggerMs: 0 },
+        activeHours: { start: "09:00", end: "17:00", timezone: "UTC" },
+      });
+      vi.setSystemTime(FIRST_RUN_AT + 6 * 60 * MINUTE);
+      await cron.run(job.id, "if-enabled");
+      vi.setSystemTime(FIRST_RUN_AT + 16 * 60 * MINUTE);
+      await cron.run(job.id, "due");
+      expect(run).not.toHaveBeenCalled();
+      const opening = FIRST_RUN_AT + 21 * 60 * MINUTE;
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(opening);
+      vi.setSystemTime(opening);
+      await cron.run(job.id, "due");
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      cron.stop();
+    }
+  });
+  it("resumes unfinished learning at the next opening without running outside active hours", async () => {
+    const { storePath } = await makeStorePath();
+    const run = productiveRun().mockResolvedValue({ status: "ok" });
+    const cron = restartService(storePath, { runIsolatedAgentJob: run });
+    try {
+      await cron.start();
+      const job = await cron.add({
+        ...learning,
+        activeHours: { start: "09:00", end: "12:01", timezone: "UTC" },
+      });
+      vi.setSystemTime(FIRST_RUN_AT + 59000);
+      await cron.run(job.id, "due");
+      vi.setSystemTime(FIRST_RUN_AT + 61000);
+      await cron.run(job.id, "due");
+      expect(run).toHaveBeenCalledTimes(1);
+      const opening = FIRST_RUN_AT + 21 * 60 * MINUTE;
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(opening);
+      vi.setSystemTime(opening);
+      await cron.run(job.id, "due");
+      expect(run).toHaveBeenCalledTimes(2);
+    } finally {
+      cron.stop();
+    }
+  });
+  it("does not retry an operator-stopped continuation", async () => {
+    const { storePath } = await makeStorePath();
+    const run = productiveRun().mockResolvedValue({
+      status: "error",
+      error: "stopped",
+      errorClassification: { kind: "aborted" },
+    });
+    const cron = restartService(storePath, { runIsolatedAgentJob: run });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      vi.setSystemTime(FIRST_RUN_AT + 2000);
+      await cron.run(job.id, "due");
+      expect(run).toHaveBeenCalledTimes(2);
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
+    } finally {
+      cron.stop();
+    }
+  });
+  it.each([
+    { sessionTarget: "session:agent:main:review" as const },
+    { sessionKey: "agent:main:new" },
+    { agentId: "other" },
+  ])("retires a pending continuation on a location-only edit: %j", async (patch) => {
+    const { storePath } = await makeStorePath();
+    const run = productiveRun();
+    const runSessionEvent = vi
+      .fn<NonNullable<CronServiceDeps["runSessionEvent"]>>()
+      .mockResolvedValue({ status: "ok" });
+    const cron = restartService(storePath, {
+      runIsolatedAgentJob: run,
+      runSessionEvent,
+      defaultAgentId: "main",
+    });
+    try {
+      await cron.start();
+      const job = await cron.add(
+        "sessionKey" in patch
+          ? { ...learning, sessionTarget: "current", sessionKey: "agent:main:old" }
+          : learning,
+      );
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 2000);
+      await cron.update(job.id, patch);
+      const edited = await cron.readJob(job.id);
+      vi.setSystemTime(FIRST_RUN_AT + 2000);
+      await cron.run(job.id, "due");
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(runSessionEvent).not.toHaveBeenCalled();
+      expect(edited?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
+    } finally {
+      cron.stop();
+    }
+  });
+  it("retires an adaptive retry when only the saved prompt changes", async () => {
+    const { storePath } = await makeStorePath();
+    const cron = restartService(storePath, {
+      runIsolatedAgentJob: async () => ({
+        status: "error",
+        error: "HTTP 503",
+      }),
+    });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 30000);
+      await cron.update(job.id, {
+        payload: { kind: "agentTurn", message: "Read the last 30 days" },
+      });
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
+    } finally {
+      cron.stop();
+    }
+  });
+  it("makes an idle-only chat wake due after the busy deferral", async () => {
+    const { storePath } = await makeStorePath();
+    let idle = false;
+    const run = vi.fn(async () => ({
+      status: "ok" as const,
+      summary: "Scribe status: on — 1 learned, 0 skipped, 0 incomplete, 0 remaining",
+    }));
+    const cron = restartService(storePath, {
+      isExecutionIdle: () => idle,
+      runIsolatedAgentJob: run,
+    });
+    try {
+      await cron.start();
+      const job = await cron.add({
+        ...learning,
+        idleOnly: true,
+        schedule: { kind: "cron", expr: "0 4 * * *", tz: "UTC" },
+      });
+      await cron.run(job.id, "if-enabled");
+      expect(run).not.toHaveBeenCalled();
+      idle = true;
+      vi.setSystemTime(Date.now() + 35000);
+      await cron.run(job.id, "due");
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      cron.stop();
+    }
+  });
+  it("clears an earlier retry when a forced run catches up", async () => {
+    const { storePath } = await makeStorePath();
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce({ status: "error", error: "HTTP 503" })
+      .mockImplementation(async () => {
+        const summary = "Scribe status: on — 1 learned, 0 skipped, 0 incomplete, 0 remaining";
+        Object.assign(learningProgress.getStore()!, {
+          report: summary,
+          advanced: true,
+          remaining: 0,
+          incomplete: 0,
+        });
+        return { status: "ok", summary };
+      });
+    const cron = restartService(storePath, { runIsolatedAgentJob: run });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      await cron.run(job.id, "force");
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
+    } finally {
+      cron.stop();
+    }
+  });
+  it("does not replay a failure after possible writes", async () => {
+    const { storePath } = await makeStorePath();
+    const cron = restartService(storePath, {
+      runIsolatedAgentJob: async () => ({
+        status: "error",
+        error: "HTTP 503",
+        hadPotentialSideEffects: true,
+      }),
+    });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
+    } finally {
+      cron.stop();
+    }
+  });
+  it.each([
+    {
+      status: "ok",
+      summary: "Scribe status: needs attention — 0 learned, 1 skipped, 1 incomplete, 0 remaining",
+    },
+    { status: "error", error: "HTTP 503" },
+  ] as const)("alerts on pause after unsuccessful $status batches", async (outcome) => {
+    const { storePath } = await makeStorePath();
+    const send = vi.fn().mockResolvedValue(undefined);
+    const cron = restartService(storePath, {
+      sendCronFailureAlert: send,
+      runIsolatedAgentJob: async () => ({ ...outcome }),
+    });
+    try {
+      await cron.start();
+      const job = await cron.add({
+        ...learning,
+        failureAlert: { after: 3, channel: "telegram", to: "123", cooldownMs: 0 },
+      });
+      for (let i = 0; i < 3; i++) {
+        vi.setSystemTime((await cron.readJob(job.id))!.state.nextRunAtMs!);
+        await cron.run(job.id, "due");
+      }
+      expect((await cron.readJob(job.id))?.enabled).toBe(false);
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      cron.stop();
+    }
+  });
   it("does not reuse a consumed paced deadline after reported writes", async () => {
     const { storePath } = await makeStorePath();
     const run = vi

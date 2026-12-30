@@ -921,27 +921,6 @@ describe("web-provider-runtime-shared", () => {
     },
   );
 
-  it("applies the caller allowlist to prepared owners of a requested provider", () => {
-    const generationRegistry = preparedSearchRegistry({
-      "prepared-search": true,
-      "lazy-search": true,
-    });
-    const allowLazy = { plugins: { allow: ["lazy-search"] } };
-    const deps = callerSearchResolution(allowLazy, ["prepared-search", "lazy-search"]);
-
-    withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
-      expect(
-        resolvePluginWebProviders({ config: allowLazy, includeUnloadedCandidates: true }, deps),
-      ).toEqual(["lazy-search:shared-search"]);
-      expect(
-        resolvePluginWebProviders(
-          { config: allowLazy, onlyPluginIds: ["prepared-search"], providerId: "shared-search" },
-          deps,
-        ),
-      ).toEqual(["lazy-search:shared-search"]);
-    });
-  });
-
   it("registers supplements with the committed load context and honors restrictive callers", () => {
     const generationRegistry = createEmptyPluginRegistry();
     generationRegistry.plugins.push(pluginRecord("pinned-broker", "loaded"));

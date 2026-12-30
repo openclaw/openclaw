@@ -5,25 +5,48 @@ import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Application
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.swipeWithVelocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -68,29 +91,7 @@ class ChatHistoryReaderLayoutTest {
         val timeline = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
         reader = rememberChatReaderScrollController("gateway|agent|session", timeline, false)
         readerScope = rememberCoroutineScope()
-        CompositionLocalProvider(LocalChatReaderNavigation provides reader.navigation) {
-          LazyColumn(
-            state = reader.listState,
-            reverseLayout = true,
-            modifier = Modifier.height(300.dp).nestedScroll(reader.nestedScrollConnection).onGloballyPositioned(reader.navigation.anchors::viewportPlaced),
-          ) {
-            items(timeline.items, key = ::chatTimelineItemKey) { item ->
-              ChatReaderItem(chatTimelineItemKey(item)) {
-                val anchor = rememberChatReaderAnchor()
-                check(item is ChatTimelineItem.Message) { "Expected a final-answer row, got $item" }
-                val message = item.message
-                Text(
-                  message.content
-                    .single()
-                    .text
-                    .orEmpty(),
-                  modifier = (anchor?.modifier ?: Modifier).height(60.dp),
-                  onTextLayout = anchor?.onTextLayout,
-                )
-              }
-            }
-          }
-        }
+        ReaderList(reader, Modifier.height(300.dp)) { messageRows(timeline) }
       }
     }
     composeRule.waitForIdle()
@@ -109,6 +110,263 @@ class ChatHistoryReaderLayoutTest {
     composeRule.waitForIdle()
     val restored = composeRule.onNodeWithText("Message 20").assertIsDisplayed().getUnclippedBoundsInRoot()
     assertEquals(updated.top.value, restored.top.value, 1f)
+  }
+
+  @Test
+  fun upwardScrollNearTopAutoLoadsOlderHistoryWithoutShiftingReadingPosition() {
+    var messages by mutableStateOf((1..35).map { row(it) })
+    var paging by mutableStateOf(ChatHistoryPaging(hasOlder = true))
+    var loadCalls = 0
+    lateinit var reader: ChatReaderScrollController
+    lateinit var readerScope: CoroutineScope
+    composeRule.setContent {
+      ClawDesignTheme {
+        val timeline = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
+        val triggerLoad = {
+          if (!paging.loading) {
+            loadCalls += 1
+            paging = paging.copy(loading = true, failed = false)
+          }
+        }
+        reader =
+          rememberChatReaderScrollController(
+            "gateway|agent|autoload",
+            timeline,
+            false,
+            historyPaging = paging,
+            onLoadOlderHistory = triggerLoad,
+          )
+        readerScope = rememberCoroutineScope()
+        ReaderList(reader, Modifier.fillMaxWidth().height(300.dp).testTag("transcript")) {
+          messageRows(timeline)
+          item(key = "history-older") { ChatHistoryOlderBoundary(paging, enabled = true, showBoundary = timeline.items.isNotEmpty(), onLoad = triggerLoad) }
+        }
+      }
+    }
+    val transcript = composeRule.onNodeWithTag("transcript")
+    composeRule.waitForIdle()
+    transcript.performTouchInput { swipeDown(startY = 80f, endY = 220f) }
+    composeRule.waitForIdle()
+    assertEquals(0, loadCalls)
+    composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.animateScrollToItem(28) } }
+    composeRule.waitForIdle()
+    assertEquals(0, loadCalls)
+    transcript.performTouchInput {
+      down(center)
+      advanceEventTime(100)
+      up()
+    }
+    composeRule.waitForIdle()
+    transcript.performTouchInput { swipeUp(startY = 220f, endY = 140f) }
+    composeRule.waitForIdle()
+    assertEquals(0, loadCalls)
+
+    transcript.performTouchInput { swipeDown(startY = 60f, endY = 240f) }
+    composeRule.waitForIdle()
+    assertEquals(1, loadCalls)
+    val anchorKey =
+      reader.listState.layoutInfo.visibleItemsInfo
+        .first { (it.key as? String)?.startsWith("message:") == true }
+        .key
+    val anchor =
+      composeRule.onNodeWithText(
+        requireNotNull(
+          messages
+            .first { "message:${it.id}" == anchorKey }
+            .content
+            .single()
+            .text,
+        ),
+      )
+    val before = anchor.assertIsDisplayed().getUnclippedBoundsInRoot()
+    composeRule.runOnIdle {
+      messages = (-9..0).map { row(it) } + messages
+      paging = ChatHistoryPaging(hasOlder = true, loading = false)
+    }
+    composeRule.waitForIdle()
+    assertEquals(
+      before.top.value,
+      anchor
+        .assertIsDisplayed()
+        .getUnclippedBoundsInRoot()
+        .top.value,
+      1f,
+    )
+
+    composeRule.runOnIdle {
+      paging = ChatHistoryPaging(hasOlder = true, failed = true)
+      reader.navigation.launch(readerScope) { reader.listState.scrollToItem(messages.size - 6) }
+    }
+    composeRule.waitForIdle()
+    val failedPageIndex = reader.listState.firstVisibleItemIndex
+    transcript.performTouchInput { swipeDown(startY = 60f, endY = 240f) }
+    composeRule.waitForIdle()
+    assertTrue(reader.listState.firstVisibleItemIndex > failedPageIndex || reader.listState.firstVisibleItemScrollOffset > 0)
+    assertEquals(1, loadCalls)
+    composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(messages.size) } }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Could not load messages. Try again.").assertIsDisplayed()
+    composeRule.onNodeWithText("Load older messages").assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("Loading messages…").assertIsDisplayed()
+    composeRule.onNodeWithText("Could not load messages. Try again.").assertDoesNotExist()
+    assertEquals(2, loadCalls)
+  }
+
+  @Test
+  fun transcriptFlingCanReachTheOlderPageAfterRelease() {
+    var requested = false
+    composeRule.setContent {
+      ClawDesignTheme {
+        val timeline = prepareChatHistory((1..13).map { row(it) }, "session", "session").buildTimeline(0, emptyList(), null)
+        val reader = rememberChatReaderScrollController("gateway|agent|fling", timeline, false, historyPaging = ChatHistoryPaging(hasOlder = true), onLoadOlderHistory = { requested = true })
+        ReaderList(reader, Modifier.fillMaxWidth().height(300.dp).testTag("transcript")) { messageRows(timeline) }
+      }
+    }
+    flingTowardHistory()
+    composeRule.waitForIdle()
+    assertTrue(requested)
+  }
+
+  @Test
+  fun aScrollThatInterruptsTheTranscriptFlingDoesNotLoadHistory() {
+    var loadCalls = 0
+    lateinit var reader: ChatReaderScrollController
+    lateinit var scope: CoroutineScope
+    composeRule.setContent {
+      ClawDesignTheme {
+        val timeline = prepareChatHistory((1..35).map { row(it) }, "session", "session").buildTimeline(0, emptyList(), null)
+        reader = rememberChatReaderScrollController("gateway|agent|interrupt", timeline, false, historyPaging = ChatHistoryPaging(hasOlder = true), onLoadOlderHistory = { loadCalls += 1 })
+        scope = rememberCoroutineScope()
+        ReaderList(reader, Modifier.fillMaxWidth().height(300.dp).testTag("transcript")) { messageRows(timeline) }
+      }
+    }
+    composeRule.waitForIdle()
+    val clock = composeRule.mainClock
+    clock.autoAdvance = false
+    try {
+      flingTowardHistory()
+      clock.advanceTimeUntil(timeoutMillis = 1_000) {
+        reader.listState.isScrollInProgress && reader.listState.firstVisibleItemIndex > 0
+      }
+      assertTrue(
+        reader.listState.layoutInfo.visibleItemsInfo
+          .last()
+          .index < 28,
+      )
+      composeRule.runOnUiThread { scope.launch { reader.listState.animateScrollToItem(28) } }
+    } finally {
+      clock.autoAdvance = true
+    }
+    composeRule.waitForIdle()
+    assertEquals(28, reader.listState.firstVisibleItemIndex)
+    assertEquals(0, loadCalls)
+  }
+
+  private fun flingTowardHistory() {
+    val distance = with(composeRule.density) { 48.dp.toPx() }
+    val velocity = with(composeRule.density) { 800.dp.toPx() }
+    composeRule.onNodeWithTag("transcript").performTouchInput {
+      swipeWithVelocity(center, center + Offset(0f, distance), endVelocity = velocity)
+    }
+  }
+
+  @Test
+  fun nestedScrollAndLayoutChangesDoNotAutoLoadOlderHistory() {
+    var viewportHeight by mutableStateOf(300.dp)
+    var loadCalls = 0
+    val nestedListState = LazyListState(firstVisibleItemIndex = 10)
+    lateinit var transcript: LazyListState
+    composeRule.setContent {
+      ClawDesignTheme {
+        val timeline = prepareChatHistory((1..8).map { row(it) }, "session", "session").buildTimeline(0, emptyList(), null)
+        val reader = rememberChatReaderScrollController("gateway|agent|nested", timeline, false, historyPaging = ChatHistoryPaging(hasOlder = true), onLoadOlderHistory = { loadCalls += 1 })
+        transcript = reader.listState
+        ReaderList(reader, Modifier.fillMaxWidth().height(viewportHeight).testTag("transcript")) {
+          items(timeline.items, key = ::chatTimelineItemKey) { item ->
+            check(item is ChatTimelineItem.Message)
+            if (item.message.id == "row-8") {
+              Column(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("table")) {
+                  Text("Wide table cell", modifier = Modifier.width(800.dp).height(40.dp))
+                }
+                LazyColumn(state = nestedListState, modifier = Modifier.fillMaxWidth().height(120.dp).testTag("command-output")) {
+                  items(20) { line -> Text("Output line $line", modifier = Modifier.height(30.dp)) }
+                }
+              }
+            } else {
+              Text(
+                item.message.content
+                  .single()
+                  .text
+                  .orEmpty(),
+                modifier = Modifier.height(60.dp).focusable(),
+              )
+            }
+          }
+        }
+      }
+    }
+    composeRule.waitForIdle()
+    val focused = composeRule.onNodeWithText("Message 6").assertIsDisplayed()
+    focused.performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
+    focused.assertIsFocused()
+    composeRule.runOnIdle { viewportHeight = 240.dp }
+    composeRule.waitForIdle()
+    assertTrue("Resize should scroll the focused row back into view", transcript.firstVisibleItemScrollOffset > 0)
+    assertEquals(0, loadCalls)
+    val output = composeRule.onNodeWithTag("command-output")
+    output.performTouchInput { swipeDown(startY = 20f, endY = 100f) }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("table").performTouchInput { swipe(Offset(right - 10f, centerY), Offset(left + 10f, centerY + 12f)) }
+    composeRule.waitForIdle()
+    assertEquals(0, loadCalls)
+
+    composeRule.runOnIdle { nestedListState.requestScrollToItem(0) }
+    composeRule.waitForIdle()
+    val before = output.getUnclippedBoundsInRoot().top
+    output.performTouchInput {
+      swipeWithVelocity(Offset(centerX, 20f), Offset(centerX, 110f), endVelocity = 600f)
+    }
+    composeRule.waitForIdle()
+    assertTrue("The parent must receive motion at the child edge", output.getUnclippedBoundsInRoot().top > before)
+    assertEquals(0, loadCalls)
+    composeRule.onNodeWithTag("transcript").performTouchInput { swipeDown(startY = 40f, endY = 220f) }
+    composeRule.waitForIdle()
+    assertTrue("Expected direct upward scroll on transcript to trigger older load", loadCalls >= 1)
+  }
+
+  @Composable
+  private fun ReaderList(
+    reader: ChatReaderScrollController,
+    modifier: Modifier,
+    content: LazyListScope.() -> Unit,
+  ) {
+    CompositionLocalProvider(LocalChatReaderNavigation provides reader.navigation) {
+      LazyColumn(
+        state = reader.listState,
+        reverseLayout = true,
+        modifier = modifier.nestedScroll(reader.nestedScrollConnection).onGloballyPositioned(reader.navigation.anchors::viewportPlaced),
+        content = content,
+      )
+    }
+  }
+
+  private fun LazyListScope.messageRows(timeline: ChatTimeline) {
+    items(timeline.items, key = ::chatTimelineItemKey) { item ->
+      ChatReaderItem(chatTimelineItemKey(item)) {
+        val anchor = rememberChatReaderAnchor()
+        check(item is ChatTimelineItem.Message) { "Expected a final-answer row, got $item" }
+        val message = item.message
+        Text(
+          message.content
+            .single()
+            .text
+            .orEmpty(),
+          modifier = (anchor?.modifier ?: Modifier).height(60.dp),
+          onTextLayout = anchor?.onTextLayout,
+        )
+      }
+    }
   }
 
   private fun row(

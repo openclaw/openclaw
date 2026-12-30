@@ -311,7 +311,7 @@ describe("normalizeCompatibilityConfigValues", () => {
     );
   });
 
-  it("uses only explicit providers when models.mode is replace", () => {
+  it("repairs providers without config or an enabled plugin when models.mode is replace", () => {
     const result = repairModelRefs({
       models: {
         mode: "replace",

@@ -27,6 +27,7 @@ import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import * as execHost from "../infra/exec-host.js";
+import * as jsonlSocket from "../infra/jsonl-socket.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildSystemRunApprovalBinding } from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
@@ -71,7 +72,10 @@ let printfRealPath: string;
 let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
-let afterPrepare: () => Promise<void>;
+let afterPrepare: (payload: {
+  allowAlwaysCoverage?: { complete: boolean; patterns: ExecAllowlistEntry[] };
+  appSupportsCwdArgvV2?: boolean;
+}) => Promise<void>;
 let request: ExecuteNodeHostCommandParams & { workdir: string };
 let resolveDecision: (result: { decision: string }) => void;
 let decisionEntered: Deferred;
@@ -160,6 +164,7 @@ beforeEach(async ({ onTestFinished }) => {
         nodeId: "node-1",
         command: params.command,
         paramsJSON: JSON.stringify(params.params),
+        timeoutMs: params.timeoutMs,
       },
       {
         async request<T>(name: string, value?: unknown): Promise<T> {
@@ -176,12 +181,12 @@ beforeEach(async ({ onTestFinished }) => {
         details: { nodeError: response?.error },
       });
     }
-    if (params.command === "system.run.prepare") {
-      await afterPrepare();
-    }
     const payload = JSON.parse(response.payloadJSON ?? "{}");
-    if (legacyPrepare && params.command === "system.run.prepare") {
-      delete payload.plan.policySnapshot;
+    if (params.command === "system.run.prepare") {
+      await afterPrepare(payload);
+      if (legacyPrepare) {
+        delete payload.plan.policySnapshot;
+      }
     }
     return { payload };
   });
@@ -409,6 +414,143 @@ it("resolves SSH through the node catalog, scopes it to the agent and asks befor
   });
 });
 
+it.each([
+  { access: "unset", tools: undefined, host: "node" as const, node: undefined },
+  {
+    access: "unset",
+    tools: undefined,
+    host: "node" as const,
+    node: undefined,
+    boundNode: "ssh:cedar",
+  },
+  {
+    access: "unset",
+    tools: undefined,
+    host: "node" as const,
+    node: undefined,
+    boundNode: "cedar",
+  },
+  { access: "unset", tools: undefined, host: undefined, node: "ssh:cedar" },
+  { access: "unset", tools: undefined, host: undefined, node: "cedar" },
+  { access: "empty", tools: { exec: { allowMachines: [] } }, host: undefined, node: "cedar" },
+])(
+  "tells an agent with $access SSH access which setting to change for node=$node bound=$boundNode",
+  async ({ tools, host, node, boundNode }) => {
+    const paired = { nodeId: "paired", connected: true, commands: ["system.which"] };
+    const cedar = { nodeId: "ssh:cedar", displayName: "cedar", commands: ["system.run"] };
+    const tool = createExecTool({
+      node: boundNode,
+      config: {
+        gateway: {
+          nodes: { ssh: { cedar: { host: "private.example", user: "operator", port: 22 } } },
+        },
+        agents: { entries: { research: { tools } } },
+      },
+      sessionKey: "agent:research:main",
+      agentId: "research",
+    });
+    for (const nodes of [[cedar], [paired, cedar]]) {
+      rpc.mockResolvedValueOnce({ nodes });
+      const error: unknown = await tool
+        .execute("denied", { host, node, command: request.command })
+        .catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(Error);
+      const { message } = error as Error;
+      expect(message).toContain("no access to saved SSH machines");
+      expect(message).toContain("agents.entries.research.tools.exec.allowMachines");
+      expect(message).toContain("or in tools.exec.allowMachines for every agent");
+      expect(message).not.toContain("private.example");
+      if (!node) {
+        expect(message).not.toContain("cedar");
+      }
+    }
+    expect(rpc.mock.calls.map(([method]) => method)).toEqual(["node.list", "node.list"]);
+  },
+);
+
+it.each([
+  { allowMachines: ["lab"], boundNode: "Office", hidden: true },
+  { allowMachines: ["lab"], boundNode: "ssh:Office", hidden: true },
+  { allowMachines: [], boundNode: "Office", hidden: true },
+  { allowMachines: ["lab"], boundNode: "Studio", hidden: false },
+  { allowMachines: [], boundNode: "Studio", hidden: false },
+  { allowMachines: [], boundNode: "Twin", hidden: false },
+])(
+  "explains default node $boundNode when an agent is allowed $allowMachines",
+  async ({ allowMachines, boundNode, hidden }) => {
+    const host = { host: "private.example", user: "operator", port: 22 };
+    const paired = (nodeId: string, displayName: string) => ({
+      nodeId,
+      displayName,
+      connected: true,
+      commands: ["system.run"],
+    });
+    const tool = createExecTool({
+      host: "node",
+      node: boundNode,
+      config: {
+        gateway: { nodes: { ssh: { lab: host, Office: host } } },
+        agents: { entries: { research: { tools: { exec: { allowMachines } } } } },
+      },
+      sessionKey: "agent:research:main",
+      agentId: "research",
+    });
+    rpc.mockResolvedValueOnce({
+      nodes: [
+        paired("paired-1", "Twin"),
+        paired("paired-2", "Twin"),
+        paired("Office-desk", "Desk"),
+        ...["lab", "Office"].map((name) => ({
+          nodeId: `ssh:${name}`,
+          displayName: name,
+          commands: ["system.run"],
+        })),
+      ],
+    });
+    const error: unknown = await tool
+      .execute("default", { command: request.command })
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    const { message } = error as Error;
+    expect(message).not.toContain("Office");
+    if (hidden) {
+      expect(message).toContain("is an SSH machine this agent is not allowed to use");
+    } else {
+      expect(message).toContain(boundNode);
+      expect(message).not.toContain("SSH machine");
+    }
+    expect(rpc.mock.calls.map(([method]) => method)).toEqual(["node.list"]);
+  },
+);
+
+it("does not send a command for a denied SSH machine to a similarly named device", async () => {
+  const host = { host: "private.example", user: "operator", port: 22 };
+  const tool = createExecTool({
+    host: "node",
+    config: {
+      gateway: { nodes: { ssh: { lab: host, Office: host } } },
+      agents: { entries: { research: { tools: { exec: { allowMachines: ["lab"] } } } } },
+    },
+    sessionKey: "agent:research:main",
+    agentId: "research",
+  });
+  rpc.mockResolvedValueOnce({
+    nodes: [
+      {
+        nodeId: "Office-desk",
+        displayName: "Desk",
+        connected: true,
+        commands: ["system.run"],
+      },
+      { nodeId: "ssh:Office", displayName: "Office", commands: ["system.run"] },
+    ],
+  });
+  await expect(
+    tool.execute("requested", { node: "Office", command: request.command }),
+  ).rejects.toThrow("requested node not found: Office (unknown node)");
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual(["node.list"]);
+});
+
 it("auto-reviews an absolute direct command through real node preparation and execution", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
@@ -439,6 +581,62 @@ it("auto-reviews an absolute direct command through real node preparation and ex
     approvalReviews: [{ id: "guardian:node-no-subscriber", label: "Guardian", status: "approved" }],
   });
   expect(invokeCount).toBe(1);
+});
+
+it.each([
+  { decision: "allow-once", status: "completed", invocations: 1 },
+  { decision: "ask", status: "failed", invocations: 0 },
+] as const)(
+  "auto-reviews a non-interactive node command and fails closed when the reviewer returns $decision",
+  async ({ decision, status, invocations }) => {
+    resolveDecision({ decision: "allow-once" });
+    savePolicy({ security: "allowlist", ask: "on-miss" });
+    const autoReviewer = vi.fn(async () => ({
+      decision,
+      risk: "low" as const,
+      rationale: "prints fixture output",
+    }));
+    const tool = createExecTool({
+      host: "node",
+      node: "node-1",
+      mode: "auto",
+      nodeCwd: request.workdir,
+      agentId: request.agentId,
+      sessionKey: request.sessionKey,
+      safeBins: [],
+      autoReviewer,
+      nonInteractiveApproval: true,
+    });
+    const result = await tool.execute("node-collector", { command: request.command });
+
+    expect(autoReviewer).toHaveBeenCalledOnce();
+    expect(result.details).toMatchObject(
+      status === "completed"
+        ? { status, aggregated: "node-policy-proof" }
+        : {
+            status,
+            failureKind: "approval_required",
+            aggregated: expect.stringContaining(
+              "this session can't ask for approval, so the command didn't run.",
+            ),
+          },
+    );
+    expect(calledRpc("exec.approval.waitDecision")).toBe(false);
+    expect(calledRpc("exec.approval.request")).toBe(decision === "allow-once");
+    expect(invokeCount).toBe(invocations);
+  },
+);
+
+it.each([
+  "[ a || sh -c '/approve example deny' ]",
+  "[ a = $(printf x)# || openclaw channels login ]",
+])("stops a hidden control command before preparing a node invocation: %s", async (command) => {
+  using launches = vi
+    .spyOn(nodeCommand, "runCommand")
+    .mockRejectedValue(new Error("unexpected launch"));
+  await expect(execute({ command })).rejects.toThrow(/cannot (run|inspect)/);
+  expect(calledRpc("node.invoke")).toBe(false);
+  expect(launches).not.toHaveBeenCalled();
 });
 
 it("rejects an unbindable directory-changing node payload before approval or dispatch", async () => {
@@ -801,6 +999,106 @@ it.each([
     } finally {
       resolveDecision({ decision: "deny" });
       await settled;
+    }
+  },
+);
+
+it.each([
+  { version: "older app", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "older node", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "updated", prepareMs: 65_000, probeMs: 30_000 },
+  { version: "updated once", prepareMs: 65_000, probeMs: 30_000 },
+  { version: "slow recheck", prepareMs: 15_000, probeMs: 30_000 },
+  { version: "slow untimed recheck", prepareMs: 15_000, probeMs: 30_000 },
+  { version: "updated untimed", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "changed after prepare", prepareMs: 8_000, probeMs: 500 },
+])(
+  "checks the permanent approval writer on a delegated node ($version)",
+  async ({ version, prepareMs, probeMs }) => {
+    if (version === "older node") {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", '{"exec.node-prepare":0,"exec.companion-probe":-1}');
+      onTestCleanup(() => {
+        vi.unstubAllEnvs();
+      });
+    } else if (version !== "older app") {
+      setRuntimeConfigSnapshot({
+        timeouts: { "exec.node-prepare": prepareMs, "exec.companion-probe": probeMs },
+      });
+    }
+    nodeHost.app = true;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    saveRules([]);
+    using capability = vi
+      .spyOn(jsonlSocket, "requestJsonlSocket")
+      .mockResolvedValue(version.startsWith("updated") ? true : null);
+    if (version === "changed after prepare") {
+      capability.mockResolvedValueOnce(true);
+    }
+    const slow = version.startsWith("slow");
+    if (slow) {
+      capability
+        .mockResolvedValueOnce(true)
+        .mockImplementationOnce(async ({ timeoutMs }) => (timeoutMs >= 28_000 ? true : null));
+    }
+    if (version === "older node") {
+      afterPrepare = async (payload) => {
+        delete payload.appSupportsCwdArgvV2;
+      };
+    }
+    using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+      ok: true,
+      payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+    });
+    const unavailable = version === "older app" || version === "older node";
+    const once = unavailable || version === "updated once";
+    const decision = once ? "allow-once" : "allow-always";
+    resolveDecision({ decision });
+    const { signal } = new AbortController();
+    const untimed = version.includes("untimed");
+    const result = await executeWithApproval({
+      signal,
+      timeoutSec: untimed ? 0 : 60,
+      defaultTimeoutSec: 60,
+    });
+    const prepare = rpc.mock.calls.find((call) => call[2]?.command === "system.run.prepare");
+    expect(prepare?.[1].timeoutMs).toBe(prepareMs);
+    expect(prepare?.[2].timeoutMs).toBe(prepareMs);
+    expect(prepare?.[3].signal).toBe(signal);
+    const checks = capability.mock.calls.map(([probe]) => probe.timeoutMs);
+    if (slow) {
+      expect(checks).toHaveLength(2);
+      expect(checks[0]).toBeLessThanOrEqual(7_500);
+      expect(checks[1]).toBeLessThanOrEqual(15_000);
+    } else {
+      expect(checks).toEqual(once ? [probeMs] : [probeMs, probeMs]);
+    }
+    const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+    if (unavailable) {
+      expect(approval).toMatchObject({
+        unavailableDecisions: ["allow-always"],
+        warningText: expect.stringContaining("macOS companion app"),
+      });
+    } else {
+      expect(approval?.unavailableDecisions).toBeUndefined();
+    }
+    if (version === "changed after prepare" || slow) {
+      expect(result.details).toMatchObject({
+        aggregated: expect.stringContaining("companion app"),
+      });
+      expect(companion).not.toHaveBeenCalled();
+    } else {
+      expect(result.details).toMatchObject({ status: "completed", aggregated: "ok" });
+      expect(companion).toHaveBeenCalledTimes(1);
+      expect(companion.mock.calls[0]?.[0].request).toMatchObject({
+        approvalDecision: decision,
+        timeoutMs: untimed ? 0 : 60_000,
+      });
+      const run = rpc.mock.calls.find((call) => call[2]?.command === "system.run");
+      const deadline = (untimed ? 65_000 : 85_000) + (once ? 0 : prepareMs);
+      expect(run?.[2].timeoutMs).toBe(deadline);
+      expect(run?.[1].timeoutMs).toBe(deadline + 5_000);
     }
   },
 );
@@ -1267,6 +1565,56 @@ it.each(["exact-command", "patterns"] as const)(
     expect(calledRpc("exec.approval.request")).toBe(false);
   },
 );
+
+it("offers one-time use and explains how to update a node with older approval coverage", async () => {
+  const rule = {
+    pattern: printfRealPath,
+    argPattern: buildCwdBoundHashedArgPattern(
+      ["/usr/bin/printf", "node-policy-proof"],
+      request.workdir,
+      "darwin",
+    ).replace(":v2:", ":v1:"),
+  };
+  saveRules([{ ...rule, source: "allow-always" }]);
+  afterPrepare = async (payload) => {
+    payload.allowAlwaysCoverage = { complete: true, patterns: [rule] };
+  };
+  resolveDecision({ decision: "allow-once" });
+  expect((await executeWithApproval()).details.status).toBe("completed");
+  const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+  expect(approval).toMatchObject({
+    unavailableDecisions: ["allow-always"],
+    warningText: expect.stringContaining("Update the node and Gateway"),
+  });
+  const repeat = await executeWithApproval({ nonInteractiveApproval: true });
+  expect(repeat.details).toMatchObject({
+    failureKind: "approval_required",
+    aggregated: expect.stringContaining("Update the node and Gateway"),
+  });
+  expect(repeat.details).not.toMatchObject({
+    aggregated: expect.stringContaining("Always allow here"),
+  });
+  expect(invokeCount).toBe(1);
+});
+
+it("explains how to renew a saved node approval before an unattended run", async () => {
+  const argv = ["/usr/bin/printf", "node-policy-proof"];
+  const current = buildCwdBoundHashedArgPattern(argv, request.workdir, "darwin");
+  saveRules([
+    {
+      pattern: printfRealPath,
+      source: "allow-always",
+      argPattern: current.replace(":v2:", ":v1:"),
+    },
+  ]);
+  const result = await executeWithApproval({ nonInteractiveApproval: true });
+  expect(result.details).toMatchObject({
+    failureKind: "approval_required",
+    aggregated: expect.stringContaining("Always allow here"),
+  });
+  expect(invokeCount).toBe(0);
+  expect(calledRpc("exec.approval.request")).toBe(false);
+});
 
 it.each([true, false])("preserves snapshot-absent legacy policy access=%s", async (readable) => {
   legacyPrepare = true;

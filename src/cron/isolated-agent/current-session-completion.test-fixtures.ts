@@ -143,6 +143,7 @@ async function createCompletionFixture(
     deps: createCliDeps(),
     job,
     agentId: "main",
+    workspaceDir: state.path("workspace"),
     agentSessionKey: "agent:main:cron:report-job",
     sourceSessionKey: sessionKey,
     sourceSessionGeneration:

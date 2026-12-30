@@ -301,7 +301,7 @@ public enum OpenClawChatModelUnavailableReason: Sendable, Equatable, Hashable {
     }
 }
 
-public struct OpenClawChatSessionSettingsPatch: Sendable, Equatable {
+public struct OpenClawChatSessionSettingsPatch: Sendable, Hashable {
     /// Outer optional means unchanged; inner optional clears the override.
     public let expectedSessionID: String?
     public let expectedPermissionMode: OpenClawChatPermissionMode??
@@ -388,6 +388,7 @@ public struct OpenClawChatSendTarget: Hashable, Sendable {
     public let queueMode: OpenClawChatQueueMode?
     /// The recorded message this one replies to.
     public internal(set) var replyToId: String?
+    public internal(set) var expectedLeafEntryID: String?
     /// People the message names, picked in the composer; only a live send carries them.
     public internal(set) var mentions: [OpenClawChatHumanMention] = []
 
@@ -697,6 +698,10 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var activeRunIds: [String]?
     var lastRunId: String?
     var yieldWaitReasons: [String]?
+    var awaitsPromisedResult: Bool {
+        self.yieldWaitReasons?.contains { $0 != "message" } == true
+    }
+
     public var hasActiveSubagentRun: Bool?
     public var subagentRunState: String?
     public var swarmGroupId: String?

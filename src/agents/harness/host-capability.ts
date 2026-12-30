@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { getRuntimeConfigCapture } from "../../config/runtime-config-capture-state.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
 import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
 import { emitAgentRunOutputTokens } from "../../infra/agent-events.js";
@@ -124,6 +125,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const attempt = params.attempt;
   const readToolPolicyConfig = captureHostToolPolicyConfigReader(attempt);
   let toolPolicyScope: "conversation" | "turn" | undefined;
+  let childToolPolicyScope: "conversation" | "restricted-conversation" | undefined;
   const sessionEventSteerEligibility = { eligible: false, narrowed: false };
   const prepareContinuationRetryCount = attempt.prepareContinuationRetryCount;
   const requestCustody = captureExecRequestCustody(attempt);
@@ -134,6 +136,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       })
     : undefined;
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
+  const { sessionId: attemptSessionId, fullAccessConsentSessionId } = attempt;
   const nativeTools = params.nativeTools && Object.freeze([...params.nativeTools]);
   const runGrant = copyToolGrant(readToolGrant(attempt));
   const loopbackAttempt = Object.freeze({ ...attempt, ...projectToolGrant(runGrant) });
@@ -231,6 +234,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
               sessionKey,
               attempt.prompt,
               config?.agents?.defaults?.userTimezone,
+              undefined,
+              typeof attempt.toolBindings?.knowledge_scribe_started_at === "number"
+                ? attempt.toolBindings.knowledge_scribe_started_at
+                : undefined,
             )
           : undefined))
       : undefined;
@@ -516,6 +523,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   ) => {
     assertCurrent();
     const effectiveOptions = { ...options, ...requiredWorkspace?.apply(options) };
+    const policy = effectiveOptions.sessionPermissionPolicy;
     const resourceSnapshot = skillResourceSnapshot(options);
     const exact = isExactToolGrant(runGrant)
       ? exactToolGrant(
@@ -529,6 +537,14 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         ...(exact && { runtimeToolAllowlist: exact.allow, exactToolGrant: exact }),
         readDelegationConfig,
         ...toolConstructionFacts,
+        sessionSendPermissionPolicy: policy && {
+          ...policy,
+          fullAccessConsentSessionId: resolveSessionFullAccessConsent({
+            sessionId: attemptSessionId,
+            permissionMode: policy.mode,
+            fullAccessConsentSessionId,
+          }),
+        },
         githubPublicationConfigurationAware: undefined,
         exec: { ...effectiveOptions.exec, preparedRunEnvironment },
         ...(conversationScribeToolBindings
@@ -542,6 +558,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           : {}),
         runtimePluginToolGrant,
         toolPolicyScope,
+        childToolPolicyScope: () => childToolPolicyScope,
         sessionEventSteerEligible: sessionEventSteerEligibility.eligible
           ? () => sessionEventSteerEligibility.eligible
           : undefined,
@@ -620,13 +637,14 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     ),
     retainSourceAuthority: () =>
       retainHarnessSource(attempt.admittedRunContext, assertActive, nativeModelPolicySupported),
-    reportOutputTokens: (outputTokens) => {
+    reportOutputTokens: (outputTokens, totalTokens) => {
       assertActive.assertScopeCurrent();
       const data = emitAgentRunOutputTokens({
         runId,
         lifecycleGeneration,
         sessionKey,
         outputTokens,
+        totalTokens,
       });
       if (data && onAgentEvent) {
         runBestEffortCallback({
@@ -845,8 +863,13 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   return {
     capabilities,
     setInputAttachmentReadAllowed: media.setInputAttachmentReadAllowed,
-    setToolPolicyScope: (scope: "conversation" | "turn" | undefined, steerEligible?: boolean) => {
+    setToolPolicyScope: (
+      scope: "conversation" | "turn" | undefined,
+      steerEligible?: boolean,
+      childScope?: "conversation" | "restricted-conversation",
+    ) => {
       toolPolicyScope = scope;
+      childToolPolicyScope = scope === "conversation" ? childScope : undefined;
       sessionEventSteerEligibility.eligible = scope === "conversation" && steerEligible === true;
       sessionEventSteerEligibility.narrowed = false;
     },
@@ -877,6 +900,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
               if (promptToolsAllowRestrictsTools(promptToolsAllow)) {
                 sessionEventSteerEligibility.eligible = false;
                 sessionEventSteerEligibility.narrowed = true;
+                childToolPolicyScope = undefined;
               }
             }, run),
         );

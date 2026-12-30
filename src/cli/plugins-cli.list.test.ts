@@ -339,6 +339,32 @@ describe("plugins cli list", () => {
     ["work", undefined, "openclaw --profile work"],
     ["dev", undefined, "openclaw --profile dev"],
     [undefined, "demo", "openclaw --container demo"],
+  ])(
+    "scopes the healthy doctor check command (profile=%s, container=%s)",
+    async (profile, container, cli) => {
+      const env = { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container };
+      await withEnvAsync(env, async () => {
+        const expected =
+          "Plugin discovery, module loading, compatibility, and configuration checks passed. " +
+          `Run "${cli} health" to check the running Gateway, including runtime quarantines and fallbacks.`;
+        expect(await doctor()).toBe(expected);
+        logs.length = 0;
+        buildPluginCompatibilityNoticesMock.mockReturnValueOnce([
+          createCompatibilityNotice({ pluginId: "compatible-plugin", code: "hook-only" }),
+        ]);
+        const withInfo = await doctor();
+        expect(withInfo).toContain("Compatibility:");
+        expect(withInfo).toContain(expected);
+      });
+    },
+  );
+
+  it.each([
+    [undefined, undefined, "openclaw"],
+    ["default", undefined, "openclaw --profile default"],
+    ["work", undefined, "openclaw --profile work"],
+    ["dev", undefined, "openclaw --profile dev"],
+    [undefined, "demo", "openclaw --container demo"],
   ])("scopes registry repairs (profile=%s, container=%s)", async (profile, container, cli) => {
     const env = { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container };
     await withEnvAsync(env, async () => {

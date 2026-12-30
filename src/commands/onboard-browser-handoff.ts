@@ -126,6 +126,7 @@ export async function runBrowserHatchHandoff(params: {
   suppressTokenOutput?: boolean;
   agentId?: string;
   sessionKey?: string;
+  continuesInTerminal?: boolean;
 }): Promise<boolean> {
   const env = process.env;
   if (params.suppressTokenOutput === true || params.config.gateway?.controlUi?.enabled === false) {
@@ -275,10 +276,13 @@ export async function runBrowserHatchHandoff(params: {
     visible.search = issued.search;
     visible.hash = fragment.toString();
     const visibleUrl = visible.toString();
-    await params.prompter.note(
-      `${t("wizard.guided.browserHandoffCopy", { url: visibleUrl })}${sshHint}`,
-      t("wizard.guided.browserHandoffTitle"),
-    );
+    const copy = params.continuesInTerminal
+      ? t("wizard.guided.browserHandoffCopyTerminal", {
+          url: visibleUrl,
+          duration: t("common.minutes", { count: HEADLESS_HANDOFF_TIMEOUT_MS / 60_000 }),
+        })
+      : t("wizard.guided.browserHandoffCopy", { url: visibleUrl });
+    await params.prompter.note(`${copy}${sshHint}`, t("wizard.guided.browserHandoffTitle"));
   }
 
   const baselineClientKeys = new Set(baseline);

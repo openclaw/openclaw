@@ -47,6 +47,7 @@ export type AgentTurnCompaction = {
 type AbortedAgentTurn = {
   kind: "aborted";
   reason: "user" | "restart" | "superseded";
+  partialRejected?: true;
   sessionWriter?: CompactionAccountingTarget;
   compaction?: AgentTurnCompaction;
 };
@@ -126,7 +127,7 @@ export type ReplyAgentTurnContext = {
 export type AgentTurnParams = ReplyAgentTurnContext & {
   goalUsage?: RunEntryGoalUsage;
   resumedCollector?: Pick<SessionEntry, "swarmCollector" | "swarmOutputSchema">;
-  recoveryMemoryFlushAttempted?: boolean;
+  recoveryMemoryFlushFailed?: boolean;
   implicitChildSettlement?: "turn-end";
   completionSource?: "reply-dispatch";
   replyThreading?: TemplateContext["ReplyThreading"];

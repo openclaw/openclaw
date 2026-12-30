@@ -171,6 +171,7 @@ jobs:
             --sha "$VALIDATION_SHA" \
             --workflow-sha "$VALIDATION_SHA" \
             --trusted-workflow-ref main \
+            --fail-on-blocked \
             -f validation_purpose=main-qualification \
             -f release_profile=stable \
             -f npm_preflight_use_github_hosted_runners="$HOSTED_NPM" \

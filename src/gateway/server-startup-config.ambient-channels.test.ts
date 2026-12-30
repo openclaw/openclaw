@@ -14,15 +14,16 @@ import { resolveGatewayReloadPluginActivationCandidate } from "./plugin-activati
 import { loadGatewayStartupConfigSnapshot } from "./server-startup-config-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const metadata = createPluginMetadataSnapshotFixture({
-  plugins: [{ id: "discord", channels: ["discord"] }],
-});
+let metadata: ReturnType<typeof createPluginMetadataSnapshotFixture>;
 
 beforeEach(() => {
   const root = tempDirs.make("openclaw-ambient-channels-");
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
   vi.stubEnv("DISCORD_BOT_TOKEN", "fake-token-for-test");
+  metadata = createPluginMetadataSnapshotFixture({
+    plugins: [{ id: "discord", channels: ["discord"] }],
+  });
 });
 
 afterEach(() => {
