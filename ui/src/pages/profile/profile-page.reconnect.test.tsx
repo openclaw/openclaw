@@ -105,9 +105,11 @@ it("retains the name draft and loaded profile through a same-client blip, but re
     expect(input()?.value).toBe("Ada draft");
     expect(save()?.disabled).toBe(false);
   });
+  expect(page.textContent).toContain("You have unsaved changes");
   profile = { ...modelAccountProfile, id: "profile-2", displayName: "Grace" };
   harness.emitSnapshot({ selfUser: { id: "profile-2", name: "Grace" } });
   await waitForSolid(() => expect(input()?.value).toBe("Grace"));
+  expect(page.textContent).not.toContain("You have unsaved changes");
 });
 
 it.each(["operator.read", "operator.sessions.read", "operator.sessions.write"])(
