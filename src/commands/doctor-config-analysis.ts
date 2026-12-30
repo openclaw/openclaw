@@ -245,6 +245,7 @@ export function stripUnknownConfigKeys(
 export async function noteConfigAdvisories(
   cfg: OpenClawConfig,
   runWithCurrentPluginMetadata: <T>(config: OpenClawConfig, run: () => T) => T,
+  configBeforeRepair = cfg,
 ): Promise<void> {
   const configuredOpencodePluginIds = [
     cfg.models?.providers?.opencode || cfg.models?.providers?.["opencode-zen"]
@@ -269,7 +270,7 @@ export async function noteConfigAdvisories(
   noteMediaCliModelWarnings(cfg);
   noteMissingDefaultAgentOwner(cfg);
   noteQQBotRestrictedTools(cfg);
-  noteQQBotSilentAccounts(cfg);
+  noteQQBotSilentAccounts(cfg, configBeforeRepair);
   noteDeprecatedConfiguredModels(cfg, runWithCurrentPluginMetadata);
 }
 
@@ -297,7 +298,7 @@ function noteQQBotRestrictedTools(cfg: OpenClawConfig): void {
   }
 }
 
-function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
+function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenClawConfig): void {
   const qqbot = getRecord(cfg.channels?.qqbot) ?? {};
   const accounts = listQQBotConfigEntries(qqbot).filter(
     ({ entry, aliasSuffix }) =>
@@ -316,7 +317,7 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
   const operators = resolveLegacyQQBotCommandsAllowFrom(getRecord(cfg) ?? {});
   const moved = operators !== undefined && isQQBotMovedToTencent(cfg);
   const olderConfig =
-    compareOpenClawVersions(cfg.meta?.lastTouchedVersion, "2026.8.1") === -1 &&
+    compareOpenClawVersions(configBeforeRepair.meta?.lastTouchedVersion, "2026.8.1") === -1 &&
     isQQBotMovedToTencent(cfg);
   for (const { entry, path: entryPath } of accounts) {
     const listed = normalizeLegacyAllowFrom(entry.allowFrom);

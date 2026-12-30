@@ -31,6 +31,7 @@ const terminalNoteMock = vi.hoisted(() => vi.fn<TerminalNote>());
 const callGatewayMock = vi.hoisted(() => vi.fn());
 const runDoctorRepairSequenceMock = vi.hoisted(() => vi.fn());
 const preflightFacts = vi.hoisted(() => ({ value: {} as Partial<DoctorConfigPreflightResult> }));
+const installRecords = vi.hoisted(() => ({ value: undefined as object | undefined }));
 const createDoctorPluginMetadataSnapshotScopeParamsMock = vi.hoisted(() => vi.fn());
 const collectDoctorPreviewNotesParamsMock = vi.hoisted(() => vi.fn());
 const collectTailscaleConfigWarningsMock = vi.hoisted(() =>
@@ -176,6 +177,17 @@ vi.mock("./doctor/shared/preview-warnings.js", () => ({
   }),
 }));
 
+// mock-isolation: The restored QQBot case needs an external plugin that isn't installed here.
+vi.mock("../plugins/installed-plugin-index-record-reader.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../plugins/installed-plugin-index-record-reader.js")>();
+  return {
+    ...actual,
+    loadInstalledPluginIndexInstallRecordsSync: (
+      ...args: Parameters<typeof actual.loadInstalledPluginIndexInstallRecordsSync>
+    ) => installRecords.value ?? actual.loadInstalledPluginIndexInstallRecordsSync(...args),
+  };
+});
 vi.mock("./doctor-config-preflight.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./doctor-config-preflight.js")>();
   const { hashConfigRaw } = await import("../config/io.read-helpers.js");
@@ -280,6 +292,7 @@ describe("doctor config flow", () => {
     callGatewayMock.mockResolvedValue({});
     runDoctorRepairSequenceMock.mockReset();
     preflightFacts.value = {};
+    installRecords.value = undefined;
     createDoctorPluginMetadataSnapshotScopeParamsMock.mockClear();
     collectDoctorPreviewNotesParamsMock.mockClear();
     collectTailscaleConfigWarningsMock.mockClear();
@@ -579,6 +592,28 @@ describe("doctor config flow", () => {
     expect(result.cfg).toEqual(input);
     expect(result.shouldWriteConfig).toBe(false);
   });
+
+  it.each([
+    ["2026.7.35", true],
+    ["2026.12.22", false],
+  ])(
+    "warns about open QQBot groups after preflight saved a config from %s",
+    async (lastTouchedVersion, warned) => {
+      installRecords.value = { "openclaw-qqbot": { source: "npm", version: "2.0.5" } };
+      preflightFacts.value = { rosterMigrationSource: { meta: { lastTouchedVersion } } };
+      await inspectConfig({
+        config: {
+          meta: { lastTouchedVersion: "2026.12.23" },
+          channels: { qqbot: { appId: "app-1", allowFrom: ["M1"] } },
+        },
+      });
+
+      const notes = terminalNoteMock.mock.calls.map(([message]) => message);
+      expect(notes.some((text) => text.includes("Everyone in a group can use this bot"))).toBe(
+        warned,
+      );
+    },
+  );
 
   it("previews hooks token repair without mutation and generates a replacement on repair", async () => {
     const config = {

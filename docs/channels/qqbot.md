@@ -184,8 +184,8 @@ Notes:
 - OpenClaw versions without `groupSenderAllowFrom` ignore it. Before you go back
   to one, set `groupPolicy: "disabled"`, or everyone in a group can use the bot.
 - If you restore an older config after moving to QQBot 2, Doctor may not convert
-  its lists again. `openclaw doctor` then warns if everyone in a group can use
-  the bot. Before you start the Gateway, check each account:
+  its lists again. Run `openclaw doctor` before you start the Gateway. It warns
+  if everyone in a group can use the bot. Then check each account:
   - If `groupPolicy` is `"allowlist"` or not set, and `groupAllowFrom` names
     people, move them to `groupSenderAllowFrom`. If there's no `groupAllowFrom`,
     copy the people from `allowFrom`. Skip this if the list contains `"*"`.
