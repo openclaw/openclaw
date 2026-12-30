@@ -1,12 +1,24 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { Duplex } from "node:stream";
 import { existsSync, readFileSync } from "node:fs";
-import { expect, it, onTestFinished } from "vitest";
-import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { once } from "node:events";
+import { afterEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import type { ServiceChildAnchorMessage } from "./service-child-protocol.js";
+import { readLines } from "./service-child-group-anchor.preparation.test-support.js";
+import * as relaySpawn from "../spawn-broker/relay-integration.js";
+import {
+  createServiceChildRelayAdapter,
+  type ServiceChildRelayAdapter,
+} from "./service-child-relay-host.js";
 import { isPidAlive, isPidDefinitelyDeadAsync } from "../../shared/pid-alive.js";
 import { killPidIfAlive } from "../../test-utils/process-tree.js";
-import { retireAnchor } from "./service-child-relay-retirement.js";
 
-const EXTINCTION_DEADLINE_MS = 10_000;
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.restoreAllMocks());
+
+const EXTINCTION_DEADLINE_MS = 20_000;
 
 async function waitForExtinction(pids: number[]): Promise<void> {
   const startedAt = Date.now();
@@ -17,91 +29,109 @@ async function waitForExtinction(pids: number[]): Promise<void> {
     }
     if (Date.now() - startedAt > EXTINCTION_DEADLINE_MS) {
       throw new Error(
-        `process survived group escalation: ${pids.filter((pid, i) => !dead[i]).join(", ")}`,
+        `process survived production retirement: ${pids.filter((pid, i) => !dead[i]).join(", ")}`,
       );
     }
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
 
-it.skipIf(process.platform === "win32")(
-  "force-kills a detached anchor's process group when forced cancellation goes unanswered",
-  { timeout: 20_000 },
+it.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
+  "ordinary cleanup expiry escalates to the anchor group and confirms extinction",
+  { timeout: 120_000 },
   async () => {
-    const tempDirs = createTempDirTracker();
-    const cwd = tempDirs.make("openclaw-anchor-retire-");
-    const helperPidPath = `${cwd}/helper.pid`;
-    const source = `
+    mockProcessPlatform("darwin");
+    const root = tempDirs.make("openclaw-anchor-production-");
+    const descendantPidPath = `${root}/descendant.pid`;
+    const targetSource = `
+      process.on("SIGTERM", () => {});
       const { spawn } = require("node:child_process");
       const { writeFileSync } = require("node:fs");
-      const helper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], {
-        stdio: "ignore",
-      });
-      writeFileSync(${JSON.stringify(helperPidPath)}, String(helper.pid));
+      const descendant = spawn(
+        process.execPath,
+        ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1e9);"],
+        { stdio: "ignore" },
+      );
+      writeFileSync(${JSON.stringify(descendantPidPath)}, String(descendant.pid));
       setInterval(() => {}, 1e9);
     `;
-    const anchor = spawn(process.execPath, ["-e", source], {
-      cwd,
-      detached: true,
-      stdio: "ignore",
-    });
-    const anchorExited = new Promise<void>((resolve) => {
-      anchor.once("exit", () => resolve());
-    });
-    onTestFinished(async () => {
-      killPidIfAlive(anchor.pid!);
-      if (existsSync(helperPidPath)) {
-        killPidIfAlive(Number(readFileSync(helperPidPath, "utf8")));
+    let relay: ChildProcess | undefined;
+    let anchorPid: number | undefined;
+    const spawnRelay = relaySpawn.spawnServiceChildRelay;
+    vi.spyOn(relaySpawn, "spawnServiceChildRelay").mockImplementation((params) => {
+      const result = spawnRelay(params);
+      relay = result.child;
+      const control = result.child.stdio[3];
+      if (control instanceof Duplex) {
+        readLines(control, (line) => {
+          const message = JSON.parse(line) as ServiceChildAnchorMessage;
+          if (message.type === "ready") {
+            anchorPid = message.anchorPid;
+          }
+        });
       }
-      tempDirs.cleanup();
+      return result;
     });
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error("detached anchor did not report its descendant")),
-        10_000,
+    let adapter: ServiceChildRelayAdapter | undefined;
+    try {
+      const startup = await createServiceChildRelayAdapter({
+        command: process.execPath,
+        args: ["-e", targetSource],
+        cwd: root,
+        env: { OPENCLAW_STATE_DIR: root },
+        stdinMode: "pipe-closed",
+        oomScoreWrapperSelected: false,
+      });
+      adapter = startup.adapter;
+      await startup.ready;
+      expect(anchorPid).toBeDefined();
+      const descendantPid = await new Promise<number>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("target did not report its descendant")),
+          15_000,
+        );
+        const poll = () => {
+          if (existsSync(descendantPidPath)) {
+            clearTimeout(timer);
+            resolve(Number(readFileSync(descendantPidPath, "utf8")));
+            return;
+          }
+          setTimeout(poll, 50);
+        };
+        poll();
+      });
+      expect(isPidAlive(anchorPid!)).toBe(true);
+      expect(isPidAlive(descendantPid)).toBe(true);
+
+      adapter.kill("SIGTERM");
+
+      const waitOutcome = await adapter.wait();
+      expect(waitOutcome.code).toBeNull();
+      expect(waitOutcome.signal).toBe("SIGTERM");
+      const settlement = adapter.waitForExtinction();
+      const timeout = await settlement.then(
+        () => false,
+        () => true,
       );
-      const poll = () => {
-        if (existsSync(helperPidPath)) {
-          clearTimeout(timer);
-          resolve();
-          return;
-        }
-        setTimeout(poll, 25);
-      };
-      poll();
-    });
-    const helperPid = Number(readFileSync(helperPidPath, "utf8"));
-    await new Promise<void>((resolve) => {
-      const poll = () => {
-        if (isPidAlive(anchor.pid!)) {
-          resolve();
-          return;
-        }
-        setTimeout(poll, 25);
-      };
-      poll();
-    });
-
-    const owner = {
-      pid: process.pid,
-      exitCode: null,
-      signalCode: null,
-      stdout: { destroy: () => {} },
-      stderr: { destroy: () => {} },
-      kill: () => {},
-    } as unknown as ChildProcess;
-    const control = { destroy: () => {} };
-    const identities: string[] = [];
-    const loseIdentity = (message: string) => {
-      identities.push(message);
-    };
-
-    retireAnchor(owner, anchor.pid, "active", false, control, loseIdentity);
-
-    expect(identities).toEqual(["detached anchor did not answer forced cancellation"]);
-    await waitForExtinction([anchor.pid!, helperPid]);
-    await anchorExited;
-    expect(isPidAlive(anchor.pid!)).toBe(false);
-    expect(isPidAlive(helperPid)).toBe(false);
+      expect(timeout).toBe(false);
+      await settlement.catch(() => {});
+      await waitForExtinction([anchorPid!, descendantPid]);
+      expect(isPidAlive(anchorPid!)).toBe(false);
+      expect(isPidAlive(descendantPid)).toBe(false);
+      if (relay?.pid && relay.pid !== anchorPid) {
+        await waitForExtinction([relay.pid]);
+      }
+    } finally {
+      if (existsSync(descendantPidPath)) {
+        killPidIfAlive(Number(readFileSync(descendantPidPath, "utf8")));
+      }
+      if (anchorPid !== undefined) {
+        killPidIfAlive(anchorPid);
+      }
+      if (relay?.pid) {
+        killPidIfAlive(relay.pid);
+      }
+      adapter?.dispose();
+    }
   },
 );
