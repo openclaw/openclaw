@@ -84,7 +84,7 @@ type ModelCallObservationState = {
   previews?: ModelToolPreviews;
   resultObserved?: boolean;
   terminalBoundMs?: number;
-  completionMessage?: { value: unknown; elapsed: number };
+  completionTerminal?: { output: unknown; elapsed: number; endedAt?: number };
   pendingTools?: Array<
     OutputArrival & {
       acceptance: { confirmed?: boolean };
@@ -544,9 +544,14 @@ function observeModelResponse(
         });
       }
     } else if (isolated && isRecord(value) && (value.type === "done" || value.type === "error")) {
-      if (value.type === "done") {
-        state.completionMessage = { value: value.message, elapsed };
-      }
+      state.completionTerminal = {
+        output:
+          value.type === "done" && modelCallResultOutput(value.message, deferredTools)
+            ? value.message
+            : undefined,
+        elapsed,
+        endedAt: timing?.last,
+      };
     } else {
       observeOutputMessageContent(state, value, elapsed, observeTiming, deferredTools);
     }
@@ -731,8 +736,8 @@ export function createModelObserver(params: {
           ? modelCallResultOutput(result, request.deferredToolIndices)
           : output;
         const resultTime =
-          state.completionMessage && state.completionMessage.value === result
-            ? state.completionMessage.elapsed
+          state.completionTerminal && state.completionTerminal.output === result
+            ? state.completionTerminal.elapsed
             : elapsed;
         state.terminalBoundMs = independent ? (state.terminalBoundMs ?? resultTime) : undefined;
       }
@@ -877,17 +882,13 @@ export function createModelObserver(params: {
       }
       const first = selected?.buffered ? undefined : selected?.elapsed;
       const upperBound = selected?.buffered ? selected.elapsed : undefined;
+      const endedAt = request.onCompletionChunk
+        ? (request.completionEndAt ?? state.completionTerminal?.endedAt)
+        : (state.lastStreamActivityAtMs ?? startedAt);
       return {
         ...(first !== undefined ? { timeToFirstTokenMs: first } : {}),
-        ...(first !== undefined && settled
-          ? {
-              generationDurationMs: Math.max(
-                0,
-                (request.completionEndAt ?? state.lastStreamActivityAtMs ?? startedAt) -
-                  startedAt -
-                  first,
-              ),
-            }
+        ...(first !== undefined && settled && endedAt !== undefined
+          ? { generationDurationMs: Math.max(0, endedAt - startedAt - first) }
           : {}),
         ...(upperBound !== undefined ? { timeToFirstTokenUpperBoundMs: upperBound } : {}),
         ...(state.usage ? { usage: state.usage } : {}),

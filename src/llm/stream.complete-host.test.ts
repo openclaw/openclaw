@@ -38,6 +38,9 @@ it.each([
   "recovered",
   "drained",
   "terminal only",
+  "no terminal",
+  "late content",
+  "unstamped text",
   "passive end",
   "unstamped recovery",
   "end only",
@@ -59,8 +62,10 @@ it.each([
   const failed = mode === "failed" || rejected;
   const unstamped = mode === "unstamped recovery";
   const prebuilt =
-    mode === "passive end" || unstamped ? createAssistantMessageEventStream() : undefined;
-  if (prebuilt && unstamped) {
+    mode === "passive end" || mode === "unstamped text" || unstamped
+      ? createAssistantMessageEventStream()
+      : undefined;
+  if (prebuilt && (unstamped || mode === "unstamped text")) {
     setStreamTimingInterest(prebuilt, false);
   }
   let providerFailure: unknown;
@@ -95,7 +100,10 @@ it.each([
 
       clock.mockReturnValue(origin + 20);
       output.push({ type: "start", partial: message });
-      if (mode === "terminal only" || unstamped) {
+      if (mode === "late content") {
+        message.content = [];
+      }
+      if (mode === "terminal only" || mode === "late content" || unstamped) {
         clock.mockReturnValue(origin + 100);
         output.push(
           unstamped
@@ -128,6 +136,9 @@ it.each([
         writes.mockRestore();
       }
       clock.mockReturnValue(origin + 100);
+      if (mode === "no terminal") {
+        return;
+      }
       if (rejected) {
         output.end();
         return;
@@ -181,7 +192,10 @@ it.each([
           }
         }
       }
-      if (mode === "opaque result" || mode === "recovered" || unstamped) {
+      if (mode === "late content") {
+        message.content = [{ type: "text", text: "configured" }];
+      }
+      if (mode === "opaque result" || mode === "recovered" || mode === "no terminal" || unstamped) {
         return final;
       }
       try {
@@ -233,7 +247,7 @@ it.each([
       .soft(calls[0])
       .toHaveProperty(
         "timeToFirstByteMs",
-        mode === "result only" || opaque ? 750 : unstamped ? 100 : 20,
+        mode === "result only" || opaque ? 750 : unstamped || mode === "unstamped text" ? 100 : 20,
       );
     expect.soft(calls[0]).toHaveProperty("responseStreamBytes", expect.any(Number));
     if (mode === "terminal only") {
@@ -248,11 +262,17 @@ it.each([
       opaque ||
       mode === "buffered" ||
       mode === "terminal only" ||
+      mode === "unstamped text" ||
+      mode === "late content" ||
       unstamped
     ) {
       expect(calls[0]).toHaveProperty(
         "timeToFirstTokenUpperBoundMs",
-        mode === "buffered" ? 60 : mode === "terminal only" ? 100 : 750,
+        mode === "buffered"
+          ? 60
+          : mode === "terminal only" || mode === "unstamped text"
+            ? 100
+            : 750,
       );
       expect(calls[0]).not.toHaveProperty("timeToFirstTokenMs");
     } else {

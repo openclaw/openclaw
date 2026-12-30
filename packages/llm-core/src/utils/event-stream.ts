@@ -983,9 +983,19 @@ export function observeCompletionStream(
   if (!completion?.pending) {
     return undefined;
   }
-  const receive = (event: AssistantMessageEvent) => {
+  const receive = (event: AssistantMessageEvent, pending = false) => {
     try {
-      observe(event);
+      if (
+        pending &&
+        (event.type === "text_delta" ||
+          event.type === "thinking_delta" ||
+          event.type === "toolcall_delta") &&
+        !getAssistantEventTimes(event)
+      ) {
+        observe({ ...event, buffered: true });
+      } else {
+        observe(event);
+      }
       return true;
     } catch {
       completion.observe = undefined;
@@ -995,7 +1005,7 @@ export function observeCompletionStream(
   setStreamTimingInterest(stream, true);
   completion.observe = receive;
   for (const event of completion.pending()) {
-    if (event && !receive(event)) {
+    if (event && !receive(event, true)) {
       break;
     }
   }
