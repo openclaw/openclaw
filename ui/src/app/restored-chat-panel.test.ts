@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import type { SidebarLayout } from "../pages/chat/sidebar-layout-types.ts";
 import { restoredPanelReservation } from "./restored-chat-panel.ts";
 import { loadSettings, patchSettings } from "./settings.ts";
@@ -58,6 +58,18 @@ describe("restored chat panel reservation", () => {
     expect(restoredPanelReservation("", LINKED)?.conversationWidth(900)).toBe(458);
     open("/chat/main/12345678", SELECTED);
     expect(restoredPanelReservation("", LINKED)).toBeNull();
+  });
+
+  it("keeps columns for a saved panel when the window is too short to stack", () => {
+    const height = window.innerHeight;
+    onTestFinished(() => {
+      window.innerHeight = height;
+    });
+    open("/chat", SELECTED);
+    window.innerHeight = 900;
+    expect(restoredPanelReservation("")?.conversationWidth(508)).toBe(508);
+    window.innerHeight = 520;
+    expect(restoredPanelReservation("")?.conversationWidth(508)).toBe(66);
   });
 
   it("reads an exact session path without waiting when its panel is saved", () => {

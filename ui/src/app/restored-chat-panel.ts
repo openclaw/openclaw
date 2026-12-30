@@ -39,6 +39,7 @@ export function restoredPanelReservation(
   const conversationWidth = sidebarConversationProjection(
     layout,
     parseCatalogSessionKey(sessionKey) ? undefined : "desktop",
+    window.innerHeight,
   );
   return conversationWidth
     ? {

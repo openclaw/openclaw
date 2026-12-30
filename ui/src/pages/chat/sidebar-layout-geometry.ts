@@ -14,6 +14,7 @@ export const SIDEBAR_NARROW_BREAKPOINT_PX = 680;
 const SIDEBAR_DIVIDER_WIDTH_PX = 12;
 const SIDEBAR_STACKED_MAIN_MIN_HEIGHT_PX = 200;
 const SIDEBAR_STACKED_HEADER_HEIGHT_PX = 44;
+const SIDEBAR_STACKED_NATIVE_HEADER_HEIGHT_PX = 52;
 const SIDEBAR_STACKED_MAX_HEIGHT_RATIO = 0.6;
 
 export function clampWidth(width: number): number {
@@ -81,8 +82,35 @@ export function fitSidebarLayout(
     : { ...layout, columns: [{ ...column, width }] };
 }
 
+function stackedHeaderHeight(): number {
+  const root = typeof document === "undefined" ? null : document.documentElement;
+  if (
+    !root?.classList.contains("openclaw-native-macos") &&
+    !root?.classList.contains("openclaw-native-desktop")
+  ) {
+    return SIDEBAR_STACKED_HEADER_HEIGHT_PX;
+  }
+  return (
+    Number.parseFloat(
+      getComputedStyle(root).getPropertyValue("--openclaw-native-titlebar-height"),
+    ) || SIDEBAR_STACKED_NATIVE_HEADER_HEIGHT_PX
+  );
+}
+
+function stackedBodiesHeight(paneHeight: number): number {
+  return paneHeight - 2 * stackedHeaderHeight() - SIDEBAR_DIVIDER_WIDTH_PX;
+}
+
+export function stackedPanelHeightLimit(paneHeight: number): number {
+  const bodies = stackedBodiesHeight(paneHeight);
+  return Math.min(
+    bodies * SIDEBAR_STACKED_MAX_HEIGHT_RATIO,
+    bodies - SIDEBAR_STACKED_MAIN_MIN_HEIGHT_PX,
+  );
+}
+
 function stackedBodiesFit(savedHeight: number, paneHeight: number): boolean {
-  const bodies = paneHeight - 2 * SIDEBAR_STACKED_HEADER_HEIGHT_PX - SIDEBAR_DIVIDER_WIDTH_PX;
+  const bodies = stackedBodiesHeight(paneHeight);
   const panel = Math.min(clampHeight(savedHeight), bodies * SIDEBAR_STACKED_MAX_HEIGHT_RATIO);
   return panel >= SIDEBAR_MIN_HEIGHT_PX && bodies - panel >= SIDEBAR_STACKED_MAIN_MIN_HEIGHT_PX;
 }

@@ -1029,7 +1029,11 @@ openclaw-chat-sidebar-region,
 .sidebar-region--bottom.sidebar-region--open:not(.sidebar-region--expanded),
 .sidebar-region--narrow.sidebar-region--open:not(.sidebar-region--expanded) {
   --side-panel-max-height: calc(
-    (100% - 2 * var(--rail-header-height) - var(--sidebar-divider-size)) * 0.6
+    (
+        100% - 2 * var(--desktop-header-height, var(--rail-header-height)) -
+          var(--sidebar-divider-size)
+      ) *
+      0.6
   );
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto auto minmax(

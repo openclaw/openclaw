@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+/* @vitest-environment jsdom */
+import { describe, expect, it, onTestFinished } from "vitest";
 import { sidebarConversationProjection, stackSidebarLayout } from "./sidebar-layout-geometry.ts";
 import type { SidebarLayout } from "./sidebar-layout-types.ts";
 
@@ -42,6 +43,20 @@ describe("narrow pane stacking", () => {
     ["swapped chat at its saved 270 px", layout("workspace", 270), 320, undefined],
   ] as const)("presents a %s", (_name, saved, paneWidth, dock) => {
     expect(stackSidebarLayout(saved, paneWidth).dock).toBe(dock);
+  });
+
+  it("budgets the native titlebar height for both stacked headers", () => {
+    const root = document.documentElement;
+    onTestFinished(() => {
+      root.classList.remove("openclaw-native-macos");
+      root.style.removeProperty("--openclaw-native-titlebar-height");
+    });
+    const saved = layout("conversation", 430);
+    expect(stackSidebarLayout(saved, 570, undefined, 600).dock).toBe("bottom");
+    root.classList.add("openclaw-native-macos");
+    root.style.setProperty("--openclaw-native-titlebar-height", "52px");
+    expect(stackSidebarLayout(saved, 570, undefined, 600).dock).toBe(saved.dock);
+    expect(stackSidebarLayout(saved, 570, undefined, 616).dock).toBe("bottom");
   });
 
   it("keeps columns when a cell is too short to hold both rows", () => {
