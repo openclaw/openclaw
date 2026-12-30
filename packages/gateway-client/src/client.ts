@@ -141,6 +141,7 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
     requestTimeoutMs?: number;
     preferBootstrapToken?: boolean;
     instanceId?: string;
+    processProvenance?: ConnectParams["client"]["process"];
     clientName?: GatewayClientName;
     clientDisplayName?: string;
     clientVersion?: string;
@@ -346,6 +347,9 @@ export class GatewayClient {
               modelIdentifier,
               mode: clientMode,
               instanceId: this.opts.instanceId,
+              process: serverCapabilities.includes(GATEWAY_SERVER_CAPS.CLIENT_PROCESS_PROVENANCE)
+                ? this.opts.processProvenance
+                : undefined,
             },
             ...resolveModelCatalogConnect({
               caps: Array.isArray(this.opts.caps) ? this.opts.caps : [],

@@ -168,6 +168,14 @@ export function formatPeerTextForLog(value: string): string {
   return sanitizeForLog(formatForLog(value)).replace(/[\u2028\u2029]/gu, "");
 }
 
+/**
+ * One whitespace-delimited key=value field. Peer-supplied text that can carry
+ * spaces or control characters may not break the shape of the log line.
+ */
+export function formatPeerFieldForLog(value: string): string {
+  return formatPeerTextForLog(value).replace(/\s+/gu, "_");
+}
+
 function redactLogText(text: string): string {
   const redacted = redactSensitiveText(text, WS_LOG_REDACT_OPTIONS);
   return redacted.length > LOG_VALUE_LIMIT

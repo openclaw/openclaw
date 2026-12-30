@@ -58,7 +58,7 @@ import {
   setClientPluginNodeCapability,
   type PluginNodeCapabilitySurface,
 } from "../../plugin-node-capability.js";
-import { formatForLog, formatPeerTextForLog } from "../../ws-log.js";
+import { formatForLog, formatPeerFieldForLog, formatPeerTextForLog } from "../../ws-log.js";
 import { resolveClientPresenceGuest, stageClientPresence } from "../client-presence.js";
 import { truncateCloseReason } from "../close-reason.js";
 import type { GatewayWsClient } from "../ws-types.js";
@@ -683,6 +683,9 @@ export async function attachAuthenticatedGatewayConnect(
       `mode=${connectParams.client.mode} role=${role} auth=${authMethod}`,
       `version=${formatPeerTextForLog(connectParams.client.version)} platform=${formatPeerTextForLog(connectParams.client.platform)}`,
       `build=${formatPeerTextForLog(connectParams.client.buildId?.trim() || "legacy")} remote=${remoteAddr ?? "?"}`,
+      isLocalClient && connectParams.client.process
+        ? `pid=${connectParams.client.process.pid}${connectParams.client.process.tty ? ` tty=${formatPeerFieldForLog(connectParams.client.process.tty)}` : ""}`
+        : undefined,
       authenticatedUserId ? `user=${formatForLog(authenticatedUserId)}` : undefined,
     ]
       .filter(Boolean)

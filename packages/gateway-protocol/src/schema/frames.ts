@@ -59,6 +59,13 @@ export const ConnectParamsSchema = closedObject({
     timeZone: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
     mode: GatewayClientModeSchema,
     instanceId: Type.Optional(NonEmptyString),
+    process: Type.Optional(
+      closedObject({
+        pid: Type.Integer({ minimum: 1 }),
+        uid: Type.Optional(Type.Integer({ minimum: 0 })),
+        tty: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+      }),
+    ),
   }),
   caps: Type.Optional(Type.Array(NonEmptyString, { default: [] })),
   includeSessionMessageBodies: Type.Optional(Type.Boolean()),

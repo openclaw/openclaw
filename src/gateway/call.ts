@@ -10,6 +10,7 @@ import {
   ConnectErrorDetailCodes,
   readConnectErrorDetailCode,
 } from "../../packages/gateway-protocol/src/connect-error-details.js";
+import type { ConnectParams } from "../../packages/gateway-protocol/src/schema/frames.js";
 import {
   MIN_CLIENT_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
@@ -83,6 +84,7 @@ import {
   isExplicitGatewayConnection,
   resolveGatewayConnectionAuth,
 } from "./explicit-connection-policy.js";
+import { isLoopbackGatewayUrl } from "./net.js";
 import { assertGatewayCliMessageContext } from "./operator-cli-message-input.js";
 import { ADMIN_SCOPE, READ_SCOPE, type OperatorScope } from "./operator-scopes.js";
 import {
@@ -293,6 +295,26 @@ function resolveGatewayClientDisplayName(opts: CallGatewayBaseOptions): string |
   }
   const method = opts.method.trim();
   return method ? `gateway:${method}` : "gateway:request";
+}
+
+function resolveClientProcessProvenance(params: {
+  url: string;
+  sshTunnel: boolean;
+  localTarget: boolean;
+}): ConnectParams["client"]["process"] {
+  // Only the Gateway this CLI is configured to run against on its own host may
+  // receive process facts. A loopback URL alone is not enough: remote mode with
+  // a loopback remote URL and any explicit URL override can both point at a
+  // manual SSH forward, where the caller's pid would be shown as the remote
+  // host's.
+  if (!params.localTarget || params.sshTunnel || !isLoopbackGatewayUrl(params.url)) {
+    return undefined;
+  }
+  const uid = process.getuid?.();
+  return {
+    pid: process.pid,
+    ...(uid === undefined ? {} : { uid }),
+  };
 }
 
 async function loadGatewayConfigForExplicitConnection(): Promise<OpenClawConfig> {
@@ -519,11 +541,12 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     configSkipped: context.configSkipped,
     auth: { token, password },
   });
+  const isImplicitLocalTarget = !urlOverrideSource && !context.isRemoteMode;
   const { clientOptions, omitDeviceIdentity, deviceIdentity } = await resolveGatewayCallDeviceAuth({
     opts: input,
     url,
     authMode: resolvedAuth.mode,
-    isImplicitLocalTarget: !urlOverrideSource && !context.isRemoteMode,
+    isImplicitLocalTarget,
     token,
     password,
   });
@@ -701,6 +724,11 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       preauthHandshakeTimeoutMs: opts.preauthHandshakeTimeoutMs,
       assertConnectionCurrent: opts.assertConnectionCurrent,
       instanceId: opts.instanceId ?? randomUUID(),
+      processProvenance: resolveClientProcessProvenance({
+        url,
+        sshTunnel: Boolean(bootstrap.sshTunnel),
+        localTarget: isImplicitLocalTarget,
+      }),
       clientName: opts.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
       traceRequest: opts.traceRequest,
       clientDisplayName: resolveGatewayClientDisplayName(opts),

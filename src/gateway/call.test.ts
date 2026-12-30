@@ -564,6 +564,42 @@ describe("callGateway url resolution", () => {
     expect(lastClientOptions?.password).toBeUndefined();
   });
 
+  it("names the CLI process on a local Gateway connection", async () => {
+    setGatewayNetworkDefaults();
+    setGatewayConfig({ mode: "local", auth: { token: "fixture-local-token" } });
+
+    await callGateway({ method: "health" });
+
+    expect(lastClientOptions?.url).toBe("ws://127.0.0.1:18789");
+    expect(lastClientOptions?.processProvenance).toEqual({
+      pid: process.pid,
+      ...(process.getuid ? { uid: process.getuid() } : {}),
+    });
+  });
+
+  it("sends no process facts to a remote-mode loopback URL (a manual SSH forward)", async () => {
+    setGatewayNetworkDefaults();
+    setGatewayConfig({
+      mode: "remote",
+      remote: { url: "ws://127.0.0.1:18789", token: "forwarded-token" },
+    });
+
+    await callGateway({ method: "health" });
+
+    expect(lastClientOptions?.url).toBe("ws://127.0.0.1:18789");
+    expect(lastClientOptions?.processProvenance).toBeUndefined();
+  });
+
+  it("sends no process facts when an explicit loopback URL overrides the local target", async () => {
+    setGatewayNetworkDefaults();
+    setGatewayConfig({ mode: "local", auth: { token: "fixture-local-token" } });
+
+    await callGateway({ method: "health", url: "ws://127.0.0.1:18999", token: "override-token" });
+
+    expect(lastClientOptions?.url).toBe("ws://127.0.0.1:18999");
+    expect(lastClientOptions?.processProvenance).toBeUndefined();
+  });
+
   it("lets an explicit local port override bypass the configured remote URL", async () => {
     setGatewayConfig({
       mode: "remote",
