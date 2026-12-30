@@ -6,12 +6,12 @@ import {
 } from "./node-bootstrap-dependencies.js";
 import { readPackageManifest } from "./node-bootstrap-package.js";
 
-export async function resolveSuggestedProfileInstall(
-  profile: CloudWorkerProfileConfig,
+export async function lacksBundledRuntime(
+  profile: Pick<CloudWorkerProfileConfig, "install">,
   target: { platform: string; arch?: string } | undefined,
-): Promise<CloudWorkerProfileConfig> {
+): Promise<boolean> {
   if ((profile.install ?? "bundle") !== "bundle" || !target) {
-    return profile;
+    return false;
   }
   const packageRoot = resolveOpenClawPackageRootSync({
     moduleUrl: import.meta.url,
@@ -19,11 +19,18 @@ export async function resolveSuggestedProfileInstall(
     cwd: process.cwd(),
   });
   if (!packageRoot) {
-    return profile;
+    return false;
   }
   const prepared = await collectNodeBootstrapDependencyTargets(
     packageRoot,
     await readPackageManifest(packageRoot),
   );
-  return includesNodeBootstrapTarget(prepared, target) ? profile : { ...profile, install: "npm" };
+  return !includesNodeBootstrapTarget(prepared, target);
+}
+
+export async function resolveSuggestedProfileInstall(
+  profile: CloudWorkerProfileConfig,
+  target: { platform: string; arch?: string } | undefined,
+): Promise<CloudWorkerProfileConfig> {
+  return (await lacksBundledRuntime(profile, target)) ? { ...profile, install: "npm" } : profile;
 }

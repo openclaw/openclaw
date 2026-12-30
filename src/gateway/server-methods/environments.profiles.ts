@@ -1,3 +1,4 @@
+import type { WorkerOperatingSystem } from "../../plugins/capability-provider.types.js";
 import {
   ADMIN_SCOPE,
   WRITE_SCOPE,
@@ -5,6 +6,7 @@ import {
 } from "../method-scopes.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
 import { workerInferenceMetadata } from "../worker-environments/inference-placement.js";
+import { lacksBundledRuntime } from "../worker-environments/suggested-profile-install.js";
 import { formatForLog } from "../ws-log.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
 
@@ -44,7 +46,44 @@ export function listWorkerProfiles(context: GatewayRequestContext) {
     })
     .toSorted((left, right) => left.id.localeCompare(right.id));
 }
-export async function listWorkerProfilesWithMachines(context: GatewayRequestContext) {
+
+async function explainUnavailableSystems(
+  context: GatewayRequestContext,
+  profileId: string,
+  systems: readonly WorkerOperatingSystem[],
+  sandboxExec: boolean,
+): Promise<WorkerOperatingSystem[]> {
+  const service = context.workerEnvironmentService;
+  const install = context.getRuntimeConfig().cloudWorkers?.profiles?.[profileId]?.install;
+  const disabledReason = async (system: WorkerOperatingSystem) => {
+    if (sandboxExec && service?.sandboxExecTargetError?.(profileId, undefined, system.id)) {
+      return "This agent runtime can't use native Windows yet.";
+    }
+    const target = service?.resolveNodeRuntimeTarget?.(profileId, undefined, system.id);
+    return (await lacksBundledRuntime({ install }, target))
+      ? `This Gateway has no bundled runtime for ${system.label}. Set the profile's install method to npm to use it.`
+      : undefined;
+  };
+  return await Promise.all(
+    systems.map(async (system) => {
+      if (system.disabledReason) {
+        return system;
+      }
+      const reason = await disabledReason(system).catch((error: unknown) => {
+        context.logGateway.warn(
+          `worker system check unavailable (${profileId}, ${system.id}): ${formatForLog(error)}`,
+        );
+        return undefined;
+      });
+      return reason ? { ...system, disabledReason: reason } : system;
+    }),
+  );
+}
+
+export async function listWorkerProfilesWithMachines(
+  context: GatewayRequestContext,
+  options: { sandboxExec?: boolean } = {},
+) {
   const summaries = listWorkerProfiles(context);
   return await Promise.all(
     summaries.map(async (summary) => {
@@ -60,15 +99,24 @@ export async function listWorkerProfilesWithMachines(context: GatewayRequestCont
         providerDisplayId ? { providerDisplayId } : {},
       );
       try {
-        const [options, operatingSystems] = await Promise.all([
+        const [machineOptions, operatingSystems] = await Promise.all([
           context.workerEnvironmentService?.listMachineOptions?.(summary.id),
           context.workerEnvironmentService?.listOperatingSystems?.(summary.id),
         ]);
-        const machines = options ?? [];
+        const machines = machineOptions ?? [];
         return Object.assign(
           resolvedSummary,
           machines.length > 0 ? { machines } : {},
-          operatingSystems && operatingSystems.length > 1 ? { operatingSystems } : {},
+          operatingSystems && operatingSystems.length > 1
+            ? {
+                operatingSystems: await explainUnavailableSystems(
+                  context,
+                  summary.id,
+                  operatingSystems,
+                  options.sandboxExec === true,
+                ),
+              }
+            : {},
         );
       } catch (error) {
         context.logGateway.warn(

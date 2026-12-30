@@ -12,6 +12,7 @@ import { collectNodeCatalogRuntimeState } from "../node-registry-private.js";
 import { NodeRegistry } from "../node-registry.js";
 import { makeClient } from "../node-registry.test-helpers.js";
 import { summarizeWorkerEnvironment } from "../worker-environments/environment-summary.js";
+import { collectNodeBootstrapDependencyTargets } from "../worker-environments/node-bootstrap-dependencies.js";
 import {
   callEnvironmentMethod as call,
   createDevicePairingNodeSnapshot,
@@ -38,6 +39,13 @@ vi.mock("../../plugins/worker-profile-suggestions.js", async (importOriginal) =>
 vi.mock("../node-registry-private.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../node-registry-private.js")>()),
   collectNodeCatalogRuntimeState: vi.fn(),
+}));
+
+vi.mock("../worker-environments/node-bootstrap-dependencies.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../worker-environments/node-bootstrap-dependencies.js")
+  >()),
+  collectNodeBootstrapDependencyTargets: vi.fn(),
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -208,6 +216,53 @@ it("projects live and offline node facts consistently through list and status", 
       undefined,
     ]);
   }
+});
+
+it("explains systems a saved profile cannot start", async () => {
+  const systems = [
+    { id: "linux", label: "Linux", default: true },
+    { id: "macos", label: "macOS" },
+    { id: "windows/normal", label: "Windows" },
+  ];
+  const platforms: Record<string, string> = {
+    linux: "linux",
+    macos: "darwin",
+    "windows/normal": "win32",
+  };
+  const service = workerService({
+    listOperatingSystems: vi.fn(async (id) => (id === "aws" ? systems : undefined)),
+    supportsExecutionMode: vi.fn(() => true),
+    resolveNodeRuntimeTarget: vi.fn((_id, _machineClass, os) => ({ platform: platforms[os!]! })),
+    sandboxExecTargetError: vi.fn((_id, _machineClass, os) =>
+      os === "windows/normal" ? "native Windows is unsupported" : undefined,
+    ),
+  });
+  const reasons = async (runtimeId?: string) => {
+    const [ok, payload] = await call(
+      "environments.list",
+      { projection: "profiles", ...(runtimeId ? { runtimeId } : {}) },
+      { service, scopes: ["operator.admin"] },
+    );
+    expect(ok).toBe(true);
+    const profiles = (payload as EnvironmentsListResult).profiles ?? [];
+    return profiles
+      .find((profile) => profile.id === "aws")!
+      .operatingSystems!.map((system) => system.disabledReason);
+  };
+  vi.mocked(collectNodeBootstrapDependencyTargets).mockResolvedValue([
+    { platform: "linux", arch: "x64", root: "/fixture", prefix: "" },
+    { platform: "win32", arch: "x64", root: "/fixture", prefix: "" },
+  ]);
+  expect(await reasons("openclaw")).toEqual([
+    undefined,
+    expect.stringContaining("no bundled runtime for macOS"),
+    expect.stringContaining("native Windows"),
+  ]);
+  expect(await reasons()).toEqual([
+    undefined,
+    expect.stringContaining("no bundled runtime for macOS"),
+    undefined,
+  ]);
 });
 
 it("discovers profile catalogs independently of inventories and preserves provider identity", async () => {
