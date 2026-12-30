@@ -308,20 +308,38 @@ describe("setOcPath", () => {
     );
   });
 
-  it("keeps a comment after a separator on its own line with the entry below it", () => {
-    const raw =
-      '{\n  "items": [\n    1\n    , // describes 2\n    // more about 2\n    2\n  ]\n}\n';
-    const result = edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3");
-    expect(parseJsoncValue(result.raw).items).toEqual([1, 3, 2]);
-    expect(result.raw).toContain("// describes 2\n    // more about 2\n    2\n");
-  });
+  it.each([
+    ["the separator has a line of its own", "    1\n    ,", " // describes 2"],
+    [
+      "a block comment ends on the separator line",
+      "    1 /* describes 1\n    more */ ,",
+      " // describes 2",
+    ],
+    [
+      "a line comment ends the line above the separator",
+      "    1 // describes 1\n    ,",
+      " // describes 2",
+    ],
+    [
+      "several comments follow the separator",
+      "    1 // describes 1\n    ,",
+      " /* about */ // describes 2",
+    ],
+  ] as const)(
+    "keeps the comments after a separator on a later line with the next entry when %s",
+    (_name, before, after) => {
+      const raw = `{\n  "items": [\n${before}${after}\n    // more about 2\n    2\n  ]\n}\n`;
+      expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3").raw).toBe(
+        `{\n  "items": [\n${before}\n    3,\n    ${after.trimStart()}\n    // more about 2\n    2\n  ]\n}\n`,
+      );
+    },
+  );
 
-  it("keeps comments with the entry below when a block comment ends on the separator line", () => {
-    const raw =
-      '{\n  "items": [\n    1 /* describes 1\n    more */ , // describes 2\n    // more about 2\n    2\n  ]\n}\n';
+  it("still inserts when the next entry shares the separator line", () => {
+    const raw = '{\n  "items": [\n    1\n    , /* about 2 */ 2\n  ]\n}\n';
     const result = edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3");
     expect(parseJsoncValue(result.raw).items).toEqual([1, 3, 2]);
-    expect(result.raw).toContain("// describes 2\n    // more about 2\n    2\n");
+    expect(result.raw).toContain("/* about 2 */ 2");
   });
 
   it("keeps a standalone block comment above the entry it describes", () => {

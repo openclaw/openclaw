@@ -133,14 +133,14 @@ function leadingCommentStart(raw: string, from: number, lineStart: number): numb
   return insertAt;
 }
 
-function separatorFollows(raw: string, from: number): boolean {
+function findSeparator(raw: string, from: number): { index: number; lineBreak: boolean } | null {
   const comments = new Map(commentRanges(raw, from));
   let index = from;
   let lineBreak = false;
   for (;;) {
     const char = raw[index];
     if (char === ",") {
-      return !lineBreak || /^[ \t]*\r?(?:\n|$)/.test(raw.slice(index + 1));
+      return { index, lineBreak };
     }
     if (char === " " || char === "\t" || char === "\r" || char === "\n") {
       lineBreak ||= char === "\n";
@@ -149,9 +149,27 @@ function separatorFollows(raw: string, from: number): boolean {
     }
     const end = comments.get(index);
     if (end === undefined || lineBreak) {
-      return false;
+      return null;
     }
     lineBreak = raw.slice(index, end).includes("\n");
+    index = end;
+  }
+}
+
+function onlyCommentsBeforeLineEnd(raw: string, from: number): boolean {
+  const comments = new Map(commentRanges(raw, from));
+  let index = from;
+  for (;;) {
+    while (raw[index] === " " || raw[index] === "\t") {
+      index += 1;
+    }
+    if (raw[index] === "\n" || (raw[index] === "\r" && raw[index + 1] === "\n")) {
+      return true;
+    }
+    const end = comments.get(index);
+    if (end === undefined || raw.slice(index, end).includes("\n")) {
+      return false;
+    }
     index = end;
   }
 }
@@ -182,8 +200,19 @@ function insertEntryOnOwnLine(
   if (!appending) {
     const previous = typeof segment === "number" ? entries[segment - 1] : undefined;
     const from = previous ? previous.offset + previous.length : container.offset + 1;
-    if (previous && !separatorFollows(raw, from)) {
+    const separator = previous ? findSeparator(raw, from) : null;
+    if (previous && !separator) {
       return undefined;
+    }
+    if (separator?.lineBreak && !/^[ \t]*\r?(?:\n|$)/.test(raw.slice(separator.index + 1))) {
+      let nextComment = separator.index + 1;
+      while (raw[nextComment] === " " || raw[nextComment] === "\t") {
+        nextComment += 1;
+      }
+      if (!onlyCommentsBeforeLineEnd(raw, nextComment)) {
+        return undefined;
+      }
+      return `${raw.slice(0, separator.index + 1)}${eol}${indent}${entry},${eol}${indent}${raw.slice(nextComment)}`;
     }
     const insertAt = leadingCommentStart(raw, from, lineStart);
     return `${raw.slice(0, insertAt)}${indent}${entry},${eol}${raw.slice(insertAt)}`;
