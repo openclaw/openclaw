@@ -743,6 +743,12 @@ suite.define(() => {
         const screen = panel.locator(".desktop-surface canvas");
         await expect.poll(() => screen.evaluate((el) => el.style.pointerEvents)).toBe("none");
         await rfb.send([createRfbCursor()]);
+        if (hasTouch) {
+          const drawn = page.locator("body > canvas");
+          await expect.poll(() => drawn.evaluate((el: HTMLCanvasElement) => el.width)).toBe(32);
+        } else {
+          await expect.poll(() => screen.evaluate((el) => el.style.cursor)).toMatch(/^url\(/);
+        }
         const box = (await screen.boundingBox())!;
         const x = box.x + box.width / 2;
         const y = box.y + box.height / 2;

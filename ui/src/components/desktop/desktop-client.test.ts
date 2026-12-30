@@ -469,7 +469,6 @@ describe("DesktopClient", () => {
       credentials: { username: "operator", password: "secret" },
     });
 
-    // noVNC adds its own canvas; the one already in `target` stands for a replaced viewer's.
     const screen = document.createElement("canvas");
     instances[0]!.target.append(screen);
     instances[0]!.dispatchEvent(new Event("connect"));

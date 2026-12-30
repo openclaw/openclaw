@@ -175,11 +175,8 @@ export class DesktopClient {
     }
     rfb.background = options.background ?? getComputedStyle(options.target).backgroundColor;
     // Authentication is not proof of a usable image; noVNC must not grab input yet.
-    // noVNC hides the browser pointer over its canvas, and a view-only session may get no remote
-    // shape to draw. Its input is dropped anyway, so let the pointer pass to the surface below.
     const setViewOnly = (value: boolean) => {
       rfb.viewOnly = value;
-      // This connection's canvas: a replaced viewer's can still be first under options.target.
       const canvas = desktopCanvas(viewport.target);
       if (canvas) {
         canvas.style.pointerEvents = value ? "none" : "";
