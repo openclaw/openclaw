@@ -1631,8 +1631,13 @@ describe("session tool surface", () => {
       expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");
       fixture.reload();
       expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");
+      using info = vi.spyOn(log, "info").mockImplementation(() => {});
+      const refusals = () =>
+        info.mock.calls.flatMap(([line]) => /reason=(\S+)/u.exec(line)?.[1] ?? []);
       expect(flush(!lean)).toBeUndefined();
+      expect(refusals()).toEqual(["tool-rules"]);
       expect(flush(lean, false)).toBeUndefined();
+      expect(refusals()).toEqual(["tool-rules", "model-without-tools"]);
     },
   );
 
@@ -2143,6 +2148,26 @@ describe("session tool surface", () => {
         ),
       ),
     ).toEqual(built);
+  });
+
+  it("names the setting that gives turns different tool rules, once and without its value", () => {
+    using info = vi.spyOn(log, "info").mockImplementation(() => {});
+    const digest = (apiKey: unknown) =>
+      resolveSessionToolPolicyDigest(
+        { plugins: { entries: { search: { config: { webSearch: { apiKey } } } } } },
+        "policy-report",
+      );
+    const reference = { source: "env", provider: "default", id: "SEARCH_KEY" };
+    const saved = digest(reference);
+    const filled = digest("private-value");
+    expect(filled).not.toBe(saved);
+    expect(digest(reference)).toBe(saved);
+    expect(digest("private-value")).toBe(filled);
+    expect(info.mock.calls).toEqual([
+      [
+        `[prompt-cache] tool rules differ between turns: agent=policy-report from=${saved.slice(0, 8)} to=${filled.slice(0, 8)} paths=plugins.entries.search.config.webSearch.apiKey`,
+      ],
+    ]);
   });
 
   it.each([false, true])(
