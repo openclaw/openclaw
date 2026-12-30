@@ -539,6 +539,34 @@ class GatewaySwitchFixture(GatewayFixture):
         if preferences.read_bytes() != single_default or attempted.exists():
             raise RuntimeError("Repair attempted a default write without a working query")
 
+        # With no resolver or live handler, the cache still says which
+        # router takes precedence outside LXQt when its drive returns.
+        os.environ["XDG_DATA_DIRS"] = system_data
+        os.environ["XDG_CURRENT_DESKTOP"] = "LXQt"
+        desktop = preferences.rename(preferences.with_name("lxqt-mimeapps.list"))
+        router = applications / "z-router.desktop"
+        router.write_text(
+            f"[Desktop Entry]\nType=Application\nName=Router\nExec=returning-router %u\nMimeType={mime};\n"
+        )
+        cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
+        generated.write_text(old_entry)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        command = installed / "returning-router"
+        command.symlink_to("/usr/bin/echo")
+        expect_current_handler()
+        del os.environ["XDG_CURRENT_DESKTOP"]
+        expect_handler(router.name)
+        if preferences.exists() or desktop.read_bytes() != single_default or attempted.exists():
+            raise RuntimeError("Restoring the LXQt selection changed a saved preference")
+        desktop.rename(preferences)
+        router.unlink()
+        command.unlink()
+        os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
+        record("restart leaves the shared index in order when all routers are offline")
+
         # Without a query backend GIO can skip an offline router and
         # land on the obsolete package, even with our handler indexed.
         preferences.unlink()

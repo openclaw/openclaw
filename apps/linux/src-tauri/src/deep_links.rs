@@ -908,16 +908,14 @@ pub(crate) fn register_linux(
     if refresh {
         refresh_association(&applications, &mime, &generated)?;
     }
-    // A saved selection can work without an index entry. In that case
-    // the existing cache still determines delivery on other desktops.
-    let shared_order = !prior_order.is_empty() && (cached || current_id.is_some());
     let old_package_wins = drops_url && current_id.as_deref() == Some(launcher.as_str());
     let promote_to = match action {
         Registration::Reindex {
             restore_order: true,
         } if cached => Some(0),
-        _ if refresh && shared_order && !old_package_wins => {
-            // An unindexed handler follows all surviving predecessors.
+        _ if refresh && !prior_order.is_empty() && !old_package_wins => {
+            // Desktop-specific choices share one index. Preserve its order
+            // even when every predecessor is offline and GIO found none.
             let rebuilt = cached_handlers(&applications, &mime).unwrap_or_default();
             Some(
                 prior_order
