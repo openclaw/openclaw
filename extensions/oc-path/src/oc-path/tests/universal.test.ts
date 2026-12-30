@@ -590,6 +590,46 @@ describe("setOcPath", () => {
         "    2",
       ],
     ],
+    [
+      "a multiline block that ends on the separator line",
+      [
+        "    1",
+        "    /* Remaining entries",
+        "    are optional */, // In priority order",
+        "",
+        "    // Default fallback",
+        "    2",
+      ],
+      [
+        "    1",
+        "    /* Remaining entries",
+        "    are optional */, // In priority order",
+        "",
+        "    3,",
+        "    // Default fallback",
+        "    2",
+      ],
+    ],
+    [
+      "comment lines that lead into the separator line",
+      [
+        "    1",
+        "    // Remaining entries",
+        "    /* are optional */,",
+        "",
+        "    // Default fallback",
+        "    2",
+      ],
+      [
+        "    1",
+        "    // Remaining entries",
+        "    /* are optional */,",
+        "",
+        "    3,",
+        "    // Default fallback",
+        "    2",
+      ],
+    ],
   ] as const)(
     "keeps a separator-line comment detached by a blank line on the separator with %s",
     (_kind, body, expected) => {

@@ -301,7 +301,7 @@ function insertEntryOnOwnLine(
       previous &&
       separator?.nextGroup !== undefined &&
       !(
-        !/[\r\n]/.test(raw.slice(separator.nextGroup, separator.index)) &&
+        !BLANK_LINE.test(raw.slice(separator.nextGroup, separator.index)) &&
         separatorGroupEnd(raw, separator.index + 1)?.detached
       )
     ) {
