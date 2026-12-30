@@ -181,19 +181,22 @@ describe.each([
         question("note", "Note", ["Yes", "No"]),
       ],
       reply: "Question 1: A ⏎ B, C ⏎ D\nQuestion 2: Yes",
-      expected: { areas: [], note: [] },
+      expected: { areas: [], note: ["Yes"] },
+    },
+    {
+      name: "keeps the marker in an answer to another question",
+      questions: [
+        question("target", "Target", ["Canary\nSlow", "Canary Slow"]),
+        question("separator", "Separator", ["Comma", "Tab"]),
+      ],
+      reply: "Question 1: 1\nQuestion 2: Use ⏎ as the separator",
+      expected: { target: ["Canary\nSlow"], separator: ["Use ⏎ as the separator"] },
     },
     {
       name: "asks for the number when two options look alike",
       questions: [question("target", "Target", ["Canary\nSlow", "Canary ⏎ Slow"])],
       reply: "Canary ⏎ Slow",
       expected: { target: [] },
-    },
-    {
-      name: "keeps the marker in prompts without option line breaks",
-      questions: [question("target", "Target", ["Canary ⏎ Slow", "Other"])],
-      reply: "canary ⏎ slow",
-      expected: { target: ["Canary ⏎ Slow"] },
     },
     {
       name: "keeps ids, headers and colon numbers",
@@ -249,11 +252,25 @@ describe.each([
 it.each([
   { name: "forms", flags: { presentation: "form" as const } },
   { name: "optional questions", flags: { allowEmpty: true } },
-])("keeps numbered headings for $name", ({ flags }) => {
+])("keeps the original display for $name", ({ flags }) => {
   const questions = decision.map((entry) => Object.assign({}, entry, flags));
 
   expect(promptText(questions)).toContain("1. Ruling\nRuling?\n1. Deny");
   expect(promptText(questions)).toContain("Reply by number or question id.");
+
+  const card = {
+    ...question("target", "Target"),
+    options: [{ label: "Canary\nSlow", description: "Safe" }, { label: "Other" }],
+    ...flags,
+  };
+  const { text, presentation } = buildAgentHarnessQuestionPromptPayload({
+    questionId: "ask_1",
+    questions: [card],
+  });
+  expect(text).toContain("1. Canary\nSlow - Safe\n2. Other");
+  expect(presentation?.blocks[1]).toMatchObject({
+    text: expect.stringContaining("- Canary\nSlow: Safe\n- Other"),
+  });
 });
 
 it("reads option names without (Recommended) after ask_user labels", () => {
@@ -328,7 +345,10 @@ it.each([
 it("keeps positional text for direct SDK callers", () => {
   const region = {
     ...question("region", "Region"),
-    options: [{ label: "Canada\nEast", value: "Canada ⏎ East" }, { label: "Other" }],
+    options: [
+      { label: "Canada\nEast", value: "ca-east" },
+      { label: "US East", value: "Canada ⏎ East" },
+    ],
   };
   expect(buildAgentHarnessUserInputAnswers([region], "Canada ⏎ East").answers).toEqual({
     region: { answers: ["Canada ⏎ East"] },

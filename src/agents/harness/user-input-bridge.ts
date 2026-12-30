@@ -9,7 +9,6 @@ import type {
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 import type {
   AgentHarnessUserInputAnswers,
-  AgentHarnessUserInputOption,
   AgentHarnessUserInputQuestion,
 } from "./user-input-types.js";
 
@@ -66,9 +65,6 @@ function formatUserInputPrompt(
   labelWord?: string,
 ): string {
   const formatText = options.formatText ?? ((text: string) => text);
-  const formatOptionText = labelWord
-    ? (text: string) => formatText(toDisplayText(text))
-    : formatText;
   const lines = [options.intro ?? "Agent needs input:"];
   questions.forEach((question, index) => {
     const label = labelWord ? `${labelWord} ${index + 1}:` : `${index + 1}.`;
@@ -86,9 +82,7 @@ function formatUserInputPrompt(
     if (labelWord && question.options?.length && hasNumberedList(question)) {
       lines.push("", "Options:");
     }
-    question.options?.forEach((option, optionIndex) => {
-      lines.push(formatOption(option, optionIndex, formatOptionText));
-    });
+    lines.push(...formatOptions(question, labelWord, formatText));
     if (question.isOther) {
       lines.push(options.otherLabel ?? "Other: reply with your own answer.");
     }
@@ -96,27 +90,28 @@ function formatUserInputPrompt(
   return lines.join("\n");
 }
 
-function toDisplayText(text: string): string {
-  return text.trim().replace(/[ \t]*(?:\r\n?|\n)[ \t]*/g, " ⏎ ");
-}
-
-function hasFlattenedOption(questions: readonly AgentHarnessUserInputQuestion[]): boolean {
+function hasFlattenedOption(
+  { options }: AgentHarnessUserInputQuestion,
+  labelWord: string | undefined,
+): boolean {
   return (
-    questionLabelWord(questions) !== undefined &&
-    questions.some(({ options }) =>
-      options?.some(({ label, description }) =>
-        [label, description ?? ""].some((text) => /[\r\n]/.test(text.trim())),
-      ),
-    )
+    labelWord !== undefined &&
+    (options ?? []).some(({ label, description }) => /[\r\n]/.test(`${label}${description ?? ""}`))
   );
 }
 
-function formatOption(
-  { label, description }: AgentHarnessUserInputOption,
-  index: number,
+function formatOptions(
+  question: AgentHarnessUserInputQuestion,
+  labelWord: string | undefined,
   formatText: (text: string) => string,
-): string {
-  return `${index + 1}. ${formatText(label)}${description ? ` - ${formatText(description)}` : ""}`;
+): string[] {
+  const format = hasFlattenedOption(question, labelWord)
+    ? (text: string) => formatText(text.replace(/[ \t]*(?:\r\n?|\n)[ \t]*/g, " ⏎ "))
+    : formatText;
+  return (question.options ?? []).map(
+    ({ label, description }, index) =>
+      `${index + 1}. ${format(label)}${description ? ` - ${format(description)}` : ""}`,
+  );
 }
 
 function hasNumberedList(question: AgentHarnessUserInputQuestion): boolean {
@@ -164,14 +159,17 @@ function buildAgentHarnessQuestionPresentation(params: {
   if (!question || question.multiSelect || question.isSecret || options.length === 0) {
     return undefined;
   }
-  const optionGuidance = [
-    ...(hasNumberedList(question) ? ["Options:"] : []),
-    ...options.map((option, index) =>
-      formatOption(option, index, (text) => formatText(toDisplayText(text))),
-    ),
-    "",
-    questionReplyGuidance(params.questions),
-  ].join("\n");
+  const labelWord = questionLabelWord(params.questions);
+  const optionLines = labelWord
+    ? [
+        ...(hasNumberedList(question) ? ["Options:"] : []),
+        ...formatOptions(question, labelWord, formatText),
+      ]
+    : options.map(
+        (option) =>
+          `- ${formatText(option.label)}${option.description ? `: ${formatText(option.description)}` : ""}`,
+      );
+  const optionGuidance = [...optionLines, "", questionReplyGuidance(params.questions)].join("\n");
   const prompt = formatQuestionText(question, formatText);
   const message = params.message;
   return {
@@ -255,7 +253,8 @@ export function buildAgentHarnessQuestionPromptPayload(params: {
 
 export function questionReplyGuidance(questions: readonly AgentHarnessUserInputQuestion[]): string {
   const guidance = formatReplyGuidance(questions);
-  return hasFlattenedOption(questions)
+  const labelWord = questionLabelWord(questions);
+  return questions.some((question) => hasFlattenedOption(question, labelWord))
     ? `Choose options shown with ⏎ by number. ${guidance}`
     : guidance;
 }
@@ -319,10 +318,12 @@ export function buildPendingQuestionAnswers(
   inputText: string,
   isAskUser = false,
 ): AgentHarnessUserInputAnswers {
-  if (inputText.includes("⏎") && hasFlattenedOption(questions)) {
-    return { answers: Object.fromEntries(questions.map(({ id }) => [id, { answers: [] }])) };
-  }
-  const readAnswer = isAskUser ? readAskUserAnswer : normalizeAgentHarnessUserInputAnswers;
+  const readText = isAskUser ? readAskUserAnswer : normalizeAgentHarnessUserInputAnswers;
+  const labelWord = questionLabelWord(questions);
+  const readAnswer: UserInputAnswerReader = (answer, question) =>
+    answer.includes("⏎") && hasFlattenedOption(question, labelWord)
+      ? []
+      : readText(answer, question);
   const labeled = readLabeledReply(questions, inputText, readAnswer);
   return labeled
     ? {
