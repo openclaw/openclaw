@@ -63,7 +63,9 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
 - `openclaw.conversation_label.run`
   - Conversation label attempts appear under the requesting turn when its span is available. Otherwise this span groups the attempts in a separate trace.
 - `openclaw.skill_diet.run`
-  - A separate trace for each skill diet completion, with one `openclaw.model.usage` span per attempt.
+  - One trace for planning, auditing and repairing a skill. Filter by `openclaw.trigger=skill-diet` to see each run and its `openclaw.model.usage` spans.
+- `openclaw.skill_workshop_review.run`
+  - A background experience review and its `openclaw.harness.run` child carry `openclaw.trigger=skill-workshop-review`.
 - `openclaw.message.processed`
   - `openclaw.channel`, `openclaw.outcome`, `openclaw.reason`, optional `openclaw.agent`
   - Content: `input.value`, `output.value`

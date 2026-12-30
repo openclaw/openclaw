@@ -3,6 +3,7 @@ import { createTestOperatorAuthority } from "../../agents/admitted-run-context.t
 import { FailoverError } from "../../agents/failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
+import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
 import { createDiagnosticLogRecordCapture } from "../../logging/test-helpers/diagnostic-log-capture.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -458,7 +459,9 @@ describe("generateConversationLabelWithFallback", () => {
         "label-test/utility",
         ["label-test/utility-backup"],
       );
+      const parents = new Set<string | undefined>();
       runIsolatedCompletion.mockImplementation(async ({ model }) => {
+        parents.add(getActiveDiagnosticTraceContext()?.spanId);
         if (model === "main" && outcome === "regular model") {
           return { text: "Garden planning" };
         }
@@ -477,6 +480,7 @@ describe("generateConversationLabelWithFallback", () => {
         await expect(label).resolves.toBe("Garden planning");
       }
       expect(attemptedModels()).toEqual(["utility", "utility-backup", "main"]);
+      expect([...parents]).toEqual([expect.any(String)]);
     },
   );
 

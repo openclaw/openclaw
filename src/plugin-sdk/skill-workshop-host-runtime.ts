@@ -1,4 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
+import { runWithBackgroundCompletionTrace } from "../infra/diagnostic-trace-propagation.js";
 
 export {
   listWorkshopChanges,
@@ -38,6 +40,14 @@ export async function readCronPayloadText(config: OpenClawConfig): Promise<strin
   ]);
   const store = await loadCronJobsStore(await resolveCronJobsStorePathFromConfigAsync(config));
   return store.jobs.map((job) => JSON.stringify(job.payload ?? {})).join("\n");
+}
+
+export function runWithWorkshopTrace<T>(
+  config: OpenClawConfig,
+  purpose: "skill-diet" | "skill-workshop-review",
+  run: () => Promise<T>,
+): Promise<T> {
+  return isDiagnosticsEnabled(config) ? runWithBackgroundCompletionTrace(purpose, run) : run();
 }
 
 export async function loadUtilityCompletion() {

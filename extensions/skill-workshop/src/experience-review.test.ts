@@ -1,4 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createDiagnosticTraceContextFromActiveScope } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { registerDiagnosticTracePropagationBridge } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { WorkshopChange } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -52,11 +54,13 @@ const generation = {
 };
 let config: OpenClawConfig;
 let forks: ForkParams[];
+let forkParent: string | undefined;
 let outcome: Outcome | "refused";
 
 beforeEach(() => {
   config = {};
   forks = [];
+  forkParent = undefined;
   outcome = { runId: "", ok: true, source: { sessionId: "session-1", lifecycleRevision: "rev-2" } };
   mocks.listWorkshopChanges.mockReset().mockResolvedValue([]);
   mocks.postWorkshopChangeNotice.mockReset().mockResolvedValue(undefined);
@@ -67,6 +71,7 @@ beforeEach(() => {
     system: { captureSessionGeneration: vi.fn(async () => generation) },
     subagent: {
       runForkedTurn: async (params: ForkParams) => {
+        forkParent = createDiagnosticTraceContextFromActiveScope().parentSpanId;
         forks.push(params);
         if (outcome === "refused") {
           return { status: "refused", reason: "tool_policy" };
@@ -82,7 +87,21 @@ afterEach(() => {
 });
 
 it("forks the finished turn with only skill_workshop and the agent's run timeout", async () => {
-  await runSkillExperienceReview(candidate);
+  const start = vi.fn(() => vi.fn());
+  const stop = registerDiagnosticTracePropagationBridge({
+    resolveTraceContext: () => undefined,
+    startBackgroundCompletion: start,
+  });
+  try {
+    await runSkillExperienceReview(candidate);
+  } finally {
+    stop();
+  }
+  expect(forkParent).toBeDefined();
+  expect(start).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ spanId: forkParent }),
+    "skill-workshop-review",
+  );
   expect(forks).toHaveLength(1);
   expect(forks[0]).toMatchObject({
     sessionKey: candidate.source.sessionKey,

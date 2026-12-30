@@ -287,6 +287,9 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         span.setStatus({ code: SpanStatusCode.ERROR, message: redactSensitiveText(evt.error) });
       }
       const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
+      if (!trackedSpan) {
+        runtime.retainLabelTurn(traceContext, span);
+      }
       runtime.completeTrackedLifecycleSpan(trackedSpan ? traceContext : undefined, span, evt.ts);
     },
     "message.delivery.started"(evt) {

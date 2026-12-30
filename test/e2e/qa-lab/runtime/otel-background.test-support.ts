@@ -12,7 +12,10 @@ import {
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../../../src/infra/diagnostic-trace-context.js";
-import { runWithExportedDiagnosticTraceContext } from "../../../../src/infra/diagnostic-trace-propagation.js";
+import {
+  runWithBackgroundCompletionTrace,
+  runWithExportedDiagnosticTraceContext,
+} from "../../../../src/infra/diagnostic-trace-propagation.js";
 import { deliverOutboundPayloadsCore } from "../../../../src/infra/outbound/deliver-core.js";
 import { createUnmodifiedPreparedOutboundBatch } from "../../../../src/infra/outbound/prepared-batch.js";
 import {
@@ -36,45 +39,51 @@ export function runOtelBackgroundCompletion(
       defaults: { utilityModel: { primary: "local/primary", fallbacks: ["local/backup"] } },
     },
   };
-  return runUtilityCompletion(
-    {
-      purpose,
-      config,
-      provider: "local",
-      model: "primary",
-      agentId: "main",
-      useUtilityModel: true,
-      prompt: "Synthetic task",
-      systemPrompt: "",
-      timeoutMs: 1000,
-      classifyResult: ({ model }) =>
-        model === "primary" ? { message: "invalid JSON", code: "invalid_response" } : undefined,
-    },
-    async ({ provider, model, purpose: attemptPurpose }) => {
-      const result = {
-        provider,
-        model,
-        text: "done",
-        owner: { kind: "harness", id: "test" } as const,
-        usage: { output: 1, cost: { total: 0, totalOrigin: "provider-billed" as const } },
-      };
-      return observeIsolatedCompletionUsage<typeof result>(
-        {
-          config,
-          agentId: "main",
-          agentDir: ".",
-          purpose: attemptPurpose,
-          completionId: purpose,
-          runtimeKind: "harness",
+  const run = () =>
+    runUtilityCompletion(
+      {
+        purpose,
+        config,
+        provider: "local",
+        model: "primary",
+        agentId: "main",
+        useUtilityModel: true,
+        prompt: "Synthetic task",
+        systemPrompt: "",
+        timeoutMs: 1000,
+        classifyResult: ({ model }) =>
+          model === "primary" ? { message: "invalid JSON", code: "invalid_response" } : undefined,
+      },
+      async ({ provider, model, purpose: attemptPurpose }) => {
+        const result = {
           provider,
           model,
-        },
-        async () => result,
-        (value) => value,
-      );
-    },
-  );
+          text: "done",
+          owner: { kind: "harness", id: "test" } as const,
+          usage: { output: 1, cost: { total: 0, totalOrigin: "provider-billed" as const } },
+        };
+        return observeIsolatedCompletionUsage<typeof result>(
+          {
+            config,
+            agentId: "main",
+            agentDir: ".",
+            purpose: attemptPurpose,
+            completionId: purpose,
+            runtimeKind: "harness",
+            provider,
+            model,
+          },
+          async () => result,
+          (value) => value,
+        );
+      },
+    );
+  return purpose === "conversation-label" || purpose === "skill-diet"
+    ? runWithBackgroundCompletionTrace(purpose, run)
+    : run();
 }
+
+export { runWithWorkshopTrace } from "../../../../src/plugin-sdk/skill-workshop-host-runtime.js";
 
 export function sendOtelCronAnnouncement() {
   const message = { channel: "cron", trace: createDiagnosticTraceContext() };

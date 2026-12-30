@@ -20,6 +20,8 @@ import {
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
+import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
+import { runWithBackgroundCompletionTrace } from "../../infra/diagnostic-trace-propagation.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { monotonicNow, remainingMonotonicMs } from "../../shared/monotonic-time.js";
 import { scheduleAbsoluteDeadline } from "../../utils/absolute-deadline.js";
@@ -137,6 +139,16 @@ type LabelAttemptParams = ConversationLabelParams & {
 };
 
 async function runLabelAttempts(
+  params: LabelAttemptParams,
+  deadline?: number,
+): Promise<string | null> {
+  const run = () => runLabelAttemptsWithDeadline(params, deadline);
+  return isDiagnosticsEnabled(params.cfg)
+    ? runWithBackgroundCompletionTrace("conversation-label", run)
+    : run();
+}
+
+async function runLabelAttemptsWithDeadline(
   params: LabelAttemptParams,
   deadline?: number,
 ): Promise<string | null> {

@@ -690,14 +690,23 @@ export function createDiagnosticsOtelService(
                 "session-activity-summary": "openclaw.session_observer.run",
                 "conversation-label": "openclaw.conversation_label.run",
                 "skill-diet": "openclaw.skill_diet.run",
+                "skill-workshop-review": "openclaw.skill_workshop_review.run",
               }[purpose];
               const span = diagnosticsTrace.spanWithDuration(
                 name,
-                { "openclaw.purpose": purpose },
+                {
+                  "openclaw.purpose": purpose,
+                  ...(purpose === "skill-workshop-review" || purpose === "skill-diet"
+                    ? { "openclaw.trigger": purpose }
+                    : {}),
+                },
                 undefined,
                 { parentContext: ROOT_CONTEXT },
               );
               diagnosticsTrace.activeTrustedSpans.set(spanId, span);
+              if (purpose === "skill-workshop-review") {
+                diagnosticsTrace.trackReview(span, context);
+              }
               return (failed) => {
                 if (diagnosticsTrace.activeTrustedSpans.get(spanId) !== span) {
                   return;

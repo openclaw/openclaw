@@ -29,6 +29,7 @@ type BackgroundCompletionPurpose =
   | "session-activity-summary"
   | "conversation-label"
   | "skill-diet";
+type BackgroundOperation = BackgroundCompletionPurpose | "skill-workshop-review";
 
 export function isBackgroundCompletionPurpose(
   purpose: string | undefined,
@@ -50,7 +51,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
   resolveTurnContext?: (trace: DiagnosticTraceContext) => DiagnosticTraceContext | undefined;
   startBackgroundCompletion?: (
     trace: DiagnosticTraceContext,
-    purpose: BackgroundCompletionPurpose,
+    purpose: BackgroundOperation,
   ) => ((failed: boolean) => void) | undefined;
   startGatewayHttpSpan?: (
     trace: DiagnosticTraceContext,
@@ -91,7 +92,7 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
 );
 
 export function runWithBackgroundCompletionTrace<T>(
-  purpose: BackgroundCompletionPurpose,
+  purpose: BackgroundOperation,
   run: () => Promise<T>,
 ): Promise<T> {
   if (purpose === "conversation-label") {
