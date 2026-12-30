@@ -15,6 +15,15 @@ const authority = { v: 2, clawId: "claw", generation: "g1", grantId: "grant" };
 it.each([
   { name: "leaves a job without a saved login untouched", saved: {}, retired: {} },
   {
+    name: "keeps the recipient's account preference without the saved login",
+    saved: {
+      ownerTransferPending: true,
+      useTransferredOwnerAccount: true,
+      operatorSource: login({ profileId: "bob" }),
+    },
+    retired: { ownerProfileId: "bob", useTransferredOwnerAccount: true, accessSource },
+  },
+  {
     name: "keeps a job saved with the Gateway token running for its person",
     saved: { operatorSource: login({ profileId: "gateway-owner", localOperator: true }) },
     retired: { ownerProfileId: "gateway-owner", accessSource },
