@@ -32,6 +32,7 @@ import {
 import { recordSessionParticipant } from "./session-accessor.sqlite-participants.native.js";
 import { getSessionKysely, resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { readSessionTranscriptHotWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
 import { replaceTranscriptEventsSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import type { SessionBranchSummary } from "./session-accessor.types.js";
 import type { SessionBranchSummarySnapshot } from "./session-history-read.types.js";
@@ -374,6 +375,63 @@ it.each([
     }
   }
 });
+
+it.each(["unchanged", "extended", "rewritten"] as const)(
+  "looks up the headlines of a first scan in bounded parts (chat %s)",
+  async (chat) => {
+    const events = [
+      message("root", null, "root headline"),
+      ...Array.from({ length: 2_500 }, (_unused, index) =>
+        message(`event-${index}`, index ? `event-${index - 1}` : "root", "hidden", {
+          role: "assistant",
+          phase: "commentary",
+        }),
+      ),
+      message("last", "root", "last headline"),
+    ];
+    const scope = await seedCanonicalBranchEvents(events);
+    const database = openOpenClawAgentDatabase(scope);
+    const tracked = trackHeadlineReads(database);
+    using _ = { [Symbol.dispose]: tracked.restore };
+    let parts = 0;
+    const read = (previous?: SessionBranchSummarySnapshot) => {
+      parts++;
+      const before = tracked.counts.headlines;
+      const result = readSessionBranchSnapshot(database, { ...scope, previous });
+      expect(tracked.counts.headlines - before).toBeLessThanOrEqual(1_000);
+      return result;
+    };
+    const first = read();
+    assert(first.status === "partial");
+    let previous: SessionBranchSummarySnapshot = first;
+    if (chat === "extended") {
+      await append(scope, "next", "last", "hidden", "assistant", 1_000, "commentary");
+    } else if (chat === "rewritten") {
+      replaceTranscriptEventsSync(scope, [
+        { type: "session", id: scope.sessionId, version: 3 },
+        ...events.slice(0, -1),
+        message("last", "root", "rewritten headline"),
+      ]);
+      // A certified tail rewrite moves the kept position to the new generation.
+      const { generation } = readSessionTranscriptHotWatermark(database, scope.sessionId);
+      previous = { ...first, generation };
+    }
+    let result = read(previous);
+    while (result.status === "partial") {
+      previous = advanceSessionBranchScan(database.path, scope.sessionKey, previous, result);
+      result = read(previous);
+    }
+    expect(parts).toBe(3);
+    expect(result).toEqual(readSessionBranchSnapshot(database, { ...scope, whole: true }));
+    expect(result).toMatchObject({
+      appendSafe: true,
+      branches: [
+        { headline: chat === "rewritten" ? "rewritten headline" : "last headline", active: true },
+        { headline: "root headline" },
+      ],
+    });
+  },
+);
 
 it("rescans an unindexed legacy prefix after an append reuses one of its IDs", async () => {
   const scope = await seedStoredBranchEvents([message("legacy", null, "legacy headline")]);

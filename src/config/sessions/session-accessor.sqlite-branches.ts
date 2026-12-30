@@ -244,7 +244,9 @@ export function advanceSessionBranchScan(
   const seq = current?.maxSeq ?? -1;
   const reached =
     seq > (progress.maxSeq ?? -1) ||
-    (seq === (progress.maxSeq ?? -1) && headlineRowsLeft(current) <= headlineRowsLeft(progress));
+    (seq === (progress.maxSeq ?? -1) &&
+      headlineRowsLeft(current) <= headlineRowsLeft(progress) &&
+      (current?.scan?.length ?? 0) >= (progress.scan?.length ?? 0));
   const movedOn =
     current &&
     (isSameTranscript(current, progress)

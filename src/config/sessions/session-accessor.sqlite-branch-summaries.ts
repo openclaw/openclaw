@@ -24,15 +24,22 @@ type BranchPathSummary = { messageCount: number; candidate: HeadlineCandidate | 
 type SessionBranchSummaries = {
   branches: SessionBranchSummary[];
   appendSafe: boolean;
-  progress?: Pick<SessionBranchSummarySnapshot, "scan" | "headlineSearch"> & { maxSeq: number };
+  progress?: Pick<SessionBranchSummarySnapshot, "scan" | "headlineRows" | "headlineSearch"> & {
+    maxSeq: number;
+  };
 };
 type NavigationRow = {
   entry: SessionBranchTranscriptEntry | undefined;
   identityCount?: number | null;
 };
+type ScanPart = {
+  entries: Array<SessionBranchTranscriptEntry | null>;
+  headlines: Array<[seq: number, headline: string | null]>;
+};
 
 const MIN_BRANCH_SCAN_ROWS = 5_000;
 const BRANCH_SCAN_GROWTH = 1 / 8;
+const MAX_HEADLINE_READS = 1_000;
 
 function* readNavigationRows(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -71,15 +78,16 @@ function* readNavigationRows(
   }
 }
 
-function* readScannedRows(scan: readonly Uint8Array[]): Generator<NavigationRow> {
-  for (const chunk of scan) {
-    const entries: Array<SessionBranchTranscriptEntry | null> = JSON.parse(
-      zstdDecompressSync(chunk).toString("utf8"),
-    );
-    for (const entry of entries) {
-      yield { entry: entry ?? undefined };
-    }
-  }
+function packScanPart(
+  rows: readonly NavigationRow[],
+  headlines: ScanPart["headlines"] = [],
+): Uint8Array {
+  const part: ScanPart = { entries: rows.map(({ entry }) => entry ?? null), headlines };
+  return new Uint8Array(zstdCompressSync(JSON.stringify(part)));
+}
+
+function unpackScanPart(part: Uint8Array): ScanPart {
+  return JSON.parse(zstdDecompressSync(part).toString("utf8"));
 }
 
 export function scanSessionTranscriptNavigationTree(
@@ -233,6 +241,20 @@ export function readSessionBranchSummaries(
   }
   const after = previous?.scan ? (previous.maxSeq ?? -1) : -1;
   const scan = previous?.scan ?? [];
+  if (typeof lastSeq === "number" && previous?.headlineRows?.length) {
+    const headlines = previous.headlineRows
+      .slice(0, MAX_HEADLINE_READS)
+      .map((seq): [number, string | null] => [seq, readHeadline(seq) ?? null]);
+    return {
+      branches: [],
+      appendSafe: false,
+      progress: {
+        scan: [...scan, packScanPart([], headlines)],
+        headlineRows: previous.headlineRows.slice(MAX_HEADLINE_READS),
+        maxSeq: after,
+      },
+    };
+  }
   const limit =
     typeof lastSeq === "number"
       ? Math.max(MIN_BRANCH_SCAN_ROWS, Math.floor(after * BRANCH_SCAN_GROWTH))
@@ -240,24 +262,43 @@ export function readSessionBranchSummaries(
   const rows = [...readNavigationRows(database, sessionId, after, lastSeq ?? -1, limit)];
   const last = rows.at(-1);
   if (last && last.seq < (lastSeq ?? -1)) {
-    const chunk = zstdCompressSync(JSON.stringify(rows.map(({ entry }) => entry ?? null)));
     return {
       branches: [],
       appendSafe: false,
-      progress: { scan: [...scan, new Uint8Array(chunk)], maxSeq: last.seq },
+      progress: { scan: [...scan, packScanPart(rows)], maxSeq: last.seq },
     };
   }
+  const parts = scan.map(unpackScanPart);
   const { tree, appendSafe } = scanSessionTranscriptNavigationTree(
     database,
     sessionId,
     [],
     (function* () {
-      yield* readScannedRows(scan);
+      for (const { entries } of parts) {
+        yield* entries.map((entry) => ({ entry: entry ?? undefined }));
+      }
       yield* rows;
     })(),
   );
   const paths = new Map<string, BranchPathSummary>();
   const headlines = new Map<HeadlineCandidate, string | undefined>();
+  const known = new Map(parts.flatMap((part) => part.headlines));
+  const readLimit = typeof lastSeq === "number" ? MAX_HEADLINE_READS : Infinity;
+  const found: ScanPart["headlines"] = [];
+  const unread = new Set<number>();
+  const readKnownHeadline = (seq: number) => {
+    let headline = known.get(seq);
+    if (headline === undefined) {
+      if (found.length >= readLimit) {
+        unread.add(seq);
+        return "";
+      }
+      headline = readHeadline(seq) ?? null;
+      known.set(seq, headline);
+      found.push([seq, headline]);
+    }
+    return headline ?? undefined;
+  };
   const branches: SessionBranchSummary[] = [];
   for (const node of selectSessionTranscriptTreeTipNodes(tree).toSorted(
     (left, right) =>
@@ -270,11 +311,25 @@ export function readSessionBranchSummaries(
     const timestamp = leaf.entry?.timestamp;
     branches.push({
       leafEntryId: leaf.id,
-      headline: resolveBranchHeadline(summary?.candidate, headlines, readHeadline),
+      headline: resolveBranchHeadline(summary?.candidate, headlines, readKnownHeadline),
       messageCount: summary?.messageCount ?? 0,
       ...(typeof timestamp === "string" && timestamp.trim() ? { updatedAt: timestamp } : {}),
       active: tree.leafId === leaf.id,
     });
+  }
+  if (unread.size > 0) {
+    // The last row stays unread: it carries the identity count, and a tail rewrite may replace it.
+    const maxSeq = rows.at(-2)?.seq ?? after;
+    const headlinesKept = found.filter(([seq]) => seq <= maxSeq);
+    return {
+      branches: [],
+      appendSafe: false,
+      progress: {
+        scan: [...scan, packScanPart(rows.slice(0, -1), headlinesKept)],
+        headlineRows: [...unread].filter((seq) => seq <= maxSeq),
+        maxSeq,
+      },
+    };
   }
   return { branches, appendSafe };
 }
@@ -321,6 +376,7 @@ function resolveBranchHeadline(
   read: (seq: number) => string | undefined,
 ): string {
   const unresolved: HeadlineCandidate[] = [];
+  let later = 0;
   let headline: string | undefined;
   let current = candidate;
   while (current) {
@@ -330,7 +386,9 @@ function resolveBranchHeadline(
     }
     unresolved.push(current);
     headline = read(current.seq);
-    if (headline !== undefined) {
+    // An empty headline is one that a later part reads. Behind rows without a headline, ask for as
+    // many again, so that a long run of them needs few parts that build the tree.
+    if (headline === "" ? ++later * 2 > unresolved.length : headline !== undefined) {
       break;
     }
     current = current.previous;

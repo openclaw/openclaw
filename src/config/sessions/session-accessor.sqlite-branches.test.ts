@@ -622,6 +622,43 @@ describe("SQLite session branches", () => {
     },
   );
 
+  it("finishes a wide branch list from where a request stopped in the last step", async () => {
+    const { env, scope } = await createSession();
+    const other = await createSiblingSession({
+      env,
+      sessionId: "other",
+      sessionKey: "agent:main:other",
+      headline: "short chat",
+    });
+    await seedWideBranchSession(scope, 1_024);
+    const controller = new AbortController();
+    const { pool } = sessionStoreLane;
+    const runDatabaseRead = pool.runDatabaseRead.bind(pool);
+    const dispatches = vi.spyOn(pool, "runDatabaseRead");
+    dispatches.mockImplementation((prepare, options) =>
+      runDatabaseRead(() => {
+        setImmediate(() => controller.abort());
+        return prepare();
+      }, options),
+    );
+    await expect(listSessionBranches({ ...scope, signal: controller.signal })).resolves.toEqual({
+      status: "failed",
+    });
+    dispatches.mockRestore();
+    const { signal } = new AbortController();
+    expect(requireBranches(await listSessionBranches({ ...other, signal }))).toHaveLength(1);
+    const databasePath = openOpenClawAgentDatabase(scope).path;
+    await vi.waitFor(() =>
+      assert(readCachedSessionBranchSummaries(databasePath, scope.sessionKey)?.scan),
+    );
+    const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
+    const listed = requireBranches(await listSessionBranches({ ...scope, signal }));
+    expect(listed).toEqual(requireBranches(await listSessionBranches(scope)));
+    expect(listed).toHaveLength(4_801);
+    expect(listed.every(({ headline }) => headline)).toBe(true);
+    expect(reads).toHaveBeenCalledTimes(6);
+  }, 30_000);
+
   it("drops a branch read whose request ends before the worker receives it", async () => {
     const { scope } = await createSession();
     const controller = new AbortController();
