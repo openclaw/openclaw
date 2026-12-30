@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
-import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import {
+  asSafeIntegerInRange,
+  clampPositiveTimerTimeoutMs,
+  MAX_TIMER_TIMEOUT_MS,
+} from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
@@ -16,11 +20,7 @@ import {
   resolveProviderHttpRequestConfig,
   sanitizeConfiguredModelProviderRequest,
 } from "openclaw/plugin-sdk/provider-http";
-import {
-  asFiniteNumber,
-  asSafeIntegerInRange,
-  normalizeOptionalString,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asFiniteNumber, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   normalizeVideoGenerationDuration,
@@ -34,6 +34,8 @@ import {
   PIXVERSE_BASE_URL_BY_REGION,
   PIXVERSE_PROVIDER_ID,
 } from "./constants.js";
+
+const VIDEO_TIMEOUT_KEY = "plugin.pixverse.video-generation";
 
 const DEFAULT_PIXVERSE_BASE_URL = PIXVERSE_BASE_URL_BY_REGION[DEFAULT_PIXVERSE_REGION];
 const DEFAULT_PIXVERSE_QUALITY = "540p";
@@ -206,11 +208,11 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
       const deadline = createProviderOperationDeadline({
         timeoutMs:
           clampPositiveTimerTimeoutMs(req.timeoutMs) ??
-          resolveTimeoutMs(
-            "plugin.pixverse.video-generation",
-            DEFAULT_TIMEOUT_MS,
-            req.cfg?.timeouts ? req.cfg : undefined,
-          ),
+          asSafeIntegerInRange(req.cfg?.timeouts?.[VIDEO_TIMEOUT_KEY], {
+            min: 1,
+            max: MAX_TIMER_TIMEOUT_MS,
+          }) ??
+          resolveTimeoutMs(VIDEO_TIMEOUT_KEY, DEFAULT_TIMEOUT_MS),
         label: "PixVerse video generation",
       });
       let configuredBaseUrl = normalizeOptionalString(providerConfig?.baseUrl);

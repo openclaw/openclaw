@@ -1,4 +1,8 @@
-import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import {
+  asSafeIntegerInRange,
+  clampPositiveTimerTimeoutMs,
+  MAX_TIMER_TIMEOUT_MS,
+} from "@openclaw/normalization-core/number-coercion";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL,
@@ -44,6 +48,8 @@ export type {
   VideoGenerationProviderCapabilities,
   VideoGenerationCatalogModelEntry,
 } from "../video-generation/types.js";
+
+const VIDEO_TIMEOUT_KEY = "media.video.generation";
 
 export type DashscopeVideoGenerationProviderOptions = {
   providerId: string;
@@ -147,11 +153,11 @@ export function buildDashscopeVideoGenerationProvider(
         dispatcherPolicy,
         defaultTimeoutMs:
           clampPositiveTimerTimeoutMs(req.timeoutMs) ??
-          resolveTimeoutMs(
-            "media.video.generation",
-            DEFAULT_VIDEO_GENERATION_TIMEOUT_MS,
-            req.cfg?.timeouts ? req.cfg : undefined,
-          ),
+          asSafeIntegerInRange(req.cfg?.timeouts?.[VIDEO_TIMEOUT_KEY], {
+            min: 1,
+            max: MAX_TIMER_TIMEOUT_MS,
+          }) ??
+          resolveTimeoutMs(VIDEO_TIMEOUT_KEY, DEFAULT_VIDEO_GENERATION_TIMEOUT_MS),
       });
     },
   };

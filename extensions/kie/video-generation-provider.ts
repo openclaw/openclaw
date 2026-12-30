@@ -2,7 +2,11 @@ import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
-import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import {
+  asSafeIntegerInRange,
+  clampPositiveTimerTimeoutMs,
+  MAX_TIMER_TIMEOUT_MS,
+} from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
@@ -41,6 +45,8 @@ type ModelFamily = {
   text?: ModelInput;
   image: ModelInput;
 };
+
+const VIDEO_TIMEOUT_KEY = "plugin.kie.video-generation";
 
 const KLING: ModelInput = {
   durations: [5, 10],
@@ -330,11 +336,11 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
       }
       const operationTimeoutMs =
         clampPositiveTimerTimeoutMs(req.timeoutMs) ??
-        resolveTimeoutMs(
-          "plugin.kie.video-generation",
-          DEFAULT_TIMEOUT_MS,
-          req.cfg?.timeouts ? req.cfg : undefined,
-        );
+        asSafeIntegerInRange(req.cfg?.timeouts?.[VIDEO_TIMEOUT_KEY], {
+          min: 1,
+          max: MAX_TIMER_TIMEOUT_MS,
+        }) ??
+        resolveTimeoutMs(VIDEO_TIMEOUT_KEY, DEFAULT_TIMEOUT_MS);
       const deadline = createProviderOperationDeadline({
         timeoutMs: operationTimeoutMs,
         label: "Kie AI video generation",

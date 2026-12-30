@@ -3,7 +3,11 @@ import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
-import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import {
+  asSafeIntegerInRange,
+  clampPositiveTimerTimeoutMs,
+  MAX_TIMER_TIMEOUT_MS,
+} from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   assertOkOrThrowHttpError,
@@ -35,6 +39,8 @@ import {
   isXaiReferenceImageRole,
   isXaiVideo15Model,
 } from "./capability-provider-metadata-factory.js";
+
+const VIDEO_TIMEOUT_KEY = "plugin.xai.video-generation";
 
 const POLL_INTERVAL_MS = 5_000;
 const MAX_POLL_ATTEMPTS = 120;
@@ -194,11 +200,11 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
       async generateVideo(req) {
         const operationTimeoutMs =
           clampPositiveTimerTimeoutMs(req.timeoutMs) ??
-          resolveTimeoutMs(
-            "plugin.xai.video-generation",
-            XAI_VIDEO_DEFAULT_TIMEOUT_MS,
-            req.cfg?.timeouts ? req.cfg : undefined,
-          );
+          asSafeIntegerInRange(req.cfg?.timeouts?.[VIDEO_TIMEOUT_KEY], {
+            min: 1,
+            max: MAX_TIMER_TIMEOUT_MS,
+          }) ??
+          resolveTimeoutMs(VIDEO_TIMEOUT_KEY, XAI_VIDEO_DEFAULT_TIMEOUT_MS);
         const deadline = createProviderOperationDeadline({
           timeoutMs: operationTimeoutMs,
           label: "xAI video generation",

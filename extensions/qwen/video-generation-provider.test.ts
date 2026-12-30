@@ -8,6 +8,11 @@ import {
   expectSuccessfulDashscopeVideoResult,
   mockSuccessfulDashscopeVideoTask,
 } from "openclaw/plugin-sdk/provider-test-contracts";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, assert, beforeAll, expect, it, vi } from "vitest";
 
 const { postJsonRequestMock, fetchWithTimeoutMock } = getProviderHttpMocks();
@@ -95,18 +100,28 @@ it("submits async Wan generation, polls task status, and downloads the resulting
 });
 
 it.each([
-  { map: 30_000, env: 30_000, caller: 120_000, expected: 120_000 },
-  { map: 120_000, env: 120_000, caller: 30_000, expected: 30_000 },
-  { map: undefined, env: 30_000, caller: undefined, expected: 30_000 },
-  { map: 45_000, env: 30_000, caller: undefined, expected: 45_000 },
-  { map: 30_000, env: 30_000, caller: 0, expected: 30_000 },
-  { map: undefined, env: undefined, caller: 180_000, expected: 180_000 },
+  { installed: 240_000, map: undefined, env: undefined, caller: undefined, expected: 240_000 },
+  { installed: 240_000, map: 30_000, env: 15_000, caller: undefined, expected: 30_000 },
+  { installed: 240_000, map: -1, env: 15_000, caller: undefined, expected: 240_000 },
+  { installed: undefined, map: 30_000, env: 30_000, caller: 120_000, expected: 120_000 },
+  { installed: undefined, map: 120_000, env: 120_000, caller: 30_000, expected: 30_000 },
+  { installed: undefined, map: undefined, env: 30_000, caller: undefined, expected: 30_000 },
+  { installed: undefined, map: 45_000, env: 30_000, caller: undefined, expected: 45_000 },
+  { installed: undefined, map: 30_000, env: 30_000, caller: 0, expected: 30_000 },
+  { installed: undefined, map: undefined, env: undefined, caller: 180_000, expected: 180_000 },
 ])(
-  "shares a Wan deadline across stages (caller $caller, map $map, env $env)",
-  async ({ map, env, caller, expected }) => {
+  "shares a Wan deadline across stages (caller $caller, map $map, installed $installed, env $env)",
+  async ({ installed, map, env, caller, expected }) => {
     vi.useFakeTimers();
+    const previous = getRuntimeConfigSnapshot();
     try {
-      const timeouts: Record<string, number> = map ? { "media.video.generation": map } : {};
+      if (installed) {
+        setRuntimeConfigSnapshot({ timeouts: { "media.video.generation": installed } });
+      }
+      const timeouts: Record<string, number> = { "plugin.feishu.http": 500 };
+      if (map !== undefined) {
+        timeouts["media.video.generation"] = map;
+      }
       vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "media.video.generation": env }));
       mockSuccessfulDashscopeVideoTask({ postJsonRequestMock, fetchWithTimeoutMock });
       postJsonRequestMock.mockImplementationOnce(async () => ({
@@ -124,6 +139,13 @@ it.each([
         expected - 1_000,
       ]);
     } finally {
+      if (installed) {
+        if (previous) {
+          setRuntimeConfigSnapshot(previous);
+        } else {
+          clearRuntimeConfigSnapshot();
+        }
+      }
       vi.useRealTimers();
     }
   },

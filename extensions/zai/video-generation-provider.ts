@@ -4,7 +4,11 @@ import {
   resolveClosestSize,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
-import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import {
+  asSafeIntegerInRange,
+  clampPositiveTimerTimeoutMs,
+  MAX_TIMER_TIMEOUT_MS,
+} from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   createProviderOperationDeadline,
@@ -25,6 +29,8 @@ import {
   ZAI_CODING_CN_BASE_URL,
   ZAI_CODING_GLOBAL_BASE_URL,
 } from "./model-definitions.js";
+
+const VIDEO_TIMEOUT_KEY = "plugin.zai.video-generation";
 
 const DEFAULT_MODEL = "cogvideox-3";
 const DEFAULT_TIMEOUT_MS = 600_000;
@@ -160,11 +166,11 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
         });
       const requestTimeoutMs =
         clampPositiveTimerTimeoutMs(req.timeoutMs) ??
-        resolveTimeoutMs(
-          "plugin.zai.video-generation",
-          DEFAULT_TIMEOUT_MS,
-          req.cfg?.timeouts ? req.cfg : undefined,
-        );
+        asSafeIntegerInRange(req.cfg?.timeouts?.[VIDEO_TIMEOUT_KEY], {
+          min: 1,
+          max: MAX_TIMER_TIMEOUT_MS,
+        }) ??
+        resolveTimeoutMs(VIDEO_TIMEOUT_KEY, DEFAULT_TIMEOUT_MS);
       const deadline = createProviderOperationDeadline({
         timeoutMs: requestTimeoutMs,
         label: "Z.AI video generation",
