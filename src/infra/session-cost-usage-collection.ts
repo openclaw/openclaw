@@ -470,11 +470,7 @@ async function resolveUsageCostTranscriptSources(
       const file = requestedSource(sqliteFiles[sqliteIndex++], index);
       return async () => file;
     }
-    return async () => {
-      const file = await readUsageJsonlSource(sessionFile);
-      const deferred = access.deferredArchives?.get(sessionFile);
-      return !file && deferred ? readUsageJsonlSource(deferred) : file;
-    };
+    return () => readUsageJsonlSource(sessionFile);
   });
   const { results, hasError, firstError } = await runTasksWithConcurrency<
     UsageCostTranscriptSource | undefined
@@ -537,11 +533,23 @@ export async function resolveUsageCostTranscriptFiles(
   sessionFiles: readonly string[],
   access: UsageCostCollectionAccess,
 ): Promise<Array<UsageCostTranscriptFile | undefined>> {
-  const sources = await resolveUsageCostTranscriptSources(sessionFiles, access);
+  const deferred = access.deferredArchives;
+  const candidates = deferred?.size
+    ? [...new Set([...sessionFiles, ...deferred.values()])]
+    : sessionFiles;
+  const sources = await resolveUsageCostTranscriptSources(candidates, access);
   const selected = access.archiveScope
     ? await selectTargetedSources(sources, access, access.archiveScope)
     : sources;
-  return selected.map((source) => source && usageCostTranscriptSourceFile(source));
+  const files = selected.map((source) => source && usageCostTranscriptSourceFile(source));
+  if (!deferred?.size) {
+    return files;
+  }
+  const resolved = new Map(candidates.map((file, index) => [file, files[index]]));
+  return sessionFiles.map((file) => {
+    const previous = deferred.get(file);
+    return resolved.get(file) ?? (previous ? resolved.get(previous) : undefined);
+  });
 }
 
 export async function resolveUsageCostTranscriptPaths(

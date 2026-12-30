@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
+import { resolveSqliteTranscriptArchivePath } from "../config/sessions/session-accessor.sqlite-archive-artifact.js";
+import { withTempDir } from "../test-utils/temp-dir.js";
 import {
   listUsageCountedTranscriptSources,
   resolveUsageCostTranscriptFiles,
@@ -66,6 +68,40 @@ it("treats a removed selected transcript as absent", async () => {
     resolveUsageCostTranscriptFiles(["/synthetic/removed.jsonl"], access),
   ).resolves.toEqual([undefined]);
 });
+
+it("keeps the deferred winner when retention removes the requested archive after stat", () =>
+  withTempDir("usage-retention-", async (dir) => {
+    const sessionId = "a".repeat(97);
+    const archive = {
+      archiveDirectory: dir,
+      sessionId,
+      reason: "deleted" as const,
+      nowMs: 1_700_000_000_000,
+    };
+    const requested = resolveSqliteTranscriptArchivePath({ ...archive, identityOwner: "filename" });
+    const winner = resolveSqliteTranscriptArchivePath({ ...archive, identityOwner: "registry" });
+    expect(winner).not.toBe(requested);
+    await fs.promises.writeFile(requested, "old");
+    const snapshot = await fs.promises.stat(requested);
+    await fs.promises.unlink(requested);
+    await fs.promises.writeFile(winner, "current");
+    const stat = vi.spyOn(fs.promises, "stat").mockResolvedValueOnce(snapshot);
+
+    const files = await resolveUsageCostTranscriptFiles([requested], {
+      ...access,
+      archiveScope: {
+        agentId: "main",
+        storePath: path.join(dir, "sessions.json"),
+        includePrimaryAliases: true,
+      },
+      deferredArchives: new Map([[requested, winner]]),
+      listSqliteMetadataStores: (storePath) => [storePath],
+      readSqliteArchives: async (agentId, _storePath, names) =>
+        names.map((archiveName) => ({ archiveName, agentId, sessionId })),
+    });
+    expect(stat).toHaveBeenNthCalledWith(1, requested);
+    expect(files).toMatchObject([{ sourcePath: winner, filePath: winner, sessionId }]);
+  }));
 
 it.each(["EACCES", "EIO", "ENOTDIR"])(
   "preserves a selected transcript storage failure (%s)",
