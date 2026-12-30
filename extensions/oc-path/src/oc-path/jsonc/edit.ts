@@ -140,13 +140,21 @@ function lineBreakAt(raw: string, index: number): string {
 function leadingCommentStart(raw: string, from: number, lineStart: number): number {
   let insertAt = lineStart;
   let cursor = lineStart;
+  let commentLine = lineStart;
+  let lineText = lineStart;
   for (const [start, end] of commentRanges(raw, from, lineStart).toReversed()) {
     const gap = cursor === insertAt ? /^[ \t]*(?:\r\n?|\n)$/ : /^[ \t]*$/;
     if (!gap.test(raw.slice(end, cursor))) {
       break;
     }
-    const commentLine = lineStartBefore(raw, start);
-    cursor = /^[ \t]*$/.test(raw.slice(commentLine, start)) ? commentLine : start;
+    if (start < commentLine) {
+      commentLine = lineStartBefore(raw, start);
+      lineText = commentLine;
+      while (raw[lineText] === " " || raw[lineText] === "\t") {
+        lineText += 1;
+      }
+    }
+    cursor = start === lineText ? commentLine : start;
     if (cursor === commentLine) {
       insertAt = commentLine;
     }
@@ -213,8 +221,11 @@ function findSeparator(
   }
 }
 
-function commentsBeforeLineEnd(raw: string, from: number): number | undefined {
-  const comments = new Map(commentRanges(raw, from));
+function commentsBeforeLineEnd(
+  raw: string,
+  from: number,
+  comments = new Map(commentRanges(raw, from)),
+): number | undefined {
   let index = from;
   for (;;) {
     while (raw[index] === " " || raw[index] === "\t") {
@@ -273,15 +284,28 @@ function insertEntryOnOwnLine(
       while (raw[nextComment] === " " || raw[nextComment] === "\t") {
         nextComment += 1;
       }
-      const lineEnd = commentsBeforeLineEnd(raw, nextComment);
+      const groupComments = new Map(commentRanges(raw, nextComment));
+      let lineEnd = commentsBeforeLineEnd(raw, nextComment, groupComments);
+      let detached = false;
+      while (lineEnd !== undefined) {
+        let next = lineEnd;
+        while (/[ \t\r\n]/.test(raw[next] ?? "")) {
+          next += 1;
+        }
+        if (BLANK_LINE.test(raw.slice(lineEnd, next))) {
+          detached = true;
+          break;
+        }
+        const continuation = commentsBeforeLineEnd(raw, next, groupComments);
+        if (continuation === undefined || continuation === next) {
+          break;
+        }
+        lineEnd = continuation;
+      }
       if (lineEnd === undefined) {
         return undefined;
       }
-      let next = lineEnd;
-      while (/[ \t\r\n]/.test(raw[next] ?? "")) {
-        next += 1;
-      }
-      if (!BLANK_LINE.test(raw.slice(lineEnd, next))) {
+      if (!detached) {
         return `${raw.slice(0, separator.index + 1)}${eol}${indent}${entry},${eol}${indent}${raw.slice(nextComment)}`;
       }
     }

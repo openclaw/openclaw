@@ -529,6 +529,31 @@ describe("setOcPath", () => {
       ["    1", "    , /* optional */", "", "    2"],
       ["    1", "    , /* optional */", "", "    3,", "    2"],
     ],
+    [
+      "a continuation comment before the blank line",
+      [
+        "    1",
+        "    , // Remaining entries are optional",
+        "    // In priority order",
+        "",
+        "    // Default fallback",
+        "    2",
+      ],
+      [
+        "    1",
+        "    , // Remaining entries are optional",
+        "    // In priority order",
+        "",
+        "    3,",
+        "    // Default fallback",
+        "    2",
+      ],
+    ],
+    [
+      "a continuation block before the blank line",
+      ["    1", "    , // Remaining entries", "    /* are optional */", "", "    2"],
+      ["    1", "    , // Remaining entries", "    /* are optional */", "", "    3,", "    2"],
+    ],
   ] as const)(
     "keeps a separator-line comment detached by a blank line on the separator with %s",
     (_kind, body, expected) => {
@@ -540,6 +565,23 @@ describe("setOcPath", () => {
       }
     },
   );
+
+  it("moves an attached separator comment group down with the next entry", () => {
+    const wrap = (lines: readonly string[]) =>
+      ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");
+    const body = ["    1", "    , // describes 2", "    // more about 2", "    2"];
+    expect(edit(parseJsonc(wrap(body)), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      wrap(["    1", "    ,", "    3,", "    // describes 2", "    // more about 2", "    2"]),
+    );
+  });
+
+  it("keeps a long line of comments above the first item", () => {
+    const line = `    ${Array.from({ length: 20000 }, () => "/*x*/").join(" ")}`;
+    const raw = ["{", '  "items": [', line, "    1", "  ]", "}", ""].join("\n");
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+0", "3").raw).toBe(
+      ["{", '  "items": [', "    3,", line, "    1", "  ]", "}", ""].join("\n"),
+    );
+  });
 
   it("keeps a long comment group above the first item", () => {
     const comments = Array.from({ length: 2000 }, (_, index) => `    // note ${index}`);
