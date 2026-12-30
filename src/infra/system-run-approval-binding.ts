@@ -389,21 +389,16 @@ function redirectedLoginCommand(words: string[]): string[] | null {
     const flag = options[0];
     const sameCwd = (flag === "-C" || flag === "--chdir") && options[1] === ".";
     const skip = sameCwd ? 2 : flag === "-C." || flag === "--chdir=." ? 1 : 0;
-    assignments.push(...options.slice(skip));
-    if (!assignments.every(isEnvAssignmentToken)) {
-      return argv;
-    }
     let index = env.commandIndex;
-    while (index < argv.length) {
-      const keyValue = argv[index] ?? "";
-      if (isEnvAssignmentToken(keyValue)) {
-        assignments.push(keyValue);
-      } else if (!/^[A-Za-z_]\w*\+=/u.test(keyValue)) {
-        break;
-      }
+    while (argv[index]?.includes("=")) {
       index++;
     }
+    const entries = argv.slice(env.commandIndex, index).filter(isEnvAssignmentToken);
     child = argv.slice(index);
+    assignments.push(...options.slice(skip), ...entries);
+    if (!assignments.every(isEnvAssignmentToken)) {
+      return [...argv.slice(0, env.commandIndex), ...entries, ...child];
+    }
   }
   const step = resolveMutableShellStep(child);
   if (step.blockedCommand === "lookup" || (argv.length === 1 && argv[0] === "exec")) {
