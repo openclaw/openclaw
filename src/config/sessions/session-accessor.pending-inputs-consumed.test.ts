@@ -1234,3 +1234,29 @@ it.each([true, false])(
     }
   },
 );
+it("keeps legacy mixed video replay unprivileged after retirement", async () => {
+  const id = "legacy-mixed-video";
+  const a = { kind: "video", contentType: "video/mp4", url: "media://inbound/a.mp4" };
+  const b = { ...a, url: "media://inbound/b.mp4", source: "quote" };
+  const accepted = { ...message(id), __openclaw: { media: [a, b] } };
+  const source = await stage(id, { message: accepted });
+  await promote(source);
+  await finish(source);
+  expect(pendingRows("input_id")).toEqual([]);
+  const incoming = (first: typeof a, second: typeof b) => ({
+    ...accepted,
+    __openclaw: { mediaSourceRecorded: true, media: [{ ...first, directUpload: true }, second] },
+  });
+  await expect(
+    request(id, {
+      trackCompletion: true,
+      message: incoming({ ...a, url: "media://inbound/changed.mp4" }, b),
+    }),
+  ).rejects.toThrow("conflicts with the committed input");
+  await expect(
+    request(id, { trackCompletion: true, message: incoming(a, { ...b, source: "unknown" }) }),
+  ).rejects.toThrow("conflicts with the committed input");
+  const retry = await stage(id, { trackCompletion: true, message: incoming(a, b) });
+  expect(retry.message).toEqual(accepted);
+  await finish(retry);
+});
