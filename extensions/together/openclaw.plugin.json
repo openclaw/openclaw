@@ -80,7 +80,7 @@
             "name": "GLM 5.2 FP4",
             "reasoning": true,
             "input": ["text"],
-            "contextWindow": 262144,
+            "contextWindow": 1048575,
             "maxTokens": 131072,
             "cost": {
               "input": 1.4,

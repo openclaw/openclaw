@@ -27,10 +27,10 @@ config; Together-specific values are below. Create an API key at
 
 Cost is USD per million tokens.
 
-| Model ref                                          | Name                         | Input | Context | Max output | Cost (in/out) | Notes         |
-| -------------------------------------------------- | ---------------------------- | ----- | ------- | ---------- | ------------- | ------------- |
-| `together/meta-llama/Llama-3.3-70B-Instruct-Turbo` | Llama 3.3 70B Instruct Turbo | text  | 131,072 | 8,192      | 1.04 / 1.04   | General model |
-| `together/zai-org/GLM-5.2`                         | GLM 5.2 FP4                  | text  | 262,144 | 131,072    | 1.40 / 4.40   | Default model |
+| Model ref                                          | Name                         | Input | Context   | Max output | Cost (in/out) | Notes         |
+| -------------------------------------------------- | ---------------------------- | ----- | --------- | ---------- | ------------- | ------------- |
+| `together/meta-llama/Llama-3.3-70B-Instruct-Turbo` | Llama 3.3 70B Instruct Turbo | text  | 131,072   | 8,192      | 1.04 / 1.04   | General model |
+| `together/zai-org/GLM-5.2`                         | GLM 5.2 FP4                  | text  | 1,048,575 | 131,072    | 1.40 / 4.40   | Default model |
 
 ## Prompt caching
 

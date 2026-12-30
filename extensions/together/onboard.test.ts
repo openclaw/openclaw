@@ -26,6 +26,13 @@ describe("Together onboarding", () => {
       alias: "Together AI",
     });
   });
+
+  it("lists the default GLM-5.2 model with Together's served context window", () => {
+    expect(TOGETHER_MODEL_CATALOG.find((model) => model.id === "zai-org/GLM-5.2")).toMatchObject({
+      contextWindow: 1_048_575,
+      maxTokens: 131_072,
+    });
+  });
 });
 
 describe("Together prompt cache routing", () => {
