@@ -20,6 +20,7 @@ import {
   withSessionPendingInputPersistence,
 } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import type { SessionTranscriptContextSelection } from "../../config/sessions/session-history-read.types.js";
 import { capturePreparedTranscriptModelPromptProjection } from "../../config/sessions/session-message-rewrite.js";
 import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
 import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
@@ -930,7 +931,9 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
       maxBytes: 4096,
       maxEvents: 9,
     });
-    const loaded = whole.getEntries();
+    const loaded = [...bounded.getEntries()];
+    const leaf = bounded.getLeafId();
+    expect(loaded).not.toEqual(whole.getEntries());
     const replacements = full
       .getBranch()
       .flatMap((entry) =>
@@ -938,6 +941,7 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
       );
     const same = { sessionManager: bounded, replacements };
     expect((await rewriteTranscriptEntriesInSessionManager(same)).changed).toBe(false);
+    expect(bounded.getEntries()).toEqual(loaded);
     const changed = makeUserMessage("rewritten", index);
     const admission = probe.admission(workerAdmission, (request, grant, admit) => {
       if (request.stage === "commit") {
@@ -951,7 +955,7 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
       admission.mockRestore();
     }
     expect(bounded.getEntries()).toEqual(loaded);
-    expect(bounded.getBranch()).toEqual(whole.getBranch());
+    expect(bounded.getLeafId()).toBe(leaf);
     const again = bounded.getEntry(ids[1]!);
     expect(again?.type === "message" && again.message).toBe(pending.message);
     await runWithSessionTranscriptReadFence(
@@ -1002,8 +1006,10 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
       await full.appendMessageAsync(makeUserMessage("after", 2));
       await full.appendMessageAsync(makeUserMessage("after 2", 2));
       const limits = { maxBytes: 65_536, maxEvents: 5 };
-      const open = (omitReplacedMessages?: true) =>
-        SessionManager.openAsync(target, directory, { ...limits, omitReplacedMessages } as never);
+      const open = (omitReplacedMessages?: true) => {
+        const selection: SessionTranscriptContextSelection = { ...limits, omitReplacedMessages };
+        return SessionManager.openAsync(target, directory, selection);
+      };
       const bounded = await open(true);
       const whole = await open();
       expect(whole.getEntry(ids[1]!)).toBeDefined();

@@ -453,7 +453,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.reusableTranscriptVersion = candidate.reusableTranscriptVersion;
   }
 
-  /** The same selection as the read that left messages out, with those messages. */
   protected replacedMessagesSelection(): SessionTranscriptContextSelection | undefined {
     return (
       this.replacedMessagesOmitted &&
@@ -465,16 +464,15 @@ export class SessionManagerCore extends SessionManagerNavigation {
     );
   }
 
-  protected restoreReplacedMessagesSync(): void {
+  protected restoreReplacedMessagesSync(into: SessionManagerCore = this): void {
     const selection = this.replacedMessagesSelection();
     if (this.persistenceTarget && selection) {
-      this.addReplacedMessages(
+      into.addReplacedMessages(
         SessionManagerCore.prepareSyncRead(this.persistenceTarget).readBounded(selection),
       );
     }
   }
 
-  /** Adds what the read left out. Loaded entries, the leaf and the version stay as they are. */
   protected addReplacedMessages(bounded: SessionTranscriptBoundedActiveContext): void {
     if (bounded.version.generation !== this.transcriptVersion?.generation) {
       throw new Error("Session transcript changed before its replaced messages were restored");
@@ -517,7 +515,6 @@ export class SessionManagerCore extends SessionManagerNavigation {
           : [],
       ),
     );
-    // The first read linked entries across the gap under the ids that are loaded now.
     for (const entry of added) {
       if (entry.type !== "session") {
         this.opaqueParentsById.delete(entry.id);

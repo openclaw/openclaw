@@ -680,7 +680,6 @@ export function createSessionTranscriptActiveContextReader(
       bounded.truncated &&
       !projection.hasUnindexedPrefix &&
       fitted.rows.some(isReplaced) &&
-      // A label may point at a replaced message, and a late row loses its link across the gap.
       !hasForkRowsStoredBeforeParents(projection, { orActiveLabel: true });
     const contextRows = omitsReplaced ? fitted.rows.filter((row) => !isReplaced(row)) : fitted.rows;
     const contextSequences = contextRows.map((row) => row.seq);

@@ -138,6 +138,7 @@ export class SessionManagerHydration extends SessionManagerCore {
       | "replaced"
       | SessionManagerTranscriptCohort,
     signal?: AbortSignal,
+    restoreInto: SessionManagerHydration = this,
   ): Promise<boolean> {
     const cohort = typeof mode === "object" ? mode : undefined;
     const recovery =
@@ -211,7 +212,7 @@ export class SessionManagerHydration extends SessionManagerCore {
         freezeTranscriptSnapshot(prepared.snapshot);
       }
       if (mode === "replaced" && prepared.kind === "bounded") {
-        this.addReplacedMessages(prepared.snapshot);
+        restoreInto.addReplacedMessages(prepared.snapshot);
       } else {
         this.adoptPreparedTranscriptReload(prepared, undefined, hydration.target);
       }
@@ -279,9 +280,11 @@ export class SessionManagerHydration extends SessionManagerCore {
     await this.hydrateSessionTarget(this.persistenceTarget, "reload", signal);
   }
 
-  protected async restoreReplacedMessagesAsync(): Promise<void> {
+  protected async restoreReplacedMessagesAsync(
+    into: SessionManagerHydration = this,
+  ): Promise<void> {
     if (this.persistenceTarget && this.replacedMessagesSelection()) {
-      await this.hydrateSessionTarget(this.persistenceTarget, "replaced");
+      await this.hydrateSessionTarget(this.persistenceTarget, "replaced", undefined, into);
     }
   }
 

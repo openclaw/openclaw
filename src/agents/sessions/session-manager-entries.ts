@@ -40,7 +40,6 @@ import type {
 import {
   sessionManagerReadTranscriptBranch,
   sessionManagerReadToolResultProjectionEntries,
-  sessionManagerRestoreReplacedMessages,
 } from "./session-manager-view-types.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 
@@ -426,7 +425,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
 
   async appendLabelChangeAsync(targetId: string, label: string | undefined): Promise<string> {
     if (!this.byId.has(targetId)) {
-      await this[sessionManagerRestoreReplacedMessages]();
+      await withSessionManagerWrite(this, () => this.restoreReplacedMessagesAsync());
     }
     const entry: LabelEntry = this.createEntry({
       type: "label",
@@ -485,10 +484,6 @@ export class SessionManagerEntries extends SessionManagerAppend {
       }
     }
     return entries;
-  }
-
-  async [sessionManagerRestoreReplacedMessages](): Promise<void> {
-    await withSessionManagerWrite(this, () => this.restoreReplacedMessagesAsync());
   }
 
   private async loadBranchAsync(branchFromId: string): Promise<void> {
