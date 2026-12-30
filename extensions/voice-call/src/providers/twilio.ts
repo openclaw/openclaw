@@ -253,7 +253,9 @@ export class TwilioProvider implements VoiceCallProvider {
         event = null;
       }
 
+      const response = this.generateTwimlResponse(ctx);
       if (
+        !response.inboundBusy &&
         event?.direction === "inbound" &&
         event.type !== "call.ended" &&
         event.providerCallId &&
@@ -263,7 +265,6 @@ export class TwilioProvider implements VoiceCallProvider {
         this.callWebhookUrls.set(event.providerCallId, this.currentPublicUrl);
       }
 
-      const response = this.generateTwimlResponse(ctx);
       return {
         events: event ? [event] : [],
         providerResponseBody: response.body,

@@ -781,6 +781,37 @@ describe("processEvent (functional inbound calls)", () => {
     expect(hangup).toHaveBeenCalledTimes(2);
   });
 
+  it("allows exact redelivery after a capacity write fails without touching live recovery", async () => {
+    const { ctx, hangupCalls } = createRejectingInboundContext();
+    ctx.config = inboundConfig({ maxConcurrentInboundCalls: 1 });
+    await processEvent(ctx, inboundEvent("first", "one"));
+    const before = await callStore.getCallHistoryFromStore(ctx.storePath, 1000, ctx.stateRuntime);
+    const state = expectDefined(getOptionalVoiceCallStateRuntime()?.state, "state");
+    const open = state.openKeyedStoreV2.bind(state);
+    let fail = true;
+    const spy = vi.spyOn(state, "openKeyedStoreV2").mockImplementation((options) => {
+      const store = open(options);
+      if (options.namespace === "inbound-capacity-refusals" && fail) {
+        vi.spyOn(store, "register").mockRejectedValueOnce(new Error("refusal write failed"));
+      }
+      return store;
+    });
+    const deliver = () => processEvent(ctx, inboundEvent("same", "two"));
+    try {
+      await expect(deliver()).rejects.toThrow("refusal write failed");
+      expect(hangupCalls).toHaveLength(0);
+      fail = false;
+      await deliver();
+      await deliver();
+      expect(hangupCalls).toMatchObject([{ providerCallId: "two" }]);
+      expect(
+        await callStore.getCallHistoryFromStore(ctx.storePath, 1000, ctx.stateRuntime),
+      ).toEqual(before);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("persists a failed capacity retry before another delivery", async () => {
     const hangup = vi.fn(async () => {
       throw new Error("temporary");
@@ -793,7 +824,10 @@ describe("processEvent (functional inbound calls)", () => {
     await processEvent(ctx, inboundEvent("second", "two"));
     await processEvent(ctx, inboundEvent("third", "two"));
     expect(hangup).toHaveBeenCalledTimes(2);
-    const stored = await callStore.findCallInStore(ctx.storePath, "two", ctx.stateRuntime);
+    const stored = await callStore.findCapacityRefusal(ctx.storePath, "two", ctx.stateRuntime);
+    expect(await callStore.findCallInStore(ctx.storePath, "two", ctx.stateRuntime)).toBeUndefined();
+    const restored = await callStore.loadActiveCallsFromStore(ctx.storePath, ctx.stateRuntime);
+    expect([...restored.activeCalls.values()].map((call) => call.providerCallId)).toEqual(["one"]);
     expect(stored?.processedEventIds).toEqual(["second", "third"]);
   });
 

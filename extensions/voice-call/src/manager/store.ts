@@ -324,14 +324,15 @@ export async function persistCallRecord(
   options?: { assertCurrent?: () => void },
 ): Promise<void> {
   try {
-    const stores = createCallRecordStateStores(storePath, stateRuntime);
     if (call.providerCallId && call.metadata?.rejectionReason === "inbound-capacity") {
       await refusalStore(storePath, stateRuntime).register(
         call.providerCallId,
         { ...call, from: "unknown", to: "unknown", transcript: [] },
-        { ttlMs: WEBHOOK_REPLAY_RESPONSE_TTL_MS },
+        { ttlMs: WEBHOOK_REPLAY_RESPONSE_TTL_MS, assertCurrent: options?.assertCurrent },
       );
+      return;
     }
+    const stores = createCallRecordStateStores(storePath, stateRuntime);
     const order = nextCallRecordOrder();
     const eventKey = `event:${order.persistedAt.toString(36)}:${String(order.sequence).padStart(6, "0")}:${randomUUID()}`;
     const encoded = encodeCallRecordEvent(call);

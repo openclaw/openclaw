@@ -682,7 +682,13 @@ export class CallManager {
     if (active) {
       return active;
     }
-    return this.runOperation(() => findCallInStore(this.storePath, callId, this.stateRuntime));
+    return this.runOperation(async () => {
+      const call = await findCallInStore(this.storePath, callId, this.stateRuntime);
+      if (call || this.config.maxConcurrentInboundCalls === undefined) {
+        return call;
+      }
+      return findCapacityRefusal(this.storePath, callId, this.stateRuntime);
+    });
   }
 
   async getCallHistory(limit = 50): Promise<CallRecord[]> {
