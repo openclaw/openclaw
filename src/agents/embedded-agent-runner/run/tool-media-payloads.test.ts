@@ -3,7 +3,10 @@ import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
-import { markCoreTtsAttemptResult } from "../../tools/tts-tool-result-provenance.js";
+import {
+  getCoreTtsAttemptResultMediaUrls,
+  markCoreTtsAttemptResult,
+} from "../../tools/tts-tool-result-provenance.js";
 import { buildEmbeddedRunPayloads } from "./payloads.js";
 import {
   createPendingToolMediaCarry,
@@ -160,6 +163,16 @@ describe("mergeAttemptToolMediaPayloads", () => {
       expected: media("/tmp/chart.png", { text: "Done.", trustedLocalMedia: true }),
     },
     {
+      name: "single",
+      reply: { text: "Done.", mediaUrl: "/tmp/chart.png" },
+      expected: media("/tmp/chart.png", { text: "Done.", trustedLocalMedia: true }),
+    },
+    {
+      name: "listed",
+      reply: { text: "Done.", mediaUrls: ["/tmp/chart.png"] },
+      expected: media("/tmp/chart.png", { text: "Done.", trustedLocalMedia: true }),
+    },
+    {
       name: "referenced",
       reply: { text: "Done.\n\n![Chart](/tmp/chart.png)" },
       expected: media("/tmp/chart.png", { text: "Done.", trustedLocalMedia: true }),
@@ -184,16 +197,29 @@ describe("mergeAttemptToolMediaPayloads", () => {
       toolTrustedLocalMedia: true,
     };
     const note = { text: "Checking.\nMEDIA:/tmp/diagnostic.png", isCommentary: true };
+    const prior = setReplyPayloadMetadata(
+      { text: "Earlier.\n![old](/tmp/diagnostic.png)" },
+      { precedingInputAnswer: true },
+    );
     const answer = {
-      payloads: [note, reply],
+      payloads: [note, prior, reply],
       toolAutoDeliveryMediaUrls: spoken,
       finalAnswerOnly: true,
     };
-    expect(mergeAttemptToolMediaPayloads({ ...batch, ...answer })).toEqual([note, expected]);
-    const carried = pending(batch).merge({ ...answer, toolAutoDeliveryMediaUrls: undefined }) ?? [];
-    expect(carried.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
-      spoken || !("mediaUrls" in expected) ? [] : expected.mediaUrls,
-    );
+    for (const allowImplicitToolMedia of [undefined, false]) {
+      expect(
+        mergeAttemptToolMediaPayloads({ ...batch, ...answer, allowImplicitToolMedia }),
+      ).toEqual([note, prior, expected]);
+      const carried =
+        pending(batch).merge({
+          ...answer,
+          allowImplicitToolMedia,
+          toolAutoDeliveryMediaUrls: undefined,
+        }) ?? [];
+      expect(carried.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
+        spoken || !("mediaUrls" in expected) ? [] : expected.mediaUrls,
+      );
+    }
   });
 
   it.each([{ generated: [] }, { generated: [imageUrl] }])(
@@ -442,13 +468,19 @@ it.each([true, false])(
       voiceBatch.toolMediaUrls,
       sameRun ? operationalRunInstance : {},
     );
-    const output = pending(batch).merge(
-      { allowImplicitToolMedia: false, sourceReplyDeliveryMode: "message_tool_only" },
-      operationalRunInstance,
-    );
-    expect(output ?? []).toEqual(sameRun ? [voicePayload] : []);
-    if (sameRun) {
-      expectSuppressionDelivery(output?.[0]);
+    for (const finalAnswerOnly of [false, true]) {
+      const output = pending(batch).merge(
+        {
+          allowImplicitToolMedia: false,
+          finalAnswerOnly,
+          sourceReplyDeliveryMode: "message_tool_only",
+        },
+        operationalRunInstance,
+      );
+      expect(output ?? []).toEqual(sameRun ? [voicePayload] : []);
+      if (sameRun) {
+        expectSuppressionDelivery(output?.[0]);
+      }
     }
   },
 );
@@ -489,5 +521,116 @@ it.each(["carried", "current"] as const)(
     });
     expect(output).toEqual([media(imageUrl, { trustedLocalMedia: true })]);
     expectSuppressionDelivery(output?.[0]);
+  },
+);
+
+it.each([false, true])("keeps empty voice flags behind final selection (%s)", (finalAnswerOnly) => {
+  const batch = { toolAudioAsVoice: true, toolTrustedLocalMedia: true };
+  const payloads = [{ text: "Done." }];
+  for (const allowImplicitToolMedia of [undefined, false]) {
+    const params = { payloads, finalAnswerOnly, allowImplicitToolMedia };
+    const expected =
+      finalAnswerOnly || allowImplicitToolMedia === false
+        ? payloads
+        : [
+            {
+              text: "Done.",
+              mediaUrl: undefined,
+              mediaUrls: undefined,
+              audioAsVoice: true,
+              trustedLocalMedia: undefined,
+            },
+          ];
+    expect(mergeAttemptToolMediaPayloads({ ...batch, ...params })).toEqual(expected);
+    expect(pending(batch).merge(params)).toEqual(expected);
+  }
+});
+
+it.each([false, true])(
+  "does not treat created-media metadata as permission (selected: %s)",
+  (selected) => {
+    const created = voiceBatch.toolMediaUrls[0]!;
+    const batch = { toolMediaUrls: [created, imageUrl], toolCreatedMediaUrls: [created] };
+    const payloads = [{ text: "Done.", ...(selected ? { mediaUrls: [created] } : {}) }];
+    for (const finalAnswerOnly of [false, true]) {
+      const params = { payloads, finalAnswerOnly, allowImplicitToolMedia: false };
+      for (const output of [
+        mergeAttemptToolMediaPayloads({ ...batch, ...params }),
+        pending(batch).merge(params),
+      ]) {
+        const replies = output ?? [];
+        expect(replies.flatMap((reply) => reply.mediaUrls ?? [])).toEqual(
+          selected ? [created] : [],
+        );
+        const owner = replies.find((reply) => reply.mediaUrls?.includes(created));
+        expect(owner?.trustedLocalMedia).toBeFalsy();
+        expect(
+          replies.flatMap((reply) => getReplyPayloadMetadata(reply)?.toolCreatedMediaUrls ?? []),
+        ).toEqual(selected ? [created] : []);
+      }
+    }
+  },
+);
+
+it.each(["Markdown", "structured"] as const)(
+  "keeps %s image selection with genuine TTS and host ownership",
+  (presentation) => {
+    const operationalRunInstance = {};
+    const [voice] = voiceBatch.toolMediaUrls;
+    const unused = "https://example.test/unused.png";
+    const voiceAttempt = markCoreTtsAttemptResult(
+      { ...voiceBatch },
+      voiceBatch.toolMediaUrls,
+      operationalRunInstance,
+    );
+    const imageAttempt = { toolMediaUrls: [imageUrl, unused], hostOwnedToolMediaUrls: [unused] };
+    for (const finalAnswerOnly of [false, true]) {
+      for (const allowImplicitToolMedia of [undefined, false]) {
+        const payload =
+          presentation === "Markdown"
+            ? { text: `Done.\n![chosen](${imageUrl})` }
+            : { text: "Done.", mediaUrls: [imageUrl] };
+        const params = {
+          payloads: [payload],
+          allowImplicitToolMedia,
+          finalAnswerOnly,
+          sourceReplyDeliveryMode: "message_tool_only" as const,
+        };
+        const direct = mergeAttemptToolMediaPayloads({
+          ...voiceAttempt,
+          ...params,
+          ...imageAttempt,
+          toolTrustedLocalMedia: false,
+          toolCreatedMediaUrls: voiceBatch.toolMediaUrls,
+          toolMediaUrls: [imageUrl, unused, voice!],
+          toolVoiceMediaUrls: voiceBatch.toolMediaUrls,
+          toolAutoDeliveryMediaUrls: getCoreTtsAttemptResultMediaUrls(
+            voiceAttempt,
+            voiceBatch.toolMediaUrls,
+            operationalRunInstance,
+          ),
+        });
+        const carried = pending(voiceAttempt).merge(
+          { ...imageAttempt, ...params },
+          operationalRunInstance,
+        );
+        const expected =
+          presentation === "structured" && !finalAnswerOnly
+            ? [imageUrl, unused, voice!]
+            : [imageUrl, voice!];
+        for (const output of [direct, carried]) {
+          const replies = output ?? [];
+          expect(replies.flatMap((reply) => reply.mediaUrls ?? []).toSorted()).toEqual(
+            expected.toSorted(),
+          );
+          expect(
+            replies.find((reply) => reply.mediaUrls?.includes(imageUrl))?.audioAsVoice,
+          ).toBeFalsy();
+          const spoken = replies.find((reply) => reply.mediaUrls?.includes(voice!));
+          expect(spoken).toMatchObject(voicePayload);
+          expectSuppressionDelivery(spoken);
+        }
+      }
+    }
   },
 );
