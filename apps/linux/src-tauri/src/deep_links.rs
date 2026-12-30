@@ -618,35 +618,8 @@ fn menu_conflict(mime: &str, conflicts: impl Fn(&str) -> bool) -> std::io::Resul
 }
 
 #[cfg(target_os = "linux")]
-fn desktop_read<T: Send + 'static>(
-    millis: u64,
-    lookup: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    // A disconnected mount can stall even a metadata read or a pipe
-    // close after a timeout. Only the startup thread may publish changes.
-    let (send, receive) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .spawn(move || {
-            let _ = send.send(lookup());
-        })
-        .ok()?;
-    receive
-        .recv_timeout(std::time::Duration::from_millis(millis))
-        .ok()
-}
-
-#[cfg(target_os = "linux")]
-fn backup_conflict(
-    roots: impl Iterator<Item = PathBuf> + Send + 'static,
-    mime: &str,
-    exclude: &[&str],
-) -> bool {
-    let mime = mime.to_owned();
-    let exclude: Vec<_> = exclude.iter().map(|id| id.to_string()).collect();
-    let result = desktop_read(500, move || {
-        declared_backup(roots, &mime, |id| !exclude.iter().any(|skip| skip == id))
-    });
-    !matches!(result, Some(Ok(false)))
+fn backup_conflict(roots: impl Iterator<Item = PathBuf>, mime: &str, exclude: &[&str]) -> bool {
+    declared_backup(roots, mime, |id| !exclude.contains(&id)).unwrap_or(true)
 }
 
 #[cfg(target_os = "linux")]
@@ -1214,10 +1187,9 @@ fn xdg_default(mime: &str) -> Result<String, String> {
     // The generic resolver recursively follows directory links. Bound its
     // process group before panel startup. A timeout or a missing utility
     // takes the same GIO path as any other unavailable XDG backend.
-    let mut command = Command::new("timeout");
-    command.args(["-k", "1", "2", "xdg-mime", "query", "default", mime]);
-    let output = desktop_read(3500, move || command.output())
-        .ok_or("xdg-mime query timed out")?
+    let output = Command::new("timeout")
+        .args(["-k", "1", "2", "xdg-mime", "query", "default", mime])
+        .output()
         .map_err(|err| format!("xdg-mime query failed: {err}"))?;
     let id = std::str::from_utf8(&output.stdout)
         .map_err(|err| format!("Invalid desktop handler: {err}"))?
@@ -1286,9 +1258,57 @@ fn legacy_test_target(path: &Path, binary: &OsStr, product: &str, mime: &str) ->
 }
 
 #[cfg(target_os = "linux")]
+fn run_registration(
+    budget: std::time::Duration,
+    work: impl FnOnce(&dyn Fn() -> std::io::Result<()>) -> Result<(), Box<dyn std::error::Error>>
+        + Send
+        + 'static,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+
+    // GIO, menu files and executable paths can all touch the same
+    // stalled mount. Use one deadline for the entire lookup. A zero-size
+    // channel ensures that a late worker cannot start writing.
+    let (request, ready) = sync_channel(0);
+    let worker = std::thread::Builder::new().spawn(move || {
+        let admitted = std::cell::OnceCell::new();
+        work(&|| {
+            if *admitted.get_or_init(|| request.send(()).is_ok()) {
+                Ok(())
+            } else {
+                Err(std::io::Error::other("Desktop registration expired"))
+            }
+        })
+        .map_err(|error| error.to_string())
+    })?;
+    if matches!(ready.recv_timeout(budget), Err(RecvTimeoutError::Timeout)) {
+        return Err("Desktop lookup timed out. Link registration deferred.".into());
+    }
+    // No write was needed, or the first write was admitted in time.
+    // Finish an admitted update before publishing the panel bridge.
+    worker
+        .join()
+        .map_err(|_| "Desktop lookup failed")?
+        .map_err(Into::into)
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn register_linux(
     app: &tauri::AppHandle,
     scheme: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app = app.clone();
+    let scheme = scheme.to_owned();
+    run_registration(std::time::Duration::from_secs(5), move |begin_write| {
+        register_handler(&app, &scheme, begin_write)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn register_handler(
+    app: &tauri::AppHandle,
+    scheme: &str,
+    begin_write: &dyn Fn() -> std::io::Result<()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gtk::gio::{prelude::AppInfoExt, AppInfo};
     use gtk::glib::prelude::ObjectExt;
@@ -1403,20 +1423,17 @@ pub(crate) fn register_linux(
         if !owns_entry(&id, Some(&path), Some(OsStr::new(&command))).ok()? {
             return None;
         }
-        desktop_read(500, move || {
-            use std::os::unix::fs::PermissionsExt;
-            // Follow disconnected targets for availability, but never
-            // infer the identity of a live command behind a symlink.
-            let offline = match old.metadata() {
-                Ok(file) => file.is_file() && file.permissions().mode() & 0o111 == 0,
-                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-            };
-            LegacyProfile {
-                id,
-                removal: None,
-                live: !offline && old.symlink_metadata().is_ok_and(|file| file.is_file()),
-                offline,
-            }
+        // Match GIO's executable check for this user, not just mode
+        // bits. A live symlink still cannot establish binary identity.
+        let offline = match old.metadata() {
+            Ok(file) => file.is_file() && glib::find_program_in_path(&old).is_none(),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        Some(LegacyProfile {
+            id,
+            removal: None,
+            live: !offline && old.symlink_metadata().is_ok_and(|file| file.is_file()),
+            offline,
         })
     });
     // Both builds used the same ID. Its live command might belong to
@@ -1438,6 +1455,7 @@ pub(crate) fn register_linux(
     )?;
     let mut cached = prior_order.contains(&generated);
     let set_position = |position| {
+        begin_write()?;
         update_cached_handler(
             &applications.join("mimeinfo.cache"),
             &mime,
@@ -1598,6 +1616,7 @@ pub(crate) fn register_linux(
                     }
                 }
             }
+            begin_write()?;
             entry.save_to_file(&file)?;
         }
         // GIO can still launch an opted-out handler from a stale cache.
@@ -1698,6 +1717,7 @@ pub(crate) fn register_linux(
         if !owns_entry(&generated, Some(&file), None)? {
             return Ok(());
         }
+        begin_write()?;
         std::fs::create_dir_all(&applications)?;
         entry.set_string("Desktop Entry", "Type", "Application");
         entry.set_string("Desktop Entry", "Name", product);
@@ -1725,6 +1745,7 @@ pub(crate) fn register_linux(
         if let Some(version) = image_version {
             entry.set_string("Desktop Entry", IMAGE_VERSION, version);
         }
+        begin_write()?;
         entry.save_to_file(&file)?;
     }
     if removed || preserve_discovery || selection_only {
@@ -1754,6 +1775,7 @@ pub(crate) fn register_linux(
         if profile.is_some() {
             set_position(Some(0))?;
         } else {
+            begin_write()?;
             refresh_association(&applications, &mime, &generated)?;
         }
     }
@@ -1786,6 +1808,7 @@ pub(crate) fn register_linux(
         cached_before(&cache, &launcher, &generated).filter(|index| *index == 0 || old_package_wins)
     });
     if position.is_some() {
+        begin_write()?;
         update_cached_handler(
             &applications.join("mimeinfo.cache"),
             &mime,
@@ -2020,20 +2043,27 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn stalled_backup_search_defers_the_offer_before_the_mount_returns() {
+    fn stalled_desktop_lookup_cannot_write_after_panel_startup() {
         use std::sync::mpsc::channel;
         use std::time::Duration;
 
         let (release, ready) = channel();
         let (finished, worker) = channel();
-        let roots = std::iter::once_with(move || {
-            let loaded = ready.recv_timeout(Duration::from_secs(5)).is_ok();
-            finished.send(loaded).unwrap();
-            PathBuf::new()
+        let result = run_registration(Duration::from_millis(50), move |begin_write| {
+            ready.recv_timeout(Duration::from_secs(5))?;
+            finished.send(begin_write().is_err() && begin_write().is_err())?;
+            Ok(())
         });
-        assert!(backup_conflict(roots, "x-scheme-handler/openclaw", &[]));
+        assert!(result.unwrap_err().to_string().contains("timed out"));
         release.send(()).unwrap();
         assert!(worker.recv_timeout(Duration::from_secs(5)).unwrap());
+        run_registration(Duration::from_secs(5), |begin_write| {
+            begin_write()?;
+            begin_write()?;
+            Ok(())
+        })
+        .unwrap();
+        run_registration(Duration::from_secs(5), |_| Ok(())).unwrap();
     }
 
     #[cfg(target_os = "linux")]
