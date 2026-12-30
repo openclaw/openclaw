@@ -14,10 +14,7 @@ import {
 } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import { createSubsystemLogger, danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import {
-  getSessionEntryAsync,
-  isSameSessionOccurrence,
-} from "openclaw/plugin-sdk/session-store-runtime";
+import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { runAuthorizedTelegramRequest } from "./account-throttler.js";
 import { resolveAutoTopicLabelConfig } from "./auto-topic-label-config.js";
@@ -556,20 +553,26 @@ export const dispatchTelegramMessage = async (
           agentId: dispatchContext.route.agentId,
           agentDir: resolveAgentDir(cfg, dispatchContext.route.agentId),
         });
-        if (!label || (!media?.length && /^[\s\p{P}`~]*NO_TOPIC[\s\p{P}`~]*$/iu.test(label))) {
+        if (
+          !label ||
+          (!media?.length && /^(?:NO_TOPIC|(["'`]|\*\*?)NO_TOPIC\1)[.!?]?$/iu.test(label.trim()))
+        ) {
           logVerbose("auto-topic-label: no topic to name");
           return;
         }
         logVerbose(`auto-topic-label: generated label (len=${label.length})`);
+        const expectedOccurrence = entry && {
+          sessionId: entry.sessionId,
+          lifecycleRevision: entry.lifecycleRevision,
+        };
         const isCurrentTopicSession = async () => {
           const current = await getSessionEntryAsync({
             storePath,
             sessionKey,
             readConsistency: "latest",
+            expectedOccurrence,
           });
-          const sameOccurrence =
-            entry && current ? isSameSessionOccurrence(entry, current) : entry === current;
-          if (!sameOccurrence || current?.label?.trim()) {
+          if (Boolean(entry) !== Boolean(current) || current?.label?.trim()) {
             logVerbose("auto-topic-label: session changed, skipping rename");
             return false;
           }
@@ -606,6 +609,7 @@ export const dispatchTelegramMessage = async (
           topicNameScope,
         );
         if (
+          !expectedOccurrence ||
           !(await isCurrentTopicSession()) ||
           (await peekTopicName(dispatchContext.chatId, topicThreadId, topicNameScope))?.name !==
             label
@@ -617,6 +621,7 @@ export const dispatchTelegramMessage = async (
           sessionKey,
           ctx: { ...dispatchContext.ctxPayload, ThreadLabel: label },
           createIfMissing: false,
+          expectedOccurrence,
           onRecordError: context.turn.record.onRecordError,
         });
         logVerbose(`auto-topic-label: renamed topic ${dispatchContext.chatId}/${topicThreadId}`);

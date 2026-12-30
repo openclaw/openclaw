@@ -61,6 +61,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
     expect(generateTopicLabel).not.toHaveBeenCalled();
     mockDefaultSessionEntry({
       sessionId: "s1",
+      lifecycleRevision: "first-task",
       systemSent: true,
       providerOverride: "acp-antigravity",
       modelOverride: "test-model",
@@ -73,6 +74,14 @@ describeTelegramDispatch("DM topic label recovery", () => {
       expect.objectContaining({ userMessage: "/tmp/report.csv summarize" }),
     );
     await vi.waitFor(() => expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" }));
+    await vi.waitFor(() =>
+      expect(real.turn.recordInboundSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expectedOccurrence: { sessionId: "s1", lifecycleRevision: "first-task" },
+          ctx: expect.objectContaining({ ThreadLabel: "Invoice review" }),
+        }),
+      ),
+    );
   });
   it.each(["manual label", "session replacement during edit"])(
     "drops a delayed topic label on %s",
@@ -110,7 +119,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       );
     },
   );
-  it.each(["Fix NO_TOPIC parser", "NO_TOPIC migration"])(
+  it.each(["Fix NO_TOPIC parser", "NO_TOPIC migration", "#NO_TOPIC"])(
     "keeps a real title mentioning the sentinel: %s",
     async (name) => {
       replyWith("Done");

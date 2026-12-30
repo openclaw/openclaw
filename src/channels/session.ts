@@ -38,6 +38,7 @@ export async function recordInboundSession(
       ctx,
       groupResolution,
       createIfMissing,
+      expectedOccurrence: params.expectedOccurrence,
       assertCommitAllowed: params.assertAuthority,
     },
     { keepDeliveryRoute: pinnedSessionKey === canonicalSessionKey },

@@ -325,7 +325,18 @@ export let telegramDepsForTest: TelegramBotFixtureMocks = {
   resolvePinnedMainDmOwnerFromAllowlist: unexpectedInboundContextCall,
   getRuntimeConfig: loadConfig as TelegramBotFixtureMocks["getRuntimeConfig"],
   resolveStorePath: resolveStorePath as TelegramBotFixtureMocks["resolveStorePath"],
-  getSessionEntryAsync: async (params) => getSessionEntry(params),
+  getSessionEntryAsync: async (params) => {
+    const entry = getSessionEntry(params);
+    const expected = params.expectedOccurrence;
+    if (
+      expected &&
+      (entry?.sessionId !== expected.sessionId ||
+        entry.lifecycleRevision !== expected.lifecycleRevision)
+    ) {
+      return undefined;
+    }
+    return entry;
+  },
   readChannelAllowFromStore:
     readChannelAllowFromStore as TelegramBotFixtureMocks["readChannelAllowFromStore"],
   upsertChannelPairingRequest:
