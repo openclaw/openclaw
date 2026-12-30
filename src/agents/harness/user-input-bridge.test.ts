@@ -189,6 +189,39 @@ describe.each([
       expected: { first: ["No"], second: ["No"] },
     },
     {
+      name: "asks again when a label names no question",
+      questions: decision,
+      reply: "Question 2: Approved\nQuestion 3: Deny",
+      expected: { ruling: [], authorization: [] },
+    },
+    {
+      name: "asks again when an extra number names no question",
+      questions: decision,
+      reply: "1. Deny\n2. Approved\n3. Canary",
+      expected: { ruling: [], authorization: [] },
+    },
+    {
+      name: "asks again for a number without an answer",
+      questions: decision,
+      reply: "1.\n2. Approved",
+      expected: { ruling: [], authorization: ["Approved"] },
+    },
+    {
+      name: "asks again for copied options with a numeric label",
+      questions: [
+        question("color", "Color", ["Blue", "1"]),
+        question("light", "Light", ["Green", "Red"]),
+      ],
+      reply: "2. 1\n1. Green",
+      expected: { color: [], light: [] },
+    },
+    {
+      name: "asks again when one line is another question's option",
+      questions: decision,
+      reply: "2. Allow\n1. Not yet",
+      expected: { ruling: [], authorization: [] },
+    },
+    {
       name: "asks again for a question numbered twice",
       questions: yesNo,
       reply: "1. No\n1. Yes\n2. No",
