@@ -91,9 +91,13 @@ export async function uploadMediaWithEncryption(
   params: {
     contentType?: string;
     filename?: string;
+    onRoomPreparationError?: (error: unknown) => Promise<never>;
   },
 ): Promise<{ url: string; file?: EncryptedFile }> {
-  if ((await client.prepareRoomForMessageSend(roomId)) === "m.room.encrypted") {
+  if (
+    (await client.prepareRoomForMessageSend(roomId).catch(params.onRoomPreparationError)) ===
+    "m.room.encrypted"
+  ) {
     if (!client.crypto) {
       throw new Error("Encrypted Matrix room: enable encryption before uploading media");
     }
