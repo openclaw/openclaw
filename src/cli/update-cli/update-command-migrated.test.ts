@@ -198,7 +198,7 @@ it.for([
         const fs = require("node:fs");
         const { DatabaseSync } = require("node:sqlite");
         if (process.argv[2] === "--check") {
-          process.stdout.write(JSON.stringify({state:${OPENCLAW_STATE_SCHEMA_VERSION + 2}, agent:${OPENCLAW_AGENT_SCHEMA_VERSION}${foreground || retained ? ', executorDelegation: "pid-start-v1"' : ""}}));
+          process.stdout.write(JSON.stringify({state:${OPENCLAW_STATE_SCHEMA_VERSION + 1}, agent:${OPENCLAW_AGENT_SCHEMA_VERSION}${foreground || retained ? ', executorDelegation: "pid-start-v1"' : ""}}));
         } else {
           const input = JSON.parse(fs.readFileSync(0,"utf8"));
           fs.writeFileSync(${JSON.stringify(legacyEffect)}, "unfenced effect");
@@ -239,8 +239,8 @@ it.for([
       using migrated = nodeSqlite.openNodeSqliteDatabase(database.path);
       migrated.exec(`
       BEGIN IMMEDIATE;
-      PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2};
-      UPDATE schema_meta SET schema_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2} WHERE meta_key = 'primary';
+      PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};
+      UPDATE schema_meta SET schema_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1} WHERE meta_key = 'primary';
       COMMIT;
     `);
     }

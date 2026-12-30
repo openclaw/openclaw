@@ -139,7 +139,7 @@ it.each(["state", "agent"] as const)(
     const file = path.join(dir, kind === "state" ? "openclaw.sqlite" : "openclaw-agent.sqlite");
     const db = openNodeSqliteDatabase(file);
     db.exec(
-      `PRAGMA user_version=${(kind === "state" ? OPENCLAW_STATE_SCHEMA_VERSION : OPENCLAW_AGENT_SCHEMA_VERSION) + 1}`,
+      `PRAGMA user_version=${kind === "state" ? OPENCLAW_STATE_SCHEMA_VERSION + 2 : OPENCLAW_AGENT_SCHEMA_VERSION + 1}`,
     );
     db.close();
     const before = await fs.readFile(file);
