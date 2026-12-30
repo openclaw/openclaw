@@ -14,6 +14,7 @@ import { rebindRehearsalClientCredentials } from "../infra/client-credential-res
 import { sha256Hex } from "../infra/crypto-digest.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { hasActiveGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { publishVerifiedSqliteFile } from "../infra/sqlite-snapshot.js";
@@ -233,13 +234,20 @@ export async function createDatabaseMigrationCapture(options: {
     });
     await revalidate();
     if (!preparedBase) {
-      await createDatabaseMigrationFilesystemBackup({
-        output: base,
-        stateDir,
-        config: configuration.snapshot.config,
-        env,
-        signal,
-      });
+      try {
+        await createDatabaseMigrationFilesystemBackup({
+          output: base,
+          stateDir,
+          config: configuration.snapshot.config,
+          env,
+          signal,
+        });
+      } catch (error) {
+        throw new Error(
+          `Migration capture left an incomplete --output directory. Fix the error and retry with a new --output directory. ${formatErrorMessage(error)}`,
+          { cause: error },
+        );
+      }
       await revalidate();
     }
     const entry = async (sourcePath: string, file: string) => {

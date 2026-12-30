@@ -75,6 +75,41 @@ async function readFamily(filename: string) {
 }
 
 describe("externally quiesced exact capture", () => {
+  it.skipIf(process.platform === "win32")(
+    "directs retries to a fresh output after a filesystem refusal",
+    async () => {
+      await withOpenClawTestState({ layout: "state-only", scenario: "minimal" }, async (state) => {
+        const workspace = state.workspaceDir;
+        const file = path.join(workspace, "Planning\\Q4.md");
+        await fs.writeFile(file, "plan");
+        await state.writeConfig({
+          plugins: { enabled: false },
+          agents: { entries: { main: { workspace } } },
+        });
+        openOpenClawStateDatabase({ env: state.env });
+        await closeOpenClawStateDatabaseAsync();
+        const capture = (output: string) =>
+          createDatabaseMigrationCapture({
+            externallyQuiesced: true,
+            requestId: "synthetic-request",
+            suspensionId: "synthetic-suspension",
+            output: state.path(output),
+          });
+        await expect(capture("partial")).rejects.toThrow(
+          /incomplete.*new --output directory.*literal backslash/is,
+        );
+        await fs.rename(file, path.join(workspace, "Planning-Q4.md"));
+        await expect(capture("partial")).rejects.toMatchObject({ code: "EEXIST" });
+        const retry = await capture("retry");
+        await expect(
+          verifyBackupArchive(path.join(retry.directory, "filesystem.tar.gz")),
+        ).resolves.toMatchObject({
+          sqliteInventoryVerified: true,
+        });
+      });
+    },
+  );
+
   it.each(["WAL", "DELETE"] as const)(
     "keeps the active %s source family unchanged",
     async (mode) => {
