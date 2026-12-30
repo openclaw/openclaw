@@ -817,11 +817,21 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             alternate.agents!.defaults!.sandbox!.backend = "podman";
             inventory.mockImplementation(async (selected, args) => {
               if (selected.id === "podman") {
-                throw new Error("SDK Podman unavailable");
+                if (args[0] !== "info") {
+                  expect(args.slice(0, 3)).toEqual(["system", "connection", "list"]);
+                }
+                return {
+                  code: 0,
+                  stderr: "",
+                  stdout: args[0] === "info" ? "false\ttrue\t\t5.0.0" : "{",
+                };
               }
               return execEmptySandboxContainerInventory(selected, args);
             });
-            await expectSandboxWorkspaceRecovery(prepareSdk(), /SDK Podman unavailable/u);
+            await expectSandboxWorkspaceRecovery(
+              prepareSdk(),
+              /Podman returned invalid connection metadata/u,
+            );
             inventory.mockClear();
             await expectContent("shared.txt", "shared bytes", admin, adminKey);
             expect(inventory.mock.calls.map(([, args]) => args[0])).toEqual([]);
