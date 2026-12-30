@@ -1184,11 +1184,13 @@ describe("createTelegramBot", () => {
     }
   });
 
-  it("answers a waiting comment and forward before the album sent after them", async () => {
+  it("answers a comment with a slow forwarded photo before the album sent after them", async () => {
     configureOpenDm({ debounceMs: INBOUND_DEBOUNCE_MS, userTimezone: "UTC" });
+    const download = createDeferred<ReturnType<typeof writeSavedPhoto>>();
     const resolveMedia = vi
       .spyOn(telegramMediaResolver, "resolveMedia")
-      .mockResolvedValue(writeSavedPhoto());
+      .mockResolvedValue(writeSavedPhoto())
+      .mockReturnValueOnce(download.promise);
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     replySpy.mockResolvedValue(undefined);
     try {
@@ -1197,7 +1199,10 @@ describe("createTelegramBot", () => {
       const send = (id: number, text: string, message: Record<string, unknown> = {}) =>
         dispatchPrivateText(messageHandler, { updateId: id, messageId: id, text, message });
       await send(474, "what is this?");
-      await send(475, "forwarded post", {
+      await send(475, "", {
+        text: undefined,
+        caption: "forwarded post",
+        photo: [{ file_id: "photo-475", file_unique_id: "unique-475", width: 1, height: 1 }],
         forward_origin: { type: "hidden_user", date: 500, sender_user_name: "Original A" },
       });
       await send(476, "", {
@@ -1206,13 +1211,47 @@ describe("createTelegramBot", () => {
         photo: [{ file_id: "photo-476", file_unique_id: "unique-476", width: 1, height: 1 }],
       });
       await vi.advanceTimersByTimeAsync(10_000);
+      expect(replySpy).not.toHaveBeenCalled();
+      download.resolve(writeSavedPhoto());
 
       await vi.waitFor(() => expect(replySpy).toHaveBeenCalledTimes(2), { timeout: 10_000 });
-      const [question, album] = replySpy.mock.calls.map(([ctx]) => ctx);
-      expect(question?.BodyForAgent).toMatch(
-        /what is this\?\n\[Forwarded from [^\]]*\]\nforwarded/,
-      );
-      expect(album?.media).toHaveLength(1);
+      const turns = replySpy.mock.calls.map(([ctx]) => ctx);
+      expect(turns.map((ctx) => ctx.MessageSid)).toEqual(["475", "476"]);
+      expect(turns[0]?.BodyForAgent).toContain("what is this?");
+    } finally {
+      vi.useRealTimers();
+      resolveMedia.mockRestore();
+    }
+  });
+
+  it("keeps a forwarded voice note apart from typed text in a group", async () => {
+    configureNativeGroupStop();
+    const resolveMedia = vi
+      .spyOn(telegramMediaResolver, "resolveMedia")
+      .mockResolvedValue(writeSavedPhoto());
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    replySpy.mockResolvedValue(undefined);
+    const chat = { id: nextForumCacheChatId(), type: "supergroup", title: "OpenClaw Ops" };
+    try {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const messageHandler = getMessageHandler();
+      const send = (id: number, text: string, message: Record<string, unknown>) =>
+        dispatchPrivateText(messageHandler, {
+          updateId: id,
+          messageId: id,
+          text,
+          message: { chat, ...message },
+        });
+      await send(477, "listen to this", {});
+      await send(478, "", {
+        text: undefined,
+        voice: { file_id: "voice-478", file_unique_id: "unique-478", duration: 1 },
+        forward_origin: { type: "hidden_user", date: 500, sender_user_name: "Original A" },
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      await vi.waitFor(() => expect(replySpy).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+      expect(replySpy.mock.calls.map(([ctx]) => ctx.MessageSid)).toEqual(["477", "478"]);
     } finally {
       vi.useRealTimers();
       resolveMedia.mockRestore();

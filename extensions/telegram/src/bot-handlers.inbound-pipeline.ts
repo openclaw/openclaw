@@ -331,11 +331,12 @@ export function createTelegramInboundPipeline({
         handleMediaGroup({
           ...mediaInput,
           channelIngressResolvers: [gate.resolveChannelIngress],
+          precedingBatch:
+            normalizedMsg.media_group_id && debounceKey
+              ? inboundDebouncer.flushKey(debounceKey)
+              : undefined,
         })
       ) {
-        if (debounceKey) {
-          void inboundDebouncer.flushKey(debounceKey);
-        }
         return { kind: "buffered", buffer: "media-group" };
       }
 

@@ -186,10 +186,16 @@ export function createTelegramInboundBuffers({
       if (pending[0]?.debounceLane === "forward") {
         return forwarded;
       }
+      const spokenGroupForward =
+        forwarded &&
+        entry.msg.chat.type !== "private" &&
+        !getTelegramTextParts(entry.msg).text.trim() &&
+        resolveTelegramPrimaryMedia(entry.msg)?.kind === "audio";
       if (
-        forwarded
+        spokenGroupForward ||
+        (forwarded
           ? pending.some((item) => item.debounceLane === "default" && isNearLimit(item))
-          : pending.at(-1)?.debounceLane === "forward"
+          : pending.at(-1)?.debounceLane === "forward")
       ) {
         return false;
       }
