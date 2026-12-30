@@ -2,12 +2,9 @@ import type {
   SessionCatalog,
   SessionCatalogHost,
   SessionCatalogProfileRelation,
-  SessionCatalogSession,
-  SessionsCatalogListResult,
 } from "../../../packages/gateway-protocol/src/index.ts";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { buildCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
@@ -37,43 +34,11 @@ export function excludeSessionCatalogRows(
   }));
 }
 
-export function repeatedCatalogCursorError(): NonNullable<SessionCatalog["error"]> {
-  return { code: "PAGINATION_FAILED", message: t("chat.sidebar.catalogPaginationFailed") };
-}
-
-export function missingCatalogPageError(): NonNullable<SessionCatalog["error"]> {
-  return { code: "PAGINATION_FAILED", message: t("chat.sidebar.catalogPageMissingHost") };
-}
-
 export function sessionCatalogRequestError(error: unknown): NonNullable<SessionCatalog["error"]> {
   return {
     code: error instanceof GatewayRequestError ? error.gatewayCode : "UNAVAILABLE",
     message: formatUiError(error),
   };
-}
-
-function createCatalogPageAppender(first: readonly SessionCatalogSession[]) {
-  const sessions = first.slice();
-  const earlierIds = new Set<string>();
-  let indexedRows = 0;
-  return (page: readonly SessionCatalogSession[]) => {
-    for (; indexedRows < sessions.length; indexedRows += 1) {
-      earlierIds.add(sessions[indexedRows]!.threadId);
-    }
-    for (const session of page) {
-      if (!earlierIds.has(session.threadId)) {
-        sessions.push(session);
-      }
-    }
-    return sessions;
-  };
-}
-
-export function mergeCatalogSessionRows(
-  first: readonly SessionCatalogSession[],
-  second: readonly SessionCatalogSession[],
-): SessionCatalogSession[] {
-  return createCatalogPageAppender(first)(second);
 }
 
 export function sessionCatalogPageFailed(host: Pick<SessionCatalogHost, "error">): boolean {
@@ -161,83 +126,17 @@ export async function refetchExpandedSessionCatalogPages(params: {
           if (pageDepth === 0) {
             return host;
           }
-          let sessions = host.sessions;
-          let appendPage: ReturnType<typeof createCatalogPageAppender> | undefined;
-          let nextCursor = host.nextCursor;
-          let pageError = host.error;
-          const preserveOnError = (error: NonNullable<SessionCatalog["error"]>) =>
-            preserveExpandedCatalogHost(
-              { ...host, error },
-              previous ?? { ...host, sessions, nextCursor },
+          let pages;
+          try {
+            pages = await import("./app-sidebar-session-catalog-pages.ts");
+          } catch (error) {
+            return preserveExpandedCatalogHost(
+              { ...host, error: sessionCatalogRequestError(error) },
+              previous,
               catalog.requiresFreshList,
             );
-          const requestedCursors = new Set<string>();
-          for (let loadedPages = 0; loadedPages < pageDepth && nextCursor; loadedPages += 1) {
-            if (!params.canRequestPage()) {
-              return preserveExpandedCatalogHost(
-                catalog.requiresFreshList ? { ...host, pending: true } : host,
-                previous,
-                catalog.requiresFreshList,
-              );
-            }
-            requestedCursors.add(nextCursor);
-            let result: SessionsCatalogListResult;
-            try {
-              result = await params.client.request<SessionsCatalogListResult>(
-                "sessions.catalog.list",
-                {
-                  agentId: params.agentId,
-                  ...(params.profileRelation && catalog.capabilities.profileRelation
-                    ? { profileRelation: params.profileRelation }
-                    : {}),
-                  catalogId: catalog.id,
-                  hostIds: [host.hostId],
-                  cursors: { [host.hostId]: nextCursor },
-                },
-              );
-            } catch (error) {
-              return preserveOnError(sessionCatalogRequestError(error));
-            }
-            if (!params.isCurrent()) {
-              return previous ?? host;
-            }
-            const page = result.catalogs.find((candidate) => candidate.id === catalog.id);
-            const pageHost = page?.hosts.find((candidate) => candidate.hostId === host.hostId);
-            if (page && sessionCatalogPageFailed(page)) {
-              return preserveOnError(page.error!);
-            }
-            if (pageHost?.pending || (page?.pending && !pageHost)) {
-              return preserveExpandedCatalogHost(
-                pageHost ?? { ...host, pending: true },
-                previous ?? { ...host, sessions, nextCursor },
-                catalog.requiresFreshList,
-              );
-            }
-            if (!pageHost) {
-              return preserveOnError(missingCatalogPageError());
-            }
-            if (sessionCatalogPageFailed(pageHost)) {
-              return preserveExpandedCatalogHost(
-                { ...host, ...pageHost },
-                previous ?? host,
-                catalog.requiresFreshList,
-              );
-            }
-            appendPage ??= createCatalogPageAppender(host.sessions);
-            sessions = appendPage(pageHost.sessions);
-            nextCursor = pageHost.nextCursor;
-            pageError = pageHost.error ?? page?.error;
-            if (nextCursor && requestedCursors.has(nextCursor)) {
-              return preserveOnError(repeatedCatalogCursorError());
-            }
           }
-          const { nextCursor: _cursor, sessions: _sessions, error: _error, ...freshHost } = host;
-          return Object.assign(
-            freshHost,
-            { sessions },
-            nextCursor ? { nextCursor } : {},
-            pageError ? { error: pageError } : {},
-          );
+          return pages.replaySessionCatalogHost(params, catalog, host, previous, pageDepth);
         }),
       );
       return {

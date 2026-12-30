@@ -71,7 +71,7 @@ function freshHosts(
 async function mountTab(
   request: ReturnType<typeof createGatewayRequestMock>,
   selfUser?: ApplicationGatewaySnapshot["selfUser"],
-  rememberReader = false,
+  startup?: "remembered" | "pending",
 ) {
   const gateway = createGatewayHarness(createTestGatewayClient(request));
   gateway.publish({
@@ -84,16 +84,19 @@ async function mountTab(
       },
     } as ApplicationGatewaySnapshot["hello"],
   });
-  if (rememberReader) {
+  if (startup) {
     const recoveryScope = gateway.gateway.snapshot.client!.recoveryScope!;
     const hello = gateway.gateway.snapshot.hello!;
     gateway.publish({
       hello: {
         ...hello,
         auth: { ...hello.auth!, recoveryScope },
-        policy: { ...hello.policy, hasMultipleSessionSharingIdentities: true },
+        policy: { ...hello.policy, hasMultipleSessionSharingIdentities: startup === "remembered" },
       },
     });
+  }
+  if (startup === "remembered") {
+    const recoveryScope = gateway.gateway.snapshot.client!.recoveryScope!;
     const { gatewayUrl } = gateway.gateway.connection;
     const scope = gatewayCredentialScope(gatewayUrl);
     localStorage.setItem(
@@ -264,6 +267,136 @@ it.each([
     visibility.mockRestore();
   }
 });
+
+async function reconnectPendingViewer(
+  scope: "same" | "changed" | "missing" | "none" | "retired" | "client",
+) {
+  const page = createDeferred<ReturnType<typeof sharedPage>>();
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(sharedPage("initial", "first-cursor"))
+    .mockResolvedValueOnce(sharedPage("head", "more"))
+    .mockResolvedValueOnce(sharedPage("deep", "old-cursor"))
+    .mockResolvedValueOnce(sharedPage("current", "fresh-cursor"))
+    .mockReturnValueOnce(page.promise);
+  const { owner, gateway } = await mountTab(
+    request,
+    undefined,
+    scope === "none" ? undefined : "pending",
+  );
+  const hello = gateway.gateway.snapshot.hello!;
+  expect(gateway.gateway.snapshot.selfUser).toBeUndefined();
+  expectRows(owner, ["initial"]);
+  await owner.refreshSessionCatalogs();
+  expectRows(owner, ["head"]);
+  await owner.loadMoreSessionCatalog("beam");
+  expect(request.mock.calls[1]?.[1]).not.toHaveProperty("cursors");
+  expectRows(owner, ["head", "deep"]);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request.mock.calls[2]?.[1]).toMatchObject({ cursors: { "gateway:local": "more" } });
+  const depths = new Map(owner.sessionCatalogPageDepths);
+  expect(depths.size).toBe(1);
+  const progressId = (request.mock.calls[1]![1] as { progressId: string }).progressId;
+  expect(progressId).toBeTruthy();
+  gateway.publish({ phase: "reconnecting", hello: null });
+  owner.refreshPresentation();
+  expect(owner.sessionCatalogs).toEqual([]);
+  const stale = () =>
+    gateway.publishEvent("sessions.catalog.host", {
+      agentId: "main",
+      progressId,
+      catalog: sharedPage("stale").catalogs[0],
+    });
+  stale();
+  expect(owner.sessionCatalogs).toEqual([]);
+  expect(request).toHaveBeenCalledTimes(3);
+  if (scope === "retired") {
+    gateway.gateway.snapshot.client!.retireOfflineRecoveryScope();
+  }
+  const recoveryScope =
+    scope === "changed" ? "different" : scope === "missing" ? undefined : hello.auth?.recoveryScope;
+  gateway.publish({
+    phase: "connected",
+    ...(scope === "client" ? { client: createTestGatewayClient(request) } : {}),
+    hello: { ...hello, auth: { ...hello.auth!, recoveryScope } },
+  });
+  owner.refreshPresentation();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request.mock.calls[3]?.[1]).not.toHaveProperty("cursors");
+  stale();
+  return { owner, gateway, request, page, depths, stale };
+}
+
+it.each(["pending", "resolved"])(
+  "rebuilds only authorized Beam pages with users.self %s on same-scope reconnect",
+  async (phase) => {
+    const { owner, gateway, request, page, depths, stale } = await reconnectPendingViewer("same");
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(request.mock.calls[4]?.[1]).toMatchObject({
+      catalogId: "beam",
+      cursors: { "gateway:local": "fresh-cursor" },
+    });
+    expect(owner.sessionCatalogPageDepths).toEqual(depths);
+    expect(
+      owner.sessionCatalogs.flatMap((catalog) => catalog.hosts.flatMap((host) => host.sessions)),
+    ).toEqual([]);
+    const self = createDeferred<ApplicationGatewaySnapshot["selfUser"]>();
+    const identified = self.promise.then((selfUser) => gateway.publish({ selfUser }));
+    const identify = async () => {
+      self.resolve({ id: "reader", name: "Reader" });
+      await identified;
+      owner.refreshPresentation();
+    };
+    if (phase === "resolved") {
+      await identify();
+    }
+    page.resolve(sharedPage("current-deep"));
+    await vi.advanceTimersByTimeAsync(0);
+    expectRows(owner, ["current", "current-deep"]);
+    if (phase === "pending") {
+      await identify();
+    }
+    stale();
+    await vi.advanceTimersByTimeAsync(0);
+    expectRows(owner, ["current", "current-deep"]);
+    expect(owner.sessionCatalogPageDepths).toEqual(depths);
+    expect(request).toHaveBeenCalledTimes(5);
+  },
+);
+
+it.each(["changed", "missing", "none", "retired", "client"] as const)(
+  "does not replay Beam depth with recovery scope %s",
+  async (scope) => {
+    const { owner, request } = await reconnectPendingViewer(scope);
+    expect(owner.sessionCatalogPageDepths.size).toBe(0);
+    expectRows(owner, ["current"]);
+    expect(request).toHaveBeenCalledTimes(4);
+  },
+);
+
+it.each(["replacement", "removal"])(
+  "retires pending Beam replay on confirmed viewer %s",
+  async (change) => {
+    const { owner, gateway, request, page, stale } = await reconnectPendingViewer("same");
+    expect(request).toHaveBeenCalledTimes(5);
+    if (change === "replacement") {
+      gateway.publish({ selfUser: { id: "reader", name: "Reader" } });
+      expect(owner.sessionCatalogPageDepths.size).toBe(1);
+      gateway.publish({ selfUser: { id: "next", name: "Next" } });
+    } else {
+      gateway.publish({ selfUser: null });
+    }
+    expect(owner.sessionCatalogPageDepths.size).toBe(0);
+    expect(owner.sessionCatalogs).toEqual([]);
+    request.mockResolvedValueOnce(sharedPage("replacement", "new-cursor"));
+    owner.refreshPresentation();
+    page.resolve(sharedPage("late"));
+    stale();
+    await vi.advanceTimersByTimeAsync(0);
+    expectRows(owner, ["replacement"]);
+    expect(request).toHaveBeenCalledTimes(6);
+    expect(request.mock.calls[5]?.[1]).not.toHaveProperty("cursors");
+  },
+);
 
 it("withdraws fresh rows and rejects a superseded refresh and its progressive publication", async () => {
   const oldRead = createDeferred<ReturnType<typeof fresh>>();
@@ -672,7 +805,7 @@ async function mountRememberedViewer() {
     .mockResolvedValueOnce(rememberedPage("deep", "last"))
     .mockResolvedValueOnce(rememberedPage("current", "next"))
     .mockReturnValueOnce(pending.promise);
-  const { owner, gateway, sidebar } = await mountTab(request, undefined, true);
+  const { owner, gateway, sidebar } = await mountTab(request, undefined, "remembered");
   const self = createDeferred<ApplicationGatewaySnapshot["selfUser"]>();
   const identified = self.promise.then((selfUser) => gateway.publish({ selfUser }));
   owner.refreshPresentation();

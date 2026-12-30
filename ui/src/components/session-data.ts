@@ -171,6 +171,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   readonly sessionCatalogLive = new SessionCatalogLiveState();
   sessionScopeGeneration = 0;
   private catalogViewer?: {
+    recoveryScope: string | undefined;
     presentation: number;
     profile: string | null | undefined;
     account: string | null | undefined;
@@ -507,7 +508,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     if (gateway.snapshot.phase === "connected") {
       const previous = this.catalogViewer;
       const { key } = gatewayPresentationScope(gateway);
-      const profile = gateway.snapshot.hello?.auth?.profileActivityViewerId;
+      const { client, hello } = gateway.snapshot;
+      const recoveryScope = client?.offlineRecoveryRetired ? undefined : hello?.auth?.recoveryScope;
+      const profile = hello?.auth?.profileActivityViewerId;
       const retainedAbsence =
         previous?.account === null &&
         previous.presentation === key &&
@@ -520,9 +523,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       const firstHydration = previous?.account === undefined && typeof account === "string";
       viewerChanged =
         previous?.presentation !== key ||
+        previous.recoveryScope !== recoveryScope ||
         previous.profile !== profile ||
         (previous.account !== account && !firstHydration);
-      this.catalogViewer = { presentation: key, profile, account };
+      this.catalogViewer = { recoveryScope, presentation: key, profile, account };
     }
     const relationKey =
       gateway.snapshot.phase === "connected"
@@ -711,8 +715,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
           if (!catalog.shareRoute) {
             return true;
           }
-          for (const host of catalog.hosts) {
-            this.sessionCatalogPageDepths.delete(sessionCatalogHostKey(catalog.id, host.hostId));
+          if (!this.catalogViewer?.recoveryScope) {
+            for (const host of catalog.hosts) {
+              this.sessionCatalogPageDepths.delete(sessionCatalogHostKey(catalog.id, host.hostId));
+            }
           }
           return false;
         });
