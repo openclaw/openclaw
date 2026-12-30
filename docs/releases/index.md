@@ -14,6 +14,18 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.23" href="/releases/2026.12.23">
+    More reliable follow-up messages, chat recovery, plugin updates, and model switching.
+  </Card>
+  <Card title="v2026.12.22" href="/releases/2026.12.22">
+    More reliable chat recovery, message delivery, scheduled jobs, and Gateway updates.
+  </Card>
+  <Card title="v2026.12.21" href="/releases/2026.12.21">
+    Let your agent repair failing automation checks, organize chats with drag and drop, and manage other computers over SSH.
+  </Card>
+  <Card title="v2026.12.20" href="/releases/2026.12.20">
+    More reliable chat recovery, Telegram attachments, updates, and memory search.
+  </Card>
   <Card title="v2026.12.19" href="/releases/2026.12.19">
     More reliable setup and updates, fixes for missing replies, and more model choices for chat.
   </Card>

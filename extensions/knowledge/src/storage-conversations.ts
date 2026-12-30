@@ -58,7 +58,12 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
       const lines = note.body.split("\n");
       const byKey = new Map<string, number[]>();
       for (const [index, line] of lines.entries()) {
-        const keys = new Set([line.split("\t", 1)[0]!, ...checkpointTokens(line)]);
+        const firstColumn = line.split("\t", 1)[0]!;
+        const keys = new Set([
+          firstColumn,
+          ...(firstColumn.startsWith("partial:") ? [firstColumn.slice("partial:".length)] : []),
+          ...checkpointTokens(line),
+        ]);
         for (const key of keys) {
           if (!key) {
             continue;
@@ -90,7 +95,17 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
               )
             : positions,
         );
-        if (cursor && (!match || cursor.through > match.cursor.through)) {
+        if (
+          cursor &&
+          (!match ||
+            cursor.through > match.cursor.through ||
+            (cursor.through === match.cursor.through &&
+              cursor.partialBefore === undefined &&
+              match.cursor.partialBefore !== undefined &&
+              !(
+                cursor.coveredFrom !== undefined && match.cursor.partialBefore < cursor.coveredFrom
+              )))
+        ) {
           match = { page, cursor };
         }
       }
@@ -103,7 +118,13 @@ type ConversationCursor = {
   through: number;
   listedAt?: number;
   requestId?: string;
+  truncatedCount?: number;
+  partialBefore?: number;
+  resumeAfter?: number;
+  coveredFrom?: number;
   rows: number[];
+  completedRows?: number[];
+  partialRows?: number[];
 };
 const checkpointStamp =
   /\b(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}| UTC)|\d{13})\b/giu;
@@ -113,7 +134,8 @@ function checkpointCursor(
   key: string,
   positions: number[],
 ): ConversationCursor | undefined {
-  let cursor: ConversationCursor | undefined;
+  let completed: ConversationCursor | undefined;
+  let partial: ConversationCursor | undefined;
   let mentioned = false;
   const ambiguous = () =>
     new Error(
@@ -126,17 +148,72 @@ function checkpointCursor(
     if (!line.includes(key)) {
       continue;
     }
-    const [column, stamp, activity, receiptId] = line.split("\t");
+    const [column, stamp, third, fourth, fifth] = line.split("\t");
     const tabTime = Date.parse(stamp ?? "");
+    if (column === `partial:${key}` && Number.isFinite(tabTime)) {
+      const partialBefore =
+        third && Number.isSafeInteger(Number(third)) ? Number(third) : undefined;
+      if (partialBefore === undefined || partialBefore < 0) {
+        continue;
+      }
+      const resumeMatch = /^resume:(\d+)$/u.exec(fifth ?? "");
+      const resumeAfter = resumeMatch ? Number(resumeMatch[1]) : undefined;
+      const entry: ConversationCursor = {
+        through: tabTime,
+        rows: [index],
+        partialRows: [index],
+        partialBefore,
+        ...(fourth && Check(requestIdSchema, fourth) ? { requestId: fourth } : {}),
+        ...(resumeAfter !== undefined && Number.isSafeInteger(resumeAfter) ? { resumeAfter } : {}),
+      };
+      if (
+        !partial ||
+        entry.through > partial.through ||
+        (entry.through === partial.through && entry.partialBefore! < partial.partialBefore!)
+      ) {
+        partial = partial
+          ? {
+              ...entry,
+              rows: [...partial.rows, index],
+              partialRows: [...(partial.partialRows ?? partial.rows), index],
+            }
+          : entry;
+      } else {
+        partial = {
+          ...partial,
+          rows: [...partial.rows, index],
+          partialRows: [...(partial.partialRows ?? partial.rows), index],
+        };
+      }
+      continue;
+    }
     let entry: ConversationCursor;
     if (column === key && Number.isFinite(tabTime)) {
+      const metaTokens = (fifth ?? "").split(/\s+/u).filter(Boolean);
+      let parsedTruncated: number | undefined;
+      let coveredFrom: number | undefined;
+      for (const token of metaTokens) {
+        const truncatedMatch = /^truncated=(\d+)$/u.exec(token);
+        if (truncatedMatch) {
+          parsedTruncated = Number(truncatedMatch[1]);
+        }
+        const sinceMatch = /^since:(\d+)$/u.exec(token);
+        if (sinceMatch) {
+          coveredFrom = Number(sinceMatch[1]);
+        }
+      }
       entry = {
         through: tabTime,
         rows: [index],
-        ...(activity && Number.isSafeInteger(Number(activity))
-          ? { listedAt: Number(activity) }
+        completedRows: [index],
+        ...(third && Number.isSafeInteger(Number(third)) ? { listedAt: Number(third) } : {}),
+        ...(fourth && Check(requestIdSchema, fourth) ? { requestId: fourth } : {}),
+        ...(parsedTruncated !== undefined &&
+        Number.isSafeInteger(parsedTruncated) &&
+        parsedTruncated > 0
+          ? { truncatedCount: parsedTruncated }
           : {}),
-        ...(receiptId && Check(requestIdSchema, receiptId) ? { requestId: receiptId } : {}),
+        ...(coveredFrom !== undefined && Number.isSafeInteger(coveredFrom) ? { coveredFrom } : {}),
       };
     } else {
       const tokens = checkpointTokens(line);
@@ -179,22 +256,52 @@ function checkpointCursor(
       if (stamps.size !== 1 || through === undefined || !Number.isFinite(through)) {
         throw ambiguous();
       }
-      entry = { through, rows };
+      entry = { through, rows, completedRows: rows };
     }
-    if (cursor && cursor.through !== entry.through) {
+    if (completed && completed.through !== entry.through) {
       throw ambiguous();
     }
-    if (cursor) {
-      const rows = [...cursor.rows, ...entry.rows];
-      cursor = { ...(entry.requestId ? entry : cursor), rows };
+    if (completed) {
+      const rows = [...completed.rows, ...entry.rows];
+      completed = {
+        ...(entry.requestId ? entry : completed),
+        rows,
+        completedRows: rows,
+      };
     } else {
-      cursor = entry;
+      completed = entry;
     }
   }
-  if (!cursor && mentioned) {
+  if (!completed && !partial && mentioned) {
     throw ambiguous();
   }
-  return cursor;
+  if (completed && partial) {
+    const rows = [...completed.rows, ...partial.rows].toSorted((a, b) => a - b);
+    const partialWidensCompleted =
+      completed.coveredFrom !== undefined && partial.partialBefore! < completed.coveredFrom;
+    if (completed.through >= partial.through && !partialWidensCompleted) {
+      return {
+        ...completed,
+        rows,
+        completedRows: completed.rows,
+        partialRows: partial.rows,
+      };
+    }
+    return {
+      ...partial,
+      ...(partial.resumeAfter === undefined && !partialWidensCompleted
+        ? { resumeAfter: completed.through }
+        : {}),
+      ...(completed.coveredFrom !== undefined ? { coveredFrom: completed.coveredFrom } : {}),
+      ...(completed.through === partial.through && completed.truncatedCount !== undefined
+        ? { truncatedCount: completed.truncatedCount }
+        : {}),
+      rows,
+      completedRows: completed.rows,
+      partialRows: partial.rows,
+    };
+  }
+  return partial ?? completed;
 }
 
 function publishedWindow(
@@ -202,6 +309,8 @@ function publishedWindow(
   agentId: string,
   sessionKey: string,
   through: number,
+  partialBefore?: number,
+  coveredFrom?: number,
 ) {
   if (row?.state !== "published") {
     return false;
@@ -210,22 +319,34 @@ function publishedWindow(
   return (
     plan.agentId === agentId &&
     plan.conversationWindow?.sessionKey === sessionKey &&
-    plan.conversationWindow.through === through
+    plan.conversationWindow.through === through &&
+    plan.conversationWindow.partialBefore === partialBefore &&
+    plan.conversationWindow.coveredFrom === coveredFrom
   );
 }
 
 export class StorageConversations extends StorageIngestion {
   async planConversations(
-    input: ConversationPlanInput | import("typebox").Static<typeof ConversationInventory>,
+    input:
+      | (ConversationPlanInput & { requiredAfter?: number })
+      | import("typebox").Static<typeof ConversationInventory>,
     access: VaultAccess,
   ) {
     const scheduled = "batchLimit" in input;
+    const requiredAfter =
+      typeof input.requiredAfter === "number" && Number.isSafeInteger(input.requiredAfter)
+        ? input.requiredAfter
+        : undefined;
+    const planPayload = scheduled ? input : { sources: input.sources };
     if (
-      !(scheduled ? Check(ConversationInventory, input) : Check(ConversationPlanInput, input)) ||
+      !(scheduled
+        ? Check(ConversationInventory, planPayload)
+        : Check(ConversationPlanInput, planPayload)) ||
       access.scope.visibility !== "private"
     ) {
       throw new Error("Expected scoped conversation candidates and a private checkpoint.");
     }
+    this.assertReadable();
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       const withdrawn = this.store.withDatabase((db) =>
@@ -245,8 +366,13 @@ export class StorageConversations extends StorageIngestion {
           throw new Error("A selected source belongs to another agent.");
         }
         const cursor = parts.locate(sessionKey)?.cursor;
+        const scopeCovered =
+          cursor?.coveredFrom === undefined ||
+          (requiredAfter !== undefined && requiredAfter >= cursor.coveredFrom);
         if (
           cursor &&
+          cursor.partialBefore === undefined &&
+          scopeCovered &&
           (cursor.listedAt === undefined
             ? cursor.through >= updatedAt
             : cursor.listedAt === updatedAt)
@@ -267,8 +393,10 @@ export class StorageConversations extends StorageIngestion {
           }
           pending.push(sessionKey);
           if (cursor) {
-            const { requestId, through } = cursor;
+            const { requestId, through, partialBefore, resumeAfter, coveredFrom } = cursor;
             const recoverBoundary =
+              partialBefore === undefined &&
+              scopeCovered &&
               requestId &&
               this.store.withDatabase((db) =>
                 publishedWindow(
@@ -276,12 +404,17 @@ export class StorageConversations extends StorageIngestion {
                   access.agentId,
                   sessionKey,
                   through,
+                  undefined,
+                  coveredFrom,
                 ),
               );
             previousCursors.push({
               sessionKey,
               through,
               ...(recoverBoundary ? { recoverBoundary: true } : {}),
+              ...(partialBefore !== undefined ? { partialBefore } : {}),
+              ...(resumeAfter !== undefined ? { resumeAfter } : {}),
+              ...(coveredFrom !== undefined ? { coveredFrom } : {}),
             });
           }
         }
@@ -297,12 +430,27 @@ export class StorageConversations extends StorageIngestion {
     access: VaultAccess,
     listedAt?: number,
     recoverOnly = false,
+    truncatedCount?: number,
+    partialBefore?: number,
+    coveredFrom?: number,
   ): Promise<Receipt & { alreadyPublished?: true; checkpointReceipt?: Receipt }> {
+    const isPartial = input.partial === true;
     if (
       !Check(FinishConversationInput, input) ||
       access.scope.visibility !== "private" ||
       (input.sessionKey.startsWith("agent:") &&
         !input.sessionKey.startsWith(`agent:${access.agentId}:`)) ||
+      (isPartial &&
+        (partialBefore === undefined ||
+          !Number.isSafeInteger(partialBefore) ||
+          partialBefore < 0 ||
+          partialBefore > input.through)) ||
+      (!isPartial && partialBefore !== undefined) ||
+      (coveredFrom !== undefined &&
+        (isPartial ||
+          !Number.isSafeInteger(coveredFrom) ||
+          coveredFrom < 0 ||
+          coveredFrom > input.through)) ||
       input.lessons.some(
         (lesson) =>
           !lesson.text.trim() ||
@@ -321,6 +469,11 @@ export class StorageConversations extends StorageIngestion {
       access.agentId,
       input.sessionKey,
       input.through,
+      ...(partialBefore !== undefined
+        ? ["partial", partialBefore]
+        : coveredFrom !== undefined
+          ? ["since", coveredFrom]
+          : []),
     ]);
     const hex = digest(source);
     const requestId = [
@@ -330,17 +483,37 @@ export class StorageConversations extends StorageIngestion {
       "a" + hex.slice(17, 20),
       hex.slice(20, 32),
     ].join("-");
-    const intent = digest(canonical({ operation: "finishConversation", input }));
+    const normalizedInput =
+      input.partial === false
+        ? { sessionKey: input.sessionKey, through: input.through, lessons: input.lessons }
+        : input;
+    const intent = digest(
+      canonical({
+        operation: "finishConversation",
+        input: normalizedInput,
+        ...(partialBefore !== undefined ? { partialBefore } : {}),
+        ...(coveredFrom !== undefined ? { coveredFrom } : {}),
+      }),
+    );
     await this.initialize(access);
     const prior = this.store.withDatabase((db) => this.row(db, scope, requestId));
     let published: (Receipt & { alreadyPublished: true }) | undefined;
-    if (publishedWindow(prior, access.agentId, input.sessionKey, input.through)) {
+    if (
+      publishedWindow(
+        prior,
+        access.agentId,
+        input.sessionKey,
+        input.through,
+        partialBefore,
+        coveredFrom,
+      )
+    ) {
       const original = this.mutation(access, requestId).receipt;
       if (original?.state === "published") {
         published = { ...original, alreadyPublished: true };
       }
     }
-    if (published && (recoverOnly || listedAt === undefined)) {
+    if (published && (recoverOnly || listedAt === undefined || isPartial)) {
       return published;
     }
     if (recoverOnly) {
@@ -352,6 +525,7 @@ export class StorageConversations extends StorageIngestion {
     }
     const when = new Date(input.through).toISOString();
     const attribution = input.sessionKey + " through " + when;
+    this.assertReadable();
     const { parts, excerpts, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
@@ -394,31 +568,98 @@ export class StorageConversations extends StorageIngestion {
     let checkpoint = (match?.page ?? parts.last)?.note;
     const previous = checkpoint?.body ?? "";
     const lines = previous.split("\n");
+    const partialWidensCompleted =
+      cursor?.coveredFrom !== undefined &&
+      partialBefore !== undefined &&
+      partialBefore < cursor.coveredFrom;
+    const widensCoverage =
+      cursor?.coveredFrom !== undefined &&
+      (partialBefore !== undefined
+        ? partialWidensCompleted
+        : coveredFrom === undefined || coveredFrom < cursor.coveredFrom);
     if (
       published &&
       cursor &&
+      cursor.partialBefore === undefined &&
+      !widensCoverage &&
       (cursor.through > input.through ||
         (cursor.through === input.through &&
           (cursor.requestId !== requestId || cursor.listedAt === listedAt)))
     ) {
       return published;
     }
-    if (!published && cursor?.through === input.through) {
-      throw new Error("No published receipt is available for this covered window.");
+    if (cursor && cursor.partialBefore !== undefined) {
+      if (cursor.through > input.through) {
+        throw new Error("The checkpoint already covers a newer source window.");
+      }
+      if (partialBefore !== undefined && partialBefore >= cursor.partialBefore) {
+        throw new Error("The checkpoint already covers this partial source window.");
+      }
+    } else {
+      if (!published && !widensCoverage && cursor?.through === input.through) {
+        throw new Error("No published receipt is available for this covered window.");
+      }
+      if (cursor && cursor.through > input.through) {
+        throw new Error("The checkpoint already covers a newer source window.");
+      }
     }
-    if (cursor && cursor.through > input.through) {
-      throw new Error("The checkpoint already covers a newer source window.");
-    }
-    const row = [input.sessionKey, when, listedAt ?? "", requestId].join("\t");
-    if (cursor) {
+    const effectiveTruncatedCount =
+      truncatedCount ?? (cursor?.through === input.through ? cursor.truncatedCount : undefined);
+    const truncatedNote =
+      typeof effectiveTruncatedCount === "number" &&
+      Number.isSafeInteger(effectiveTruncatedCount) &&
+      effectiveTruncatedCount > 0
+        ? `truncated=${effectiveTruncatedCount}`
+        : undefined;
+    const completedMeta = [
+      ...(coveredFrom !== undefined ? [`since:${coveredFrom}`] : []),
+      ...(truncatedNote ? [truncatedNote] : []),
+    ];
+    const resumeAfter =
+      partialBefore === undefined
+        ? undefined
+        : partialWidensCompleted
+          ? undefined
+          : cursor?.partialBefore !== undefined
+            ? cursor.resumeAfter
+            : cursor?.through;
+    const row =
+      partialBefore !== undefined
+        ? [
+            `partial:${input.sessionKey}`,
+            when,
+            String(partialBefore),
+            requestId,
+            ...(resumeAfter !== undefined ? [`resume:${resumeAfter}`] : []),
+          ].join("\t")
+        : [
+            input.sessionKey,
+            when,
+            listedAt ?? "",
+            requestId,
+            ...(completedMeta.length ? [completedMeta.join(" ")] : []),
+          ].join("\t");
+    let body: string;
+    if (partialBefore !== undefined) {
+      const replaceRows = cursor?.partialRows ?? [];
+      if (replaceRows.length > 0) {
+        for (const index of replaceRows.slice(1).toReversed()) {
+          lines.splice(index, 1);
+        }
+        lines[replaceRows[0]!] = row;
+        body = lines.join("\n");
+      } else {
+        body = previous + (previous && !previous.endsWith("\n") ? "\n" : "") + row + "\n";
+      }
+    } else if (cursor) {
       for (const index of cursor.rows.slice(1).toReversed()) {
         lines.splice(index, 1);
       }
       lines[cursor.rows[0]!] = row;
+      body = lines.join("\n");
+    } else {
+      body = previous + (previous && !previous.endsWith("\n") ? "\n" : "") + row + "\n";
     }
-    let body = cursor
-      ? lines.join("\n")
-      : previous + (previous && !previous.endsWith("\n") ? "\n" : "") + row + "\n";
     let title = checkpoint?.title ?? conversationCheckpointTitle;
     if (body.length > 10_000 && body.length > previous.length) {
       const last = parts.last;
@@ -507,7 +748,15 @@ export class StorageConversations extends StorageIngestion {
       },
       access,
       "agent",
-      { intent, conversationWindow: { sessionKey: input.sessionKey, through: input.through } },
+      {
+        intent,
+        conversationWindow: {
+          sessionKey: input.sessionKey,
+          through: input.through,
+          ...(partialBefore !== undefined ? { partialBefore } : {}),
+          ...(coveredFrom !== undefined ? { coveredFrom } : {}),
+        },
+      },
     );
   }
 }

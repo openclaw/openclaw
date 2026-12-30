@@ -38,7 +38,7 @@ To opt out, set this on the node machine:
 ```
 
 `update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` also turn node updates off.
-Opting out only stops future updates; to leave a newer version the node already installed, run `openclaw update` on that machine and restart the node. If the update says that the node keeps its newer version, run the command it prints. Use this only for nodes that start from the `openclaw` installation you update. Nodes installed or started with `npx` have their own copy.
+Opting out only stops future updates; to leave a newer version the node already installed, run `openclaw update` on that machine and restart the node. If the update says that the node keeps its newer version, run the command it prints. Use this only for nodes that start from the `openclaw` installation you update. For `npx`, see [Update a node by hand](#update-a-node-by-hand).
 `update.auto.enabled` controls only the Gateway.
 
 ### Update a node now
@@ -68,7 +68,7 @@ can differ.
 
 ### Update a node by hand
 
-Run these on the node machine, with the same profile and state directory (`OPENCLAW_STATE_DIR`) as the node.
+Run these on the node machine, with the same profile, `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`, and `OPENCLAW_CONFIG_PATH` as the node.
 
 **Service, with `openclaw` installed.** Run the last command even if the update fails, because the node stays offline until you do:
 
@@ -78,13 +78,28 @@ openclaw update
 openclaw node start
 ```
 
-**Service added with `npx`.** It has its own copy of OpenClaw, which `openclaw update` does not change. Use `beta` or an exact version instead of `latest` if needed:
+If `openclaw update` says that a newer OpenClaw release wrote the database, follow [these steps](/reference/database-schemas/integrity-and-recovery#the-gateway-refuses-to-start-with-a-newer-schema-version-error) instead, for a service or a node in a terminal.
+
+**Service added with `npx`.** A node can share the Gateway's copy of OpenClaw in the same profile and state directory. If the installer says they share a copy, it stops before replacing it.
+
+To update both, update the Gateway first. Then run the node command below with the same version.
+
+- If a Linux system service runs the Gateway, ask its administrator to update or repair the existing installation and restart the service. Skip `gateway install --force`, which installs a user service.
+- Otherwise, for a Gateway installed with `npx`, run `npx -y openclaw@latest gateway install --force`. This restarts the Gateway.
+
+To keep the Gateway on its current version, use that exact version instead of `latest` for the node. If the shared copy needs repair, follow the steps above at that version, then retry the node command.
+
+For a node with its own copy, run only the node command. You can replace `latest` with `beta` or an exact version.
 
 ```bash
 npx -y openclaw@latest node install --force
 ```
 
-Pairing, the Gateway address, the name, and session hosting are kept. If you installed the service with `--auth-from-env`, set the same credentials in the environment and add that flag again.
+Pairing, the Gateway address, the name, session hosting, saved Cloudflare Access credentials, the `NODE_EXTRA_CA_CERTS` file path, and the `NODE_USE_SYSTEM_CA` setting are kept. To use another CA file or change the system CA setting, set that variable when you run the command. If you installed the service with `--auth-from-env`, set the same credentials in the environment and add that flag again.
+
+On Linux, the node keeps a proxy you set in the shell with `OPENCLAW_PROXY_URL`. If an older installation uses a different proxy from the one in `.env` or `gateway.env`, set the one you want in the shell on the first reinstall. On macOS and Windows, the service uses the current environment each time you reinstall.
+
+To stop using the [proxy](/security/network-proxy), first remove `proxy.proxyUrl` from config and `OPENCLAW_PROXY_URL` from the state directory's `.env` if present. If you use the default state directory, also remove `OPENCLAW_PROXY_URL` from `~/.config/openclaw/gateway.env` if present. Then clear the service's saved value with `OPENCLAW_PROXY_URL= npx -y openclaw@latest node install --force`.
 
 **Node in a terminal.** Stop it there, run `openclaw update`, then run `openclaw node run`. Repeat other options such as `--session-host`, but leave out pairing codes and join links: the pairing is saved. If you started it with `npx`, skip `openclaw update` and run `npx -y openclaw@latest node run`.
 

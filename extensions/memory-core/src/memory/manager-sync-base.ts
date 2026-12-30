@@ -118,6 +118,7 @@ type MemoryFullReindexRetryBackoff = {
 };
 
 const VECTOR_LOAD_TIMEOUT_MS = 30_000;
+const GATEWAY_STOP_SYNC_GRACE_MS = 3_000;
 const FULL_REINDEX_RETRY_INITIAL_DELAY_MS = 30_000;
 const FULL_REINDEX_RETRY_MAX_DELAY_MS = 30 * 60_000;
 const log = createSubsystemLogger("memory");
@@ -128,7 +129,13 @@ const reindexDatabase = new AsyncLocalStorage<{
 }>();
 
 export abstract class MemoryManagerSyncBase {
-  constructor(protected readonly cliSignal?: AbortSignal) {}
+  private readonly stopController = new AbortController();
+  protected readonly cliSignal?: AbortSignal;
+
+  constructor(cliSignal?: AbortSignal) {
+    const stopSignal = this.stopController.signal;
+    this.cliSignal = cliSignal ? AbortSignal.any([cliSignal, stopSignal]) : stopSignal;
+  }
 
   protected abstract publishedDatabase: MemoryIndexDatabase;
   protected closed = false;
@@ -233,6 +240,25 @@ export abstract class MemoryManagerSyncBase {
   protected beginClosing(): void {
     this.closing = true;
     this.backgroundEmbeddingController?.abort(new Error("Memory index manager is closing"));
+  }
+
+  protected stopSyncWithGateway(gatewaySignal?: AbortSignal): () => void {
+    let timer: NodeJS.Timeout | undefined;
+    const startGrace = () => {
+      timer = setTimeout(
+        () => this.stopController.abort(new Error("Gateway is stopping; retry after it restarts")),
+        GATEWAY_STOP_SYNC_GRACE_MS,
+      );
+    };
+    if (gatewaySignal?.aborted) {
+      startGrace();
+    } else {
+      gatewaySignal?.addEventListener("abort", startGrace, { once: true });
+    }
+    return () => {
+      gatewaySignal?.removeEventListener("abort", startGrace);
+      clearTimeout(timer);
+    };
   }
 
   protected joinIndexSync(sync: Promise<void>, background = false): Promise<void> {
@@ -524,6 +550,7 @@ export abstract class MemoryManagerSyncBase {
     providerKeyKnown?: boolean;
     vectorReady?: boolean;
     hasIndexedChunks?: boolean;
+    hasIndexedSessions?: boolean;
   }): MemoryIndexIdentityState {
     const hasProviderOverride = params.provider !== undefined;
     const configuredIndexIdentity =
@@ -577,12 +604,13 @@ export abstract class MemoryManagerSyncBase {
         : undefined,
       documentPrefix: this.settings.inputFormat?.document,
       providerKeyKnown: configuredKey !== undefined || params.providerKeyKnown,
-      configuredSources: resolveConfiguredSourcesForMeta(this.sources),
+      configuredSources: resolveConfiguredSourcesForMeta(this.settings.sources),
       configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
       chunkTokens: this.settings.chunking.tokens,
       chunkOverlap: this.settings.chunking.overlap,
       vectorReady,
       hasIndexedChunks: params.hasIndexedChunks ?? this.database.facts.hasIndexedChunks,
+      hasIndexedSessions: params.hasIndexedSessions ?? this.database.facts.hasIndexedSessions,
       ftsTokenizer: this.settings.store.fts.tokenizer,
     });
   }
@@ -710,8 +738,9 @@ export abstract class MemoryManagerSyncBase {
     alias?: string,
     sourcesOverride?: MemorySource[],
     excludedSessionPaths?: readonly string[],
+    excludedMemoryPaths?: readonly string[],
   ): MemorySourceFilter {
     const sources = sourcesOverride ?? Array.from(this.sources);
-    return buildMemorySourceFilter(alias, sources, excludedSessionPaths);
+    return buildMemorySourceFilter(alias, sources, excludedSessionPaths, excludedMemoryPaths);
   }
 }

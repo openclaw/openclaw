@@ -107,7 +107,7 @@ export function MobileHeaderPanelControls(props: {
         onClick={(event) => props.onOpenPanels?.(event.currentTarget)}
       >
         <span class="mobile-header__glyph" aria-hidden="true">
-          <Icon name={props.panelsOpen ? "panelBottomOpen" : "panelBottomClose"} />
+          <Icon name="sessionPanels" />
         </span>
       </button>
     </>

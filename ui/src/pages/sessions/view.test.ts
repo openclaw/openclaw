@@ -861,3 +861,15 @@ describe("sessions view at phone width", () => {
     expect(text("#sessions-filter-popover .oc-sheet__title")).toBe("Filters");
   });
 });
+
+it("keeps the age of an idle session current without a list refresh", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  onTestFinished(() => void vi.useRealTimers());
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  renderView(createRow("quiet", { updatedAt: Date.now() - 2 * 60_000 }));
+  const age = query(".session-row__time");
+  expect(age?.textContent).toBe("2m");
+
+  await vi.advanceTimersByTimeAsync(6 * 60_000);
+  expect(age?.textContent).toBe("8m");
+});

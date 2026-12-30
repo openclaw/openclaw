@@ -3,7 +3,18 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveProviderErrorRetrySeconds } from "../internal/retry-after.js";
-import { projectDiagnosticValue, redactDiagnosticText } from "./credential-redaction.js";
+import {
+  isRedactedDiagnosticJson,
+  projectDiagnosticValue,
+  redactDiagnosticText,
+} from "./credential-redaction.js";
+import {
+  apiErrorInfo,
+  captureApiRejection,
+  rejectionStatus,
+  replayedProviderFailure,
+  rememberProviderFailure,
+} from "./provider-failure.js";
 
 const MAX_ERROR_BODY_LENGTH = 4000;
 
@@ -113,7 +124,7 @@ function stringifyField(value: unknown, maxLength?: number): string | undefined 
   return maxLength === undefined ? text : truncateField(text, maxLength);
 }
 
-function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderErrorProjection {
+function buildProjection(snapshot: unknown, signal?: AbortSignal) {
   const error = asOptionalRecord(snapshot);
   const response = asOptionalRecord(error?.response);
   const nestedError =
@@ -141,6 +152,9 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
   if (status !== undefined && originalMessage && !originalMessage.startsWith(String(status))) {
     errorMessage = `${status}: ${errorMessage}`;
   }
+  // The SDK message identifies the failing request. A routing note appended
+  // for display must neither break that match nor supply a retry offer.
+  const providerMessage = errorMessage;
   const metadata = asOptionalRecord(nestedError?.metadata);
   const rawMetadata = stringifyField(metadata?.raw, MAX_ERROR_BODY_LENGTH);
   if (rawMetadata && !errorMessage.includes(rawMetadata)) {
@@ -188,31 +202,77 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
     readProviderErrorField(error, "errorType") ??
     readProviderErrorField(error, "type") ??
     readProviderErrorField(nestedError, "type");
-  return {
+  const projection: ProviderErrorProjection = {
     stopReason: signal?.aborted ? "aborted" : "error",
     errorMessage: stringifyField(errorMessage, 4096) ?? "Unknown provider error",
     ...(errorCode ? { errorCode: truncateUtf16Safe(errorCode, 256) } : {}),
     ...(errorType ? { errorType: truncateUtf16Safe(errorType, 256) } : {}),
     ...(body ? { errorBody: truncateField(body, 500) } : {}),
   };
+  // The redacted object still has the selected status even when the JSON
+  // formatter has to omit the entire body. Never keep the SDK response.
+  const diagnostic = asOptionalRecord(bodyValue) ?? body;
+  const failure = captureApiRejection(providerMessage, {
+    status: rejectionStatus(error),
+    error: diagnostic === nestedError ? undefined : nestedError,
+    errorBody: diagnostic,
+    errorCode,
+    errorType,
+    param: error?.param,
+    message: providerMessage,
+  });
+  if (isRedactedDiagnosticJson(diagnostic)) {
+    // Without the original details a wrapper alone cannot confirm rejection.
+    failure.rejection = { message: "" };
+  } else if (
+    isRedactedDiagnosticJson(originalMessage) &&
+    nestedError &&
+    diagnostic === nestedError &&
+    !nestedError.message &&
+    Array.isArray(nestedError.attempts)
+  ) {
+    // The SDK's JSON display exceeded the text limit. The matching
+    // redacted object still identifies its final attempt.
+    const info = apiErrorInfo(nestedError, undefined, "rejection");
+    failure.rejection = { ...info, message: info.message ?? "" };
+  } else if (!failure.rejection && rawMetadata) {
+    failure.rejection = { message: providerMessage, code: errorCode, type: errorType };
+  }
+  return { projection, failure };
 }
 
 export function projectProviderError(
   error: unknown,
   signal?: AbortSignal,
+  retryAfterMsOverride?: number,
 ): ProviderErrorProjection {
   try {
+    const replay = replayedProviderFailure(error);
+    if (replay) {
+      return { ...replay, stopReason: signal?.aborted ? "aborted" : replay.stopReason };
+    }
     const retryAfterSeconds = resolveProviderErrorRetrySeconds(error);
     let localSnapshot = projectDiagnosticValue(error);
-    let localServiceFailure = false;
+    const ownedErrorCodes = new Set([
+      LOCAL_SERVICE_ERROR_CODE,
+      "openclaw.provider_headers_timeout",
+    ]);
+    let ownedErrorCode: string | undefined;
     for (
       let cause = asOptionalRecord(localSnapshot);
       cause;
       cause = asOptionalRecord(cause.cause)
     ) {
-      if (cause.code === Symbol.for(LOCAL_SERVICE_ERROR_CODE)) {
+      const code = typeof cause.code === "symbol" ? Symbol.keyFor(cause.code) : undefined;
+      if (code && ownedErrorCodes.has(code)) {
         localSnapshot = cause.message;
-        localServiceFailure = true;
+        ownedErrorCode = code;
+        break;
+      }
+      // The SDK wraps this error as "Connection error." although the server answered.
+      // Drop the web page, because its text would be read as a provider error.
+      if (cause.code === "invalid_provider_content_type") {
+        localSnapshot = { message: cause.message, code: cause.code, status: cause.status };
         break;
       }
     }
@@ -220,10 +280,10 @@ export function projectProviderError(
     try {
       snapshot = providerErrorRedactor?.(localSnapshot) ?? localSnapshot;
     } catch {}
-    const projection = buildProjection(snapshot, signal);
-    if (localServiceFailure) {
-      projection.errorCode = LOCAL_SERVICE_ERROR_CODE;
-    } else if (projection.errorCode === LOCAL_SERVICE_ERROR_CODE) {
+    const { projection, failure } = buildProjection(snapshot, signal);
+    if (ownedErrorCode) {
+      projection.errorCode = ownedErrorCode;
+    } else if (ownedErrorCodes.has(projection.errorCode ?? "")) {
       projection.errorCode = "provider_error";
     }
     if (retryAfterSeconds !== undefined) {
@@ -236,7 +296,12 @@ export function projectProviderError(
       const suffix = `; Retry-After: ${retryAfterSeconds} seconds`;
       projection.errorMessage = `${truncateUtf16Safe(projection.errorMessage, 4096 - suffix.length)}${suffix}`;
     }
-    return projection;
+    if (projection.stopReason === "error" && retryAfterMsOverride !== undefined) {
+      projection.retryAfterMs = Number.isSafeInteger(retryAfterMsOverride)
+        ? retryAfterMsOverride
+        : null;
+    }
+    return rememberProviderFailure(projection, failure);
   } catch {
     return {
       stopReason: signal?.aborted ? "aborted" : "error",

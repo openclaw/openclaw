@@ -13,6 +13,7 @@ import {
   type SentRealtimeEvent,
   stubMicrophone,
   startWebRtcTransport,
+  toolOutput,
   userMessage,
 } from "./webrtc.test-support.ts";
 
@@ -355,6 +356,46 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
     transport.stop();
   });
 
+  it("stops only the answer the voice is generating or playing", async () => {
+    const { transport, dispatch, sent } = await startWebRtcTransport();
+    const stopAnswer = () => {
+      const before = sent().length;
+      transport.stopAnswer();
+      return sent().slice(before);
+    };
+    dispatch({ type: "response.created", response: { id: "response-1" } });
+    dispatch({ type: "output_audio_buffer.started" });
+    expect(stopAnswer()).toEqual([
+      { type: "response.cancel", event_id: expect.stringMatching(/^openclaw-stop-cancel-/) },
+      { type: "output_audio_buffer.clear" },
+    ]);
+    dispatch({ type: "response.done", response: { id: "response-1", status: "cancelled" } });
+    dispatch({ type: "output_audio_buffer.cleared" });
+    expect(stopAnswer()).toEqual([]);
+
+    dispatch({ type: "response.created", response: { id: "response-2" } });
+    dispatch({ type: "output_audio_buffer.started" });
+    dispatch({ type: "response.done", response: { id: "response-2", status: "completed" } });
+    expect(stopAnswer()).toEqual([{ type: "output_audio_buffer.clear" }]);
+    dispatch({ type: "output_audio_buffer.stopped" });
+    expect(stopAnswer()).toEqual([]);
+    transport.stop();
+  });
+
+  it("does not report a Stop that reached OpenAI after the answer finished as a call error", async () => {
+    const { transport, dispatch, sent, onStatus } = await startWebRtcTransport();
+    const noActiveResponse = "Cancellation failed: no active response found";
+    dispatch({ type: "response.created", response: { id: "response-1" } });
+    transport.stopAnswer();
+    const [cancel] = sent("response.cancel");
+    dispatch({ type: "error", error: { message: noActiveResponse, event_id: "other-event" } });
+    dispatch({ type: "error", error: { message: noActiveResponse, event_id: cancel?.event_id } });
+    expect(onStatus.mock.calls.filter(([status]) => status === "error")).toEqual([
+      ["error", noActiveResponse],
+    ]);
+    transport.stop();
+  });
+
   it.each(["cancelled", "failed", "incomplete"] as const)(
     "keeps browser Talk reusable after a %s response",
     async (status) => {
@@ -478,6 +519,60 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
 
     await waitForFast(() => expect(listeners.size).toBe(0));
     expect(request).not.toHaveBeenCalledWith("chat.abort", expect.anything());
+  });
+
+  it.each([
+    { label: "a chat Stop", steps: ["stop"], quiet: true },
+    { label: "a chat Stop of this lookup's run", steps: ["stop-this-run"], quiet: true },
+    { label: "a voice cancel", steps: ["voice"], quiet: false },
+    { label: "a chat Stop, then a voice cancel", steps: ["stop", "voice"], quiet: true },
+    { label: "a voice cancel, then a chat Stop", steps: ["voice", "stop"], quiet: true },
+    { label: "a chat Stop of another run", steps: ["stop-other-run", "voice"], quiet: false },
+    { label: "a chat Stop that stopped nothing", steps: ["stop-nothing", "voice"], quiet: false },
+  ] as const)("settles a lookup ended after $label quietly=$quiet", async ({ steps, quiet }) => {
+    const listeners = new Set<(event: { event: string; payload?: unknown }) => void>();
+    const request = createControlRequest({ ...spokenStatus, mode: "cancel", aborted: true });
+    const { transport, peer, sent } = await startWebRtcTransport({
+      addEventListener(listener: (event: { event: string; payload?: unknown }) => void) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      request,
+    });
+    dispatchConsultToolCall(peer);
+    await waitForFast(() => expect(listeners.size).toBe(1));
+
+    for (const step of steps) {
+      if (step === "voice") {
+        dispatchTranscription(peer, "cancel that");
+        await waitForFast(() =>
+          expect(request).toHaveBeenCalledWith("talk.client.steer", expect.any(Object)),
+        );
+      } else if (step === "stop-nothing") {
+        transport.markConsultsStopped(null)();
+      } else {
+        transport.markConsultsStopped(
+          step === "stop" ? null : step === "stop-this-run" ? "run-1" : "other-run",
+        );
+      }
+    }
+    const responsesBeforeAbort = sent("response.create").length;
+    for (const listener of listeners) {
+      listener({ event: "chat", payload: { runId: "run-1", state: "aborted" } });
+    }
+
+    await waitForFast(() =>
+      expect(sent("conversation.item.create")).toContainEqual(
+        toolOutput("call-1", {
+          status: "cancelled",
+          message: quiet
+            ? "The person stopped this request in the chat. Do not restart it."
+            : "Cancelled the active OpenClaw run.",
+        }),
+      ),
+    );
+    expect(sent("response.create")).toHaveLength(responsesBeforeAbort + (quiet ? 0 : 1));
+    transport.stop();
   });
 
   it.each([false, true])(

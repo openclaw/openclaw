@@ -55,6 +55,7 @@ import {
   createChatPaneSendActions,
   dismissChatError,
   resolveChatPaneFollowUpMode,
+  waitsBehindQuestion,
 } from "./chat-pane-state.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
@@ -62,6 +63,7 @@ import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { dismissRealtimeTalkError } from "./chat-realtime.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { clearChatQueue, resumeChatQueue } from "./chat-send-actions.ts";
+import { canSteerSessionTurn } from "./chat-send-queue-state.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
 import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
 import { readChatModelCatalogState } from "./chat-state-refresh.ts";
@@ -395,6 +397,14 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       selectedSession,
       this.context.runtimeConfig.state,
     );
+    const activeRunIds = selectedSession?.activeRunIds;
+    const steersPastQuestion =
+      pendingControls.canSteerNow &&
+      waitsBehindQuestion(
+        mode,
+        conversationAttention.gatewayQuestionPrompts,
+        projectionRunId ?? (activeRunIds?.length === 1 ? activeRunIds[0] : undefined),
+      );
     state.chatFollowUpMode =
       state.connected && !pendingControls.canSteerNow && mode === "steer" ? "followup" : mode;
     const props: ChatProps = {
@@ -479,6 +489,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         questionState: this.questionPromptState,
         sendActions: createChatPaneSendActions(state, {
           canSend: composerAvailability.canSend,
+          followUpMode: steersPastQuestion ? "steer" : undefined,
           modelRequiredReason: composerAvailability.modelRequiredReason,
           continueSession: catalogKey ? () => this.continueCatalogSession(catalogKey) : undefined,
           addSuggestion: suggestionViewer ? () => this.addCurrentSessionSuggestion() : undefined,
@@ -509,6 +520,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       toolMessages: catalog ? emptyTranscriptItems : state.chatToolMessages,
       guardianNotices: catalog ? emptyTranscriptItems : state.guardianNotices,
       contextHandoff: catalog ? null : state.chatContextHandoff,
+      continuation: catalog ? null : state.chatRunContinuation,
       streamSegments: catalog ? emptyTranscriptItems : state.chatStreamSegments,
       get stream() {
         return catalog ? null : state.chatStream;
@@ -518,7 +530,9 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       runId: catalog ? null : projectionRunId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,
-      followUpMode: state.chatFollowUpMode,
+      followUpMode: steersPastQuestion ? "steer" : state.chatFollowUpMode,
+      steersPastQuestion,
+      ownsRouteComposer: () => this.ownsRouteComposer,
       draft: state.chatMessage,
       draftSource: this.chatState.composerDraft,
       composerPredictions: {
@@ -692,11 +706,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onQueueRemove: state.removeQueuedMessage,
       onDiscardQueuedMessage: (id) => state.removeQueuedMessage(id, "discard"),
       pausedQueueIds: new Set(parkedChatQueueRows(state)),
-      onQueueResume: providerPaused ? undefined : () => resumeChatQueue(state),
+      onQueueResume: () => resumeChatQueue(state),
+      providerPaused,
       onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
       onQueueSteer:
-        !pendingControls.canSteerNow || !runActive || providerPaused
+        !pendingControls.canSteerNow || !canSteerSessionTurn(state) || providerPaused
           ? undefined
           : (id) => void state.steerQueuedChatMessage(id),
       onQueueMove: sessionParticipationBlocked ? undefined : state.moveQueuedChatMessage,

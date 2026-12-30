@@ -354,4 +354,18 @@ describe("ChannelWizard", () => {
     );
     expect(container.querySelector(".channels-wizard__links")).toBeNull();
   });
+
+  it("names the channel on its setup link", () => {
+    const externalUrl = "https://t.me/my_bot?start=code";
+    const { container } = renderWizard(
+      wizardStep(
+        { id: "link", type: "note", message: "Open the bot", externalUrl },
+        { channel: "telegram" },
+      ),
+      { channelLabel: () => "Telegram" },
+    );
+    const link = container.querySelector<HTMLAnchorElement>(".channels-wizard__links a");
+    expect(link?.textContent).toBe("Open Telegram");
+    expect(link?.href).toBe(externalUrl);
+  });
 });

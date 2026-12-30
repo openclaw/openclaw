@@ -30,6 +30,7 @@ import {
   buildSenderName,
   extractTelegramLocation,
   getTelegramTextParts,
+  isTelegramSharedCard,
   hasBotMention,
   isBinaryContent,
   joinTelegramTextParts,
@@ -499,7 +500,8 @@ export function describeReplyTarget(msg: Message): TelegramReplyTarget | null {
     quotePosition,
     quoteEntities,
     forwardedFrom,
-    quoteSourceText: replyTextParts?.text || undefined,
+    quoteSourceText:
+      replyLike && isTelegramSharedCard(replyLike) ? undefined : replyTextParts?.text || undefined,
     quoteSourceEntities: replyTextParts?.entities,
   };
 }

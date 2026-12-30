@@ -1877,6 +1877,34 @@ describe("runCopilotAttempt", () => {
       },
     );
 
+    it("hides a private completion and keeps only its final reply out of later context", async () => {
+      const { messagesSnapshot } = await makeAttempt((session) => {
+        session.sendAndWait.mockImplementationOnce(async () => {
+          session.emit("assistant.message", {
+            content: "checking",
+            messageId: "tools",
+            toolRequests: [{ name: "read", toolCallId: "call-1" }],
+          });
+          emitToolResult(session, "call-1", "done");
+          const final = makeAssistantMessageEvent("1. Retry 2. Cancel");
+          session.emit("assistant.message", { __eventId: "assistant-final", ...final.data });
+          return final;
+        });
+      }).run({ privateCompletion: true });
+      expect(
+        messagesSnapshot.map((message) => [
+          message.role,
+          Reflect.get(message, "display"),
+          Reflect.get(message, "excludeFromContext"),
+        ]),
+      ).toEqual([
+        ["user", false, undefined],
+        ["assistant", false, undefined],
+        ["toolResult", false, undefined],
+        ["assistant", false, true],
+      ]);
+    });
+
     it.each(["legacy key", "current key", "text blocks", "earlier key"] as const)(
       "reconciles the current user snapshot with %s",
       async (mode) => {

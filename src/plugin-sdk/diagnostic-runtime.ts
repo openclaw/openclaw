@@ -64,3 +64,4 @@ export {
   normalizeDiagnosticTraceContext,
   parseDiagnosticTraceparent,
 } from "../infra/diagnostic-trace-context.js";
+export { getActivePropagatedDiagnosticTraceContext as getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-propagation.js";

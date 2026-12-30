@@ -141,7 +141,7 @@ function renderInputDialog(
         onFocusOut={clearCompositionEnd}
         onKeyUp={clearCompositionEnd}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && isComposingKeyboardEvent(event)) {
+          if (event.key === "Enter" && (event.repeat || isComposingKeyboardEvent(event))) {
             event.preventDefault();
           }
         }}

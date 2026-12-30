@@ -356,6 +356,68 @@ describe("collectDevicePairingHealthFindings", () => {
     });
   });
 
+  it.each(["local", "local:0123abcd", "wss://other.example"])(
+    "skips Gateway-scoped device auth owned by %s and still checks plain roles",
+    async (gateway) => {
+      await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
+        for (const role of ["operator", "node"]) {
+          await seedDeviceAuthToken({
+            deviceId,
+            role: `v2.${Buffer.from(gateway).toString("base64url")}.${Buffer.from(role).toString("base64url")}`,
+            token: `scoped-${role}-token`,
+            scopes: [],
+          });
+        }
+        expect(await collect("local")).toEqual([]);
+
+        await seedDeviceAuthToken({
+          deviceId,
+          role: "operator",
+          token: "plain-operator-token",
+          scopes: ["operator.write"],
+        });
+        expect(await collect("local")).toEqual([
+          expect.objectContaining({
+            requirement: "local-scopes-mismatch",
+            target: `${deviceId}:operator`,
+          }),
+        ]);
+      });
+    },
+  );
+
+  it.each([
+    { cached: ["operator.read"], gateway: ["operator.admin"], findings: ["local-scopes-mismatch"] },
+    { cached: ["operator.admin"], gateway: ["operator.read"], findings: ["local-scopes-mismatch"] },
+    {
+      cached: ["operator.admin"],
+      gateway: ["operator.admin", "operator.approvals"],
+      findings: [],
+    },
+  ])("compares cached scopes $cached with $gateway by access", async (testCase) => {
+    await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
+      await seedDeviceAuthToken({
+        deviceId,
+        role: "operator",
+        token: "synthetic-token",
+        scopes: testCase.cached,
+      });
+      callGatewayMock.mockResolvedValue({
+        pending: [],
+        paired: [
+          pairedDevice({
+            deviceId,
+            scopes: testCase.gateway,
+            tokens: [{ role: "operator", scopes: testCase.gateway, createdAtMs: 1 }],
+          }),
+        ],
+      });
+
+      const findings = await collect("remote", true);
+      expect(findings.map(({ requirement }) => requirement)).toEqual(testCase.findings);
+    });
+  });
+
   it("sanitizes device labels in findings", async () => {
     callGatewayMock.mockResolvedValue({
       pending: [

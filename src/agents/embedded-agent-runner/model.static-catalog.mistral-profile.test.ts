@@ -54,7 +54,7 @@ import {
   useProfileCatalog,
 } from "./model.static-catalog.profile.test-support.js";
 import { resolveAttemptThinkLevel } from "./run/runtime-resolution.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
+import { prepareEmbeddedThinking } from "./utils.js";
 
 const catalogFetch = vi.hoisted(() => vi.fn<LiveModelCatalogFetchGuard>());
 vi.mock("../../plugin-sdk/ssrf-runtime.js", async (importOriginal) => ({
@@ -447,7 +447,7 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
         supported: override === undefined || override === level,
         ...(override === undefined ? { requestedProfileDefault: true } : {}),
       });
-      const reasoning = mapThinkingLevel(mapThinkingLevelForProvider(selected.level, normalized));
+      const reasoning = prepareEmbeddedThinking(selected.level, normalized).agentCoreThinkingLevel;
       const request = buildOpenAICompletionsParams(
         normalized,
         { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
@@ -496,7 +496,7 @@ it.each(profiles)("honors $modelId opt-out and leaves previews unowned", async (
     owner.normalizeResolvedModel?.({ provider, modelId, model: disabled }),
     "account model",
   );
-  const reasoning = mapThinkingLevel(mapThinkingLevelForProvider(selected.level, normalized));
+  const reasoning = prepareEmbeddedThinking(selected.level, normalized).agentCoreThinkingLevel;
   expect(
     buildOpenAICompletionsParams(
       normalized,
@@ -684,7 +684,7 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
       level: initial,
     });
     expect(admitted).toBe(level);
-    const thinkingLevel = mapThinkingLevel(mapThinkingLevelForProvider(admitted, candidate));
+    const thinkingLevel = prepareEmbeddedThinking(admitted, candidate).agentCoreThinkingLevel;
     const { session, sessionManager } = await createTestSession({
       model: candidate,
       thinkingLevel,

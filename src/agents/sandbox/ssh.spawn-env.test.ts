@@ -57,6 +57,7 @@ function mockSuccessfulSpawnCalls(times = 1) {
       (_command: string, _args: readonly string[], _options: SpawnOptions): ChildProcess => {
         const child = createMockChildProcess();
         process.nextTick(() => {
+          child.stdout.end();
           child.emit("close", 0);
         });
         return child as unknown as ChildProcess;

@@ -3,6 +3,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { findEdgeAuthIssue } from "../shared/gateway-edge-auth-headers.js";
+import { parseMcpTraceparentOrigin } from "./mcp-traceparent-origin.js";
 import { McpServerSchema } from "./zod-schema.mcp-server.js";
 import { MemorySearchSchema } from "./zod-schema.memory-search.js";
 import { NodeHostAgentRunsSchema, NodeHostWorkerRunsSchema } from "./zod-schema.node-host.js";
@@ -283,10 +284,25 @@ export function validateHttpOrigin(value: string): boolean {
   );
 }
 
+const McpTraceOriginSchema = z
+  .string()
+  .url()
+  .refine(
+    (value) => parseMcpTraceparentOrigin(value) !== undefined,
+    "Expected an HTTP(S) origin without a path, query, fragment, or credentials",
+  );
+
 export const McpConfigSchema = z
   .strictObject({
     sessionIdleTtlMs: z.number().finite().min(0).optional(),
     servers: createMcpServersSchema(McpServerNameSchema).optional(),
+    traceparentOrigins: z.record(McpServerNameSchema, McpTraceOriginSchema).optional(),
+    traceContextTargets: z
+      .record(
+        McpServerNameSchema,
+        z.union([z.string().regex(/^stdio:[a-f0-9]{64}$/), McpTraceOriginSchema]),
+      )
+      .optional(),
     apps: z
       .strictObject({
         enabled: z.boolean().optional(),

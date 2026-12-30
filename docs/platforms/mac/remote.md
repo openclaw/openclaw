@@ -99,9 +99,14 @@ tunnel's port, the app changes the local port once and reports it; the remote
 connection keeps its ports. If another process uses the port, resolve the conflict
 shown.
 
-The `openclaw` CLI keeps targeting the remote primary. To reach the local
-Gateway, use its own credentials and the port shown in Connection (`wss://` if
-local TLS is enabled):
+If you run a Gateway independently with `gateway.mode` set to `local`, choosing
+**Remote** in the app leaves that setting in place. The `openclaw` CLI still
+uses the local Gateway by default. If the app manages the local Gateway,
+choosing **Remote** switches both the app and the CLI to the remote Gateway.
+
+If `gateway.mode` is `remote`, the CLI targets the remote Gateway. To reach the
+local Gateway, use its own credentials and the port shown in Connection.
+Use `wss://` if local TLS is enabled.
 
 ```bash
 OPENCLAW_GATEWAY_URL=ws://127.0.0.1:18789 \
@@ -132,10 +137,13 @@ Configure the primary Gateway over SSH:
 ```bash
 openclaw-mac primary set \
   --ssh-target user@gateway-host \
-  --local-port 18789 \
   --remote-port 18789 \
   --token-file /path/to/gateway-token
 ```
+
+Omit `--local-port` to let the app choose a port for the SSH tunnel. If you
+specify one, avoid ports reserved by your local Gateway and the port needed
+for remote widgets (usually the remote Gateway port plus one).
 
 For a trusted LAN or Tailnet endpoint, replace the SSH and port flags with
 `--direct-url ws://192.168.0.202:18789`.

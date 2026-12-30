@@ -52,7 +52,9 @@ function commandFixture(
     schedule: { kind: "every", everyMs: 60_000 },
     payload: { kind: "command", argv, timeoutSeconds: 1 },
   });
-  const sendCronWebhook = vi.fn();
+  const sendCronWebhook = vi.fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>(async () => ({
+    status: "delivered",
+  }));
   let command: ReturnType<typeof runner> | undefined;
   const state = createCronRegressionState({
     storePath: path.join(tempDirs.make("cron-command-"), "jobs.json"),
@@ -74,7 +76,7 @@ describe("scheduled command timeouts", () => {
   afterAll(() => receipts.close());
 
   it.for(["deadline", "operator cancellation", "deadline before output"] as const)(
-    "settles a real command after %s without late delivery",
+    "settles a real command after %s and reports only deadlines",
     async (interruption, { signal }) => {
       const source = path.join(tempDirs.make("cron-output-"), "pid");
       const outputReady = createDeferred();
@@ -148,7 +150,11 @@ describe("scheduled command timeouts", () => {
         if (interruption === "operator cancellation") {
           await result.executionSettlement;
         }
-        expect(sendCronWebhook).not.toHaveBeenCalled();
+        expect(sendCronWebhook.mock.calls.map(([params]) => params.event)).toEqual(
+          interruption === "operator cancellation"
+            ? []
+            : [expect.objectContaining({ status: "error", error: "command timed out" })],
+        );
         expect(isPidAlive(pid)).toBe(false);
         if (interruption === "operator cancellation") {
           expect(result).toMatchObject({ status: "error", error: "Cancelled by operator." });
@@ -160,7 +166,7 @@ describe("scheduled command timeouts", () => {
           error: "command timed out",
           errorClassification: { kind: "reason", reason: "timeout" },
           failureNotificationDetail: { kind: "command-timeout", mode: "wall-clock" },
-          delivered: false,
+          delivered: true,
         });
         expect(result.diagnostics?.entries).toContainEqual(
           expect.objectContaining({ source: "exec", severity: "error" }),

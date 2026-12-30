@@ -17,11 +17,7 @@ import {
   withPathResolutionEnv,
 } from "../../test-utils/env.js";
 import { buildWorkspaceSkillCommandSpecs } from "../discovery/command-specs.js";
-import {
-  applySkillEnvOverrides,
-  applySkillEnvOverridesFromSnapshot,
-  getActiveSkillEnvOverlay,
-} from "../runtime/env-overrides.js";
+import { resolveSkillEnv, resolveSkillEnvFromSnapshot } from "../runtime/env-overrides.js";
 import { writeSkill } from "../test-support/e2e-test-helpers.js";
 import type { SkillEntry, SkillSnapshot } from "../types.js";
 import { shouldIncludeSkill } from "./config.js";
@@ -38,7 +34,6 @@ const resolveTestSkillDirs = (workspaceDir: string) => ({
 });
 
 const makeWorkspace = () => fixture.createDir();
-const apiKeyField = ["api", "Key"].join("");
 
 function writeWorkspaceSkill(
   workspaceDir: string,
@@ -89,30 +84,6 @@ function rawSkillApiKeyRefConfig(skillName: string): OpenClawConfig {
   return skillConfig(skillName, {
     apiKey: { source: "file", provider: "default", id: `/skills/entries/${skillName}/apiKey` },
   });
-}
-
-function checkOverrides(
-  restore: () => void,
-  check: () => void,
-  checkRestored: () => void = () => {},
-) {
-  try {
-    check();
-  } finally {
-    restore();
-    checkRestored();
-  }
-}
-
-function effectiveEnv(): Record<string, string | undefined> {
-  return { ...process.env, ...getActiveSkillEnvOverlay() };
-}
-
-function expectEnv(expected: Record<string, string | undefined>) {
-  const env = effectiveEnv();
-  for (const [key, value] of Object.entries(expected)) {
-    expect(env[key], key).toBe(value);
-  }
 }
 
 beforeAll(async () => {
@@ -282,7 +253,7 @@ describe("shouldIncludeSkill", () => {
   });
 });
 
-describe("applySkillEnvOverrides", () => {
+describe("resolveSkillEnv", () => {
   const skillName = "env-skill";
   const entries = envSkillEntries(skillName, {
     primaryEnv: "ENV_KEY",
@@ -309,7 +280,7 @@ describe("applySkillEnvOverrides", () => {
     ]);
 
     withClearedEnv(["COLD_SKILL_KEY", "HEALTHY_SKILL_KEY"], () => {
-      const restore = applySkillEnvOverrides({
+      const env = resolveSkillEnv({
         skills: [...unavailable, ...healthy],
         config: {
           skills: {
@@ -323,30 +294,7 @@ describe("applySkillEnvOverrides", () => {
         },
       });
 
-      checkOverrides(restore, () =>
-        expectEnv({ COLD_SKILL_KEY: undefined, HEALTHY_SKILL_KEY: "healthy" }),
-      );
-    });
-  });
-
-  it("keeps env keys tracked until all overlapping overrides restore", () => {
-    withClearedEnv(["ENV_KEY"], () => {
-      const config = { skills: { entries: { "env-skill": { [apiKeyField]: "injected" } } } }; // pragma: allowlist secret
-      const restoreFirst = applySkillEnvOverrides({ skills: entries, config });
-      const restoreSecond = applySkillEnvOverrides({ skills: entries, config });
-
-      try {
-        expect(effectiveEnv().ENV_KEY).toBe("injected");
-        expect(Object.hasOwn(getActiveSkillEnvOverlay(), "ENV_KEY")).toBe(true);
-
-        restoreFirst();
-        expect(effectiveEnv().ENV_KEY).toBe("injected");
-        expect(Object.hasOwn(getActiveSkillEnvOverlay(), "ENV_KEY")).toBe(true);
-      } finally {
-        restoreSecond();
-        expect(effectiveEnv().ENV_KEY).toBeUndefined();
-        expect(Object.hasOwn(getActiveSkillEnvOverlay(), "ENV_KEY")).toBe(false);
-      }
+      expect(env).toEqual({ HEALTHY_SKILL_KEY: "healthy" });
     });
   });
 
@@ -361,11 +309,7 @@ describe("applySkillEnvOverrides", () => {
     });
 
     withClearedEnv(["ENV_KEY", "GITHUB_PAT"], () => {
-      const check = () => {
-        expect(effectiveEnv().ENV_KEY).toBeUndefined();
-        expect(effectiveEnv().GITHUB_PAT).toBeUndefined();
-      };
-      checkOverrides(applySkillEnvOverridesFromSnapshot({ snapshot, config }), check, check);
+      expect(resolveSkillEnvFromSnapshot({ snapshot, config })).toEqual({});
     });
   });
 
@@ -380,14 +324,11 @@ describe("applySkillEnvOverrides", () => {
       );
 
       withClearedEnv(["ENV_KEY"], () => {
-        checkOverrides(
-          applySkillEnvOverrides({
-            skills: entries,
-            config: resolved === "runtime" ? sourceConfig : resolvedConfig,
-          }),
-          () => expect(effectiveEnv().ENV_KEY).toBe("resolved-key"),
-          () => expect(effectiveEnv().ENV_KEY).toBeUndefined(),
-        );
+        const env = resolveSkillEnv({
+          skills: entries,
+          config: resolved === "runtime" ? sourceConfig : resolvedConfig,
+        });
+        expect(env).toEqual({ ENV_KEY: "resolved-key" });
       });
     },
   );
@@ -395,15 +336,14 @@ describe("applySkillEnvOverrides", () => {
   it("does not resolve raw skill apiKey refs when the host already provides primaryEnv", () => {
     withClearedEnv(["ENV_KEY"], () => {
       process.env.ENV_KEY = "host-key";
-      const restore = applySkillEnvOverrides({
+      const env = resolveSkillEnv({
         skills: entries,
         config: skillConfig("env-skill", {
           apiKey: { source: "env", provider: "default", id: "OPENAI_API_KEY" },
         }),
       });
 
-      const check = () => expect(effectiveEnv().ENV_KEY).toBe("host-key");
-      checkOverrides(restore, check, check);
+      expect(env).toEqual({});
     });
   });
 
@@ -429,22 +369,18 @@ describe("applySkillEnvOverrides", () => {
       },
     },
   ])("blocks $kind env overrides even when declared, but allows secrets", ({ env }) => {
-    const blocked = Object.fromEntries(Object.keys(env).map((key) => [key, undefined]));
     const keys = ["OPENAI_API_KEY", ...Object.keys(env)];
     withClearedEnv(keys, () => {
-      checkOverrides(
-        applySkillEnvOverrides({
-          skills: envSkillEntries("unsafe-env-skill", {
-            primaryEnv: "OPENAI_API_KEY",
-            requires: { env: keys },
-          }),
-          config: skillConfig("unsafe-env-skill", {
-            env: { ...env, OPENAI_API_KEY: "sk-test" }, // pragma: allowlist secret
-          }),
+      const resolved = resolveSkillEnv({
+        skills: envSkillEntries("unsafe-env-skill", {
+          primaryEnv: "OPENAI_API_KEY",
+          requires: { env: keys },
         }),
-        () => expectEnv({ ...blocked, OPENAI_API_KEY: "sk-test" }),
-        () => expectEnv({ ...blocked, OPENAI_API_KEY: undefined }),
-      );
+        config: skillConfig("unsafe-env-skill", {
+          env: { ...env, OPENAI_API_KEY: "sk-test" }, // pragma: allowlist secret
+        }),
+      });
+      expect(resolved).toEqual({ OPENAI_API_KEY: "sk-test" });
     });
   });
 });

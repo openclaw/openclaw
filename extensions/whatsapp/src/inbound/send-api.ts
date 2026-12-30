@@ -102,7 +102,10 @@ export function createWebSendApi(params: {
         mediaType ??= "application/octet-stream";
       }
       const shouldSendAudioText = Boolean(
-        mediaBuffer && mediaType?.startsWith("audio/") && text.trim(),
+        mediaBuffer &&
+        mediaType?.startsWith("audio/") &&
+        sendOptions?.asDocument !== true &&
+        text.trim(),
       );
       const resolvedPayloadText = shouldSendAudioText
         ? { text, mentionedJids: [] }
@@ -114,7 +117,7 @@ export function createWebSendApi(params: {
             image: mediaBuffer,
             ...mediaFields,
           });
-        } else if (mediaType.startsWith("audio/")) {
+        } else if (mediaType.startsWith("audio/") && sendOptions?.asDocument !== true) {
           payload = { audio: mediaBuffer, ptt: true, mimetype: mediaType };
         } else if (mediaType.startsWith("video/") && sendOptions?.asDocument !== true) {
           const gifPlayback = sendOptions?.gifPlayback;

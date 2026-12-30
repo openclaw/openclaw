@@ -1,5 +1,7 @@
+import * as fc from "fast-check";
 import { expect, it } from "vitest";
 import {
+  captureApiRejection,
   extractErrorHttpStatus,
   formatProviderRefusalText as formatRefusal,
   formatRawAssistantErrorForUi as formatError,
@@ -10,6 +12,7 @@ import {
   POSSIBLE_TOOL_SIDE_EFFECTS_NOTE,
   PROVIDER_CYBER_POLICY_NOTICE,
 } from "./assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "./provider-refusal-notice.test-support.js";
 
 const apiError = (error: unknown, prefix: string) => `${prefix}${JSON.stringify({ error })}`;
 const attempt = (status: number, type: string, message: string) => ({
@@ -98,7 +101,9 @@ it.each([
     "misalignment",
     "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
   ],
-  ["bio", "The provider refused this request (category: bio). Revise the request and try again."],
+  ["bio", PROVIDER_REFUSAL_NOTICE],
+  [undefined, PROVIDER_REFUSAL_NOTICE],
+  ["bio\nprivate upstream detail", PROVIDER_REFUSAL_NOTICE],
 ])("formats %s refusal guidance", (category, expected) => {
   const diagnostics = [{ type: "provider_refusal", details: { category } }];
   expect(formatRefusal({ diagnostics })).toBe(expected);
@@ -122,12 +127,8 @@ it.each([
 });
 
 it("leaves paraphrased refusal reminders out of canonical notice copy", () => {
-  expect(isProviderRefusalNoticeText("The provider refused this request.")).toBe(false);
-  expect(
-    isProviderRefusalNoticeText(
-      "Note: The provider refused this request. Revise the request and try again.",
-    ),
-  ).toBe(false);
+  expect(isProviderRefusalNoticeText("The AI model declined to answer.")).toBe(false);
+  expect(isProviderRefusalNoticeText(`Note: ${PROVIDER_REFUSAL_NOTICE}`)).toBe(false);
   expect(
     isProviderRefusalNoticeText("The provider stopped this request as a safety precaution."),
   ).toBe(false);
@@ -146,6 +147,80 @@ it.each([
 ])("distinguishes string error messages from codes: %j", (payload, expected) => {
   expect(parseError(JSON.stringify(payload))).toMatchObject(expected);
 });
+
+it("pairs a separate diagnostic with its message, field and code", () => {
+  const message = "400 Reasoning is required.; Retry-After: 2 seconds";
+  const detail = { message: "Reasoning is required.", param: "reasoning.summary", code: "invalid" };
+  const expected = { message, rejection: detail };
+  expect(captureApiRejection(message, JSON.stringify(detail))).toEqual(expected);
+  expect(captureApiRejection(message, { error: detail })).toEqual(expected);
+  expect(
+    captureApiRejection(message, JSON.stringify({ ...detail, message: "earlier failure" })),
+  ).toEqual({ message });
+  expect(captureApiRejection(message, '{"param":"reasoning.summary",')).toEqual({ message });
+});
+
+it("keeps the last rejection with its own message even when the SDK displays the wrapper", () => {
+  const message = "Unsupported reasoning_effort. Supported values are: low.";
+  const rejection = { message: "Reasoning is required.", param: "reasoning.summary" };
+  const outer = {
+    message,
+    param: "reasoning_effort",
+    attempts: [{ details: { error: rejection } }],
+  };
+  for (const detail of [JSON.stringify(outer), { error: outer }]) {
+    expect(captureApiRejection("400 " + message, detail)).toEqual({
+      message: "400 " + message,
+      rejection,
+    });
+    expect(captureApiRejection("400 unrelated", detail)).toEqual({ message: "400 unrelated" });
+  }
+});
+
+it("takes only the final proxy field from the envelope and SDK inner body", async () => {
+  const message = "Reasoning is required.";
+  const field = fc.constantFrom("reasoning.effort", "reasoning.summary", "service_tier", undefined);
+  await fc.assert(
+    fc.property(
+      field,
+      fc.array(fc.tuple(field, fc.boolean()), { minLength: 1, maxLength: 4 }),
+      (param, fields) => {
+        const error = {
+          message,
+          param,
+          attempts: fields.map(([name, flat]) => {
+            const detail = { message, param: name };
+            return { details: flat ? detail : { error: detail } };
+          }),
+        };
+        const last = fields.at(-1)?.[0];
+        for (const body of [error, { error }]) {
+          expect(captureApiRejection(message, JSON.stringify(body))).toStrictEqual({
+            message,
+            rejection: last ? { message, param: last } : { message },
+          });
+        }
+      },
+    ),
+    { numRuns: 128, seed: 24122026 },
+  );
+});
+
+it.each([undefined, "Unavailable", { error: { code: "server_error" } }])(
+  "preserves a final status without inventing an upstream message (%j)",
+  (details) => {
+    const message = "Invalid reasoning_effort";
+    const outer = { message, attempts: [{ status: 503, details }] };
+    const raw = apiError(outer, "400 ");
+    const rejection = captureApiRejection("400 " + message, JSON.stringify(outer));
+    const upstream = typeof details === "string" ? details : undefined;
+    expect(rejection.rejection).toMatchObject({ upstreamStatus: 503, message: upstream ?? "" });
+    expect(parseError(raw, "rejection")).toMatchObject({ upstreamStatus: 503, message: upstream });
+    if (!details || typeof details === "string") {
+      expect(formatError(raw)).toBe("HTTP 400: " + message);
+    }
+  },
+);
 
 it("preserves distinct validation type and code after HTTP 502", () => {
   const error = {

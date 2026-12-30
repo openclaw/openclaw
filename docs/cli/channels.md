@@ -63,10 +63,12 @@ A dead letter is an incoming message that OpenClaw could not process after sever
 
 ```bash
 openclaw channels dead-letters list --channel telegram --account default
-openclaw channels dead-letters list --channel telegram --account default --json
+openclaw channels dead-letters list --channel telegram --account default --limit 250 --json
 ```
 
 The list shows event IDs, failure reasons, attempts, and ages. `--json` also prints the message content. Without `--account`, the `default` account is used.
+
+`list` returns at most 100 events by default. If `openclaw health` reports more failures for that account, an event you are looking for may be missing; raise `--limit` to include it. The limit applies to text and JSON output.
 
 Fix the cause, then queue the event again:
 
@@ -95,6 +97,8 @@ Without credential flags, `channels add` starts guided setup. It needs an intera
 Some channels check credentials as you enter them. Telegram, for example, asks for a new bot token when Telegram rejects it, but still saves the token when the check can't run. When setup finishes, it prints an `openclaw channels status --probe` command. Run it to check each saved account through the running Gateway. If this CLI uses a remote Gateway (`gateway.mode: "remote"` or `OPENCLAW_GATEWAY_URL`), the settings are saved on this computer, and the remote Gateway doesn't read them. Run setup and the check in the Gateway's own environment instead.
 
 ### Setup with flags
+
+You can pass the channel ID after the option terminator, as in `openclaw channels add --token <bot-token> -- telegram`. Put all setup flags before `--`.
 
 Each channel has its own flags. List them with:
 
@@ -204,9 +208,9 @@ openclaw channels capabilities --channel discord --target channel:123
 | `--timeout <ms>`   | Timeout per check. Default: `10000`, maximum: `30000`.              |
 | `--json`           | Output JSON.                                                        |
 
-It reports bot identity, intents, scopes, or webhook state, depending on the channel. For a Discord voice channel, it lists missing `ViewChannel`, `Connect`, `Speak`, `SendMessages`, and `ReadMessageHistory` permissions.
+Disabled or unconfigured accounts show status, not a live check. Results vary by channel: bot identity, intents, scopes, or webhook state. Discord voice checks list missing `ViewChannel`, `Connect`, `Speak`, `SendMessages`, and `ReadMessageHistory` permissions.
 
-For a Discord server channel, it also explains which setting allows or blocks the channel and whether a mention is required. Use numeric server and channel IDs. It does not check whether a specific sender is allowed. To test, mention the bot from an allowed account.
+For Discord servers, use numeric server and channel IDs. Checks show which setting allows or blocks the channel and whether mentions are required. Test sender access separately: mention the bot from an allowed account.
 
 ## Resolve names to IDs
 

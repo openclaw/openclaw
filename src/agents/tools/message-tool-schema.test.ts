@@ -89,6 +89,17 @@ describe("message schema variants", () => {
     );
   });
 
+  it("exposes recipient lists only when broadcast is available", () => {
+    for (const actions of [["send"], ["react"], ["send", "react"]]) {
+      expect(buildMessageToolSchemaFromActions(actions, options).properties).not.toHaveProperty(
+        "targets",
+      );
+    }
+    const schema = buildMessageToolSchemaFromActions(["send", "broadcast"], options);
+    expect(schema.properties).toHaveProperty("targets");
+    expect(Value.Check(schema, { action: "broadcast", targets: ["channel:123"] })).toBe(true);
+  });
+
   it("refreshes the action surface without changing an earlier schema", () => {
     const actions = ["send"];
     const first = buildMessageToolSchemaFromActions(actions, options);
