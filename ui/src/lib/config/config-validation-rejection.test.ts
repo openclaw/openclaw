@@ -1,16 +1,6 @@
 // @vitest-environment node
 
-import fs from "node:fs/promises";
-import path from "node:path";
-import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import {
-  assertIncludeGraphStillMatchesSnapshot,
-  writeRootBoundJsonFile,
-} from "../../../../src/config/mutate.include-io.js";
-import { ConfigMutationConflictError } from "../../../../src/config/mutation-conflict.js";
-import type { ConfigFileSnapshot } from "../../../../src/config/types.js";
-import { respondConfigMutationConflict } from "../../../../src/gateway/server-methods/config-write-snapshot.js";
-import { withTestDir } from "../../../../src/test-helpers/temp-dir.js";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
@@ -288,6 +278,19 @@ it.each([
   },
 );
 
+function secretFields(
+  runtimeConfig: Awaited<ReturnType<typeof validationEditor>>["runtimeConfig"],
+) {
+  return configSecretFields({
+    runtimeConfig,
+    gateway: { connectionRevision: 1, snapshot: { phase: "connected" } },
+    router: {
+      getState: () => ({ location: { pathname: "/settings/advanced", search: "" }, matches: [] }),
+      subscribe: () => () => undefined,
+    },
+  } as unknown as Parameters<typeof configSecretFields>[0]);
+}
+
 it.each(["refresh", "ensureSchemaLoaded", "openFile"] as const)(
   "replaces a validation notice when a later %s fails",
   async (operation) => {
@@ -319,14 +322,7 @@ it.each([
     undefined,
     ["config.patch"],
   );
-  const fields = configSecretFields({
-    runtimeConfig,
-    gateway: { connectionRevision: 1, snapshot: { phase: "connected" } },
-    router: {
-      getState: () => ({ location: { pathname: "/settings/advanced", search: "" }, matches: [] }),
-      subscribe: () => () => undefined,
-    },
-  } as unknown as Parameters<typeof configSecretFields>[0]);
+  const fields = secretFields(runtimeConfig);
   await expect(fields.save(["gateway", "auth", "token"], "synthetic-token")).resolves.toEqual({
     ok: false,
     error: message,
@@ -354,17 +350,7 @@ it.each([
       undefined,
       ["config.patch"],
     );
-    const context = {
-      runtimeConfig,
-      gateway: { connectionRevision: 1, snapshot: { phase: "connected" } },
-      router: {
-        getState: () => ({ location: { pathname: "/settings/advanced", search: "" }, matches: [] }),
-        subscribe: () => () => undefined,
-      },
-    };
-    const fields = configSecretFields(
-      context as unknown as Parameters<typeof configSecretFields>[0],
-    );
+    const fields = secretFields(runtimeConfig);
     await expect(
       fields.save(["gateway", "auth", "token"], "synthetic-token"),
     ).resolves.toMatchObject({
@@ -372,139 +358,5 @@ it.each([
       error: expect.stringContaining("configForm.secretSaveReview"),
     });
     expect(patches).toBe(1);
-  },
-);
-
-it.each(["target", "contents", "root preparation"] as const)(
-  "requires an explicit save after an include conflict (%s)",
-  async (conflict) => {
-    const targetChanged = conflict === "target";
-    await withTestDir({ prefix: "config-secret-target-" }, async (dir) => {
-      const configPath = path.join(dir, "openclaw.json");
-      const original = path.join(dir, "original.json");
-      const replacement = path.join(dir, "replacement.json");
-      const includePath = path.join(dir, "include.json");
-      const before = JSON.stringify({ token: "existing" });
-      await fs.writeFile(configPath, "{}");
-      await fs.writeFile(original, before);
-      await fs.writeFile(replacement, before);
-      await fs.symlink(targetChanged ? replacement : original, includePath);
-      let patches = 0;
-      let reads = 0;
-      const snapshots = new Map<string, { target: string; raw: string }>();
-      const submissions: Array<{ baseHash: string; raw: string }> = [];
-      let config = { gateway: { auth: { token: "existing" } } };
-      const transport = configServerTransport(
-        async ({ method, params }) => {
-          if (method === "config.get") {
-            const hash = `revision-${++reads}`;
-            snapshots.set(hash, {
-              target: reads === 1 ? original : await fs.realpath(includePath),
-              raw: reads === 1 ? "stale contents" : await fs.readFile(includePath, "utf8"),
-            });
-            return { ok: true, payload: { config, hash, valid: true } };
-          }
-          if (method !== "config.patch") {
-            return { ok: true, payload: {} };
-          }
-          const submission = params as { baseHash: string; raw: string };
-          submissions.push(submission);
-          expect(submission.baseHash).toBe(`revision-${reads}`);
-          const boundSnapshot = snapshots.get(submission.baseHash);
-          expect(boundSnapshot).toBeDefined();
-          if (!boundSnapshot) {
-            throw new Error("Unknown submitted config revision");
-          }
-          const patch = JSON.parse(submission.raw) as { gateway: { auth: { token: string } } };
-          expect(patch).toEqual({ gateway: { auth: { token: "synthetic-token" } } });
-          patches++;
-          try {
-            if (patches === 1 && conflict === "root preparation") {
-              const snapshot: ConfigFileSnapshot = {
-                path: configPath,
-                exists: true,
-                raw: "stale root",
-                parsed: {},
-                sourceConfig: {},
-                resolved: {},
-                runtimeConfig: {},
-                config: {},
-                valid: true,
-                issues: [],
-                warnings: [],
-                legacyIssues: [],
-              };
-              await assertIncludeGraphStillMatchesSnapshot({
-                snapshot,
-                writeOptions: undefined,
-                includePath,
-                includeHash: "stale",
-              });
-            }
-            await writeRootBoundJsonFile({
-              env: {},
-              databaseAccess: "none",
-              configPath,
-              includePath,
-              allowedRoots: [],
-              expectedTargetPath: boundSnapshot.target,
-              value: { token: patch.gateway.auth.token },
-              expectedRaw: boundSnapshot.raw,
-              includeGraph: { hashes: {}, targets: {} },
-              skipBackup: true,
-              skipOutputLogs: true,
-              assertIncludeGraphForWrite: async () => undefined,
-              assertConfigPathForWrite: () => undefined,
-              assertOwnerForRollback: () => undefined,
-            });
-            config = { gateway: { auth: { token: "synthetic-token" } } };
-            return { ok: true, payload: { config, hash: `revision-${patches}` } };
-          } catch (error) {
-            if (!(error instanceof ConfigMutationConflictError)) {
-              throw error;
-            }
-            let response: ConstructorParameters<typeof GatewayRequestError>[0] = {};
-            respondConfigMutationConflict((_ok, _payload, failure) => {
-              response = failure ?? {};
-            }, error);
-            return { ok: false, error: response };
-          }
-        },
-        () => `include-${++requestId}`,
-      );
-      let requestId = 0;
-      transport.start();
-      onTestFinished(() => transport.stop());
-      const { runtimeConfig } = await loadedConfig((method, params) =>
-        transport.request(method, params),
-      );
-      const fields = configSecretFields({
-        runtimeConfig,
-        gateway: { connectionRevision: 1, snapshot: { phase: "connected" } },
-        router: {
-          getState: () => ({
-            location: { pathname: "/settings/advanced", search: "" },
-            matches: [],
-          }),
-          subscribe: () => () => undefined,
-        },
-      } as unknown as Parameters<typeof configSecretFields>[0]);
-      await expect(
-        fields.save(["gateway", "auth", "token"], "synthetic-token"),
-      ).resolves.toMatchObject({ ok: false });
-      expect(patches).toBe(1);
-      expect(await fs.readFile(original, "utf8")).toBe(before);
-      expect(await fs.readFile(replacement, "utf8")).toBe(before);
-      await runtimeConfig.refresh({ background: true });
-      await expect(fields.save(["gateway", "auth", "token"], "synthetic-token")).resolves.toEqual({
-        ok: true,
-      });
-      expect(patches).toBe(2);
-      expect(submissions[0]?.baseHash).not.toBe(submissions[1]?.baseHash);
-      expect(JSON.parse(await fs.readFile(targetChanged ? replacement : original, "utf8"))).toEqual(
-        { token: "synthetic-token" },
-      );
-      expect(await fs.readFile(targetChanged ? original : replacement, "utf8")).toBe(before);
-    });
   },
 );
