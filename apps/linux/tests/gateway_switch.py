@@ -679,13 +679,28 @@ class GatewaySwitchFixture(GatewayFixture):
         if preferences.read_bytes() != packaged or not generated.is_file():
             raise RuntimeError("Package recovery must only restore the launcher")
         record("restart keeps another desktop's selection when the package is unavailable")
+        del os.environ["XDG_CURRENT_DESKTOP"]
+        gnome.unlink()
+
+        # No desktop-specific preference protects this fallback. Even its
+        # desktop file disappears when the router's drive is unmounted.
+        fallback = alternate / "saved-router.desktop"
+        fallback.write_text(
+            f"[Desktop Entry]\nType=Application\nName=Link Router\nExec={receiver.name} %u\nMimeType={mime};\n"
+        )
+        generic = system_config / "mimeapps.list"
+        generic.write_text(f"[Default Applications]\n{mime}={fallback.name};\n")
+        generated.write_text(old_entry)
+        cache.unlink(missing_ok=True)
+        app = restart_with_receiver(fallback.name, offline=fallback)
+        record("restart keeps a system fallback when both it and the package are offline")
+        generic.unlink()
+        fallback.unlink()
         (installed / binary.name).symlink_to(binary)
         os.environ["XDG_DATA_DIRS"] = system_data
 
         # The router advertises the scheme but was never selected here.
         # GIO chooses it automatically while the preferred copy is missing.
-        del os.environ["XDG_CURRENT_DESKTOP"]
-        gnome.unlink()
         image.unlink()
         generated.write_text(old_entry)
         preferences.write_bytes(single_default)

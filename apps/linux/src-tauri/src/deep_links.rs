@@ -50,9 +50,9 @@ fn generated_target(
         return None;
     }
     // An exact record survives a rename, even when the old name was
-    // arbitrary. A different command can be a same-named offline wrapper.
-    if let Some(original) = registered {
-        return (command == original).then_some(path);
+    // arbitrary. A changed command must qualify as a legacy launcher too.
+    if registered == Some(command) {
+        return Some(path);
     }
     // Tauri wrote no record and always quoted the program.
     if path != target && !command.starts_with('"') {
@@ -119,10 +119,34 @@ fn can_repair_target(
     let recorded = entry.value("Desktop Entry", IMAGE_VERSION).ok();
     // Only portable registrations store a version. Once we have a command
     // record, an offline native binary and a renamed image are distinct.
-    if recorded.is_some() != image_version.is_some()
-        && matches!(entry.has_key("Desktop Entry", REGISTERED_EXEC), Ok(true))
-    {
-        return false;
+    if let Ok(original) = entry.string("Desktop Entry", REGISTERED_EXEC) {
+        if recorded.is_some() != image_version.is_some() {
+            return false;
+        }
+        let Ok(command) = entry.string("Desktop Entry", "Exec") else {
+            return false;
+        };
+        if command != original {
+            // Released Tauri rewrites Exec last, leaving our two fields
+            // intact. Only the recorded image may undo a proven downgrade.
+            // An in-place edit or a quoted offline wrapper stays selected.
+            let Some(current) = image_version.and_then(calendar_release_key) else {
+                return false;
+            };
+            return desktop_exec(target).as_deref() == Some(original.as_str())
+                && command.as_str() == format!("\"{}\" %u", previous.display())
+                && entry
+                    .keys("Desktop Entry")
+                    .is_ok_and(|keys| keys.last().is_some_and(|k| k.as_str() == "Exec"))
+                && recorded
+                    .as_deref()
+                    .and_then(calendar_release_key)
+                    .is_some_and(|saved| saved <= current)
+                && release_filename(previous, product)
+                    .and_then(calendar_release_key)
+                    .is_some_and(|old| old < current)
+                && (!other_copy || is_release_image(previous));
+        }
     }
     let image = recorded.is_some() || previous.extension() == Some(OsStr::new("AppImage"));
     let same_name = previous.file_name() == target.file_name();
@@ -338,7 +362,8 @@ fn saved_registration(
     }
     let mut selected = false;
     let mut offline_choice = false;
-    let mut assign = others.is_empty() && gio != generated;
+    let mut assign = others.is_empty();
+    let mut replace_bare = false;
     let user_default = glib::user_config_dir().join("mimeapps.list");
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
@@ -389,8 +414,15 @@ fn saved_registration(
                 // The old package launcher drops URLs. Repair a lone generic
                 // user selection only, never a list or a desktop-specific ID.
                 let single_bare = rest.is_empty() && Some(first.as_str()) == bare;
-                if !offline_choice && file == user_default && single_bare && others.is_empty() {
-                    return Ok(Registration::SetDefault);
+                if single_bare
+                    && !offline_choice
+                    && others.is_empty()
+                    && (file == user_default || replace_bare)
+                {
+                    // A lower-priority router may be temporarily offline.
+                    // Check its saved ID before shadowing it with our own.
+                    replace_bare = true;
+                    continue;
                 }
                 // An unavailable desktop-specific choice can have its
                 // fallback in a lower-priority file. Repair that launcher
@@ -410,12 +442,12 @@ fn saved_registration(
     }
     Ok(if !selected && (offline_choice || !others.is_empty()) {
         Registration::Keep
-    } else if assign && installed {
-        Registration::IfUnindexed
-    } else if assign {
-        Registration::SetDefault
-    } else {
+    } else if !assign || (gio == generated && !replace_bare) {
         Registration::Repair
+    } else if installed && !replace_bare {
+        Registration::IfUnindexed
+    } else {
+        Registration::SetDefault
     })
 }
 
@@ -590,6 +622,10 @@ pub(crate) fn register_linux(
         }
         entry.set_value("Desktop Entry", "MimeType", &list);
         entry.set_string("Desktop Entry", "Exec", &exec);
+        // Restore our key order after a legacy writer moved Exec to the end.
+        if entry.has_key("Desktop Entry", REGISTERED_EXEC)? {
+            entry.remove_key("Desktop Entry", REGISTERED_EXEC)?;
+        }
         entry.set_string("Desktop Entry", REGISTERED_EXEC, &exec);
         if let Some(version) = image_version {
             entry.set_string("Desktop Entry", IMAGE_VERSION, version);
@@ -786,6 +822,44 @@ mod tests {
         assert_eq!(named, [false, false, true, true]);
         assert_eq!(updated, [false, false, false, true]);
         assert_eq!(moved, updated);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn released_registrar_appends_exec_but_does_not_own_the_saved_version() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let target = dir.join("New Copy/OpenClaw-2026.12.23-arm64.AppImage");
+        let prior = dir.join("OpenClaw-2026.12.22-arm64.AppImage");
+        let wrapper = dir.join("openclaw-desktop");
+        let entry = KeyFile::new();
+        let original = desktop_exec(&target).unwrap();
+        let quoted = |path: &Path| format!("\"{}\" %u", path.display());
+        let mime = "x-scheme-handler/openclaw";
+        let repair = |file: &Path, running| {
+            can_repair_target(&entry, file, &target, "OpenClaw", mime, Some(running))
+        };
+        let current = "2026.12.23";
+        entry.set_string("Desktop Entry", "Exec", &quoted(&prior));
+        entry.set_string("Desktop Entry", REGISTERED_EXEC, &original);
+        entry.set_string("Desktop Entry", IMAGE_VERSION, current);
+        assert!(!repair(&prior, current)); // An in-place edit, not Tauri.
+        entry.remove_key("Desktop Entry", "Exec").unwrap();
+        entry.set_string("Desktop Entry", "Exec", &quoted(&wrapper));
+        assert!(!repair(&wrapper, current));
+        entry.set_string("Desktop Entry", "Exec", &quoted(&prior));
+        assert!(repair(&prior, current));
+        assert!(!repair(&prior, "2026.12.22"));
+        assert!(!repair(&prior, "0.1.0"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&prior, b"#!/bin/sh\n").unwrap();
+        let script = repair(&prior, current);
+        std::fs::write(&prior, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
+        let image = repair(&prior, current);
+        std::fs::remove_file(&prior).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert!(!script && image);
+        entry.set_string("Desktop Entry", REGISTERED_EXEC, "/other/AppImage %u");
+        assert!(!repair(&prior, current));
     }
 
     #[cfg(target_os = "linux")]
