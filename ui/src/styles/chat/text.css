@@ -1549,11 +1549,11 @@
 }
 
 .chat-text > :where(:has(+ :is(h1, h2, h3, h4, h5, h6))) {
-  margin-block-end: calc(var(--chat-block-gap) * 1.5);
+  margin-block-end: calc(var(--chat-block-gap) * var(--chat-heading-lead, 1.5));
 }
 
-.chat-thread .chat-text > :where(:has(+ :is(h1, h2, h3, h4, h5, h6))) {
-  margin-block-end: calc(var(--chat-block-gap) * 1.75);
+.chat-thread .chat-text {
+  --chat-heading-lead: 1.75;
 }
 
 .chat-text

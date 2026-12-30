@@ -187,8 +187,13 @@ it("reserves the image and both gaps while a streamed image loads", async () => 
 
 it.each(["assistant", "user"])("separates all heading levels in %s messages", (role) => {
   const { container, draw } = mount(390, "light");
-  container.classList.add("chat-thread");
+  const transcript = document.createElement("div");
+  transcript.className = "chat-thread";
+  transcript.style.display = "contents";
+  container.replaceWith(transcript);
+  transcript.append(container);
   for (const textSize of [14, 20]) {
+    transcript.style.setProperty("--chat-reading-size", `${textSize}px`);
     container.style.setProperty("--chat-reading-size", `${textSize}px`);
     for (const level of [1, 2, 3, 4, 5, 6]) {
       const heading = "#".repeat(level);
