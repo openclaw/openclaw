@@ -764,6 +764,12 @@ it.each([
   { cause: refusal("invitation-ended"), job: { enabled: false }, says: "invitation has ended" },
   {
     cause:
+      "This automation has no owner. An administrator can take it over on the Automations page, then turn it on.",
+    job: { enabled: false, ownerProfileId: undefined },
+    says: "This automation has no owner.",
+  },
+  {
+    cause:
       "OpenClaw did not run this automation. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.",
     job: {},
     says: "profile no longer exists",

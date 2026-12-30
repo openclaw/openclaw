@@ -2,6 +2,7 @@ import { Show } from "solid-js";
 import type { CronJob } from "../../api/types.ts";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { cronLostAccess, resolveCronTakeover } from "../../lib/cron/human-owner.ts";
+import { formatUiExternalText } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { CronProps } from "./view-types.ts";
 
@@ -34,7 +35,14 @@ export function OwnerDetails(props: CronProps & { job: CronJob }) {
       ? props.job.ownerProfileId
       : t("cron.form.ownerUnassigned"));
   const pending = () => props.job.pendingOwnerProfileId;
-  const lost = () => cronLostAccess(props.job);
+  const lost = () => {
+    const reason = cronLostAccess(props.job);
+    if (reason) {
+      return t(`cron.owner.${reason}`, { name: name() });
+    }
+    const error = props.job.enabled ? undefined : props.job.state.lastError;
+    return error?.startsWith("This automation ") ? formatUiExternalText(error) : undefined;
+  };
   const takeover = () => props.gateway && resolveCronTakeover(props.gateway, props.job);
   const disabled = () => props.busy || !props.connected;
   return (
@@ -72,7 +80,7 @@ export function OwnerDetails(props: CronProps & { job: CronJob }) {
       <Show when={lost()}>
         {(reason) => (
           <div class="cron-detail-description" role="status" data-test-id="cron-lost-access">
-            {t(`cron.owner.${reason()}`, { name: name() })}
+            {reason()}
           </div>
         )}
       </Show>
