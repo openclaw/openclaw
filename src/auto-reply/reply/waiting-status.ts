@@ -19,7 +19,7 @@ import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-work
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
-import type { PendingContinuationSettlement } from "./get-reply.types.js";
+import type { InternalGetReplyOptions, PendingContinuationSettlement } from "./get-reply.types.js";
 import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 
 const STEERED_INPUT_WAITING_STATUS_TEXT =
@@ -100,7 +100,8 @@ function shareProgressDraft(
 }
 
 export async function attachWaitingStatusProgressContinuation(params: {
-  payload: ReplyPayload;
+  payload?: ReplyPayload;
+  adoptSilentProgressDraft?: InternalGetReplyOptions["adoptSilentProgressDraft"];
   runId: string;
   acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
   mediaRequester?: { sessionKey: string; agentId?: string };
@@ -129,17 +130,24 @@ export async function attachWaitingStatusProgressContinuation(params: {
     return;
   }
   let open = true;
-  setReplyPayloadMetadata(params.payload, {
-    progressContinuation: {
-      adopt: (draft) =>
-        open &&
-        resolveReplyOperationAbortReason(operation) === undefined &&
-        shareProgressDraft(draft, owners),
-      close: () => {
-        open = false;
-      },
+  const progressContinuation: ProgressContinuationCapability = {
+    adopt: (draft) =>
+      open &&
+      resolveReplyOperationAbortReason(operation) === undefined &&
+      shareProgressDraft(draft, owners),
+    close: () => {
+      open = false;
     },
-  });
+  };
+  if (params.payload) {
+    setReplyPayloadMetadata(params.payload, { progressContinuation });
+  } else {
+    try {
+      await params.adoptSilentProgressDraft?.(progressContinuation.adopt);
+    } finally {
+      progressContinuation.close();
+    }
+  }
 }
 
 export async function prepareWaitingStatusContinuation(params: {
@@ -175,9 +183,10 @@ export async function prepareWaitingStatusContinuation(params: {
     execution.result.meta?.continuationPending === true && !owner
       ? (runtimePolicySessionKey ?? sessionKey ?? followupRun.run.sessionKey)
       : undefined;
-  if (payload) {
+  if (payload || opts?.adoptSilentProgressDraft) {
     await attachWaitingStatusProgressContinuation({
       payload,
+      adoptSilentProgressDraft: opts?.adoptSilentProgressDraft,
       runId,
       acceptedSessionSpawns,
       mediaRequester: mediaSessionKey

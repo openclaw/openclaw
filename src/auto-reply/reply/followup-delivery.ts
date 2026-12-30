@@ -228,6 +228,36 @@ export async function resolveFollowupDeliveryDecision(params: {
     }),
   );
   let completion = resolveCompletion(terminalReplyExpectation, sourceReplyDelivery);
+  const waitingStatusParams = {
+    completion,
+    continuationPending: result.meta?.continuationPending === true,
+    mediaContinuation:
+      result.meta?.continuationPending === true &&
+      !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns),
+    yielded: result.meta?.yielded === true,
+    yieldAcknowledgment: result.meta?.yieldAcknowledgment,
+    runId: execution.runId,
+    hasVisibleMessageDelivery:
+      hasCommittedSourceReplyDeliveryEvidence(result) ||
+      hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
+      result.didSendDeterministicApprovalPrompt === true,
+    steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
+  };
+  const waitingStatusPayload = terminalRunFailed
+    ? undefined
+    : buildWaitingStatusPayload(waitingStatusParams);
+  if (
+    waitingStatusPayload ||
+    (!terminalRunFailed && pendingContinuation && opts?.adoptSilentProgressDraft)
+  ) {
+    await attachWaitingStatusProgressContinuation({
+      payload: waitingStatusPayload,
+      adoptSilentProgressDraft: opts?.adoptSilentProgressDraft,
+      runId: execution.runId,
+      acceptedSessionSpawns: result.acceptedSessionSpawns,
+      operation: turn.operation,
+    });
+  }
   const quietFinal =
     (completion.outcome === "silent" || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
@@ -309,32 +339,6 @@ export async function resolveFollowupDeliveryDecision(params: {
   if (!hasTerminalPayload && completion.outcome === "missing" && !turn.operation.result) {
     turn.operation.fail("run_failed", new Error(MISSING_REPLY_NOTICE_TEXT));
     opts?.onAgentRunTerminalOutcome?.("failed");
-  }
-  const waitingStatusParams = {
-    completion,
-    continuationPending: result.meta?.continuationPending === true,
-    mediaContinuation:
-      result.meta?.continuationPending === true &&
-      !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns),
-    yielded: result.meta?.yielded === true,
-    yieldAcknowledgment: result.meta?.yieldAcknowledgment,
-    runId: execution.runId,
-    hasVisibleMessageDelivery:
-      hasCommittedSourceReplyDeliveryEvidence(result) ||
-      hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
-      result.didSendDeterministicApprovalPrompt === true,
-    steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
-  };
-  const waitingStatusPayload = terminalRunFailed
-    ? undefined
-    : buildWaitingStatusPayload(waitingStatusParams);
-  if (waitingStatusPayload) {
-    await attachWaitingStatusProgressContinuation({
-      payload: waitingStatusPayload,
-      runId: execution.runId,
-      acceptedSessionSpawns: result.acceptedSessionSpawns,
-      operation: turn.operation,
-    });
   }
   const fallbackPayload = terminalRunFailed
     ? accounting.terminalFailurePayload &&

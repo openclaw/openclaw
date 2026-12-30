@@ -137,6 +137,11 @@ export function registerWaitingStatusCases({
       meta: { yielded: true, yieldAcknowledgment: "Research started; results will follow." },
     },
     {
+      label: "acknowledgment after a visible update",
+      meta: { yielded: true, yieldAcknowledgment: "Research started; results will follow." },
+      visibleUpdate: true,
+    },
+    {
       label: "silent yield with an unsent acknowledgment",
       meta: {
         yielded: true,
@@ -144,30 +149,67 @@ export function registerWaitingStatusCases({
         terminalReply: { disposition: "silent" as const },
       },
     },
-  ])("delivers only a model-authored waiting acknowledgment for $label", async ({ meta }) => {
-    await mockAcceptedWaitingStatusRun(runEmbeddedAgentMock, {
-      payloads: [],
-      meta: { durationMs: 0, ...meta },
-    });
-    const onPendingContinuation = vi.fn();
-    const { run } = createMinimalRun({ opts: { onPendingContinuation } });
+  ])(
+    "offers progress without inventing a waiting reply for $label",
+    async ({ meta, visibleUpdate }) => {
+      await mockAcceptedWaitingStatusRun(runEmbeddedAgentMock, {
+        payloads: [],
+        ...(visibleUpdate
+          ? {
+              sourceReplyDeliveryState: "missing" as const,
+              messagingToolSentTexts: ["Working on it"],
+              messagingToolSentTargets: [
+                {
+                  tool: "message",
+                  provider: "telegram",
+                  to: "chat",
+                  text: "Working on it",
+                  sourceReplyFinal: false,
+                },
+              ],
+            }
+          : {}),
+        meta: { durationMs: 0, ...meta },
+      });
+      const onPendingContinuation = vi.fn();
+      const draft = { push: vi.fn(), retire: vi.fn() };
+      let offer:
+        | Parameters<NonNullable<InternalGetReplyOptions["adoptSilentProgressDraft"]>>[0]
+        | undefined;
+      const adoptSilentProgressDraft = vi.fn((adopt: NonNullable<typeof offer>) => {
+        offer = adopt;
+        return adopt(draft);
+      });
+      const { run } = createMinimalRun({
+        opts: {
+          onPendingContinuation,
+          adoptSilentProgressDraft,
+        },
+      });
 
-    const result = await run();
-    expect(onPendingContinuation).toHaveBeenCalledOnce();
-    if ("terminalReply" in meta || !("yieldAcknowledgment" in meta)) {
-      expect(result).toBeUndefined();
-    } else {
-      expect(result).toMatchObject({
-        text: meta.yieldAcknowledgment,
-        replyToId: "msg",
-      });
-      assert(result && !Array.isArray(result));
-      expect(getReplyPayloadMetadata(result)).toMatchObject({
-        continuationStatus: true,
-        deliverDespiteSourceReplySuppression: true,
-      });
-    }
-  });
+      const result = await run();
+      expect(onPendingContinuation).toHaveBeenCalledOnce();
+      if (visibleUpdate || "terminalReply" in meta || !("yieldAcknowledgment" in meta)) {
+        expect(result).toBeUndefined();
+        if (!("continuationPending" in meta)) {
+          expect(adoptSilentProgressDraft).toHaveReturnedWith(true);
+          expect(draft.push).toHaveBeenCalled();
+          expect(offer?.(draft)).toBe(false);
+        }
+      } else {
+        expect(adoptSilentProgressDraft).not.toHaveBeenCalled();
+        expect(result).toMatchObject({
+          text: meta.yieldAcknowledgment,
+          replyToId: "msg",
+        });
+        assert(result && !Array.isArray(result));
+        expect(getReplyPayloadMetadata(result)).toMatchObject({
+          continuationStatus: true,
+          deliverDespiteSourceReplySuppression: true,
+        });
+      }
+    },
+  );
 
   it.each([
     { label: "an unanswered steer", steer: true, expected: "floor" },

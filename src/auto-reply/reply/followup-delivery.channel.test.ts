@@ -339,60 +339,86 @@ describe("follow-up delivery channel boundary", () => {
     expect(channelState.deliver).toHaveBeenCalledOnce();
   });
 
-  it("offers a queued yield's waiting reply, with its children's progress draft, to the channel", async () => {
-    const spawns = [
-      {
-        runId: "child-a",
-        childSessionKey: "agent:main:subagent:a",
-        expectsCompletionMessage: true,
-      },
-      {
-        runId: "child-b",
-        childSessionKey: "agent:main:subagent:b",
-        expectsCompletionMessage: true,
-      },
-    ];
-    const turn = createBaseTurn();
-    turn.queued.originatingChannel = turn.queued.run.messageProvider = "slack";
-    turn.queued.run.terminalReplyExpectation = "required";
-    const execution = createSettledExecution();
-    Object.assign(execution.outcome.result, {
-      acceptedSessionSpawns: spawns,
-      meta: {
-        durationMs: 0,
-        yielded: true,
-        yieldAcknowledgment: "Two helpers are running; I will report back.",
-      },
-    });
-    const draft = { push: () => {}, retire: () => {} };
-    const adoptQueuedFollowupProgressDraft = vi.fn(
-      async (_payload: ReplyPayload, adopt: ProgressContinuationCapability["adopt"]) =>
+  it.each(["acknowledged", "silent", "prior update", "authored silence"])(
+    "offers a queued yield's progress draft to the channel (%s)",
+    async (mode) => {
+      const spawns = [
+        {
+          runId: "child-a",
+          childSessionKey: "agent:main:subagent:a",
+          expectsCompletionMessage: true,
+        },
+        {
+          runId: "child-b",
+          childSessionKey: "agent:main:subagent:b",
+          expectsCompletionMessage: true,
+        },
+      ];
+      const turn = createBaseTurn();
+      turn.queued.originatingChannel = turn.queued.run.messageProvider = "slack";
+      turn.queued.run.terminalReplyExpectation = "required";
+      const execution = createSettledExecution();
+      Object.assign(execution.outcome.result, {
+        acceptedSessionSpawns: spawns,
+        ...(mode === "prior update"
+          ? { sourceReplyDeliveryState: "missing", messagingToolSentTexts: ["UPDATE"] }
+          : {}),
+        meta: {
+          durationMs: 0,
+          yielded: true,
+          ...(mode === "silent"
+            ? {}
+            : { yieldAcknowledgment: "Two helpers are running; I will report back." }),
+          ...(mode === "authored silence" ? { terminalReply: { disposition: "silent" } } : {}),
+        },
+      });
+      const draft = { push: () => {}, retire: () => {} };
+      const adoptQueuedFollowupProgressDraft = vi.fn(
+        async (_payload: ReplyPayload, adopt: ProgressContinuationCapability["adopt"]) =>
+          adopt(draft),
+      );
+      const adoptSilentProgressDraft = vi.fn((adopt: ProgressContinuationCapability["adopt"]) =>
         adopt(draft),
-    );
-    channelState.adoptSubagentProgressDraft.mockClear();
-    const defaults = createDefaults(vi.fn(async () => {}));
+      );
+      channelState.adoptSubagentProgressDraft.mockClear();
+      const defaults = createDefaults(vi.fn(async () => {}));
 
-    const decision = await resolveFollowupDeliveryDecision({
-      turn,
-      execution,
-      accounting: createAccounting(),
-    });
-    expect(decision).toMatchObject({
-      kind: "deliver",
-      payloads: [{ text: "Two helpers are running; I will report back." }],
-    });
-    await deliverFollowupDecision({
-      decision,
-      turn,
-      defaults: { ...defaults, opts: { ...defaults.opts, adoptQueuedFollowupProgressDraft } },
-      runId: "run-1",
-      runFollowup: vi.fn(async () => {}),
-    });
+      const decision = await resolveFollowupDeliveryDecision({
+        turn,
+        execution,
+        accounting: createAccounting(),
+        opts: { adoptSilentProgressDraft },
+      });
+      expect(decision).toMatchObject(
+        mode === "acknowledged"
+          ? {
+              kind: "deliver",
+              payloads: [{ text: "Two helpers are running; I will report back." }],
+            }
+          : { kind: "suppress" },
+      );
+      await deliverFollowupDecision({
+        decision,
+        turn,
+        defaults: { ...defaults, opts: { ...defaults.opts, adoptQueuedFollowupProgressDraft } },
+        runId: "run-1",
+        runFollowup: vi.fn(async () => {}),
+      });
 
-    expect(adoptQueuedFollowupProgressDraft).toHaveBeenCalledOnce();
-    expect(channelState.adoptSubagentProgressDraft).toHaveBeenCalledExactlyOnceWith(spawns, draft);
-    expect(channelState.deliver).not.toHaveBeenCalled();
-  });
+      if (mode === "acknowledged") {
+        expect(adoptQueuedFollowupProgressDraft).toHaveBeenCalledOnce();
+        expect(adoptSilentProgressDraft).not.toHaveBeenCalled();
+      } else {
+        expect(adoptSilentProgressDraft).toHaveReturnedWith(true);
+        expect(adoptQueuedFollowupProgressDraft).not.toHaveBeenCalled();
+      }
+      expect(channelState.adoptSubagentProgressDraft).toHaveBeenCalledExactlyOnceWith(
+        spawns,
+        draft,
+      );
+      expect(channelState.deliver).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["a2a", "slack"])(
     "delivers queued terminal content and keeps host notices specific to human channels: %s",

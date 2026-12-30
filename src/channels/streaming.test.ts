@@ -330,6 +330,63 @@ it.each(
   },
 );
 
+it.each([
+  { mode: "progress", showWorkStatus: true, retained: true },
+  { mode: "progress", showWorkStatus: false, retained: false },
+  { mode: "partial", showWorkStatus: true, retained: false },
+] as const)(
+  "retracts hidden activity without ending active work (%j)",
+  async ({ mode, showWorkStatus, retained }) => {
+    let visible = "";
+    const progress = createChannelProgressDraftCompositor({
+      active: true,
+      mode,
+      seed: "source-update",
+      preparedItems: true,
+      showWorkStatus,
+      entry: { streaming: { progress: { label: "Working", toolProgress: true } } },
+      update: (text) => {
+        visible = text;
+        return true;
+      },
+      deleteCurrent: () => {
+        visible = "";
+      },
+    });
+    const message = {
+      toolCallId: "source-update",
+      name: "message",
+      args: { action: "send", final: false },
+    };
+    try {
+      await progress.pushItemEvent(projectAgentToolActivity({ ...message, phase: "start" }));
+      await progress.start();
+      expect(visible).toContain("Message");
+      await progress.pushItemEvent(
+        projectAgentToolActivity({
+          ...message,
+          phase: "result",
+          status: "completed",
+          result: {
+            details: {
+              sourceReplyRoute: "current-source",
+              messageDelivery: { status: "settled", partialDelivery: false },
+            },
+          },
+        }),
+      );
+      expect(progress.getSnapshot().lines).toEqual([]);
+      expect(visible).toBe(retained ? "Working" : "");
+      await progress.pushPlanProgress([{ step: "Check", status: "in_progress" }]);
+      expect(visible).toContain("Check");
+      await progress.pushPlanProgress([]);
+      expect(visible).toBe("");
+    } finally {
+      progress.cancel();
+    }
+  },
+);
+
 it("keeps completed edit stats without storing named work rows when tool progress is disabled", async () => {
   const progress = createChannelProgressDraftCompositor({
     active: true,

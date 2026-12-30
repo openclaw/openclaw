@@ -80,24 +80,30 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
   async function retainProgress({
     accept = true,
     toolProgress = true,
+    silent = false,
     prepare = async (_options: ReplyResolverOptions) => {},
   } = {}) {
     let draft: ProgressDraft | undefined;
     let progressMessageId: number | undefined;
     let parentCallbacks: ReplyResolverOptions;
+    const adopt = (candidate: ProgressDraft) => {
+      draft = candidate;
+      return accept;
+    };
     await dispatch(
       async (options) => {
         parentCallbacks = options;
         await prepare(options);
         await startTool(options, "delegate");
         progressMessageId = [...visibleMessages.keys()][0];
+        if (silent) {
+          options?.onPendingContinuation?.();
+          await options?.adoptSilentProgressDraft?.(adopt);
+        }
       },
       {
         toolProgress,
-        finalReply: continuation({ text: waitingText }, (candidate) => {
-          draft = candidate;
-          return accept;
-        }),
+        finalReply: silent ? [] : continuation({ text: waitingText }, adopt),
       },
     );
     assert(draft);
@@ -310,16 +316,19 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
   });
 
   it.each([
-    { accept: true, toolProgress: true },
-    { accept: false, toolProgress: true },
-    { accept: true, toolProgress: false },
+    { accept: true, toolProgress: true, silent: false },
+    { accept: false, toolProgress: true, silent: false },
+    { accept: true, toolProgress: false, silent: false },
+    { accept: true, toolProgress: true, silent: true },
+    { accept: false, toolProgress: true, silent: true },
   ])(
-    "keeps the same card after accepted custody ($accept, tool log $toolProgress)",
-    async ({ accept, toolProgress }) => {
+    "keeps the same card after accepted custody ($accept, tool log $toolProgress, silent $silent)",
+    async ({ accept, toolProgress, silent }) => {
       const commentary = "Parent commentary remains visible.";
       const { draft, parentCallbacks, progressMessageId } = await retainProgress({
         accept,
         toolProgress,
+        silent,
         prepare: async (options) => {
           await options?.onPlanUpdate?.({
             phase: "update",
@@ -343,7 +352,7 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
       }
       await vi.advanceTimersByTimeAsync(4_100);
       if (!accept) {
-        await eventually(texts).toEqual([waitingText]);
+        await eventually(texts).toEqual(silent ? [] : [waitingText]);
         expect(deletedIds()).toEqual([progressMessageId]);
         return;
       }
@@ -376,6 +385,36 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     },
   );
 
+  it.each([false, true])(
+    "does not create a progress card for a silent handoff (failed preview %s)",
+    async (failedPreview) => {
+      const adopt = vi.fn(() => true);
+      const attempted = Promise.withResolvers<void>();
+      const send = failedPreview
+        ? vi.spyOn(http.bot.api, "sendMessage").mockImplementation(async () => {
+            attempted.resolve();
+            throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+          })
+        : undefined;
+      await dispatch(
+        async (options) => {
+          if (failedPreview) {
+            await tool(options, "delegate");
+            await attempted.promise;
+          }
+          expect(texts()).toEqual([]);
+          send?.mockRestore();
+          options?.onPendingContinuation?.();
+          expect(await options?.adoptSilentProgressDraft?.(adopt)).toBe(false);
+        },
+        { finalReply: [] },
+      );
+      expect(adopt).not.toHaveBeenCalled();
+      expect(texts()).toEqual([]);
+      expect(callsFor("sendMessage")).toEqual([]);
+    },
+  );
+
   it("leaves a failed wait readable without a Stop button", async () => {
     const { draft, progressMessageId } = await retainProgress();
     draft.fail?.("The result could not be delivered");
@@ -386,29 +425,35 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     expect(JSON.stringify(visibleMarkup.get(progressMessageId!) ?? {})).not.toContain("Stop");
   });
 
-  it("keeps a queued turn's card live while that turn waits", async () => {
-    const { draft: first, parentCallbacks } = await retainProgress();
-    const [firstId] = [...visibleMessages.keys()];
-    await parentCallbacks?.onQueuedFollowupAdmitted?.();
-    await tool(parentCallbacks, "queued", "web_search");
-    await eventually(() => visibleMessages.size).toBe(2);
-    const queuedId = [...visibleMessages.keys()].find((id) => id !== firstId);
-    let queued: ProgressDraft | undefined;
-    expect(
-      await parentCallbacks?.adoptQueuedFollowupProgressDraft?.({ text: waitingText }, (draft) => {
+  it.each([false, true])(
+    "keeps a queued turn's card live while that turn waits (silent %s)",
+    async (silent) => {
+      const { draft: first, parentCallbacks } = await retainProgress();
+      const [firstId] = [...visibleMessages.keys()];
+      await parentCallbacks?.onQueuedFollowupAdmitted?.();
+      await tool(parentCallbacks, "queued", "web_search");
+      await eventually(() => visibleMessages.size).toBe(2);
+      const queuedId = [...visibleMessages.keys()].find((id) => id !== firstId);
+      let queued: ProgressDraft | undefined;
+      const adopt = (draft: ProgressDraft) => {
         queued = draft;
         return true;
-      }),
-    ).toBe(true);
-    await parentCallbacks?.onQueuedFollowupSettled?.();
-    first.retire();
-    await eventually(() => [...visibleMessages.keys()]).toEqual([queuedId]);
-    queued?.push(childEvent("Run the test suite"));
-    await eventually(() => texts()[0]).toContain("Run the test suite");
-    expect(calls.some((call) => call.fields.text === waitingText)).toBe(false);
-    queued?.retire();
-    await eventually(texts).toEqual([]);
-  });
+      };
+      expect(
+        silent
+          ? await parentCallbacks?.adoptSilentProgressDraft?.(adopt)
+          : await parentCallbacks?.adoptQueuedFollowupProgressDraft?.({ text: waitingText }, adopt),
+      ).toBe(true);
+      await parentCallbacks?.onQueuedFollowupSettled?.();
+      first.retire();
+      await eventually(() => [...visibleMessages.keys()]).toEqual([queuedId]);
+      queued?.push(childEvent("Run the test suite"));
+      await eventually(() => texts()[0]).toContain("Run the test suite");
+      expect(calls.some((call) => call.fields.text === waitingText)).toBe(false);
+      queued?.retire();
+      await eventually(texts).toEqual([]);
+    },
+  );
 
   it("gives a queued turn its own progress card while the adopted card stays retained", async () => {
     const { draft, parentCallbacks } = await retainProgress();
