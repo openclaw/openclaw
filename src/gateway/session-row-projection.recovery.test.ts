@@ -137,7 +137,22 @@ it.each(["recover", "fail"] as const)(
       if (outcome === "fail") {
         const list = () => listProjectedSessions({ projection, opts: { agentId: query.agentId } });
         await expect(list()).rejects.toThrow("Startup preparation is still pending");
-        admission.failPendingAgentDatabase(refusal, new Error("Startup inspection failed"), {});
+        const failure = new Error("Startup inspection failed");
+        const read = vi.fn(
+          () => admission.readAgentDatabaseReadAdmissionRefusal(query.agentId)?.reason,
+        );
+        const stop = sessionChanges.subscribeProjection(read);
+        try {
+          await expect(
+            admission.preparePendingAgentDatabaseRead(refusal, { assertCurrent() {} }, async () => {
+              admission.failPendingAgentDatabase(refusal, failure, {});
+              throw failure;
+            }),
+          ).rejects.toBe(failure);
+          expect(read).toHaveReturnedWith(failure.message);
+        } finally {
+          stop();
+        }
         await projection.ensureMaterialized();
         await expect(list()).rejects.toThrow("Startup inspection failed");
         expect(projection.snapshot(unaffected).row?.sessionId).toBe("unchanged");
