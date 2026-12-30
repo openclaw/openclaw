@@ -26,7 +26,7 @@ type ComposerKeyDownDeps = {
     event: KeyboardEvent,
     followUpModeOverride?: ChatFollowUpMode,
   ) => void;
-  queueSubmit: (draft: string) => void;
+  queueSubmit: (draft: string, followUpModeOverride?: ChatFollowUpMode) => void;
   onStop?: () => void;
   alternateFollowUpMode?: ChatFollowUpMode;
   goalComposer: GoalComposer;
@@ -215,17 +215,18 @@ export function createComposerKeyDownHandler({
         }
         return;
       }
-      if (!canSubmitDraft(target.value)) {
-        if (props.submitPending) {
-          event.preventDefault();
-          queueSubmit(target.value);
-        }
+      const ready = canSubmitDraft(target.value);
+      if (!ready && !props.submitPending) {
         return;
       }
       event.preventDefault();
       const followUpModeOverride =
         (event.metaKey || event.ctrlKey) && !event.altKey ? alternateFollowUpMode : undefined;
-      submitDraft(target.value, event, followUpModeOverride);
+      if (ready) {
+        submitDraft(target.value, event, followUpModeOverride);
+      } else {
+        queueSubmit(target.value, followUpModeOverride);
+      }
     }
   };
 }

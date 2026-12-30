@@ -341,7 +341,14 @@ export function createChatComposerContext(
     return true;
   };
 
-  const queuedSubmit = createQueuedSubmit(props, state, visibleDraft, canSubmitDraft, submitDraft);
+  const queuedSubmit = createQueuedSubmit(
+    props,
+    state,
+    visibleDraft,
+    canSubmitDraft,
+    submitDraft,
+    alternateFollowUpMode,
+  );
 
   const acceptPrediction = () => {
     if (state.composerComposing || !canCompose) {

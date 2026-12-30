@@ -267,6 +267,14 @@ type ScopedComposerDraft = {
   value: string;
 };
 
+export type QueuedComposerFollowUp = {
+  mode: ChatFollowUpMode;
+  draftKey: string;
+  editRevision: number;
+  sessionId?: string | null;
+  runId: string | null;
+};
+
 export type ChatComposerState = {
   skillMenu: SkillMenu;
   slashMenu: SlashMenu;
@@ -283,7 +291,7 @@ export type ChatComposerState = {
   presentation: {
     dictationError: string | null;
     goalExpandedId: string | null;
-    queuedSubmit: string | null;
+    queuedSubmit: { draft: string; followUp?: QueuedComposerFollowUp } | null;
   };
   updatePresentation: StoreSetter<ChatComposerState["presentation"]>;
   questionFocusActive: boolean;

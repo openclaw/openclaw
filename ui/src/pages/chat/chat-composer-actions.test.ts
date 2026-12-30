@@ -117,10 +117,26 @@ describe("renderChatComposer controls", () => {
     expect(textarea(container).value).toBe(overrides.draft);
   });
 
-  it.each(["unchanged", "edited"])(
-    "handles queued Enter when the draft is %s before readiness",
-    async (state) => {
+  it.each([
+    ["plain Enter", {}, undefined, {}, undefined],
+    ["a draft edit", {}, undefined, { draft: "Second thought" }, null],
+    ["Ctrl+Enter with Queue", { ctrlKey: true }, "queue", {}, "steer"],
+    ["Cmd+Enter with Steer", { metaKey: true }, "steer", {}, "queue"],
+    ["a changed default", { ctrlKey: true }, "queue", { followUpMode: "steer" }, "steer"],
+    ["an edited follow-up", { ctrlKey: true }, "queue", { draft: "Edited" }, null],
+    ["a replacement run", { ctrlKey: true }, "steer", { runId: "next-run" }, null],
+    ["a different conversation", { ctrlKey: true }, "queue", { sessionKey: "other" }, null],
+    ["a different agent", { metaKey: true }, "steer", { currentAgentId: "other" }, null],
+    ["a reset session", { metaKey: true }, "queue", { currentSessionId: "new-session" }, null],
+    ["steering no longer available", { metaKey: true }, "queue", { canSteerNow: false }, null],
+  ] as const)(
+    "handles a pending submission after %s",
+    async (_name, modifiers, followUpMode, change, expected) => {
       const { container, props, onSend } = renderComposer({
+        ...(followUpMode
+          ? activeRun({ followUpMode, runId: "active-run", currentSessionId: "original" })
+          : {}),
+        sendShortcut: "enter",
         draft: "Ship it",
         canCompose: true,
         canSend: false,
@@ -128,25 +144,217 @@ describe("renderChatComposer controls", () => {
         submitDisabledReason: "Loading conversation…",
       });
       const queuedInput = () => query(container, ".agent-chat__input--submit-queued");
-      expect(pressComposerEnter(container).defaultPrevented).toBe(true);
+      expect(pressComposerEnter(container, modifiers).defaultPrevented).toBe(true);
       await waitForSolid(() => expect(queuedInput()).not.toBeNull());
       expect(onSend).not.toHaveBeenCalled();
       expect(textarea(container).value).toBe("Ship it");
 
-      if (state === "edited") {
-        props.draft = "Second thought";
-        renderComposerInto(container, props);
+      const updated = { ...props, ...change };
+      if (Object.keys(change).length > 0) {
+        renderComposerInto(container, updated);
       }
-      renderComposerInto(container, {
-        ...props,
+      const ready = {
+        ...updated,
         canSend: true,
         submitPending: false,
         submitDisabledReason: null,
-      });
+      };
+      renderComposerInto(container, ready);
+      renderComposerInto(container, { ...ready, waitingApproval: true });
       await waitForSolid(() => expect(queuedInput()).toBeNull());
-      expect(onSend).toHaveBeenCalledTimes(state === "unchanged" ? 1 : 0);
+      if (expected === null) {
+        expect(onSend).not.toHaveBeenCalled();
+        expect(textarea(container).value).toBe(updated.draft);
+      } else {
+        expect(onSend).toHaveBeenCalledExactlyOnceWith(expected, undefined);
+      }
     },
   );
+
+  it.each([
+    ["queue", "steer"],
+    ["steer", "queue"],
+  ] as const)(
+    "holds the opposite of %s once while the turn is open without a run to stop",
+    async (followUpMode, alternateMode) => {
+      const { container, props, onSend } = renderComposer({
+        draft: "Next task",
+        currentSessionId: "original",
+        followUpMode,
+        sendShortcut: "enter",
+        onQueueSteer: vi.fn(),
+        canCompose: true,
+        canSend: false,
+        submitPending: true,
+      });
+      expect(query(container, ".chat-send-btn--stop")).toBeNull();
+      pressComposerEnter(container, { ctrlKey: true });
+      pressComposerEnter(container, { ctrlKey: true, repeat: true });
+      flush();
+      expect(onSend).not.toHaveBeenCalled();
+      renderComposerInto(container, { ...props, canSend: true, submitPending: false });
+      await waitForSolid(() =>
+        expect(onSend).toHaveBeenCalledExactlyOnceWith(alternateMode, undefined),
+      );
+    },
+  );
+
+  it.each([
+    ["the same session", "first", "first", "first", true],
+    ["a reset", "first", "next", "next", false],
+    ["a newer roster row", "first", "first", "next", false],
+    ["an initially unknown target", undefined, "next", "next", false],
+    ["no confirmed ID", undefined, undefined, undefined, false],
+  ] as const)(
+    "revalidates a roster-first shortcut after history reports %s",
+    async (_name, initialId, historyId, rosterId, shouldSend) => {
+      const selectedSession = {
+        key: "main",
+        kind: "direct" as const,
+        sessionId: initialId,
+        lastRunId: "run",
+        updatedAt: 1,
+      };
+      const { container, props, onSend } = renderRunShortcut("Check the return trip", "queue", {
+        selectedSession,
+        canCompose: true,
+        canSend: false,
+        submitPending: true,
+      });
+      pressComposerEnter(container, { ctrlKey: true });
+      const marker = () => query(container, ".agent-chat__input--submit-queued");
+      await waitForSolid(() => expect(marker()).not.toBeNull());
+      const admitted = { ...props, canSend: true };
+      renderComposerInto(container, admitted);
+      await Promise.resolve();
+      flush();
+      expect(onSend).not.toHaveBeenCalled();
+      renderComposerInto(container, {
+        ...admitted,
+        selectedSession: { ...selectedSession, sessionId: rosterId },
+        currentSessionId: historyId,
+        runId: "run",
+        submitPending: false,
+      });
+      await waitForSolid(() => expect(marker()).toBeNull());
+      if (shouldSend) {
+        expect(onSend).toHaveBeenCalledExactlyOnceWith("steer", undefined);
+      } else {
+        expect(onSend).not.toHaveBeenCalled();
+        expect(textarea(container).value).toBe("Check the return trip");
+      }
+    },
+  );
+
+  async function holdShortcutForFirstRun() {
+    const selectedSession = {
+      key: "main",
+      kind: "direct" as const,
+      sessionId: "session",
+      updatedAt: 1,
+      activeRunIds: ["first"],
+    };
+    const { container, props, onSend } = renderRunShortcut("Keep the same destination", "queue", {
+      selectedSession,
+      canCompose: true,
+      canSend: false,
+      submitPending: true,
+    });
+    pressComposerEnter(container, { metaKey: true });
+    const marker = () => query(container, ".agent-chat__input--submit-queued");
+    await waitForSolid(() => expect(marker()).not.toBeNull());
+    expect(onSend).not.toHaveBeenCalled();
+    return { container, props, selectedSession, marker, onSend };
+  }
+
+  it.each([
+    ["roster", "first", true],
+    ["projection", "first", true],
+    ["roster", undefined, false],
+    ["roster", "next", false],
+  ] as const)(
+    "rechecks a second listed run after %s arrives first (projected: %s)",
+    async (order, runId, send) => {
+      const { container, props, selectedSession, marker, onSend } = await holdShortcutForFirstRun();
+      const both = { ...selectedSession, activeRunIds: ["first", "next"] };
+      renderComposerInto(
+        container,
+        order === "roster" ? { ...props, selectedSession: both } : { ...props, runId: "first" },
+      );
+      await Promise.resolve();
+      flush();
+      expect(marker()).not.toBeNull();
+      const pending = { ...props, selectedSession: both, runId };
+      renderComposerInto(container, pending);
+      await Promise.resolve();
+      flush();
+      expect(onSend).not.toHaveBeenCalled();
+      renderComposerInto(container, {
+        ...pending,
+        currentSessionId: selectedSession.sessionId,
+        canSend: true,
+        submitPending: false,
+      });
+      await waitForSolid(() => expect(marker()).toBeNull());
+      if (send) {
+        expect(onSend).toHaveBeenCalledExactlyOnceWith("steer", undefined);
+      } else {
+        expect(onSend).not.toHaveBeenCalled();
+        expect(textarea(container).value).toBe("Keep the same destination");
+      }
+    },
+  );
+
+  it.each([
+    ["history confirms the run", ["first"], "first", true],
+    ["only the roster identifies the same run", ["first"], undefined, true],
+    ["the roster lists another run", ["next"], undefined, false],
+    ["the projection lags behind the roster", ["next"], "first", false],
+    ["the roster becomes ambiguous", ["first", "next"], undefined, false],
+  ] as const)("rechecks a held shortcut when %s", async (_name, activeRunIds, runId, send) => {
+    const { container, props, selectedSession, marker, onSend } = await holdShortcutForFirstRun();
+    renderComposerInto(container, {
+      ...props,
+      canSend: true,
+      submitPending: false,
+      currentSessionId: selectedSession.sessionId,
+      runId,
+      selectedSession: { ...selectedSession, activeRunIds: [...activeRunIds] },
+    });
+    await waitForSolid(() => expect(marker()).toBeNull());
+    if (send) {
+      expect(onSend).toHaveBeenCalledExactlyOnceWith("steer", undefined);
+    } else {
+      expect(onSend).not.toHaveBeenCalled();
+      expect(textarea(container).value).toBe("Keep the same destination");
+    }
+  });
+
+  it("does not revive an earlier shortcut when an edit restores the same text", async () => {
+    const { container, props, onSend } = renderRunShortcut("Original", "queue", {
+      currentSessionId: "original",
+      runId: "active-run",
+      canCompose: true,
+      canSend: false,
+      submitPending: true,
+    });
+    const input = textarea(container);
+    pressComposerEnter(container, { ctrlKey: true });
+    const marker = () => query(container, ".agent-chat__input--submit-queued");
+    await waitForSolid(() => expect(marker()).not.toBeNull());
+    for (const text of ["Correction", "Original"]) {
+      input.dispatchEvent(new InputEvent("beforeinput", { bubbles: true }));
+      input.value = text;
+      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      flush();
+    }
+    renderComposerInto(container, { ...props, canSend: true, submitPending: false });
+    await waitForSolid(() => expect(marker()).toBeNull());
+    expect(input.value).toBe("Original");
+    expect(onSend).not.toHaveBeenCalled();
+    const next = pressComposerEnter(container);
+    expect(onSend).toHaveBeenCalledExactlyOnceWith(undefined, next);
+  });
 
   function clickStop(container: Element, position: "primary" | "secondary") {
     const stop = button(container, t("chat.runControls.stop"));
