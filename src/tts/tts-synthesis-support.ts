@@ -222,6 +222,7 @@ export async function acquireTtsRequest(
           config,
           params.isTalk ? undefined : prefs,
           providerRegistry,
+          true,
         ),
         agentDir: params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined,
         cfg,

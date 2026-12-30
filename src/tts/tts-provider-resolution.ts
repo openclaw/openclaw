@@ -485,12 +485,16 @@ export function resolveChosenTtsProvider(
   config: ResolvedTtsConfig,
   prefs: TtsUserPrefs | undefined,
   registry: TtsProviderRegistry,
+  includeConfiguredFallbacks = false,
 ): TtsProvider | undefined {
   const choice = prefs && ttsProviderChoices(config, prefs, registry).next().value;
   const chosen = choice
     ? "chosen" in choice
       ? choice.chosen
-      : resolveConfiguredSpeechVoiceModelRefs(config.sourceConfig, undefined, registry)[0]?.provider
+      : includeConfiguredFallbacks
+        ? resolveConfiguredSpeechVoiceModelRefs(config.sourceConfig, undefined, registry)[0]
+            ?.provider
+        : undefined
     : config.providerSource === "config" && config.provider;
   return chosen
     ? (registry.canonicalizeSpeechProviderId(chosen, config.sourceConfig) ?? chosen)

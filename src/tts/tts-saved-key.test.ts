@@ -191,6 +191,13 @@ describe("speech with a saved ElevenLabs key", () => {
           await state.writeConfig(cfg);
           setRuntimeConfigSnapshot(cfg, cfg);
         }
+        if (modelId) {
+          await expect(
+            isTtsProviderConfiguredAsync(resolveTtsConfig(cfg), "elevenlabs", cfg, undefined, {
+              prefs: {},
+            }),
+          ).resolves.toBe(false);
+        }
         await expect(
           synthesizeSpeech({
             text,
