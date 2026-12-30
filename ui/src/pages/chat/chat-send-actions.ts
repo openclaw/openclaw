@@ -11,12 +11,9 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   hasValidQueuedRoutingSessionKey,
   needsDeliveryCheck,
-  sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
-import { isSessionTurnOpen } from "../../lib/session-run-state.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { historySessionId } from "./chat-history-snapshot.ts";
 import {
   getAcceptedChatRetryTarget,
   getChatHistoryLoadState,
@@ -39,7 +36,6 @@ import {
 } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
-import { waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
 import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import {
   isQueuedMessageBeingEdited,
@@ -250,39 +246,12 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
     return;
   }
   if (needsDeliveryCheck(item) && !chatOutboxOwner(host).savedInputs.has(id)) {
-    const located = chatOutboxOwner(host).locate(host, id);
-    const current = captureChatConnectionOwner(host);
-    if (
-      userInitiated &&
-      located &&
-      host.connected &&
-      host.currentSessionId === item.sessionId &&
-      hasValidQueuedRoutingSessionKey(item, located.scope) &&
-      chatOutboxItemMatchesPane(host, located.scope, item)
-    ) {
-      const { loadChatHistory } = await retryControlUiImport(() => import("./chat-history.ts"));
-      const ownsTarget = () =>
-        current() &&
-        host.currentSessionId === item.sessionId &&
-        chatOutboxItemMatchesPane(host, located.scope, item);
-      if (ownsTarget() && host.chatQueue.includes(item)) {
-        const leaf = host.chatDisplayedLeafEntryId;
-        const history = await loadChatHistory(host, { reconcileBeforeSend: true });
-        if (
-          ownsTarget() &&
-          leaf === item.expectedLeafEntryId &&
-          host.chatDisplayedLeafEntryId === leaf &&
-          history?.sessionInfo?.hasActiveRun === false &&
-          historySessionId(history) === item.sessionId &&
-          !isSessionTurnOpen(history.sessionInfo) &&
-          history.inputReceipts?.some(
-            (receipt) => receipt.runId === item.sendRunId && receipt.state === "consumed",
-          ) &&
-          !chatOutboxOwner(host).locate(host, id)
-        ) {
-          await flushChatQueueForEvent(host);
-        }
-      }
+    if (userInitiated && host.connected) {
+      const current = captureChatConnectionOwner(host);
+      const { checkChatDelivery } = await retryControlUiImport(
+        () => import("./chat-check-delivery.ts"),
+      );
+      await checkChatDelivery(host, item, current);
     }
     return;
   }
@@ -307,24 +276,10 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
       host.currentSessionId === item.sessionId &&
       visibleSessionMatches(host, located.scope.sessionKey, located.scope.agentId);
     try {
-      if (
-        !current() ||
-        (host.chatLoading && !(await waitForQueuedChatHistory(host, item, host.sessionKey)))
-      ) {
-        return;
-      }
-      const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies } =
-        await retryControlUiImport(() => import("./chat-send-delivery.runtime.ts"));
-      const latest = owner.locate(host, id);
-      if (!current() || !latest?.durable || !sameQueuedDeliveryVersion(latest.item, item)) {
-        return;
-      }
-      await scheduleStoredChatOutboxDrain(host, located.scope, chatOutboxDrainDependencies, id, {
-        routingSessionKey: host.sessionKey,
-        userInitiated,
-        canDispatch: current,
-        retryAbortedAttempt: item.retryAbortedAttempt,
-      });
+      const { retryStoppedDelivery } = await retryControlUiImport(
+        () => import("./chat-check-delivery.ts"),
+      );
+      await retryStoppedDelivery(host, item, current);
     } finally {
       decision.release();
     }
