@@ -45,7 +45,7 @@ export type TabAccessPolicy = {
   endTransition(): void;
   beginRevocation(tabId: number): symbol;
   endRevocation(token: symbol): void;
-  capture(tabId: number, method?: string): TabAccessEpoch;
+  capture(this: void, tabId: number, method?: string): TabAccessEpoch;
   epochIsCurrent(tabId: number, epoch: TabAccessEpoch): boolean;
   invalidateTab(tabId: number): void;
   retireTab(tabId: number): void;
@@ -86,7 +86,11 @@ export type TabAccessPolicy = {
     epoch?: TabAccessEpoch,
     afterNavigation?: boolean,
   ): Promise<AccessibleBrowserTabSnapshot>;
-  requireInputReceipt(tabId: number, epoch: TabAccessEpoch): Promise<AccessibleBrowserTabSnapshot>;
+  requireInputReceipt(
+    this: void,
+    tabId: number,
+    epoch: TabAccessEpoch,
+  ): Promise<AccessibleBrowserTabSnapshot>;
   listAccessibleTabs(options?: {
     allowDuringTransition?: boolean;
   }): Promise<AccessibleBrowserTabSnapshot[]>;
