@@ -515,7 +515,7 @@ async function buildResponsesPayload(
     compactionSummaryFaultMode: MockCompactionSummaryFaultMode;
     completion: ReturnType<typeof readScenarioToolCompletion>;
     completedCompactionWrite: boolean;
-    hasCompletedYield: boolean;
+    completedYield?: MockScenarioState["task"]["yields"][number];
     allowCodeModeWait: boolean;
   },
 ) {
@@ -698,7 +698,7 @@ async function buildResponsesPayload(
   const sideEffectKind =
     QA_EMPTY_RESPONSE_SIDE_EFFECT_PROMPT_RE.exec(sideEffectPrompt)?.[1]?.toLowerCase();
   const canCallSessionsSpawn = canCallScenarioTool(toolDeclarationBody, "sessions_spawn");
-  const { hasCompletedYield } = options;
+  const hasCompletedYield = Boolean(options.completedYield);
   const canCallSessionsYield =
     !hasCompletedYield && canCallScenarioTool(toolDeclarationBody, "sessions_yield");
   const canCallMessage = canCallScenarioTool(toolDeclarationBody, "message", true);
@@ -1034,7 +1034,12 @@ async function buildResponsesPayload(
     }
     return buildAssistantEvents("");
   }
-  if (QA_YIELD_REJECTION_PROMPT_RE.test(allInputText)) {
+  if (
+    QA_YIELD_REJECTION_PROMPT_RE.test(allInputText) ||
+    (options.activeTask.prompt === undefined &&
+      options.completion.currentTaskReceipt &&
+      options.completedYield?.rejection)
+  ) {
     if (
       allInputText.includes("[Internal task completion event]") ||
       hasEmptyResponseRetryInstruction ||
@@ -2101,7 +2106,10 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       (!task.started || (startsTask && !replacement && bringsRequestedCall));
     if (recovering && echoedPlan && !completion.conflictingEcho) {
       if (echoedPlan.plannedToolName === "sessions_yield") {
-        task.yields.push(echoedPlan);
+        task.yields.push({
+          ...echoedPlan,
+          rejection: QA_YIELD_REJECTION_PROMPT_RE.test(taskPrompt),
+        });
       } else if (
         (canonicalWrite && (compactionTask || activeTask.prompt === undefined)) ||
         (compactionTask &&
@@ -2251,7 +2259,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           compactionSummaryFaultMode,
           completion: responseCompletion,
           completedCompactionWrite: currentCompactionWrite && canonicalWrite,
-          hasCompletedYield: Boolean(currentYield),
+          completedYield: currentYield,
           allowCodeModeWait:
             codeModeExecSurface !== undefined &&
             codeModeExecSurface === completion.codeModeExecSurface &&
@@ -2348,7 +2356,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         if (task.yields.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
           task.yields.shift();
         }
-        task.yields.push(plan);
+        task.yields.push({ ...plan, rejection: QA_YIELD_REJECTION_PROMPT_RE.test(taskPrompt) });
       } else if (plan.plannedToolName === "write" && task.compactionRetry === "active") {
         task.write = plan;
       } else if (plan.plannedWireToolName === "exec") {

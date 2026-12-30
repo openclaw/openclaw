@@ -2769,6 +2769,37 @@ describe("qa mock openai server", () => {
         : toolResult(id, output);
       const running = userInputs(prompt, exec, pending);
       const poll = findToolCall(await respondOpenAi(server, running, options("source")), "wait");
+      const warm = options("warm");
+      const initial = { ...warm, tools: [READ_TOOL] };
+      const first = findToolCall(await respondOpenAi(server, prompt, initial), "read");
+      const prior = toolResult(callIdOf(first, "read"), "Read code: aaaaaaaa-1111");
+      const primary = await openAiReply(server, userInputs(prompt, prior), initial);
+      expect(primary).toContain("aaaaaaaa-1111");
+      const alternate = { ...warm, model: "gpt-5.6-luna-alt" };
+      const history = userInputs(
+        prompt,
+        {
+          role: "assistant",
+          phase: "final_answer",
+          content: [{ type: "output_text", text: primary }],
+        },
+        "Tool continuity check: reread QA_MODEL_SWITCH.md and give both codes.",
+      );
+      expectNoTool(await respondOpenAi(server, [...history, exec, pending], alternate));
+      const issued = outputItem(await respondOpenAi(server, history, alternate));
+      const owned = { ...pending, call_id: callIdOf(issued, "exec") };
+      const resumedWait = findToolCall(
+        await respondOpenAi(server, [...history, issued, owned], alternate),
+        "wait",
+      );
+      const fresh = "Read code: bbbbbbbb-2222";
+      const completed = toolResult(
+        callIdOf(resumedWait, "wait"),
+        native ? ["Script completed\nOutput:\n", JSON.stringify(fresh)] : completedResult(fresh),
+      );
+      const reply = await openAiReply(server, [completed], alternate);
+      expect(reply).toContain("aaaaaaaa-1111");
+      expect(reply).toContain("bbbbbbbb-2222");
       const next = toolResult(callIdOf(poll, "wait"), output);
       const marker = "Protocol note: replay unsafe after write.";
       for (const mode of [
@@ -3673,10 +3704,16 @@ describe("qa mock openai server", () => {
           await respondOpenAi(server, replay, { tools, client_metadata: options.client_metadata }),
         );
       }
-      const ack = findToolCall(await respondOpenAi(server, replay, options), "message");
-      expect(callArgs(ack).message).toBe("QA-YIELD-REJECTION-ACK");
-      expectNoTool(await respondOpenAi(server, userInputs(prompt, done), options));
-      expectNoTool(await respondOpenAi(server, replay, options));
+      const ack = findToolCall(
+        await respondOpenAi(server, id === "first" ? replay : [done], options),
+        "message",
+      );
+      expect(callArgs(ack)).toMatchObject({ message: "QA-YIELD-REJECTION-ACK", final: false });
+      for (const request of [[done], userInputs(prompt, done), replay]) {
+        const duplicate = await respondOpenAi(server, request, options);
+        expectNoTool(duplicate);
+        expect(outputText(duplicate)).toBe("");
+      }
       return callIdOf(ack, "message");
     };
     expect(await issue("first")).not.toBe(await issue("second"));
@@ -4275,6 +4312,11 @@ describe("qa mock openai server", () => {
         `QA checks the repo from source and docs, ${oldCode}.`,
       );
       expectNoTool(await respondOpenAi(server, inline, options));
+      const mixed = retained(
+        `Handoff complete, previous read code ${oldCode}, and the reread returned ${newCode}.`,
+        `QA checks the repo from source and docs, ${oldCode}.`,
+      );
+      expectNoTool(await respondOpenAi(server, mixed, options));
       const withRunId = `${primary} Run ID: ${newCode}.`;
       const runOnly = retained(withRunId);
       findToolCall(await respondOpenAi(server, runOnly, options), "read");
@@ -4333,6 +4375,7 @@ describe("qa mock openai server", () => {
         `[user]\n${primary}`,
         `[toolResult]\ntool result: ${previous.call_id} (read)\n${previousText}`,
         `[assistant]\n${summary}`,
+        "[toolResult]\ntool result: delayed (read)\nRead code: aaaaaaaa-1111",
         "[user]\nRead code: dddddddd-4444",
       ].join("\n\n");
       const followup = "Tool continuity check: reread `QA_MODEL_SWITCH.md` and give both codes.";
@@ -4359,6 +4402,7 @@ describe("qa mock openai server", () => {
       expect(answer).toContain("model switch handoff confirmed");
       expect(answer).toContain("bbbbbbbb-2222");
       expect(answer).toContain("cccccccc-3333");
+      expect(answer).not.toContain("aaaaaaaa-1111");
       expect(answer).not.toContain("dddddddd-4444");
       expect(answer).not.toContain("eeeeeeee-5555");
     },

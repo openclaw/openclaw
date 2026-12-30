@@ -162,7 +162,7 @@ function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
   const codes: string[] = [];
   const labeled: string[] = [];
   for (const [match, label] of turn.text.matchAll(
-    /\bread code:?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
+    /\b(?:read code|(?:re)?read (?:returned|produced|yielded)):?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
   )) {
     if (label) {
       labeled.push(label);
@@ -175,6 +175,7 @@ function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
 
 function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
   const codes: string[] = [];
+  const receipts: string[] = [];
   for (const turn of history) {
     if (turn.role === "assistant" && !("leadsToolCall" in turn && turn.leadsToolCall)) {
       for (const code of modelSwitchAnswerCodes(turn).reverse()) {
@@ -183,12 +184,12 @@ function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
     } else if (turn.role === "toolResult") {
       for (const match of [...turn.text.matchAll(/Read code: ([a-f0-9-]+)/gu)].toReversed()) {
         if (match[1]) {
-          codes.push(match[1]);
+          receipts.push(match[1]);
         }
       }
     }
   }
-  return codes;
+  return codes.length ? codes : receipts;
 }
 
 export function resolveActiveScenarioTask(
