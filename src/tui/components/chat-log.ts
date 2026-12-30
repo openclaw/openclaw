@@ -36,7 +36,7 @@ type TrackedTool = {
   runId?: string;
 };
 
-type SavedAssistantPrefix = { text: string; rows: Component[] };
+type SavedAssistantPrefix = { text: string; rows: Set<Component> };
 
 type TrackedAssistantRun = {
   streaming?: MarkdownMessageComponent;
@@ -112,7 +112,7 @@ export class ChatLog extends Container {
           if (run.streaming === oldest) {
             run.streaming = undefined;
           }
-          if (run.savedPrefix?.rows.includes(oldest)) {
+          if (run.savedPrefix?.rows.delete(oldest) && run.savedPrefix.rows.size === 0) {
             run.savedPrefix = undefined;
           }
           run.frozen.delete(oldest);
@@ -440,42 +440,36 @@ export class ChatLog extends Container {
     return streamingRunId;
   }
 
-  private resolveAssistantSegment(run: TrackedAssistantRun, fullText: string) {
-    let text = fullText;
-    const saved = run.savedPrefix;
-    if (saved && text.startsWith(saved.text)) {
-      const tail = text.slice(saved.text.length).replace(/^(?:\r?\n)+/u, "");
-      const wouldEvictPrefix =
-        !run.streaming &&
-        tail.length > 0 &&
-        this.children.length >= this.maxComponents &&
-        saved.rows.some((row) => row === this.children[0]);
-      if (!wouldEvictPrefix) {
-        text = tail;
-      }
-    }
-    run.latestText = text;
+  private resolveAssistantSegment(run: TrackedAssistantRun, text: string) {
     const committed = run.committedText;
-    if (!committed) {
-      return text;
-    }
-    if (text.startsWith(committed)) {
+    if (committed && text.startsWith(committed)) {
       return text.slice(committed.length).replace(/^(?:\r?\n)+/u, "");
     }
-
-    if (!run.frozen.size) {
+    if (committed && run.frozen.size) {
+      for (const component of run.frozen) {
+        this.removeChild(component);
+      }
+      run.frozen.clear();
+      if (run.streaming) {
+        this.removeChild(run.streaming);
+        run.streaming = undefined;
+      }
+      run.committedText = undefined;
+    }
+    const saved = run.savedPrefix;
+    if (!saved || !text.startsWith(saved.text)) {
       return text;
     }
-    for (const component of run.frozen) {
-      this.removeChild(component);
-    }
-    run.frozen.clear();
-    if (run.streaming) {
-      this.removeChild(run.streaming);
-      run.streaming = undefined;
-    }
-    run.committedText = undefined;
-    return text;
+    const tail = text.slice(saved.text.length).replace(/^(?:\r?\n)+/u, "");
+    const oldest = this.children[0];
+    const wouldEvictLastRow =
+      !run.streaming &&
+      tail.length > 0 &&
+      this.children.length >= this.maxComponents &&
+      saved.rows.size === 1 &&
+      oldest &&
+      saved.rows.has(oldest);
+    return wouldEvictLastRow ? text : tail;
   }
 
   reserveAssistantSlot(runId = "default") {
@@ -485,8 +479,9 @@ export class ChatLog extends Container {
   }
 
   restoreAssistantStream(runId: string, prefix: SavedAssistantPrefix, tail: string) {
-    if (prefix.rows.every((row) => this.children.includes(row))) {
-      this.getAssistantRun(runId).savedPrefix = prefix;
+    const rows = new Set(this.children.filter((row) => prefix.rows.has(row)));
+    if (rows.size > 0) {
+      this.getAssistantRun(runId).savedPrefix = { text: prefix.text, rows };
       this.updateAssistant(prefix.text + tail, runId);
     } else if (tail) {
       this.updateAssistant(tail, runId);
@@ -499,6 +494,7 @@ export class ChatLog extends Container {
 
   private updateAssistantSegment(text: string, runId: string, reserveEmpty: boolean) {
     const run = this.getAssistantRun(runId);
+    run.latestText = text;
     const segmentText = this.resolveAssistantSegment(run, text);
     if (run.streaming) {
       run.streaming.setText(segmentText);

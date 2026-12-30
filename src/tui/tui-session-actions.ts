@@ -85,7 +85,7 @@ function readSavedAssistantPrefix(
   rendered: ReadonlyMap<unknown, Component>,
 ) {
   const parts: string[] = [];
-  const rows: Component[] = [];
+  const rows = new Set<Component>();
   for (const index of Array.isArray(source) ? source : [source]) {
     const message = Number.isSafeInteger(index) ? messages[index] : undefined;
     const row = rendered.get(message);
@@ -93,10 +93,10 @@ function readSavedAssistantPrefix(
     if (!row || !text) {
       return undefined;
     }
-    rows.push(row);
+    rows.add(row);
     parts.push(text);
   }
-  return rows.length ? { text: parts.join("\n\n").trim(), rows } : undefined;
+  return rows.size ? { text: parts.join("\n\n").trim(), rows } : undefined;
 }
 
 export function createSessionActions(context: SessionActionContext) {

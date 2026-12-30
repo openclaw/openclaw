@@ -1198,29 +1198,57 @@ describe("tui session actions", () => {
     },
   );
 
-  it.each([19, 20])(
-    "keeps live text when %i later entries force the saved row out",
-    async (count) => {
-      const chatLog = new ChatLog(20);
-      const messages = [
-        assistantMessage("NOTE-1"),
-        ...Array.from({ length: count }, (_, i) => assistantMessage(`Update ${i}`)),
-      ];
-      const { loadHistory } = createHarness({
-        chatLog,
-        backend: {
-          loadHistory: mockHistory(messages, {
-            sessionInfo: mainSession,
-            inFlightRun: { runId: "active", textFromMessage: 0, text: "" },
-          }),
-        },
-      });
-      await loadHistory();
-      expect(renderChat(chatLog).includes("NOTE-1")).toBe(count === 19);
-      chatLog.updateAssistant("NOTE-1\n\nNOTE-2", "active");
-      expect(renderChat(chatLog).match(/NOTE-\d/g)).toEqual(["NOTE-1", "NOTE-2"]);
+  it.each([
+    { saved: 1, later: 20, opening: [], updated: [1, 4] },
+    { saved: 1, later: 19, opening: [1], updated: [1, 4] },
+    { saved: 2, later: 18, opening: [1, 2], updated: [2, 4] },
+    { saved: 2, later: 19, opening: [2], updated: [1, 2, 4] },
+    { saved: 3, later: 18, opening: [2, 3], updated: [3, 4] },
+  ])(
+    "resumes $saved saved notes with $later later rows",
+    async ({ saved, later, opening, updated }) => {
+      const { chatLog, prefix } = await loadBoundedHistory(saved, later);
+      const notes = () =>
+        Array.from(renderChat(chatLog).matchAll(/NOTE-(\d)/g), (match) => Number(match[1]));
+      expect(notes()).toEqual(opening);
+      chatLog.updateAssistant(prefix + "\n\nNOTE-4", "active");
+      expect(notes()).toEqual(updated);
+      chatLog.finalizeAssistant(prefix + "\n\nNOTE-4", "active");
+      expect(notes()).toEqual(updated);
     },
   );
+
+  async function loadBoundedHistory(saved: number, later: number) {
+    const chatLog = new ChatLog(20);
+    const notes = Array.from({ length: saved }, (_, i) => `NOTE-${i + 1}`);
+    const messages = [
+      ...notes.map((note) => assistantMessage(note)),
+      ...Array.from({ length: later }, (_, i) => assistantMessage(`Update ${i}`)),
+    ];
+    const { loadHistory } = createHarness({
+      chatLog,
+      backend: {
+        loadHistory: mockHistory(messages, {
+          sessionInfo: mainSession,
+          inFlightRun: { runId: "active", textFromMessage: notes.map((_, i) => i), text: "" },
+        }),
+      },
+    });
+    await loadHistory();
+    return { chatLog, prefix: notes.join("\n\n") };
+  }
+
+  it("keeps live progress before its tool after the saved row scrolls out", async () => {
+    const { chatLog } = await loadBoundedHistory(1, 18);
+    chatLog.updateAssistant("NOTE-1\n\nNOTE-2", "active");
+    chatLog.startTool("check", "read_file", { path: "probe.txt" }, "active");
+    const order = () => renderChat(chatLog).match(/NOTE-\d|probe\.txt/g);
+    expect(order()).toEqual(["NOTE-2", "probe.txt"]);
+    chatLog.updateAssistant("NOTE-1\n\nNOTE-2\n\nNOTE-3", "active");
+    expect(order()).toEqual(["NOTE-2", "probe.txt", "NOTE-3"]);
+    chatLog.finalizeAssistant("NOTE-1\n\nNOTE-5", "active");
+    expect(order()).toEqual(["probe.txt", "NOTE-1", "NOTE-5"]);
+  });
 
   it("keeps live text intact when a saved prefix reference is missing", async () => {
     const chatLog = new ChatLog();
