@@ -2,7 +2,7 @@ import { parseJsonPreservingUnsafeIntegers } from "openclaw/plugin-sdk/json-unsa
 import { redactProviderResponseErrorText } from "openclaw/plugin-sdk/provider-http";
 import { MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE } from "openclaw/plugin-sdk/provider-stream-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { OllamaChatResponse } from "./stream-ndjson.js";
+import type { OllamaChatResponse } from "./stream-ndjson-types.js";
 
 export function parseOllamaNdjsonRecord(
   value: string,

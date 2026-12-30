@@ -1,28 +1,9 @@
-import type { OllamaToolCall } from "./stream-messages.js";
 import { parseOllamaNdjsonRecord } from "./stream-ndjson-record.js";
+import type { OllamaChatResponse } from "./stream-ndjson-types.js";
+
+export type { OllamaChatResponse } from "./stream-ndjson-types.js";
 
 const OLLAMA_NDJSON_RECORD_MAX_BYTES = 16 * 1024 * 1024;
-
-export interface OllamaChatResponse extends Record<string, unknown> {
-  model: string;
-  created_at: string;
-  message: {
-    role: "assistant";
-    content: string;
-    thinking?: string;
-    reasoning?: string;
-    tool_calls?: OllamaToolCall[];
-  };
-  done: boolean;
-  done_reason?: string;
-  total_duration?: number;
-  load_duration?: number;
-  prompt_eval_count?: number;
-  prompt_eval_cached_count?: number;
-  prompt_eval_duration?: number;
-  eval_count?: number;
-  eval_duration?: number;
-}
 
 export async function* readOllamaNdjsonLines(
   reader: ReadableStreamDefaultReader<Uint8Array>,

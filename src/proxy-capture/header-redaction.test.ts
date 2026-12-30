@@ -8,6 +8,7 @@ import {
   redactCaptureText,
   redactedCaptureHeaders,
 } from "./header-redaction.js";
+import { attachCaptureRequestSecretValues } from "./request-secret-values.js";
 
 afterEach(() => {
   resetSecretRedactionRegistryForTest();
@@ -79,15 +80,18 @@ describe("redactedCaptureHeaders", () => {
 
   it("redacts configured values only in the request that uses them", () => {
     const value = "example-route/α";
+    const headers = { "x-route": `Vision::${value}`, Cookie: 'a="mint"; b=v=2' };
     const { redactHeaderValues } = prepareCaptureRequestHeaders(
-      { "x-route": value, Cookie: 'a="mint"; b=v=2' },
+      attachCaptureRequestSecretValues({ ...headers }, [value]),
       ["x-route"],
     );
+    const unattached = prepareCaptureRequestHeaders(headers, ["x-route"]).redactHeaderValues;
     const encoded = [...Buffer.from(value)]
       .map((byte) => "%" + byte.toString(16).padStart(2, "0"))
       .join("");
     for (const form of [
       value,
+      `Vision::${value}`,
       encoded,
       encodeURIComponent(encoded),
       encodeURIComponent(encodeURIComponent(encodeURIComponent(encoded))),
@@ -101,6 +105,12 @@ describe("redactedCaptureHeaders", () => {
       expect(redactCaptureText(message, redactHeaderValues)).toBe("keep %2d: ***!");
       expect(redactCaptureText(message)).toBe(message);
     }
+    expect(redactCaptureText(value, unattached)).toBe(value);
+    const clipped = "keep %2d: " + encodeURIComponent(value).slice(0, -1);
+    expect(redactCaptureText(clipped, redactHeaderValues, true)).toBe("keep %2d: ***");
+    expect(redactCaptureText(clipped, redactHeaderValues)).toBe(clipped);
+    expect(redactCaptureText(clipped, unattached, true)).toBe(clipped);
+    expect(Object.getOwnPropertySymbols(headers)).toHaveLength(0);
   });
 
   it("masks mixed form and JSON spellings without rewriting unrelated escapes", () => {

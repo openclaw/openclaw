@@ -1,14 +1,18 @@
 import type { ServerResponse } from "node:http";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
+import type { Model, StreamFn } from "../llm/types.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { resolveImageRequestEndpoint } from "../media-understanding/resolve.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseByPathAsync,
 } from "../state/openclaw-state-db-cache.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { resolveDebugProxySettings } from "./env.js";
 import { finalizeDebugProxyCaptureAsync, initializeDebugProxyCaptureAsync } from "./runtime.js";
 import { createDebugProxyCaptureReaderAsync } from "./store-readonly.async.js";
@@ -72,6 +76,127 @@ async function captureRoots() {
 }
 
 describe("guarded capture ownership", () => {
+  it.each(["HTTP", "NDJSON"] as const)(
+    "masks selected prefixed vision credentials in persisted %s capture",
+    async (format) => {
+      const fixture = await captureRoots();
+      const credential = "violet-capture/+bare-value";
+      const expectedBody =
+        JSON.stringify({
+          error: "vision rejected bare=*** rendered=***; trace=fixture-id safe end",
+          status: 400,
+        }) + (format === "NDJSON" ? "\n" : "");
+      const image = Buffer.from("synthetic-image").toString("base64");
+      let receivedHeader: string | string[] | undefined;
+      let receivedBody = "";
+      try {
+        await withServer(
+          (request, response) => {
+            receivedHeader = request.headers["x-api-key"];
+            const chunks: Buffer[] = [];
+            request.on("data", (chunk: Buffer) => chunks.push(chunk));
+            request.on("end", () => {
+              receivedBody = Buffer.concat(chunks).toString();
+              const rendered = typeof receivedHeader === "string" ? receivedHeader : "missing";
+              const bare = rendered.startsWith("Vision::") ? rendered.slice(8) : "missing";
+              const body = JSON.stringify({
+                error: `vision rejected bare=${bare} rendered=${rendered}; trace=fixture-id safe end`,
+                status: 400,
+              });
+              response.writeHead(format === "HTTP" ? 400 : 200, {
+                "content-type": format === "HTTP" ? "application/json" : "application/x-ndjson",
+              });
+              response.end(body + (format === "NDJSON" ? "\n" : ""));
+            });
+          },
+          async (baseUrl) => {
+            const { createOllamaStreamFn } = await loadBundledPluginFacade<{
+              createOllamaStreamFn: (baseUrl: string) => StreamFn;
+            }>({ pluginId: "ollama", artifactBasename: "runtime-api.js" });
+            const model: Model = {
+              id: "vision-fixture",
+              name: "Vision fixture",
+              provider: "ollama",
+              api: "ollama",
+              baseUrl,
+              reasoning: false,
+              input: ["text", "image"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              maxTokens: 256,
+            };
+            const options = {
+              apiKey: "fixture-chat-key",
+              requestEndpoint: await resolveImageRequestEndpoint(undefined, {
+                provider: "ollama",
+                baseUrl,
+                request: {
+                  auth: {
+                    mode: "header",
+                    headerName: "X-API-Key",
+                    prefix: "Vision::",
+                    value: ` ${credential} `,
+                  },
+                },
+              }),
+            };
+            const output = await (
+              await createOllamaStreamFn(baseUrl)(
+                model,
+                {
+                  messages: [
+                    {
+                      role: "user",
+                      content: [
+                        { type: "text", text: "Describe the fixture." },
+                        { type: "image", data: image, mimeType: "image/png" },
+                      ],
+                      timestamp: 0,
+                    },
+                  ],
+                },
+                options,
+              )
+            ).result();
+            expect(output.stopReason).toBe("error");
+            expect(output.errorMessage).toContain("400");
+            expect(output.errorMessage).toContain("trace=fixture-id safe end");
+            expect(JSON.stringify(output)).not.toContain(credential);
+          },
+        );
+        expect(receivedHeader).toBe("Vision::violet-capture/+bare-value");
+        expect(JSON.parse(receivedBody).messages).toMatchObject([{ images: [image] }]);
+        await fixture.close();
+        const events = (await fixture.readEvents())
+          .flat()
+          .filter((event) => event.path === "/api/chat");
+        expect(events.filter((event) => event.kind === "request")).toHaveLength(1);
+        const terminals = events.filter(
+          (event) => event.kind === "response" || event.kind === "error",
+        );
+        expect(terminals).toHaveLength(1);
+        const terminal = expectDefined(terminals[0], "vision capture terminal");
+        expect(terminal.status).toBe(format === "HTTP" ? 400 : 200);
+        expect(terminal.dataText).toBe(expectedBody);
+        if (terminal.kind === "error") {
+          expect(terminal.direction).toBe("local");
+          expect(JSON.parse(String(terminal.metaJson))).toMatchObject({
+            bodyCapture: "failed",
+            stage: "response-body",
+          });
+        } else {
+          expect(terminal.direction).toBe("inbound");
+        }
+        const reader = createDebugProxyCaptureReaderAsync({
+          env: { ...process.env, OPENCLAW_STATE_DIR: fixture.roots[1] },
+        });
+        expect(await reader.readBlob(String(terminal.dataBlobId))).toBe(expectedBody);
+        expect(JSON.stringify(events)).not.toContain(credential);
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
   it("normalizes symbol-bearing RequestInit overrides as sent by the global fetch transport", async () => {
     const fixture = await captureRoots();
     try {

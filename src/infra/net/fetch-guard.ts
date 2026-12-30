@@ -1,6 +1,10 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { Dispatcher } from "undici";
 import { logWarn } from "../../logger.js";
+import {
+  attachCaptureRequestSecretValues,
+  getCaptureRequestSecretValues,
+} from "../../proxy-capture/request-secret-values.js";
 import { captureEffectAuthority } from "../../shared/effect-authority.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import { normalizeRequestInitHeadersForFetch } from "../fetch-headers.js";
@@ -633,7 +637,12 @@ async function fetchWithSsrFGuardInternal(
         method: currentInit?.method ?? "GET",
         signal: process.versions.bun ? (init.signal ?? undefined) : undefined,
         requestHeaders:
-          captureAdmission.capture && init.headers ? new Headers(init.headers) : undefined,
+          captureAdmission.capture && init.headers
+            ? attachCaptureRequestSecretValues(
+                new Headers(init.headers),
+                getCaptureRequestSecretValues(params.capture || undefined),
+              )
+            : undefined,
         requestBody: captureBody,
         transport: "http" as const,
         flowId: params.capture === false ? undefined : params.capture?.flowId,

@@ -5,6 +5,7 @@ import {
 } from "../infra/request-header-secrets.js";
 import { redactRegisteredSecretValues } from "../logging/secret-redaction-registry.js";
 import { isLikelySensitiveModelProviderHeaderName } from "../secrets/model-provider-header-policy.js";
+import { getCaptureRequestSecretValues } from "./request-secret-values.js";
 
 export const REDACTED_CAPTURE_HEADER_VALUE = "[REDACTED]";
 
@@ -99,9 +100,10 @@ export function prepareCaptureRequestHeaders(
       }
     }
   }
-  const values = collectRequestHeaderSecretValues(sensitiveHeaders, {
-    includeCookieComponents: true,
-  });
+  const values = [
+    ...collectRequestHeaderSecretValues(sensitiveHeaders, { includeCookieComponents: true }),
+    ...(getCaptureRequestSecretValues(headers) ?? []),
+  ];
   const redactHeaderValues = values.length ? createExactSecretValueRedactor(values) : undefined;
   return {
     ...redactHeaderEntries(entries, (name) => sensitiveNames.has(name), redactHeaderValues),

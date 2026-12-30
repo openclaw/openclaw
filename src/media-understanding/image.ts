@@ -41,6 +41,7 @@ import type { ImageDescriptionRequest, ImagesDescriptionRequest } from "./provid
 type ImageRequestEndpoint = NonNullable<ImagesDescriptionRequest["requestEndpoint"]> & {
   originBoundHeaderNames?: string[];
   redactErrorText?: typeof redactProviderResponseErrorText;
+  buildCaptureOptions?: <T extends object>(capture: T) => T;
   buildLocalServiceTarget?: (
     target: ConfiguredProviderLocalServiceTarget,
     createHeaders: (headers?: Record<string, string>) => HeadersInit,

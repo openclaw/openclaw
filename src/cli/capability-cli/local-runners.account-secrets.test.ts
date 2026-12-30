@@ -225,6 +225,7 @@ it.each(imageAuthScopes)("uses %s credentials", async (scope) =>
               ? {
                   originBoundHeaderNames: ["X-API-Key"],
                   redactErrorText: expect.any(Function),
+                  buildCaptureOptions: expect.any(Function),
                   buildLocalServiceTarget: expect.any(Function),
                 }
               : {}),

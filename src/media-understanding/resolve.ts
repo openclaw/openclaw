@@ -30,6 +30,7 @@ import type {
   MediaUnderstandingScopeConfig,
 } from "../config/types.tools.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
+import { attachCaptureRequestSecretValues } from "../proxy-capture/request-secret-values.js";
 import { toAgentRequestSessionKey } from "../routing/session-key.js";
 import { runtimeMediaModelSecretOwnerId } from "../secrets/runtime-media-secret-owner.js";
 import { DEFAULT_MEDIA_CONCURRENCY, MEDIA_CAPABILITY_DEFAULTS } from "./defaults.constants.js";
@@ -119,6 +120,7 @@ type ImageRequestEndpoint = {
   headers: Record<string, string>;
   originBoundHeaderNames?: string[];
   redactErrorText?: typeof redactProviderResponseErrorText;
+  buildCaptureOptions?: <T extends object>(capture: T) => T;
   buildLocalServiceTarget?: (
     target: ConfiguredProviderLocalServiceTarget,
     createHeaders: (headers?: Record<string, string>) => HeadersInit,
@@ -176,6 +178,7 @@ export async function resolveImageRequestEndpoint(
   let selected: Record<string, SecretInput | null> | undefined;
   let originBoundHeaderNames: string[] | undefined;
   let redactErrorText: typeof redactProviderResponseErrorText | undefined;
+  let buildCaptureOptions: ImageRequestEndpoint["buildCaptureOptions"];
   for (const { owner, headerNames, useBearer, useHeader } of layers) {
     if (!owner) {
       continue;
@@ -201,6 +204,8 @@ export async function resolveImageRequestEndpoint(
     if (auth?.mode === "header") {
       originBoundHeaderNames = [auth.headerName];
       redactErrorText = createProviderResponseErrorTextRedactor([auth.value]);
+      buildCaptureOptions = (capture) =>
+        attachCaptureRequestSecretValues({ ...capture }, [auth.value]);
     }
   }
   const headers: Record<string, string> = {};
@@ -219,6 +224,7 @@ export async function resolveImageRequestEndpoint(
     headers,
     originBoundHeaderNames,
     redactErrorText,
+    buildCaptureOptions,
     buildLocalServiceTarget: (target, createHeaders) =>
       attachProviderLocalServiceReadinessHeaders(target, async () =>
         createHeaders(

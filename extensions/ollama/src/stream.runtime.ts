@@ -411,6 +411,7 @@ type OllamaStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
   requestEndpoint?: ImageDescriptionRequest["requestEndpoint"] & {
     originBoundHeaderNames?: string[];
     redactErrorText?: typeof redactProviderResponseErrorText;
+    buildCaptureOptions?: <T extends object>(capture: T) => T;
     buildLocalServiceTarget?: (
       target: Parameters<OllamaLocalService["acquire"]>[0],
       createHeaders: (headers?: Record<string, string>) => HeadersInit,
@@ -590,17 +591,17 @@ function createRawOllamaStreamFn(
         wait.start();
         let receivedHeaders = false;
         const requestObservation = providerRequestObservation.get(options);
+        const capture = {
+          sensitiveRequestHeaderNames: Object.keys(headers).filter(
+            (name) => name.toLowerCase() !== "content-type" || headers[name] !== "application/json",
+          ),
+        };
         const { response, release, refreshTimeout } = await openOllamaChatResponse({
           request: {
             url: chatUrl,
             onDispatch: requestObservation?.onDispatch,
             init: { method: "POST", headers },
-            capture: {
-              sensitiveRequestHeaderNames: Object.keys(headers).filter(
-                (name) =>
-                  name.toLowerCase() !== "content-type" || headers[name] !== "application/json",
-              ),
-            },
+            capture: endpoint?.buildCaptureOptions?.(capture) ?? capture,
             policy: buildOllamaBaseUrlSsrFPolicy(chatUrl),
             originBoundHeaderNames: options?.requestEndpoint?.originBoundHeaderNames,
             ...(options?.signal ? { signal: options.signal } : {}),
