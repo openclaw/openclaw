@@ -802,6 +802,7 @@ pub(crate) fn register_linux(
     scheme: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gtk::gio::{prelude::AppInfoExt, AppInfo};
+    use gtk::glib::prelude::ObjectExt;
     use tauri::Manager;
 
     // Tauri sets the default unconditionally. Its is_registered() cannot
@@ -830,8 +831,18 @@ pub(crate) fn register_linux(
     let owns_entry =
         |id: &str, path: Option<&Path>, command: Option<&OsStr>| -> std::io::Result<bool> {
             if current_id.as_deref() == Some(id) {
-                let resolved = current.as_ref().and_then(|info| info.commandline());
-                return Ok(command.is_some() && resolved.as_deref().map(Path::as_os_str) == command);
+                // GDesktopAppInfo identifies the resolved file even when
+                // D-Bus activation omits Exec. An ID alone can be shadowed.
+                let Some(info) = current.as_ref() else {
+                    return Ok(false);
+                };
+                let resolved = info
+                    .find_property("filename")
+                    .filter(|spec| spec.flags().contains(glib::ParamFlags::READABLE))
+                    .and_then(|_| info.property_value("filename").get::<PathBuf>().ok());
+                return Ok(path.is_some()
+                    && resolved.as_deref() == path
+                    && info.commandline().as_deref().map(Path::as_os_str) == command);
             }
             // If both commands are offline, the saved ID alone cannot tell us
             // which one should resume handling links when it returns.
@@ -990,10 +1001,9 @@ pub(crate) fn register_linux(
                 .value("Desktop Entry", WITHDRAWN)
                 .is_ok_and(|value| value.as_str() == mime);
         defer = desktop_only && withdrawn && !advertises;
-        let restore = withdrawn
-            && !removed
-            && !defer
-            && (!keep || shared_router || current_id.as_deref() == Some(generated.as_str()));
+        // GIO alone may have selected this ID only for the current
+        // desktop. A conflicting XDG choice still needs its own route.
+        let restore = withdrawn && !removed && !defer && (!keep || shared_router);
         // Removal names the desktop ID. Even a renamed image or a wrapper
         // reappears on reindex if its launcher still advertises the scheme.
         // Only command repair below needs to identify the executable.
@@ -1095,6 +1105,11 @@ pub(crate) fn register_linux(
         };
         if !owns_entry(&generated, Some(&file), None)? {
             return Ok(());
+        }
+        // GIO follows an existing cache slot as soon as its missing
+        // target appears, even without a MimeType declaration.
+        if defer && cached {
+            set_position(None)?;
         }
         std::fs::create_dir_all(&applications)?;
         entry.set_string("Desktop Entry", "Type", "Application");

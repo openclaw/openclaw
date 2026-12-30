@@ -408,16 +408,27 @@ class GatewaySwitchFixture(GatewayFixture):
             "[Desktop Entry]\nType=Application\nName=OpenClaw\nDBusActivatable=true\n"
             f"MimeType={mime};text/plain;\n"
         )
-        generated.write_text(no_command)
         preferences.write_bytes(removed)
-        cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
-        app = restart_for_registration()
-        expect_no_handler()
-        fields = generated.read_text().splitlines()
-        if "DBusActivatable=true" not in fields or "MimeType=text/plain;" not in fields or any(
-            field.startswith("Exec=") for field in fields
-        ):
-            raise RuntimeError("Removing a commandless association changed the launch method or other types")
+        desktop = preferences.with_name("xfce-mimeapps.list")
+        for selected in (False, True):
+            generated.write_text(no_command)
+            cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
+            if selected:
+                desktop.write_bytes(single_default)
+                os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+                expect_handler(generated.name)
+            app = restart_for_registration()
+            if selected:
+                del os.environ["XDG_CURRENT_DESKTOP"]
+                if desktop.read_bytes() != single_default:
+                    raise RuntimeError("Removing a shared association changed a desktop selection")
+                desktop.unlink()
+            expect_no_handler()
+            fields = generated.read_text().splitlines()
+            if "DBusActivatable=true" not in fields or "MimeType=text/plain;" not in fields or any(
+                field.startswith("Exec=") for field in fields
+            ):
+                raise RuntimeError("Removing a commandless association changed the launch method or other types")
         custom = original.replace(b" %u\n", b" --user-option %u\n", 1)
         for entry, stale in (
             (original, None),
@@ -798,6 +809,22 @@ class GatewaySwitchFixture(GatewayFixture):
         del os.environ["XDG_CURRENT_DESKTOP"]
         if desktop.read_bytes() != single_default or generated.read_bytes() != withdrawn:
             raise RuntimeError("A desktop-only selection restored a shared association")
+        # Generic XDG skips a quoted executable and sees a different
+        # saved router. GIO's XFCE choice is still local to XFCE.
+        quoted = Path.home() / "Wrapper program"
+        quoted.symlink_to("/usr/bin/echo")
+        legacy = alternate / "defaults.list"
+        legacy.write_text(f"[Default Applications]\n{mime}={system_router.name};\n")
+        spaced = withdrawn.replace(b"/usr/bin/echo", f'"{quoted}"'.encode())
+        generated.write_bytes(spaced)
+        os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+        expect_handler(generated.name)
+        if self.chrome.command("xdg-mime", "query", "default", mime) != system_router.name:
+            raise RuntimeError("Expected GIO and generic XDG to disagree about the quoted wrapper")
+        app = restart_for_registration()
+        del os.environ["XDG_CURRENT_DESKTOP"]
+        if generated.read_bytes() != spaced or desktop.read_bytes() != single_default:
+            raise RuntimeError("A conflicting XFCE choice changed shared discovery")
         desktop.unlink()
         if shutil.which("update-desktop-database"):
             self.chrome.command("update-desktop-database", str(applications))
@@ -805,6 +832,9 @@ class GatewaySwitchFixture(GatewayFixture):
         for opener in (("xdg-open",), ("gio", "open")):
             if self.chrome.command(*opener, "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("A desktop database rebuild displaced the system router")
+        legacy.unlink()
+        quoted.unlink()
+        generated.write_bytes(withdrawn)
         system_router.unlink()
         system_cache.unlink()
         app = restart_for_registration()
@@ -1041,14 +1071,22 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("The system router did not receive the link after XFCE startup")
             if cache.exists() or preferences.exists() or desktop.read_bytes() != single_default:
                 raise RuntimeError("Resolving an XFCE default changed shared discovery")
-        generated.unlink()
-        os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
-        app = restart_for_registration()
-        expect_handler(generated.name)
-        del os.environ["XDG_CURRENT_DESKTOP"]
-        expect_handler(system_router.name)
-        if f"X-OpenClaw-Removed={mime}" not in generated.read_text().splitlines() or cache.exists():
-            raise RuntimeError("Recreating an XFCE launcher advertised it to other desktops")
+        for stale in (False, True):
+            generated.unlink()
+            if stale:
+                cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\ntext/plain=editor.desktop;\n")
+            expect_handler(system_router.name)
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            app = restart_for_registration()
+            expect_handler(generated.name)
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            expect_handler(system_router.name)
+            if f"X-OpenClaw-Removed={mime}" not in generated.read_text().splitlines() or cache.exists() != stale:
+                raise RuntimeError("Recreating an XFCE launcher advertised it to other desktops")
+            if stale:
+                if cache.read_text().splitlines() != ["[MIME Cache]", "text/plain=editor.desktop;"]:
+                    raise RuntimeError("Recreating the XFCE launcher changed unrelated associations")
+                cache.unlink()
         system_router.unlink()
         system_cache.write_bytes(original)
         os.environ["XDG_DATA_DIRS"] = system_data
