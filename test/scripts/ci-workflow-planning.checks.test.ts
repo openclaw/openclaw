@@ -55,24 +55,15 @@ const {
 } = createCiWorkflowPlanningFixtures(afterEach, afterAll);
 
 function expectDistributedTypeChecks(calls: ReturnType<typeof runCheckShardFixture>["typeCalls"]) {
-  expect(calls.filter((call) => call.command.startsWith("node "))).toEqual(
-    [1, 2, 3, 4, 5].flatMap((stripe) => [
-      {
-        row: `core-${stripe}`,
-        command: `node --stripe ${stripe}/5 --concurrency 2`,
-        localCheck: null,
-      },
-      ...(stripe === 1
-        ? []
-        : [
-            {
-              row: `core-${stripe}`,
-              command: `node --root-stripe ${stripe - 1}/4`,
-              localCheck: "0",
-            },
-          ]),
-    ]),
-  );
+  const expected: typeof calls = [];
+  for (const stripe of [1, 2, 3, 4, 5]) {
+    const row = `core-${stripe}`;
+    expected.push({ row, command: `node --stripe ${stripe}/5 --concurrency 2`, localCheck: null });
+    if (stripe > 1) {
+      expected.push({ row, command: `node --root-stripe ${stripe - 1}/4`, localCheck: "0" });
+    }
+  }
+  expect(calls.filter((call) => call.command.startsWith("node "))).toEqual(expected);
 }
 
 describe("ci workflow guards", () => {
