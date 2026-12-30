@@ -667,3 +667,39 @@ it("replays a reclaimed pre-upgrade quoted video after its receipt is retired", 
   await again.recorder.persistApproved();
   await settleUserTurnPendingInput(again.recorder);
 });
+
+it("restores the original transcript from a released receipt without source metadata", async () => {
+  const original = await voice();
+  const first = "Transcript:\nCheck the booking";
+  const row = await failFirstAppend([original], undefined, true, first);
+  const old = parseSessionPendingInputMessage(String(row?.message_json));
+  const meta = old["__openclaw"];
+  assert(meta && Array.isArray(meta.media));
+  Reflect.deleteProperty(meta, "mediaSourceRecorded");
+  const verified = await identifyInboundMedia(meta.media);
+  assert(verified);
+  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
+    .db.prepare(
+      "UPDATE session_pending_inputs SET request_hash = ?, message_json = ? WHERE input_id = ?",
+    )
+    .run(
+      sourceTurnMediaRequestHash(old, verified.identities),
+      JSON.stringify(old),
+      String(row?.input_id),
+    );
+  const before = storedRow();
+  await unlink(original.path);
+  const restore = vi.fn();
+  const changed = "Check the booking.";
+  const retry = (runId: string, fact: MediaFact) =>
+    attempt(runId, [fact], `Transcript:\n${changed}`).recorder.stageApproved!({
+      runId,
+      assertCurrent() {},
+      voiceRedelivery: { transcript: changed, restore },
+    });
+  await expect(retry("wrong", await voice("xxxx"))).rejects.toThrow("conflicts");
+  expect(storedRow()).toEqual(before);
+  expect(restore).not.toHaveBeenCalled();
+  await expect(retry("retry", await voice())).resolves.toBe(true);
+  expect(restore).toHaveBeenCalledExactlyOnceWith("Check the booking");
+});
