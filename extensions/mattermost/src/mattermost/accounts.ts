@@ -150,7 +150,6 @@ export function resolveMattermostEventConfig(
   });
   const current = inspectMattermostAccount({ cfg, accountId: account.accountId });
   if (
-    !channel ||
     !current.enabled ||
     (accountKey === undefined && (account.accountId !== DEFAULT_ACCOUNT_ID || !current.configured))
   ) {
@@ -163,7 +162,7 @@ export function resolveMattermostEventConfig(
       mattermost: {
         ...channel,
         accounts: {
-          ...channel.accounts,
+          ...channel?.accounts,
           [accountKey ?? account.accountId]: {
             ...current.config,
             baseUrl: client.baseUrl,

@@ -360,7 +360,28 @@ describe("IRC automatic reply outcomes", () => {
           registerEmail: undefined,
         },
       });
+      const beforeEnv = dispatch.mock.calls.length;
+      const envOnly: CoreConfig = { ...replacement, channels: undefined };
+      vi.stubEnv("IRC_HOST", "environment.example.test");
+      vi.stubEnv("IRC_NICK", "environment-bot");
+      setRuntimeConfigSnapshot(envOnly, envOnly);
+      await send("bob");
+      expect(dispatch).toHaveBeenCalledTimes(beforeEnv + 1);
+      const envAccount = resolveIrcAccount({
+        cfg: dispatch.mock.calls.at(-1)![0].cfg as CoreConfig,
+        accountId: "default",
+      });
+      expect(buildIrcConnectOptions(envAccount)).toEqual(buildIrcConnectOptions(receiving));
       const dispatchCount = dispatch.mock.calls.length;
+      const disabledEnv: CoreConfig = { ...envOnly, channels: { irc: { enabled: false } } };
+      setRuntimeConfigSnapshot(disabledEnv, disabledEnv);
+      await send("bob");
+      expect(dispatch).toHaveBeenCalledTimes(dispatchCount);
+      vi.stubEnv("IRC_HOST", undefined);
+      vi.stubEnv("IRC_NICK", undefined);
+      setRuntimeConfigSnapshot(envOnly, envOnly);
+      await send("bob");
+      expect(dispatch).toHaveBeenCalledTimes(dispatchCount);
       const unavailableAccounts: Array<Record<string, IrcAccountConfig>> = [
         { Default: { enabled: false }, other: {} },
         {},

@@ -692,7 +692,33 @@ describe("mattermost inbound user posts", () => {
       expect(replacement.channels?.mattermost?.accounts?.Default?.baseUrl).toBe(
         "https://replacement.example.test",
       );
+      const beforeEnv = mockState.dispatchInboundMessage.mock.calls.length;
+      const envOnly: OpenClawConfig = { ...replacement, channels: undefined };
+      vi.stubEnv("MATTERMOST_URL", "https://environment.example.test");
+      vi.stubEnv("MATTERMOST_BOT_TOKEN", "environment-token");
+      setRuntimeConfigSnapshot(envOnly, envOnly);
+      await send("bob");
+      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(beforeEnv + 1);
+      expect(
+        resolveMattermostAccount({
+          cfg: mockState.dispatchInboundMessage.mock.calls.at(-1)![0].cfg,
+          accountId: "default",
+        }),
+      ).toMatchObject({
+        baseUrl: "https://receiving.example.test",
+        botToken: "receiving-token",
+        config: { network: { dangerouslyAllowPrivateNetwork: true } },
+      });
       const dispatchCount = mockState.dispatchInboundMessage.mock.calls.length;
+      const disabledEnv = { ...envOnly, channels: { mattermost: { enabled: false } } };
+      setRuntimeConfigSnapshot(disabledEnv, disabledEnv);
+      await send("bob");
+      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(dispatchCount);
+      vi.stubEnv("MATTERMOST_URL", undefined);
+      vi.stubEnv("MATTERMOST_BOT_TOKEN", undefined);
+      setRuntimeConfigSnapshot(envOnly, envOnly);
+      await send("bob");
+      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(dispatchCount);
       for (const mattermost of [
         { ...replacement.channels?.mattermost, accounts: { Default: { enabled: false } } },
         { accounts: {} },

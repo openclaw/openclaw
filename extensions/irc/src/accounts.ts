@@ -240,8 +240,7 @@ export function resolveIrcEventConfig(
   );
   const current = mergeIrcAccountConfig(cfg, account.accountId);
   if (
-    !channel ||
-    channel.enabled === false ||
+    channel?.enabled === false ||
     current.enabled === false ||
     (accountKey === undefined &&
       (account.accountId !== DEFAULT_ACCOUNT_ID ||
@@ -250,7 +249,7 @@ export function resolveIrcEventConfig(
   ) {
     return undefined;
   }
-  const accounts: Record<string, IrcAccountConfig> | undefined = channel.accounts;
+  const accounts: Record<string, IrcAccountConfig> | undefined = channel?.accounts;
   const nickserv = account.config.nickserv;
   return {
     ...cfg,
