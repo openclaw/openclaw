@@ -286,7 +286,12 @@ export function summarizeUsageOverviewSql(params: {
     const usage = agent.aggregate && readUsageOverviewBatch(agent.aggregate)[0];
     if (usage) {
       summary.usage.push(usage);
-      attribution.byAgent.push({ agentId: agent.agentId, totals: usage });
+    }
+    if (usage || report.creators.some((creator) => creator.totals !== null)) {
+      attribution.byAgent.push({
+        agentId: agent.agentId,
+        totals: usage ?? createEmptyCostUsageTotals(),
+      });
     }
     summary.population += report.population;
     summary.cachedFiles += report.instances;

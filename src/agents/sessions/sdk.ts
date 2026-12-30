@@ -31,6 +31,7 @@ export interface CreateAgentSessionOptions extends Omit<
   AgentSessionConfig,
   "agent" | "cwd" | "extensionRunnerRef" | "allowedToolNames"
 > {
+  initialHistoryGuard?: boolean;
   toolRepeatPolicy?: Parameters<typeof setInternalToolRepeatPolicy>[1];
   cwd?: string;
 
@@ -45,7 +46,7 @@ export interface CreateAgentSessionOptions extends Omit<
 function createSessionPrepareNextTurnWithContext(
   getAgent: () => Agent,
 ): NonNullable<AgentOptions["prepareNextTurnWithContext"]> {
-  let activeRunMessages: AgentMessage[] | undefined;
+  let activeRunMessages: WeakRef<AgentMessage[]> | undefined;
   let effectiveModel: Model | undefined;
   let effectiveThinkingLevel: ThinkingLevel | undefined;
   let lastSessionModel: Model | undefined;
@@ -57,9 +58,9 @@ function createSessionPrepareNextTurnWithContext(
 
   return async (turn, signal) => {
     const agent = getAgent();
-    const firstTurnInRun = activeRunMessages !== turn.newMessages;
+    const firstTurnInRun = activeRunMessages?.deref() !== turn.newMessages;
     if (firstTurnInRun) {
-      activeRunMessages = turn.newMessages;
+      activeRunMessages = new WeakRef(turn.newMessages);
       effectiveModel = agent.state.model;
       effectiveThinkingLevel = agent.state.thinkingLevel;
     }
@@ -119,7 +120,9 @@ export async function createAgentSession(
     }
   };
 
-  const existingSession = await sessionManager[sessionManagerReadInitialContext]();
+  const existingSession = await sessionManager[sessionManagerReadInitialContext]({
+    historyGuard: options.initialHistoryGuard,
+  });
   assertInitialSessionCurrent();
   const hasExistingSession = existingSession.messages.length > 0;
   const hasThinkingEntry = sessionManager[sessionManagerReadTranscriptBranch]().some(

@@ -19,7 +19,7 @@ import {
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
-import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
+import type { PluginSourceCaptureStorage } from "./plugin-native-root.types.js";
 import {
   pluginSourceCaptureMaintenance,
   pluginSourceCaptureOwnedRoots,
@@ -85,6 +85,12 @@ export {
   retainLoadedPluginSourceCapture,
   retainPluginNativeCapturePath,
 };
+
+export function assertPluginCapturesRetiredInDirectory(directory: string): void {
+  if (isPluginSourceCaptureRetained(directory)) {
+    throw new Error("A plugin capture still owns files in the temporary agent state.");
+  }
+}
 
 function retireInstanceForExit(key: string, instance: Instance): void {
   try {
@@ -416,7 +422,8 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
         directory = candidate;
       }
       const canonical = fs.realpathSync.native(directory);
-      token = acquireSqliteStagingToken(canonical, "create");
+      // This private root has one token owner. Keep its lock through retirement.
+      token = acquireSqliteStagingToken(canonical, "create", { exclusiveCreate: true });
       const captures = path.join(canonical, kind);
       fs.mkdirSync(captures, { mode: 0o700 });
       const capture = mkdtempPluginCaptureSync(path.join(captures, prefix));

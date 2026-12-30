@@ -64,7 +64,8 @@ type PlanRead = {
   db: DatabaseSync;
   pathname: string;
   env: NodeJS.ProcessEnv;
-  integrityCheck: "quick" | "full";
+  /** Unset for automatic callers, which never scan live shared state. */
+  integrityCheck?: "quick" | "full";
   now: number;
 };
 
@@ -96,6 +97,7 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
   {
     id: "integrity",
     work: ({ db, pathname, integrityCheck }) =>
+      integrityCheck !== undefined &&
       classifyStateDatabaseIntegrity(
         db,
         pathname,
@@ -253,7 +255,7 @@ async function planRepair(options: {
         db,
         pathname,
         env,
-        integrityCheck: options.integrityCheck ?? "quick",
+        integrityCheck: options.integrityCheck,
         now: options.now ?? Date.now(),
       };
       for (const condition of STATE_SCHEMA_REPAIR_CONDITIONS) {

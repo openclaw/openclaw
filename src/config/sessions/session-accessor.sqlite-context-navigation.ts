@@ -23,8 +23,12 @@ export function readBoundedRetentionRanges(
   projection: CurrentTranscriptProjection,
   rows: Array<{ event: TranscriptEvent; seq: number }>,
   headerOffset: number,
+  detachedSequences?: ReadonlySet<number>,
+  omittedPosition = -1,
+  activePositions?: ReadonlyMap<number, number>,
 ): SessionTranscriptBoundedActiveContext["firstKeptRanges"] {
   const sequences = new Map<string, number>();
+  const positions = new Map<string, number>();
   const cuts = rows.flatMap(({ event, seq }, endIndex) => {
     const entry = asOptionalRecord(event);
     if (typeof entry?.id !== "string") {
@@ -32,6 +36,10 @@ export function readBoundedRetentionRanges(
     }
     if (!projection.hasUnindexedPrefix || !sequences.has(entry.id)) {
       sequences.set(entry.id, seq);
+      const position = activePositions?.get(seq);
+      if (position !== undefined) {
+        positions.set(entry.id, position);
+      }
     }
     return (entry.type === "compaction" || entry.type === "reset") &&
       typeof entry.firstKeptEntryId === "string"
@@ -46,13 +54,14 @@ export function readBoundedRetentionRanges(
     const anchors = executeSqliteQuerySync(
       projection.database.db,
       selectActiveTranscriptIdentityRows(projection.database)
-        .select(["identity.event_id", "identity.seq"])
+        .select(["identity.event_id", "identity.seq", "active.active_position"])
         .where("identity.session_id", "=", projection.resolved.sessionId)
         .where("identity.event_id", "in", missing)
         .where("identity.seq", "<=", lastSelectedSeq),
     ).rows;
     for (const anchor of anchors) {
       sequences.set(anchor.event_id, anchor.seq);
+      positions.set(anchor.event_id, anchor.active_position);
     }
   }
   if (projection.hasUnindexedPrefix && cuts.length > 0) {
@@ -69,6 +78,7 @@ export function readBoundedRetentionRanges(
       const selectedSeq = sequences.get(id);
       if (selectedSeq === undefined || row.event_seq < selectedSeq) {
         sequences.set(id, row.event_seq);
+        positions.set(id, row.active_position);
       }
       if (unresolved.size === 0) {
         break;
@@ -91,9 +101,15 @@ export function readBoundedRetentionRanges(
         end = middle;
       }
     }
+    while (start < cut.endIndex && detachedSequences?.has(rows[start]!.seq)) {
+      start++;
+    }
     ranges.set(cut.id, {
       startIndex: start + headerOffset,
       endIndex: cut.endIndex + headerOffset,
+      ...(omittedPosition >= (positions.get(cut.firstKeptEntryId) ?? 0)
+        ? { truncated: true as const }
+        : {}),
     });
   }
   return ranges;

@@ -21,6 +21,7 @@ import { createResourceLoader } from "../../sessions/agent-session-loop-resource
 import type { AgentSession } from "../../sessions/agent-session.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { createZeroUsageFixture } from "../../test-helpers/usage-fixtures.js";
 import { isToolResultError } from "../../tool-result-error.js";
 import { getActiveNativeAttempt } from "../run-state.js";
 import {
@@ -212,6 +213,7 @@ export async function exercisePreparedStreamProjection(
   try {
     const message = makeAgentAssistantMessage({
       content: [{ type: "text", text: "Projected stream answer" }],
+      usage: { ...createZeroUsageFixture(), input: 120, output: 5, totalTokens: 125 },
       timestamp: 1,
     });
     await emit({ type: "agent_start" });

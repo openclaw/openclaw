@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import fs, { type BigIntStats } from "node:fs";
-import { hasErrnoCode } from "./errno.js";
+import { ignoreMissingPath } from "./errno.js";
 
 const suffixes = ["", "-wal", "-journal"] as const;
 
@@ -12,10 +12,7 @@ function stat(pathname: string): BigIntStats | undefined {
     }
     return value;
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
+    return ignoreMissingPath(error);
   }
 }
 
@@ -23,28 +20,6 @@ function identity(value: BigIntStats | undefined): string {
   return value
     ? [value.dev, value.ino, value.size, value.mtimeNs, value.ctimeNs].join(":")
     : "missing";
-}
-
-export function readSqliteSourceFileRevision(pathname: string): string | undefined {
-  try {
-    const canonical = fs.realpathSync.native(pathname);
-    const main = stat(canonical);
-    if (!main || main.ino === 0n || main.mtimeNs <= 0n || main.ctimeNs <= 0n) {
-      return undefined;
-    }
-    const sidecars = suffixes.slice(1).map((suffix) => {
-      const file = stat(canonical + suffix);
-      return file?.size === 0n ? undefined : file;
-    });
-    return JSON.stringify([
-      canonical,
-      main.birthtimeNs.toString(),
-      identity(main),
-      ...sidecars.map(identity),
-    ]);
-  } catch {
-    return undefined;
-  }
 }
 
 export function readSqliteSourceContentVersionInProcess(pathname: string): string | undefined {
@@ -65,10 +40,7 @@ export function readSqliteSourceContentVersionInProcess(pathname: string): strin
     try {
       descriptor = fs.openSync(canonical + suffix, "r");
     } catch (error) {
-      if (hasErrnoCode(error, "ENOENT")) {
-        return undefined;
-      }
-      throw error;
+      return ignoreMissingPath(error);
     }
     try {
       if (identity(fs.fstatSync(descriptor, { bigint: true })) !== identity(expected)) {

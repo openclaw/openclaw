@@ -5,7 +5,10 @@ import { rawDataToString } from "../../../packages/gateway-client/src/websocket-
 import { WebSocket, WebSocketServer } from "../../../packages/gateway-client/src/websocket.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createOneTimeTicketStore } from "../../shared/one-time-ticket-store.js";
-import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
+import {
+  markWebSocketUpgradeAccepted,
+  rejectWebSocketUpgrade,
+} from "../../shared/websocket-upgrade-reject.js";
 import { getRemoteControlUiIngressContext } from "../ingress-attribution.js";
 import { startWebSocketKeepalive } from "../websocket-keepalive.js";
 import type { DesktopAudioSource } from "./managed-linux-audio.js";
@@ -247,6 +250,9 @@ export function handleDesktopAudioUpgrade(
     rejectWebSocketUpgrade(socket, { status: 401 });
     return true;
   }
-  audioWss.handleUpgrade(req, socket, head, (ws) => entry.attach(ws, req));
+  audioWss.handleUpgrade(req, socket, head, (ws) => {
+    markWebSocketUpgradeAccepted(socket);
+    entry.attach(ws, req);
+  });
   return true;
 }

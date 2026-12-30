@@ -180,6 +180,7 @@ async function prepareLiveProducer(
               () =>
                 runOpenAiCompatibleAgentCommand({
                   message: "hold OpenAI-compatible predecessor",
+                  agentId: "main",
                   sessionKey: c.sessionKey,
                   runId,
                   messageChannel: "webchat",

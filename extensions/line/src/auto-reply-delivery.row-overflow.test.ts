@@ -1,4 +1,4 @@
-import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
+import { chunkText } from "openclaw/plugin-sdk/reply-runtime";
 import { describe, expect, it } from "vitest";
 import { createDeps } from "./auto-reply-delivery.test-helpers.js";
 import { deliver } from "./delivery.test-support.js";
@@ -7,7 +7,7 @@ import { processLineMessage } from "./markdown-to-line.js";
 async function deliverTable(text: string) {
   const { replyMessageLine, pushMessagesLine } = createDeps({
     processLineMessage,
-    chunkMarkdownText,
+    chunkText,
   });
   const result = await deliver({ text });
   expect(result.status).toBe("delivered");

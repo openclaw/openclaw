@@ -14,6 +14,7 @@ import {
   publicKeyRawBase64UrlFromEd25519Pem,
   signEd25519Payload,
 } from "../../src/infra/ed25519-signature.ts";
+import { createOpenAiResponsesTextEvents } from "../../test/helpers/openai-responses-sse.js";
 import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
 import {
   readMockUserText,
@@ -221,7 +222,6 @@ cfg.plugins = coldRowReads
   : {
       ...cfg.plugins,
       enabled: true,
-      entries: { "memory-core": { config: { dreaming: { enabled: false } } } },
     };
 if (
   values["writer-reads"] ||
@@ -851,44 +851,12 @@ const mock = createServer((req, res) => {
       return;
     }
     const text = "Synthetic recovery acknowledgement.";
-    const item = {
-      type: "message",
-      id: `msg_${randomUUID()}`,
-      role: "assistant",
-      status: "completed",
-      content: [{ type: "output_text", text, annotations: [] }],
-    };
-    for (const event of [
-      {
-        type: "response.output_item.added",
-        output_index: 0,
-        item: { ...item, status: "in_progress", content: [] },
-      },
-      {
-        type: "response.output_text.delta",
-        item_id: item.id,
-        output_index: 0,
-        content_index: 0,
-        delta: text,
-      },
-      {
-        type: "response.output_text.done",
-        item_id: item.id,
-        output_index: 0,
-        content_index: 0,
-        text,
-      },
-      { type: "response.output_item.done", output_index: 0, item },
-      {
-        type: "response.completed",
-        response: {
-          id: `resp_${randomUUID()}`,
-          status: "completed",
-          output: [item],
-          usage: { input_tokens: 11, output_tokens: 4, total_tokens: 15 },
-        },
-      },
-    ]) {
+    for (const event of createOpenAiResponsesTextEvents({
+      text,
+      messageId: `msg_${randomUUID()}`,
+      responseId: `resp_${randomUUID()}`,
+      usage: { input_tokens: 11, output_tokens: 4, total_tokens: 15 },
+    })) {
       res.write(`data: ${JSON.stringify(event)}\n\n`);
     }
     res.end("data: [DONE]\n\n");

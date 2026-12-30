@@ -366,6 +366,7 @@ it.each([
               runId: child.runId,
               entry: child,
               complete,
+              detachRequester: vi.fn(async () => {}),
             }),
           ).toBe(handoffState !== "live");
           expect(complete).toHaveBeenCalledTimes(handoffState === "live" ? 0 : 1);

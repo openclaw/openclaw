@@ -50,7 +50,7 @@ import {
   farmIdentity,
   farmEvent,
   captureWorkerTranscriptSource,
-  holdWorkerTranscriptWriter,
+  holdWorkerTrajectoryWriter,
   seedWorkerLiveSession,
   type WireEvent,
 } from "./live-events.test-support.js";
@@ -398,7 +398,7 @@ describe("worker live events", () => {
       isCancelled: () => false,
       isCancelledFinishing: () => false,
     });
-    const writer = holdWorkerTranscriptWriter(store);
+    const writer = holdWorkerTrajectoryWriter(store);
     await writer.entered;
     let settled = false;
     const result = rx
@@ -442,7 +442,7 @@ describe("worker live events", () => {
 
   it("ACKs an accepted event after its source closes during trajectory settlement", async () => {
     const source = sourceFor();
-    const writer = holdWorkerTranscriptWriter(store);
+    const writer = holdWorkerTrajectoryWriter(store);
     await writer.entered;
     let settled = false;
     const result = rx
@@ -959,7 +959,7 @@ describe("worker live events", () => {
         writes.push(write);
         return write;
       });
-    const writer = holdWorkerTranscriptWriter(store);
+    const writer = holdWorkerTrajectoryWriter(store, "session-farm-1");
     await writer.entered;
     const terminal = rx.apply({
       readAckedSeq,

@@ -75,10 +75,13 @@ it.each(["release", "timeout"] as const)(
     expect(instance.retainedWorkCount).toBe(1);
     expect(instance.disposing).toBe(false);
     if (outcome === "timeout") {
-      await vi.advanceTimersByTimeAsync(60_000);
+      expect(status).toHaveBeenCalledWith(
+        expect.objectContaining({ deadlineAtMs: Date.now() + 20_000 }),
+      );
+      await vi.advanceTimersByTimeAsync(20_000);
       expect(await observed).toBeInstanceOf(PluginAdmittedWorkDeferredError);
       expect(await observed).toMatchObject({
-        message: expect.stringContaining("plugin fixture admitted work did not settle within 60s"),
+        message: expect.stringContaining("plugin fixture admitted work did not settle within 20s"),
       });
       expect(instance.retainedWorkCount).toBe(1);
       expect(instance.acceptingCalls).toBe(true);

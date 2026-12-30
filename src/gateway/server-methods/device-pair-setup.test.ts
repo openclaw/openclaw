@@ -52,6 +52,7 @@ vi.mock("../../version.js", async (importOriginal) => ({
 const mockHttp = useMockHttp();
 
 import { devicePairSetupHandlers } from "./device-pair-setup.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 
 function createOptions(
   params: Record<string, unknown>,
@@ -297,13 +298,9 @@ describe("device.pair.setupCode", () => {
     }
 
     expect(register).not.toHaveBeenCalled();
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        message: expect.stringContaining("Device pairing setup configuration changed"),
-      }),
-    );
+    expectRpcError(respond, {
+      message: expect.stringContaining("Device pairing setup configuration changed"),
+    });
   });
 
   it.each([

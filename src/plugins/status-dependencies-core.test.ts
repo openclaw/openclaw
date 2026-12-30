@@ -6,10 +6,13 @@ import {
   buildManagedPluginDependencyStatus,
   buildPluginDependencyStatus,
   normalizePluginDependencySpecs,
+  pluginInstallIncompleteDiagnostic,
 } from "./status-dependencies-core.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
-const tempDirs: string[] = [];
+const createPluginRoot = usePluginTempDir(afterEach, "openclaw-plugin-dependency-status", () => {
+  vi.restoreAllMocks();
+});
 const required = { "required-runtime": "1.0.0" };
 const packageManifest = (name: string) => JSON.stringify({ name, version: "1.0.0" });
 
@@ -24,15 +27,6 @@ function expectRequired(
 
 function dependencyStatus(rootDir: string, dependencyRootDir?: string) {
   return buildPluginDependencyStatus({ rootDir, dependencyRootDir, dependencies: required });
-}
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  cleanupTrackedTempDirs(tempDirs);
-});
-
-function createPluginRoot() {
-  return makeTrackedTempDir("openclaw-plugin-dependency-status", tempDirs);
 }
 
 function writeDependency(rootDir: string, name: string) {
@@ -59,6 +53,22 @@ function linkHost(rootDir: string, hostRoot: string) {
 }
 
 describe("plugin dependency health", () => {
+  it.each([
+    [{}, "openclaw doctor --fix"],
+    [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+    [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+    [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
+  ])("keeps the selected CLI context in the incomplete-install repair hint for %j", (env, cmd) => {
+    const diagnostic = pluginInstallIncompleteDiagnostic(
+      "demo",
+      "plugin metadata is missing.",
+      null,
+      env,
+    );
+    expect(diagnostic.fixHint).toContain(`\`${cmd}\``);
+    expect(diagnostic.message).toContain(`\`${cmd}\``);
+  });
+
   it.each(["missing", "directory-manifest"])(
     "rejects a required dependency with a %s package payload",
     (payload) => {

@@ -423,15 +423,15 @@ it("does not persist cross-group ordering when the catalog update fails", async 
     "dragstart",
     dataTransfer,
   );
-  const coding = section("work");
-  dispatchDragEvent(coding, "dragover", dataTransfer, -1);
-  dispatchDragEvent(coding, "drop", dataTransfer, -1);
+  const other = section("ungrouped");
+  dispatchDragEvent(other, "dragover", dataTransfer, -1);
+  dispatchDragEvent(other, "drop", dataTransfer, -1);
   await sidebar.updateComplete;
 
   await waitForFast(() =>
     expect(harness.groupsPut).toHaveBeenCalledWith(
       ["Beta", "Alpha"],
-      ["category:Beta", "ungrouped", "groups", "category:Alpha", "work"],
+      ["category:Beta", "category:Alpha", "ungrouped", "groups", "work"],
     ),
   );
   await Promise.resolve();

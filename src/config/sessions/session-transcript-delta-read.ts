@@ -3,8 +3,8 @@ import type {
   SessionTranscriptRawDeltaLimits,
   SessionTranscriptRawDeltaResult,
   SessionTranscriptReadScope,
-  SessionTranscriptVisibleMessageDeltaLimits,
   SessionTranscriptVisibleMessageDeltaResult,
+  VisibleMessageDeltaReadOptions,
 } from "./session-accessor.sqlite-contract.js";
 import { toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { captureSessionActorTranscriptRead } from "./session-actor-transcript-read.js";
@@ -24,7 +24,7 @@ type SessionTranscriptDeltaReader = {
   ) => Promise<SessionTranscriptReplayGroup[]>;
   raw: (limits: SessionTranscriptRawDeltaLimits) => Promise<SessionTranscriptRawDeltaResult>;
   visible: (
-    limits: SessionTranscriptVisibleMessageDeltaLimits,
+    limits: VisibleMessageDeltaReadOptions,
   ) => Promise<SessionTranscriptVisibleMessageDeltaResult>;
 };
 
@@ -41,14 +41,14 @@ export async function withSessionTranscriptDeltaReader<T>(
   });
   const admission = receipt && structuredClone(receipt);
   const memory = captureSessionActorTranscriptRead(scope, signal);
+  let active = true;
+  const assertActive = () => {
+    signal?.throwIfAborted();
+    if (!active) {
+      throw new Error("Transcript delta reader is no longer active");
+    }
+  };
   if (memory) {
-    let active = true;
-    const assertActive = () => {
-      signal?.throwIfAborted();
-      if (!active) {
-        throw new Error("Transcript delta reader is no longer active");
-      }
-    };
     try {
       const result = await consume({
         replayGroups: async (selection) => {
@@ -82,13 +82,6 @@ export async function withSessionTranscriptDeltaReader<T>(
       active = false;
     }
   }
-  let active = true;
-  const assertActive = () => {
-    signal?.throwIfAborted();
-    if (!active) {
-      throw new Error("Transcript delta reader is no longer active");
-    }
-  };
   try {
     const result = await withSessionTranscriptReadSource(
       scope,
@@ -129,39 +122,30 @@ export async function withSessionTranscriptDeltaReader<T>(
           admission,
           expectedIdentity: source.expectedIdentity,
         };
+        const readProjected = <Value>(operation: () => Promise<Value>) =>
+          read(async () => {
+            try {
+              return await operation();
+            } catch (error) {
+              if (isSessionTranscriptProjectionUnavailableError(error)) {
+                assertCurrent();
+                startSessionTranscriptIndexReconcile({
+                  ...toDatabaseOptions(source.resolved),
+                  preferredSessionId: source.resolved.sessionId,
+                });
+              }
+              throw error;
+            }
+          });
         return consume({
           replayGroups: (selection) =>
-            read(async () => {
-              try {
-                return await reader.readReplayGroups({ ...request, selection }, signal);
-              } catch (error) {
-                if (isSessionTranscriptProjectionUnavailableError(error)) {
-                  assertCurrent();
-                  startSessionTranscriptIndexReconcile({
-                    ...toDatabaseOptions(source.resolved),
-                    preferredSessionId: source.resolved.sessionId,
-                  });
-                }
-                throw error;
-              }
-            }),
+            readProjected(() => reader.readReplayGroups({ ...request, selection }, signal)),
           raw: (limits) =>
             read(() => reader.readRawDelta({ ...request, limits: { ...limits } }, signal)),
           visible: (limits) =>
-            read(async () => {
-              try {
-                return await reader.readVisibleDelta({ ...request, limits: { ...limits } }, signal);
-              } catch (error) {
-                if (isSessionTranscriptProjectionUnavailableError(error)) {
-                  assertCurrent();
-                  startSessionTranscriptIndexReconcile({
-                    ...toDatabaseOptions(source.resolved),
-                    preferredSessionId: source.resolved.sessionId,
-                  });
-                }
-                throw error;
-              }
-            }),
+            readProjected(() =>
+              reader.readVisibleDelta({ ...request, limits: { ...limits } }, signal),
+            ),
         });
       },
       signal,

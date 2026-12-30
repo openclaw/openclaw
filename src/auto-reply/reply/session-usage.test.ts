@@ -104,6 +104,35 @@ describe("session actor usage accounting", () => {
     };
   }
 
+  it("replaces partial cache coverage after each committed run", async () => {
+    const session = await usageSession({ inputTokens: 10, cacheRead: 1 });
+    expect(session.read()).not.toHaveProperty("cacheUnmeasuredInput");
+    await session.update({ usage: { input: 90, cacheWrite: 10 } });
+    expect(session.read()).toMatchObject({
+      inputTokens: 90,
+      cacheWrite: 10,
+      cacheUnmeasuredInput: 100,
+    });
+    await session.update({ usage: { input: 90, cacheRead: 0, cacheWrite: 10 } });
+    expect(session.read().cacheUnmeasuredInput).toBeUndefined();
+    await session.update({
+      usage: {
+        input: 90,
+        cacheRead: 20,
+        cacheWrite: 10,
+        cacheTelemetry: { state: "unavailable" },
+        cacheUnmeasuredInput: 80,
+      },
+    });
+    expect(session.read()).toMatchObject({
+      inputTokens: 90,
+      cacheRead: 20,
+      cacheUnmeasuredInput: 80,
+    });
+    await session.update({ usage: { usageReport: { state: "unavailable" } } });
+    expect(session.read().cacheUnmeasuredInput).toBeUndefined();
+  });
+
   const priorRuntime = {
     modelProvider: "openai",
     model: "gpt-5.6-sol",
@@ -409,7 +438,7 @@ describe("session actor usage accounting", () => {
       expect(stored, name).not.toHaveProperty(field);
     }
   });
-  it("accounts goal usage when fresh token snapshots are persisted", async () => {
+  it("keeps native harness Goal accounting when fresh token snapshots are persisted", async () => {
     const session = await usageSession({
       sessionId: "s1",
       updatedAt: 1,
@@ -429,6 +458,7 @@ describe("session actor usage accounting", () => {
     });
 
     await session.update({
+      agentHarnessId: "codex",
       usage: { input: 100, output: 5, total: 105 },
       lastCallUsage: { input: 100, output: 5, total: 105 },
       contextTokensUsed: 200_000,
@@ -442,6 +472,7 @@ describe("session actor usage accounting", () => {
     });
 
     await session.update({
+      agentHarnessId: "codex",
       usage: { input: 125, output: 5, total: 130 },
       lastCallUsage: { input: 125, output: 5, total: 130 },
       contextTokensUsed: 200_000,

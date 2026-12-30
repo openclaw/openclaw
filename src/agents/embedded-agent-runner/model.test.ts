@@ -762,6 +762,25 @@ describe("resolveModel", () => {
     expect(expectResolvedModel(result)).toHaveProperty("requestTimeoutMs", MAX_TIMER_TIMEOUT_MS);
   });
 
+  it("resolves request defaults for a declared sibling with a literal prefix", async () => {
+    mockMinimalModelDiscovery("custom", "custom/model");
+    const cfg = {
+      ...agentModelConfig({
+        "custom/model": { params: { temperature: 0.2 } },
+        "custom/custom/model": { params: { temperature: 0.8 } },
+      }),
+      ...makeProviderConfig("custom", {
+        baseUrl: "https://custom.example/v1",
+        api: "openai-completions",
+        models: [makeModel("model"), makeModel("custom/model")],
+      }),
+    };
+    const result = await resolveModelForTest("custom", "custom/model", cfg, {
+      modelIdSource: "selected",
+    });
+    expect(expectResolvedModel(result)).toHaveProperty("params.temperature", 0.8);
+  });
+
   it("applies agent default model params without explicit provider config", async () => {
     mockMinimalModelDiscovery("ollama", "llama3.2");
     const cfg = agentModelConfig({ "ollama/llama3.2": { params: { num_ctx: 32768 } } });

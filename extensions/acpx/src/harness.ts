@@ -191,52 +191,41 @@ export function createAcpNativeSessionControls(params: {
     }
     return inspection.launch.argv;
   };
-  const session = async (chat: AcpNativeSessionChat) => {
-    const runtime = await params.getRuntime({
-      config: params.api.config,
-      workspaceDir: chat.workspaceDir,
-      stateDir: params.api.runtime.state.resolveStateDir(),
-      logger: params.api.logger,
-    });
-    const sessionKey = harnessSessionKey(chat.agentId, `acp-${params.agent}`, chat.sessionId);
-    const existing = await runtime.findSession({
-      sessionKey,
-      agent: params.agent,
-      agentId: chat.agentId,
-    });
-    return { runtime, sessionKey, cwd: existing?.cwd || chat.cwd };
-  };
   return {
     installed: () => inspect()?.launch.kind === "installed",
-    async list(chat: AcpNativeSessionChat, signal: AbortSignal) {
-      const { cwd } = await session(chat);
+    async list(chat: AcpNativeSessionChat, signal: AbortSignal, cursor?: string) {
       const { listAgentSessions } = await import("acpx/runtime");
-      return await listAgentSessions(
-        agentInspectionOptions(params.api.pluginConfig, launch(), signal, cwd),
-      );
+      return await listAgentSessions({
+        ...agentInspectionOptions(params.api.pluginConfig, launch(), signal, chat.cwd),
+        cursor,
+      });
     },
     async fork(chat: AcpNativeSessionChat, sessionId: string, signal: AbortSignal) {
-      const { cwd } = await session(chat);
       const { forkAgentSession } = await import("acpx/runtime");
       return await forkAgentSession({
-        ...agentInspectionOptions(params.api.pluginConfig, launch(), signal, cwd),
+        ...agentInspectionOptions(params.api.pluginConfig, launch(), signal, chat.cwd),
         sessionId,
       });
     },
     async bind(chat: AcpNativeSessionChat, agentSessionId: string) {
-      const { runtime, sessionKey, cwd } = await session(chat);
-      const target = () => ({
+      const runtime = await params.getRuntime({
+        config: params.api.config,
+        workspaceDir: chat.workspaceDir,
+        stateDir: params.api.runtime.state.resolveStateDir(),
+        logger: params.api.logger,
+      });
+      const target = {
         agentId: chat.agentId,
-        sessionKey,
+        sessionKey: harnessSessionKey(chat.agentId, `acp-${params.agent}`, chat.sessionId),
         agent: params.agent,
         agentCommand: launch(),
         mode: "persistent" as const,
         bridgeSession: { agentId: chat.agentId, sessionKey: chat.sessionKey, native: true },
-        cwd,
+        cwd: chat.cwd,
         resumeSessionId: agentSessionId,
-      });
+      };
       await runtime.close({
-        handle: await runtime.ensureSession(target()),
+        handle: await runtime.ensureSession(target),
         reason: "agent-session-attached",
         discardPersistentState: false,
       });
@@ -256,8 +245,16 @@ export function createAcpAgentHarness(params: {
   const generation = new AbortController();
   const contained = params.agent === "antigravity";
   let agentRegistry: ReturnType<typeof createAcpxAgentRegistry> | undefined;
-  const inspectAgent = () =>
-    (agentRegistry ??= createAcpxAgentRegistry(params.api.pluginConfig)).inspect(params.agent);
+  const inspectAgent = () => {
+    const registry = agentRegistry ?? createAcpxAgentRegistry(params.api.pluginConfig);
+    const inspection = registry.inspect(params.agent);
+    // Retry missing Antigravity discovery while keeping catalog and turns on the
+    // same launch strategy once an executable has been found.
+    if (params.agent !== "antigravity" || inspection?.launch.kind === "installed") {
+      agentRegistry = registry;
+    }
+    return inspection;
+  };
   const runtimeFor = (workspaceDir?: string) =>
     params.getRuntime({
       config: params.api.config,

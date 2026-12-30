@@ -317,7 +317,7 @@ export function formatSystemAgentStartupMessage(overview: SystemAgentOverview): 
     `Config: ${configStatus}. Default agent: ${agentLabel}.`,
     overview.gateway.reachable
       ? `Gateway: reachable at ${overview.gateway.url}.`
-      : `Gateway: not reachable at ${overview.gateway.url}; I already did the first check.`,
+      : `Gateway: not reachable at ${overview.gateway.url}.`,
     formatStartupAction(overview),
   ]
     .filter((line): line is string => line !== undefined)

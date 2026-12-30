@@ -78,6 +78,7 @@ echo "Inspecting selected plugins from the final runtime image..."
 if ! docker_e2e_docker_run_cmd run --rm \
   --name "$CONTAINER_NAME" \
   --entrypoint bash \
+  -e "OPENCLAW_DOCKER_SELECTED_PLUGINS=$SELECTED_PLUGINS" \
   -e "OPENCLAW_E2E_EXPECTED_GIT_COMMIT=$BUILD_GIT_COMMIT" \
   -e "OPENCLAW_E2E_EXPECTED_BUILD_TIMESTAMP=$BUILD_TIMESTAMP" \
   -v "$ROOT_DIR/scripts/e2e/lib/docker-selected-plugins:/openclaw-e2e:ro" \

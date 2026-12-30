@@ -1,6 +1,6 @@
 # GitHub Copilot agent runtime (OpenClaw plugin)
 
-External OpenClaw plugin that registers a `copilot` agent harness backed by `@github/copilot-sdk` and the GitHub Copilot CLI.
+External OpenClaw plugin that registers a `copilot` agent harness backed by `@microsoft/copilot-sdk` and the GitHub Copilot CLI.
 
 ## Install
 

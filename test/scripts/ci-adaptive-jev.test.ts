@@ -1,14 +1,8 @@
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { rankAdaptiveJev } from "../../scripts/lib/ci-adaptive-jev.mjs";
+import { createObservationContext } from "./ci-observation-context.test-support.js";
 
-const context = {
-  repository: "example/project",
-  revision: "a".repeat(40),
-  tree: "b".repeat(40),
-  configDigest: "c".repeat(64),
-  lockDigest: "d".repeat(64),
-  environmentDigest: "e".repeat(64),
-};
+const context = createObservationContext();
 const files = [
   { file: "src/example.test.ts", project: "first", pool: "threads" },
   { file: "src/example.test.ts", project: "second", pool: "forks" },

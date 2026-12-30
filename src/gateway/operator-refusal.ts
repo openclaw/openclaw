@@ -40,9 +40,9 @@ const refusalCauses = {
     nextStep: "Ask the Gateway owner to do it.",
   },
   "session-owner-required": {
-    why: "Only a trusted agent can do that when its owner asks directly.",
+    why: "The trusted agent cannot act for the Gateway owner on this request.",
     nextStep:
-      "If both conditions apply, omit the user field entirely, even if it is empty. Ask for a child session using normal delegation rules in all other cases.",
+      "Ask the Gateway owner to start a non-sandboxed turn with the trusted agent. Omit the user field.",
   },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
@@ -100,7 +100,7 @@ const refusalCauses = {
     nextStep: "Ask the session owner to invite you again.",
   },
   "github-not-linked": {
-    why: "Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours.",
+    why: "Your Gateway profile has no linked GitHub account, so OpenClaw can’t verify that the PR is yours.",
     nextStep:
       "Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
   },
@@ -116,6 +116,10 @@ const refusalCauses = {
     why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
     nextStep: "Use a conversation automation that supports these restrictions instead.",
   },
+  "automation-gateway-secret-changed": {
+    why: "OpenClaw's sign-in token or password changed, which stops automations approved before then.",
+    nextStep: "Its owner needs to sign in with the new one, then turn this automation on again.",
+  },
   "automation-channel-settings": {
     why: "An agent created this automation in a conversation, so it cannot change channel settings.",
     nextStep: "Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
@@ -123,6 +127,22 @@ const refusalCauses = {
   "automation-command-admin-only": {
     why: "Changing command or on-exit automations needs a Control UI administrator or the configured channel owner.",
     nextStep: "Ask one of them in chat, or use the Automations page.",
+  },
+  "automation-host-command-admin-only": {
+    why: "Running, enabling, or changing a host command requires administrator access.",
+    nextStep: "Ask an administrator with operator.admin to perform this action.",
+  },
+  "automation-owner-account-run": {
+    why: "This automation runs on its owner's personal account.",
+    nextStep: "Ask its owner or an administrator to run it.",
+  },
+  "automation-shared-owner-required": {
+    why: "Only the OpenClaw ID owner signed in as Shared owner with administrator access can take ownership this way.",
+    nextStep: "Select an available personal profile instead.",
+  },
+  "automation-shared-acceptance-required": {
+    why: "Only the OpenClaw ID owner signed in as Shared owner with administrator access can accept this offer.",
+    nextStep: "Ask that administrator to open this automation and accept the transfer.",
   },
   "automation-agent-admin-only": {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
@@ -133,10 +153,20 @@ const refusalCauses = {
     nextStep:
       "Create it on the Automations page and choose the other agent. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#creating-an-automation-for-another-agent).",
   },
+  "automation-turn-limited": {
+    why: "This turn has limited access to automations.",
+    nextStep:
+      "If you can normally do this in this chat, ask again when the chat is idle. Otherwise, use the Automations page if you have access.",
+  },
   "automation-account-missing": {
     why: "Its pinned inference account no longer exists.",
     nextStep:
       "Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
+  },
+  "automation-channel-and-gateway": {
+    why: "This automation has no recorded creator channel. Chat access alone can't renew its original Gateway authorization.",
+    nextStep:
+      'To run under the channel account, pause the original on the Automations page. Then recreate it in the original chat with the same tools and toolsAllowMode set to "exact".',
   },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
@@ -163,20 +193,117 @@ const refusalCauses = {
   },
   "creator-read-shared-audience": {
     why: "Other people can read this conversation, and your other sessions may be private to you.",
-    nextStep: "Ask me again in a Draft session, which only you can read.",
+    nextStep: "Ask again in a Draft session, which only you can read.",
   },
 } as const satisfies Record<string, { why: string; nextStep: string }>;
 
 export type OperatorRefusalCause = keyof typeof refusalCauses;
 
-export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
+const operatorRefusalPrefix = "OpenClaw did not ";
+const legacyOperatorRefusalPrefix = "I did not ";
+
+// Cron stores refusal text. Match the original full guidance where the wording changed.
+const legacyRefusalGuidance: Partial<Record<OperatorRefusalCause, string>> = {
+  "github-not-linked":
+    "Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours. Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
+  "creator-read-shared-audience":
+    "Other people can read this conversation, and your other sessions may be private to you. Ask me again in a Draft session, which only you can read.",
+};
+
+export function operatorRefusalGuidance(cause: OperatorRefusalCause): string {
   const { why, nextStep } = refusalCauses[cause];
-  return `I did not ${action}. ${why} ${nextStep}`;
+  return `${why} ${nextStep}`;
+}
+
+export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
+  return `${operatorRefusalPrefix}${action}. ${operatorRefusalGuidance(cause)}`;
+}
+
+export function readOperatorRefusalCause(
+  error: string | undefined,
+): OperatorRefusalCause | undefined {
+  const text = error?.split(" | ")[0]?.trim();
+  if (!text) {
+    return undefined;
+  }
+  const isLegacy = text.startsWith(legacyOperatorRefusalPrefix);
+  if (!isLegacy && !text.startsWith(operatorRefusalPrefix)) {
+    return undefined;
+  }
+  return Object.keys(refusalCauses).find((cause): cause is OperatorRefusalCause => {
+    if (!isOperatorRefusalCause(cause)) {
+      return false;
+    }
+    const guidance =
+      (isLegacy ? legacyRefusalGuidance[cause] : undefined) ?? operatorRefusalGuidance(cause);
+    return text.endsWith(`. ${guidance}`);
+  });
+}
+
+// Cron incident and streak hashes persisted the original wording. Keep their preimage without
+// changing the stored error or losing the action and any appended diagnostic detail.
+export function operatorRefusalHashInput(error: string | undefined): string | undefined {
+  const text = error?.trim();
+  if (!text?.startsWith(operatorRefusalPrefix)) {
+    return text;
+  }
+  const cause = readOperatorRefusalCause(text);
+  if (!cause) {
+    return text;
+  }
+  const legacyGuidance = legacyRefusalGuidance[cause];
+  if (!legacyGuidance) {
+    return legacyOperatorRefusalPrefix + text.slice(operatorRefusalPrefix.length);
+  }
+  const separator = text.indexOf(" | ");
+  const primary = separator < 0 ? text : text.slice(0, separator).trimEnd();
+  const guidanceStart = primary.length - operatorRefusalGuidance(cause).length;
+  return (
+    legacyOperatorRefusalPrefix +
+    primary.slice(operatorRefusalPrefix.length, guidanceStart) +
+    legacyGuidance +
+    text.slice(primary.length)
+  );
+}
+
+function isOperatorRefusalCause(cause: string): cause is OperatorRefusalCause {
+  return Object.hasOwn(refusalCauses, cause);
+}
+
+const automationEditMessages = {
+  reviewHere:
+    "This automation is paused because your previous sign-in ended. Choose Edit to review and save it on this device.",
+  askOwner:
+    "This automation is paused because the owner’s sign-in ended. Ask the owner to review and save it again.",
+  transfer:
+    "This automation is paused until the new owner accepts it. Ask them to choose “Accept and use my account”.",
+  changed:
+    "This automation changed after it was approved. Create a new one with the instructions you want.",
+  owner: "Only this automation’s owner or an administrator can change it.",
+  takeOwnership:
+    "To change what this automation does, take ownership of it on the Automations page first.",
+  separately: "Change this automation’s owner and what it does in separate saves.",
+  enableSeparately: "Save this change first, then turn the automation on.",
+  ownerApproval:
+    "This automation changed after its owner approved it. Ask the owner to review and save it again.",
+  ownAuthorization:
+    "This automation has its own script, app or process authorization, so only its owner can change what it does. Make your own copy instead.",
+  device:
+    "You can’t save this automation on this device. Open it on a device signed in to the owner’s account.",
+};
+
+export class AutomationEditError extends TypeError {
+  constructor(reason: keyof typeof automationEditMessages) {
+    super(automationEditMessages[reason]);
+  }
 }
 
 export function accessLossStopText(runs: number, name: string): string {
   return `Stopped ${runs} ${runs === 1 ? "run" : "runs"} started by ${name}: their access to this session changed.`;
 }
+
+export const AUTOMATION_ROLE_LOWERED_TEXT =
+  "Stopped because the role of the person this automation runs as was lowered. A repeating automation runs again on its schedule. Start a one-time automation again yourself.";
 
 export class OperatorRefusalError extends Error {
   constructor(
@@ -186,6 +313,20 @@ export class OperatorRefusalError extends Error {
     super(operatorRefusalText(refusal, options?.action), options);
     this.name = "OperatorRefusalError";
   }
+}
+
+export class GatewaySecretChangedRefusal extends OperatorRefusalError {
+  constructor() {
+    super("sign-in-ended");
+  }
+}
+
+export class CronPermissionRefusal extends OperatorRefusalError {}
+
+export function refuseCronOwnerAccountRun(): CronPermissionRefusal {
+  return new CronPermissionRefusal("automation-owner-account-run", {
+    action: "run this automation",
+  });
 }
 
 export function refuseMissingCronPinnedAccount(cause: unknown): OperatorRefusalError {

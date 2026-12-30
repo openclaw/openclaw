@@ -49,6 +49,7 @@ const { values } = parseArgs({
     "activity-idle-ms": { type: "string" },
     seed: { type: "boolean" },
     activity: { type: "boolean" },
+    "activity-chat": { type: "boolean" },
     unprojected: { type: "boolean" },
     screenshots: { type: "boolean" },
     "deadline-ms": { type: "string", default: "90000" },
@@ -57,6 +58,7 @@ const { values } = parseArgs({
   },
 });
 assert.equal(Intl.DateTimeFormat().resolvedOptions().timeZone, "UTC", "Set TZ=UTC");
+assert(!values["activity-chat"] || values.activity, "--activity-chat requires --activity");
 assert(values.fixture, "--fixture required");
 assert(
   !values.activity || (!values.preset && !values["foreground-history"] && !values.unprojected),
@@ -164,7 +166,12 @@ function projectResponse(result: SessionsUsageResult) {
   };
 }
 
-function watchWire(page: Page, token: string, onResponse?: (response: WireResponse) => void) {
+function watchWire(
+  page: Page,
+  token: string,
+  onResponse?: (response: WireResponse) => void,
+  onUsage?: () => void,
+) {
   const requests: Array<{
     id: string;
     method: string;
@@ -194,6 +201,9 @@ function watchWire(page: Page, token: string, onResponse?: (response: WireRespon
       };
       requests.push(record);
       outstanding.set(frame.id, record);
+      if (frame.method === "sessions.usage") {
+        onUsage?.();
+      }
     });
     socket.on("framereceived", ({ payload }) => {
       const frame = JSON.parse(String(payload));
@@ -456,9 +466,11 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
       sevenDay.tokens += bill.tokens;
     }
   }
-  const historyDiagnostic = values["foreground-history"]
-    ? await import("./lib/usage-foreground-history.ts")
-    : undefined;
+  const historyModule =
+    values["foreground-history"] || values["activity-chat"]
+      ? await import("./lib/usage-foreground-history.ts")
+      : undefined;
+  const historyDiagnostic = values["foreground-history"] ? historyModule : undefined;
   if (historyDiagnostic) {
     assert(
       truth.selectedRows[historyDiagnostic.FOREGROUND_HISTORY.sessionKey],
@@ -686,9 +698,10 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
       });
       page = await context.newPage();
       page.setDefaultTimeout(12_000);
-      if (historyDiagnostic) {
-        history = await historyDiagnostic.openForegroundHistory(port, token);
+      if (historyModule) {
+        history = await historyModule.openForegroundHistory(port, token);
       }
+      let burst: ReturnType<NonNullable<typeof history>["burst"]> | undefined;
       wire = watchWire(
         page,
         token,
@@ -705,13 +718,14 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
               }
             }
           : undefined,
+        () => burst?.onUsage(),
       );
       await page.addInitScript("globalThis.__name = (fn) => fn");
       await page.addInitScript(
         ({ key, value }) => {
           sessionStorage.setItem(key, value);
           localStorage.setItem(
-            "openclaw:control-ui:community-invite:v2",
+            "openclaw:control-ui:community-invite:v3",
             JSON.stringify({ dismissedAtMs: Date.now() }),
           );
         },
@@ -828,17 +842,41 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
             }),
             { line, summary, timeout },
           );
+          burst = !period ? history?.burst() : undefined;
           await button.click();
           const firstTrustedMs = await observer.evaluate((watch) => watch.result);
           await observer.dispose();
-          assert(firstTrustedMs !== null, `Chart did not settle: ${summary}`);
           const gatewayCpu = measureGatewayCpuUsage(cpu, await readGatewayCpuUsage(child));
+          const chats = await burst?.finish();
+          burst = undefined;
+          const throughHistoryCpu =
+            chats && measureGatewayCpuUsage(cpu, await readGatewayCpuUsage(child));
           const reports: WireResponse[] = wire.responses
             .slice(start)
             .filter((response) => response.method === "sessions.usage");
           const requestCount: number = wire.requests
             .slice(sent)
             .filter((row) => row.method === "sessions.usage").length;
+          results.push({
+            requestCount,
+            chats,
+            throughHistoryCpu,
+            phase,
+            firstTrustedMs,
+            tokens,
+            sessions,
+            gatewayCpu,
+            reports: reports.map(({ ms, bytes, status, partial, error }) => ({
+              ms,
+              bytes,
+              status,
+              partial,
+              error,
+            })),
+            dispatches: (await observeCounters(child)).slice(counters.length),
+            load: os.loadavg(),
+          });
+          assert(firstTrustedMs !== null, `Chart did not settle: ${summary}`);
           assert.equal(requestCount, reports.length);
           assert(reports.every((report) => report.ok));
           if (period) {
@@ -852,21 +890,24 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
           const projected = projectPersonUsage(creator, dates, undefined);
           assert.deepEqual(projected.days, daily);
           assert.equal(projected.sessions, sessions);
-          results.push({
-            phase,
-            firstTrustedMs,
-            tokens,
-            sessions,
-            gatewayCpu,
-            reports: reports.map(({ ms, bytes, status, partial }) => ({
-              ms,
-              bytes,
-              status,
-              partial,
-            })),
-            dispatches: (await observeCounters(child)).slice(counters.length),
-            load: os.loadavg(),
-          });
+          if (chats) {
+            assert.equal(chats.length, 4);
+            assert(
+              chats.every((slot) => slot.kind === "ok"),
+              "Chat history failed",
+            );
+            const first = reports[0];
+            assert(
+              first &&
+                chats.some(
+                  (slot) =>
+                    slot.kind === "ok" &&
+                    slot.startedAtMs < first.requestMs + first.ms &&
+                    slot.endedAtMs > first.requestMs,
+                ),
+              "No chat overlapped the initial Usage request",
+            );
+          }
           if (values.screenshots && index === 0 && phase === "cold") {
             await page
               .locator(".activity-profile__usage")
@@ -1122,7 +1163,7 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
       }
     } catch (error) {
       const message = String(error).replaceAll(token, "[fixture token]");
-      if (history && !historyPairs[index]?.[item.role]) {
+      if (historyDiagnostic && history && !historyPairs[index]?.[item.role]) {
         await retainHistoryWindow(history);
       }
       const frames = await page

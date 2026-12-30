@@ -14,6 +14,7 @@ const prepare = (overrides: Partial<Parameters<typeof prepareReplySessionParentF
   prepareReplySessionParentFork({
     agentId: "main",
     alreadyForked: false,
+    config: {},
     parentSessionKey: "agent:main:parent",
     readEntry: () => ({ sessionId: "parent-session", updatedAt: 1 }),
     sessionEntry: { sessionId: "provisional-session", updatedAt: 2 },

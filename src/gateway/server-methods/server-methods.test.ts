@@ -29,7 +29,9 @@ import { readExecApprovalsSnapshot } from "../../infra/exec-approvals.js";
 import { buildSystemRunApprovalBinding } from "../../infra/system-run-approval-binding.js";
 import { resetLogger, setLoggerOverride } from "../../logging.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { expectObjectFields as expectRecordFields } from "../../test-utils/mock-call-assertions.js";
+import { clearAndRestoreTimers } from "../../test-utils/mock-cleanup.js";
 import { setGatewayDedupeEntry, waitForAgentJob } from "../agent-turn/agent-job.js";
 import { dropPreSessionStartAnnouncePairs } from "../chat-display-projection.history.js";
 import {
@@ -230,10 +232,7 @@ describe("waitForAgentJob", () => {
   const lifecycle = (runId: string, data: Record<string, unknown>) =>
     emitAgentEvent({ runId, stream: "lifecycle", data });
   beforeEach(() => vi.useFakeTimers());
-  afterEach(() => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-  });
+  afterEach(clearAndRestoreTimers);
 
   it.each([
     { phase: "error", error: "late rejection", publishBefore: true },
@@ -545,7 +544,7 @@ describe("sanitizeChatHistoryMessages", () => {
       ],
     },
     {
-      name: "preserves OpenAI-compatible assistant usage aliases for display context",
+      name: "adds canonical counters to OpenAI-compatible assistant usage aliases",
       messages: [
         assistantHistoryMessage("done", {
           usage: {
@@ -564,6 +563,8 @@ describe("sanitizeChatHistoryMessages", () => {
             prompt_tokens: 11,
             completion_tokens: 1,
             total_tokens: 12,
+            input: 11,
+            output: 1,
           },
           timestamp: 1,
         }),
@@ -668,7 +669,7 @@ describe("projectChatDisplayMessages", () => {
       content: [
         {
           type: "text",
-          text: "The provider refused this request (category: reasoning_extraction). Revise the request and try again.",
+          text: PROVIDER_REFUSAL_NOTICE,
         },
       ],
     },
@@ -1149,6 +1150,33 @@ describe("exec approval handlers", () => {
     await expectRejectedExecApprovalRequest(testContext, params, message);
   });
 
+  it("rejects the participant session grant scope on exec approval requests", async (testContext) => {
+    const fixture = await createExecApprovalFixture(testContext, { preparePersistence: false });
+    return await fixture.run(async () => {
+      const { handlers, broadcasts, respond, context } = fixture;
+      await requestExecApproval({
+        handlers,
+        respond,
+        context,
+        params: {
+          host: "gateway",
+          nodeId: undefined,
+          systemRunPlan: undefined,
+          scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+        },
+      });
+      expect(respond.mock.calls[0]?.slice(0, 3)).toEqual([
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          message: expect.stringContaining("/scope"),
+        }),
+      ]);
+      expect(broadcasts).toEqual([]);
+    });
+  });
+
   it("rejects approval requests when the command display would be truncated", async (testContext) => {
     const fixture = await createExecApprovalFixture(testContext, { preparePersistence: false });
     return await fixture.run(async () => {
@@ -1409,10 +1437,12 @@ describe("exec approval handlers", () => {
         request: {
           id: "approval-reviewer-runtime-admin",
           twoPhase: true,
+          acceptsNote: true,
           approvalReviewerDeviceIds: ["device-ios-reviewer"],
         },
       },
-      async ({ manager, handlers, context, requestPromise }) => {
+      async ({ manager, handlers, context, requestPromise, request }) => {
+        expect(request).not.toHaveProperty("acceptsNote");
         const resolveRespond = await resolveExecApprovalForTest({
           handlers,
           id: "approval-reviewer-runtime-admin",

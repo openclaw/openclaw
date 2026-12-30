@@ -90,6 +90,7 @@ export async function readGatewayServiceState(
           selected ??
           (await findSystemdGatewayInstallation(baseEnv, {
             requireLoaded: args.requireLoadedCommand,
+            requireExclusiveState: args.requireExclusiveState,
             loadForInspection: args.loadForInspection,
             timeoutMs:
               inspectionDeadline === undefined ? undefined : inspectionDeadline - budget.now(),
@@ -233,6 +234,9 @@ async function readGatewayServiceStateWithBinding(
   let command: GatewayServiceCommandConfig | null = null;
   if (!absent) {
     const scheduledTask = service.readCommand === readScheduledTaskCommand;
+    const readCommand =
+      (scheduledTask && args.requireLoadedCommand && args.readObservedWindowsCommand) ||
+      service.readCommand;
     const readOptions = {
       timeoutMs: remainingTimeoutMs("effective service command"),
       onEffectiveExecutable: (executable: string) => {
@@ -245,7 +249,7 @@ async function readGatewayServiceStateWithBinding(
       commandInspection = inspection;
     };
     command = args.requireEffective
-      ? await service.readCommand(baseEnv, {
+      ? await readCommand.call(service, baseEnv, {
           ...readOptions,
           requireEffective: true,
           ...(!args.requireLoadedCommand || scheduledTask ? { onCommandInspection } : {}),
@@ -265,7 +269,12 @@ async function readGatewayServiceStateWithBinding(
     process.platform === "win32" && args.requireLoadedCommand && command?.sourcePath
       ? { ...mergedEnv, OPENCLAW_TASK_SCRIPT: command.sourcePath }
       : mergedEnv;
-  runServiceInspectionGuard(() => args.validateEnvBeforeStatusRead?.(env));
+  runServiceInspectionGuard(() =>
+    args.validateEnvBeforeStatusRead?.(env, {
+      systemdInstallation: args.systemdInstallation,
+      command,
+    }),
+  );
   if (
     !absent &&
     service.isAbsent &&

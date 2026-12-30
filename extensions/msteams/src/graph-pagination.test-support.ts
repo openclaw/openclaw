@@ -1,13 +1,14 @@
-const GRAPH_ROOT = "https://graph.microsoft.com/v1.0";
+import type { MSTeamsGraphToken } from "./graph.js";
 
 export function createGraphPageGuard(
-  loadPage: (params: { token: string; path: string }) => Promise<unknown>,
+  loadPage: (params: { token: MSTeamsGraphToken; path: string }) => Promise<unknown>,
 ) {
   return async (params: { url: string; init?: RequestInit }) => {
     const authorization = new Headers(params.init?.headers).get("authorization") ?? "";
+    const origin = new URL(params.url).origin;
     const payload = await loadPage({
-      token: authorization.replace(/^Bearer /, ""),
-      path: params.url.replace(GRAPH_ROOT, ""),
+      token: { accessToken: authorization.replace(/^Bearer /, ""), origin },
+      path: params.url.replace(`${origin}/v1.0`, ""),
     });
     return {
       response: new Response(JSON.stringify(payload), {

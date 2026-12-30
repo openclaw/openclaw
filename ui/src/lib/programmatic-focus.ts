@@ -4,7 +4,7 @@ const TEXT_ENTRY = 'input:not([type="checkbox"], [type="radio"]), textarea, sele
 const MODIFIER_KEYS = new Set(["Alt", "AltGraph", "CapsLock", "Control", "Meta", "Shift"]);
 
 let keyboardInput = false;
-let unmarked: HTMLElement | undefined;
+let unmarked: WeakRef<HTMLElement> | undefined;
 
 export function focusProgrammatically(element: HTMLElement, options?: FocusOptions): void {
   if (element.ownerDocument !== document || element.matches(TEXT_ENTRY)) {
@@ -15,7 +15,7 @@ export function focusProgrammatically(element: HTMLElement, options?: FocusOptio
     element.blur();
   }
   element.focus({ ...options, focusVisible: keyboardInput });
-  unmarked = keyboardInput ? undefined : element;
+  unmarked = keyboardInput ? undefined : new WeakRef(element);
 }
 
 if (typeof window !== "undefined") {
@@ -27,11 +27,11 @@ if (typeof window !== "undefined") {
         return;
       }
       keyboardInput = true;
-      const target = event.composedPath()[0];
-      if (unmarked && target === unmarked) {
+      const target = unmarked?.deref();
+      if (target && event.composedPath()[0] === target) {
         setTimeout(() => {
-          if (unmarked === target && unmarked.matches(":focus")) {
-            focusProgrammatically(unmarked, { preventScroll: true });
+          if (unmarked?.deref() === target && target.matches(":focus")) {
+            focusProgrammatically(target, { preventScroll: true });
           }
         }, 0);
       }

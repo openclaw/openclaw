@@ -43,7 +43,10 @@ import type {
   OpenClawAgentDatabaseRegistrationObserver,
   OpenClawAgentDatabaseRepairAdmission,
 } from "./openclaw-agent-db-contract.js";
-import { assertOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-identity.js";
+import {
+  assertOpenClawAgentDatabaseIdentity,
+  readOpenClawAgentDatabaseIdentity,
+} from "./openclaw-agent-db-identity.js";
 import type { prepareOpenClawAgentDatabaseWorkerLease } from "./openclaw-agent-db-lease.js";
 import {
   agentDatabaseLifecycle as cache,
@@ -169,11 +172,9 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
           });
         }
       };
-      const repair = preparedLease?.startupRepair;
       return runSqliteIntegrityOperationSync(
         steps,
         () => assertAgentDatabaseOpenAuthority(steps, assertCurrent),
-        repair && !isMainThread ? (check, error) => repair(check, error, assertCurrent) : undefined,
         isMainThread ? runSqliteIntegrityCheckInWorkerSync : undefined,
       );
     };
@@ -197,14 +198,10 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
           facts: { kind: "agent-open-resume", lease: preparedLease.receipt },
         });
       });
-    const repair = preparedLease.startupRepair;
     const database = await runSqliteIntegrityOperationInWorker(steps, {
       busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
       signal,
       beforeResume: assertCurrent,
-      repairIntegrityError: repair
-        ? (check, error) => repair(check, error, assertCurrent)
-        : undefined,
     });
     if (!database) {
       throw new Error("Agent database opening ended without its native owner");
@@ -503,7 +500,14 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
           const flushMaintenance =
             isMainThread || isPostgresSqlConnection(step.value.db)
               ? undefined
-              : registerDeferredSqliteWalWriteAdmission(step.value.db);
+              : registerDeferredSqliteWalWriteAdmission(step.value.db, () => {
+                  const writer = readOpenClawAgentDatabaseIdentity(step.value);
+                  return {
+                    canonicalPath: writer.canonicalPath,
+                    key: `file:${writer.identity}`,
+                    birthtime: writer.birthtime,
+                  };
+                });
           flushMaintenance?.(assertOperationCurrent);
           const result = await operation(step.value);
           flushMaintenance?.(assertOperationCurrent);

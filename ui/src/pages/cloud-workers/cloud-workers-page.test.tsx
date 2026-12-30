@@ -2,7 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 /* @vitest-environment jsdom */
 import { createRouter } from "@openclaw/uirouter";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import {
   validateConfigPatchParams,
@@ -26,6 +26,7 @@ import {
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { CloudWorkersPage } from "./cloud-workers-page.tsx";
@@ -46,10 +47,7 @@ beforeEach(async () => {
   vi.mocked(showConfirmDialog).mockReset().mockResolvedValue(true);
 });
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 function mountProfiles(
   client: GatewayBrowserClient,
@@ -102,6 +100,40 @@ const operatingSystems = [
 function osSelect(page: Element) {
   return page.querySelector<HTMLSelectElement>('select[aria-label="Operating system"]');
 }
+
+it("links separately to the cloud worker docs and the Crabbox backend reference", async () => {
+  const request = createGatewayRequestMock(async (method) => {
+    if (method === "config.get") {
+      return configSnapshot({}, "empty");
+    }
+    if (method === "environments.list") {
+      return { environments: [], profiles: [] };
+    }
+    throw new Error("Unexpected request " + method);
+  });
+  const { runtimeConfig, view, page } = mountProfiles(createTestGatewayClient(request));
+  const hrefFor = (label: string) =>
+    [...page.querySelectorAll("a")]
+      .find((link) => link.textContent?.trim() === label)
+      ?.getAttribute("href");
+  try {
+    await waitForSolid(() =>
+      expect(hrefFor("Docs")).toBe("https://docs.openclaw.ai/gateway/cloud-workers"),
+    );
+    expectDefined(
+      page.querySelector<HTMLElement>(".settings-disclosure > summary"),
+      "Advanced settings",
+    ).click();
+    const addProfile = await waitForSolid(() => actionButton(page, "Add profile"));
+    addProfile.click();
+    await waitForSolid(() =>
+      expect(hrefFor("View supported backends")).toBe("https://crabbox.sh/providers/index.html"),
+    );
+  } finally {
+    view.unmount();
+    runtimeConfig.dispose();
+  }
+});
 
 it.each([
   {

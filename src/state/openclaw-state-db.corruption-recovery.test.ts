@@ -4,6 +4,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import { truncateSqliteWal } from "../infra/sqlite-wal-checkpoint.js";
 import { createSqliteWalReclamationResult } from "../infra/sqlite-wal-reclamation.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { withOpenClawStateDatabaseReadOnly } from "./openclaw-state-db-readonly.js";
@@ -69,7 +70,8 @@ function prepareCorruptedCachedDatabase(env: NodeJS.ProcessEnv) {
       `INSERT INTO diagnostic_events (scope, event_key, payload_json, created_at)
        VALUES ('${PROBE_SCOPE}', 'second-connection', '{}', 2)`,
     );
-    second.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    // Corrupt only the main page. The cached writer still owns the sidecars.
+    truncateSqliteWal(second, databasePath);
   }
   const healthySnapshot = fs.readFileSync(databasePath);
   const page = Buffer.alloc(4096);
@@ -81,8 +83,6 @@ function prepareCorruptedCachedDatabase(env: NodeJS.ProcessEnv) {
   } finally {
     fs.closeSync(handle);
   }
-  fs.rmSync(`${databasePath}-wal`, { force: true });
-  fs.rmSync(`${databasePath}-shm`, { force: true });
   return { databasePath, healthySnapshot, poisoned };
 }
 
@@ -169,6 +169,7 @@ it.each(["write", "Kysely read", "raw read-only"])("recovers after a corrupt %s"
     }),
   );
   expect(cachedAt(databasePath)).toBeUndefined();
+  expect(poisoned.db.isOpen).toBe(false);
   fs.writeFileSync(databasePath, healthySnapshot);
   const reopened = openOpenClawStateDatabase({ env });
   expect(reopened).not.toBe(poisoned);

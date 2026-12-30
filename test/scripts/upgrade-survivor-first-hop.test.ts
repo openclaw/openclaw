@@ -64,7 +64,6 @@ function processFixture(version = "2026.7.1-2", source = "") {
     ipcRoot,
     manifest,
     entrypoint,
-    env,
     run: (command: string, extraEnv: NodeJS.ProcessEnv = {}, args: string[] = []) =>
       runNode(["--import", observer, entrypoint, command, ...args], { ...env, ...extraEnv }),
     reports: () =>

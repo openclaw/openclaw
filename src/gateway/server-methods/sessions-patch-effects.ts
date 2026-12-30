@@ -58,7 +58,11 @@ export async function publishSessionPatchEffects(params: {
         sessionKey: target.canonicalKey,
         ...(target.requestedAgentId ? { agentId: target.requestedAgentId } : {}),
         reason: "patch",
-        ...(target.fullPatch.model !== undefined || target.fullPatch.agentRuntime !== undefined
+        ...(target.fullPatch.model !== undefined ||
+        target.fullPatch.agentRuntime !== undefined ||
+        target.fullPatch.sidebarParentKey !== undefined ||
+        target.fullPatch.sidebarRoot !== undefined ||
+        (entry.$sidebarParentKey && target.fullPatch.archived !== undefined)
           ? { catalogChanged: true }
           : {}),
       },

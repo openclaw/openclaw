@@ -11,7 +11,7 @@ import type { CronScheduledToolCallerOrigin } from "../../cron/scheduled-tool-po
 import type { ImageContent } from "../../llm/types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../logging/diagnostic-run-activity.js";
 import type {
-  CliBackendExecute,
+  CliBackendExecuteV2,
   CliBackendExecutionMode,
   CliBackendPromptContext,
 } from "../../plugins/cli-backend.types.js";
@@ -28,6 +28,7 @@ import type { ContextWindowInfo } from "../context-window-guard.js";
 import type { EmbeddedAgentExecutionPhase } from "../embedded-agent-runner/execution-phase.js";
 import type { RunEmbeddedAgentParams } from "../embedded-agent-runner/run/params.js";
 import type { MediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
+import type { RunModelWorkState } from "../embedded-agent-runner/run/retry-budget.js";
 import type { SessionForkRequest } from "../embedded-agent-runner/session-fork-request.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import type { AgentExecutionAuthBinding } from "../execution-auth-binding.js";
@@ -40,13 +41,20 @@ import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
 import type { prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import type { CliSessionBindingFacts } from "./session-binding.types.js";
 
+export type ClaudeCliForkHistory = {
+  abortSignal?: AbortSignal;
+  projectsDir: string;
+  cliSessionId: string;
+  throughCheckpointId: string;
+};
+
 export type CliMcpStartup = { digest: string; schemaHash: string; implicit: boolean };
 
 export type NodeClaudePlacement = { nodeId: string; cwd?: string };
 
 export type CliExecutionTarget =
   | { kind: "node"; placement: NodeClaudePlacement }
-  | { kind: "plugin"; execute: CliBackendExecute }
+  | { kind: "plugin"; execute: CliBackendExecuteV2 }
   | { kind: "process" };
 
 type CliSessionRetryParams = {
@@ -74,8 +82,11 @@ export type RunCliAgentParams = Pick<
   | "toolExecutionAllow"
   | "skillLibraryAuthoring"
   | "disableTrajectory"
+  | "progressCardVisibleInChat"
   | "toolBindings"
 > & {
+  /** The provisional choice travels with the route until the final backend and wire model are known. */
+  preparedModelProfile?: import("../model-profile.types.js").PreparedCandidateModelProfile;
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   diagnosticOwner?: DiagnosticEmbeddedRunOwner;
   sessionTarget?: SessionTranscriptRuntimeTarget;
@@ -92,9 +103,11 @@ export type RunCliAgentParams = Pick<
   executionMode?: CliBackendExecutionMode;
   promptOrigin?: "host";
   isolatedCompletion?: true;
+  onWebSearchResults?: import("../isolated-completion-types.js").RunIsolatedCompletionParams["onWebSearchResults"];
   isolatedCompletionPurpose?: IsolatedCompletionPurpose;
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
   controlOperation?: "compact" | "fork";
+  modelWorkState?: RunModelWorkState;
   onToolResultTaint?: () => void;
   persistAssistantTranscript?: boolean;
   storePath?: string;
@@ -111,11 +124,16 @@ export type RunCliAgentParams = Pick<
   cliMcpStartup?: CliMcpStartup;
   cliSessionId?: string;
   cliSessionBinding?: CliSessionBinding;
+  /** Clear a stored binding only after preparation checked the child's transcript root. */
+  onMissingCliSessionTranscript?: (sessionId: string) => Promise<void>;
   forkCliSessionOnResume?: boolean;
   cliSessionResumeAt?: string;
   claimCliSessionFork?: () => Promise<boolean>;
   persistCliSessionForkSuccessor?: (sessionId: string) => Promise<void>;
-  persistStoppedFirstCliSession?: (binding: CliSessionBinding) => Promise<void>;
+  persistStoppedFirstCliSession?: (
+    binding: CliSessionBinding,
+    options?: { replacesInvalidatedSessionId?: string },
+  ) => Promise<void>;
   onBeforeForkedCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
   onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;
   onBeforeFreshCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
@@ -129,6 +147,7 @@ export type RunCliAgentParams = Pick<
   assertCurrent?: SessionSourceAssertion;
   mapOperatorAuthorizationError?: (error: unknown) => Error;
   onExecutionStarted?: () => unknown;
+  execCompletion?: true;
   beforePrompt?: () => Promise<void>;
   onExecutionPhase?: (info: {
     phase: EmbeddedAgentExecutionPhase;
@@ -139,6 +158,7 @@ export type RunCliAgentParams = Pick<
     firstModelCallStarted?: boolean;
   }) => void;
   emitCommentaryText?: boolean;
+  omitPreToolText?: boolean;
   cleanupCliLiveSessionOnRunEnd?: boolean;
 } & AgentRunExecutionContext;
 
@@ -148,6 +168,7 @@ export type CliSecretInput = SpawnSecretInput & {
 
 type CliPreparedBackend = Awaited<ReturnType<typeof prepareCliBundleMcpConfig>> & {
   resetEnv?: readonly string[];
+  skillEnv?: import("../../skills/runtime/env-overrides.js").SkillEnv;
   backendPreparedEnv?: Record<string, string>;
   closeLiveSession?: (
     reason: import("../../plugins/cli-backend.types.js").CliBackendLiveSessionCloseReason,
@@ -182,6 +203,7 @@ export function captureCliRunStartTime() {
 
 export type PreparedCliRunContext = {
   memoryScribe?: MemoryScribeWork;
+  memoryImportTools?: readonly import("../agent-tools.types.js").AnyAgentTool[];
   params: RunCliAgentParams & { admittedRunContext: AdmittedRunContext };
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   bindQuestionAnswerAuthority?: (assertActive: () => void) => PreparedQuestionAnswerAuthority;
@@ -194,6 +216,12 @@ export type PreparedCliRunContext = {
   cwd?: string;
   backendResolved: ResolvedCliBackend;
   hostOwnedTools?: readonly string[];
+  hasNativeWorktreeCreationAuthority?: () => boolean;
+  prepareNativeWorktreeWorkspaceBinding?: () => (workspace: {
+    workspaceDir: string;
+    cwd: string;
+    isCurrent: () => boolean;
+  }) => import("../../gateway/mcp-grant-store.js").McpWorkspaceBindingOwner;
   mcpSkillReadContext?: Pick<
     import("../agent-tools.before-tool-call.types.js").HookContext,
     "skillsSnapshot" | "skillUsagePaths"
@@ -216,6 +244,8 @@ export type PreparedCliRunContext = {
   contextEngineSystemPromptAddition?: string;
   promptContext?: CliBackendPromptContext;
   beforeModelRequest?: import("./model-request-hook.js").CliModelRequestGate;
+  submittedUserTurns?: NonNullable<RunCliAgentParams["userTurnTranscriptRecorder"]>[];
+  turnTaint?: { observed: boolean };
   promptForHooks?: string;
   /** The switch view this run's reseed was served; its reply records it. */
   contextHandoff?: import("../harness/context-handoff.js").ContextHandoffRecord;
@@ -225,12 +255,21 @@ export type PreparedCliRunContext = {
   contextWindowInfo?: ContextWindowInfo;
   systemPrompt: string;
   systemPromptReport: SessionSystemPromptReport;
+  toolNames?: readonly string[];
   cliMcpCatalog?: { schemaHash: string; toolsAllow: string[] };
   claudeSkillsPlugin: Pick<
     import("./claude-skills-plugin.js").ClaudeCliSkillsPlugin,
     "args" | "skillCommands"
   >;
   nodeSkillWorkshop?: import("../tools/common.js").AnyAgentTool;
+  claudeForkHistory?: ClaudeCliForkHistory;
+  freshForkRetry?: {
+    prompt: string;
+    recover: (signal?: AbortSignal) => Promise<{
+      reseedMessages: import("./session-history.js").CliSessionReseedMessage[];
+      contextHandoff?: import("../harness/context-handoff.js").ContextHandoffRecord;
+    }>;
+  };
   openClawHistoryPrompt?: string;
   historyImages?: ImageContent[];
   resumeContext?: string;

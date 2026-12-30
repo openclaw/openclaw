@@ -37,6 +37,7 @@ import type {
   TelegramDispatchTurn,
   TelegramDispatchResult,
 } from "./bot-message-dispatch.types.js";
+import { isTelegramSharedCard } from "./bot/body-helpers.js";
 import { getTelegramTextParts, resolveTelegramReplyId } from "./bot/helpers.js";
 import {
   addTelegramNativeQuoteCandidate,
@@ -47,7 +48,7 @@ import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-me
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
 import {
-  getTopicName,
+  peekTopicName,
   resolveTelegramTopicNameCacheScope,
   updateTopicName,
 } from "./topic-name-cache.js";
@@ -210,7 +211,9 @@ export const dispatchTelegramMessage = async (
     addTelegramNativeQuoteCandidate(
       replyQuoteByMessageId,
       dispatchContext.ctxPayload.MessageSid ?? dispatchContext.msg.message_id,
-      buildTelegramNativeQuoteCandidate(getTelegramTextParts(dispatchContext.msg)),
+      isTelegramSharedCard(dispatchContext.msg)
+        ? undefined
+        : buildTelegramNativeQuoteCandidate(getTelegramTextParts(dispatchContext.msg)),
     );
     if (
       !dispatchContext.ctxPayload.ReplyToIsExternal &&
@@ -333,8 +336,16 @@ export const dispatchTelegramMessage = async (
           accountId: dispatchContext.accountId,
           direct: true,
         });
-        topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
-        shouldLabelDmTopic = !entry?.systemSent || topicNameBeforeLabel === "New Thread";
+        const cached = await peekTopicName(
+          dispatchContext.chatId,
+          dispatchContext.threadSpec.id!,
+          topicNameScope,
+        );
+        topicNameBeforeLabel =
+          cached?.name ?? dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
+        shouldLabelDmTopic =
+          cached?.nameIsImplicit ??
+          (!topicNameBeforeLabel || topicNameBeforeLabel === "New Thread");
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
@@ -485,7 +496,10 @@ export const dispatchTelegramMessage = async (
       : null);
 
   if (statusReactionController && !hasVisibleResponse && !intentionalNoResponse) {
-    finalizeStatusInBackground("error", "error finalize");
+    finalizeStatusInBackground(
+      turn.deferredToActiveRun ? "cancelled" : "error",
+      turn.deferredToActiveRun ? "deferred finalize" : "error finalize",
+    );
   }
   const shouldReturnRetryableDispatchFailure =
     retryDispatchErrors &&
@@ -505,6 +519,9 @@ export const dispatchTelegramMessage = async (
     }
     const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
     const labelSource = RawBody?.trim() || BodyForAgent?.trim();
+    if (!media?.length && labelSource && /^(?:hey|hi|hello)[.!?]*$/iu.test(labelSource)) {
+      return;
+    }
     const userMessage = truncateUtf16Safe(
       labelSource || formatMediaPlaceholderText(media ?? []) || Body || "",
       500,
@@ -534,12 +551,11 @@ export const dispatchTelegramMessage = async (
           return;
         }
         logVerbose(`auto-topic-label: generated label (len=${label.length})`);
-        const observedName = await getTopicName(
-          dispatchContext.chatId,
-          topicThreadId,
-          topicNameScope,
-        );
-        if (observedName && observedName !== topicNameBeforeLabel) {
+        const observed = await peekTopicName(dispatchContext.chatId, topicThreadId, topicNameScope);
+        if (
+          observed &&
+          (observed.name !== topicNameBeforeLabel || observed.nameIsImplicit === false)
+        ) {
           logVerbose("auto-topic-label: topic name changed, skipping rename");
           return;
         }

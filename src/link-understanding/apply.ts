@@ -55,9 +55,21 @@ async function fetchLinkContent(params: {
   }
 }
 
+function bareLinks(message: string) {
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (const [start, end] of findMarkdownLinkSourceSpans(message)) {
+    chunks.push(message.slice(cursor, start), " ");
+    cursor = end;
+  }
+  chunks.push(message.slice(cursor));
+  return chunks.join("").matchAll(BARE_LINK_RE);
+}
+
 export async function applyLinkUnderstanding(params: {
   ctx: MsgContext;
   cfg: OpenClawConfig;
+  onPreparedLinks?: (select: (edited: string) => string) => void;
   signal?: AbortSignal;
 }): Promise<void> {
   const config = params.cfg.tools?.links;
@@ -81,16 +93,9 @@ export async function applyLinkUnderstanding(params: {
     typeof config.maxLinks === "number" && Number.isFinite(config.maxLinks) && config.maxLinks > 0
       ? Math.floor(config.maxLinks)
       : DEFAULT_MAX_LINKS;
-  const chunks: string[] = [];
-  let cursor = 0;
-  for (const [start, end] of findMarkdownLinkSourceSpans(message)) {
-    chunks.push(message.slice(cursor, start), " ");
-    cursor = end;
-  }
-  chunks.push(message.slice(cursor));
   const seen = new Set<string>();
   const links: string[] = [];
-  for (const match of chunks.join("").matchAll(BARE_LINK_RE)) {
+  for (const match of bareLinks(message)) {
     const raw = match[0]?.trim();
     if (!raw) {
       continue;
@@ -120,6 +125,7 @@ export async function applyLinkUnderstanding(params: {
   }
 
   const outputs: string[] = [];
+  const pages = params.onPreparedLinks ? new Map<string, string>() : undefined;
   const timeoutMs =
     config.timeoutSeconds != null
       ? resolveTimeoutMs(config.timeoutSeconds, DEFAULT_LINK_TIMEOUT_SECONDS)
@@ -212,7 +218,9 @@ export async function applyLinkUnderstanding(params: {
     if (params.signal?.aborted) {
       break;
     }
-    outputs.push(output || fetched.content);
+    const page = output || fetched.content;
+    outputs.push(page);
+    pages?.set(url, page);
   }
 
   if (outputs.length === 0 || params.signal?.aborted) {
@@ -220,6 +228,18 @@ export async function applyLinkUnderstanding(params: {
   }
 
   params.ctx.LinkUnderstanding = [...(params.ctx.LinkUnderstanding ?? []), ...outputs];
+  if (pages) {
+    params.onPreparedLinks?.((edited) => {
+      const retained = new Map<string, string>();
+      for (const [url] of bareLinks(edited)) {
+        const page = pages.get(url);
+        if (page) {
+          retained.set(url, page);
+        }
+      }
+      return [...retained.values()].join("\n");
+    });
+  }
   const suffix = outputs.join("\n");
   const enrich = (body?: string) => {
     const base = (body ?? "").trim();

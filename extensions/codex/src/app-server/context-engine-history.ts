@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
-import {
-  isTranscriptOnlyOpenClawAssistantMessage,
-  type AgentMessage,
-  type ContextEngineProjection,
+import type {
+  AgentMessage,
+  ContextEngineProjection,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ContextHandoffRecord } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
@@ -15,6 +14,7 @@ import {
   readContextEngineThreadBootstrapProjection,
   resolveContextEngineBootstrapProjectionDecision,
 } from "./attempt-context.js";
+import { projectCodexModelHistory } from "./codex-model-history.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import {
   CodexContextAttachmentError,
@@ -23,6 +23,7 @@ import {
 } from "./context-engine-projection.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import type { CodexAttemptContext } from "./run-attempt-context.js";
+import { omitCodexAcceptedMessages } from "./run-attempt-prompt-continuity.js";
 import {
   hashCodexAppServerBindingFingerprint,
   type CodexAppServerBindingIdentity,
@@ -101,14 +102,14 @@ export async function prepareCodexContextEngineHistory(params: {
   const { assembled, projectionParams, startupBinding, assertCurrent } = params;
   const prepareSeed = params.runtimeParams.hostCapabilities.prepareBoundedSeed;
   const includeMessage = (message: AgentMessage) =>
-    !isTranscriptOnlyOpenClawAssistantMessage(message) &&
     (message.role !== "custom" || isCodexDurableCustomMessage(message)) &&
     !(
       message.role === "user" &&
       projectionParams.currentUserTurnIdempotencyKey &&
       Reflect.get(message, "idempotencyKey") === projectionParams.currentUserTurnIdempotencyKey
     );
-  const messages = [...assembled.messages, ...(params.continuationMessages ?? [])].filter(
+  const transcript = [...assembled.messages, ...(params.continuationMessages ?? [])];
+  const messages = projectCodexModelHistory(transcript, projectionParams.currentUserMessage).filter(
     includeMessage,
   );
   const configured = params.historyTokenBudget !== undefined;
@@ -140,6 +141,7 @@ export async function prepareCodexContextEngineHistory(params: {
     projectContextEngineAssemblyForCodex({
       ...projectionParams,
       assembledMessages: configured ? [] : messages,
+      sourceReplyHistory: transcript,
       systemPromptAddition: assembled.systemPromptAddition,
       toolPayloadMode: contextEngineProjection || params.preserveToolPayload ? "preserve" : "elide",
       prepareFileContext: includeAttachments ? projectionParams.prepareFileContext : undefined,
@@ -188,12 +190,13 @@ export async function prepareCodexContextEngineHistory(params: {
           const items =
             switched ??
             (await buildSeed(
-              (
+              projectCodexModelHistory(
                 await prepareSeed({
                   assertCurrent: assertSeedCurrent,
                   signal: params.runtimeParams.abortSignal,
                   tokenBudget: params.historyTokenBudget,
-                })
+                }),
+                projectionParams.currentUserMessage,
               ).filter(includeMessage),
             ));
           assertSeedCurrent();
@@ -208,16 +211,21 @@ export async function prepareCodexContextEngineHistory(params: {
     configured && prepareSeed && !params.hasContinuation
       ? params.missedHistory?.(messages)
       : undefined;
+  const buildMissed = async (rows: AgentMessage[]) =>
+    (await buildSwitchSeed(rows)) ??
+    (await buildSeed(rows).catch((error: unknown) => {
+      if (error instanceof CodexContextAttachmentError) {
+        return undefined;
+      }
+      throw error;
+    })) ??
+    (await buildSwitchSeed(rows, false)) ??
+    (await buildSeed(rows, { attachments: false }));
   const historyDeltaItems = missed?.length
-    ? ((await buildSwitchSeed(missed)) ??
-      (await buildSeed(missed).catch((error: unknown) => {
-        if (error instanceof CodexContextAttachmentError) {
-          return undefined;
-        }
-        throw error;
-      })) ??
-      (await buildSwitchSeed(missed, false)) ??
-      (await buildSeed(missed, { attachments: false })))
+    ? async (omit: (rows: AgentMessage[]) => Promise<AgentMessage[]>) => {
+        const rows = await omit(missed);
+        return rows.length > 0 ? buildMissed(rows) : [];
+      }
     : configured && selection?.prefixLength !== undefined && !projectionDecision.project
       ? await buildSeed(messages.slice(selection.prefixLength))
       : undefined;
@@ -252,11 +260,16 @@ export async function injectCodexHistoryDelta(
     authority: CodexBindingAuthority;
   },
 ): Promise<void> {
-  const items = params.historyDeltaItems;
+  const { thread, context, bindingIdentity, authority } = options;
+  const { historyDeltaItems: delta, client, signal } = params;
+  const wait = { timeoutMs: params.appServer.requestTimeoutMs, signal };
+  const items =
+    typeof delta === "function"
+      ? await delta((rows) => omitCodexAcceptedMessages(rows, thread.threadId, wait, client))
+      : delta;
   if (!items?.length) {
     return;
   }
-  const { thread, context, bindingIdentity, authority } = options;
   const { contextEngineBinding, lifecycleTiming, throwIfAborted } = context;
   const assert = authority.assertCurrent;
   throwIfAborted();

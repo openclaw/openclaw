@@ -4,6 +4,7 @@ import { openChatSidePanelType } from "../e2e/chat-side-panel.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "../e2e/control-ui-built-module.test-support.ts";
 import { createControlUiE2eSuite } from "../e2e/control-ui-e2e-suite.test-support.ts";
 import { openChatPanels } from "./chat-layout-menu.ts";
+import type { MockGatewayWindow } from "./control-ui-e2e-contract.ts";
 import { waitForConfirmModal, waitForControlUiGatewayReady } from "./control-ui-e2e-readiness.ts";
 import {
   controlUiE2eWaitTimeoutMs as timeout,
@@ -25,6 +26,39 @@ function trackReadinessRequests(page: Page) {
 }
 
 suite.define(() => {
+  it("selects one matching request from a large browser-side history", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}new`);
+      await page.evaluate(() => {
+        const mock = (window as MockGatewayWindow).openclawControlUiE2eGateway;
+        if (!mock) {
+          throw new Error("Mock Gateway is not installed");
+        }
+        for (let index = 0; index < 512; index++) {
+          mock.requests.push({
+            id: `history-${index}`,
+            method: "fixture.history",
+            params: { group: "selected", index, content: "x".repeat(8192) },
+          });
+        }
+      });
+      for (let index = 0; index < 64; index++) {
+        const request = await gateway.waitForRequest("fixture.history", {
+          after: index,
+          match: { group: "selected" },
+        });
+        expect(request).toEqual({
+          id: `history-${index}`,
+          method: "fixture.history",
+          params: { group: "selected", index, content: "x".repeat(8192) },
+        });
+      }
+      expect(await gateway.getRequests("fixture.history")).toHaveLength(512);
+      expect((await gateway.waitForRequest("fixture.history")).id).toBe("history-511");
+    });
+  });
+
   it("waits for delayed confirmation content rather than an unrelated open modal", async () => {
     const contentClass = "fixture-confirmation";
     await suite.withPage({}, async ({ page }) => {

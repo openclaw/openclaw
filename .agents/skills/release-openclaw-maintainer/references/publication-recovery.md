@@ -91,7 +91,7 @@ Classify a failure before changing Git state:
   and select an explicit reviewed exact Q through a new admission and
   successful parent. Missing contracts need a deliberate Q repair or candidate
   backport, not a moving-main fallback. Follow the
-  [frozen-C recovery procedure](../../../../docs/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate);
+  [frozen-C recovery procedure](../../../../contributing/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate);
   never edit the old request or relabel a failed FRV.
 - P-only admission/verifier/publisher, credential, infrastructure, monitor,
   approval, or selector failure: keep C/Q and recover the smallest failed surface.
@@ -171,7 +171,7 @@ beta floor. Inspect that existing run before resuming; do not dispatch another
 sync merely because the parent's wait expired.
 
 Publication recovery keeps the original candidate and tag. For pre-publication
-tag changes, follow the [release policy](../../../../docs/reference/RELEASING.md#version-naming).
+tag changes, follow the [release policy](../../../../contributing/reference/RELEASING.md#version-naming).
 Routine release authority does not authorize destructive tag rewrites; an
 exceptional operator request must name its exact scope. Mac-only packaging
 recovery keeps the original tag and follows
@@ -332,9 +332,10 @@ ClawHub attempts separately, without holding core recovery.
 The release plan checks the public version publication-state endpoint: pending
 and failed versions are excluded from republishing, while only absent versions become
 candidates. Reconcile pending attempts with their original publication owner;
-failed attempts appear in the workflow summary with a recovery command when
-eligible, or an operator-action notice otherwise. Edit the pinned-checkout and reason placeholders
-before running recovery with a human publisher token. Recovery eligibility is
+failed attempts appear in the workflow summary with the checked recovery route
+when eligible, or an operator-action notice otherwise. Generate commands from the
+original receipts immediately before use. If the beta tag has advanced, reconcile
+that package instead of restoring the older tag. Recovery eligibility is
 advisory and is revalidated by ClawHub. A version 404 alone does not prove absence;
 older servers fall back to that probe until the publication endpoint is deployed.
 

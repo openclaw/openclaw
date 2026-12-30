@@ -15,9 +15,10 @@ it("settles an active Crabbox heartbeat before strict replacement completes", as
   const runCommand = processRuntime.runCommandWithTimeout;
   const childScript = `
       process.on("SIGTERM", () => {});
-      process.stdout.write("ready");
+      process.stdin.once("data", () => process.stdout.write("ready"));
       setInterval(() => {}, 1000);
     `;
+  let admittedPid: number | undefined;
   let output = "";
   let childSettled = false;
   const runner = vi
@@ -26,6 +27,12 @@ it("settles an active Crabbox heartbeat before strict replacement completes", as
       if (argv[1] === "heartbeat") {
         const command = runCommand([process.execPath, "-e", childScript], {
           ...(typeof options === "number" ? { timeoutMs: options } : options),
+          // Child output can precede Linux process identity admission. Start the active
+          // heartbeat only once the runner has released guarded input to that child.
+          input: "start",
+          beforeInput: (pid) => {
+            admittedPid = pid;
+          },
           signal: AbortSignal.any([
             cleanup.signal,
             ...(typeof options === "object" && options.signal ? [options.signal] : []),
@@ -93,6 +100,7 @@ it("settles an active Crabbox heartbeat before strict replacement completes", as
     expect(childSettled).toBe(true);
     const result = await finished.promise;
     expect(result).toMatchObject({ pid: expect.any(Number), termination: "signal" });
+    expect(result.pid).toBe(admittedPid);
     expect(processRuntime.isPidDefinitelyDead(result.pid!)).toBe(true);
 
     vi.useFakeTimers();

@@ -37,4 +37,5 @@ enum AutomationLink {
 /// One automation opened from a link, presented with the same detail as Chat Info.
 struct AutomationLinkTarget: Identifiable, Hashable {
     let id: String
+    let gatewayID: String?
 }

@@ -45,6 +45,8 @@ export const GEMINI_CLI_EXACT_TOOL_ENV_BARRIERS: Record<string, string> = {
   GEMINI_CLI_USE_COMPUTE_ADC: "false",
   GEMINI_TELEMETRY_LOG_PROMPTS: "false",
   GEMINI_WRITE_SYSTEM_MD: "false",
+  // Trust from the environment loads workspace settings, which override user settings.
+  GEMINI_CLI_TRUST_WORKSPACE: "",
 };
 
 export type GeminiCliRestrictedAuthContext = {

@@ -2,7 +2,9 @@ import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveMaxActiveTranscriptBytes } from "../../context-engine/transcript-byte-limit.js";
 import type { AnyAgentTool } from "../agent-tools.types.js";
+import type { CodeModeExecBudget } from "../code-mode-config.types.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { isKnowledgeScribeScope } from "../knowledge-scribe-scope.js";
 import {
@@ -11,6 +13,7 @@ import {
   type ParticipationCeiling,
 } from "../participation-ceiling.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
+import type { ToolSearchConfig } from "../tool-search-protocol.js";
 import type { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 export type ToolDefinition = ReturnType<typeof describeSessionToolDefinition>;
@@ -23,6 +26,7 @@ export type ToolSurface = {
   toolPolicy: string;
   tools?: ToolDefinition[];
   unresolvedToolNames?: string[];
+  missingToolIdentities?: Record<string, unknown>;
   reservedNodeNames?: string[];
   publicationListing?: PublicationListing;
   requesterMcpListingKey?: string;
@@ -65,6 +69,9 @@ export function parseToolSurfaceCheckpoint(data: unknown) {
         // SAFETY: the session prompt owner alone writes the tool definitions and publication listing checkpoint.
         tools: data.tools as ToolDefinition[],
         unresolvedToolNames: checkpointNames(data.unresolvedToolNames),
+        missingToolIdentities: isRecord(data.missingToolIdentities)
+          ? data.missingToolIdentities
+          : undefined,
         reservedNodeNames: checkpointNames(data.reservedNodeNames),
         // SAFETY: the session prompt owner alone checkpoints PublicationListing values; older pins omit the field.
         publicationListing: data.publicationListing as PublicationListing | undefined,
@@ -77,12 +84,19 @@ export function resolveSessionToolPolicyDigest(
   agentId: string,
   toolBindings?: Readonly<Record<string, unknown>>,
   participantSeries?: ParticipationCeiling,
+  advertisedLimits?:
+    | { codeModeExecBudget: CodeModeExecBudget }
+    | { toolSearchDefaultLimit: number; toolSearchInclude?: ToolSearchConfig["include"] },
+  orchestrator = false,
 ) {
   const binding = toolBindings?.knowledge_scribe;
   const scribe = isKnowledgeScribeScope(binding) ? binding : null;
+  const tools = config?.tools;
+  const maxActiveTranscriptBytes = resolveMaxActiveTranscriptBytes(config);
   return sha256Hex(
     stableStringify([
-      config?.tools,
+      // Grants use membership. Reordering an allowlist must not replace the pinned prompt prefix.
+      tools?.allow?.length ? { ...tools, allow: tools.allow.toSorted() } : tools,
       config?.agents?.entries?.[agentId]?.tools,
       config?.plugins,
       config?.mcp,
@@ -99,6 +113,9 @@ export function resolveSessionToolPolicyDigest(
             },
           ]
         : []),
+      ...(orchestrator ? ["session-orchestrator-projects"] : []),
+      ...(advertisedLimits ? [advertisedLimits] : []),
+      ...(maxActiveTranscriptBytes ? [{ maxActiveTranscriptBytes }] : []),
     ]),
   );
 }

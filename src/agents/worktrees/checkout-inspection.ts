@@ -38,7 +38,7 @@ export async function hasMissingManagedWorktreeGitdir(
 
 export async function inspectManagedWorktreeCheckout(
   record: ManagedWorktreeRecord,
-  kind: "lossless" | "provisioned" | "nested-repository",
+  kind: "lossless" | "provisioned" | "nested-repository" | "custody",
   context: {
     env: NodeJS.ProcessEnv;
     getConfig: () => OpenClawConfig;
@@ -47,7 +47,7 @@ export async function inspectManagedWorktreeCheckout(
   },
 ) {
   const input =
-    kind === "nested-repository"
+    kind === "nested-repository" || kind === "custody"
       ? { kind, checkoutPath: record.path }
       : {
           kind,

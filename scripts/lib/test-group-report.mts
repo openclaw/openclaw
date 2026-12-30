@@ -35,7 +35,7 @@ type ComparableRun = {
   config: string;
   elapsedMs?: number;
   label?: string;
-  maxRssBytes?: number;
+  maxRssBytes?: number | null;
   status?: number;
 };
 

@@ -187,10 +187,8 @@ suite.define(() => {
       await page.locator(".sidebar-issues-button:visible").click();
       await page.locator("#sidebar-issues-tab-system").click();
       const incidents = page.locator('[data-attention-kind="outbox"]');
-      expect(await incidents.count()).toBe(2);
       expect(await incidents.locator(".sidebar-issues-panel__entity").allTextContents()).toEqual([
-        "Couldn’t send your message.",
-        "Couldn’t send your message.",
+        "Couldn’t send 2 messages.",
       ]);
       for (const incident of await incidents.all()) {
         await expectCompactRow(incident);

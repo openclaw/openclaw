@@ -10,7 +10,7 @@ export type SkillLibraryFilesystemInput =
   | {
       kind: "selection";
       selections: readonly SkillLibrarySelection[];
-      revisions: Array<{ description: string } | undefined>;
+      revisions: Array<{ description: string; slug?: string } | undefined>;
       stateDir: string;
     }
   | { kind: "manifest"; directory: string; manifestJson: string; revision: string };

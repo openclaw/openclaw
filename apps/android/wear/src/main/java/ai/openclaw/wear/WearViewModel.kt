@@ -2,6 +2,7 @@ package ai.openclaw.wear
 
 import ai.openclaw.wear.shared.WearConnectionFailure
 import ai.openclaw.wear.shared.WearEventType
+import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
@@ -14,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -183,7 +185,7 @@ internal data class WearUiState(
   val realtimeCapturing: Boolean = false,
   val realtimePlaying: Boolean = false,
   val realtimeMouthLevel: Float = 0f,
-  val realtimePlaybackFailed: Boolean = false,
+  val realtimePlaybackFailure: WearTalkAudioFailure? = null,
   val talkBusy: Boolean = false,
   val talkStopping: Boolean = false,
   val controlBusy: Boolean = false,
@@ -397,15 +399,16 @@ internal fun WearTranscript.terminalFor(runId: String): WearReplyTerminal? =
   }
 
 internal fun WearUiState.reconcileReplyHistory(transcript: WearTranscript): WearUiState {
-  val recoveredTerminal =
+  val pending =
     pendingReply
       ?.takeIf {
         transcript.sessionKey == selectedSession?.key && transcript.phoneNodeId == phoneNodeId
-      }?.let { pending ->
-        // A run-correlated canonical assistant can complete a missed terminal even
-        // when another run has appended a later message to the transcript.
-        transcript.terminalFor(pending.runId)
       }
+  val recoveredTerminal = pending?.let { transcript.terminalFor(it.runId) }
+  val retirePending =
+    pending != null && !pending.retryable && !sending && pendingAbortRunId == null && !hasActiveStream &&
+      transcript.resolvedInputRunId == pending.runId &&
+      (transcript.completedRunId != null || transcript.abortedRunId != null || transcript.failedRunId != null)
   val pendingTerminal = (pendingReply?.terminalAwaitingHistory ?: recoveredTerminal)?.takeIf { !hasActiveStream }
   val completion =
     (replyCompletion ?: pendingReply?.terminalAwaitingHistory ?: recoveredTerminal)
@@ -437,6 +440,7 @@ internal fun WearUiState.reconcileReplyHistory(transcript: WearTranscript): Wear
     replyCompletion = completion,
     pendingReply =
       pendingReply
+        ?.takeUnless { retirePending }
         ?.takeUnless { it.runId == completion?.runId && completion.history != null }
         ?.let { if (it.runId == completion?.runId) it.copy(retryable = false) else it },
   ).reconcileReplyAbort()
@@ -462,6 +466,11 @@ internal class WearViewModel(
   application: Application,
   private val savedState: SavedStateHandle,
 ) : AndroidViewModel(application) {
+  private class NotificationOpen(
+    val session: WearSession,
+    val inputId: String?,
+  )
+
   private val mutableDrafts = MutableStateFlow(savedState.get<ArrayList<Pair<WearDraftTarget, WearComposerDraft>>>("composerDraftSnapshot").orEmpty().toMap())
   val drafts = mutableDrafts.asStateFlow()
 
@@ -498,17 +507,20 @@ internal class WearViewModel(
 
   // A definite rejection of an in-flight copy says nothing about its original.
   private val originalsOfPendingCopies = IdentityHashMap<WearSendAttempt, WearPendingReply>()
+  private val acknowledgedDrafts = HashMap<WearDraftTarget, Pair<String, String>>()
   private val controlBusyOwner = WearControlBusyOwner()
-  private var pendingNotificationSession: WearSession? = null
+  private var pendingNotificationSession: NotificationOpen? = null
   private var loadJob: Job? = null
   private var sessionSearchJob: Job? = null
   private var phoneRouteGeneration = 0L
+  private var routeLossReloadAvailable = true
   private var agentPulsePollJob: Job? = null
   private var agentPulseVisible = false
   private var agentPulseRequestGeneration = 0L
 
   // Session switches clear the prior bounded catalog; only the matching phone/session may refill it.
   private var modelLoadJob: Job? = null
+  private var modelSearchJob: Job? = null
   private var talkStartJob: Job? = null
   private var talkAttemptId: String? = null
 
@@ -519,15 +531,28 @@ internal class WearViewModel(
       app.proxyClient.events.collect(::handleEvent)
     }
     viewModelScope.launch {
-      app.proxyClient.preferredPhoneChanges.collect(::reloadForPreferredPhone)
+      app.proxyClient.preferredPhoneChanges.collect { nodeId ->
+        routeLossReloadAvailable = true
+        reloadForPreferredPhone(nodeId)
+      }
     }
     viewModelScope.launch {
-      realtimeTalkClient.channelFailed.collect { failed ->
-        mutableState.update { it.copy(realtimePlaybackFailed = failed) }
-        if (failed) {
+      app.proxyClient.routeInvalidations.collect {
+        if (routeLossReloadAvailable) {
+          routeLossReloadAvailable = false
+          reloadForPreferredPhone(nodeId = null)
+        }
+      }
+    }
+    viewModelScope.launch {
+      realtimeTalkClient.channelFailure.collect { failure ->
+        if (failure == null) {
+          mutableState.update { it.copy(realtimePlaybackFailure = null) }
+        } else {
           talkAttemptId = null
           mutableState.update {
             it.copy(
+              realtimePlaybackFailure = failure,
               realtimeTalk = WearRealtimeTalkSnapshot(),
               realtimeCapturing = false,
               realtimePlaying = false,
@@ -559,11 +584,18 @@ internal class WearViewModel(
   }
 
   fun refresh() {
+    routeLossReloadAvailable = true
     loadSessions()
+  }
+
+  fun refreshAfterReturning() {
+    val current = mutableState.value
+    if (!current.loading && current.failure == WearConversationFailure.PHONE_UNAVAILABLE) refresh()
   }
 
   fun refreshFromControls() {
     mutableState.update { state ->
+      if (state.hasActiveStream) return@update state
       state.copy(
         selectedSession = state.selectedSession?.copy(phoneAgentIdAtNotificationOpen = null),
         sessionToRestore = state.sessionToRestore?.copy(phoneAgentIdAtNotificationOpen = null),
@@ -597,7 +629,7 @@ internal class WearViewModel(
     if (!current.connected || current.contextChangeBusy) return
     val selected = current.selectedSession
     if (selected?.key == session.key) {
-      val requested = pendingNotificationSession ?: return
+      val requested = pendingNotificationSession?.session ?: return
       if (wearTranscriptRequestIsCurrent(requested, selected, selected.phoneNodeId)) return
       pendingNotificationSession = null
       loadHistory(selected)
@@ -618,9 +650,11 @@ internal class WearViewModel(
     sessionKey: String,
     phoneNodeId: String,
     gatewayRoute: String,
+    inputId: String? = null,
   ) {
     endRealtimeTalkForNavigation()
-    pendingNotificationSession = WearSession(sessionKey, null, null, false, phoneNodeId, gatewayRoute = gatewayRoute)
+    val session = WearSession(sessionKey, null, null, false, phoneNodeId, gatewayRoute = gatewayRoute)
+    pendingNotificationSession = NotificationOpen(session, inputId)
     loadSessions()
   }
 
@@ -653,7 +687,8 @@ internal class WearViewModel(
   }
 
   fun clearModelSearch() {
-    cancelModelLoad()
+    modelSearchJob?.cancel()
+    modelSearchJob = null
     mutableState.update { it.copy(modelSearchQuery = null, modelSearchResults = emptyList()) }
   }
 
@@ -785,14 +820,22 @@ internal class WearViewModel(
     val origin = savedState.remove<WearDraftTarget>("inputTarget") ?: return null
     // Older phones only accept a session key. Their composer resolves the current chat on Send.
     val target = if (origin.gatewayRoute == null) state.value.draftTarget ?: return null else origin
-    val newer = drafts.value[target]?.text
-    if (!text.isNullOrBlank() && !newer.isNullOrEmpty() && newer != text) {
-      // Input launched into an empty composer. Never replace or implicitly send an intervening edit.
-      editDraft(target, "$newer\n\n$text")
+    val combined = combinedDraft(target, text)
+    if (combined != null) {
+      editDraft(target, combined)
       showDraftNotice(WearDraftNotice.Saved)
       return null
     }
     return target
+  }
+
+  private fun combinedDraft(
+    target: WearDraftTarget,
+    text: String?,
+  ): String? {
+    val existing = drafts.value[target]?.text
+    if (text.isNullOrBlank() || existing.isNullOrEmpty() || existing == text) return null
+    return "$existing\n\n$text"
   }
 
   fun editDraft(
@@ -827,13 +870,42 @@ internal class WearViewModel(
     accepted: Boolean,
     terminal: WearReplyTerminal? = null,
   ) {
-    val draft = drafts.value[target] ?: return
     if (target == null || runId == null) return
+    val draft = drafts.value[target]
+    if (terminal != null && draft?.attempt?.idempotencyKey != runId) restoreAcknowledgedDraft(target, runId, terminal)
+    if (draft == null) return
     if (accepted) confirmOriginalOfCopy(draft.attempt, runId, terminal)
     if (draft.attempt?.idempotencyKey != runId) return
+    if (
+      (terminal ?: state.value.replyCompletion)?.let { it.runId == runId && it.outcome == WearReplyOutcome.Error } == true &&
+      state.value.replyAbort?.let { it.awaitingAck && it.rpcRunId == runId } == true
+    ) {
+      return
+    }
     val editor = state.value.copyEditor
     val keepCopy = editor?.target == target && editor.original === draft.attempt
-    setDraft(target, if (accepted && !draft.editedAfterSend && !keepCopy) null else WearComposerDraft(draft.text))
+    val keepText = !accepted || terminal?.outcome == WearReplyOutcome.Error || draft.editedAfterSend || keepCopy
+    setDraft(target, if (keepText) WearComposerDraft(draft.text) else null)
+  }
+
+  private fun restoreAcknowledgedDraft(
+    target: WearDraftTarget,
+    runId: String,
+    terminal: WearReplyTerminal,
+  ) {
+    val text = acknowledgedDrafts[target]?.takeIf { it.first == runId }?.second ?: return
+    if (terminal.outcome != WearReplyOutcome.Error) {
+      acknowledgedDrafts.remove(target)
+      return
+    }
+    if (state.value.replyAbort?.let { it.awaitingAck && it.rpcRunId == runId } == true) return
+    acknowledgedDrafts.remove(target)
+    val current = drafts.value[target]
+    if (current == null) {
+      setDraft(target, WearComposerDraft(text))
+    } else if (current.attempt == null) {
+      combinedDraft(target, text)?.takeIf { it.codePointCount(0, it.length) <= WearProtocol.MAX_MESSAGE_CHARS }?.let { editDraft(target, it) }
+    }
   }
 
   private fun confirmOriginalOfCopy(
@@ -875,6 +947,7 @@ internal class WearViewModel(
   ): Boolean {
     val normalized = text.trim()
     if (target == null || normalized.isEmpty()) return false
+    val original = (recoveryDraft ?: drafts.value[target]?.takeIf { it.text.isEmpty() })?.attempt?.takeIf { it.message != normalized }
     if (recoveryDraft == null) {
       // Input returning from the keyboard belongs to the chat that opened it.
       editDraft(target, text)
@@ -903,7 +976,6 @@ internal class WearViewModel(
     val tracker = if (session == null) WearSendAttemptTracker() else sendAttemptTracker
     val restored = drafts.value[target]?.attempt?.takeIf { it.message == normalized }
     val pending = current.pendingReply.takeIf { session != null }
-    val original = recoveryDraft?.attempt?.takeIf { it.message != normalized }
     val sendNewMessage = original != null && original.idempotencyKey == pending?.runId
     val attempt =
       if (pending == null || sendNewMessage) {
@@ -936,13 +1008,14 @@ internal class WearViewModel(
           try {
             repository.send(attempt)
           } catch (err: WearProxyException) {
-            // Stop can return aborted:false before the replay confirms the queued input was cancelled.
             val pendingReply = state.value.pendingReply
             val stopped = ownsVisibleReply() && pendingReply?.runId == attempt.idempotencyKey && pendingReply.stopRequested
-            if (!err.cancelledInput || !stopped) throw err
+            if ((!err.cancelledInput && !err.failedInput) || !stopped) throw err
             WearReplyOutcome.Canceled
           }
+        val sentText = drafts.value[target]?.takeIf { it.attempt === attempt && !it.editedAfterSend }?.text
         settleDraft(target, attempt.idempotencyKey, accepted = true)
+        if (outcome == null && sentText != null && drafts.value[target] == null) acknowledgedDrafts[target] = attempt.idempotencyKey to sentText
         if (session == null || target != state.value.draftTarget) noticeForDraft(WearDraftNotice.Sent)
         if (session == null || !ownsVisibleReply()) return@launch
         tracker.markSucceeded(attempt)
@@ -970,9 +1043,9 @@ internal class WearViewModel(
         val visible = ownsVisibleReply()
         val ownsAttempt = if (routed) drafts.value[target]?.attempt === attempt else visible
         if (!ownsAttempt) return@launch
-        val cancelled = err is WearProxyException && err.cancelledInput
-        if (cancelled || (!retryingUncertainDelivery && err is WearProxyException && err.definitelyRejectedSend)) {
-          val retryCancelled = cancelled && retryingUncertainDelivery && (session == null || visible)
+        val terminalInput = err is WearProxyException && (err.cancelledInput || err.failedInput)
+        if (terminalInput || (!retryingUncertainDelivery && err is WearProxyException && err.definitelyRejectedSend)) {
+          val retryTerminalInput = terminalInput && retryingUncertainDelivery && (session == null || visible)
           val prior = originalsOfPendingCopies[attempt]
           val unconfirmed = original?.takeIf { prior?.retryable == true }
           if (unconfirmed == null) {
@@ -998,8 +1071,7 @@ internal class WearViewModel(
             val terminal = prior?.terminalAwaitingHistory
             if (terminal != null && session != null) reloadHistoryIfSelected(session, generation, terminal.message)
           }
-          // Only a cancelled original can turn an explicit retry into a new send.
-          if (retryCancelled && sendReply(target, text, drafts.value[target], onOriginalRestored, onAccepted)) return@launch
+          if (retryTerminalInput && sendReply(target, text, drafts.value[target], onOriginalRestored, onAccepted)) return@launch
           noticeForDraft(WearDraftNotice.Saved)
         } else {
           tracker.markAmbiguous(attempt)
@@ -1035,14 +1107,25 @@ internal class WearViewModel(
     val session = current.selectedSession ?: return
     val routeGeneration = phoneRouteGeneration
     val runId = current.abortRunId
+    val pendingReply =
+      current.pendingReply
+        ?: drafts.value[current.draftTarget]
+          ?.attempt
+          ?.takeIf { it.idempotencyKey == runId }
+          ?.let { WearPendingReply(it.idempotencyKey) }
+        ?: current.draftTarget
+          ?.let(acknowledgedDrafts::get)
+          ?.first
+          ?.takeIf { it == runId }
+          ?.let(::WearPendingReply)
     val replyRunId =
       if (runId == null) {
         // An anonymous live projection may cover the pending Watch send, but
         // cannot retroactively cancel a completion known before this request.
-        current.pendingReply?.runId?.takeUnless { it == current.replyCompletion?.runId }
+        pendingReply?.runId?.takeUnless { it == current.replyCompletion?.runId }
       } else {
         val editedOriginal = drafts.value[current.draftTarget]?.attempt?.let(originalsOfPendingCopies::get)
-        runId.takeIf { it == current.pendingReply?.runId || it == current.replyCompletion?.runId || it == editedOriginal?.runId }
+        runId.takeIf { it == pendingReply?.runId || it == current.replyCompletion?.runId || it == editedOriginal?.runId }
       }
     val pendingAbort = current.replyAbort
     // A follow-up request cannot revoke an already accepted same-reply intent.
@@ -1052,7 +1135,7 @@ internal class WearViewModel(
     val abort = replyRunId?.let { WearReplyAbort(rpcRunId = runId, replyRunId = it) }
     if (abort != null) {
       mutableState.update { state ->
-        state.copy(replyAbort = abort, pendingReply = state.pendingReply?.let { if (it.runId == replyRunId) it.copy(stopRequested = true) else it })
+        state.copy(replyAbort = abort, pendingReply = (state.pendingReply ?: pendingReply)?.let { if (it.runId == replyRunId) it.copy(stopRequested = true) else it })
       }
     }
     viewModelScope.launch {
@@ -1101,11 +1184,16 @@ internal class WearViewModel(
           recordFailureForSession(err, session, routeGeneration)
         }
       } finally {
-        mutableState.update { state ->
-          if (abort != null && state.replyAbort === abort && isCurrentSessionAction(session, routeGeneration, state)) {
-            state.copy(replyAbort = acceptedAbort).reconcileReplyAbort()
-          } else {
+        val state = mutableState.value
+        if (abort != null && state.replyAbort === abort && isCurrentSessionAction(session, routeGeneration, state)) {
+          mutableState.value =
             state
+              .copy(
+                replyAbort = acceptedAbort,
+                pendingReply = state.pendingReply?.takeUnless { current.pendingReply == null && it.runId == replyRunId },
+              ).reconcileReplyAbort()
+          state.replyCompletion?.takeIf { it.runId == replyRunId }?.let { terminal ->
+            settleDraft(current.draftTarget, replyRunId, accepted = true, terminal = terminal)
           }
         }
       }
@@ -1227,7 +1315,7 @@ internal class WearViewModel(
     expectedNodeId: String? = null,
     retryChangedGateway: Boolean = true,
   ) {
-    val requestedSession = pendingNotificationSession
+    val requestedSession = pendingNotificationSession?.session
     sessionSearchJob?.cancel()
     invalidateAgentPulse(clearSnapshot = true)
     cancelLoad()
@@ -1283,12 +1371,13 @@ internal class WearViewModel(
             remembered?.let { watchChat ->
               sessionList.sessions.firstOrNull { wearTranscriptRequestIsCurrent(watchChat, it, sessionList.phoneNodeId) }?.key
             }
-          val phoneActiveKey =
+          val statusActiveKey =
             coherentWearActiveSessionKey(
               statusAgentId = status.activeAgentId,
               statusSessionKey = status.activeSessionKey,
               sessionListAgentId = sessionList.activeAgentId,
             )
+          val phoneActiveKey = if (sessionList.hasActiveSessionKey) sessionList.activeSessionKey else statusActiveKey
           val rosterAgentId = sessionList.activeAgentId ?: status.activeAgentId
           val retainedSession =
             preferredSession
@@ -1324,7 +1413,7 @@ internal class WearViewModel(
               } ?: listedSessions
           val selectedSession =
             if (requestedSession != null) {
-              projectedSessions.firstOrNull { session -> wearTranscriptRequestIsCurrent(requestedSession, session, sessionList.phoneNodeId) }
+              listedSessions.firstOrNull { session -> wearTranscriptRequestIsCurrent(requestedSession, session, sessionList.phoneNodeId) }
                 ?: if (status.connected) rejectNotificationSession("The notification's chat is unavailable") else null
             } else {
               projectedSessions.firstOrNull { session ->
@@ -1337,7 +1426,7 @@ internal class WearViewModel(
             }
           val selectedModelRef =
             selectedSession?.modelRef
-              ?: wearSelectedModelRef(selectedSession?.key, phoneActiveKey, status.selectedModelRef)
+              ?: wearSelectedModelRef(selectedSession?.key, statusActiveKey, status.selectedModelRef)
           val modelList =
             if (
               status.connected &&
@@ -1450,7 +1539,7 @@ internal class WearViewModel(
     session: WearSession,
     observedMessage: WearChatMessage? = null,
   ) {
-    val requestedSession = pendingNotificationSession
+    val requestedSession = pendingNotificationSession?.session
     if (requestedSession != null && !wearTranscriptRequestIsCurrent(requestedSession, session, session.phoneNodeId)) return
     cancelLoad()
     val loadToken = historyLoadTracker.start(session.key)
@@ -1458,7 +1547,23 @@ internal class WearViewModel(
       viewModelScope.launch {
         mutableState.update { it.copy(loading = true, failure = null) }
         try {
-          val transcript = repository.history(session.key, session.phoneNodeId, session.gatewayRoute)
+          val current = mutableState.value
+          val transcript =
+            repository.history(
+              session.key,
+              session.phoneNodeId,
+              session.gatewayRoute,
+              inputRunId = current.pendingReply?.runId.takeIf { WearProxyCapability.ChatHistoryInputReceipt in current.proxyCapabilities },
+            )
+          val inputId = pendingNotificationSession?.inputId
+          val reply =
+            inputId?.let { id ->
+              val record =
+                app.processScope.async {
+                  app.notificationReplies.resolveDraft(id, transcript.phoneNodeId, session.key, session.gatewayRoute, remove = false)
+                }
+              record.await()?.text
+            }
           val currentSession = mutableState.value.selectedSession ?: return@launch
           if (
             !wearTranscriptRequestIsCurrent(session, currentSession, transcript.phoneNodeId) ||
@@ -1473,9 +1578,21 @@ internal class WearViewModel(
               val terminal = transcript.terminalFor(prior.runId)
               if (terminal != null || transcript.activeRunId == prior.runId) confirmOriginalOfCopy(attempt, prior.runId, terminal)
             }
-            if (transcript.terminalFor(attempt.idempotencyKey) != null) settleDraft(target, attempt.idempotencyKey, accepted = true)
+            transcript.terminalFor(attempt.idempotencyKey)?.let { terminal ->
+              settleDraft(target, attempt.idempotencyKey, accepted = true, terminal = terminal)
+            }
+          }
+          target?.let(acknowledgedDrafts::get)?.let { (runId, _) ->
+            transcript.terminalFor(runId)?.let { terminal -> settleDraft(target, runId, accepted = true, terminal = terminal) }
           }
           if (transcript.sessionKey == session.key) {
+            if (target != null && inputId != null && reply != null && drafts.value[target]?.attempt == null) {
+              val text = combinedDraft(target, reply) ?: reply
+              if (text.codePointCount(0, text.length) <= WearProtocol.MAX_MESSAGE_CHARS) {
+                editDraft(target, text)
+                app.processScope.launch { WearReplyNotifier(app).dismissDraft(inputId, target) }
+              }
+            }
             app.processScope.launch { WearReplyNotifier(app).reconcileHistory(transcript, session.gatewayRoute) }
           }
           val retiredSend = sendAttemptTracker.reconcileTerminalHistory(transcript)
@@ -1617,9 +1734,9 @@ internal class WearViewModel(
     ) {
       return
     }
-    cancelModelLoad()
-    val responseRequest = eventSequenceTracker.beginResponseRequest()
-    modelLoadJob =
+    if (query == null) cancelModelLoad() else modelSearchJob?.cancel()
+    val responseRequest = eventSequenceTracker.beginReadOnlyResponseRequest()
+    val job =
       viewModelScope.launch {
         try {
           val modelList =
@@ -1633,7 +1750,7 @@ internal class WearViewModel(
           val selectedSession = mutableState.value.selectedSession
           if (!wearSessionRequestIsCurrent(session, selectedSession, modelList.phoneNodeId)) return@launch
           if (
-            !eventSequenceTracker.isResponseCurrent(
+            !eventSequenceTracker.isReadOnlyResponseCurrent(
               responseRequest,
               modelList.eventStreamId,
               modelList.eventSequence,
@@ -1648,8 +1765,8 @@ internal class WearViewModel(
             state.copy(
               models = if (query == null) modelList.models else state.models,
               modelCatalogRefreshFailed = modelList.refreshFailed,
-              modelSearchQuery = query,
-              modelSearchResults = if (query == null) emptyList() else modelList.models,
+              modelSearchQuery = if (query == null) state.modelSearchQuery else query,
+              modelSearchResults = if (query == null) state.modelSearchResults else modelList.models,
             )
           }
         } catch (err: Throwable) {
@@ -1660,6 +1777,7 @@ internal class WearViewModel(
           }
         }
       }
+    if (query == null) modelLoadJob = job else modelSearchJob = job
   }
 
   private fun handleEvent(event: WearInboundEvent) {
@@ -1788,7 +1906,9 @@ internal class WearViewModel(
         if (event.runId != pending.runId || current.replyCompletion != null) return@drainAfterSnapshot
         // The snapshot owns the visible conversation, but may omit a silent run's completion.
         val terminal = event.terminal(current.selectedSession) ?: return@drainAfterSnapshot
-        mutableState.value = current.copy(replyCompletion = terminal)
+        val retiredSend = sendAttemptTracker.retire(terminal.sessionKey, sourceNodeId, event.runId)
+        mutableState.value = current.copy(replyCompletion = terminal, sending = if (retiredSend) false else current.sending)
+        settleDraft(current.draftTarget, event.runId, accepted = true, terminal = terminal)
       }
     eventSequenceTracker.adoptSnapshot(streamId, sequence)
     return pendingEvents
@@ -1823,9 +1943,30 @@ internal class WearViewModel(
     if (loadJob?.isActive != true) loadSessions(phoneNodeId)
   }
 
+  private fun settleAcknowledgedElsewhere(
+    event: WearChatEvent,
+    sourceNodeId: String,
+    visible: WearDraftTarget?,
+  ) {
+    val outcome =
+      when (event.state) {
+        "final" -> WearReplyOutcome.Final
+        "aborted" -> WearReplyOutcome.Aborted
+        "error" -> WearReplyOutcome.Error
+        else -> return
+      }
+    val (target, saved) =
+      acknowledgedDrafts.entries.firstOrNull { (target, saved) ->
+        target != visible && saved.first == event.runId && target.sessionKey == event.sessionKey && target.phoneNodeId == sourceNodeId &&
+          (event.gatewayRoute == null || event.gatewayRoute == target.gatewayRoute)
+      } ?: return
+    restoreAcknowledgedDraft(target, saved.first, WearReplyTerminal(target.sessionKey, target.phoneNodeId, saved.first, outcome))
+  }
+
   private fun handleChatEvent(inbound: WearInboundEvent) {
     val event = parseWearChatEvent(inbound.payload) ?: return
     val snapshot = mutableState.value
+    settleAcknowledgedElsewhere(event, inbound.sourceNodeId, snapshot.draftTarget)
     val selected = snapshot.selectedSession
     if (selected == null) {
       // Traffic from the phone can recover a missing roster, but cannot confirm the chat itself.
@@ -1906,6 +2047,8 @@ internal class WearViewModel(
   private fun cancelModelLoad() {
     modelLoadJob?.cancel()
     modelLoadJob = null
+    modelSearchJob?.cancel()
+    modelSearchJob = null
     eventSequenceTracker.invalidateResponseRequests()
   }
 
@@ -2137,7 +2280,7 @@ internal class WearViewModel(
 
   override fun onCleared() {
     sendAttemptTracker.reset()
-    modelLoadJob?.cancel()
+    cancelModelLoad()
     agentPulseVisible = false
     agentPulseRequestGeneration += 1
     agentPulsePollJob?.cancel()

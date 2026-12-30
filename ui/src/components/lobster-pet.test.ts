@@ -178,6 +178,8 @@ describe("connection and run outcomes", () => {
     [false, [{ hasActiveRun: true }], "offline"],
     [true, null, "idle"],
     [true, [{ hasActiveRun: false }, { hasActiveRun: true }], "busy"],
+    [true, [{ hasActiveRun: false, waitingForBackgroundProcess: true }], "busy"],
+    [true, [{ hasActiveRun: false, waitingForBackgroundProcess: false }], "idle"],
   ])("resolves connected=%s sessions=%j as %s", (connected, sessions, expected) => {
     expect(resolveLobsterPetMode(connected, sessions)).toBe(expected);
   });

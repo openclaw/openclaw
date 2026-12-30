@@ -245,7 +245,7 @@ it.each([
       expect(broadcast).toHaveBeenCalledWith(
         "question.requested",
         expect.objectContaining({ id, sessionKey: requestParams.sessionKey }),
-        { ...sessionScope, ...requestPublicationOptions },
+        { ...sessionScope, ...requestPublicationOptions, ordinaryQuestionNotice: true },
       );
 
       const guestOptions = { cfg, client: guestClient.client };
@@ -352,11 +352,10 @@ it("rejects duplicate ids and admits a bounded rich single-option question at th
     id: "rich-question",
     questions: [expect.objectContaining({ url: "https://example.test/connect" })],
   });
-  expect(broadcast).toHaveBeenCalledWith(
-    "question.requested",
-    richQuestion,
-    requestPublicationOptions,
-  );
+  expect(broadcast).toHaveBeenCalledWith("question.requested", richQuestion, {
+    ...requestPublicationOptions,
+    ordinaryQuestionNotice: true,
+  });
   const [event, payload, options] = broadcast.mock.lastCall ?? [];
   const notice = event ? resolveEventNotificationIntent(event, payload, options) : null;
   expect(notice?.questionPending?.()).toBe(true);

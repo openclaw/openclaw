@@ -34,6 +34,7 @@ const ENGINE_SOURCE = `module.exports = { id: "${ENGINE_ID}", register(api) {
 } };`;
 
 const createFixture = useRuntimeProofFixture(afterEach);
+const UPDATE_HEADER = "System prompt update. The sections below replace";
 
 it(
   "sends the user message after a model switch retires a prompt update",
@@ -128,18 +129,20 @@ it(
       await send("FIRST turn");
       await fs.appendFile(path.join(fixture.workspaceDir, "AGENTS.md"), "- Prefer bullets.\n");
       await send("SECOND turn");
-      expect(requests.at(-1)!.wire.text, "the second turn carries a prompt update").toContain(
-        "System prompt update",
-      );
+      expect(
+        requests.at(-1)!.wire.messages.join("\n"),
+        "the second turn carries a prompt update",
+      ).toContain(UPDATE_HEADER);
 
       await client.request("sessions.patch", { key: TARGET, model: provider.smallModelRef });
       await send("THIRD turn after the switch");
 
       const third = requests.at(-1)!;
       expect(third.model).toBe(provider.smallModelRef.split("/")[1]);
-      expect(third.wire.text, "the rebuild retires the earlier update").not.toContain(
-        "System prompt update",
-      );
+      expect(
+        third.wire.messages.join("\n"),
+        "the rebuild retires the earlier update",
+      ).not.toContain(UPDATE_HEADER);
       expect(latestInput(third.wire)).toContain("THIRD turn after the switch");
     } finally {
       process.env.OPENCLAW_PROMPT_CACHE_ASSERT = assertSetting;

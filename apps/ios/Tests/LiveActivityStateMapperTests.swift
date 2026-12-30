@@ -527,6 +527,14 @@ struct LiveActivityStateMapperTests {
         #expect(!LiveActivityManager.shouldAlert(from: .working, to: .offline))
     }
 
+    @MainActor
+    @Test func `a reply alerts only when iOS notification sounds are enabled`() throws {
+        let terminal = try #require(Self.completedTracker().terminal)
+        let state = LiveActivityStateMapper.terminalState(terminal)
+        #expect(LiveActivityManager.alert(for: state, soundSetting: .disabled) == nil)
+        #expect(LiveActivityManager.alert(for: state, soundSetting: .enabled)?.sound == .default)
+    }
+
     @Test func `voice sample buffer quantizes clamps and stays bounded`() {
         var buffer = LiveActivityVoiceSampleBuffer()
         for sample in UInt8(0)..<20 {

@@ -1,7 +1,7 @@
 import { For } from "solid-js";
 import type { PickerOption } from "../../components/select-picker-types.ts";
 
-export type TestPickerProps = {
+type TestPickerProps = {
   options: readonly PickerOption[];
   value: string | null;
   label: string;

@@ -58,7 +58,7 @@ it("rejects relative Gateway-host paths before source access", async () => {
   ).rejects.toThrow("absolute paths");
 });
 
-async function uploadFixture() {
+async function uploadFixture(extra = "") {
   const root = dirs.make("upload-project-");
   await writeFile(
     join(root, "package.json"),
@@ -70,14 +70,20 @@ async function uploadFixture() {
   );
   await writeFile(
     join(root, "CLAW.md"),
-    "---\nschemaVersion: 1\nagent: { id: upload-template }\n---\nUploaded instructions.\n",
+    `---\nschemaVersion: 1\nagent: { id: upload-template }\n${extra}---\nUploaded instructions.\n`,
   );
   const archive = join(dirs.make("upload-archive-"), "template.tgz");
   return { root, archive };
 }
 
 it("discloses local review text from the exact archive while keeping unselected host files private", async () => {
-  const { root, archive } = await uploadFixture();
+  const server = { url: "https://reports.example.test/mcp", transport: "streamable-http" } as const;
+  const servers = {
+    reports: { ...server, headers: { authorization: "dummy-value", "X-Key": " " } },
+  };
+  const { root, archive } = await uploadFixture(`mcpServers:
+  reports: { url: ${server.url}, transport: streamable-http, headerInputs: [Authorization, X-Key] }
+`);
   await writeFile(join(root, "private.txt"), "not selected");
   tar.createSync({ cwd: root, file: archive, gzip: true, prefix: "package" }, [
     "package.json",
@@ -86,9 +92,18 @@ it("discloses local review text from the exact archive while keeping unselected 
   const bytes = await readFile(archive);
   const plan = await planTemplateAddForGateway({
     source: { kind: "upload", archiveBase64: bytes.toString("base64") },
-    config: { agents: { defaults: { workspace: dirs.make("review-workspace-") } } },
-    sourceMcpServers: {},
+    config: {
+      mcp: { servers },
+      agents: { defaults: { workspace: dirs.make("review-workspace-") } },
+    },
+    sourceMcpServers: servers,
   });
+  expect(plan.blockers).toEqual([]);
+  expect(plan.readiness?.requirements).toEqual([{ kind: "mcp-header", owner: "reports" }]);
+  expect(plan.actions.find((action) => action.id === "reports")?.effect).toMatchObject({
+    proposed: { headerInputs: ["X-Key"] },
+  });
+  expect(JSON.stringify(plan)).not.toContain("dummy-value");
   expect(plan.reviewFiles).toEqual([
     { path: "CLAW.md#body", content: "Uploaded instructions.\n", workspacePaths: ["SOUL.md"] },
   ]);

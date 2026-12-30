@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type {
   UserModelAccount,
   UsersAuthConnectCatalogResult,
@@ -17,6 +17,7 @@ import {
   createApplicationGatewaySnapshot,
 } from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { choosePickerValue, openPicker } from "../../test-helpers/select-picker.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
@@ -123,13 +124,18 @@ async function mount(
       selfUser: { id: "profile-1", name: "Ada" },
     }),
   );
+  let reconnect: string | undefined;
+  const replace = vi.fn(() => {
+    reconnect = undefined;
+  });
   const provider = createSolidApplicationContextProvider({
     gateway,
+    replace,
   } as unknown as ApplicationContext);
   let profileId = "profile-1";
   let pageRefresh = () => {};
   const target: ModelAccountsTargetSource = {
-    read: () => ({ gateway: gateway.snapshot, identityId: "profile-1", profileId }),
+    read: () => ({ gateway: gateway.snapshot, identityId: "profile-1", profileId, reconnect }),
     subscribe: (listener) => gateway.subscribe(listener),
     subscribeRefresh: (listener) => {
       pageRefresh = listener;
@@ -154,6 +160,11 @@ async function mount(
     queryAll: (selector: string) => accounts.querySelectorAll(selector),
     button,
     refresh: () => pageRefresh(),
+    reconnect(providerId: string) {
+      reconnect = providerId;
+      publish(gateway.snapshot);
+    },
+    replace,
     accountPicker,
     accountTrigger,
     current: () => accountTrigger().textContent,
@@ -228,10 +239,7 @@ beforeEach(async () => {
   vi.useFakeTimers();
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 it("shows Address unavailable for a connected relative Gateway URL", async () => {
   const h = await mount(undefined, { gatewayUrl: "/?probe=fictional-address" });
@@ -288,7 +296,12 @@ it("offers personal sign-in with write access, without requiring admin access", 
   expect(h.text()).toContain("New sessions use the shared default account.");
   await h.openSignIn();
   expect(h.query(auth("link-input"))).toBeNull();
-  expect(h.button(auth("provider .picker-select__trigger")).disabled).toBe(false);
+  const provider = h.button(auth("provider .picker-select__trigger"));
+  expect(provider.disabled).toBe(false);
+  expect(document.activeElement).toBe(provider.closest('[role="group"]'));
+  h.button(auth("connect-cancel")).click();
+  flush();
+  expect(document.activeElement).toBe(h.button(auth("add-account")));
 });
 
 it.each([false, true])(
@@ -635,6 +648,29 @@ it("offers a new account chooser when the Gateway reports the attempt unavailabl
   expect(h.calls("users.authConnect.start")).toHaveLength(1);
 });
 
+it.each(["cancel", "expire"])(
+  "opens the requested provider after the active sign-in ends by %s",
+  async (outcome) => {
+    const h = await mount(async () =>
+      outcome === "cancel" ? { status: "cancelled" } : { status: "expired" },
+    );
+    await h.start();
+    h.reconnect("xai");
+    expect(h.query(ui.flow)).not.toBeNull();
+    expect(h.replace).not.toHaveBeenCalled();
+    if (outcome === "cancel") {
+      h.button(auth("connect-cancel")).click();
+    } else {
+      await advance(2_000);
+    }
+    await waitForSolid(() =>
+      expect(h.query(auth("provider .picker-select__trigger"))?.textContent).toContain("Grok"),
+    );
+    expect(h.replace).toHaveBeenCalledOnce();
+    expect(h.calls("users.authConnect.start")).toHaveLength(1);
+  },
+);
+
 it("waits for cancellation and ignores a late completion from the cancelled attempt", async () => {
   const completion = createDeferred<UsersAuthConnectStatusResult>();
   const cancellation = createDeferred<UsersAuthConnectStatusResult>();
@@ -648,6 +684,7 @@ it("waits for cancellation and ignores a late completion from the cancelled atte
   await waitForSolid(() =>
     expect(h.request).toHaveBeenCalledWith("users.authConnect.answer", expect.anything()),
   );
+  h.button(auth("connect-cancel")).focus();
   h.button(auth("connect-cancel")).click();
   flush();
   h.expectCall("users.authConnect.cancel", { connectId: "connect-1" });
@@ -658,6 +695,7 @@ it("waits for cancellation and ignores a late completion from the cancelled atte
   await advance(0);
   expect(h.text()).toContain(copy("notices.cancelled"));
   expect(h.button(auth("add-account")).disabled).toBe(false);
+  expect(document.activeElement).toBe(h.button(auth("add-account")));
 });
 
 it("retains drafts through a blip, then retires the old client and its held poll", async () => {

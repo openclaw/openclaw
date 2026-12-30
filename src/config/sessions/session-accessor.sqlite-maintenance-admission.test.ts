@@ -1,5 +1,6 @@
 import { Worker } from "node:worker_threads";
 import { expect, test, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runExclusiveSqliteTranscriptArchiveWorker as runArchive } from "./session-accessor.sqlite-archive.js";
 import type { SqliteSessionReclamationResult } from "./session-accessor.sqlite-lifecycle-types.js";
@@ -110,8 +111,7 @@ test("maintenance preparation yields to foreground writes and retains commit adm
   const checkpoints = new Map(
     ["preparation", "validation-gap", "commit-gap"].map((name) => [name, createDeferredCore()]),
   );
-  const archiveEntered = createDeferredCore();
-  const releaseArchive = createDeferredCore();
+  const archiveEnteredGate = createEnteredGate();
   const admissions: number[] = [];
   const order: string[] = [];
   const foreground = ["preceding-writer", "preparation-writer", "validation-writer"];
@@ -156,11 +156,8 @@ test("maintenance preparation yields to foreground writes and retains commit adm
       dispatch: () => worker.postMessage({ type: "start" }, []),
     }),
   );
-  const earlierArchive = runArchive(async () => {
-    archiveEntered.resolve();
-    await releaseArchive.promise;
-  });
-  await archiveEntered.promise;
+  const earlierArchive = runArchive(archiveEnteredGate.wait);
+  await archiveEnteredGate.entered;
   const finalization = runSqliteSessionReclamation({
     onWorkerResult: () => {
       order.push("published");
@@ -181,7 +178,7 @@ test("maintenance preparation yields to foreground writes and retains commit adm
     Promise.race([checkpoints.get(checkpoint)!.promise, settledFinalization]);
   try {
     await write("preceding-writer");
-    releaseArchive.resolve();
+    archiveEnteredGate.release();
     await earlierArchive;
     await waitFor("preparation");
     void write("preparation-writer");
@@ -200,7 +197,7 @@ test("maintenance preparation yields to foreground writes and retains commit adm
     expect(order).toEqual([...foreground, "published", "later-writer"]);
     expect(storage.release).toHaveBeenCalledOnce();
   } finally {
-    releaseArchive.resolve();
+    archiveEnteredGate.release();
     worker.postMessage({ type: "settle" }, []);
     await Promise.allSettled([earlierArchive, finalization, ...writers]);
     await worker.terminate();

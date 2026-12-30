@@ -27,6 +27,7 @@ import type { CronStoredJob } from "../cron/types.js";
 import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { readSessionConversationScope } from "../sessions/session-conversation-scope.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import type { PluginRuntimeCapabilityLease } from "./capability-lease.js";
 import type { OpenClawPluginServiceContext } from "./plugin-registration.types.js";
@@ -126,6 +127,7 @@ export async function prepareMcpEventConnection(params: {
       ? resolveGroupToolPolicy({
           config: cfg,
           sessionKey: principal.sessionKey,
+          conversationScope: readSessionConversationScope(entry?.forkSource?.conversationScope),
           accountId: principal.account.id,
           messageProvider: principal.account.channel,
           requireConfiguredAccount: true,

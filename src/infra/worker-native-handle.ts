@@ -77,7 +77,7 @@ export class NativeWorker extends EventEmitter<NativeWorkerEvents> implements Re
     readonly id: number,
     private readonly filename: string | URL,
     private readonly evalSource: boolean,
-    private readonly ownsNativeResource: boolean,
+    readonly ownsNativeResource: boolean,
     private readonly resourceConnection?: NativeWorkerResourceConnection,
     taskPort?: MessagePort,
   ) {

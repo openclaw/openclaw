@@ -530,7 +530,7 @@ export function mergeCombinedSessionStore(
   opts: GatewaySessionStoreOptions,
   prepared: PreparedCombinedSessionStore,
   readEntries: (target: SessionStoreTarget) => SessionEntrySummary[],
-  readQualifiedParent: GatewaySessionLineageReader,
+  readQualifiedParent?: GatewaySessionLineageReader,
   incognitoEntries?: (target: SessionStoreTarget) => SessionEntrySummary[],
 ): GatewayCombinedSessionStore {
   const env = opts.discovery?.env;

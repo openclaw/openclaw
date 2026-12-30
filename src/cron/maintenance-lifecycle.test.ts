@@ -3,6 +3,7 @@ import { setImmediate as flushImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
+import { SessionAncestryChangedError } from "../config/sessions/session-registry-maintenance.js";
 import { SessionTargetDiscoveryRevokedError } from "../config/sessions/session-transcript-worker-resources.js";
 import * as hostMemory from "../infra/host-memory.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
@@ -583,27 +584,48 @@ it("debounces agent database registry churn instead of waking retention immediat
 });
 
 it.each([
-  ["revoked target discovery", () => new SessionTargetDiscoveryRevokedError()],
-  [
-    "closing database admission",
-    () => new AgentDatabaseExecutionAdmissionClosedError("Agent database resources are closing"),
-  ],
-] as const)(
-  "defers retention cleanly on %s without failing cron maintenance",
-  async (_label, makeError) => {
-    mocks.registry
-      .mockRejectedValueOnce(makeError())
-      .mockResolvedValueOnce({ nextSweepAtMs: null, pruned: 0, skippedStores: 0 });
-    start();
-    await clock.advanceBy(5_000);
+  [new SessionTargetDiscoveryRevokedError(), "agent-database-closing"],
+  [new AgentDatabaseExecutionAdmissionClosedError("closing"), "agent-database-closing"],
+  [new SessionAncestryChangedError(), "session-ancestry-changed"],
+] as const)("defers retention on %s without failing cron maintenance", async (error, reason) => {
+  mocks.registry.mockRejectedValueOnce(error);
+  start();
+  await clock.advanceBy(5_000);
+  expect(mocks.warn).toHaveBeenCalledExactlyOnceWith("Session registry maintenance deferred", {
+    reason,
+    retryAtMs: 65_000,
+    lastSuccessAtMs: null,
+  });
+  expect(scheduler.nextWakeAtMs).toBe(65_000);
+  await clock.advanceTo(65_000);
+  expect(mocks.registry).toHaveBeenCalledTimes(2);
+  expect(mocks.info).toHaveBeenCalledExactlyOnceWith(
+    "Session registry maintenance completed",
+    completed(65_000),
+  );
+});
 
-    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
-      "Session registry maintenance deferred",
-      expect.objectContaining({ reason: "agent-database-closing", retryAtMs: 65_000 }),
-    );
-    expect(scheduler.nextWakeAtMs).toBe(65_000);
-
-    await clock.advanceTo(65_000);
-    expect(mocks.registry).toHaveBeenCalledTimes(2);
-  },
-);
+it("waits for an idle summary that outlived its pass when it stops", async () => {
+  const { promise: idle, resolve: endSummary } = Promise.withResolvers<void>();
+  promptCacheKeepWarmState.summaries.set("main\0agent:main:main", {
+    route: { provider: "anthropic", model: "claude" },
+    idle,
+    signal: new AbortController().signal,
+    onAttempt: () => {},
+    onProgress: () => {},
+    end: () => {},
+    cancel: () => {},
+    cancelIfReplaced: () => {},
+    done: idle,
+  });
+  start();
+  let stopped = false;
+  const stopping = stopCronMaintenance().then(() => {
+    stopped = true;
+  });
+  await new Promise(setImmediate);
+  expect(stopped).toBe(false);
+  endSummary();
+  await stopping;
+  promptCacheKeepWarmState.summaries.clear();
+});

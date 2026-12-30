@@ -3,7 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
-import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
+import {
+  createDeliveryAttachmentBatch,
+  createStagedAttachment,
+} from "./chat-delivery-attachments.test-support.ts";
 import {
   createBrowserAnnotationAttachment,
   findChatSendPayload,
@@ -71,11 +74,63 @@ describe("handleSendChat browser annotation context", () => {
     },
   );
 
+  it.each(["/btw", "/side"])(
+    "retains the recording and question instead of opening %s with text alone",
+    async (command) => {
+      const chatMessage = `${command} What is making this sound?`;
+      const clip = {
+        id: "clip",
+        mimeType: "audio/wav",
+        fileName: "clip.wav",
+        origin: "file" as const,
+        recordedAudio: true as const,
+        dataUrl: "data:audio/wav;base64,UklGRg==",
+      };
+      const openSessionCompanion = vi.fn();
+      const host = makeChatHost({
+        requestHandlers: {},
+        chatMessage,
+        chatAttachments: [clip],
+        openSessionCompanion,
+      });
+      await handleSendChat(host);
+      expect(openSessionCompanion).not.toHaveBeenCalled();
+      expect(host.chatMessage).toBe(chatMessage);
+      expect(host.chatAttachments).toEqual([clip]);
+      expect(host.lastError).toMatch(/main chat/i);
+      expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+    },
+  );
+
+  it.each(["/btw", "/side"])(
+    "sends the question and image together on %s and keeps both for retry on failure",
+    async (command) => {
+      const chatMessage = `${command} Describe this image`;
+      const { attachments, dataUrls } = createDeliveryAttachmentBatch();
+      const openSessionCompanion = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      const host = makeChatHost({
+        requestHandlers: {},
+        chatMessage,
+        chatAttachments: [attachments[0]!],
+        openSessionCompanion,
+      });
+      await handleSendChat(host);
+      expect(host.chatMessage).toBe(chatMessage);
+      expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(dataUrls[0]);
+      await handleSendChat(host);
+      const turn = ["Describe this image", [expect.objectContaining({ dataUrl: dataUrls[0] })]];
+      expect(openSessionCompanion.mock.calls).toEqual([turn, turn]);
+      expect(host.chatMessage).toBe("");
+      expect(host.chatAttachments).toEqual([]);
+      expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+    },
+  );
+
   it.each([["/side", ""]])(
     "opens companion intent %s %s without sending annotation context",
     async (command, question) => {
       const attachment = createBrowserAnnotationAttachment("companion", "Review the page");
-      const openSessionCompanion = vi.fn();
+      const openSessionCompanion = vi.fn(() => true);
       const host = makeChatHost({
         requestHandlers: {},
         chatAttachments: [attachment],
@@ -322,7 +377,7 @@ describe("handleSendChat browser annotation context", () => {
       expect(host.chatLocalInputHistoryBySession[host.sessionKey]?.[0]?.text).toBe(
         "🔎 @Alex Use the marked area",
       );
-      await retryQueuedChatMessage(host, host.chatQueue[0]!.id);
+      await retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
       expect(sendRequest.mock.calls.map(([params]) => params.message)).toEqual([
         expected,
         expected,

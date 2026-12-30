@@ -16,9 +16,11 @@ import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   captureActivePluginRegistrySnapshot,
   createPluginRegistryOwner,
+  getActivePluginRegistry,
   listImportedRuntimePluginIds,
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
+  waitForPluginRegistryRetirement,
 } from "../plugins/runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
@@ -59,7 +61,11 @@ function withStatusState(run: (state: OpenClawTestState) => Promise<void>) {
     try {
       await run(state);
     } finally {
+      const retiring = getActivePluginRegistry();
       restoreActivePluginRegistrySnapshot(previous);
+      if (retiring && retiring !== previous.activeRegistry) {
+        await waitForPluginRegistryRetirement(retiring);
+      }
     }
   });
 }

@@ -2,10 +2,11 @@
 
 import path from "node:path";
 import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
-import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
+import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
-import { collectSourceFileContents } from "./lib/source-file-scan-cache.mts";
+import { mapSourceFileContents } from "./lib/source-file-scan-cache.mts";
 import {
   isTestLikeTypeScriptFile,
   runAsScript,
@@ -732,7 +733,11 @@ const workerProtocolModules = new Map<string, ReadonlySet<string>>([
 ]);
 
 function analyzeExportNames(modules: SourceModule[]) {
-  using parser = createNativeTypeScriptParser();
+  using parser: { api?: API; [Symbol.dispose](): void } = {
+    [Symbol.dispose]() {
+      this.api?.close();
+    },
+  };
   const aliasingReExports: AliasingReExport[] = [];
   const filesByName = new Map<string, Set<string>>();
   const modulesByPath = new Map<string, ModuleExports>();
@@ -740,10 +745,11 @@ function analyzeExportNames(modules: SourceModule[]) {
     left.path.localeCompare(right.path),
   )) {
     const relativePath = normalizeRelativePath(sourceModule.path);
-    const moduleExports = collectModuleExportNames(
-      relativePath,
-      parser.parseSourceFile(relativePath, sourceModule.content),
-    );
+    using source = (parser.api ??= new API({
+      cwd: process.cwd(),
+      tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+    })).createSourceFile(relativePath, sourceModule.content);
+    const moduleExports = collectModuleExportNames(relativePath, source.sourceFile);
     modulesByPath.set(relativePath, moduleExports);
     if (sourceModule.includeDefinitions !== false && !relativePath.startsWith("src/plugin-sdk/")) {
       aliasingReExports.push(
@@ -820,14 +826,20 @@ async function collectRepositoryModules(repoRoot: string) {
   ];
   return (
     await Promise.all(
-      scans.map(async ({ includeDefinitions, ...scan }) =>
-        (await collectSourceFileContents({ repoRoot, ignoredDirNames, ...scan }))
-          .filter(({ relativeFile }) => !isExcludedExportCollisionSource(relativeFile))
-          .map(({ content, relativeFile }) => ({
+      scans.map(({ includeDefinitions, ...scan }) =>
+        mapSourceFileContents(
+          {
+            repoRoot,
+            ignoredDirNames,
+            ...scan,
+          },
+          ({ content, relativeFile }) => ({
             content,
             includeDefinitions,
             path: relativeFile,
-          })),
+          }),
+          (relativeFile) => !isExcludedExportCollisionSource(relativeFile),
+        ),
       ),
     )
   ).flat();

@@ -1,6 +1,6 @@
 import { areDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
 import {
-  createGatewayActiveWorkSnapshot,
+  readGatewayRunWork,
   type GatewayActiveWorkInspectors,
 } from "../infra/gateway-active-work.js";
 import { onGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
@@ -62,10 +62,7 @@ export function startGatewayWorkMetrics(params: {
         }
       } while (projection.needsSelectionPreparation());
       const sessions = countRuns.read(projection);
-      const { agentRuns, chatRuns, queuedTurns } = createGatewayActiveWorkSnapshot(
-        params.inspectors,
-      ).counts;
-      publishGatewayWorkMetrics({ sessions, work: { agentRuns, chatRuns, queuedTurns } });
+      publishGatewayWorkMetrics({ sessions, work: readGatewayRunWork(params.inspectors) });
     });
   };
   const changed = () => {

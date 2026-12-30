@@ -1,3 +1,4 @@
+import type { ChildProcess, ExecFileOptionsWithStringEncoding } from "node:child_process";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withEnvAsync } from "./env.js";
 
@@ -5,9 +6,52 @@ const host = vi.hoisted(() => ({
   platform: vi.fn(() => "linux"),
   range: "32768\t60999\n",
   reads: vi.fn((): string => host.range),
+  windowsRange: "Start Port : 49152\r\nNumber of Ports : 16384\r\n",
+  windowsReads: vi.fn((): string => host.windowsRange),
+  windowsScript: undefined as string | undefined,
+  windowsChild: undefined as ChildProcess | undefined,
+  windowsSpawned: () => {},
   rejectPort: vi.fn<(...args: [number]) => string | undefined>(() => undefined),
   probes: new Map<number, { closed: boolean }>(),
 }));
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    execFile: (
+      file: string,
+      args: string[],
+      options: ExecFileOptionsWithStringEncoding,
+      callback: (error: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      if (file !== "netsh.exe") {
+        return actual.execFile(file, args, options, callback);
+      }
+      if (host.windowsScript !== undefined) {
+        const child = actual.execFile(
+          process.execPath,
+          ["-e", host.windowsScript],
+          options,
+          callback,
+        );
+        host.windowsChild = child;
+        child.once("spawn", () => host.windowsSpawned());
+        return child;
+      }
+      const child = new actual.ChildProcess();
+      queueMicrotask(() => {
+        try {
+          callback(null, host.windowsReads(), "");
+        } catch (error) {
+          callback(error instanceof Error ? error : new Error(String(error)), "", "");
+        }
+        child.emit("close", 0, null);
+      });
+      return child;
+    },
+  };
+});
 
 vi.mock("node:net", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:net")>();
@@ -84,7 +128,13 @@ beforeEach(async () => {
   vi.resetModules();
   host.platform.mockReturnValue("linux");
   host.range = "32768\t60999\n";
+  host.windowsRange = "Start Port : 49152\r\nNumber of Ports : 16384\r\n";
+  host.windowsReads.mockReset().mockImplementation(() => host.windowsRange);
+  host.windowsScript = undefined;
+  host.windowsChild = undefined;
+  host.windowsSpawned = () => {};
   host.rejectPort.mockReset();
+  host.probes.clear();
   savedPool = Object.getOwnPropertyDescriptor(globalThis, poolKey);
   Reflect.deleteProperty(globalThis, poolKey);
   ports = await import("./ports.js");
@@ -110,7 +160,7 @@ it.each([
     first ??= port;
     return denial >= 0 && port === first + denial ? "EACCES" : undefined;
   });
-  for (let worker = 0; worker < (os === "linux" ? 64 : 2); worker++) {
+  for (let worker = 0; worker < (os === "darwin" ? 2 : 64); worker++) {
     host.probes.clear();
     const port = await withEnvAsync({ VITEST_WORKER_ID: String(worker) }, () =>
       allocate(defaultOffsets, fallback),
@@ -118,8 +168,8 @@ it.each([
     expectBlock(
       port,
       defaultOffsets,
-      os === "linux" ? [20000, 65000] : undefined,
-      os === "linux" ? [1024, 65535] : [30000, 64999],
+      os === "linux" ? [20000, 65000] : os === "win32" ? [49152, 65535] : undefined,
+      os === "darwin" ? [30000, 64999] : [1024, 65535],
     );
     for (const offset of defaultOffsets) {
       expect(host.probes.get(port + offset), `probe for port ${port + offset}`).toEqual({
@@ -127,6 +177,93 @@ it.each([
       });
     }
   }
+});
+
+it("uses the configured Windows range for primary and fallback blocks", async () => {
+  host.platform.mockReturnValue("win32");
+  host.windowsRange = "Start : 45000\r\nCount : 5000\r\n";
+  let occupiedStart: number | undefined;
+  host.rejectPort.mockImplementation((port) => {
+    occupiedStart ??= port;
+    return port === 0 || (port >= occupiedStart && port < occupiedStart + 1000)
+      ? "EADDRINUSE"
+      : undefined;
+  });
+  const port = await allocate();
+  expectBlock(port, defaultOffsets, [45000, 49999]);
+  expectBlock(port, defaultOffsets, [occupiedStart!, occupiedStart! + 999]);
+  expect(host.windowsReads).toHaveBeenCalledOnce();
+  expect(host.rejectPort).not.toHaveBeenCalledWith(0);
+});
+
+it.each([
+  [20000, 45536],
+  [30001, 35535],
+])("uses nonprivileged ports below Windows dynamic range %s + %s", async (start, count) => {
+  host.platform.mockReturnValue("win32");
+  host.windowsRange = `Start : ${start}\r\nCount : ${count}\r\n`;
+  expectBlock(await allocate(), defaultOffsets, [start, 65535], [1024, start - 1]);
+});
+
+it.each(["Start : 49152\r\nCount : 0", "Start : 65000\r\nCount : 1000", "invalid"])(
+  "rejects invalid Windows range %s before probing",
+  async (range) => {
+    host.platform.mockReturnValue("win32");
+    host.windowsRange = range;
+    await expect(allocate()).rejects.toThrow("invalid Windows ephemeral TCP port range");
+    expect(host.rejectPort).not.toHaveBeenCalled();
+  },
+);
+
+it("reports unavailable Windows range inspection before probing", async () => {
+  host.platform.mockReturnValue("win32");
+  host.windowsReads.mockImplementationOnce(() => {
+    throw new Error("range inspection unavailable");
+  });
+  await expect(allocate()).rejects.toThrow("failed to read Windows ephemeral TCP port range");
+  expect(host.rejectPort).not.toHaveBeenCalled();
+});
+
+it("lets the fixture lifetime bound slow Windows port inspection", async (context) => {
+  host.platform.mockReturnValue("win32");
+  host.windowsScript = `setTimeout(() => process.stdout.write(${JSON.stringify(host.windowsRange)}), 5100)`;
+  const spawned = vi.fn();
+  host.windowsSpawned = spawned;
+  const { acquireTestPortBlock } = await import("./port-claims.js");
+  const durable = acquireTestPortBlock({ offsets: [0, 1], signal: context.signal });
+  const bounded = acquireTestPortBlock({ offsets: [0, 1] }).then(
+    async (claim) => {
+      await claim.release();
+      return claim;
+    },
+    (error: unknown) => error,
+  );
+  const claim = await durable;
+  try {
+    expect(await bounded).toMatchObject({ name: "TimeoutError" });
+    expect(spawned).toHaveBeenCalledOnce();
+    expectBlock(claim.port, [0, 1], [49152, 65535]);
+    expect(host.windowsChild?.exitCode).toBe(0);
+  } finally {
+    await claim.release();
+  }
+});
+
+it("joins cancelled Windows port inspection before probing", async (context) => {
+  host.platform.mockReturnValue("win32");
+  host.windowsScript = "setInterval(() => {}, 1000)";
+  const controller = new AbortController();
+  const stopped = new Error("fixture stopped");
+  host.windowsSpawned = () => controller.abort(stopped);
+  const { acquireTestPortBlock } = await import("./port-claims.js");
+  await expect(
+    acquireTestPortBlock({
+      offsets: [0, 1],
+      signal: AbortSignal.any([context.signal, controller.signal]),
+    }),
+  ).rejects.toBe(stopped);
+  expect(host.windowsChild?.signalCode).not.toBeNull();
+  expect(host.probes.size).toBe(0);
 });
 
 it("excludes HTTP-blocked base and derived ports", async () => {

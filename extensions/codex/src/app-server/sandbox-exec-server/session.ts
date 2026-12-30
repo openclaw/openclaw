@@ -7,6 +7,7 @@ import type { JsonValue, JsonObject } from "../protocol.js";
 import { sandboxExecServerRegistry } from "../sandbox-exec-server-registry.js";
 import {
   assertNoReadOnlyDescendant,
+  assertNoExplicitFsSandboxReadDeny,
   assertResolvedFsSandboxAccess,
   joinSandboxChildPath,
   normalizeSandboxAbsolutePath,
@@ -91,6 +92,54 @@ async function authorizePhysicalReadPath(
   const expectedPolicyPath = await fsBridge.resolveReadPolicyPath({ filePath, signal });
   assertResolvedFsSandboxAccess(policy, [{ path: expectedPolicyPath, access: "read" }]);
   return { expectedPolicyPath };
+}
+
+async function authorizePhysicalCopySourceReadPath(
+  fsBridge: OpenClawExecServer["fsBridge"],
+  policy: ResolvedFsSandboxPolicy | undefined,
+  sourcePath: string,
+  recursive: boolean,
+  copyScope: object,
+  signal?: AbortSignal,
+): Promise<{ expectedPolicyPath?: string; expectedPolicyPaths?: readonly string[] }> {
+  if (!policy || policy.unrestricted) {
+    return {};
+  }
+  const admission = fsBridge.copySourceAdmission;
+  const resolveCopySourcePolicyPaths = admission?.resolvePolicyPaths.bind(admission);
+  if (!resolveCopySourcePolicyPaths) {
+    return {};
+  }
+  try {
+    const policyPaths = await resolveCopySourcePolicyPaths({
+      filePath: sourcePath,
+      recursive,
+      copyScope,
+      signal,
+    });
+    const [requiredPolicyPath, ...alternatePolicyPaths] = policyPaths;
+    if (!requiredPolicyPath) {
+      throw new Error(
+        `Cannot authorize copy source ${sourcePath}: copy source admission returned no policy path.`,
+      );
+    }
+    assertResolvedFsSandboxAccess(policy, [
+      { path: sourcePath, access: "read" },
+      { path: requiredPolicyPath, access: "read" },
+    ]);
+    for (const alternatePolicyPath of alternatePolicyPaths) {
+      assertNoExplicitFsSandboxReadDeny(policy, alternatePolicyPath);
+    }
+    return { expectedPolicyPath: requiredPolicyPath, expectedPolicyPaths: policyPaths };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.startsWith("Codex fs sandbox denied read access to ")
+    ) {
+      throw new Error(`Codex fs sandbox denied read access to ${sourcePath}`, { cause: error });
+    }
+    throw error;
+  }
 }
 
 function assertSandboxFileReadWithinLimit(stat: SandboxFsStat): void {
@@ -499,6 +548,7 @@ export class CodexSandboxExecSession {
   private async listDirectoryEntries(
     filePath: string,
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined,
+    signal?: AbortSignal,
   ): Promise<DirectoryEntry[]> {
     assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: filePath, access: "read" }]);
     const resolved = this.execServer.fsBridge.resolvePath({
@@ -512,6 +562,7 @@ export class CodexSandboxExecSession {
         'find "$1" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\000" "$kind" "$name"; done\' sh {} +',
       args: [resolved.containerPath],
       allowFailure: true,
+      signal,
     });
     if (result.code !== 0) {
       const stderr = result.stderr.toString("utf8").trim();
@@ -571,7 +622,10 @@ export class CodexSandboxExecSession {
       sourcePath,
       destinationPath,
       recursive: record.recursive === true,
+      copyScope: {},
+      directSource: true,
       fsSandboxPolicy,
+      signal: this.closeController.signal,
     });
   }
 
@@ -579,20 +633,40 @@ export class CodexSandboxExecSession {
     sourcePath: string;
     destinationPath: string;
     recursive: boolean;
+    directSource: boolean;
+    copyScope: object;
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined;
+    signal: AbortSignal;
   }): Promise<void> {
     const fsBridge = this.execServer.fsBridge;
     assertResolvedFsSandboxAccess(params.fsSandboxPolicy, [
       { path: params.sourcePath, access: "read" },
       { path: params.destinationPath, access: "write" },
     ]);
-    const sourceStat = await fsBridge.stat({ filePath: params.sourcePath });
+    const readPolicy = await authorizePhysicalCopySourceReadPath(
+      fsBridge,
+      params.fsSandboxPolicy,
+      params.sourcePath,
+      params.recursive,
+      params.copyScope,
+      params.signal,
+    );
+    const { expectedPolicyPath, expectedPolicyPaths } = readPolicy;
+    const sourceStat =
+      expectedPolicyPath !== undefined && fsBridge.statCopySource
+        ? await fsBridge.statCopySource({
+            filePath: params.sourcePath,
+            signal: params.signal,
+            ...(params.directSource ? { expectedPolicyPath } : {}),
+          })
+        : await fsBridge.stat({ filePath: params.sourcePath, signal: params.signal });
     if (!sourceStat) {
       throw new JsonRpcProtocolError(JSON_RPC_NOT_FOUND, "file not found");
     }
     const canonicalDestination = await fsBridge.resolvePinnedMutationTarget?.({
       filePath: params.destinationPath,
       action: sourceStat.type === "directory" ? "mkdir" : "copy-destination",
+      signal: params.signal,
     });
     const canonicalPolicyEntries = canonicalDestination
       ? [{ path: canonicalDestination.policyPath, access: "write" as const }]
@@ -605,6 +679,7 @@ export class CodexSandboxExecSession {
       const canonicalSource = await fsBridge.resolvePinnedMutationTarget?.({
         filePath: params.sourcePath,
         action: "mkdir",
+        signal: params.signal,
       });
       if (
         pathContains(
@@ -620,22 +695,85 @@ export class CodexSandboxExecSession {
       ) {
         throw new Error("Cannot recursively copy a directory into itself.");
       }
-      await fsBridge.mkdirp({
-        filePath: params.destinationPath,
-        pinnedPath: canonicalDestination?.pinnedPath,
-      });
-      for (const entry of await this.listDirectoryEntries(
-        params.sourcePath,
-        params.fsSandboxPolicy,
-      )) {
+      const admission = fsBridge.copySourceAdmission;
+      const readAdmittedDirectory = admission?.readDirectory.bind(admission);
+      let entries: DirectoryEntry[];
+      if (expectedPolicyPath !== undefined) {
+        if (!readAdmittedDirectory) {
+          throw new Error(
+            `Cannot recursively copy directory without admitted listing support: ${params.sourcePath}`,
+          );
+        }
+        const published = await admission?.readPublishedDirectory?.({
+          filePath: params.sourcePath,
+          signal: params.signal,
+        });
+        const refreshed = published
+          ? await authorizePhysicalCopySourceReadPath(
+              fsBridge,
+              params.fsSandboxPolicy,
+              params.sourcePath,
+              true,
+              params.copyScope,
+              params.signal,
+            )
+          : readPolicy;
+        if (!refreshed.expectedPolicyPath) {
+          throw new Error("Sandbox copy source lost authorization");
+        }
+        const listed = await readAdmittedDirectory({
+          ...(published ? { publishedNames: new Set(published.map((entry) => entry.name)) } : {}),
+          filePath: params.sourcePath,
+          expectedPolicyPath: refreshed.expectedPolicyPath,
+          ...(refreshed.expectedPolicyPaths === undefined
+            ? {}
+            : { expectedPolicyPaths: refreshed.expectedPolicyPaths }),
+          signal: params.signal,
+        });
+        const admitted = new Map(listed.map((entry) => [entry.name, entry]));
+        for (const entry of published ?? []) {
+          const match = admitted.get(entry.name);
+          if (!match || match.isDirectory !== entry.isDirectory || match.isFile !== entry.isFile) {
+            throw new Error(
+              "The published copy source could not be verified. Retry after the mirror syncs or select another source.",
+            );
+          }
+        }
+        entries = (published ?? listed).map((entry) => ({
+          fileName: entry.name,
+          isDirectory: entry.isDirectory,
+          isFile: entry.isFile,
+        }));
+      } else {
+        entries = await this.listDirectoryEntries(
+          params.sourcePath,
+          params.fsSandboxPolicy,
+          params.signal,
+        );
+      }
+      for (const entry of entries) {
         if (!entry.isDirectory && !entry.isFile) {
           throw new Error(`Cannot copy unsupported filesystem entry: ${entry.fileName}`);
         }
+      }
+      const childPaths = entries.map((entry) => ({
+        sourcePath: joinSandboxChildPath(params.sourcePath, entry.fileName),
+        destinationPath: joinSandboxChildPath(params.destinationPath, entry.fileName),
+      }));
+      await fsBridge.mkdirp({
+        filePath: params.destinationPath,
+        pinnedPath: canonicalDestination?.pinnedPath,
+        signal: params.signal,
+      });
+      for (const child of childPaths) {
         await this.copySandboxPath({
-          sourcePath: joinSandboxChildPath(params.sourcePath, entry.fileName),
-          destinationPath: joinSandboxChildPath(params.destinationPath, entry.fileName),
+          sourcePath: child.sourcePath,
+          destinationPath: child.destinationPath,
           recursive: true,
+          copyScope: params.copyScope,
+          directSource: false,
           fsSandboxPolicy: params.fsSandboxPolicy,
+          signal: params.signal,
         });
       }
       return;
@@ -647,6 +785,8 @@ export class CodexSandboxExecSession {
         destinationPath: params.destinationPath,
         mkdir: true,
         pinnedPath: canonicalDestination?.pinnedPath,
+        signal: params.signal,
+        ...(expectedPolicyPath === undefined ? {} : { expectedPolicyPath }),
       });
       return;
     }
@@ -655,12 +795,16 @@ export class CodexSandboxExecSession {
     const data = await fsBridge.readFile({
       filePath: params.sourcePath,
       maxBytes: CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES,
+      signal: params.signal,
+      ...(expectedPolicyPath === undefined ? {} : { expectedPolicyPath }),
+      ...(expectedPolicyPaths === undefined ? {} : { expectedPolicyPaths }),
     });
     await fsBridge.writeFile({
       filePath: params.destinationPath,
       data,
       mkdir: true,
       pinnedPath: canonicalDestination?.pinnedPath,
+      signal: params.signal,
     });
   }
 }

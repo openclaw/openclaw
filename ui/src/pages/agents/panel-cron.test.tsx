@@ -15,6 +15,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -235,12 +236,7 @@ describe("Agent Cron native reads and actions", () => {
     try {
       await host.updateComplete;
       const { ws, connectFrame } = await startConnect(transport);
-      ws.emitMessage({
-        type: "res",
-        id: connectFrame.id,
-        ok: true,
-        payload: gatewayHelloForMethods(["cron.run"]),
-      });
+      ws.emitMessage(gatewaySuccessFrame(connectFrame.id, gatewayHelloForMethods(["cron.run"])));
       await waitForSolid(() => expect(transport.connected).toBe(true));
       await waitForSolid(() => expect(button(container, "Run now").disabled).toBe(false));
       button(container, "Run now").click();

@@ -156,8 +156,9 @@ struct ChatFileAdmissionTests {
             let file = directory.appendingPathComponent(kind == "voice" ? "second.m4a" : "second.pdf")
             try Data("file".utf8).write(to: file)
             if kind == "voice" {
-                await model.addVoiceNoteAttachment(fileURL: file, durationSeconds: 1)
-                #expect(!FileManager.default.fileExists(atPath: file.path))
+                let staged = await model.addVoiceNoteAttachment(fileURL: file, durationSeconds: 1)
+                #expect(!staged)
+                #expect(try Data(contentsOf: file) == Data("file".utf8))
             } else {
                 await model.loadAttachments(urls: [file])
             }
@@ -374,35 +375,13 @@ struct ChatFileAdmissionTests {
     }
 }
 
-private struct FileAdmissionTransport: OpenClawChatTransport {
+private struct FileAdmissionTransport: CancellingChatTransportStub {
     let limits: GatewayAttachmentLimits?
     var policyReadGate: FileAdmissionPolicyReadGate?
 
     func attachmentLimits() async -> GatewayAttachmentLimits? {
         await self.policyReadGate?.read()
         return self.limits
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
-        throw CancellationError()
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey _: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        throw CancellationError()
     }
 }
 

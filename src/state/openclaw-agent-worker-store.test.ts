@@ -30,8 +30,6 @@ import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { claimsSharedHostSlot } from "../infra/shared-worker-host.js";
 import { sharedHostSqliteKeys } from "../infra/shared-worker-host.types.js";
-import { readSqliteCleanCloseSeal } from "../infra/sqlite-clean-close-seal.js";
-import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import * as admission from "../infra/sqlite-worker-operation-admission.js";
@@ -181,6 +179,11 @@ it("leaves agent worker checkpoints to maintenance instead of foreground commits
   expect(await worker.execute({ type: "inspect", input: "wal_autocheckpoint" }, allow)).toBe(0);
 });
 
+it("keeps agent worker scratch data in memory once the database is ready", async () => {
+  const { worker } = await setup();
+  expect(await worker.execute({ type: "inspect", input: "temp_store" }, allow)).toBe(2);
+});
+
 it.each([false, true])(
   "reuses retained publications across reopen and releases shutdown leases (%s)",
   async (retainGeneration) => {
@@ -223,7 +226,7 @@ it.each([false, true])(
       await closeOpenClawAgentDatabasesAsync();
       await vi.waitFor(() => expect(db.isOpen).toBe(false));
       expect(readLeases()).toEqual([]);
-      expect(readSqliteDatabaseCleanClose(options.path)).toBe(true);
+      expect(walBytes(options.path)).toBe(0);
     } finally {
       await following.close();
       await worker.close();
@@ -596,10 +599,8 @@ it.each(["standalone", "pinned reader", "external reader"] as const)(
     const shared = openOpenClawStateDatabase();
     const releaseState = retainOpenClawStateDatabaseForIdle(shared);
     const leases = leaseReader(shared);
-    const sealPath = `${options.path}.seal`;
     try {
       expect(leases()).toHaveLength(1);
-      expect(fs.existsSync(sealPath)).toBe(false);
       if (reader) {
         reader.db.exec("BEGIN");
         expectValues(reader.db, ["before"]);
@@ -616,19 +617,15 @@ it.each(["standalone", "pinned reader", "external reader"] as const)(
       if (reader) {
         expectValues(reader.db, ["before"]);
         expect(fs.statSync(`${options.path}-wal`).size).toBeGreaterThan(0);
-        expect(fs.existsSync(sealPath)).toBe(false);
         await closeOpenClawAgentDatabasesAsync(root);
         expect(leases()).toHaveLength(0);
         if (scenario === "external reader") {
           expectValues(reader.db, ["before"]);
-          expect(fs.existsSync(sealPath)).toBe(false);
           return;
         }
         expect(reader.db.isOpen).toBe(false);
       }
-      expect(
-        readSqliteCleanCloseSeal(options.path, fs.statSync(options.path, { bigint: true })),
-      ).toBeDefined();
+      expect(walBytes(options.path)).toBe(0);
       const mainOnly = path.join(root, "main-only.sqlite");
       fs.copyFileSync(options.path, mainOnly);
       using checkpointed = openNodeSqliteDatabase(mainOnly, { readOnly: true });
@@ -644,7 +641,7 @@ it.each(["standalone", "pinned reader", "external reader"] as const)(
 describeSpawnTransports(
   "Gateway shutdown with delayed child cleanup",
   () => {
-    it("seals after the transcript planner releases its lease and supervised cleanup expires", async () => {
+    it("closes cleanly after the transcript planner releases its lease and supervised cleanup expires", async () => {
       proofDatabase();
       await closeOpenClawAgentDatabasesAsync(root);
       const writer = await openV2Worker();
@@ -681,7 +678,7 @@ describeSpawnTransports(
         }
       }, options);
       const supervisor = createProcessSupervisor();
-      const scopeKey = "shutdown-seal-fixture";
+      const scopeKey = "shutdown-close-fixture";
       const releaseScope = supervisor.acquireScopeCleanup(scopeKey, {
         processTree: "required-all",
       });
@@ -711,7 +708,6 @@ describeSpawnTransports(
         markGatewayRestartDraining();
         beginGatewayShutdownCleanup();
         await writer.close();
-        expect(fs.existsSync(`${options.path}.seal`)).toBe(false);
         const transcriptShutdown = closeSessionTranscriptReconcileWorkerPool();
         finish.resolve();
         await Promise.all([planner, transcriptShutdown]);
@@ -726,9 +722,7 @@ describeSpawnTransports(
         expect(descendantPid && isAlive(descendantPid)).toBe(true);
         await closeOpenClawAgentDatabasesAsync(root);
         expect(leases()).toEqual([]);
-        expect(
-          readSqliteCleanCloseSeal(options.path, fs.statSync(options.path, { bigint: true })),
-        ).toBeDefined();
+        expect(walBytes(options.path)).toBe(0);
       } finally {
         killPidIfAlive(descendantPid);
         await supervisor.shutdown().catch(() => {});
@@ -791,9 +785,7 @@ it.each(["preparing", "replied"])("keeps the agent writer on read abort: %s", as
     expect(await writer.execute(append("after abort"), allow)).toBe(thread);
     await writer.close();
     await closeOpenClawAgentDatabasesAsync(root);
-    expect(
-      readSqliteCleanCloseSeal(options.path, fs.statSync(options.path, { bigint: true })),
-    ).toBeDefined();
+    expect(walBytes(options.path)).toBe(0);
   } finally {
     await pool.close();
     initializeGatewayResourceProfile({ profile });
@@ -1007,3 +999,7 @@ it("attributes cold worker reservations to bounded commands and actual outer tra
     diagnostics.unsubscribe(observe);
   }
 });
+
+function walBytes(pathname: string): number {
+  return fs.statSync(`${pathname}-wal`, { throwIfNoEntry: false })?.size ?? 0;
+}

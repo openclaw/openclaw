@@ -117,6 +117,7 @@ async function executePreparedReplyContext(
     provider: params.provider,
     modelId: params.model,
     wireModelId: thinkingModel?.id,
+    selectedModel: thinkingModel,
     modelParams: thinkingModel?.params,
     runtime: thinkingRuntime,
     policy: resolveProviderModelProfilePolicy({ provider: params.provider }),
