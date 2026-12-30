@@ -238,6 +238,9 @@ it.each(["npm", "pnpm"] as const)(
       expect(service).not.toHaveBeenCalled();
       const shared = path.join(home, ".openclaw", "git-install", "openclaw-launcher.mjs");
       await expect(resolveProfileLauncher(root + path.sep, shared)).resolves.toBe(launcher);
+      await fs.writeFile(selectedPackage, original.replace(version, "2026.11.8"));
+      await expect(resolveProfileLauncher(root + path.sep, shared)).resolves.toBe(launcher);
+      await fs.writeFile(selectedPackage, original);
       await fs.appendFile(launcher, "// local edit");
       await expect(resolveProfileLauncher(root + path.sep, shared)).resolves.toBeNull();
     }

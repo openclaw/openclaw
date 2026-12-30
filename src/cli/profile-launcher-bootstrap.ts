@@ -1,6 +1,8 @@
 import { constants, statSync } from "node:fs";
-import { access } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import path from "node:path";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   GIT_RELEASE_LAUNCHER,
   gitReleaseSlot,
@@ -17,7 +19,13 @@ export type ProfileLauncherCandidate = {
   launcher: string;
   slot: string;
   startsService: boolean;
+  sameBuild: boolean;
 };
+
+async function readMetadataString(root: string, file: string, key: "buildId" | "version") {
+  const info = await readFile(path.join(root, file), "utf8").catch(() => "");
+  return normalizeOptionalString(safeParseJsonRecord(info)?.[key]);
+}
 
 export async function resolveProfileLauncher(
   root: string,
@@ -49,6 +57,29 @@ export async function resolveProfileLauncher(
     return null;
   }
   await access(entry, constants.R_OK);
+  let sameBuild = false;
+  if (!marker && !startsService) {
+    const [installed, selected] = await Promise.all([
+      readMetadataString(root, "dist/build-info.json", "buildId"),
+      readMetadataString(slot, "dist/build-info.json", "buildId"),
+    ]);
+    sameBuild = Boolean(installed && installed === selected);
+    if (sameBuild) {
+      const [installedVersion, selectedVersion] = await Promise.all([
+        readMetadataString(root, "package.json", "version"),
+        readMetadataString(slot, "package.json", "version"),
+      ]);
+      if (installedVersion && installedVersion === selectedVersion) {
+        return null;
+      }
+    }
+  }
   const { resolveProfileLauncherFromCandidate } = await import("./profile-launcher.js");
-  return resolveProfileLauncherFromCandidate(root, marker, { env, launcher, slot, startsService });
+  return resolveProfileLauncherFromCandidate(root, marker, {
+    env,
+    launcher,
+    slot,
+    startsService,
+    sameBuild,
+  });
 }

@@ -7,14 +7,27 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 
-it.skipIf(process.platform !== "linux")(
-  "keeps version calls without a profile release out of the shared resolver",
-  async ({ signal }) => {
+it.skipIf(process.platform !== "linux").for([false, true])(
+  "keeps version calls without a required handoff out of the shared resolver (matching: %s)",
+  async (matching, { signal }) => {
     const home = dirs.make("profile-launcher-bootstrap-");
     const root = path.join(home, "node_modules", "openclaw");
     const cli = path.join(root, "dist", "cli");
     await fs.mkdir(cli, { recursive: true });
-    await fs.writeFile(path.join(root, "package.json"), '{"type":"module"}');
+    const packageJson = '{"type":"module","version":"2026.12.23"}';
+    await fs.writeFile(path.join(root, "package.json"), packageJson);
+    if (matching) {
+      const slot = path.join(home, ".openclaw-work", "git-install", "openclaw");
+      await fs.mkdir(path.join(slot, "dist"), { recursive: true });
+      await fs.writeFile(path.join(slot, "dist", "entry.js"), "");
+      await fs.writeFile(path.join(slot, "package.json"), packageJson);
+      for (const directory of [root, slot]) {
+        await fs.writeFile(
+          path.join(directory, "dist", "build-info.json"),
+          '{"buildId":"same-build"}',
+        );
+      }
+    }
     for (const name of ["profile-launcher", "profile-launcher-bootstrap"]) {
       await fs.writeFile(
         path.join(cli, `${name}.js`),
@@ -43,7 +56,7 @@ for (const profile of [null, "default", "work"]) {
 const beforeControl = sharedLoads;
 await import(${JSON.stringify(shared.href)});
 assert.ok(sharedLoads > 0, "Load observer did not see the explicit shared import");
-assert.equal(beforeControl, 0, "Shared resolver loaded without a profile release");
+assert.equal(beforeControl, 0, "Shared resolver loaded without a required handoff");
 `;
     const result = await runNodeScript(
       [

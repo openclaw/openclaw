@@ -1,15 +1,7 @@
-import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizePathForComparison } from "../config/paths.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import type { ProfileLauncherCandidate } from "./profile-launcher-bootstrap.js";
-
-async function readBuildId(root: string) {
-  const info = await readFile(path.join(root, "dist", "build-info.json"), "utf8").catch(() => "");
-  return normalizeOptionalString(safeParseJsonRecord(info)?.buildId);
-}
 
 function resolveShellPackageRoot(): string | undefined {
   const cli = resolveExecutablePath("openclaw");
@@ -45,17 +37,14 @@ export async function resolveProfileLauncher(
 export async function resolveProfileLauncherFromCandidate(
   root: string,
   marker: string | null,
-  { env, launcher, slot, startsService }: ProfileLauncherCandidate,
+  { env, launcher, slot, startsService, sameBuild }: ProfileLauncherCandidate,
 ): Promise<string | null> {
   if (startsService || resolveShellPackageRoot() !== normalizePathForComparison(root)) {
     if (!(await isOlderPackage(root, slot))) {
       return null;
     }
-  } else if (!marker) {
-    const [installed, selected] = await Promise.all([readBuildId(root), readBuildId(slot)]);
-    if (installed && installed === selected) {
-      return null;
-    }
+  } else if (!marker && sameBuild) {
+    return null;
   }
   const { usesProfileLauncher } = await import("../update/attach-launcher.js");
   if (!(await usesProfileLauncher(launcher, env))) {
