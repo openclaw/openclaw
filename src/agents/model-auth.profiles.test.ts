@@ -446,6 +446,22 @@ it.each([
   );
 });
 
+it("keeps main's saved login for an only agent with another name", async () => {
+  await withAuthState(
+    async (state) => {
+      writePersistedAuthProfileStoreRaw(
+        authStore({ "openai:main": keyCredential("openai", "main-key") }),
+        state.agentDir("main"),
+      );
+      const cfg: OpenClawConfig = { agents: { entries: { analyst: {} } } };
+      const agentDir = state.agentDir("analyst");
+
+      expect((await resolveAuth({ provider: "openai", cfg, agentDir })).apiKey).toBe("main-key");
+    },
+    { env: { OPENAI_API_KEY: undefined } },
+  );
+});
+
 describe("getApiKeyForModelCore", () => {
   it.each([
     ["openai-responses", "openai:api-key", "direct-openai-key", "api-key"],
