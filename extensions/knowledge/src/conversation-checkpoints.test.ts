@@ -563,6 +563,28 @@ it.each(["inline", "continuation"])(
   },
 );
 
+it.each(["inline", "continuation"])(
+  "resolves a bare punctuated cutoff in Part 2 whether or not its shorter neighbor is listed (%s)",
+  (layout) => {
+    const full = key + ".";
+    const newer = new Date(through + 10_000).toISOString();
+    const shorter = `${key}\t${newer}\n`;
+    const row = layout === "inline" ? `- ${full} ${iso}\n` : `- ${full}\nLast learned: ${iso}\n`;
+    const pages = new Map([
+      [1, note(1, shorter)],
+      [2, note(2, row)],
+    ]);
+    const plan = conversationCheckpoints(pages, receipts, new Set([key, full]));
+    expect(plan(key).cursor?.through).toBe(through + 10_000);
+    expect(plan(full).cursor?.through).toBe(through);
+    const finish = conversationCheckpoints(pages, receipts, new Set([full]));
+    expect(finish(full).cursor).toEqual(plan(full).cursor);
+    expect(finish(full).write(through + 1, through + 5, nextReceipt)).toEqual(
+      plan(full).write(through + 1, through + 5, nextReceipt),
+    );
+  },
+);
+
 it("does not give a single bare cutoff to either of two equally plausible listed keys", () => {
   const full = key + ".";
   const pages = new Map([[1, note(1, `- ${full} ${iso}\n`)]]);
@@ -1019,19 +1041,22 @@ it("keeps a saved cursor when the skip reason only mentions an availability date
   ).toBe(through);
 });
 
-it("ignores an availability date in a parenthesized skip reason", () => {
-  const later = new Date(through + 10_000).toISOString();
-  const body = `${key}\t${iso}\n- ${key} — skipped (export unavailable until ${later})`;
-  expect(
-    conversationCheckpoints(new Map([[1, note(1, body)]]), receipts)(key).cursor?.through,
-  ).toBe(through);
-  expect(() =>
-    conversationCheckpoints(
-      new Map([[1, note(1, body + `\n\nLast learned: ${later}`)]]),
-      receipts,
-    )(key),
-  ).toThrow("ambiguous");
-});
+it.each(["export unavailable until DATE", "export unavailable (retry after DATE)"])(
+  "ignores an availability date in a parenthesized skip reason: %s",
+  (reason) => {
+    const later = new Date(through + 10_000).toISOString();
+    const body = `${key}\t${iso}\n- ${key} — skipped (${reason.replace("DATE", later)})`;
+    expect(
+      conversationCheckpoints(new Map([[1, note(1, body)]]), receipts)(key).cursor?.through,
+    ).toBe(through);
+    expect(() =>
+      conversationCheckpoints(
+        new Map([[1, note(1, body + `\n\nLast learned: ${later}`)]]),
+        receipts,
+      )(key),
+    ).toThrow("ambiguous");
+  },
+);
 
 it("refuses a qualified last-learned continuation after a skip with an inline reason", () => {
   const body = `- ${key} — skipped: history unavailable\n\nLast learned: ${iso} (from archive)`;

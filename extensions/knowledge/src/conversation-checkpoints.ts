@@ -38,11 +38,27 @@ const namedLastProgressField =
 const skipStatus = /^(?:skipped|unread|failed|not (?:read|learned|processed))$/iu;
 const skipped = /\b(?:skipped|unread|failed|not (?:read|learned|processed))\b/iu;
 
+// Return the first complete annotation, leaving any following progress field visible.
+function parenthesizedReason(text: string, start: number) {
+  let depth = 1;
+  for (let i = start + 1; i < text.length && text[i] !== "\t"; i++) {
+    if (text[i] === "(") {
+      depth++;
+    } else if (text[i] === ")" && --depth === 0) {
+      return { detail: text.slice(start + 1, i), end: i + 1 };
+    }
+  }
+  return undefined;
+}
+
 function isSkipStatus(cell: string | undefined) {
-  const status = cell
-    ?.trim()
-    .replace(/(?:\s*\([^()]+\)|\s*:\s*\S.*|(?:\s*[—–]|\s+-)\s+\S.*)$/u, "");
-  return skipStatus.test(status ?? "");
+  const status = cell?.trim() ?? "";
+  const open = status.indexOf("(");
+  if (open !== -1 && skipStatus.test(status.slice(0, open).trimEnd())) {
+    const reason = parenthesizedReason(status, open);
+    return reason !== undefined && reason.detail.length > 0 && reason.end === status.length;
+  }
+  return skipStatus.test(status.replace(/(?:\s*:\s*\S.*|(?:\s*[—–]|\s+-)\s+\S.*)$/u, ""));
 }
 
 function ambiguous(key: string) {
@@ -249,19 +265,22 @@ function markdownProgress(remaining: string, next: string | undefined) {
 
 function skipEvidence(lines: string[], index: number, remaining: string, explicit: boolean) {
   const inlineReason = explicit
-    ? /\b(?:skipped|unread|failed|not (?:read|learned|processed))(?:[ ]*\((?<parenthesized>[^()\t]+)\)|(?:[ ]*[:=—–]| +-)[ ]*(?<delimited>[^\t]*))/iu.exec(
+    ? /\b(?:skipped|unread|failed|not (?:read|learned|processed))(?:[ ]*(?<open>\()|(?:[ ]*[:=—–]| +-)[ ]*(?<delimited>[^\t]*))/iu.exec(
         remaining,
       )
     : undefined;
-  const parenthesized = inlineReason?.groups?.parenthesized;
-  const detail = (parenthesized ?? inlineReason?.groups?.delimited)?.trimStart();
+  const end = inlineReason ? inlineReason.index + inlineReason[0].length : 0;
+  const parenthesized = inlineReason?.groups?.open
+    ? parenthesizedReason(remaining, end - 1)
+    : undefined;
+  const detail = (parenthesized?.detail ?? inlineReason?.groups?.delimited)?.trimStart();
   const dates = times(
     inlineReason &&
       detail &&
       !(progressLine(detail) && (parenthesized === undefined || progressLabel.test(detail))) &&
       !qualifiedProgressField.test(detail) &&
       !namedLastProgressField.test(detail)
-      ? remaining.replace(inlineReason[0], "")
+      ? remaining.slice(0, inlineReason.index) + remaining.slice(parenthesized?.end ?? end)
       : remaining,
   );
   let annotated = /\d/u.test(remaining) || progressLabel.test(remaining);
@@ -585,7 +604,12 @@ export function conversationCheckpoints(
       ambiguousKeys.add(exactKey);
       continue;
     }
-    const owner = listed.has(exactKey) && !listed.has(key) && !owned.has(exactKey) ? exactKey : key;
+    // If the shorter key already has its own row, its presence in a listing
+    // must not take the bare cutoff away from the listed punctuated key.
+    const owner =
+      listed.has(exactKey) && !owned.has(exactKey) && (!listed.has(key) || owned.has(key))
+        ? exactKey
+        : key;
     separatorOwners.push(owner);
     add(owner, page, line);
   }
