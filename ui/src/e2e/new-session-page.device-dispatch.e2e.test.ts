@@ -470,7 +470,6 @@ suite.define(() => {
     async ({ preference, attribute, value, target }) => {
       await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
         if (preference.kind === "cloud") {
-          // Recovery hydration must neither restart the catalog nor fall back to Local.
           await page.addInitScript(deferRecoveryScopeHydration);
         }
 

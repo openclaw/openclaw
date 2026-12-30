@@ -39,7 +39,6 @@ suite.define(() => {
       await row.locator(".sidebar-recent-session__name").dblclick();
       const field = page.locator(".sidebar-recent-session__rename-input");
       await field.fill("Release notes draft");
-      // Select the last word without depending on OS word-navigation shortcuts.
       for (const _ of "draft") {
         await field.press("Shift+ArrowLeft");
       }
@@ -183,7 +182,6 @@ suite.define(() => {
         await row.hover();
         let pendingArchive: MockGatewayRequest | null = null;
         if (concurrent) {
-          // Race a shared archive error against the dialog-owned rename error.
           const archiveRow = page.locator('[data-session-key="agent:main:archive-me"]');
           await archiveRow.hover();
           await archiveRow
@@ -303,7 +301,6 @@ suite.define(() => {
                 .textContent(),
             )
             .toContain(startingName);
-          // The first click may navigate, but must retain the name's second-click target.
           await row.locator(".sidebar-recent-session__name").dblclick();
         }
 

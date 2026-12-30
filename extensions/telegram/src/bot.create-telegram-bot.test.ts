@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -12,6 +13,7 @@ import {
   registerPluginInteractiveHandler,
 } from "openclaw/plugin-sdk/plugin-runtime";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
+import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import {
   clearRuntimeConfigSnapshot,
@@ -45,6 +47,7 @@ vi.mock("openclaw/plugin-sdk/conversation-runtime", { spy: true });
 vi.mock("openclaw/plugin-sdk/conversation-binding-runtime", { spy: true });
 
 const harness = await import("./bot.create-telegram-bot.test-harness.js");
+const debounce = await import("openclaw/plugin-sdk/channel-inbound-debounce");
 const pluginStateTestRuntime = await import("openclaw/plugin-sdk/plugin-state-test-runtime");
 const conversationRuntime = await import("openclaw/plugin-sdk/conversation-runtime");
 const bindingRuntime = await import("openclaw/plugin-sdk/conversation-binding-runtime");
@@ -171,14 +174,36 @@ async function dispatchSpooledPrivateText(
     updateId: number;
     replayUpdate?: "id" | "full";
   },
+  lifecycle?: Parameters<typeof runWithTelegramSpooledReplayUpdate>[2],
 ) {
   const ctx = makePrivateTextContext(params);
   const update = ctx.update ?? {};
   const replayUpdate =
     params.replayUpdate === "full" ? Object.assign({}, update, { message: ctx.message }) : update;
-  return await runWithTelegramSpooledReplayUpdate(replayUpdate, async () => {
-    await runTelegramMiddlewareChain({ ctx, finalHandler: messageHandler });
-  });
+  return await runWithTelegramSpooledReplayUpdate(
+    replayUpdate,
+    async () => {
+      await runTelegramMiddlewareChain({ ctx, finalHandler: messageHandler });
+    },
+    lifecycle,
+  );
+}
+
+function writeSavedPhoto() {
+  const photoPath = path.join(
+    requireValue(process.env.OPENCLAW_STATE_DIR, "test state directory"),
+    "stop-photo.png",
+  );
+  writeFileSync(photoPath, "photo");
+  return {
+    id: "stop-photo",
+    fileUniqueId: "stop-photo-unique",
+    path: photoPath,
+    size: 5,
+    contentType: "image/png",
+    kind: "image" as const,
+    savedAt: 1736380800000,
+  };
 }
 
 async function createBufferedReplayPair(firstMessageId: number) {
@@ -980,6 +1005,185 @@ describe("createTelegramBot", () => {
     }
   });
 
+  it("stop answers newer messages once and in order, and keeps them recoverable", async () => {
+    configureOpenDm({ debounceMs: 3000, userTimezone: "UTC" });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    replySpy.mockResolvedValue(undefined);
+    try {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const messageHandler = getMessageHandler();
+      const send = async (id: number, text: string) => {
+        const sent = await dispatchSpooledPrivateText(messageHandler, {
+          updateId: id,
+          messageId: id,
+          text,
+          replayUpdate: "full",
+        });
+        return requireValue(sent.deferredWork, `source participant ${id}`);
+      };
+      const older = await send(451, "older");
+      const newer = [await send(453, "first newer"), await send(454, "last newer")];
+      await dispatchPrivateText(messageHandler, { updateId: 452, messageId: 452, text: "/stop" });
+
+      await expect(older.task).resolves.toEqual({ kind: "skipped" });
+      expect(newer.map((participant) => participant.isSettled())).toEqual([false, false]);
+      expect(replySpy.mock.calls.map(([ctx]) => ctx.CommandCancelledQueuedCount)).toEqual([1]);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(Promise.all(newer.map(({ task }) => task))).resolves.toEqual(
+        newer.map(() => ({ kind: "completed" })),
+      );
+      expect(replySpy.mock.calls.map(([ctx]) => ctx.RawBody)).toEqual([
+        "/stop",
+        "first newer\nlast newer",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    {
+      name: "cancels the rest of a split message",
+      next: { messageId: 462, date: 1736380800 },
+      answered: ["470"],
+      cancelled: 2,
+    },
+    {
+      name: "answers a question sent right after a typed stop",
+      next: { messageId: 463, date: 1736380800 },
+      answered: ["470", "463"],
+      cancelled: 1,
+    },
+  ])("stop after a long message $name", async ({ next, answered, cancelled }) => {
+    configureOpenDm({ debounceMs: 3000, userTimezone: "UTC" });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    replySpy.mockResolvedValue(undefined);
+    try {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const messageHandler = getMessageHandler();
+      await dispatchPrivateText(messageHandler, {
+        updateId: 461,
+        messageId: 461,
+        text: "A".repeat(4090),
+      });
+      await dispatchPrivateText(messageHandler, { updateId: 463, text: "next text", ...next });
+      await dispatchPrivateText(messageHandler, { updateId: 462, messageId: 470, text: "/stop" });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      await vi.waitFor(
+        () => expect(replySpy.mock.calls.map(([ctx]) => ctx.MessageSid)).toEqual(answered),
+        { timeout: 10_000 },
+      );
+      expect(replySpy.mock.calls[0]?.[0].CommandCancelledQueuedCount).toBe(cancelled);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("known limit: a newer message can start before a slow captioned stop, which stays recoverable", async () => {
+    configureOpenDm({ debounceMs: 3000, userTimezone: "UTC" });
+    const downloading = createDeferred<void>();
+    const download = createDeferred<ReturnType<typeof writeSavedPhoto>>();
+    using resolveMedia = vi.spyOn(telegramMediaResolver, "resolveMedia");
+    resolveMedia.mockImplementation(async ({ ctx }) => {
+      if (!ctx.message?.photo) {
+        return null;
+      }
+      downloading.resolve();
+      return await download.promise;
+    });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    replySpy.mockImplementation(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+      await opts?.turnAdoptionLifecycle?.onAdopted();
+      return undefined;
+    });
+    const events: string[] = [];
+    const lifecycle = (name: string) => ({
+      abortSignal: new AbortController().signal,
+      onAdopted: async () => {
+        events.push(name);
+      },
+      onDeferred: () => {},
+      onAbandoned: () => {},
+    });
+    try {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const messageHandler = getMessageHandler();
+      await dispatchSpooledPrivateText(
+        messageHandler,
+        { updateId: 482, messageId: 482, text: "newer", replayUpdate: "full" },
+        lifecycle("newer adopted"),
+      );
+      const stop = dispatchSpooledPrivateText(
+        messageHandler,
+        {
+          updateId: 481,
+          messageId: 481,
+          text: "",
+          replayUpdate: "full",
+          message: {
+            text: undefined,
+            caption: "/stop",
+            photo: [{ file_id: "stop", file_unique_id: "stop", width: 1, height: 1 }],
+          },
+        },
+        lifecycle("stop adopted"),
+      );
+      await downloading.promise;
+      await vi.advanceTimersByTimeAsync(3000);
+      await vi.waitFor(() => expect(events).toEqual(["newer adopted"]), { timeout: 10_000 });
+
+      download.resolve(writeSavedPhoto());
+      void stop.then(() => events.push("stop returned"));
+      await vi.waitFor(
+        () => expect(events).toEqual(["newer adopted", "stop adopted", "stop returned"]),
+        { timeout: 10_000 },
+      );
+      expect(replySpy.mock.calls.map(([ctx]) => ctx.MessageSid)).toEqual(["482", "481"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stop keeps an album together when it arrives between its photos", async () => {
+    configureOpenDm({ debounceMs: 3000, userTimezone: "UTC" });
+    const resolveMedia = vi
+      .spyOn(telegramMediaResolver, "resolveMedia")
+      .mockResolvedValue(writeSavedPhoto());
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    replySpy.mockResolvedValue(undefined);
+    try {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const messageHandler = getMessageHandler();
+      const sendPhoto = (id: number) =>
+        dispatchPrivateText(messageHandler, {
+          updateId: id,
+          messageId: id,
+          text: "",
+          message: {
+            text: undefined,
+            media_group_id: "album",
+            photo: [
+              { file_id: `photo-${id}`, file_unique_id: `unique-${id}`, width: 1, height: 1 },
+            ],
+          },
+        });
+      await sendPhoto(471);
+      await sendPhoto(473);
+      await dispatchPrivateText(messageHandler, { updateId: 472, messageId: 472, text: "/stop" });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      const albums = () => replySpy.mock.calls.filter(([ctx]) => ctx.MessageSid !== "472");
+      await vi.waitFor(() => expect(albums()).toHaveLength(1), { timeout: 10_000 });
+      expect(albums()[0]?.[0].media).toHaveLength(2);
+      expect(replySpy.mock.calls[0]?.[0].CommandCancelledQueuedCount).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      resolveMedia.mockRestore();
+    }
+  });
+
   it("native stop cancels pending input before configured binding preparation finishes", async () => {
     installTelegramTopicStateForTest();
     const topic = {
@@ -1391,8 +1595,9 @@ describe("createTelegramBot", () => {
         const payload = requireValue(replySpy.mock.calls[0]?.[0], "rich mention payload");
         expect(payload.RawBody).toBe(`/not_a_command **hello**\n${label}${typed}`);
         expect(payload.BodyForAgent).toContain(label);
+        // A forwarded burst is someone else's text: it reaches the agent but is never command text.
         expect(payload.commandText).toBe(
-          `/not_a_command **hello**\n${" ".repeat(label.length)}${typed}`,
+          forwarded ? "" : `/not_a_command **hello**\n${" ".repeat(label.length)}${typed}`,
         );
       } finally {
         flush?.();
@@ -1586,6 +1791,50 @@ describe("createTelegramBot", () => {
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-plugin-1");
   });
 
+  it.each(["tgcmd:/usage cost", "/usage: cost"])(
+    "keeps a Cost button pending until its replay key is saved (%s)",
+    async (data) => {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const writing = createDeferred<void>();
+      const saved = createDeferred<void>();
+      const commit = messageDispatchDedupe.commitTelegramMessageDispatchReplay;
+      using save = vi.spyOn(messageDispatchDedupe, "commitTelegramMessageDispatchReplay");
+      save.mockImplementationOnce(async (params) => {
+        writing.resolve();
+        await saved.promise;
+        await commit(params);
+      });
+      replySpy.mockImplementation(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+        const turn = opts?.turnAdoptionLifecycle;
+        readReplyInputLane(turn)?.release();
+        await turn?.onAdopted();
+        return undefined;
+      });
+      const press = (id: string, update_id: number) => {
+        const ctx = makeCallbackRetryContext({ id, data, messageId: 10 });
+        const update = { update_id, callback_query: ctx.callbackQuery };
+        return runWithTelegramSpooledReplayUpdate(update, () =>
+          getCallbackHandler()({ ...ctx, update, me: telegramBotInfoForTest }),
+        );
+      };
+      const replay = await press("cost", 7821);
+      try {
+        await writing.promise;
+        expect(replay.deferredWork?.isSettled()).toBe(false);
+      } finally {
+        saved.resolve();
+      }
+      await expect(replay.deferredWork?.task).resolves.toEqual({ kind: "completed" });
+      await (
+        await press("cost", 7822)
+      ).deferredWork?.task;
+      await (
+        await press("new-cost", 7823)
+      ).deferredWork?.task;
+      expect(replySpy).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("respects native command callback ownership", async () => {
     const pluginHandler = vi.fn(async () => ({ handled: true }));
     expect(
@@ -1596,9 +1845,27 @@ describe("createTelegramBot", () => {
       }),
     ).toEqual({ ok: true });
     await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
-    await getCallbackHandler()(
-      makeCallbackRetryContext({ id: "cbq-command-1", data: "tgcmd:/fast status", messageId: 10 }),
+    const events: string[] = [];
+    replySpy.mockImplementationOnce(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+      const turn = opts?.turnAdoptionLifecycle;
+      turn?.onDeferred?.();
+      await setImmediate();
+      events.push("adopt");
+      await turn?.onAdopted();
+      return undefined;
+    });
+    const ctx = makeCallbackRetryContext({
+      id: "cbq-command-1",
+      data: "tgcmd:/fast status",
+      messageId: 10,
+    });
+    const update = { update_id: 7824, callback_query: ctx.callbackQuery };
+    const replay = await runWithTelegramSpooledReplayUpdate(update, () =>
+      getCallbackHandler()({ ...ctx, update, me: telegramBotInfoForTest }),
     );
+    events.push("return");
+    await replay.deferredWork?.task;
+    expect(events).toEqual(["adopt", "return"]);
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-command-1");
     expect(replySpy).toHaveBeenCalledTimes(1);
     const payload = requireValue(replySpy.mock.calls.at(0), "replySpy call")[0];
@@ -2192,6 +2459,33 @@ describe("createTelegramBot", () => {
     await runMiddlewareChain({ update: { update_id: 502 } }, async () => {});
     await flushTelegramTestMicrotasks();
     expect(onUpdateId.mock.calls.map((call) => call[0])).toEqual([501, 502]);
+  });
+
+  it("replays an immediate command once when the first flush cannot start", async () => {
+    configureOpenDm();
+    const create = debounce.createInboundDebouncer;
+    vi.spyOn(debounce, "createInboundDebouncer").mockImplementationOnce((params) =>
+      create({
+        ...params,
+        onFlush: vi.fn(params.onFlush).mockImplementationOnce(() => {
+          throw new Error("gateway draining");
+        }),
+      }),
+    );
+    const { onUpdateId } = await setupUpdateOffsetTracker({ lastUpdateId: 701 });
+    const handler = getMessageHandler();
+    const replay = (updateId: number) =>
+      dispatchSpooledPrivateText(handler, { updateId, messageId: 702, text: "/usage cost" });
+    replySpy.mockResolvedValue({ text: "recovered" });
+    const first = await replay(702);
+    await expect(first.deferredWork?.task).resolves.toMatchObject({ kind: "failed-retryable" });
+    expect(onUpdateId).not.toHaveBeenCalled();
+    expect(sendMessageSpy).not.toHaveBeenCalled();
+    const retry = await replay(702);
+    await expect(retry.deferredWork?.task).resolves.toEqual({ kind: "completed" });
+    await replay(703);
+    expect(replySpy).toHaveBeenCalledTimes(1);
+    expect(sendMessageSpy.mock.calls.map((call) => call[1])).toEqual(["recovered"]);
   });
 
   it("retries a deferred spooled update after its queued turn is abandoned", async () => {

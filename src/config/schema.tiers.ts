@@ -5,7 +5,7 @@ import { asSchemaObject, type ConfigJsonSchemaObject } from "./schema.shared.js"
 const ROOT_TIER_PATHS = `
 accessGroups acp agents approvals attachments auth bindings broadcast browser channels
 cloudWorkers commands cron database desktop diagnostics discovery env gateway hooks logging mcp memory messages
-meta models nodeHost plugins proxy repositoryBranchPrefix secrets security session skills storage surfaces talk telemetry tools transcripts
+meta models nodeHost plugins proxy repositoryBranchPrefix secrets security session skills storage surfaces talk telemetry timeouts tools transcripts
 tts ui update wizard worktreeAcceleration worktreeMaxCount worktreeRoot
 `
   .trim()
@@ -171,6 +171,7 @@ const ADVANCED_TUNING_PATHS = new Set([
   "agents.entries.*.tools.github.app",
   "session.maintenance.preserveRecent",
   "session.maintenance.trajectoryArchiveGuard",
+  "gateway.nodes.ssh",
   "tools.github.app",
   "tools.sessions.allowThreadTargets",
 ]);

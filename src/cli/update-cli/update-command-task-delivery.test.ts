@@ -101,7 +101,7 @@ it("keeps repairable task-delivery state unchanged during update preview", async
     admitUpdateCommandRun({ env: process.env, opts: { dryRun: true }, root: f.root }).then(
       () => "admitted",
     ),
-  ).rejects.toThrow(/repairable[\s\S]*openclaw doctor --fix/iu);
+  ).rejects.toThrow(/orphaned task delivery rows[\s\S]*openclaw doctor --fix/iu);
   expectUnadmitted(f);
   expect(recoveryDirectories(f.filename)).toEqual([]);
 });
@@ -144,9 +144,9 @@ it("admits cascade-owned task-delivery orphans with preservation and a durable r
 });
 
 it.each([
-  ["non-cascade", /foreign_key_check failed/, 0],
-  ["structural", /integrity_check failed/, 0],
-  ["dependent", /foreign_key_check failed/, undefined],
+  ["non-cascade", /foreign_key_check failed/, undefined],
+  ["structural", /integrity_check failed/, undefined],
+  ["dependent", /refused an unrecognized/, 0],
   ["ledger trigger", /unknown_ledger_trigger/, 1],
 ] as const)(
   "refuses %s damage without changing ledger or task rows",
@@ -202,7 +202,7 @@ it("reports repairable orphans and Doctor next action for foreign-gateway admiss
     parsePayload: parseGatewayLockPayload,
   });
   try {
-    expect(f.createRun).toThrow(/repairable[\s\S]*openclaw doctor --fix/iu);
+    expect(f.createRun).toThrow(/orphaned task delivery rows[\s\S]*openclaw doctor --fix/iu);
     expectUnadmitted(f);
   } finally {
     owner?.release();

@@ -20,6 +20,7 @@ import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context
 import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { chatMessage } from "./chat-flow.test-support.ts";
 import { installHistoryPaginationProbe } from "./chat-history-pagination-probe.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -89,7 +90,6 @@ const suite = createControlUiE2eSuite({
   async startServer() {
     const owner = await createOpenClawTestInstance({
       name: "chat-loading-performance",
-      // Avatar updates wait for the config-reload owner's application receipt.
       env: { OPENCLAW_TEST_MINIMAL_GATEWAY: "0" },
     });
     instance = owner;
@@ -115,8 +115,6 @@ const suite = createControlUiE2eSuite({
         },
       };
       await owner.state.writeConfig(config);
-      // Seed the shared-secret owner before setup clients or the browser could
-      // adopt this machine's account name.
       ensureGatewayOwnerProfile("Synthetic Viewer", { env: owner.env });
       await owner.startGateway();
       return { baseUrl: `http://127.0.0.1:${owner.port}/`, close: () => owner.cleanup() };
@@ -266,9 +264,6 @@ suite.define(() => {
       },
       async ({ page }) => {
         await page.addInitScript(() => {
-          // Measure short-link resolution, not cached-roster route recovery. Keep
-          // restored Home preferences; clear identity admission in each new document
-          // because the previous document can persist its boot record on pagehide.
           if (sessionStorage.getItem("loading-proof-warm-reload") !== "true") {
             for (const key of Object.keys(localStorage)) {
               if (key.startsWith("openclaw.control.bootRecord.v1:")) {
@@ -277,7 +272,7 @@ suite.define(() => {
             }
           }
           window.localStorage.setItem(
-            "openclaw:control-ui:community-invite:v2",
+            "openclaw:control-ui:community-invite:v3",
             JSON.stringify({ dismissedAtMs: 1770000000000 }),
           );
         });
@@ -313,7 +308,10 @@ suite.define(() => {
           });
         };
         page.on("websocket", (socket) => {
+          const observedFrames = new ControlUiWebSocketFrames();
+          socket.on("close", () => observedFrames.dispose());
           socket.on("framesent", ({ payload }) => {
+            observedFrames.sent(payload);
             if (!measuring) {
               return;
             }
@@ -358,10 +356,14 @@ suite.define(() => {
             pending.set(frame.id, metric);
           });
           socket.on("framereceived", ({ payload }) => {
+            const observed = observedFrames.received(payload);
+            if (!observed?.complete) {
+              return;
+            }
             if (!measuring) {
               return;
             }
-            const frame: unknown = JSON.parse(payload.toString());
+            const frame: unknown = JSON.parse(observed.text);
             if (!isRecord(frame) || typeof frame.id !== "string") {
               return;
             }
@@ -371,7 +373,7 @@ suite.define(() => {
             }
             pending.delete(frame.id);
             metric.receivedMs = Date.now() - startedAt;
-            metric.responseBytes = Buffer.byteLength(payload);
+            metric.responseBytes = observed.byteLength;
             const body = isRecord(frame.payload) ? frame.payload : {};
             const initialHistory = isRecord(body.initialHistory) ? body.initialHistory : undefined;
             const history = metric.initialHistory
@@ -434,6 +436,7 @@ suite.define(() => {
         };
         await waitForTail();
         await composer.waitFor();
+        await waitForStartupCommit(selectedKey, selectedPane);
         const opening = selectStartupHistory(rpc, selectedKey);
         expect(opening).toHaveLength(1);
         expect(opening[0]).toMatchObject({
@@ -460,8 +463,6 @@ suite.define(() => {
             (image) => image.complete && image.naturalWidth > 0,
           ),
         );
-        // Transcript and roster avatars can render before the dedicated identity reply.
-        // Freeze only completed payloads; keep the earlier visibility timings unchanged.
         await waitForStartupResponses();
         const startupMetrics = structuredClone(rpc);
         await writeFile(
@@ -486,7 +487,6 @@ suite.define(() => {
         const thread = selectedPane.locator(".chat-thread");
         const loadedMessageCount = () =>
           selectedPane.evaluate((element) => (element as LoadingPane).state.chatMessages.length);
-        // Prefetched pages can commit before the preceding wheel gesture settles.
         const waitForHistoryGesture = () =>
           expect
             .poll(() =>
@@ -518,7 +518,6 @@ suite.define(() => {
           loadedMessages = nextLoadedMessages;
           olderPageCommits += 1;
           expect(loadedMessages).toBeLessThanOrEqual(transcriptLength);
-          // A committed page may stage one successor, never drain the remaining history.
           expect(olderHistoryRequests(rpc.slice(startupMetrics.length)).length).toBeLessThanOrEqual(
             olderPageCommits + 1,
           );
@@ -544,7 +543,6 @@ suite.define(() => {
             ),
           ),
         ).toEqual(Array.from({ length: transcriptLength }, (_, index) => index + 1));
-        // Each prepend preserves the reader's anchor; another gesture reaches the new start.
         await waitForHistoryGesture();
         await page.mouse.wheel(0, -1_000_000);
         await selectedPane
@@ -569,7 +567,6 @@ suite.define(() => {
           expect(metric.historyBytes).toBeLessThanOrEqual(metric.maxBytes!);
           const messages = metric.messages ?? 0;
           expect(messages).toBeGreaterThan(0);
-          // This fixture has one visible message per source row.
           coveredMessages += messages;
           olderCursor = metric.olderCursor;
         }
@@ -613,7 +610,6 @@ suite.define(() => {
           sessionKey: selectedKey,
           sidebarView: "sessions",
         };
-        // Sidebar persistence has its own writer; transcript settlement does not flush it.
         await page
           .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
           .waitFor();
@@ -631,8 +627,8 @@ suite.define(() => {
         const gatewayScope = gatewayCredentialScope(currentOwner.gatewayUrl);
         const originScope = gatewayOriginScope(currentOwner.gatewayUrl);
         const bootRecord: unknown = JSON.parse(
-          warmState.storage.local.find(
-            ([key]) => key === `openclaw.control.bootRecord.v1:${gatewayScope}`,
+          warmState.storage.local.find(([key]) =>
+            key.startsWith(`openclaw.control.bootRecord.v1:${gatewayScope}`),
           )?.[1] ?? "null",
         );
         const savedSettings: unknown = JSON.parse(

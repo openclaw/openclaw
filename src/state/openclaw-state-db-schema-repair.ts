@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { getCanonicalSqliteTableNames } from "../infra/sqlite-schema-contract.js";
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
 import { extractSqliteTableSchema, quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
@@ -89,6 +90,7 @@ export function normalizeSqliteText(db: DatabaseSync): void {
 }
 
 type StateMigrationKind = OpenClawStateDatabaseSchemaMigration["kind"];
+let strictReadTables: readonly string[] | undefined;
 
 export const STATE_SCHEMA_MIGRATION_READ_TABLES: Record<StateMigrationKind, readonly string[]> = {
   "agent-databases-composite-primary-key": ["agent_databases"],
@@ -158,10 +160,9 @@ export const STATE_SCHEMA_MIGRATION_READ_TABLES: Record<StateMigrationKind, read
   ],
   "operator-approvals-system-agent": ["operator_approvals"],
   "session-watch-cursor-provenance-v4": ["session_watch_cursors"],
-  "strict-tables-v3": OPENCLAW_STATE_SCHEMA_SQL.split("\n").flatMap((line) => {
-    const table = /^CREATE TABLE IF NOT EXISTS (\w+) \(/u.exec(line)?.[1];
-    return table ? [table] : [];
-  }),
+  get "strict-tables-v3"() {
+    return (strictReadTables ??= getCanonicalSqliteTableNames(OPENCLAW_STATE_SCHEMA_SQL));
+  },
 };
 
 export const LEGACY_STATE_TABLES = [

@@ -8,8 +8,6 @@ import type {
   SqliteTableFact,
 } from "./sqlite-migration-observation.mts";
 
-// Exact row-store names from openclaw-agent-schema.sql and the memory search owner.
-// Virtual roots (including newly introduced modules) and their actual shadows are catalog roles.
 const bulkTables = new Set([
   "transcript_events",
   "session_transcript_cold_archives",
@@ -51,7 +49,6 @@ function tableKey(schema: string, name: string): string {
   return `${schema.toLowerCase()}\0${name.toLowerCase()}`;
 }
 function actions(statement: ObservedSqliteStatement): SqliteAuthorization[] {
-  // Compilation intentions remain relevant on cache hits; execution adds reprepare/virtual work.
   return [...statement.preparedAuthorizations, ...statement.executedAuthorizations];
 }
 function sameColumn(a: SqliteColumnFact, b: SqliteColumnFact, names = true): boolean {
@@ -74,7 +71,6 @@ function constantDefault(value: string | null): boolean {
   );
 }
 function validationClauses(sql: string | null): number {
-  // Inspect catalog DDL, not executable batches. Quoted defaults/identifiers are not clauses.
   const keywords = (sql ?? "").replace(
     /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]/gu,
     " ",
@@ -106,8 +102,6 @@ function constantAlter(
     oldColumns.every((c, i) => sameColumn(c, newColumns[i]!))
   ) {
     const added = newColumns.at(-1)!;
-    // Catalog defaults prove literal/NULL initialization; hidden/generated columns do not qualify.
-    // CHECK validation is independently rejected by its nested quick_check authorization.
     return added.hidden === 0 && added.primaryKey === 0 && constantDefault(added.defaultValue);
   }
   if (newColumns.length !== oldColumns.length) {
@@ -148,8 +142,6 @@ export function classifyMigrationBulkAccess(
     integrityChecks: [...observation.integrityChecks],
     coverageFailures: [...observation.coverageFailures],
   };
-  // Resolve rename lineage before classifying: staging writes/index builds preceding publication
-  // must inherit the settled bulk role. Names are scoped by physical connection and schema.
   const roles = new Map<string, Set<string>>();
   const renames: Array<[string, string]> = [];
   const keyFor = (s: ObservedSqliteStatement, schema: string, name: string) =>
@@ -221,12 +213,10 @@ export function classifyMigrationBulkAccess(
         return new Set();
       }
       const found = new Set(roles.get(keyFor(statement, schema || "main", name)));
-      // VACUUM copies and attached/TEMP aliases cannot launder an exact canonical role.
       if (bulkTables.has(name.toLowerCase())) {
         found.add(name);
       }
       if (schema && !catalogs.some((c) => c.tables.some((t) => t.schema === schema))) {
-        // Native transient copy schemas (notably VACUUM) are absent after settlement.
         for (const table of catalogs.flatMap((c) => c.tables).filter((t) => t.name === name)) {
           for (const inherited of roles.get(keyFor(statement, table.schema, table.name)) ?? []) {
             found.add(inherited);
@@ -313,8 +303,6 @@ export function classifyMigrationBulkAccess(
         );
       }
     }
-    // A batch is never source-split. Multiple ALTER intentions can hide an intermediate
-    // rewrite even when the final catalog resembles a constant change.
     const uniqueAlters = new Set(auth.filter((a) => a.action === 26).map((a) => JSON.stringify(a)));
     const compiledAlters = Math.max(
       statement.preparedAuthorizations.filter((a) => a.action === 26).length,

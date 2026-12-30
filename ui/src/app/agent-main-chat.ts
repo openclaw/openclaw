@@ -7,7 +7,6 @@ import {
 import { selectApplicationSession } from "./agent-selection.ts";
 import type { ApplicationContext } from "./context.ts";
 
-/** Opens an agent's main chat, such as one a Template just created or a channel continues. */
 export function openAgentMainChat(context: ApplicationContext, agentId: string) {
   const mainKey =
     resolveUiConfiguredMainKey({
@@ -30,7 +29,6 @@ export function openAgentMainChat(context: ApplicationContext, agentId: string) 
   context.navigate("chat", target.options);
 }
 
-/** Opens the default agent's main chat, where channel DMs continue under the default DM scope. */
 export function openDefaultAgentMainChat(context: ApplicationContext) {
   openAgentMainChat(
     context,

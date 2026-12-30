@@ -145,7 +145,6 @@ describe("config state model", () => {
     const { runtimeConfig, publish } = createConfigCapabilityHarness(request);
     const staleConfigLoad = runtimeConfig.ensureLoaded();
     const staleSchemaLoad = runtimeConfig.ensureSchemaLoaded();
-    // Exercise in-flight RPC retirement after the cold editor module activates.
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
     publish(false);
     publish(true);

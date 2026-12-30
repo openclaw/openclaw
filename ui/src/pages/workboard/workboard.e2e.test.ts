@@ -244,12 +244,11 @@ suite.define(() => {
       const form = page.locator(".workboard-draft");
       await form.getByLabel("Notes").fill("Keep unfinished notes");
       const reads = await requestCount(gateway, "workboard.cards.list");
-      const boardReads = await requestCount(gateway, "workboard.boards.list");
       const response = cardsListResponse([refreshed]);
       response.boards.push(makeBoard("live", { name: "Live metadata" }));
       await gateway.setMethodResponse("workboard.cards.list", response);
       await gateway.setMethodResponse("workboard.boards.list", { boards: response.boards });
-      await gateway.deferNext("workboard.boards.list");
+      const boardReads = await gateway.deferNext("workboard.boards.list");
       await gateway.emitGatewayEvent(WORKBOARD_CHANGED_EVENT, {
         epoch: "refresh-proof",
         revision: 1,
@@ -373,7 +372,6 @@ suite.define(() => {
         .evaluateAll((titles) => titles.map((title) => title.getBoundingClientRect().height));
       expect(titleHeights).toHaveLength(crowdedCards.length);
       for (const height of titleHeights) {
-        // Squeezed implicit grid rows previously collapsed the line-clamped title to 0px.
         expect(height).toBeGreaterThan(0);
       }
 
@@ -462,7 +460,6 @@ suite.define(() => {
         .getByRole("button", { name: "All", exact: true })
         .click();
       await closeWorkboardFilters(page);
-      // Clear the single-column view's retained scroll offset so both drag endpoints are visible.
       const board = page.locator(".workboard-board--page");
       await board.evaluate((element) => element.scrollTo({ left: 0, behavior: "instant" }));
       await expect.poll(() => board.evaluate((element) => element.scrollLeft)).toBe(0);

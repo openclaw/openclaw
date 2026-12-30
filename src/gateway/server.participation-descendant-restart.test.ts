@@ -18,8 +18,9 @@ import {
 import * as restartResume from "./session-restart-resume.js";
 
 const tools = ["exec", "read", "sessions_spawn", "sessions_yield"];
+const descendantTools = [...tools, "skills_read"].toSorted();
+const sessionTools = [...descendantTools, "apply_patch", "write"].toSorted();
 const rootPrompt = "NATIVE_DESCENDANT_ROOT_SPAWN";
-const activePrompt = "NATIVE_DESCENDANT_ROOT_INTERRUPTED";
 const childTask = "NATIVE_DESCENDANT_CHILD_TASK";
 const proof = "NATIVE_DESCENDANT_EXEC_PROOF";
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
@@ -102,19 +103,15 @@ for (const gate of ["approval", "restart"] as const) {
             tools: { name: string }[];
             input: { type?: string; output?: unknown }[];
           };
-          const root = body.includes(activePrompt) || body.includes(rootPrompt);
+          const root = body.includes(rootPrompt);
           const role = root ? "root" : body.includes(childTask) ? "child" : "unexpected";
           calls.push({
             role,
             restarted: restarting,
             tools: request.tools.map(({ name }) => name).toSorted(),
           });
-          if (role === "root" && (restarting || body.includes(activePrompt))) {
-            if (restarting) {
-              reply(response, "ROOT_RESUMED_WITH_PARTICIPANT");
-            } else {
-              rootStarted.resolve();
-            }
+          if (role === "root" && restarting) {
+            reply(response, "ROOT_RESUMED_WITH_PARTICIPANT");
           } else if (role === "root") {
             if (rootStep++ === 0) {
               writeToolCall(response, "sessions_spawn", {
@@ -131,7 +128,11 @@ for (const gate of ["approval", "restart"] as const) {
               } else {
                 accepted.reject(new Error(`Spawn refused: ${JSON.stringify(request.input)}`));
               }
-              writeToolCall(response, "sessions_yield", {});
+              if (gate === "restart") {
+                rootStarted.resolve();
+              } else {
+                writeToolCall(response, "sessions_yield", {});
+              }
             } else {
               reply(response, "NO_REPLY");
             }
@@ -163,7 +164,6 @@ for (const gate of ["approval", "restart"] as const) {
         await send(rootPrompt, rootRunId);
         const child = await withinTest(accepted.promise, signal);
         await withinTest(childStarted.promise, signal);
-        await wait(rootRunId);
         const childRun = () =>
           listSubagentRunsForRequester(parent.key).find(
             (run) => run.childSessionKey === child.childSessionKey,
@@ -193,15 +193,14 @@ for (const gate of ["approval", "restart"] as const) {
           },
         });
         expect(entry?.sidebarRoot).not.toBe(true);
-        expect(childRun()).toMatchObject({
-          requiresCompletionAuthority: true,
-          requesterSettleWake: { requesterYieldBatch: true },
-        });
+        expect(childRun()).toMatchObject({ requiresCompletionAuthority: true });
         const ids = { gate, parent: parent.key, child, profileId: carol.id, creator: alice.id };
         const trace = (phase: string, details: object) =>
           console.info(`DESCENDANT_${phase}`, JSON.stringify({ ...ids, ...details }));
         trace("ADMITTED", { stateRoot: state.root });
         if (gate === "approval") {
+          await wait(rootRunId);
+          expect(childRun()).toMatchObject({ requesterSettleWake: { requesterYieldBatch: true } });
           const requested = (client: keyof typeof events) =>
             events[client].find((event) => event.event === "exec.approval.requested");
           await vi.waitFor(() => expect(requested("sender")).toBeDefined(), { timeout: 10_000 });
@@ -235,7 +234,6 @@ for (const gate of ["approval", "restart"] as const) {
             providerCalls: calls.length,
           });
         } else {
-          await send(activePrompt, "native-descendant-active-root");
           await withinTest(rootStarted.promise, signal);
           const before = providerRequests.length;
           restarting = true;
@@ -284,7 +282,9 @@ for (const gate of ["approval", "restart"] as const) {
           expect(calls.some((call) => call.role === "root" && call.restarted)).toBe(true);
         }
         for (const call of calls) {
-          expect(call.tools, JSON.stringify(call)).toEqual([...tools, "skills_read"].toSorted());
+          expect(call.tools, JSON.stringify(call)).toEqual(
+            call.role === "root" ? sessionTools : descendantTools,
+          );
         }
       },
       {

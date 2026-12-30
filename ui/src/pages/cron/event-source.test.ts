@@ -98,6 +98,30 @@ it("validates JSON and the selected event schema before allowing a save", () => 
   }
 });
 
+it("shows the time-based recovery for a saved script moved to an event schedule", async () => {
+  const job = scheduledJob("script-job", {
+    payload: { kind: "script", script: "return { ready: true };" },
+  });
+  const state = createInitialCronState();
+  startCronEdit(state, job);
+  const scriptEventForm = {
+    ...state.cronForm,
+    scheduleKind: form.scheduleKind,
+    eventServer: form.eventServer,
+    eventName: form.eventName,
+    eventArguments: form.eventArguments,
+  };
+  const container = await renderCronView({
+    form: scriptEventForm,
+    editingJob: job,
+    fieldErrors: validateCronForm(scriptEventForm, job),
+    eventSource: source,
+  });
+  expect(container.querySelector("#cron-error-payloadText")?.textContent).toBe(
+    "Events can only start agent tasks. To keep this task, choose a time-based schedule.",
+  );
+});
+
 it("loads all catalog pages and rejects late results from the retired server", async () => {
   const pending = createDeferredCore<unknown>();
   const released = Object.freeze({ ...definition, name: "release.published" });
@@ -166,7 +190,9 @@ it("renders the real event editor, schema error, and subscription replay gap", a
   expect(attribute(container, "#cron-event-arguments", "aria-invalid")).toBe("true");
   const args = fillInput(container, "#cron-event-arguments", '{"project":"api"}');
   expect(onFormChange).toHaveBeenCalledWith({ eventArguments: args.value });
-  expect(container.textContent).toContain("Replay gap:");
+  expect(
+    container.querySelector('[data-test-id="cron-event-status"] .cron-error-banner')?.textContent,
+  ).toBe("The MCP server couldn’t resend every event. This automation may have missed some.");
   expect(container.querySelector("#cron-cron-expr")).toBeNull();
   expect(container.textContent).not.toContain("Delete after it runs");
   for (const field of ["eventServer", "eventName"]) {

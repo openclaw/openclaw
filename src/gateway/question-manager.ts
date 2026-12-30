@@ -238,6 +238,14 @@ export class QuestionManager {
     return this.entries.get(id) === entry ? entry.record : null;
   }
 
+  isPending(record: QuestionRecord): boolean {
+    return (
+      this.entries.get(record.id)?.record === record &&
+      record.status === "pending" &&
+      record.expiresAtMs > this.scheduler.now()
+    );
+  }
+
   observe(id: string, expectedRecord?: QuestionRecord): QuestionObservation | null {
     const entry = this.entries.get(id);
     if (!entry || (expectedRecord && entry.record !== expectedRecord)) {

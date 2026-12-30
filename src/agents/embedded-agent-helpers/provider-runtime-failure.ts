@@ -129,7 +129,12 @@ export function classifyProviderRuntimeFailureKind(
     default:
       break;
   }
-  if (message && DNS_ERROR_RE.test(message)) {
+  const code = normalizedSignal.code ?? "";
+  const explicitTimeout =
+    (status !== undefined && [408, 504, 522, 524].includes(status)) ||
+    /^(?:E(?:SOCKET)?TIMEDOUT|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT)$/i.test(code) ||
+    /\b(?:timeout|timed out|deadline (?:exceeded|expired))\b/i.test(message);
+  if (!explicitTimeout && (DNS_ERROR_RE.test(message) || DNS_ERROR_RE.test(code))) {
     return "dns" as const;
   }
   if (message && (formatExecDeniedUserMessage(message) || SANDBOX_BLOCKED_RE.test(message))) {
@@ -160,6 +165,12 @@ export function classifyProviderRuntimeFailureKind(
     !hasPermissionScopeSignal
   ) {
     return "auth_invalid_token" as const;
+  }
+  if (
+    !explicitTimeout &&
+    (INTERRUPTED_NETWORK_ERROR_RE.test(message) || INTERRUPTED_NETWORK_ERROR_RE.test(code))
+  ) {
+    return "connection" as const;
   }
   if (failoverReason === "timeout" || failoverReason === "overloaded") {
     return "timeout" as const;

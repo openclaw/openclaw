@@ -63,6 +63,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     completionOwnerSessionKey: entry.completionOwnerSessionKey,
     inheritedToolPolicyVersion: entry.inheritedToolPolicyVersion,
     inheritedToolPolicySource: entry.inheritedToolPolicySource,
+    inheritedToolPolicyScope: entry.inheritedToolPolicyScope,
     delegatedOperatorSource: entry.delegatedOperatorSource,
     inheritedToolAllow: entry.inheritedToolAllow,
     inheritedToolDeny: entry.inheritedToolDeny,
@@ -70,18 +71,23 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     snoozedUntil: entry.snoozedUntil,
     category: entry.category,
     sidebarRoot: entry.sidebarRoot,
+    $sidebarParentKey: entry.$sidebarParentKey,
     ...(entry.repositoryWorkspaceId === undefined
       ? {}
       : { repositoryWorkspaceId: entry.repositoryWorkspaceId }),
     visibility: entry.visibility,
     incognito: entry.incognito,
+    participantToolGrants: entry.participantToolGrants,
     createdActor: entry.createdActor,
     owner: entry.owner,
     sandbox: entry.sandbox,
     spawnedBy: entry.spawnedBy,
     spawnDepth: entry.spawnDepth,
     createdIndependently: entry.createdIndependently,
+    $creatorSession: entry.$creatorSession,
     parentSessionKey: entry.parentSessionKey,
+    // Fork lineage, including the room a scheduled owner's tool policy reads.
+    forkSource: entry.forkSource,
     sessionStartedAt: entry.sessionStartedAt,
     deviceFolder: entry.deviceFolder,
     permissionMode: entry.permissionMode,
@@ -94,7 +100,13 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
 }
 
 export function projectSessionSharingEntry(entry: InternalSessionEntry) {
-  return structuredClone(selectSessionSharingEntry(entry));
+  const selected = selectSessionSharingEntry(entry);
+  for (const value of Object.values(selected)) {
+    if (typeof value === "object" || typeof value === "function" || typeof value === "symbol") {
+      return structuredClone(selected);
+    }
+  }
+  return selected;
 }
 
 export type SessionEntryPlaceholder = Readonly<{ sessionId: string }>;
@@ -119,7 +131,7 @@ export function sessionSharingEntriesEqual(
   current: InternalSessionEntry | undefined,
   scope: "sharing" | "session-access" = "sharing",
 ): boolean {
-  if (!previous || !current) {
+  if (!previous || !current || !Object.is(previous.archivedAt, current.archivedAt)) {
     return false;
   }
   const { updatedAt: _previousUpdatedAt, ...before } = selectSessionSharingEntry(previous);
@@ -301,17 +313,25 @@ export type SessionEntryCreationTarget = {
   databaseIdentity?: string;
 };
 
+function sessionCreationDatabaseIdentity(creation: CreationRecord) {
+  return creation.source.kind === "native"
+    ? findOpenClawAgentDatabaseIdentity(creation.source.database)?.identity
+    : creation.source.databaseIdentity;
+}
+
+export function currentSessionCreationDatabaseIdentity(creation: CreationRecord) {
+  assertSessionEntryCreationCurrent(creation);
+  return sessionCreationDatabaseIdentity(creation);
+}
+
 export function assertSessionEntryCreationTarget(
   creation: CreationRecord | undefined,
   target: SessionEntryCreationTarget,
 ): void {
   assertSessionEntryCreationCurrent(creation);
+  const sourceIdentity = sessionCreationDatabaseIdentity(creation);
   const sourcePath =
     creation.source.kind === "native" ? creation.source.database.path : creation.source.path;
-  const sourceIdentity =
-    creation.source.kind === "native"
-      ? findOpenClawAgentDatabaseIdentity(creation.source.database)?.identity
-      : creation.source.databaseIdentity;
   const matchesDatabaseIdentity =
     typeof sourceIdentity === "string" &&
     target.databaseIdentity ===

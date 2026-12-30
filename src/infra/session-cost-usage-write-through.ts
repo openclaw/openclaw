@@ -1,10 +1,14 @@
 import type { SQLInputValue } from "node:sqlite";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalString,
+  readNonBlankString,
+} from "@openclaw/normalization-core/string-coerce";
 import type { RawBuilder } from "kysely";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor.sqlite-session-row.js";
+import { readInheritedThrough } from "../config/sessions/transcript-header.js";
 import { readTranscriptPayload } from "../config/sessions/transcript-payload-read.js";
 import { isCanonicalSessionTranscriptEntry } from "../config/sessions/transcript-tree.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -33,6 +37,8 @@ import { usageEntryTotals } from "./session-cost-usage-rollup-scan.js";
 import {
   appendSessionUsageRollupContribution,
   createSessionUsageRollupData,
+  type SessionUsageRollupContribution,
+  type SessionUsageRollupData,
 } from "./session-cost-usage-rollup.js";
 import {
   MESSAGE_COLUMNS,
@@ -78,11 +84,12 @@ function writeThroughReady(db: EngineConnection): boolean {
 export type TranscriptUsageCursor = {
   sourceId?: number | null;
   lastUserTimestamp?: number;
+  copiedThrough?: Set<string>;
 };
 
 type TranscriptUsageScope = { agentId: string; sessionId: string; storePath: string };
 
-const UNPRICED_ROWS_FINGERPRINT = "";
+export const UNPRICED_ROWS_FINGERPRINT = "";
 
 const TAIL_REPAIR_PAGE_EVENTS = 64;
 
@@ -410,6 +417,53 @@ function addSessionUsageRows(db: EngineConnection, sourceId: number, rows: Sessi
   }
 }
 
+function sessionUsageRowsFromRollup(rollup: SessionUsageRollupData): SessionUsageRows {
+  const month = sessionUsageRowsFromMonth({
+    buckets: Object.fromEntries(
+      Object.values(rollup.buckets).map((bucket) => {
+        const quartered = quarterUsageBucket(bucket);
+        return [String(quartered.timestampMs), quartered];
+      }),
+    ),
+  });
+  const untimestamped = sessionUsageRowsFromUntimestamped(rollup.untimestamped);
+  return {
+    quarters: [...untimestamped.quarters, ...month.quarters],
+    models: [...untimestamped.models, ...month.models],
+    tools: [...untimestamped.tools, ...month.tools],
+  };
+}
+
+function keepCostColumns<Column extends string>(
+  rows: Array<Record<NoInfer<Column>, number>>,
+  columns: readonly Column[],
+): void {
+  for (const row of rows) {
+    for (const column of columns) {
+      if (column === "missing_cost_entries") {
+        row[column] -= 1;
+      } else if (!column.endsWith("_cost")) {
+        row[column] = 0;
+      }
+    }
+  }
+}
+
+export function priceCountedUsageInTransaction(
+  db: EngineConnection,
+  sourceId: number,
+  costs: readonly SessionUsageRollupContribution[],
+): void {
+  for (const cost of costs) {
+    const rollup = createSessionUsageRollupData();
+    appendSessionUsageRollupContribution(rollup, cost);
+    const { quarters, models } = sessionUsageRowsFromRollup(rollup);
+    keepCostColumns(quarters, SUM_COLUMNS);
+    keepCostColumns(models, [...TOTAL_COLUMNS, "calls"]);
+    addSessionUsageRows(db, sourceId, { quarters, models, tools: [] });
+  }
+}
+
 function readPreviousUserTimestamp(
   db: EngineConnection,
   sessionId: string,
@@ -535,8 +589,19 @@ function addTranscriptEventUsage(
 ): void {
   const queries = usageWriteQueries(db);
   const record = isRecord(event) ? event : undefined;
+  if (record?.type === "session") {
+    const through = readInheritedThrough(record);
+    cursor.copiedThrough = through.length > 0 ? new Set(through) : undefined;
+  }
+  const copied = Boolean(cursor.copiedThrough?.size);
+  if (copied) {
+    const id = readNonBlankString(record?.id);
+    if (id) {
+      cursor.copiedThrough?.delete(id);
+    }
+  }
   const entry =
-    record && isCanonicalSessionTranscriptEntry(record) && !record.supersedesEntryId
+    record && !copied && isCanonicalSessionTranscriptEntry(record) && !record.supersedesEntryId
       ? parseUsageCostTranscriptRecord(record)
       : null;
   if (entry) {
@@ -571,20 +636,7 @@ function addTranscriptEventUsage(
     if (entry.role === "user" && timestamp !== undefined) {
       cursor.lastUserTimestamp = timestamp;
     }
-    const month = sessionUsageRowsFromMonth({
-      buckets: Object.fromEntries(
-        Object.values(rollup.buckets).map((bucket) => {
-          const quartered = quarterUsageBucket(bucket);
-          return [String(quartered.timestampMs), quartered];
-        }),
-      ),
-    });
-    const untimestamped = sessionUsageRowsFromUntimestamped(rollup.untimestamped);
-    addSessionUsageRows(db, sourceId, {
-      quarters: [...untimestamped.quarters, ...month.quarters],
-      models: [...untimestamped.models, ...month.models],
-      tools: [...untimestamped.tools, ...month.tools],
-    });
+    addSessionUsageRows(db, sourceId, sessionUsageRowsFromRollup(rollup));
   }
   if (queries.applied({ sourceId, seq, previous }).numAffectedRows !== 1n) {
     throw new Error(`usage source ${sourceId} no longer ends at seq ${previous}`);

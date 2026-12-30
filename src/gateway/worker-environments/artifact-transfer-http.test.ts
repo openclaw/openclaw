@@ -6,7 +6,7 @@ import { Socket } from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createGatewayAuthRateLimiter, type AuthRateLimiter } from "../auth-rate-limit.js";
 import {
@@ -218,22 +218,20 @@ describe("artifact transfer response settlement", () => {
       { maxAttempts: 1, exemptLoopback: false, pruneIntervalMs: 0 },
       { scheduler: createTestGatewayScheduler() },
     );
-    const closing = createDeferredCore();
-    const release = createDeferredCore();
+    const closingGate = createEnteredGate();
     interceptFile(service, 1, (_stream, _authorization, file) => {
       const close = file.handle.close.bind(file.handle);
       vi.spyOn(file.handle, "close").mockImplementationOnce(async () => {
-        closing.resolve();
-        await release.promise;
+        await closingGate.hold();
         await close();
       });
     });
     const interrupted = serve({ writeError: new Error("synthetic connection reset") });
     try {
-      await closing.promise;
+      await closingGate.entered;
       expect((await serve({ range: "bytes=4-" })).res.statusCode).toBe(503);
     } finally {
-      release.resolve();
+      closingGate.release();
       await interrupted;
     }
     expect((await interrupted).res.writableFinished).toBe(false);

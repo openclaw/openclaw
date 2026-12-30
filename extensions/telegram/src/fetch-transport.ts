@@ -276,6 +276,28 @@ export function shouldRetryTelegramTransportFallback(err: unknown): boolean {
   );
 }
 
+const DOWNLOAD_CONNECTION_RESET_CODES = ["ECONNRESET", "EPIPE", "ECONNREFUSED", "UND_ERR_SOCKET"];
+const DOWNLOAD_TIMEOUT_OR_ABORT_CODES = [
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_ABORTED",
+  "ABORT_ERR",
+];
+
+/** True when a file download died on a reset socket rather than a timeout or abort. */
+export function isTelegramDownloadConnectionReset(err: unknown): boolean {
+  if (findTelegramRequestAuthorityError(err)) {
+    return false;
+  }
+  const codes = collectErrorCodes(err);
+  return (
+    DOWNLOAD_CONNECTION_RESET_CODES.some((code) => codes.has(code)) &&
+    !DOWNLOAD_TIMEOUT_OR_ABORT_CODES.some((code) => codes.has(code))
+  );
+}
+
 const UNDICI_PROXY_TUNNEL_REJECTED_RE = /^Proxy response \((\d{3})\) !== 200 when HTTP Tunneling$/;
 const UNDICI_PROXY_CONNECTION_ERROR_CODE = "UND_ERR_PRX_CONN";
 
@@ -530,9 +552,15 @@ export function createTelegramTransport(
     }
     const method = extractTelegramApiMethod(input);
     const freshConnection = method === "sendmessage" || method === "sendrichmessage";
+    // getFile is read-only, so a reset is safe to replay on the next route; sends are not.
+    // A reset says little about the route, so that traversal stays in this request and
+    // leaves the sticky route alone: a promotion could strand later requests on a dead path.
+    const isGetFileReset = (error: unknown) =>
+      method === "getfile" && isTelegramDownloadConnectionReset(error);
+    let resetFallback = false;
     const shouldRetryRequest = (error: unknown) =>
       !closed &&
-      shouldRetryTelegramTransportFallback(error) &&
+      (shouldRetryTelegramTransportFallback(error) || isGetFileReset(error)) &&
       (!freshConnection || isSafeToRetrySendError(error));
     const requestFetch = bindTelegramTransportAuthority(
       sourceFetch,
@@ -603,7 +631,7 @@ export function createTelegramTransport(
         transportAttempts[attemptIndex],
         "transport attempt loop index",
       );
-      if (attemptIndex > startIndex) {
+      if (attemptIndex > startIndex && !resetFallback) {
         promoteStickyAttempt(attemptIndex, err);
       }
       const cooldownError = getAttemptCooldownError(attemptIndex);
@@ -663,6 +691,7 @@ export function createTelegramTransport(
         if (!shouldRetryRequest(err)) {
           throw err;
         }
+        resetFallback ||= isGetFileReset(err);
       }
     }
 

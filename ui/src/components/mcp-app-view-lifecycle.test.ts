@@ -79,6 +79,43 @@ it.each(["user", "generation", "access", "binding"] as const)(
   },
 );
 
+it.each([
+  ["navigation", "navigated away"],
+  ["overload", "overloaded"],
+])("retires an embedded App on relay %s", async (reason, expected) => {
+  const { view, frame, request, bridge, transport } = await mountBridge("view-inner-navigation");
+  bridge.teardownResource.mockReturnValueOnce(deferred<Record<string, never>>().promise);
+  const response = deferred<{ state: null }>();
+  request.mockReturnValueOnce(response.promise);
+  const pending = bridge.updateModelContextHandler!({
+    structuredContent: { draft: "pending" },
+  }).catch((error: unknown) => error);
+  const call = request.mock.calls.find(([method]) => method === "mcp.app.updateModelContext");
+  const signal = call?.[2]?.signal;
+  expect(signal?.aborted).toBe(false);
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      source: frame.contentWindow,
+      origin: new URL(frame.src).origin,
+      data: { method: "ui/notifications/sandbox-inner-navigated", params: { reason } },
+    }),
+  );
+  // No timer advances or microtask turns before these assertions.
+  expect(signal?.aborted).toBe(true);
+  expect(bridge.teardownResource).not.toHaveBeenCalled();
+  expect(transport.close).toHaveBeenCalledOnce();
+  response.resolve({ state: null });
+  expect(await pending).toMatchObject({ name: "AbortError" });
+  await waitForSolid(() => {
+    expect(frame.isConnected).toBe(false);
+    expect(view.querySelector(".error")?.textContent).toContain(expected);
+  });
+  expect(viewCalls(request)).toHaveLength(1);
+  const retry = view.querySelector<HTMLButtonElement>(".error button");
+  retry?.click();
+  await waitForSolid(() => expect(viewCalls(request)).toHaveLength(2));
+});
+
 it("keeps one pending setup and retires it on reconnect, teardown, and rebinding", async () => {
   const response = deferred<unknown>();
   const request = createGatewayRequestMock(() => response.promise);

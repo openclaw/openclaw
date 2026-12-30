@@ -8,14 +8,15 @@ import {
   createLivePreviewLifecycle,
   resolveChannelProgressDraftMaxLineChars,
   resolveChannelStreamingPreviewToolProgress,
-  resolveChannelStreamingSuppressDefaultToolProgressMessages,
   type ChannelProgressDraftCompositorSnapshot,
   type ChannelProgressDraftLine,
   type LivePreviewDeliveryResult,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import type {
   GetReplyOptions,
   ReplyDispatchKind,
+  ReplyDispatchRuntimeInfo,
   ReplyPayload,
 } from "openclaw/plugin-sdk/reply-runtime";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
@@ -44,6 +45,7 @@ import {
   isSlackProgressTitleText,
   resolveNativeProgressNarration,
 } from "./dispatch-progress-render.js";
+import { createSlackRetainedProgress } from "./dispatch-progress-retained.js";
 import { createSlackNativeStreamOrder } from "./dispatch-progress-stream-order.js";
 import { createSlackNativeProgressStream } from "./dispatch-progress-stream.js";
 import type { SlackDispatchSetup } from "./dispatch-setup.js";
@@ -70,13 +72,12 @@ export function createSlackProgressRuntime(runtimeParams: {
     quietProgress,
     shouldUseDraftStream,
     useStreaming,
-    previewStreamingEnabled,
   } = setup;
   const { account, ctx, message, slackMessageMetadata } = prepared;
   const isProgressMode = slackStreaming.mode === "progress";
   const useNativeProgressStreaming = useStreaming && isProgressMode;
-  const createDraft = shouldUseDraftStream || useNativeProgressStreaming;
-  const draftStream = createDraft
+  const progressDraftActive = shouldUseDraftStream || useNativeProgressStreaming;
+  const draftStream = progressDraftActive
     ? createSlackDraftStream({
         target: prepared.replyTarget,
         cfg,
@@ -103,22 +104,13 @@ export function createSlackProgressRuntime(runtimeParams: {
         warn: logVerbose,
       })
     : undefined;
-  const progressDraftActive = Boolean(draftStream);
   const previewToolProgressEnabled =
     progressDraftActive &&
     resolveChannelStreamingPreviewToolProgress(
       account.config,
-      slackStreaming.mode !== "progress",
+      !isProgressMode,
       slackStreaming.mode,
     );
-  const suppressDefaultToolProgressMessages =
-    quietProgress ||
-    resolveChannelStreamingSuppressDefaultToolProgressMessages(account.config, {
-      draftStreamActive: progressDraftActive,
-      mode: slackStreaming.mode,
-      previewToolProgressEnabled,
-      previewStreamingEnabled,
-    });
   let appendState = { rendered: "", source: "" };
   let cardPostRequested = false;
   let nativeProgressTerminalStatus: "complete" | "error" | "waiting" | "silent" = "silent";
@@ -213,10 +205,11 @@ export function createSlackProgressRuntime(runtimeParams: {
       : { elapsedMs: Date.now() - thinkingSince };
   };
   const progressSeed = `${account.accountId}:${message.channel}`;
-  const preambleOnlyProgress =
-    isProgressMode && slackProgressStyle === "compact" && !previewToolProgressEnabled;
+  const compactProgress = isProgressMode && slackProgressStyle === "compact";
+  const preambleOnlyProgress = compactProgress && !previewToolProgressEnabled;
   const useDraftProgressCard =
     shouldUseDraftStream && isProgressMode && slackProgressStyle === "card";
+  const useProgressCard = useDraftProgressCard || useNativeProgressStreaming;
   const explicitProgressTitle = resolveExplicitSlackProgressTitle(account.config);
   const commentaryRows = useNativeProgressStreaming && !previewToolProgressEnabled;
   const reasoningCards = createSlackReasoningCardsRuntime({
@@ -256,14 +249,14 @@ export function createSlackProgressRuntime(runtimeParams: {
       return;
     }
     const chunks = buildNativeProgressCompletionChunks(nativeProgressTerminalStatus);
+    if (!chunks?.length) {
+      return;
+    }
     const narrationUpdate = nativeStream.resolveNarrationUpdate(
       resolveNativeProgressNarration(progressDraft.getSnapshot(), {
         commentaryRows: !previewToolProgressEnabled,
       }),
     );
-    if (!chunks?.length && !narrationUpdate.delta) {
-      return;
-    }
     try {
       delivery.streamLedger.record({ chunks });
       await appendSlackStream({ session, chunks });
@@ -339,14 +332,9 @@ export function createSlackProgressRuntime(runtimeParams: {
     );
   };
 
-  const drainNativeProgressBeforeCloseNow = async () => {
-    if (useStreamRollover) {
-      await nativeStream.drainBeforeClose();
-    }
-  };
   const drainNativeProgressBeforeClose = async () => {
-    if (useStreamRollover && !nativeStream.completionSent) {
-      await withNativeStreamOrder(drainNativeProgressBeforeCloseNow);
+    if (useNativeProgressStreaming && !nativeStream.completionSent) {
+      await withNativeStreamOrder(() => nativeStream.drainBeforeClose());
     }
   };
 
@@ -359,7 +347,7 @@ export function createSlackProgressRuntime(runtimeParams: {
       return false;
     }
     const { sent } = await nativeStream.send();
-    if (delivery.streamSession && useStreamRollover && !livenessTick) {
+    if (delivery.streamSession && !nativeUpdatesStopped && !livenessTick) {
       livenessTick = setInterval(() => {
         const session = delivery.streamSession;
         if (session && !session.stopped && !nativeStreamOrder.inTask) {
@@ -413,7 +401,7 @@ export function createSlackProgressRuntime(runtimeParams: {
         streamText: narrationUpdate.delta,
         appendSeparator: false,
         taskDisplayMode: "plan",
-        ...(useStreamRollover ? { onMessageTooLong: nativeStream.retryNarrationOnNewMessage } : {}),
+        onMessageTooLong: nativeStream.retryNarrationOnNewMessage,
       });
       if (result.visibleReplySent && !delivery.streamFailed) {
         nativeStream.commitNarration(narrationUpdate.next);
@@ -431,6 +419,12 @@ export function createSlackProgressRuntime(runtimeParams: {
     commentaryNotes = [];
   };
 
+  const clearDraft = async () => {
+    cardPostRequested = false;
+    await draftStream?.clear();
+    draftStream?.forceNewMessage();
+  };
+
   const progressDraft = createChannelProgressDraftCompositor({
     preparedItems: true,
     entry: reasoningCards.compositorEntry,
@@ -440,16 +434,16 @@ export function createSlackProgressRuntime(runtimeParams: {
     formatLine: formatSlackProgressDraftLine,
     reasoningLinePrefix: "🧠 ",
     reasoningGate: !preambleOnlyProgress,
-    updateOnLineChange: useNativeProgressStreaming || useDraftProgressCard || preambleOnlyProgress,
-    update: async (previewText, options) => {
+    updateOnLineChange: useProgressCard || preambleOnlyProgress,
+    update: async (previewText, { snapshot, flush }) => {
       if (useNativeProgressStreaming && !delivery.streamFailed) {
         const priorSnapshot = nativeStream.snapshot;
         const priorNarration = nativeStream.narrationRenderedText;
         nativeUpdates.update(true);
-        if (useStreamRollover && nativeStreamOrder.inTask) {
+        if (nativeStreamOrder.inTask) {
           return false;
         }
-        if (options?.flush) {
+        if (flush) {
           await nativeStreamOrder.trackFlush(() => nativeUpdates.flush());
         } else {
           await nativeUpdates.waitForInFlight();
@@ -464,54 +458,35 @@ export function createSlackProgressRuntime(runtimeParams: {
       if (!draftStream || delivery.streamSession?.stoppedBySlack) {
         return false;
       }
-      const snapshot = options.snapshot;
       const latestLine = snapshot.lines.at(-1);
       if (preambleOnlyProgress && typeof latestLine === "object" && latestLine.complete === false) {
         return false;
       }
-      const cardBlocks =
-        useDraftProgressCard || useNativeProgressStreaming
-          ? progressCard.resolvePresentation(snapshot, "working")
-          : undefined;
+      const cardBlocks = useProgressCard
+        ? progressCard.resolvePresentation(snapshot, "working")
+        : undefined;
       if (cardBlocks?.length === 0) {
         if (cardPostRequested || draftStream.messageId()) {
-          cardPostRequested = false;
-          await draftStream.clear();
-          draftStream.forceNewMessage();
+          await clearDraft();
         }
         return false;
       }
-      draftStream.update(
-        preambleOnlyProgress
-          ? {
-              text: previewText,
-              escapeMentions: true,
-              allowNewMessage: typeof latestLine !== "object" || latestLine.complete !== false,
-              ...(snapshot.preparedBlocks
-                ? { blocks: buildSlackProgressTextBlocks(snapshot.preparedBlocks) }
-                : {}),
-            }
-          : cardBlocks
-            ? {
-                text: progressCard.resolveCardText(cardBlocks),
-                blocks: cardBlocks,
-              }
-            : snapshot.preparedBlocks || (isProgressMode && slackProgressStyle === "compact")
-              ? {
-                  text: previewText,
-                  ...(isProgressMode && slackProgressStyle === "compact"
-                    ? { escapeMentions: true as const }
-                    : {}),
-                  ...(snapshot.preparedBlocks
-                    ? { blocks: buildSlackProgressTextBlocks(snapshot.preparedBlocks) }
-                    : {}),
-                }
-              : previewText,
-      );
       if (cardBlocks) {
+        draftStream.update({ text: progressCard.resolveCardText(cardBlocks), blocks: cardBlocks });
         cardPostRequested = true;
+      } else if (compactProgress || snapshot.preparedBlocks) {
+        draftStream.update({
+          text: previewText,
+          ...(compactProgress ? { escapeMentions: true as const } : {}),
+          ...(preambleOnlyProgress ? { allowNewMessage: true } : {}),
+          ...(snapshot.preparedBlocks
+            ? { blocks: buildSlackProgressTextBlocks(snapshot.preparedBlocks) }
+            : {}),
+        });
+      } else {
+        draftStream.update(previewText);
       }
-      if (options?.flush) {
+      if (flush) {
         await draftStream.flush();
       }
       return Boolean(draftStream.messageId() && draftStream.channelId());
@@ -521,9 +496,7 @@ export function createSlackProgressRuntime(runtimeParams: {
         nativeUpdates.update(true);
         await nativeUpdates.flush();
       } else {
-        cardPostRequested = false;
-        await draftStream?.clear();
-        draftStream?.forceNewMessage();
+        await clearDraft();
       }
     },
   });
@@ -551,7 +524,7 @@ export function createSlackProgressRuntime(runtimeParams: {
         : undefined,
     cleanupUndelivered: true,
     onFinalStarted: () => {
-      if (!useStreamRollover) {
+      if (!useNativeProgressStreaming) {
         progressDraft.markFinalReplyStarted();
       }
     },
@@ -587,16 +560,18 @@ export function createSlackProgressRuntime(runtimeParams: {
     }
     if (canFinishInStream) {
       await nativeStream.prepareForAnswer(payload);
-      progressDraft.markFinalReplyStarted();
+    } else {
+      await nativeStream.drainBeforeClose();
+    }
+    progressDraft.markFinalReplyStarted();
+    if (canFinishInStream) {
       await appendNativeProgressCompletion();
       return await delivery.deliverWithStreaming({
         payload,
         kind,
-        ...(useStreamRollover ? { onMessageTooLong: nativeStream.retryAnswerOnNewMessage } : {}),
+        onMessageTooLong: nativeStream.retryAnswerOnNewMessage,
       });
     }
-    await drainNativeProgressBeforeCloseNow();
-    progressDraft.markFinalReplyStarted();
     const result = await delivery.deliverNormally({
       payload,
       kind,
@@ -625,43 +600,119 @@ export function createSlackProgressRuntime(runtimeParams: {
     delivery.streamFailed = false;
   };
 
+  const adoptProgressDraft = async (
+    payload: ReplyPayload,
+    info: Pick<
+      ReplyDispatchRuntimeInfo,
+      "kind" | "adoptProgressDraft" | "onPlatformSendDispatch" | "assertPlatformSendAuthorized"
+    >,
+  ): Promise<boolean> => {
+    const adopt = info.adoptProgressDraft;
+    if (
+      !adopt ||
+      !draftStream ||
+      !isProgressMode ||
+      info.kind !== "final" ||
+      payload.isError ||
+      payload.interactive !== undefined ||
+      payload.presentation !== undefined ||
+      payload.channelData !== undefined ||
+      resolveSendableOutboundReplyParts(payload).hasMedia
+    ) {
+      return false;
+    }
+    await info.onPlatformSendDispatch?.();
+    info.assertPlatformSendAuthorized?.();
+    await progressDraft.start();
+    const native = useNativeProgressStreaming && !delivery.streamFailed;
+    if (native) {
+      await nativeUpdates.flush();
+      await cancelNativeUpdates();
+      await drainNativeProgressBeforeClose();
+    } else {
+      await draftStream.flush();
+    }
+    const session = native ? delivery.streamSession : null;
+    const nativeMessageId = session?.streamer.ts;
+    if (native && (!session?.delivered || !nativeMessageId || session.stoppedBySlack)) {
+      return false;
+    }
+    info.assertPlatformSendAuthorized?.();
+    const retained = draftStream.retainMessage(
+      nativeMessageId ? { channelId: message.channel, messageId: nativeMessageId } : undefined,
+    );
+    if (!retained) {
+      return false;
+    }
+    if (session) {
+      const { landed } = await delivery.finishStream(
+        buildNativeProgressCompletionChunks("waiting"),
+        true,
+      );
+      if (!session.stoppedBySlack) {
+        progressDraft.cancel();
+        nativeStream.completionSent = true;
+        delivery.usedReplyThreadTs ??= session.threadTs;
+        delivery.streamSession = null;
+        delivery.nativeProgressStreamStartPromise = null;
+      }
+      if (!landed) {
+        retained.release();
+        return false;
+      }
+    }
+    const retainedDraft = createSlackRetainedProgress({
+      entry: account.config,
+      seed: progressSeed,
+      compact: compactProgress && !native,
+      card: progressCard,
+      message: retained,
+      initialSnapshot: withCommentaryNotes(progressDraft.getSnapshot()),
+    });
+    if (!adopt(retainedDraft)) {
+      try {
+        await retained.remove();
+      } catch (error) {
+        logVerbose(`slack: declined progress cleanup failed (${formatSlackError(error)})`);
+      } finally {
+        retained.release();
+      }
+      return false;
+    }
+    progressDraft.cancel();
+    delivery.observedReplyDelivery = true;
+    return true;
+  };
+
   const pushPlanProgress = async (
     steps?: AgentPlanStep[],
     explanation?: string,
     explanationFormat?: "plain",
   ) => {
-    if (isProgressMode && slackProgressStyle === "compact") {
+    if (compactProgress) {
       return false;
     }
     return await progressDraft.pushPlanProgress(steps, { explanation, explanationFormat });
   };
 
   const updateDraftFromPartial = (text?: string) => {
+    if (isProgressMode) {
+      return false;
+    }
     const trimmed = text && sanitizeAssistantVisibleText(text).trimEnd();
     if (!trimmed) {
       return false;
     }
-
-    if (slackStreaming.mode === "block") {
-      progressDraft.resetActivity({ suppressed: true });
-      const next = applyAppendOnlyStreamUpdate({
-        incoming: trimmed,
-        ...appendState,
-      });
-      appendState = next;
-      if (!next.changed) {
-        return false;
-      }
-      draftStream?.update(next.rendered);
-      return false;
-    }
-
-    if (isProgressMode) {
-      return false;
-    }
-
     progressDraft.resetActivity({ suppressed: true });
-    draftStream?.update(trimmed);
+    if (slackStreaming.mode === "block") {
+      const next = applyAppendOnlyStreamUpdate({ incoming: trimmed, ...appendState });
+      appendState = next;
+      if (next.changed) {
+        draftStream?.update(next.rendered);
+      }
+    } else {
+      draftStream?.update(trimmed);
+    }
     return false;
   };
   const pushReasoningProgress = async (payload?: {
@@ -686,10 +737,10 @@ export function createSlackProgressRuntime(runtimeParams: {
   };
   const beginNewProgressTurn = async (options?: { force?: boolean }) => {
     if (useNativeProgressStreaming) {
-      if (!nativeUpdatesStopped && options?.force !== true) {
-        return false;
-      }
       if (options?.force !== true) {
+        if (!nativeUpdatesStopped) {
+          return false;
+        }
         await nativeFinalDelivery;
       }
       await cancelNativeUpdates();
@@ -717,66 +768,64 @@ export function createSlackProgressRuntime(runtimeParams: {
     delivery.resetDeliveryTracker();
     return true;
   };
-  const onDraftBoundary =
-    !shouldUseDraftStream && !useNativeProgressStreaming
-      ? undefined
-      : async () => {
-          if (isProgressMode) {
-            await beginNewProgressTurn();
-            progressDraft.beginAssistantMessage();
-            return;
-          }
+  const onDraftBoundary = draftStream
+    ? async () => {
+        if (isProgressMode) {
+          await beginNewProgressTurn();
+        } else {
           resetDraftDeliveryState();
-          progressDraft.beginAssistantMessage();
-        };
+        }
+        progressDraft.beginAssistantMessage();
+      }
+    : undefined;
 
-  const onQueuedFollowupAdmitted =
-    !shouldUseDraftStream && !useNativeProgressStreaming
-      ? undefined
-      : async () => {
-          await draftStream?.flush();
-          if (isProgressMode) {
-            await beginNewProgressTurn({ force: true });
-          } else {
-            await previewLifecycle.cleanup();
-            previewLifecycle.reset();
-            draftStream?.forceNewMessage();
-          }
-          delivery.resetDeliveryTracker();
-          resetDraftDeliveryState();
-          progressDraft.reset();
-        };
-  const onQueuedFollowupSettled: GetReplyOptions["onQueuedFollowupSettled"] =
-    !draftStream && !useNativeProgressStreaming
-      ? undefined
-      : async (outcome, delivered) => {
-          if (useNativeProgressStreaming) {
-            progressDraft.markFinalReplyStarted();
-            await cancelNativeUpdates();
-            await drainNativeProgressBeforeClose();
-            await finishNativeProgressTurn(terminalChunks(outcome, delivered));
-            return;
-          }
-          if (!useDraftProgressCard) {
-            progressDraft.markFinalReplyStarted();
-            await draftStream?.stop();
-            await previewLifecycle.cleanup();
-            return;
-          }
+  const onQueuedFollowupAdmitted = draftStream
+    ? async () => {
+        await draftStream.flush();
+        if (isProgressMode) {
+          await beginNewProgressTurn({ force: true });
+          return;
+        }
+        await previewLifecycle.cleanup();
+        previewLifecycle.reset();
+        draftStream.forceNewMessage();
+        delivery.resetDeliveryTracker();
+        resetDraftDeliveryState();
+        progressDraft.reset();
+      }
+    : undefined;
+  const onQueuedFollowupSettled: GetReplyOptions["onQueuedFollowupSettled"] = draftStream
+    ? async (outcome, delivered) => {
+        if (useDraftProgressCard) {
           if (!progressCard.hasTerminalized) {
-            await draftStream?.clear();
+            await draftStream.clear();
           }
           await dropDetachedProgressCards();
-        };
+          return;
+        }
+        progressDraft.markFinalReplyStarted();
+        if (useNativeProgressStreaming) {
+          await cancelNativeUpdates();
+          await drainNativeProgressBeforeClose();
+          await finishNativeProgressTurn(terminalChunks(outcome, delivered));
+        } else {
+          await draftStream.stop();
+          await previewLifecycle.cleanup();
+        }
+      }
+    : undefined;
 
   return {
+    adoptProgressDraft,
     draftStream,
     previewLifecycle,
     useDraftProgressCard,
     useNativeProgressStreaming,
     progressDraftActive,
+    canRenderPlanProgress: progressDraftActive && !compactProgress,
     preambleOnlyProgress,
-    suppressDefaultToolProgressMessages,
+    suppressDefaultToolProgressMessages:
+      quietProgress || progressDraft.suppressDefaultToolProgressMessages,
     progressDraft,
     progressWorkCounter,
     commentaryProgressEnabled,

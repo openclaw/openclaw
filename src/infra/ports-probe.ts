@@ -129,19 +129,20 @@ async function probePortOnHost(
 
 export async function probePortUsage(
   port: number,
-  probeHosts: readonly string[] = PORT_PROBE_HOSTS,
+  probeHosts: readonly string[] | { requiredHosts: readonly string[] } = PORT_PROBE_HOSTS,
   signal?: AbortSignal,
   deadlineMs?: number,
 ): Promise<PortUsageStatus> {
   signal?.throwIfAborted();
   let sawUnknown = false;
-  for (const host of probeHosts) {
+  const required = "requiredHosts" in probeHosts;
+  for (const host of required ? probeHosts.requiredHosts : probeHosts) {
     const result = await probePortOnHost(port, host, signal, deadlineMs);
     signal?.throwIfAborted();
     if (result === "busy") {
       return "busy";
     }
-    if (result === "unknown") {
+    if (result === "unknown" || (required && result === "skip")) {
       sawUnknown = true;
     }
   }

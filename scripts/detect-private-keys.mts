@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// Flags committed private-key material from tracked files only. Dependency-free
-// by design: the CI security-fast job runs it before any install and after
-// checkout credentials are dropped, so it needs no network and executes no
-// third-party hook code. Marker set mirrors pre-commit-hooks v6.0.0
-// detect_private_key.py (byte substrings, not regexes) so local prek runs and
-// CI agree on what counts as a key. Self-contained by contract: pull-request
-// CI extracts the base-ref copy with `git show` and runs it from outside the
-// candidate tree, so a relative import here would break that trusted path.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,10 +6,6 @@ import { fileURLToPath } from "node:url";
 
 const TOOL_NAME = "detect-private-keys";
 
-// Assembled at load time so this file never contains a literal marker: any
-// byte-substring scanner (this one, or the upstream hook that scans PRs) would
-// otherwise flag its own table, and a path carve-out for the scanner would
-// then be needed in every scanner config.
 const KEY = "PRIVATE KEY";
 export const PRIVATE_KEY_MARKERS: readonly string[] = [
   `BEGIN RSA ${KEY}`,
@@ -32,9 +20,6 @@ export const PRIVATE_KEY_MARKERS: readonly string[] = [
   ["BEGIN OpenVPN Static key V", "1"].join(""),
 ];
 
-// Colocated test fixtures and the iOS Fastfile's marker-bearing string. The
-// list lives here, not in a config the scanner reads, so CI can run a
-// base-ref copy of this file and get the base-ref policy with it.
 export const PRIVATE_KEY_SCAN_EXCLUDE = /(^|\/)(apps\/ios\/fastlane\/Fastfile$|.*\.test\.ts$)/;
 
 const REGULAR_FILE_MODES = new Set(["100644", "100755"]);
@@ -43,9 +28,6 @@ export function findPrivateKeyMarker(content: Buffer): string | undefined {
   return PRIVATE_KEY_MARKERS.find((marker) => content.includes(marker));
 }
 
-// Regular tracked files only: symlinks would double-scan or dangle, gitlinks
-// are directories. Matches pre-commit's `types: [text]` scope closely enough
-// that the current tree passes without a binary sniffer.
 export function listTrackedRegularFiles(cwd: string): string[] {
   const result = spawnSync("git", ["ls-files", "-z", "--stage"], {
     cwd,
@@ -93,8 +75,6 @@ export function scanFilesForPrivateKeys(
 
 function main(argv: readonly string[]): number {
   const cwd = process.cwd();
-  // Explicit paths come from pre-commit's staged-file batches; no args scans
-  // every tracked regular file (CI and `--all-files`).
   const files = argv.length > 0 ? argv : listTrackedRegularFiles(cwd);
   const findings = scanFilesForPrivateKeys(files, cwd);
   if (findings.length === 0) {

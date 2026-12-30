@@ -1,11 +1,15 @@
+import { getHashes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { formatErrorMessage } from "./lib/error-format.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
+import { parseVitestExecutionArgs } from "./lib/vitest-cli.mts";
 import { resolveVitestHomeSelection } from "./lib/vitest-home-selection.mts";
+import { withVitestNativeWorkers } from "./lib/vitest-process-env.mts";
 import { spawnOwnedVitestProcess } from "./lib/vitest-process.mts";
+import { resolveTestProjectsDelegationArgs } from "./run-vitest.mts";
 import { installVitestProcessGroupCleanup } from "./vitest-process-group.mts";
 
 function readOutputDirValue(argv: string[], index: number): string {
@@ -78,8 +82,7 @@ export function buildVitestProfileCommandWithArgs({
   };
 }
 
-async function main() {
-  const parsed = parseArgs(process.argv.slice(2));
+async function main(parsed: ReturnType<typeof parseArgs>) {
   const outputDir = resolveVitestProfileDir(parsed);
   fs.mkdirSync(outputDir, { recursive: true });
 
@@ -91,17 +94,67 @@ async function main() {
 
   console.log(`[run-vitest-profile] writing ${parsed.mode} profiles to ${outputDir}`);
 
+  const vitestArgs = ["run", ...parsed.vitestArgs];
+  let delegatedArgs: string[] | null = null;
+  if (
+    !process.env.OPENCLAW_VITEST_INCLUDE_FILE?.trim() &&
+    !vitestArgs.includes("--") &&
+    parsed.vitestArgs.some((arg) => !arg.startsWith("-"))
+  ) {
+    getHashes();
+    const { parseCLI } = await import("vitest/node");
+    const execution = parseVitestExecutionArgs(vitestArgs, parseCLI);
+    if (
+      execution &&
+      execution.filter.length === 1 &&
+      execution.options.config === undefined &&
+      execution.options.root === undefined &&
+      execution.options.dir === undefined &&
+      execution.options.project === undefined &&
+      execution.options.inspect === undefined &&
+      execution.options.inspectBrk === undefined &&
+      execution.options.changed === undefined &&
+      execution.options.related === undefined &&
+      !execution.options.exclude?.length &&
+      execution.options.passWithNoTests === undefined &&
+      !execution.options.standalone &&
+      !execution.options.watch &&
+      execution.options.run !== false &&
+      !execution.filter.some((file) => /:\d/u.test(file))
+    ) {
+      delegatedArgs = resolveTestProjectsDelegationArgs(
+        ["run", ...execution.filter.map((file) => file.replaceAll("\\", "/"))],
+        process.cwd(),
+        true,
+      );
+      if (delegatedArgs) {
+        const pattern = execution.options.testNamePattern;
+        if (pattern !== undefined) {
+          delegatedArgs.push(
+            "--",
+            `--testNamePattern=${typeof pattern === "string" ? pattern : pattern.source}`,
+          );
+        }
+      }
+    }
+  }
+  if (delegatedArgs) {
+    plan.args.splice(3, 0, "--profile-projects", String(delegatedArgs.length), ...delegatedArgs);
+  }
+
   const { child, completion } = spawnOwnedVitestProcess({
     ...plan,
-    homeMode: resolveVitestHomeSelection(parsed.vitestArgs, {
-      defaultConfig: "test/vitest/vitest.unit.config.ts",
-      env: process.env,
-    }),
+    homeMode: delegatedArgs
+      ? "tooling"
+      : resolveVitestHomeSelection(parsed.vitestArgs, {
+          defaultConfig: "test/vitest/vitest.unit.config.ts",
+          env: process.env,
+        }),
     options: { env: process.env, stdio: "inherit" },
   });
   const cleanup = installVitestProcessGroupCleanup({
     child,
-    forceSignal: "SIGKILL",
+    forceSignal: delegatedArgs ? null : "SIGKILL",
     forceSignalDelayMs: 100,
   });
   const result = await completion.finally(cleanup.teardown);
@@ -121,7 +174,8 @@ const isMain =
 
 if (isMain) {
   try {
-    await main();
+    const parsed = parseArgs(process.argv.slice(2));
+    await withVitestNativeWorkers(parsed.vitestArgs, "profile", () => main(parsed));
   } catch (error) {
     console.error(formatErrorMessage(error));
     process.exitCode = 1;

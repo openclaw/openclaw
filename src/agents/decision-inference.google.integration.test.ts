@@ -16,9 +16,12 @@ afterEach(async () => {
   await harness.resetDecisionTestRuntime(undefined, closeProviderTransportDispatcherPool);
 });
 
-it("routes the selected Gemini Decision model through the registered Google plugin", async () => {
+it.each([
+  { model: "gemini-decision-1", probability: 0.81 },
+  { model: "gemini-decision-2", probability: 0.997 },
+])("routes $model through the Google plugin", async ({ model, probability }) => {
   const response = {
-    answers: { urgent: { type: "noul", noul: 0.81, confidence: 0.81 } },
+    answers: { urgent: { type: "noul", noul: probability, confidence: probability } },
     usage: {
       total_input_tokens: 21,
       input_tokens_by_modality: [{ modality: "text", tokens: 21 }],
@@ -31,7 +34,7 @@ it("routes the selected Gemini Decision model through the registered Google plug
     async ({ requests, mockFetch }) => {
       const state = await createOpenClawTestState({ applyEnv: false });
       const pluginRoot = fileURLToPath(new URL("../../extensions/google", import.meta.url));
-      const config = harness.decisionConfig(state.root, "google/gemini-decision-1", {
+      const config = harness.decisionConfig(state.root, `google/${model}`, {
         allow: ["google"],
         entries: { google: { enabled: true } },
       });
@@ -61,13 +64,14 @@ it("routes the selected Gemini Decision model through the registered Google plug
             preferBuiltPluginArtifacts: false,
             pluginSdkResolution: "src",
           });
-          await using prepared = await harness.prepareDecisionRuntime(
-            config,
-            "google",
-            "gemini-decision-1",
-          );
+          await harness.warmRegisteredDecisionProvider(registry, "google");
+          await using prepared = await harness.prepareDecisionRuntime(config, "google", model);
           expect(prepared.snapshot.modelCatalog.entries).toContainEqual(
-            expect.objectContaining({ provider: "google", id: "gemini-decision-1" }),
+            expect.objectContaining({
+              provider: "google",
+              id: model,
+              inference: expect.objectContaining({ chat: false }),
+            }),
           );
           const events = harness.trackDecisionUsage();
           const options = harness.decisionOptions({
@@ -91,8 +95,8 @@ it("routes the selected Gemini Decision model through the registered Google plug
           expect(outcome, JSON.stringify(outcome)).toMatchObject({
             status: "ok",
             result: {
-              model: "gemini-decision-1",
-              answers: { urgent: { type: "boolean", probabilityTrue: 0.81 } },
+              model,
+              answers: { urgent: { type: "boolean", probabilityTrue: probability } },
               usage: { inputTokens: 21, outputTokens: 0 },
             },
             provenance: { providerId: "google" },
@@ -100,14 +104,14 @@ it("routes the selected Gemini Decision model through the registered Google plug
           expect(requests).toHaveLength(1);
           expect(requests[0]!.headers.get("x-goog-api-key")).toBe("synthetic-gemini-key");
           expect(requests[0]!.body).toEqual({
-            model: "gemini-decision-1",
+            model,
             input: "Checkout is failing for all customers.",
             questions: {
               urgent: { type: "noul", instructions: "Does this need incident response?" },
             },
           });
           expect(events).toMatchObject([
-            { provider: "google", model: "gemini-decision-1", usage: { input: 21, output: 0 } },
+            { provider: "google", model, usage: { input: 21, output: 0 } },
           ]);
           expect(events[0]?.costUsd).toBeCloseTo((21 * 0.1) / 1_000_000, 12);
           expect(registry.decisionProviders[0]?.host.inspect(config).activeRequests).toBe(0);

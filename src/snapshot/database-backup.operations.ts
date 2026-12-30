@@ -56,6 +56,7 @@ import {
   capturePostgresSchema,
   clonePostgresSchema,
   exportPostgresBackup,
+  preparePostgresCaptureCatalog,
   restorePostgresBackup,
   discardPostgresNamespace,
 } from "./database-backup-core.worker.js";
@@ -105,7 +106,6 @@ async function inspectHeldAnchor(handle: FileHandle) {
   });
 }
 
-/** Caller retains stopped installation custody until all client/native handles settle. */
 export async function capturePostgresBackupInWorker(params: {
   sourcePath: string;
   directory: string;
@@ -114,10 +114,8 @@ export async function capturePostgresBackupInWorker(params: {
   pluginOwners?: DatabasePortPluginOwners;
   assertCurrent: () => void;
   gitIdentity?: GitBackupIdentity;
-  /** Keep an exact capture on its server; omit it for the portable SQLite export. */
   carrier?: "postgres-schema";
-  /** Doctor owns local directory retention; other captures retire through their manifest. */
-  prune?: { directoryPrefix: string; captureId: string };
+  prune?: Parameters<typeof capturePostgresSchema>[0]["prune"];
 }): Promise<PostgresExportEnvelope> {
   params.assertCurrent();
   await fs.mkdir(params.directory, { mode: 0o700 });
@@ -128,7 +126,6 @@ export async function capturePostgresBackupInWorker(params: {
     targetPath: anchorPath,
     preserveRowIds: true,
   });
-  // Identify the captured bytes; reacquiring the live anchor adds another isolated copy.
   const anchor = readBackupEngineImage(anchorPath, params.sourcePath);
   if (anchor.engine !== "postgres") {
     throw new Error("A PostgreSQL backup requires its original anchor.");
@@ -154,7 +151,6 @@ export async function capturePostgresBackupInWorker(params: {
         );
         await fs.unlink(path.join(params.directory, ".pending"));
       } catch (error) {
-        // An incomplete capture must not leave its server copy behind.
         if (manifest.schema) {
           await discardPostgresNamespace(client, manifest.schema);
         }
@@ -171,8 +167,6 @@ export async function capturePostgresBackupInWorker(params: {
   );
 }
 
-// A filtered table catalog cannot distinguish a missing relation from a view or an
-// inaccessible/missing namespace. Only a positive namespace lookup can prove absence.
 async function hasPostgresHistoryTable(client: Client, namespace: string): Promise<boolean> {
   const { rows } = await client.query<{ kind: string | null }>(
     `SELECT h.relkind AS kind
@@ -221,7 +215,6 @@ async function inspectRollbackHistory(
   await assertDatabasePortNamespaceOwner(client, source);
   const present = await hasPostgresHistoryTable(client, source);
   const live = await readPostgresStoreMetadata(client, expectedSource);
-  // The live version may be newer than the capture: rolling it back is the point.
   if (live.store !== "state" || live.store !== manifest.source.owner) {
     throw new Error("PostgreSQL update rollback requires its original state store.");
   }
@@ -233,7 +226,6 @@ async function inspectRollbackHistory(
   if (!historySchema || !table) {
     throw new Error("PostgreSQL rollback cannot preserve the current update history contract.");
   }
-  // Read the named object in the carrier itself; a table-only manifest cannot name a view.
   const captured = manifest.schema
     ? await hasPostgresHistoryTable(client, manifest.schema)
     : hasPortableHistoryTable(directory);
@@ -252,14 +244,12 @@ async function inspectRollbackHistory(
       catalog.filter((fact) => fact.table === table.name),
       historySchema.expectedCatalog.filter((fact) => fact.table === table.name),
     );
-    // Use the actual column grants; catalog visibility alone does not establish SELECT access.
     await client.query("SET row_security = off");
     await client.query(`SELECT ${columns} FROM ${quote(source)}.update_runs LIMIT 0`);
   }
   return { source, catalog, columns, present };
 }
 
-/** Build a new namespace and anchor; the caller alone publishes the anchor. Never drop the old namespace. */
 export async function preparePostgresRestoreInWorker(params: {
   directory: string;
   anchorPath: string;
@@ -277,14 +267,15 @@ export async function preparePostgresRestoreInWorker(params: {
     params.expectedSource,
   );
   return await withDatabasePortConnection(params.config, async (client) => {
+    if (manifest.schema) {
+      await preparePostgresCaptureCatalog(client);
+    }
     const { loadDatabasePortDescriptor } =
       await import("../infra/database-engine/port-provider-descriptor.js");
     const descriptor = await loadDatabasePortDescriptor(manifest.source.owner, params.config, {
       version: manifest.source.schemaVersion,
       pluginOwners: params.pluginOwners,
     });
-    // Under the caller's stopped-installation custody, validate the live/captured pair before
-    // creating a private namespace or anchor. Ordinary backup restores do not consult live state.
     const history = params.preserveUpdateHistory
       ? await inspectRollbackHistory(
           client,
@@ -407,7 +398,6 @@ export async function preparePostgresRestoreInWorker(params: {
           throw error;
         }
       }
-      // Owner admission can change anchor journal mode; bind the final bytes for publication.
       const { sha256, size: sizeBytes } = await captureDatabaseArtifact(params.anchorPath);
       return { namespace, sha256, sizeBytes };
     } catch (error) {
@@ -425,7 +415,6 @@ function requirePostgresUpgradeAnchor(sourcePath: string) {
   return anchor;
 }
 
-/** Read the physical version without opening a writable family connection. */
 export async function inspectPostgresUpgrade(
   anchor: Extract<BackupEngine, { engine: "postgres" }>,
   config: OpenClawConfig,
@@ -467,7 +456,6 @@ export async function inspectPostgresUpgrade(
   });
 }
 
-/** Check every source before the first private namespace is allocated. */
 export async function preflightPostgresUpgradeInWorker(params: {
   sourcePaths: string[];
   config: OpenClawConfig;
@@ -501,7 +489,6 @@ export async function preflightPostgresUpgradeInWorker(params: {
   }
 }
 
-/** The carrier's first verified server copy is the private upgrade destination. */
 export async function clonePostgresUpgradeInWorker(params: {
   sourcePath: string;
   anchorPath: string;
@@ -512,7 +499,6 @@ export async function clonePostgresUpgradeInWorker(params: {
   if (path.resolve(params.sourcePath) === path.resolve(params.anchorPath)) {
     throw new Error("A protected PostgreSQL copy requires a private anchor path.");
   }
-  // The shadow tree already contains an anchor; replace only that private file.
   await fs.unlink(params.anchorPath).catch(ignoreMissingPath);
   await createVerifiedSqliteSnapshot({
     sourcePath: params.sourcePath,
@@ -521,10 +507,9 @@ export async function clonePostgresUpgradeInWorker(params: {
   });
   const anchor = requirePostgresUpgradeAnchor(params.anchorPath);
   return withDatabasePortPostgres(params.config, anchor, async (client, baseDescriptor) => {
-    const descriptor = await admitDatabasePortDescriptor(
-      { engine: "postgres", db: client, namespace: anchor.namespace },
-      baseDescriptor,
-    );
+    const source = { engine: "postgres" as const, db: client, namespace: anchor.namespace };
+    const descriptor = await admitDatabasePortDescriptor(source, baseDescriptor);
+    const rebuildable = await descriptor.postgresRebuildableRelations?.(source);
     const { namespace } = await clonePostgresSchema({
       ...params,
       client,
@@ -533,7 +518,7 @@ export async function clonePostgresUpgradeInWorker(params: {
         ...descriptor,
         postgresPostData: (destinationNamespace) =>
           `${descriptor.postgresPostData?.(destinationNamespace) ?? ""}\n;\n` +
-          postgresCopyAclSql(client, anchor.namespace, destinationNamespace),
+          postgresCopyAclSql(client, anchor.namespace, destinationNamespace, rebuildable),
       },
     });
     try {
@@ -556,7 +541,6 @@ export async function clonePostgresUpgradeInWorker(params: {
   });
 }
 
-/** Adoption requires both exact role ownership and the preserved anchor's physical store ID. */
 export async function retirePostgresUpgradeInWorker(params: {
   anchorPath: string;
   config: OpenClawConfig;
@@ -570,7 +554,6 @@ export async function retirePostgresUpgradeInWorker(params: {
     }
   }
   await withDatabasePortConnection(params.config, async (client) => {
-    // A crash after DROP but before file pruning leaves the same preserved anchor.
     const present = await client.query(
       "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1) AS present",
       [anchor.namespace],
@@ -603,10 +586,6 @@ export type BackupTask =
         config: OpenClawConfig;
         pluginOwners?: DatabasePortPluginOwners;
       };
-    }
-  | {
-      operation: "prune";
-      params: { sourcePath: string; config: OpenClawConfig; directoryPrefix: string };
     }
   | {
       operation: "fingerprint";

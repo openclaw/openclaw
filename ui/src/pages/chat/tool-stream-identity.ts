@@ -9,8 +9,6 @@ import {
 } from "../../../../src/chat/tool-content.js";
 import type { ChatStreamSegment } from "../../lib/chat/chat-types.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
-import { readPreparedActivity } from "../../lib/chat/prepared-activity.ts";
-import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
 import type { LiveToolStreamState } from "./tool-stream-contract.ts";
 
 type ToolMessageRef = {
@@ -24,7 +22,6 @@ type LiveToolStreamRef = ToolMessageRef & {
 
 const TOOL_NAME_FIELDS = ["toolName", "tool_name"] as const;
 
-/** Tool call ids belong to one run; sibling runs may legitimately reuse them. */
 export function buildToolStreamIdentity(runId: string, toolCallId: string): string {
   return JSON.stringify([runId, toolCallId]);
 }
@@ -43,7 +40,6 @@ function isToolMessageContentBlock(block: Record<string, unknown>): boolean {
   return isToolCallContentType(block.type) || isToolResultContentType(block.type);
 }
 
-/** Reads invocation ids without confusing row ids or inventing a missing run owner. */
 export function extractToolMessageRefs(
   message: unknown,
   settledCalls?: ReadonlySet<string>,
@@ -100,7 +96,6 @@ export function resolveLiveToolStreamRefs(state: LiveToolStreamState): LiveToolS
   });
 }
 
-/** Persisted prefixes and keyed commentary do not consume an indexed live call. */
 export function createSegmentToolRefReader(refs: LiveToolStreamRef[]) {
   let index = 0;
   return (segment: ChatStreamSegment) => {
@@ -114,7 +109,6 @@ export function createSegmentToolRefReader(refs: LiveToolStreamRef[]) {
   };
 }
 
-/** Unscoped history cannot prove which sibling owns a reused tool call id. */
 export function resolveMatchingLiveToolIdentity(
   ref: ToolMessageRef,
   liveToolRefs: LiveToolStreamRef[],
@@ -124,33 +118,4 @@ export function resolveMatchingLiveToolIdentity(
       liveRef.id === ref.id && (!ref.runId || !liveRef.runId || liveRef.runId === ref.runId),
   );
   return matches.length === 1 ? matches[0]?.identity : undefined;
-}
-
-export function persistedCurrentToolStreamIds(
-  messages: unknown[],
-  state: LiveToolStreamState,
-): Set<string> {
-  const liveToolRefs = resolveLiveToolStreamRefs(state);
-  const matchedToolIds = new Set<string>();
-  if (liveToolRefs.length === 0) {
-    return matchedToolIds;
-  }
-  for (let index = lastUserMessageIndex(messages) + 1; index < messages.length; index++) {
-    const message = messages[index];
-    // A saved call only proves invocation identity. Retire its live execution
-    // facts when history has an outcome, including prepared receipts whose
-    // result lies outside the rendered page.
-    const settledCalls = new Set(
-      readPreparedActivity(message)
-        .filter((item) => item.phase === "end" && !item.unpairedCall)
-        .map((item) => item.toolCallId ?? item.itemId),
-    );
-    for (const ref of extractToolMessageRefs(message, settledCalls)) {
-      const identity = resolveMatchingLiveToolIdentity(ref, liveToolRefs);
-      if (identity) {
-        matchedToolIds.add(identity);
-      }
-    }
-  }
-  return matchedToolIds;
 }

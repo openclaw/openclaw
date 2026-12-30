@@ -157,7 +157,6 @@ suite.define(() => {
     );
   });
 
-  // Narrow phones drop the big title but keep the heading for assistive tech.
   it.each([390, 620])("keeps the phone list controls usable at %i px", async (width) => {
     await suite.withPage(
       { viewport: { width, height: 900 }, colorScheme: "dark" },
@@ -226,7 +225,6 @@ suite.define(() => {
         const headerPicker = page.locator(".sessions-hub-header openclaw-agent-select");
         await headerPicker.waitFor({ state: "attached" });
         expect(await headerPicker.isVisible()).toBe(false);
-        // The header's new-session action covers this one on phones.
         expect(await controls.getByRole("link", { name: "New session" }).isVisible()).toBe(false);
         await page.locator(".session-row").first().waitFor();
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(

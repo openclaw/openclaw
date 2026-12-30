@@ -20,7 +20,7 @@ import {
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
 import type * as OnboardingPluginInstall from "../commands/onboarding-plugin-install.js";
-import { clearConfigCache, readConfigFileSnapshot } from "../config/config.js";
+import { readConfigFileSnapshot } from "../config/config.js";
 import {
   registerConfigWriteListener,
   resetConfigRuntimeState,
@@ -43,7 +43,7 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { WizardCancelledError } from "../wizard/prompts.js";
+import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
 import { activateSetupInference } from "./setup-inference-activate.js";
 import {
   fixture,
@@ -72,7 +72,6 @@ afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
   tempDirs.cleanup();
-  clearConfigCache();
   clearPluginMetadataLifecycleCaches();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -138,7 +137,10 @@ describe("setup inference credential provider lifetime", () => {
     });
   });
 
-  it("lets a declined provider setup reach the wizard as a cancel", async () => {
+  it.each([
+    ["a cancel", () => new WizardCancelledError()],
+    ["back navigation", () => new WizardNavigationError("back")],
+  ])("lets a declined provider setup reach the wizard as %s", async (_case, declined) => {
     await withOpenClawTestState({ label: "setup-provider-declined" }, async (state) => {
       const id = "declined-setup";
       const pluginDir = state.path(id);
@@ -202,14 +204,14 @@ describe("setup inference credential provider lifetime", () => {
             isRemoteProviderAuth: true,
             prompter: createWizardPrompter({
               confirm: async () => {
-                throw new WizardCancelledError();
+                throw declined();
               },
             }),
           },
         },
         true,
       );
-      await expect(work).rejects.toBeInstanceOf(WizardCancelledError);
+      await expect(work).rejects.toBeInstanceOf(declined().constructor);
     });
   });
 
@@ -351,7 +353,6 @@ describe("setup inference credential provider lifetime", () => {
         try {
           await Promise.race([started.promise, work]);
           expect(entered).toBe(true);
-          // Acquire from the test context so this cannot reuse the provider's inherited lease.
           await withPluginLifecycleLease({ env: state.env, waitMs: 0 }, async (lease) =>
             lease.assertOwned(),
           );
@@ -506,7 +507,6 @@ it.each([
     const previousAgentModel = JSON.stringify(config.agents?.entries?.main?.model);
     const previousDefaultModel = JSON.stringify(config.agents?.defaults?.model);
     await fs.writeFile(setup.configPath, `${JSON.stringify(config, null, 2)}\n`);
-    clearConfigCache();
     const phases: string[] = [];
     const verifySetup = vi.fn(async () => {
       phases.push("verify");

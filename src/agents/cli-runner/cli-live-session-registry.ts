@@ -17,7 +17,7 @@ import { cliBackendLog } from "./log.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const MAX_LIVE_SESSIONS = 16;
-const MIN_FREE_MEMORY_BYTES = 1024 ** 3;
+const DEFAULT_MIN_FREE_MEMORY_MIB = 1024;
 
 type CliLiveSessionOwner = {
   backendId: string;
@@ -63,10 +63,6 @@ function buildCliLiveSessionKey(context: PreparedCliRunContext): string {
     sessionId: context.params.sessionId,
     sessionKey: context.params.sessionKey,
   });
-}
-
-export function hasCliLiveSession(owner: CliLiveSessionOwner): boolean {
-  return getCliLiveSessionGeneration(owner) !== undefined;
 }
 
 export function getCliLiveSessionGeneration(owner: CliLiveSessionOwner): string | undefined {
@@ -156,14 +152,15 @@ function createCapacityError(context: PreparedCliRunContext, message: string, co
   });
 }
 
-function ensureCliLiveSessionCapacity(context: PreparedCliRunContext): void {
+function findCliLiveSessionToEvict(
+  context: PreparedCliRunContext,
+): CliBackendLiveSessionHandle | undefined {
   if (liveSessions.size < MAX_LIVE_SESSIONS) {
-    return;
+    return undefined;
   }
   for (const { handle } of liveSessions.values()) {
     if (handle.isIdle()) {
-      handle.close("idle");
-      return;
+      return handle;
     }
   }
   throw createCapacityError(
@@ -173,6 +170,12 @@ function ensureCliLiveSessionCapacity(context: PreparedCliRunContext): void {
   );
 }
 
+export function assertCliLiveSessionCapacity(context: PreparedCliRunContext): void {
+  if (acceptsCliLiveSession(context) && !liveSessions.has(buildCliLiveSessionKey(context))) {
+    findCliLiveSessionToEvict(context);
+  }
+}
+
 export async function ensureCliLiveSessionMemory(
   context: PreparedCliRunContext,
   signal: AbortSignal,
@@ -180,11 +183,18 @@ export async function ensureCliLiveSessionMemory(
   if (liveSessions.has(buildCliLiveSessionKey(context))) {
     return;
   }
+  const minFreeMiB =
+    context.params.config?.agents?.defaults?.cliLiveSessionMinFreeMiB ??
+    DEFAULT_MIN_FREE_MEMORY_MIB;
+  if (minFreeMiB === 0) {
+    return;
+  }
+  const minFreeBytes = minFreeMiB * 1024 ** 2;
   for (const record of Array.from(liveSessions.values())) {
     if (!record.handle.isIdle()) {
       continue;
     }
-    if (readHostFreeMemoryBytes() >= MIN_FREE_MEMORY_BYTES) {
+    if (readHostFreeMemoryBytes() >= minFreeBytes) {
       return;
     }
     cliBackendLog.warn(
@@ -192,7 +202,7 @@ export async function ensureCliLiveSessionMemory(
     );
     await racePromiseWithAbortSignal(closeRecord(record, "idle"), signal);
   }
-  if (readHostFreeMemoryBytes() < MIN_FREE_MEMORY_BYTES) {
+  if (readHostFreeMemoryBytes() < minFreeBytes) {
     throw createCapacityError(
       context,
       "Host memory is too low for another CLI live session.",
@@ -220,7 +230,7 @@ export function createCliLiveSessionCapability(params: {
   abortSignal: AbortSignal;
   requiredGeneration?: string;
   claimResources?: () => (() => Promise<void>) | undefined;
-  onProcessReused?: () => void;
+  onProcessActivated?: (reused: boolean) => void;
 }): CliBackendLiveSessionCapability {
   const ownerKey = buildCliLiveSessionKey(params.context);
   let startedHandle: CliBackendLiveSessionHandle | undefined;
@@ -392,7 +402,7 @@ export function createCliLiveSessionCapability(params: {
       ) {
         throw new Error("CLI live session registration does not match its admitted owner.");
       }
-      ensureCliLiveSessionCapacity(params.context);
+      findCliLiveSessionToEvict(params.context)?.close("idle");
       const cleanup = params.claimResources?.();
       const record: CliLiveSessionRecord = {
         handle,
@@ -426,9 +436,7 @@ export function createCliLiveSessionCapability(params: {
         params.beginCapture(record.capture.key);
       }
       retainCleanup(params.context, record);
-      if (handle !== startedHandle) {
-        params.onProcessReused?.();
-      }
+      params.onProcessActivated?.(handle !== startedHandle);
       liveSessions.delete(ownerKey);
       liveSessions.set(ownerKey, record);
     },

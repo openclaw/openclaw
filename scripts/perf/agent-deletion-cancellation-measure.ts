@@ -1,23 +1,3 @@
-/**
- * Measure deletion's descendant-cancellation owner with no live runs.
- * First seed real 10k sessions and 35 GiB of transcripts with agent-startup-inspection.ts.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-deletion-cancellation-measure.ts
- *   --state-dir <marked-seed> --prepare
- * Repeat without --prepare, with --baseline-owner <historical-chat-abort-descendants.ts>
- * for warm A/A controls and five counterbalanced base/candidate pairs in one process.
- * Repeat with --allocations in a separate process. --owner selects a single owner.
- * Extract the exact base beside the original so its relative imports stay valid:
- * git show <base>:src/gateway/server-methods/chat-abort-descendants.ts > \
- *   src/gateway/server-methods/chat-abort-descendants.baseline.ts
- * Then pass --baseline-owner src/gateway/server-methods/chat-abort-descendants.baseline.ts.
- * Remove that task-owned copy after measurement. --cpu-profile <file> captures a
- * diagnostic profile of only the owner loop; exclude profiled runs from timings.
- * Each launch closes ingress under a real deletion journal, invokes the actual owner
- * for every persisted synthetic subagent, then rolls back. No session data is deleted.
- * Acceptance: all idle cancellations finish, zero admission refusals; report CPU and
- * allocations without claiming full-deletion speedup. Inventory, placement drainage,
- * filesystem cleanup, startup, native allocations, and worker CPU are not measured.
- */
 import assert from "node:assert/strict";
 import { createCipheriv, createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";

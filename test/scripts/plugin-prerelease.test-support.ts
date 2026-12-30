@@ -16,8 +16,10 @@ type ExtensionMatrixRow = {
   extensions_csv: string;
   includePatterns: string[];
   requires_bun?: boolean;
+  runner_label?: string;
   pretest_build_mode?: "runtime" | "private-qa";
   task: string;
+  test_runtime?: "node" | "bun";
   test_runtime_policy?: string;
   vitest_config: string;
   exclusion_configs: { config: string; includePatterns: string[] }[];

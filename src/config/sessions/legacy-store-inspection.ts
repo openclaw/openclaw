@@ -29,6 +29,12 @@ export function listLegacySessionTranscriptFiles(directory: string): string[] {
     .map((item) => path.join(directory, item.name));
 }
 
+export function isEmptyLegacySessionIndex(storePath: string): boolean {
+  const issues: DoctorSessionSqliteIssue[] = [];
+  const source = readLegacySessionStoreEntries({ storePath }, issues, { allowMissingStore: true });
+  return source.bytes !== undefined && source.entries.length === 0 && issues.length === 0;
+}
+
 export function readLegacySessionStoreEntries(
   target: Pick<LegacySessionStoreTarget, "storePath">,
   issues: DoctorSessionSqliteIssue[],

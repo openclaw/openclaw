@@ -117,7 +117,6 @@ describe("native plugin surface", () => {
     const provider = createSolidApplicationContextProvider(source.context);
     const view = mountSolid(
       () => {
-        // Like the shell, the replacement re-inserts the same workspace nodes.
         const workspace = (
           <Show when={active()}>
             <PluginContribution kind="pages" contributionKey="example/projects" props={{}} />
@@ -133,7 +132,6 @@ describe("native plugin surface", () => {
       },
       { wrapper: provider.wrapper },
     );
-    // The routed page is built while the replacement holds the workspace detached.
     source.select(
       replacement("workspace", (container, context) => {
         setActive(true);
@@ -141,7 +139,6 @@ describe("native plugin surface", () => {
       }),
     );
     await waitForSolid(() => expect(view.getByText("Projects page")).toBeTruthy());
-    // Moving the mounted page keeps it instead of mounting it again.
     const pageView = page.roots[0]!.closest("openclaw-plugin-view")!;
     pageView.parentNode!.insertBefore(pageView, pageView.nextSibling);
     flush();

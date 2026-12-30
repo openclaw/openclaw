@@ -1,4 +1,3 @@
-// Real Control UI rendering and routing; provider/Gateway replies are controlled fixtures.
 import { expect, it } from "vitest";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
@@ -138,7 +137,7 @@ suite.define(() => {
       expect(next).toHaveLength(1);
       expect(next[0]!.params).not.toHaveProperty("answer");
 
-      await button(dialog.locator("openclaw-modal-actions"), "Cancel").click();
+      await button(dialog, "Cancel").click();
       await gateway.waitForRequest(rpc.cancel);
       expect(await gateway.getRequests(rpc.auth)).toHaveLength(1);
     });

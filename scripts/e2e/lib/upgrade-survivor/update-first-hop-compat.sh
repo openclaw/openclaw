@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -16,11 +16,17 @@ if [ "${OPENCLAW_QA_ALLOW_UPDATE_FIRST_HOP:-0}" != "1" ]; then
 fi
 
 SOURCE_PACKAGE=/tmp/openclaw-update-first-hop-source.tgz
+SOURCE_BUILD=""
+if [ -d /tmp/openclaw-first-hop-recorded ]; then
+  SOURCE_PACKAGE=/tmp/openclaw-first-hop-recorded/source.tgz
+  SOURCE_BUILD=/tmp/openclaw-first-hop-recorded/package/dist/build-info.json
+fi
 CANDIDATE_PACKAGE=/tmp/openclaw-update-first-hop-candidate.tgz
 ORIGINAL_CANDIDATE_PACKAGE=/tmp/openclaw-update-first-hop-original.tgz
 NEGATIVE_PACKAGE=/tmp/openclaw-update-first-hop-negative.tgz
 FUTURE_PACKAGE=/tmp/openclaw-update-first-hop-future.tgz
 UNSUPPORTED_ADMISSION_PACKAGE=/tmp/openclaw-update-first-hop-unsupported-admission.tgz
+TARGET_BUILDS=/tmp/openclaw-update-first-hop-builds
 ARTIFACT_DIR="${OPENCLAW_UPDATE_FIRST_HOP_ARTIFACT_DIR:-/tmp/openclaw-update-first-hop-artifacts}"
 EXPECTED_MISSING_CHUNK="${OPENCLAW_UPDATE_FIRST_HOP_EXPECTED_MISSING_CHUNK-}"
 ADMISSION_PROTOCOL="${OPENCLAW_UPDATE_FIRST_HOP_ADMISSION_PROTOCOL-}"
@@ -50,8 +56,12 @@ for package_path in "${required_packages[@]}"; do
   fi
 done
 mkdir -p "$ARTIFACT_DIR"
-source_version="$(tar -xOf "$SOURCE_PACKAGE" package/package.json | node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version')"
-candidate_source_version="$(tar -xOf "$ORIGINAL_CANDIDATE_PACKAGE" package/package.json | node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version')"
+candidate_source_version="${OPENCLAW_UPDATE_FIRST_HOP_ORIGINAL_VERSION:?}"
+if [ "$SCENARIO" = "missing-load-path" ]; then
+  source_version="$(node -p 'require(process.argv[1]).sourceVersion' "$ARTIFACT_DIR/second-hop-fixture.json")"
+else
+  source_version="$(node -p 'require(process.argv[1]).version' "$ARTIFACT_DIR/source.json")"
+fi
 
 package_root() {
   local resident="$OPENCLAW_STATE_DIR/git-install/openclaw"
@@ -66,8 +76,8 @@ first_hop_timing() {
   printf 'first-hop timing: %s %ss\n' "$1" "$((SECONDS - $2))"
 }
 
-# Shipped extended-stable updaters refuse explicit --tag targets on their
-# inferred channel, so a tag update first selects stable as an operator would.
+
+
 update_channel_args() {
   local version version_pattern='^[1-9][0-9]{3}\.([1-9]|1[0-2])\.([1-9][0-9]*)$'
   version="$(node -p 'require(process.argv[1]).version' "$(package_root)/package.json")"
@@ -267,8 +277,20 @@ record_service_state() {
 
 assert_installed_build() {
   local expected_package="$1" output="$2"
-  tar -xOf "$expected_package" package/dist/build-info.json \
-    >"$output.expected" 2>"$output.tar.stderr"
+  local expected_build="${3:-}"
+  if [ -z "$expected_build" ]; then
+    if [ "$expected_package" = "$CANDIDATE_PACKAGE" ]; then
+      expected_build="$TARGET_BUILDS/candidate-build-info.json"
+    elif [ "$expected_package" = "$FUTURE_PACKAGE" ] && [ "$ADMISSION_PROTOCOL" = 1 ] && [ "$SCENARIO" != missing-load-path ]; then
+      expected_build="$TARGET_BUILDS/future-archive.json"
+    fi
+  fi
+  if [ -n "$expected_build" ]; then
+    cp "$expected_build" "$output.expected" 2>"$output.tar.stderr"
+  else
+    tar -xOf "$expected_package" package/dist/build-info.json \
+      >"$output.expected" 2>"$output.tar.stderr"
+  fi
   cp "$(package_root)/dist/build-info.json" "$output"
   if ! cmp -s "$output.expected" "$output"; then
     echo "installed package build did not match selected candidate" >&2
@@ -301,13 +323,19 @@ setup_lane() {
     }
   first_hop_timing "$lane install" "$install_started"
   openclaw --version >"$ARTIFACT_DIR/$lane-source-version.txt"
-  assert_installed_build "$source_package" "$ARTIFACT_DIR/$lane-source-build-info.json"
-  # This lane owns a synthetic service outside a delegated unit cgroup. Keep
-  # process-group custody here; the survivor membership lanes cover cgroup stops.
+  local source_build=""
+  if [ "$source_package" = "$SOURCE_PACKAGE" ]; then
+    source_build="$SOURCE_BUILD"
+  fi
+  assert_installed_build "$source_package" "$ARTIFACT_DIR/$lane-source-build-info.json" "$source_build"
+
+
   install_update_restart_systemctl_shim absent
-  openclaw config set gateway.mode local >"$ARTIFACT_DIR/$lane-config.log" 2>&1
-  openclaw config set gateway.port "$port" >>"$ARTIFACT_DIR/$lane-config.log" 2>&1
-  openclaw config set gateway.reload.mode off >>"$ARTIFACT_DIR/$lane-config.log" 2>&1
+  openclaw config set --batch-json '[
+    {"path":"gateway.mode","value":"local"},
+    {"path":"gateway.port","value":'"$port"'},
+    {"path":"gateway.reload.mode","value":"off"}
+  ]' >"$ARTIFACT_DIR/$lane-config.log" 2>&1
   case "$source_version" in
     2026.9.2 | 2026.9.3)
       node scripts/e2e/lib/release-scenarios/assertions.mjs configure-mock-openai 44212
@@ -399,13 +427,18 @@ run_positive_hops() {
   local completed_receipts=()
   local service_pids
   service_pids=("$(cat "$ARTIFACT_DIR/$lane-before.pid")")
+  local first_target="$CANDIDATE_PACKAGE" bridge_free
+  bridge_free="$(node -p 'require(process.argv[1]).bridgeFreeFirstHop === true' "$ARTIFACT_DIR/source.json")"
+  if [ "$bridge_free" = true ]; then
+    first_target="$NEGATIVE_PACKAGE"
+  fi
   local hops=(first second)
   if [ "$ADMISSION_PROTOCOL" = "1" ]; then
     hops+=(unsupported-admission)
   fi
   for hop in "${hops[@]}"; do
     case "$hop" in
-      first) target="$CANDIDATE_PACKAGE" ;;
+      first) target="$first_target" ;;
       second) target="$FUTURE_PACKAGE" ;;
       unsupported-admission) target="$UNSUPPORTED_ADMISSION_PACKAGE" ;;
     esac
@@ -415,7 +448,8 @@ run_positive_hops() {
       run_update "$lane-$hop" "$target" || refusal_status="$?"
       [ "$refusal_status" -eq 1 ] || return 1
       assert_admission "$lane-$hop" installed
-      assert_installed_build "$FUTURE_PACKAGE" "$ARTIFACT_DIR/$lane-$hop-build-info.json"
+      assert_installed_build "$FUTURE_PACKAGE" "$ARTIFACT_DIR/$lane-$hop-build-info.json" \
+        "$ARTIFACT_DIR/$lane-second-build-info.json.expected"
       wait_service_active
       [ "$(cat "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE")" = "$previous_pid" ] || return 1
       record_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt"
@@ -491,7 +525,7 @@ run_missing_path_admission() {
     2>"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/missing-load-path/doctor-lint.err" || lint_exit=$?
   [ "$lint_exit" -eq 1 ]
   node scripts/e2e/lib/upgrade-survivor/missing-load-path.mjs missing-load-path post-doctor
-  # Standalone Doctor can restart an offline service; join it before hashing profile artifacts.
+
   systemctl --user stop openclaw-gateway.service
   node scripts/e2e/lib/upgrade-survivor/update-admission-entry-probe.mjs \
     "$(package_root)" "$ARTIFACT_DIR/$lane-entry-probe.json" "$route"

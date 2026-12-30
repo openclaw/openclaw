@@ -49,7 +49,7 @@ it("admits session-only artifact readers with current session visibility and pre
     };
     const entry = {
       sessionId: scope.sessionId,
-      updatedAt: 1,
+      updatedAt: Date.now(),
       visibility: "shared" as const,
       createdActor: { type: "human" as const, source: "profile" as const, id: "owner" },
     };
@@ -108,7 +108,12 @@ it("admits session-only artifact readers with current session visibility and pre
     const granted = await request("artifacts.download", { artifactId, transport: "http" });
     expect(granted[0]).toBe(true);
     const download = granted[1] as { url: string };
-    expect(download.url).toMatch(/^\/api\/artifacts\/download\//);
+    const parsedDownloadUrl = new URL(download.url, "http://localhost");
+    expect(parsedDownloadUrl.search).toBe("");
+    expect(parsedDownloadUrl.pathname).toMatch(
+      /^\/api\/artifacts\/download\/[^/]+\/[A-Za-z0-9_-]+$/,
+    );
+    expect("hint" in download).toBe(false);
     const fetched = await fetchSessionFileDownload(client, download.url);
     expect(fetched.response.statusCode).toBe(200);
     expect(fetched.body).toEqual(new Uint8Array(Buffer.from(data, "base64")));
@@ -177,7 +182,11 @@ it("admits session-only artifact readers with current session visibility and pre
     const readArtifacts = artifactReads.readSessionArtifacts;
     vi.spyOn(artifactReads, "readSessionArtifacts").mockImplementationOnce(async (...args) => {
       const result = await readArtifacts(...args);
-      await replaceSessionEntry(scope, { ...entry, visibility: "draft", updatedAt: 2 });
+      await replaceSessionEntry(scope, {
+        ...entry,
+        visibility: "draft",
+        updatedAt: entry.updatedAt + 1,
+      });
       return result;
     });
     const revoked = await request("artifacts.download", { artifactId });

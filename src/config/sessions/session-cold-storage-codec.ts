@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
 import { z } from "zod";
-import { resolveSessionArtifactDirectory } from "./paths.js";
+import { resolveSessionColdArchiveDirectory } from "./paths.js";
 import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
 
 export const MAX_COLD_ARCHIVE_BYTES = 64 * 1024 * 1024;
@@ -39,7 +39,7 @@ export function resolveSessionColdArchivePath(storePath: string, archiveName: st
   if (!/^[a-f0-9]{64}\.jsonl\.zst$/.test(archiveName)) {
     throw new Error("Invalid cold transcript archive name");
   }
-  return path.join(resolveSessionArtifactDirectory(storePath), "cold", archiveName);
+  return path.join(resolveSessionColdArchiveDirectory(storePath), archiveName);
 }
 
 export async function readVerifiedSessionColdArchive(params: {
@@ -149,6 +149,10 @@ export function verifyPublishedSessionColdArchive(
   }
 }
 
+export function decompressSessionColdArchive(bytes: Uint8Array) {
+  return zlib.zstdDecompressSync(bytes, { maxOutputLength: MAX_COLD_ARCHIVE_BYTES });
+}
+
 export function* decodeSessionColdRecords(
   bytes: Uint8Array,
   archive: Pick<
@@ -157,7 +161,7 @@ export function* decodeSessionColdRecords(
   > & { first_seq?: number },
   admitEnvelope?: (byteLength: number) => void,
 ): Generator<SessionColdRecord> {
-  const decoded = zlib.zstdDecompressSync(bytes, { maxOutputLength: MAX_COLD_ARCHIVE_BYTES });
+  const decoded = decompressSessionColdArchive(bytes);
   admitEnvelope?.(decoded.byteLength);
   let headerSeen = false;
   let eventCount = 0;

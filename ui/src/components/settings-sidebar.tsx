@@ -90,7 +90,6 @@ export type SettingsSidebarProps = {
     typeof import("../pages/config/settings-search.ts").findSettingsSearchBlocks
   >[0];
   onExit: () => void;
-  /** Escape from an empty search; a subpage goes up a level instead of leaving. */
   onEscape?: () => void;
   onRetryConnect: () => void;
   onNavigate: (routeId: RouteId, options?: ApplicationNavigationOptions) => void;
@@ -109,7 +108,6 @@ type SettingsNavigationGroupView = {
 
 type SettingsNavigationItemView = {
   routeId: RouteId;
-  /** False when only this page's sections matched; their rows name the page. */
   showPage: boolean;
   blocks: readonly SettingsSearchBlock[];
 };
@@ -155,7 +153,6 @@ function buildAgentRosterOptions(agents: AgentRosterRow[]) {
     }
   };
   roots.forEach((agent) => append(agent));
-  // Match the CLI tree: malformed cycles cannot make configured agents disappear.
   agents.forEach((agent) => append(agent));
   return options;
 }
@@ -395,7 +392,6 @@ export function renderSettingsSidebar(props: SettingsSidebarProps) {
               return;
             }
             event.preventDefault();
-            // Native input can be newer than the committed query projection.
             if (event.currentTarget.value) {
               event.currentTarget.value = "";
               void props.onSearchQueryChange("");
@@ -489,8 +485,6 @@ export function renderSettingsSidebar(props: SettingsSidebarProps) {
         seenBlocks.add(blockKey);
         return true;
       });
-      // A name match answers the query, so weaker matches only appear without one:
-      // page and section names, then a group's name, then descriptions and keywords.
       let pageRoutes: readonly RouteId[] = searchableRoutes
         .filter((routeId) => titlesForRoute(routeId).some(matches))
         .toSorted(
@@ -509,7 +503,6 @@ export function renderSettingsSidebar(props: SettingsSidebarProps) {
             : searchableRoutes.filter((routeId) => matches(subtitleForRoute(routeId)));
         resultBlocks = groupRoutes.length > 0 ? [] : blocks;
       }
-      // A group's exact name also lists its pages, after any name matches.
       const exactGroupRoutes = navigationGroups
         .flatMap((group) =>
           group.labelKey && settingsSearchTitleRank([t(group.labelKey)], normalizedQuery) === 0

@@ -1,11 +1,20 @@
-import { sanitizeSurrogates } from "@openclaw/ai/internal/shared";
+import { getAiTransportHost } from "@openclaw/ai";
+import {
+  projectLegacyRuntimeContextMessage,
+  sanitizeSurrogates,
+} from "@openclaw/ai/internal/shared";
 import { getRuntimeContextDataRanges, getRuntimeContextDataText } from "@openclaw/llm-core/types";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import type { PluginHookModelRequestKind } from "../../plugins/hook-model.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-types.js";
+import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import type { StreamFn } from "../runtime/index.js";
-import { wrapStreamFnWithProviderPromptState } from "./provider-prompt-state.js";
+import {
+  checkpointSummaryRequest,
+  type ProviderPromptState,
+  wrapStreamFnWithProviderPromptState,
+} from "./provider-prompt-state.js";
 import { buildEmbeddedAgentHookContext } from "./run/agent-hook-context.js";
 import type { EmbeddedRunAttemptParams } from "./run/types.js";
 
@@ -39,12 +48,14 @@ function readProtectedFields(payload: unknown): string {
 }
 
 function collectContextSpans(messages: Context["messages"]) {
+  const immutable = getAiTransportHost().immutableData;
   return messages.flatMap((message) => {
     if (message.role !== "user") {
       return [];
     }
-    const content = getRuntimeContextDataText(message);
-    const ranges = getRuntimeContextDataRanges(message);
+    const projected = projectLegacyRuntimeContextMessage(message, immutable);
+    const content = getRuntimeContextDataText(projected);
+    const ranges = getRuntimeContextDataRanges(projected);
     if (content === undefined || !ranges?.length) {
       return [];
     }
@@ -69,8 +80,9 @@ function collectContextSpans(messages: Context["messages"]) {
 function createModelRequestTransformer(
   hookContext: PluginHookAgentContext,
   requestKind: PluginHookModelRequestKind,
+  state?: ProviderPromptState,
 ) {
-  return async (payload: unknown, model: Model, context: Context): Promise<unknown> => {
+  const transform = async (payload: unknown, model: Model, context: Context): Promise<unknown> => {
     const hooks = getGlobalHookRunner();
     if (!hooks?.hasHooks("before_model_request")) {
       return payload;
@@ -80,7 +92,10 @@ function createModelRequestTransformer(
     const result = await hooks.runBeforeModelRequest(
       {
         runtime: "embedded",
-        requestKind,
+        requestKind:
+          requestKind === "turn" && checkpointSummaryRequest.getStore()
+            ? "compaction"
+            : requestKind,
         payload,
         provider: model.provider,
         model: model.id,
@@ -96,6 +111,18 @@ function createModelRequestTransformer(
       );
     }
     return effective;
+  };
+  if (!state) {
+    return transform;
+  }
+  return async (...args: Parameters<typeof transform>): Promise<unknown> => {
+    state.policyDenial = undefined;
+    try {
+      return await transform(...args);
+    } catch (cause) {
+      state.policyDenial = new AgentHarnessModelRequestPolicyError({ cause });
+      throw state.policyDenial;
+    }
   };
 }
 
@@ -115,9 +142,32 @@ export function wrapStreamFnWithModelRequestGate(
   });
 }
 
+export function gateBackgroundCompletion<T>(
+  complete: (...args: Parameters<StreamFn>) => Promise<T>,
+  hookContext: PluginHookAgentContext,
+): typeof complete {
+  const state: ProviderPromptState = {};
+  const gated = wrapStreamFnWithProviderPromptState({
+    streamFn: complete,
+    state,
+    effectiveContextTokenBudget: 0,
+    transformPayload: createModelRequestTransformer(hookContext, "background", state),
+  });
+  return async (...args) => {
+    const result = await gated(...args).catch((error: unknown) => {
+      throw state.policyDenial ?? error;
+    });
+    if (state.policyDenial) {
+      throw state.policyDenial;
+    }
+    return result;
+  };
+}
+
 export function createAttemptModelRequestTransformer(
   attempt: EmbeddedRunAttemptParams,
   agentId: string,
+  state: ProviderPromptState,
 ) {
   if (!getGlobalHookRunner()?.hasHooks("before_model_request")) {
     return undefined;
@@ -129,5 +179,6 @@ export function createAttemptModelRequestTransformer(
       modelId: attempt.model.id,
     },
     attempt.sessionForkRequest ? "side_question" : "turn",
+    state,
   );
 }

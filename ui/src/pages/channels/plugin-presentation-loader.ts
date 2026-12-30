@@ -69,7 +69,6 @@ export function createChannelPluginPresentation(
     for (const channelId of hooks.getChannelIds()) {
       const owner = owners.get(channelId);
       if (owner !== undefined && !iconUrls[owner] && !icons.isLoading(owner)) {
-        // A later channel refresh retries missing artwork.
         icons.invalidate(owner);
         icons.load(owner);
       }
@@ -105,9 +104,7 @@ export function createChannelPluginPresentation(
         publish();
         loadIcons(catalog.iconOwners);
       })
-      .catch(() => {
-        // Channel status metadata remains a complete fallback when catalog loading fails.
-      })
+      .catch(() => {})
       .finally(() => {
         if (request === current) {
           request = null;

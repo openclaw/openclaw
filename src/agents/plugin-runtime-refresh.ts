@@ -1,3 +1,4 @@
+import { pluginInvocationContext } from "../plugins/plugin-instance-scope.js";
 import { AsyncContext } from "../shared/async-context.js";
 
 export type PluginRuntimeRefreshSource = "tool" | "reload";
@@ -14,6 +15,14 @@ type Refresh = {
 };
 
 const refreshScope = new AsyncContext<Refresh>(Symbol.for("openclaw.agentPluginRuntimeRefresh"));
+
+export function runOutsideAgentPluginRefresh<T>(run: () => T): T {
+  return refreshScope.exit(run);
+}
+
+function canHandOver(owner: Refresh | undefined): boolean {
+  return owner?.active === true && owner.holds === 0 && owner.consumer?.() === true;
+}
 
 export function captureAgentPluginRuntimeRefresh() {
   const owner = refreshScope.getStore();
@@ -56,6 +65,7 @@ export function captureAgentPluginRuntimeRefresh() {
     requestSource: () => (owner?.active ? owner.source : undefined),
     isRequested: () => owner?.active === true && owner.requested,
     isOwned: () => owner?.active === true,
+    canHandOver: () => canHandOver(owner),
     supersededRuntimeRetries: () =>
       owner?.active === true ? (owner.getSupersededRuntimeRetries?.() ?? 0) : undefined,
     isPending: () => owner?.active === true && owner.requested && owner.holds === 0,
@@ -91,7 +101,10 @@ export function createAgentPluginRuntimeRefresh(options?: {
   getSupersededRuntimeRetries?: () => number;
 }) {
   let owner: Refresh | undefined;
+  let leaveScope: (() => void) | undefined;
+  const turnCanHandOver = () => canHandOver(owner);
   const close = () => {
+    leaveScope?.();
     if (owner) {
       owner.active = false;
       owner.consumer = undefined;
@@ -111,6 +124,7 @@ export function createAgentPluginRuntimeRefresh(options?: {
         requested: false,
         getSupersededRuntimeRetries: options?.getSupersededRuntimeRetries,
       };
+      leaveScope = pluginInvocationContext.getStore()?.admitTurn?.(turnCanHandOver);
       return refreshScope.run(owner, run);
     },
     close,

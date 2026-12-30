@@ -14,6 +14,7 @@ import {
   extractMediaKind,
   extractMentionedJids,
   extractText,
+  isForwardedMessage,
   projectWhatsAppInboundMessage,
 } from "./extract.js";
 import { resolveInboundMediaMimetype } from "./media-mimetype.js";
@@ -55,10 +56,12 @@ function logMediaMaterializationFailure(params: {
 
 export async function enrichWhatsAppInboundMessage(params: {
   msg: WAMessage;
+  revoke?: boolean;
   sock: WASocket;
   mediaMaxMb?: number;
+  authDir?: string;
 }) {
-  const { msg, sock } = params;
+  const { msg, sock, authDir } = params;
   const messageProjection = projectWhatsAppInboundMessage(msg.message ?? undefined);
   const location = extractLocationData(messageProjection);
   const locationText = location ? formatLocationText(location) : undefined;
@@ -69,12 +72,12 @@ export async function enrichWhatsAppInboundMessage(params: {
   if (locationText) {
     body = [body, locationText].filter(Boolean).join("\n").trim();
   }
-  if (!body && !mediaKind) {
+  if (!body && !mediaKind && !params.revoke) {
     return null;
   }
   body = body ?? "";
   const commandBody = body;
-  const replyContext = describeReplyContext(messageProjection);
+  const replyContext = describeReplyContext(messageProjection, { authDir });
 
   let mediaPath: string | undefined;
   let mediaType = mediaKind
@@ -148,6 +151,7 @@ export async function enrichWhatsAppInboundMessage(params: {
     contactContext,
     externalAdReplyContext,
     replyContext,
+    forwarded: isForwardedMessage(messageProjection),
     mediaPath,
     mediaType,
     mediaFileName,

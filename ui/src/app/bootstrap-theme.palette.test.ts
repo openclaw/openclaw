@@ -103,7 +103,6 @@ it.each(["synchronous", "load", "error"])("publishes %s without rebranding", (ev
     return;
   }
   expect(snapshots).toHaveNthReturnedWith(1, ["tide", "light", "#ffffff"]);
-  // The browser installs the stylesheet before delivering its load event.
   document.documentElement.style.setProperty("--card", "#16202b");
   if (event === "error") {
     vi.spyOn(console, "error").mockImplementation(() => {});

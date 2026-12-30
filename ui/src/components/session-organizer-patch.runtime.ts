@@ -2,6 +2,7 @@ import { t } from "../i18n/index.ts";
 import { registerSessionOrganizationSharedEnglish } from "../i18n/locales/en-session-organization-shared.ts";
 import "../lib/sessions/session-mutation-operations.runtime.ts";
 import { isSessionDeferredPatch, type SessionPatchOptions } from "../lib/sessions/patch.ts";
+import { expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import type {
   SidebarSessionMutationResult,
@@ -17,7 +18,7 @@ registerSessionOrganizationSharedEnglish();
 export async function patchSession(
   host: SessionActionHost,
   session: SessionActionRow,
-  patch: SidebarSessionPatch,
+  requested: SidebarSessionPatch,
   scope: SidebarSessionMutationScope,
   refresh: {
     deferListRefresh?: boolean;
@@ -25,13 +26,16 @@ export async function patchSession(
     previewSidebarRoot?: boolean;
     onConfirmed?: SessionPatchOptions["onConfirmed"];
     onDeferredSettled?: SessionPatchOptions["onDeferredSettled"];
-    /** Return true when the caller presents this attempt's rejection locally. */
     handleError?: (error: unknown) => boolean;
   } = {},
 ): Promise<SidebarSessionMutationResult> {
   if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
     return "stale";
   }
+  const patch =
+    requested.sidebarParentKey === undefined
+      ? requested
+      : { ...expectedSessionPlacement(session), ...requested };
   const agentId = resolveUiSessionRowAgentId(session, scope.selectedAgentId);
   const requestParams = {
     key: session.key,

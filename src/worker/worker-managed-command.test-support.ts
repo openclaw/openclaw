@@ -46,8 +46,17 @@ export function createManagedWorkerCommandForTest(sessionId: string) {
     command,
     settled,
     scopeKey,
-    send(this: void, launch: WorkerLaunchDescriptor, idleRetention = false) {
-      input.write(`${JSON.stringify(buildWorkerProcessTurn(launch, idleRetention))}\n`);
+    send(
+      this: void,
+      launch: WorkerLaunchDescriptor,
+      idleRetention = false,
+      peer: "current" | "legacy" = "current",
+    ) {
+      input.write(
+        `${JSON.stringify(
+          buildWorkerProcessTurn(launch, idleRetention, false, false, peer === "current"),
+        )}\n`,
+      );
       return launch.assignment.turnId;
     },
     cancel(this: void, turnId: string) {

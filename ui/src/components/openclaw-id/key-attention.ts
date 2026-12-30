@@ -6,7 +6,6 @@ import type { OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
 import { showToast } from "../../lib/toast.ts";
 import { showMoveKeysDialog } from "./move-keys-dialog.tsx";
 
-/** Re-read the connection before opening recovery; the inbox is only a presentation snapshot. */
 export async function openSidebarKeyRecovery(context: ApplicationContext): Promise<void> {
   const client = context.gateway.snapshot.client;
   if (!client || !context.config.current.openclawIdEnabled) {

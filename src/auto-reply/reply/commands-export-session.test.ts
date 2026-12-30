@@ -264,7 +264,6 @@ describe("buildExportSessionReply", () => {
     );
 
     const html = await exportHtml();
-    expect(html).toContain("$&$1");
     expect(html).toContain("const marker = '$&$1';");
     expect(html).toContain("const markedMarker = '$&$1';");
     expect(html).toContain("const highlightMarker = '$&$1';");

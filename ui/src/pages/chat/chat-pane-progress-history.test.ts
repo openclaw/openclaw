@@ -160,7 +160,6 @@ it("hides the history owner's card only in this pane without rekeying the compos
   flush();
   expect(pane.chatProps?.progressCard).toBe(displayed);
 
-  // A background read can replace the saved object before the rendered action runs.
   f.card = { ...f.card };
   f.emitEvent("progressCard.changed", { sessionKey: f.card.sessionKey, revision: null });
   await progress.getReadCompletion(target);

@@ -65,6 +65,81 @@ struct ChatReadingPositionTests {
         }
     }
 
+    private typealias Move = (offset: CGFloat, grows: CGFloat, pull: CGFloat, touching: Bool)
+
+    /// The reader holds the end at 2,400 when a pill lowers it to 2,452.
+    @Test(arguments: [
+        ([], true),
+        ([(2420, 0, -20, true), (2400, 0, 20, true)], true),
+        ([(2360, 190, 0, true)], true),
+        ([(2360, 0, 0, true), (2360, 190, 0, true)], true),
+        ([(2380, 0, 20, true)], false),
+        ([(2397, 0, 3, true)], false),
+        ([(2480, 100, 20, true)], false),
+        ([(2440, 0, -40, true), (2410, 0, 30, true), (2100, 0, 0, false)], false),
+        ([(2500, 100, 0, false), (2480, 0, 0, false)], false),
+        ([(2000, 0, 0, false)], false),
+    ] as [([Move], Bool)])
+    private func `a pill lowering the end keeps following only for a reader who stays`(
+        moves: [Move], follows: Bool)
+    {
+        var policy = ChatReadingPolicy()
+        var geometry = Self.geometry(offset: 2400, content: 3000)
+        policy.observe(geometry, pull: 0, touching: true)
+        geometry.insetBottom += 52
+        policy.observe(geometry, pull: 0, touching: true)
+        policy.setMode(nil)
+        for move in moves {
+            geometry.offsetY = move.offset
+            geometry.contentHeight += move.grows
+            policy.observe(geometry, pull: move.pull, touching: move.touching)
+        }
+        let top = Self.row(.answer("run"), y: 2500)
+        policy.readerSettled(geometry, topRow: top)
+        #expect((policy.mode == .latest) == follows)
+        let write = Self.layout(&policy, geometry, rows: [top])
+        #expect(write == (follows ? ChatReadingWrite(y: geometry.bottomOffset, reason: .follow) : nil))
+    }
+
+    @Test func `a reply that grew before the touch does not pull the reader to its end`() {
+        var policy = ChatReadingPolicy()
+        var geometry = Self.geometry(offset: 2400, content: 3000)
+        policy.observeAtRest(geometry)
+        geometry.contentHeight += 600
+        policy.observeAtRest(geometry)
+        policy.setMode(nil)
+        geometry.offsetY = 2450
+        policy.observe(geometry, pull: -50, touching: true)
+        policy.readerSettled(geometry, topRow: Self.row(.answer("run"), y: 2500))
+        #expect(policy.mode == nil)
+    }
+
+    @Test func `a pill arriving while the reader pulls past the end keeps following`() {
+        var policy = ChatReadingPolicy()
+        var geometry = Self.geometry(offset: 2400, content: 3000)
+        policy.observe(geometry, pull: 0, touching: true)
+        policy.setMode(nil)
+        geometry.offsetY = 2410
+        policy.observe(geometry, pull: -20, touching: true)
+        geometry.insetBottom += 52
+        policy.observe(geometry, pull: 0, touching: true)
+        geometry.offsetY = 2400
+        policy.observe(geometry, pull: 20, touching: true)
+        policy.readerSettled(geometry, topRow: Self.row(.answer("run"), y: 2500))
+        #expect(policy.mode == .latest)
+    }
+
+    @Test func `a short drag away from an unchanged end holds the reader's place`() {
+        var policy = ChatReadingPolicy()
+        var geometry = Self.geometry(offset: 2400, content: 3000)
+        policy.observe(geometry, pull: 0, touching: true)
+        policy.setMode(nil)
+        geometry.offsetY = 2397
+        policy.observe(geometry, pull: 3, touching: true)
+        policy.readerSettled(geometry, topRow: Self.row(.answer("run"), y: 2500))
+        #expect(policy.mode == nil)
+    }
+
     @Test func `a second answer does not take the reader away from the first`() {
         var policy = ChatReadingPolicy()
         let id = UUID()
@@ -768,6 +843,23 @@ struct ChatReadingPositionTests {
             ChatReadingWrite(y: holdsParagraph ? 620 : 600, reason: .anchor))
     }
 
+    @Test(arguments: [false, true])
+    func `a lone Working row does not take the reader to the end`(holdsParagraph: Bool) {
+        var policy = ChatReadingPolicy()
+        let key: ChatReadingRowKey = holdsParagraph ? .answerBlock(run: "run", block: "paragraph") : .answer("run")
+        let geometry = Self.geometry(offset: 1000, content: 3000)
+        var reading = Self.row(key, y: holdsParagraph ? 1100 : 900)
+        if holdsParagraph { reading.answerTop = 900 }
+        policy.readerSettled(geometry, topRow: reading)
+        var working = Self.row(.answer("run"), y: 2950, height: 44)
+        working.showsOnlyWorking = true
+        #expect(Self.layout(&policy, geometry, rows: [working], top: working) == nil)
+        #expect(policy.anchor?.key == key)
+        let final = Self.row(key, y: holdsParagraph ? 720 : 520)
+        #expect(Self.layout(&policy, Self.geometry(offset: 1000, content: 2620), rows: [final]) ==
+            ChatReadingWrite(y: 620, reason: .anchor))
+    }
+
     @Test func `rows changing during the reader's fling are left to List`() {
         var policy = ChatReadingPolicy()
         policy.readerSettled(
@@ -779,6 +871,27 @@ struct ChatReadingPositionTests {
             Self.geometry(offset: 1100, content: 2620),
             interacting: true,
             rows: [final]) == nil)
+    }
+
+    @Test func `the same saved message becomes the answer without moving the reader`() {
+        let id = UUID()
+        let geometry = Self.geometry(offset: 400, content: 2000)
+        let original = Self.row(.cell(.row(id)), y: 510)
+        var policy = ChatReadingPolicy()
+        policy.readerSettled(geometry, topRow: original)
+        let unrelated = policy.resumeAnswer("run", id: UUID())
+        #expect(!unrelated)
+        let resumed = policy.resumeAnswer("run", id: id)
+        #expect(resumed)
+        let repeated = policy.resumeAnswer("run", id: id)
+        #expect(!repeated)
+        let moved = Self.row(.answer("run"), y: 635)
+        #expect(Self.layout(&policy, geometry, rows: [moved]) == ChatReadingWrite(y: 525, reason: .anchor))
+
+        policy.readerSettled(geometry, topRow: original)
+        policy.olderPageWillPrepend(geometry, rows: [original])
+        let prepending = policy.resumeAnswer("run", id: id)
+        #expect(!prepending)
     }
 
     @Test func `a held row that leaves the List re-anchors without moving`() {

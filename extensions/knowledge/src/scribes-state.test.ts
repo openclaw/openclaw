@@ -14,7 +14,7 @@ import {
   setupIdempotencyKey,
   setupPrompt,
 } from "./scribes-catalog.js";
-import { detectSources, loadScribes, statusFromText, type ScribeJob } from "./scribes-state.js";
+import { detectSources, loadScribes, type ScribeJob } from "./scribes-state.js";
 
 const job = (overrides: Partial<ScribeJob> = {}): ScribeJob => ({
   id: "job-review",
@@ -59,9 +59,9 @@ describe("scribes catalog", () => {
     const once = scribeSetup("conversations", "once", defaultOptions("conversations"), "UTC");
     expect(once.options).toEqual({ scope: "active", since: "30d" });
     const memory = setupPrompt(
-      scribeSetup("memory", "once", { sources: ["memory-md", "dreams"] }, "UTC"),
+      scribeSetup("memory", "once", { sources: ["memory-md", "lancedb"] }, "UTC"),
     );
-    expect(memory).toContain("- Memory sources: MEMORY.md and the Dreaming diary (DREAMS.md).");
+    expect(memory).toContain("- Memory sources: MEMORY.md and this agent’s saved memories.");
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
     expect(memory).toContain(
       '1. Start with knowledge_memory_import_progress using {"operation":"check"}',
@@ -264,7 +264,51 @@ describe("scribes catalog", () => {
       ),
     ];
     const digest = createHash("sha256").update(messages.join("\n\u0000\n")).digest("hex");
-    expect(digest).toBe("774ed26495a18bbe4017d7f382a96a20a7e2da909c3338469c22ba5f737fdcf6");
+    expect(digest).toBe("021c698c875b8a592cb8089e408a442e1760726ca4819d476cdf26280c576ef2");
+  });
+
+  it("marks earlier clipped-history conversation prompts as outdated", () => {
+    const previousRule =
+      "Incomplete history is not a failed step. Finish the other pending sources before ending. If any history remains incomplete after the skill's bounded retry, keep its checkpoint unchanged and end with `Scribe status: needs attention — <counts and incomplete history needs a later retry>` instead of on or done. Do not include source identifiers or content.";
+    const allCurrent = runPrompt(
+      scribeSetup("conversations", "ongoing", { scope: "active", since: "all" }, "UTC"),
+    );
+    const allOld = allCurrent.replace(
+      /Incomplete history is not a failed step\.[\s\S]*$/u,
+      previousRule,
+    );
+    expect(checkRunMessage("conversations", allOld)).toEqual({
+      state: "outdated",
+      current: allCurrent,
+      options: { scope: "active", since: "all" },
+    });
+  });
+
+  it("batches scheduled conversations for today, 30d and 90d and marks earlier unbatched prompts outdated", () => {
+    const previousRule =
+      "Incomplete history is not a failed step. Finish the other pending sources before ending. If any history remains incomplete after the skill's bounded retry, keep its checkpoint unchanged and end with `Scribe status: needs attention — <counts and incomplete history needs a later retry>` instead of on or done. Do not include source identifiers or content.";
+    for (const since of ["today", "30d", "90d"] as const) {
+      const options = { scope: "active" as const, since };
+      const current = runPrompt(scribeSetup("conversations", "ongoing", options, "UTC"));
+      expect(current).toContain("- Each run: learn up to 8 pending conversations.");
+      expect(checkRunMessage("conversations", current)).toEqual({ state: "current", options });
+      const earlier = current
+        .replace("\n- Each run: learn up to 8 pending conversations.", "")
+        .replace(
+          "Read references/learning.md from knowledge-ingest with skills_read. List every selected page with sessions_list (limit 200). If sessions_list says batchInventory, follow nextOffset to the end, then call knowledge_plan_conversations with an empty sources array. Otherwise submit each visible page explicitly as the skill directs. Learn pending chats with sessions_history and knowledge_finish_conversation. Finish the batch including refills; report on even when remaining is positive.",
+          "Read references/learning.md from the knowledge-ingest skill with skills_read; it is a document, not a tool. List the selected sources with sessions_list and submit every eligible page to knowledge_plan_conversations, even an empty list. Read each pending key with sessions_history using conversationOnly: true and offset pagination. Follow the skill for bounded recovery of narrowed or clipped pages. A missing or still-incomplete source leaves its checkpoint unchanged; continue the other pending keys. Only a completely read window may call knowledge_finish_conversation with its source key, last processed timestamp and excerpt-backed lessons. Its published receipt saves lessons and checkpoint together.",
+        )
+        .replace(
+          "conversations learned, skipped, incomplete and remaining, claims and pages written",
+          "conversations learned, skipped and incomplete, claims and pages written",
+        )
+        .replace(/Incomplete history is not a failed step\.[\s\S]*$/u, previousRule);
+      expect(checkRunMessage("conversations", earlier)).toEqual({
+        state: "outdated",
+        current,
+        options,
+      });
+    }
   });
 
   it("recognizes run messages earlier versions generated and keeps edited ones", () => {
@@ -405,8 +449,10 @@ describe("scribes catalog", () => {
       ),
     ).toEqual({ state: "custom" });
   });
+});
 
-  it("reads a status line tolerantly", () => {
+describe("scribes state", () => {
+  it("reads a status line tolerantly", async () => {
     const cases: [string, string?, string?][] = [
       ["Filed.\nScribe status: on — 9 filed, 2 left", "on", "9 filed, 2 left"],
       [
@@ -424,34 +470,48 @@ describe("scribes catalog", () => {
       ["All done."],
     ];
     for (const [text, state, summary] of cases) {
-      expect(statusFromText(text), text).toEqual(state ? { state, summary } : undefined);
+      const snapshot = await conversationsScribe({ session, messages: [assistant(text)] });
+      expect(snapshot.result, text).toEqual(state ? { state, summary } : undefined);
     }
   });
-});
 
-describe("scribes state", () => {
+  const label = "Scribe · Learn from conversations";
+  type Conversation = { key: string; displayName: string; archived?: boolean; status?: string };
   async function conversationsScribe(world: {
-    session?: { key: string; displayName: string; archived?: boolean; status?: string };
-    job?: ScribeJob;
+    session?: Conversation;
+    listed?: Conversation | null;
+    jobs?: ScribeJob[];
     messages?: unknown[];
+    run?: { ts: number; runAtMs: number; runId: string; sessionKey: string; messages: unknown[] };
   }) {
-    const label = "Scribe · Learn from conversations";
-    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method === "cron.list") {
-        return {
-          jobs: world.job
-            ? [{ ...world.job, declarationKey: "knowledge:scribe:conversations" }]
-            : [],
-        };
+    const { session, listed = session, messages = [], run } = world;
+    const jobs = (world.jobs ?? []).map((entry) =>
+      Object.assign({}, entry, { declarationKey: "knowledge:scribe:conversations" }),
+    );
+    const request = async (method: string, params?: Record<string, unknown>) => {
+      switch (method) {
+        case "cron.list":
+          return { jobs };
+        case "sessions.list":
+          return { sessions: params?.search === label && listed ? [listed] : [] };
+        case "sessions.describe":
+          return { session: session?.key === params?.key ? session : null };
+        case "chat.history":
+          return { messages: params?.sessionKey === session?.key ? messages : [] };
+        case "cron.runs": {
+          if (!run) {
+            return { entries: [] };
+          }
+          const { messages: _, ...entry } = run;
+          return { entries: [entry] };
+        }
+        case "cron.history":
+          if (run && params?.runId === run.runId) {
+            return { messages: run.messages };
+          }
       }
-      if (method === "sessions.list") {
-        return { sessions: params?.search === label && world.session ? [world.session] : [] };
-      }
-      if (method === "sessions.describe") {
-        return { session: world.session?.key === params?.key ? world.session : null };
-      }
-      return { messages: world.messages ?? [] };
-    });
+      throw new Error(`unexpected ${method}`);
+    };
     const snapshots = await loadScribes({ request } as never, "main");
     return snapshots.find((snapshot) => snapshot.scribe.id === "conversations")!;
   }
@@ -482,25 +542,27 @@ describe("scribes state", () => {
       [{ session }, "available"],
       [{ session, messages: [start] }, "starting"],
       [{ session: { ...session, status: "interrupted" }, messages: [start] }, "failing"],
-      [{ session, job: job() }, "on"],
-      [{ session, job: job({ enabled: false }) }, "paused"],
-      [{ session, job: job(), messages: [result("failed")] }, "failing"],
-      [{ session, job: job(), messages: [result("needs attention")] }, "attention"],
+      [{ session, jobs: [job()] }, "on"],
+      [{ session, jobs: [job({ enabled: false })] }, "paused"],
+      [{ session, jobs: [job()], messages: [result("failed")] }, "failing"],
+      [{ session, jobs: [job()], messages: [result("needs attention")] }, "attention"],
       [{ session, messages: [result("needs attention")] }, "failing"],
-      [{ session, job: job({ enabled: false }), messages: [result("failed")] }, "paused"],
-      [{ session, job: job({ state: { consecutiveErrors: 2 } }) }, "failing"],
+      [{ session, jobs: [job({ enabled: false })], messages: [result("failed")] }, "paused"],
+      [{ session, jobs: [job({ state: { consecutiveErrors: 2 } })] }, "failing"],
       [
         {
           session,
-          job: job({ enabled: false, state: { autoDisabled: { reason: "consecutive-failures" } } }),
+          jobs: [
+            job({ enabled: false, state: { autoDisabled: { reason: "consecutive-failures" } } }),
+          ],
         },
         "failing",
       ],
       [{ session, messages: [result("done")] }, "done"],
       [{ session, messages: [result("failed")] }, "failing"],
       [{ session, messages: [result("on")] }, "available"],
-      [{ session: archived, job: job() }, "missing"],
-      [{ job: job() }, "missing"],
+      [{ session: archived, jobs: [job()] }, "missing"],
+      [{ jobs: [job()] }, "missing"],
       [{ session: archived }, "available"],
       [{ session, messages: [result("on"), start] }, "starting"],
     ];
@@ -578,35 +640,14 @@ describe("scribes state", () => {
   });
 
   it("pairs an automated scribe with its target conversation by key, even renamed", async () => {
-    const label = "Scribe · Learn from conversations";
-    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method === "cron.list") {
-        const key = "knowledge:scribe:conversations";
-        return {
-          jobs: [
-            {
-              ...job({ id: "old", enabled: false }),
-              declarationKey: key,
-              sessionTarget: "session:s-old",
-            },
-            { ...job({ id: "mine" }), declarationKey: key, sessionTarget: "session:s-owner" },
-          ],
-        };
-      }
-      if (method === "sessions.list") {
-        return {
-          sessions: params?.search === label ? [{ key: "s-newer", displayName: label }] : [],
-        };
-      }
-      if (method === "sessions.describe") {
-        return {
-          session: params?.key === "s-owner" ? { key: "s-owner", displayName: "renamed" } : null,
-        };
-      }
-      return { messages: [] };
+    const conversations = await conversationsScribe({
+      session: { key: "s-owner", displayName: "renamed" },
+      listed: { key: "s-newer", displayName: label },
+      jobs: [
+        job({ id: "old", enabled: false, sessionTarget: "session:s-old" }),
+        job({ id: "mine", sessionTarget: "session:s-owner" }),
+      ],
     });
-    const snapshots = await loadScribes({ request } as never, "main");
-    const conversations = snapshots.find((snapshot) => snapshot.scribe.id === "conversations")!;
     expect([conversations.session?.key, conversations.job?.id, conversations.status]).toEqual([
       "s-owner",
       "mine",
@@ -615,36 +656,25 @@ describe("scribes state", () => {
   });
 
   it("reads a fresh-session job's status from its latest run unless a later turn answered", async () => {
-    const label = "Scribe · Learn from conversations";
-    const load = async (conversation: unknown[]) => {
-      const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-        if (method === "cron.list") {
-          const current = { sessionTarget: "current", sessionKey: "s-owner" };
-          return { jobs: [{ ...job(current), declarationKey: "knowledge:scribe:conversations" }] };
-        }
-        if (method === "sessions.describe") {
-          return {
-            session: params?.key === "s-owner" ? { key: "s-owner", displayName: label } : null,
-          };
-        }
-        if (method === "sessions.list") {
-          return { sessions: [] };
-        }
-        if (method === "cron.runs") {
-          const run = { ts: 2_000, runAtMs: 1_000, runId: "r1", sessionKey: "s-run" };
-          return { entries: [run] };
-        }
-        if (method === "cron.history" && params?.runId === "r1") {
-          return { messages: [assistant("Scribe status: failed — store is read-only")] };
-        }
-        if (method === "chat.history") {
-          return { messages: params?.sessionKey === "s-owner" ? conversation : [] };
-        }
-        throw new Error(`unexpected ${method}`);
+    const replies = [
+      { ...assistant("Scribe status: failed — store is read-only"), timestamp: 1_200 },
+    ];
+    const load = (messages: unknown[]) =>
+      conversationsScribe({
+        session: { key: "s-owner", displayName: label },
+        listed: null,
+        jobs: [
+          job({ sessionTarget: "current", sessionKey: "s-owner", state: { lastRunAtMs: 1_000 } }),
+        ],
+        messages,
+        run: {
+          ts: 2_000,
+          runAtMs: 1_000,
+          runId: "r1",
+          sessionKey: "agent:main:cron:job-review:run:r1",
+          messages: replies,
+        },
       });
-      const snapshots = await loadScribes({ request } as never, "main");
-      return snapshots.find((snapshot) => snapshot.scribe.id === "conversations")!;
-    };
     const setup = { ...user("Set up"), timestamp: 500 };
     const failed = await load([setup, assistant("Scribe status: on — set up")]);
     expect([failed.session?.key, failed.status, failed.result?.summary]).toEqual([
@@ -653,8 +683,15 @@ describe("scribes state", () => {
       "store is read-only",
     ]);
     const repair = { ...user("Repair the Knowledge scribe"), timestamp: 1_500 };
+    expect((await load([repair])).status).toBe("failing");
     const repaired = await load([repair, assistant("Scribe status: on — repaired")]);
     expect([repaired.status, repaired.result?.summary]).toEqual(["on", "store is read-only"]);
+    expect((await load([repair, { ...result("on"), timestamp: 1_600 }])).status).toBe("on");
+    replies.push({ ...assistant("Scribe status: on — 8 learned, 9 remaining"), timestamp: 1_700 });
+    const partial = await load([setup]);
+    expect([partial.status, partial.result?.summary]).toEqual(["on", "8 learned, 9 remaining"]);
+    replies.push({ ...assistant("Checked."), timestamp: 1_800 });
+    expect((await load([setup])).result).toBeUndefined();
   });
 
   it("detects conversation counts and MEMORY.md, omitting what it cannot read", async () => {

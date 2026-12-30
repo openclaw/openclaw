@@ -17,7 +17,10 @@ import {
   capturePreparedModelRuntimeCatalog,
   withPreparedModelRuntimePolicyConfig,
 } from "./prepared-model-runtime.capture.js";
-import { isPreparedModelRuntimeMissingOwnerError } from "./prepared-model-runtime.errors.js";
+import {
+  isPreparedModelRuntimeMissingOwnerError,
+  PreparedModelRuntimeCatalogSupersededError,
+} from "./prepared-model-runtime.errors.js";
 import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
@@ -129,7 +132,11 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
   options: PreparedModelRuntimeLeaseOptions = {},
 ): Promise<PreparedModelRuntimeLease> {
   const assertLifetime = context.captureLifetime();
-  const generation = options.pluginGeneration ?? getPreparedModelRuntimePluginGeneration();
+  const { selectedPluginGeneration, ...unpinnedOptions } = options;
+  const firstOptions: PreparedModelRuntimeLeaseOptions = selectedPluginGeneration
+    ? { ...unpinnedOptions, pluginGeneration: selectedPluginGeneration }
+    : options;
+  const generation = firstOptions.pluginGeneration ?? getPreparedModelRuntimePluginGeneration();
   const borrowed = generation && getPreparedModelRuntimeBorrowedSnapshot(generation);
   const input = {
     ...rawInput,
@@ -148,26 +155,38 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
       });
     }
   };
-  const acquire = () =>
-    acquirePreparedModelRuntimeLeaseAttempt(input, provenance, context, options, assertAdmission);
+  const acquire = (attemptOptions: PreparedModelRuntimeLeaseOptions) =>
+    acquirePreparedModelRuntimeLeaseAttempt(
+      input,
+      provenance,
+      context,
+      attemptOptions,
+      assertAdmission,
+    );
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await (attempt === 0
-        ? acquire()
+        ? acquire(firstOptions)
         : runOutsidePreparedModelRuntimePluginGenerationScope(() =>
-            runOutsidePluginRuntimeGenerationScope(acquire),
+            runOutsidePluginRuntimeGenerationScope(() => acquire(unpinnedOptions)),
           ));
     } catch (error) {
       if (
         !(error instanceof PreparedModelRuntimePublicationSupersededError) ||
-        provenance !== "run" ||
-        options.pluginGeneration ||
-        getPreparedModelRuntimePluginGeneration()
+        (provenance === "ephemeral" &&
+          (selectedPluginGeneration ||
+            !(error instanceof PreparedModelRuntimeCatalogSupersededError))) ||
+        (!selectedPluginGeneration &&
+          (options.pluginGeneration || getPreparedModelRuntimePluginGeneration()))
       ) {
         throw error;
       }
       assertAdmission();
-      if (attempt === 1) {
+      // Discarding a stale selection does not use up the fresh admission's own retry.
+      if (attempt === (selectedPluginGeneration ? 2 : 1)) {
+        if (provenance === "ephemeral") {
+          throw error;
+        }
         throw new PreparedModelRuntimePublicationSupersededError(
           "Model runtime changed during both preparation attempts; retry the request",
           { cause: error },

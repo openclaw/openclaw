@@ -146,7 +146,6 @@ function summarizeProjectionRows(
     for (const agent of store.agents.values()) {
       agent.ordered.sort(compareSessionRows);
     }
-    // Selection can acquire dirty entries; retain only a stable owner revision.
     if (projection.state.revision === revision) {
       stores.set(storePath, store);
     }
@@ -155,7 +154,6 @@ function summarizeProjectionRows(
   if (recentLimit !== 0) {
     agents.sort(([, left], [, right]) => compareSessionRows(left.ordered[0]!, right.ordered[0]!));
   }
-  // Copy only requested windows: prepared readers keep their snapshots across later publications.
   const byAgent: SessionStoreSummary["byAgent"] = new Map();
   for (const [agentId, agent] of agents) {
     byAgent.set(agentId, {
@@ -168,7 +166,6 @@ function summarizeProjectionRows(
   return summary;
 }
 
-/** One collection owns each physical store's bounded snapshot, including its agent windows. */
 function createStatusSessionStoreReader(
   agentIds: readonly string[],
   recentLimit: number,
@@ -304,7 +301,6 @@ function createStatusSessionStoreReader(
   };
 }
 
-/** Prepares physical snapshots; only the final synchronous publisher selects live contributions. */
 export async function prepareStatusSessionStores<Agent extends { id: string; name?: string }>(
   cfg: OpenClawConfig,
   agents: readonly Agent[],
@@ -327,7 +323,6 @@ export async function prepareStatusSessionStores<Agent extends { id: string; nam
       );
       byAgent.push({ agent, ...summary });
     } catch (error) {
-      // Only lifecycle interruption of a committed deletion is recoverable here.
       const interrupted =
         error instanceof AgentDatabaseExecutionAdmissionClosedError ||
         (error instanceof WorkerTaskError && error.code === "unavailable");

@@ -19,13 +19,18 @@ import {
 } from "../bot-access.js";
 import { getTelegramAdoptedDmThreadId } from "../dm-topic-adopt.js";
 import type { TelegramGroupConfigResolver } from "../group-config-helpers.js";
-import type { TelegramThreadSpec } from "../thread-spec.js";
+import {
+  buildTelegramThreadParams,
+  TELEGRAM_GENERAL_TOPIC_ID,
+  type TelegramThreadSpec,
+} from "../thread-spec.js";
 import { buildTelegramConversationId } from "../topic-conversation.js";
 import {
   buildSenderLabel,
   buildSenderName,
   extractTelegramLocation,
   getTelegramTextParts,
+  isTelegramSharedCard,
   hasBotMention,
   isBinaryContent,
   joinTelegramTextParts,
@@ -47,6 +52,8 @@ export { normalizeTelegramReplyToMessageId as resolveTelegramReplyId } from "../
 export type { TelegramForwardedContext, TelegramTextEntity } from "./body-helpers.js";
 export type { TelegramThreadSpec } from "../thread-spec.js";
 export {
+  buildTelegramThreadParams,
+  TELEGRAM_GENERAL_TOPIC_ID,
   buildSenderLabel,
   buildSenderName,
   extractTelegramLocation,
@@ -58,7 +65,6 @@ export {
   resolveTelegramPrimaryMedia,
 };
 
-export const TELEGRAM_GENERAL_TOPIC_ID = 1;
 const TELEGRAM_FORUM_FLAG_CACHE_MAX_CHATS = 1024;
 const TELEGRAM_FORUM_FLAG_CACHE_TTL_MS = 10 * 60_000;
 const telegramForumFlagByChatId = new Map<string, { expiresAtMs: number; isForum: boolean }>();
@@ -87,11 +93,6 @@ export function getCachedTelegramForumFlag(chatId: string | number): boolean | u
 function hadUnsafeTelegramText(raw: unknown, sanitized: string): boolean {
   return typeof raw === "string" && raw.trim().length > 0 && sanitized.trim().length === 0;
 }
-
-type TelegramThreadParams = {
-  direct_messages_topic_id?: number;
-  message_thread_id?: number;
-};
 
 export function shouldUseTelegramDmThreadSession(params: {
   dmThreadId?: number;
@@ -340,37 +341,6 @@ export function resolveTelegramMessageThreadSpec(
   });
 }
 
-export function buildTelegramThreadParams(
-  thread?: TelegramThreadSpec | null,
-): TelegramThreadParams | undefined {
-  if (thread?.id == null) {
-    return undefined;
-  }
-  const normalized = Math.trunc(thread.id);
-
-  if (!Number.isFinite(normalized)) {
-    return undefined;
-  }
-
-  if (thread.scope === "dm") {
-    return normalized > 0 ? { message_thread_id: normalized } : undefined;
-  }
-
-  if (thread.scope === "direct-messages") {
-    return normalized > 0 ? { direct_messages_topic_id: normalized } : undefined;
-  }
-
-  if (thread.scope === "none") {
-    return undefined;
-  }
-
-  if (normalized === TELEGRAM_GENERAL_TOPIC_ID) {
-    return undefined;
-  }
-
-  return { message_thread_id: normalized };
-}
-
 export function buildTelegramRoutingTarget(
   chatId: number | string,
   thread?: TelegramThreadSpec | null,
@@ -530,7 +500,8 @@ export function describeReplyTarget(msg: Message): TelegramReplyTarget | null {
     quotePosition,
     quoteEntities,
     forwardedFrom,
-    quoteSourceText: replyTextParts?.text || undefined,
+    quoteSourceText:
+      replyLike && isTelegramSharedCard(replyLike) ? undefined : replyTextParts?.text || undefined,
     quoteSourceEntities: replyTextParts?.entities,
   };
 }

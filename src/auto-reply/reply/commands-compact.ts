@@ -15,10 +15,13 @@ import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
+import { isAcpSessionKey, resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
 import { matchCommandPrefix, rejectUnauthorizedCommand } from "./command-gates.js";
+import { resolveBoundAcpThreadSessionKey } from "./commands-acp/targets.js";
 import type { CommandHandler, CommandHandlerResult } from "./commands-types.js";
 import { createCompactionNoticePayload } from "./compaction-notice.js";
 import { stripMentions } from "./mentions.js";
@@ -106,6 +109,14 @@ export async function handleCompactCommand(
     : (params.sessionStore?.[params.sessionKey] ?? params.sessionEntry);
   if (!targetSessionEntry?.sessionId) {
     return compactionUnavailable("missing session id");
+  }
+  if (
+    resolveSessionDispatchKind(params.sessionKey, targetSessionEntry) === "acp" ||
+    isAcpSessionKey(await resolveBoundAcpThreadSessionKey(params))
+  ) {
+    return compactionUnavailable(
+      "this conversation is bound to an ACP harness, which manages its own context; nothing was compacted",
+    );
   }
   const runtime = await import("./commands-compact.runtime.js");
   const sessionId = targetSessionEntry.sessionId;
@@ -335,7 +346,7 @@ export async function handleCompactCommand(
             groupId: expectedSession.groupId,
             groupChannel: expectedSession.groupChannel,
             groupSpace: expectedSession.space,
-            spawnedBy: expectedSession.spawnedBy,
+            spawnedBy: resolveSessionLimitSource(expectedSession).sessionKey,
             senderId: params.command.senderId,
             senderName: params.ctx.SenderName,
             senderUsername: params.ctx.SenderUsername,

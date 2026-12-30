@@ -41,6 +41,7 @@ import {
 import { bindDeviceWorkerReconciliation } from "../worker-environments/device-provider.js";
 import { nodeHandlers } from "./nodes.js";
 import { createWorkerSupervisorNodeClient } from "./nodes.runner-inventory.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 const createdStates: OpenClawTestState[] = [];
@@ -536,14 +537,10 @@ describe("nodeHandlers node.pair.remove", () => {
       if (cleanup === "failure") {
         expect(reconcileActive).not.toHaveBeenCalled();
         expect(order).toEqual(["environment", "respond"]);
-        expect(opts.respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "UNAVAILABLE",
-            message: expect.stringContaining("worker credential write failed"),
-          }),
-        );
+        expectRpcError(opts.respond, {
+          code: "UNAVAILABLE",
+          message: expect.stringContaining("worker credential write failed"),
+        });
       } else {
         expect(reconcileActive).toHaveBeenCalledWith("environment-1");
         expect(order).toEqual(["environment", "placement", "respond"]);
@@ -688,11 +685,7 @@ describe("nodeHandlers node.pair.remove", () => {
       captured.stop();
     }
 
-    expect(opts.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ message: "node pairing removal denied" }),
-    );
+    expectRpcError(opts.respond, { message: "node pairing removal denied" });
     await expect(getPairedDevice(nodeId, stateDir)).resolves.not.toBeNull();
     expect(context.invalidateClientsForDevice).not.toHaveBeenCalled();
     expect(context.disconnectClientsForDevice).not.toHaveBeenCalled();

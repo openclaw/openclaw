@@ -47,7 +47,6 @@ it("makes the overview readable before extras and retains visible content throug
       await gateway.waitForRequest("forge.detail", { match: { section: "discussion" } });
       expect((await gateway.getRequests("forge.detail", { section: "files" })).length).toBe(0);
       expect(await panel.getByText("Loading Checks…", { exact: true }).count()).toBe(1);
-      // Late checks never move what the reader is already looking at.
       const geometry = () =>
         content.evaluate((node) => ({
           description: node.querySelector(".lr-description")!.getBoundingClientRect().top,
@@ -130,7 +129,6 @@ it("makes the overview readable before extras and retains visible content throug
       ).toBe(0);
       const top = await content.evaluate((node) => node.scrollTop);
       const document = await panel.locator(".lr-document").elementHandle();
-      // Refresh sits in the document header; a pointer click would scroll back to it first.
       await button("Refresh item").dispatchEvent("click");
       await expect.poll(() => button("Refresh item").getAttribute("aria-busy")).toBe("true");
       expect(await content.evaluate((node) => node.scrollTop)).toBe(top);

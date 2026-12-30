@@ -1,10 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import {
-  resolveSupportedThinkingLevel,
-  type ThinkLevel,
-  type ThinkingCatalogEntry,
-} from "../auto-reply/thinking.js";
+import { prepareThinkingPolicy, type ThinkingCatalogEntry } from "../auto-reply/thinking.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAvailableAgentHarnessPolicy } from "./harness/availability.js";
@@ -125,19 +121,14 @@ export function resolveCandidateAgentRuntime(params: {
   });
 }
 
-export function resolveCandidateThinkingLevel(
+export function prepareCandidateThinkingPolicy(
   params: Parameters<typeof resolveCandidateAgentRuntime>[0] & {
-    level?: ThinkLevel;
     catalog?: ThinkingCatalogEntry[];
   },
-): ThinkLevel | undefined {
-  if (!params.level) {
-    return undefined;
-  }
-  return resolveSupportedThinkingLevel({
+) {
+  return prepareThinkingPolicy({
     provider: params.provider,
     model: params.modelId,
-    level: params.level,
     catalog: params.catalog,
     agentRuntime: resolveCandidateAgentRuntime(params),
   });

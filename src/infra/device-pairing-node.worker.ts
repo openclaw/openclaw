@@ -1,4 +1,5 @@
-import type { NodeHostStats } from "../shared/node-host-stats.js";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { persistedNodeHostStats, type NodeHostStats } from "../shared/node-host-stats.js";
 import { resolveMissingRequestedScope } from "../shared/operator-scope-compat.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import type { WorkerOperationHandlers } from "../state/worker-operation-registry.js";
@@ -22,6 +23,7 @@ import {
   type ApproveNodePairingResult,
   type RecordPairedNodeConnectionResult,
   type NodePairingRequestInput,
+  type ReportedNodeVersions,
 } from "./device-pairing-node.records.js";
 import {
   persistDevicePairingStoreState,
@@ -263,8 +265,9 @@ export const nodePairingOperations = {
       nodeId: string;
       connectedAtMs: number;
       expectedPairingGeneration?: NodePairingGeneration;
+      reportedVersions?: ReportedNodeVersions;
     }) => {
-      const { nodeId, connectedAtMs, expectedPairingGeneration } = input;
+      const { nodeId, connectedAtMs, expectedPairingGeneration, reportedVersions } = input;
       return updatePairedDeviceInTransaction<RecordPairedNodeConnectionResult>(nodeId, (device) => {
         if (
           !device?.nodeSurface ||
@@ -287,11 +290,21 @@ export const nodePairingOperations = {
         const clearsDisconnect =
           device.nodeSurface.lastDisconnectedAtMs !== undefined &&
           connectedAtMs > device.nodeSurface.lastDisconnectedAtMs;
+        const versions: ReportedNodeVersions = {};
+        if (connectedAtMs === lastConnectedAtMs) {
+          for (const key of ["version", "coreVersion", "uiVersion"] as const) {
+            const value = normalizeOptionalString(reportedVersions?.[key]);
+            if (value) {
+              versions[key] = value;
+            }
+          }
+        }
         return {
           value: { recorded: true, firstConnection },
           patch: {
             nodeSurface: {
               ...device.nodeSurface,
+              ...versions,
               lastConnectedAtMs,
               ...(clearsDisconnect ? { lastDisconnectedAtMs: undefined } : {}),
             },
@@ -313,7 +326,7 @@ export const nodePairingOperations = {
         input,
         (surface) => ({
           ...surface,
-          ...(input.hostStats ? { lastHostStats: input.hostStats } : {}),
+          ...(input.hostStats ? { lastHostStats: persistedNodeHostStats(input.hostStats) } : {}),
           lastDisconnectedAtMs: Math.max(
             surface.lastDisconnectedAtMs ?? input.disconnectedAtMs,
             input.disconnectedAtMs,
@@ -327,7 +340,10 @@ export const nodePairingOperations = {
   ),
   "node.recordHostStats": devicePairingMutation(
     (input: GenerationInput & { hostStats: NodeHostStats }) =>
-      updateNodeSurface(input, (surface) => ({ ...surface, lastHostStats: input.hostStats })),
+      updateNodeSurface(input, (surface) => ({
+        ...surface,
+        lastHostStats: persistedNodeHostStats(input.hostStats),
+      })),
     { pairedDeviceId: (input) => input.nodeId },
   ),
   "node.updateBins": devicePairingMutation(

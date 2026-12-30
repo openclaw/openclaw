@@ -19,7 +19,6 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
   const liveMode = (props: ChatComposerProps) =>
     (props.draftSource ? props.draftSource.read().goalDraftMode : props.goalDraftMode) ?? null;
   const [pending, setPending] = state.goalPending;
-  // Updaters read staged writes too, so a second action cannot beat the render flush.
   const pendingNow = (current: ChatGoalDraftMode | null) =>
     current !== null && setPending((value) => value) === current;
   const replaceDraft = (draft: string) => {
@@ -113,7 +112,6 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
       return false;
     }
     if (current) {
-      // Initial empty starters stay open: only a later native edit reaches this branch.
       if (!submitting && draft.length === 0) {
         restoreCommand();
       }
@@ -125,7 +123,6 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
     if (isChatGoalCreationDraft(draft)) {
       const objective = draft.replace(/^\s*\/goal\s+(?:(?:start|set|create)\s)?/iu, "");
       const activated = begin(undefined, objective);
-      // A populated command entered with Send submits on that same action.
       return activated && !objective.trim();
     }
     return submitting && /^\s*\/goal(?:\s+(?:start|set|create))?\s*$/iu.test(draft)

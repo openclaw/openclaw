@@ -20,22 +20,22 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
     : ModelProvidersOwnerProps[Key];
 } & {
   defaultModels: DefaultModelSelection;
+  freeProvider?: { id: string; label: string };
+  /** Undefined while the first-run search for AI on the Gateway is still running. */
+  aiAlreadyFound: boolean | undefined;
+  onStartFree?: () => void;
   loading: boolean;
   catalogDiscovering: boolean;
   catalogDiscoveryError: string | null;
   providerDetailsReady?: boolean;
   installedAgents: JSX.Element | typeof undefined;
-  /** Pull a model onto the llmman or Ollama server; absent unless the Gateway offers it. */
   modelPull?: JSX.Element | typeof undefined;
   accountRecovery?: JSX.Element | typeof undefined;
-  /** First-run recovery and detected models, above the catalog. */
-  firstRunSetup?: JSX.Element | typeof undefined;
-  /** A first-run activation may still commit; catalog sign-in waits for its recovery. */
+  firstRunSetup?: (findingAi: () => boolean) => JSX.Element;
   firstRunUnresolved?: boolean;
   providerQuery?: string;
-  /** The page owner supplies the catalog and its entry points. */
   catalogProviders: LoginProvider[];
   canConnect: (card: ModelProviderCard) => boolean;
-  onCatalogConnect: (providerId: string) => void;
+  onCatalogConnect: (providerId: string, trigger: HTMLButtonElement) => void;
   discoverDisabled: boolean;
 };

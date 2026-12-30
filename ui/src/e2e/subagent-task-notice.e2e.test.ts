@@ -75,7 +75,6 @@ suite.define(() => {
           page,
           "openclaw-chat-pane.chat-pane-cache__pane--active :is(.chat-details, .agent-chat__disabled-banner--replacement)",
         );
-        // Capture the baseline with the layout check, before a reactive banner replacement.
         let footerTop = 0;
         await expect
           .poll(async () => {
@@ -138,7 +137,6 @@ suite.define(() => {
         await openChatTaskProgress(pane);
         expect(await input.locator("textarea").inputValue()).toBe("Continue the review");
         if (!mobile) {
-          // Floating desktop Details keeps its approved composer-bottom alignment.
           await closeChatDetails(pane);
         }
         await expect

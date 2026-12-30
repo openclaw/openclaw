@@ -23,6 +23,8 @@ registerEnglishCatalog(registerChatToolLabelsEnglish);
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
+export const DIFF_SKIP_MARKER = "⋯";
+
 export function createDiffPresentation(props: {
   active?: boolean;
   lines: readonly DiffLine[];
@@ -31,8 +33,6 @@ export function createDiffPresentation(props: {
   wordDiffs?: boolean;
 }) {
   const sourceLines = createMemo(() => props.lines);
-  // Gap expansion retains original line objects; preserve their manual folds,
-  // while every newly discovered region starts open. A new patch has a new owner.
   const [closed, setClosed] = createSignal<ReadonlySet<DiffLine>>((previous) => {
     const present = new Set(sourceLines());
     return new Set([...(previous ?? [])].filter((line) => present.has(line)));
@@ -65,7 +65,6 @@ export function createDiffPresentation(props: {
       <Show when={props.active === false ? null : syntaxSource()} keyed>
         {(source) => {
           onSettled(() => {
-            // Disclosure parks prepared syntax and manual folds without doing hidden work.
             if (syntax()?.source === source) {
               return undefined;
             }
@@ -304,7 +303,7 @@ export function DiffBlock(props: {
                 </span>
                 <span class="chat-diff__text">
                   {line.kind === "skip"
-                    ? (props.renderSkip?.(line) ?? line.text) || "⋯"
+                    ? (props.renderSkip?.(line) ?? line.text) || DIFF_SKIP_MARKER
                     : renderLine(line)}
                 </span>
               </div>

@@ -36,6 +36,12 @@ import { parseTelegramMessageThreadId } from "./outbound-params.js";
 import type { TelegramPromptContextProjection } from "./prompt-context-projection.js";
 import { getOptionalTelegramRuntime } from "./runtime.js";
 
+export class TelegramMessageMediaChangedError extends Error {
+  constructor(messageId: string) {
+    super(`Telegram message ${messageId} media changed during resolution`);
+  }
+}
+
 type TelegramConversationContextNode = {
   node: TelegramCachedMessageNode;
   isReplyTarget?: boolean;
@@ -46,6 +52,7 @@ export type TelegramMessageCache = {
     accountId: string;
     chatId: string | number;
     msg: Message;
+    editUpdateId?: number;
     botUserId?: number;
     promptContextProjection?: TelegramPromptContextProjection;
     providerObservedThread?: TelegramThreadSpec;
@@ -505,6 +512,7 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
       botUserId,
       chatId,
       msg,
+      editUpdateId,
       promptContextProjection,
       providerObservedThread,
       threadId,
@@ -518,6 +526,7 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
       const threadBinding = createTelegramMessageThreadBinding(providerObservedThread);
       const observations = normalizeMessageNodes(msg, {
         threadId,
+        editUpdateId,
         historyEligible,
         ...(promptContextProjection && isTelegramMessageFromCurrentBot(msg, botUserId)
           ? {
@@ -579,7 +588,7 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
         const fileUniqueId = resolveTelegramPrimaryMedia(node.sourceMessage)?.fileRef
           .file_unique_id;
         if (fileUniqueId !== resolvedMedia.fileUniqueId) {
-          throw new Error(`Telegram message ${messageId} media changed during resolution`);
+          throw new TelegramMessageMediaChangedError(messageId);
         }
         return { ...node, resolvedMedia };
       };

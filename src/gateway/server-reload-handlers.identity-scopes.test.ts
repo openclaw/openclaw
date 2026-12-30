@@ -1,10 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { clearFinishedSessionsForScopes } from "../agents/bash-process-registry.js";
 import { runExecProcess, type ExecProcessHandle } from "../agents/bash-tools.exec-runtime.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -228,7 +229,7 @@ it.each(revocations)("preserves proxy runs until %s ends", (revocation) =>
         }
       };
       const prepareEffect = async (name: string, authority: typeof original.authority) => {
-        const entered = createDeferred();
+        const entered = createTestCheckpoint();
         const resume = createDeferred();
         releaseEffects.push(() => resume.resolve());
         const marker = path.join(effectDir, name);
@@ -268,11 +269,7 @@ it.each(revocations)("preserves proxy runs until %s ends", (revocation) =>
           (error: unknown) => ({ error }),
         );
         pendingEffects.push(outcome);
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          outcome,
-          "exec settled before its prelaunch boundary",
-        );
+        await entered.waitBefore(outcome, "exec settled before its prelaunch boundary");
         await expect(fs.readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
         return { marker, outcome, release: () => resume.resolve() };
       };

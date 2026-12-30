@@ -22,7 +22,6 @@ export function settingsNavigationOwnerRoute(routeId: NavigationRouteId): Naviga
   return SETTINGS_SUBPAGE_OWNER_ROUTES[routeId] ?? routeId;
 }
 
-/** The page one level up, or null when this page is already a top-level section. */
 function settingsParentRoute(
   routeId: NavigationRouteId,
   pathname = "",
@@ -38,7 +37,6 @@ function settingsParentRoute(
   return owner === routeId ? null : owner;
 }
 
-/** The location one level up for Back and Escape, including plugin detail subviews. */
 export function settingsParentTarget(
   routeId: NavigationRouteId,
   location: { pathname: string; search: string } | undefined,
@@ -127,3 +125,5 @@ function matchesNormalizedText(candidate: string, query: string): boolean {
     ? candidate.includes(query)
     : Boolean(query) && settingsSearchHasWordPrefix(candidate, query);
 }
+
+export const accessPageBack: { go?: () => void } = {};

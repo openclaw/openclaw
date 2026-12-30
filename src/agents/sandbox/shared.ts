@@ -9,7 +9,12 @@ import type { SandboxConfig, SandboxIsolationSubject } from "./types.js";
 import { resolveMaterializedSandboxSkillsWorkspaceDir } from "./workspace-mounts.js";
 
 const WORKSPACE_SCOPE_SUFFIX_RE = /:workspace:[a-f0-9]{32}$/i;
+const MULTI_CHAT_SCOPE_RE = /^agent:[^:]+(?::principal:[a-f0-9]{32})?$/;
 const WORKSPACE_RUNTIME_SLUG_RE = /^workspace-[a-f0-9]{32}$/i;
+
+export function isSandboxRuntimeWorkspaceSlug(name: string): boolean {
+  return WORKSPACE_RUNTIME_SLUG_RE.test(name);
+}
 
 export function slugifySessionKey(value: string) {
   const trimmed = value.trim() || "session";
@@ -46,6 +51,17 @@ function resolveSandboxWorkspaceDir(root: string, sessionKey: string) {
   return path.join(resolvedRoot, slug);
 }
 
+const requiredSessionSubject = (sessionKey: string) =>
+  `required-session:${hashTextSha256(sessionKey).slice(0, 32)}`;
+
+export function isSandboxScopeOfSession(scopeKey: string, sessionKey: string): boolean {
+  const key = scopeKey.replace(WORKSPACE_SCOPE_SUFFIX_RE, "");
+  return (
+    (key === sessionKey && !MULTI_CHAT_SCOPE_RE.test(key)) ||
+    key.endsWith(`:${requiredSessionSubject(sessionKey)}`)
+  );
+}
+
 function resolveSandboxScopeKey(
   scope: "session" | "agent" | "shared",
   sessionKey: string,
@@ -65,7 +81,7 @@ function resolveSandboxScopeKey(
     const subject =
       isolationSubject.kind === "profile"
         ? `principal:${hashTextSha256(isolationSubject.profileId).slice(0, 32)}`
-        : `required-session:${hashTextSha256(isolationSubject.sessionKey).slice(0, 32)}`;
+        : requiredSessionSubject(isolationSubject.sessionKey);
     return `agent:${resolvedAgentId}:${subject}${workspaceSuffix}`;
   }
   if (scope === "session") {

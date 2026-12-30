@@ -169,6 +169,7 @@ async function buildSnapshotBatch(
     agentFacts: PreparedModelRuntimeAgentFacts,
     pluginGeneration: PreparedModelRuntimePluginGeneration,
     catalogFacts: PreparedModelRuntimeCatalogFacts,
+    initialConfiguredCatalog?: PreparedModelRuntimeCatalogFacts["modelCatalog"],
   ) => {
     const catalogAccess = await createFullModelCatalogAccess(
       {
@@ -176,6 +177,7 @@ async function buildSnapshotBatch(
         agentFacts,
         nativeConfigFingerprint: candidate.nativeConfigFingerprint,
         catalogFacts,
+        initialConfiguredCatalog,
         pluginGeneration,
         isCurrent: candidate.isGenerationCurrent ?? (() => false),
         retirementSignal: candidate.retirementSignal,
@@ -354,14 +356,18 @@ async function buildSnapshotBatch(
           assertCurrent: assertBuildCurrent,
           registries: configuredModelRegistries,
           ownedCatalogProviders: new Map(
-            groupCandidates.map((candidate) => [
-              candidate.input,
-              [
-                ...(candidate.inventoryOwner?.catalogInventory?.acquiredProviderIds ??
-                  candidate.inventoryOwner?.catalogInventory?.providers.keys() ??
-                  []),
-              ].toSorted(),
-            ]),
+            groupCandidates.map(({ input, inventoryOwner, seedInventory }) => {
+              const owned = new Set<string>();
+              for (const inventory of [inventoryOwner?.catalogInventory, seedInventory]) {
+                if (inventory) {
+                  for (const provider of inventory.acquiredProviderIds ??
+                    inventory.providers.keys()) {
+                    owned.add(provider);
+                  }
+                }
+              }
+              return [input, [...owned].toSorted()];
+            }),
           ),
         });
         runtimeRegistryCount += batch.registryCount;
@@ -369,13 +375,15 @@ async function buildSnapshotBatch(
         for (const candidate of groupCandidates) {
           await nextTurn();
           assertBuildCurrent(candidate.input);
-          const facts = batch.catalogs.get(candidate.input)!;
+          // Only this initial projection shares the capture. Later inventories own their model facts.
+          const { configuredCatalog, ...facts } = batch.catalogs.get(candidate.input)!;
           preparedCatalogs.set(candidate.input, facts);
           await prepareSnapshot(
             candidate,
             requirePreparedInput(candidate.input).agentFacts,
             prepared.pluginGeneration,
             facts,
+            configuredCatalog,
           );
         }
       }
@@ -605,6 +613,7 @@ export function startSerializedSnapshotBuildBatch(
     () => `prepared model runtime publication (${stage})`,
   ).catch((error: unknown) => {
     abandoned = true;
+    cancellation.abort(error);
     throw error;
   });
   const completion = startBuild

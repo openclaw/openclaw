@@ -3,6 +3,7 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
@@ -44,7 +45,9 @@ type RestoredOperatorAdmission = RestoredGatewayOperatorAuthority & { config: Op
 type QueuedRecoveryParams = {
   source: unknown;
   liveAuthority?: AdmittedRunOperatorAuthority;
+  held?: boolean;
   agentId?: string;
+  session?: { agentId: string; sessionKey: string };
   context: OperatorAdmissionContext;
   assertCurrent: () => void;
 };
@@ -77,6 +80,15 @@ export async function restoreTalkConsultOperator(params: QueuedRecoveryParams) {
   return admitStart(params, "operator.talk", "run your queued Talk request");
 }
 
+export function assertScheduledAutomationHostAllowed(
+  authority: AdmittedRunOperatorAuthority,
+  action = "run this automation",
+): void {
+  if (authority.rolePolicy?.sandboxRequired) {
+    throw new OperatorRefusalError("automation-host-sandbox-required", { action });
+  }
+}
+
 export async function restoreScheduledAutomationOperator(
   params: QueuedRecoveryParams & {
     requiredStartScope?: "operator.write";
@@ -91,13 +103,15 @@ export async function restoreScheduledAutomationOperator(
     "run this automation",
     "operator.cron",
   );
-  if (params.executionHost === "gateway" && admitted.authority.rolePolicy?.sandboxRequired) {
+  try {
+    if (params.executionHost === "gateway") {
+      assertScheduledAutomationHostAllowed(admitted.authority);
+    }
+    return admitted;
+  } catch (error) {
     admitted.release();
-    throw new OperatorRefusalError("automation-host-sandbox-required", {
-      action: "run this automation",
-    });
+    throw error;
   }
-  return admitted;
 }
 
 export async function restoreWorkerProvisionOperator(
@@ -128,7 +142,9 @@ async function admitStart(
     admitted.release();
     throw new OperatorRefusalError("role-denies", { action });
   }
-  return admitted;
+  return params.session && !admitted.authority.participationCeiling
+    ? admitToSession(admitted, params.session, params)
+    : admitted;
 }
 
 async function admitQueuedSource(
@@ -149,7 +165,9 @@ async function admitQueuedSource(
     }
     live = captureChannelOperatorRunAuthority({ ...principal, getRuntimeConfig: getConfig });
   }
-  const capturedFacts = live ? ({ kind: "live", authority: live } as const) : captured;
+  const capturedFacts = live
+    ? ({ kind: "live", authority: live, held: params.held } as const)
+    : captured;
   if (capturedFacts.kind === "unavailable" || capturedFacts.kind === "channel-owner") {
     throw new OperatorRefusalError("requester-source-unavailable", {
       action: "run your saved work",
@@ -186,17 +204,43 @@ async function admitQueuedSource(
     });
     return {
       ...admitted,
-      ...retainGatewayOperatorInvocation(admitted, {
-        participationCeiling: participation.ceiling,
-        assertCurrent: participation.assertCurrent,
-        assertFenceCurrent: participation.assertCurrent,
-        release: participation.release,
-      }),
+      ...retainGatewayOperatorInvocation(
+        admitted,
+        {
+          participationCeiling: participation.ceiling,
+          assertCurrent: participation.assertCurrent,
+          assertFenceCurrent: participation.assertCurrent,
+          release: participation.release,
+        },
+        params.held,
+      ),
     };
   } catch (error) {
     admitted.release();
     throw error;
   }
+}
+
+async function admitToSession(
+  admitted: RestoredOperatorAdmission,
+  session: { agentId: string; sessionKey: string },
+  params: QueuedRecoveryParams,
+) {
+  const context = params.context.resolveGatewayContext?.();
+  if (!context) {
+    admitted.release();
+    throw new GatewayOperatorAccessUnavailableError();
+  }
+  const access = await import("./session-sharing-authorization-async.js");
+  const { authority, release } = await access.prepareSessionPrincipalRunAuthority({
+    ...session,
+    context,
+    profileId: admitted.authority.profileId,
+    retainForRun: true,
+    restored: admitted,
+    assertCurrent: params.assertCurrent,
+  });
+  return { ...admitted, authority, release };
 }
 
 export async function captureManualWakeRequester(

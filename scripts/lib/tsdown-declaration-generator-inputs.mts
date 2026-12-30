@@ -5,12 +5,12 @@ import { fileURLToPath } from "node:url";
 import * as ts from "typescript/ast";
 import { API } from "typescript/sync";
 import { collectModuleReferencesFromSource } from "./guard-inventory-utils.mjs";
+import { resolveTsxImport } from "./local-check-runtime.mts";
 import { resolveInstalledNativeTypeScriptCompiler } from "./native-typescript.mts";
 import { isRecord } from "./record-shared.mjs";
 import { createRuntimeImportGraph } from "./runtime-import-closure.mts";
 import { resolveSqliteSchemaAssetInputs } from "./sqlite-schema-assets.mts";
 import { STATE_SCHEMA_GENERATOR_INPUTS } from "./state-schema-inline-plugin.mts";
-import { resolveTsxImport } from "./tsx-cli-shim.mjs";
 import { resolveWorkerDeployGeneratorInputs } from "./worker-deploy-build-plugin.mts";
 
 const sourceFilePattern = /\.(?:[cm]?[jt]sx?)$/u;
@@ -42,7 +42,6 @@ function dynamicEdgeExpressions(sourceFile: ts.SourceFile) {
   return expressions;
 }
 
-/** Resolve the complete executable and non-module input graph for one declaration producer. */
 export function resolveTsdownDeclarationGeneratorInputs(
   rootDir: string,
   generatorEntry: string,
@@ -64,8 +63,6 @@ export function resolveTsdownDeclarationGeneratorInputs(
     }
     return path.join(path.dirname(nativeManifest), target);
   };
-  // Producers traverse only their own reachable owners. Every reached computed
-  // import must still match its exact expression and declared targets.
   const dynamicOwners = new Map<string, { expressions: string[]; targets: string[] }>([
     ["scripts/lib/dist-artifact-lock.mts", { expressions: ["script"], targets: [generatorEntry] }],
     [
@@ -78,7 +75,6 @@ export function resolveTsdownDeclarationGeneratorInputs(
     [
       "scripts/lib/native-declaration-emitter.mts",
       {
-        // Compiler roots load their own API client; the producer's root is the installed one.
         expressions: ["compilerModuleUrl"],
         targets: [nativeManifest, nativeExport("./async"), nativeExport("./fs")],
       },
@@ -114,8 +110,6 @@ export function resolveTsdownDeclarationGeneratorInputs(
     [
       "scripts/tsdown-build.mts",
       {
-        // Runtime-only live Gateway dist fence. Declaration writers import this
-        // file for constants/plan helpers and must not walk daemon service-layout.
         expressions: ["liveGatewayDistFenceHref"],
         targets: [generatorEntry],
       },
@@ -184,9 +178,6 @@ export function resolveTsdownDeclarationGeneratorInputs(
             throw new Error(`Unowned import.meta directory in ${id}:${reference.line}`);
           }
         } else {
-          // The handoff config passes these files to the runtime compiler, not
-          // the declaration generator. Capture their bytes without interpreting
-          // staged runtime paths as files in the source checkout.
           const targetIsCompilerSource =
             id === "scripts/lib/managed-handoff-build-config.mts" &&
             [
@@ -223,8 +214,6 @@ export function resolveTsdownDeclarationGeneratorInputs(
       ) {
         visit(canonical);
       }
-      // The lockfile and installed topology own resolved package imports. Exact
-      // computed package targets above remain byte inputs in this same closure.
     }
   };
 

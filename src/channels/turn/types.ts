@@ -9,7 +9,11 @@ import type {
   DispatchReplyFromConfig,
 } from "../../auto-reply/reply/dispatch-from-config.types.js";
 import type { GetReplyFromConfig } from "../../auto-reply/reply/get-reply.types.js";
-import type { HistoryEntry, HistoryMediaEntry } from "../../auto-reply/reply/history.types.js";
+import type {
+  HistoryEntry,
+  HistoryEntryRecording,
+  HistoryMediaEntry,
+} from "../../auto-reply/reply/history.types.js";
 import type { DispatchReplyWithBufferedBlockDispatcher } from "../../auto-reply/reply/provider-dispatcher.types.js";
 import type {
   ReplyDispatchRuntimeInfo,
@@ -63,6 +67,7 @@ export type NormalizedTurnInput = {
 
 export type SenderFacts = {
   id?: string;
+  aliases?: string[];
   name?: string;
   username?: string;
   tag?: string;
@@ -247,6 +252,7 @@ export type ChannelTurnRecordOptions = {
 };
 
 export type ChannelTurnHistoryFinalizeOptions = {
+  capturedEntries?: readonly HistoryEntryRecording[];
   isGroup?: boolean;
   historyKey?: string;
   historyMap?: Map<string, HistoryEntry[]>;

@@ -1,4 +1,3 @@
-// Test Force tests cover test force script behavior.
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 

@@ -1,12 +1,10 @@
-// Production plugin renderers with synthetic Gateway data. Build/snapshot assets separately.
-// Example: node --import ./scripts/tsx.mjs scripts/bench-plugin-views.ts --plugin-root .artifacts/plugin-views/base --compare-plugin-root .artifacts/plugin-views/head --pairs 10
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { WORKBOARD_STATUSES, type WorkboardLink } from "@openclaw/workboard-contract";
-import { chromium, expect, type CDPSession, type Page } from "playwright/test";
+import { chromium, expect, type CDPSession } from "playwright/test";
 import { controlUiPluginAssetPrefix } from "../src/gateway/control-ui-plugin-assets-contract.js";
 import { readPluginControlUiAssets } from "../src/plugins/control-ui-assets.js";
 import type { PluginManifestControlUi } from "../src/plugins/manifest-types.js";
@@ -26,7 +24,9 @@ import {
   summarizeCpuProfile,
   summarizeScriptCoverage,
 } from "./lib/control-ui-cold-load-trace.ts";
+import { frames } from "./lib/control-ui-interaction-navigation.ts";
 import { summarizeInteractionTrace } from "./lib/control-ui-interaction-trace.ts";
+import { summarizeBenchmarkDistribution as distribution } from "./lib/perf-duration-distribution.ts";
 import {
   createClawRouterFixture,
   createKnowledgeFixture,
@@ -189,7 +189,6 @@ function createWorkboardFixture(fixtureTime: number) {
     () => [],
   );
   if (linkedDependencies) {
-    // Its child with root zero clears when root zero finishes.
     cardStatuses[rootCount - 1] = "done";
     for (let child = rootCount; child < cardCount; child++) {
       const ordinal = child - rootCount;
@@ -282,14 +281,6 @@ async function metrics(cdp: CDPSession): Promise<Metrics> {
   }
   return snapshot;
 }
-async function frames(page: Page) {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      }),
-  );
-}
 function domCounts() {
   const comments = document.createTreeWalker(document, NodeFilter.SHOW_COMMENT);
   let commentCount = 0;
@@ -302,16 +293,6 @@ function domCounts() {
     menuElements: document.querySelectorAll(".workboard-card__action-menu-panel *").length,
     workboardCards: document.querySelectorAll(".workboard-card").length,
     workboardSlots: document.querySelectorAll(".workboard-column__slot").length,
-  };
-}
-function distribution(numbers: number[]) {
-  const sorted = numbers.toSorted((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return {
-    median: sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2,
-    p95: sorted[Math.ceil(sorted.length * 0.95) - 1]!,
-    min: sorted[0]!,
-    max: sorted.at(-1)!,
   };
 }
 async function loadPlugin(root: string, pluginId: string) {
@@ -522,7 +503,6 @@ try {
           const bundle = bundles[variant]!;
           const asset = bundle.plugins.get(plugin)!;
           const prefix = `${plugin}-${profile}-${pair + 1}-${variant}`;
-          // A fresh process keeps browser caches and renderer ownership out of AB order.
           const browser = await chromium.launch({
             executablePath: resolvePlaywrightChromiumExecutablePath(chromium.executablePath()),
             headless: true,
@@ -667,7 +647,6 @@ try {
             }
             if (profile === "remote") {
               await page.addInitScript(() => {
-                // The fixture transport has no network; add the full RTT at delivery.
                 const prototype = WebSocket.prototype as WebSocket & {
                   deliver: (frame: unknown) => void;
                 };
@@ -950,7 +929,6 @@ try {
                 window.dispatchEvent(new PopStateEvent("popstate"));
               }, pathname);
             };
-            // Let native prefetch finish before New Session can remove itself from pending.
             await expect.poll(() => navigationManifest !== undefined).toBe(true);
             const manifest = await navigationManifest!;
             if (manifest.error) {
@@ -1024,7 +1002,6 @@ try {
                 readiness.route?.matches.some((match) => match.routeId === "new-session")
               );
             });
-            // Finish the warm-up route's admitted lazy renderer before measuring the remount.
             await expect(
               page.locator("openclaw-new-session-page openclaw-lobster-pet"),
             ).toHaveCount(1);
@@ -1132,8 +1109,6 @@ try {
                 }),
               };
               if (plugin === "mcp-relay") {
-                // Keep the unmodified closed samples above. A later host interaction
-                // supplies a separate diagnostic for the retained native event.
                 await page.locator(".new-session-page__message").focus();
                 await expect(page.locator(".new-session-page__message")).toBeFocused();
                 await frames(page);
@@ -1419,7 +1394,6 @@ try {
                     mounted.has(card.id) &&
                     !mounted.has(columnCards[index + 1]!.id),
                 );
-                // Full-render baselines have no window edge; exercise their middle adjacent pair.
                 const from =
                   columnCards[boundary < 0 ? Math.floor(columnCards.length / 2) : boundary]!;
                 const next = columnCards[columnCards.indexOf(from) + 1]!;
@@ -1464,7 +1438,6 @@ try {
                 const viewport = page.locator(
                   `.workboard-column--${middle.status} .workboard-column__cards`,
                 );
-                // The modal makes the board inert; move its scrollport to exercise deferred return.
                 await viewport.evaluate((element) => {
                   element.scrollTop = element.scrollHeight;
                 });

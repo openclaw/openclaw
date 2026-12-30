@@ -1,30 +1,6 @@
-/**
- * Lifecycle publication owner benchmark: 1,600 resident sessions in four-level trees,
- * 400 changing leaf keys and 10 synthetic Control UI recipients. Runs the real lifecycle
- * publisher, prepared row/ancestor owners, recipient projection and delivery planner.
- * The in-process sink omits sockets; model-phase publications do not persist a turn.
- *
- * Save the base lifecycle publisher beside its source, then run:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-event-ancestors-measure.ts \
- *   --base-owner src/gateway/.base-lifecycle-publication.ts --pairs 5 --events 3000
- * Repeat with --allocations for a separate sampled-allocation pass. --profiles saves
- * profiles under --state-root. Pairs alternate AB/BA with setup and warmup excluded.
- * Acceptance: identical payloads after replacing generated ancestor revision UUIDs,
- * one ancestor traversal per publication instead of two, lower CPU/allocation.
- * Wide-parent single-revision arm (run base/candidate in separate processes):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-event-ancestors-measure.ts \
- *   --arm candidate --shape wide --sessions 151 --clients 20 --pairs 1 --events 3000
- * Use 51/151/501 sessions for 50/150/500 children. --churn state alternates one child's
- * persisted terminal status (failed/done) before each publication. Compare timing and allocation separately,
- * counterbalance process order, and require matching normalizedPayloadDigest values.
- * Wide-parent acceptance: child-count-independent membership reads and lower CPU/event;
- * wire bytes must match after only the generated ancestor revision normalization above.
- * This measures the publication owner, not whole-Gateway latency or production share.
- * --base-traversals 1 compares later presentation changes after ancestor traversal reuse.
- * --identities 8 spreads recipients across eight independently authorized audiences.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -33,11 +9,8 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
-import type {
-  GatewayBroadcastToConnIdsFn,
-  PrepareSessionEventProjection,
-} from "../../src/gateway/server-broadcast-types.js";
-import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
+import type { SerializedGatewayFrame } from "../../src/gateway/serialized-json.js";
+import type { GatewayWsClient } from "../../src/gateway/server/ws-types.js";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -52,6 +25,8 @@ const { values } = parseArgs({
     sessions: { type: "string", default: "1600" },
     clients: { type: "string", default: "10" },
     identities: { type: "string" },
+    "active-runs": { type: "string", default: "0" },
+    "private-siblings": { type: "string", default: "0" },
     "base-traversals": { type: "string", default: "2" },
     allocations: { type: "boolean", default: false },
     profiles: { type: "boolean", default: false },
@@ -64,19 +39,32 @@ assert(["steady", "state"].includes(values.churn));
 assert(values.churn === "steady" || values.shape === "wide");
 const wide = values.shape === "wide";
 const integer = (
-  name: "events" | "pairs" | "sessions" | "clients" | "identities" | "base-traversals",
+  name:
+    | "events"
+    | "pairs"
+    | "sessions"
+    | "clients"
+    | "identities"
+    | "base-traversals"
+    | "active-runs"
+    | "private-siblings",
   fallback: number,
-) => parseStrictIntegerOption({ raw: values[name], label: name, min: 1, fallback });
+  min = 1,
+) => parseStrictIntegerOption({ raw: values[name], label: name, min, fallback });
 const events = integer("events", 3000);
 const pairs = integer("pairs", 5);
 const sessions = integer("sessions", 1600);
 const clientCount = integer("clients", 10);
 const identities = integer("identities", wide ? clientCount : 2);
 const baseTraversals = integer("base-traversals", 2);
+const activeRuns = integer("active-runs", 0, 0);
+const privateSiblings = integer("private-siblings", 0, 0);
 assert(
   wide ? sessions >= 2 : sessions >= 4 && sessions % 4 === 0,
   "Invalid session count for shape",
 );
+assert(activeRuns <= (wide ? sessions - 1 : sessions / 4), "Active runs exceed leaf sessions");
+assert(wide || privateSiblings === 0, "Private siblings require --shape wide");
 const stateRoot = path.resolve(values["state-root"]);
 mkdirSync(stateRoot, { recursive: true });
 const previousTmp = process.env.TMPDIR;
@@ -98,8 +86,9 @@ const [
   { runOpenClawAgentWriteTransaction },
   { createSessionRowProjection },
   { drainSessionEventPublications },
-  { createSessionEventSubscriberRegistry },
-  { ConnectionSessionRows },
+  { createGatewayConnectionState },
+  { createTestGatewayScheduler },
+  { claimAgentRunContext, releaseAgentRunContext },
   { setRuntimeConfigSnapshot },
 ] = await Promise.all([
   import("../../src/test-utils/openclaw-test-state.js"),
@@ -107,8 +96,9 @@ const [
   import("../../src/state/openclaw-agent-db.js"),
   import("../../src/gateway/session-row-projection.js"),
   import("../../src/gateway/session-event-prepared-row.js"),
-  import("../../src/gateway/server-chat-state.js"),
-  import("../../src/gateway/session-ancestor-references.js"),
+  import("../../src/gateway/server-connection-state.js"),
+  import("../../src/test-utils/gateway-scheduler-clock.js"),
+  import("../../src/infra/agent-run-registry.js"),
   import("../../src/config/runtime-snapshot.js"),
 ]);
 const anchor = Date.UTC(2026, 9, 26);
@@ -141,6 +131,11 @@ try {
           ? "agent:main:parent"
           : `agent:main:subagent:measure-${index}`
         : `agent:main:ancestor-measure-${index}`;
+    const privateOwner = "synthetic-profile-0";
+    const privateKeys = Array.from(
+      { length: privateSiblings },
+      (_, index) => `agent:main:subagent:private-${index}`,
+    );
     runOpenClawAgentWriteTransaction(
       (database) => {
         for (let index = 0; index < sessions; index++) {
@@ -159,60 +154,92 @@ try {
                 : {}),
           });
         }
+        for (const [index, privateKey] of privateKeys.entries()) {
+          writeSessionEntry(database, privateKey, {
+            sessionId: `private-measure-${index}`,
+            updatedAt: anchor - sessions - index,
+            status: "done",
+            visibility: "draft",
+            createdActor: { type: "human", source: "profile", id: privateOwner },
+            spawnedBy: key(0),
+            parentSessionKey: key(0),
+          });
+        }
       },
       { agentId: "main" },
     );
+    const leaves = wide
+      ? Array.from({ length: sessions - 1 }, (_, index) => key(index + 1))
+      : Array.from({ length: sessions / 4 }, (_, index) => key(index * 4 + 3));
+    const runClaims = leaves.slice(0, activeRuns).map((sessionKey, index) => {
+      const runId = `synthetic-active-run-${index}`;
+      const claim = claimAgentRunContext(
+        runId,
+        { sessionKey, projectSessionActive: true },
+        { trackOwner: true },
+      );
+      assert(claim, "Active run fixture claim failed");
+      return { runId, claim };
+    });
     const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
     const inspector = new Session();
+    const connection = createGatewayConnectionState({
+      cfg,
+      scheduler: createTestGatewayScheduler(),
+      bootId: "session-event-ancestors-measure",
+    });
+    let detach = connection.attachSessionRowProjection(projection);
     const peers = Array.from({ length: clientCount }, (_, index) => {
       const profileId = `synthetic-profile-${index % identities}`;
-      return {
-        client: {
-          connId: `synthetic-connection-${index}`,
-          authenticatedUserId: profileId,
-          authenticatedUserProfile: {
-            profileId,
-            displayName: null,
-            hasAvatar: false,
-            updatedAt: 1,
+      const frames: (string | Buffer | SerializedGatewayFrame)[] = [];
+      const client: GatewayWsClient = {
+        connId: `synthetic-connection-${index}`,
+        usesSharedGatewayAuth: false,
+        socket: Object.assign(new EventEmitter(), {
+          readyState: 1,
+          bufferedAmount: 0,
+          send(
+            frame: string | Buffer | SerializedGatewayFrame,
+            options?: { binary: false } | ((error?: Error) => void),
+            done?: (error?: Error) => void,
+          ) {
+            frames.push(frame);
+            (typeof options === "function" ? options : done)?.();
           },
-          preparedSessionProfile: {
-            profileId,
-            aliases: new Set([profileId]),
-            role: "viewer",
-            githubLogin: null,
-          },
-          connect: {
-            minProtocol: 3,
-            maxProtocol: 3,
-            client: { id: "openclaw-control-ui", version: "bench", platform: "bench", mode: "ui" },
-            role: "operator",
-            scopes: ["operator.read", "operator.write"],
-            caps: [],
-          },
-        } satisfies GatewayClient,
-        rows: new ConnectionSessionRows(),
+          close() {},
+          terminate() {},
+        }),
+        authenticatedUserId: profileId,
+        authenticatedUserProfile: {
+          profileId,
+          displayName: null,
+          hasAvatar: false,
+          avatarRevision: "synthetic",
+          updatedAt: 1,
+        },
+        preparedRecipientProfileId: profileId,
+        preparedSessionProfile: {
+          profileId,
+          aliases: new Set([profileId]),
+          role: "viewer",
+          githubLogin: null,
+        },
+        connect: {
+          minProtocol: 3,
+          maxProtocol: 3,
+          client: { id: "openclaw-control-ui", version: "bench", platform: "bench", mode: "ui" },
+          role: "operator",
+          scopes: ["operator.read", "operator.write"],
+          caps: [],
+        },
       };
+      connection.clients.add(client);
+      connection.sessionEventSubscribers.subscribe(client.connId);
+      return { client, profileId, frames, revisions: new Map<string, unknown>(), sequence: 0 };
     });
     try {
       await projection.ensureMaterialized();
-      const leaves = wide
-        ? Array.from({ length: sessions - 1 }, (_, index) => key(index + 1))
-        : Array.from({ length: sessions / 4 }, (_, index) => key(index * 4 + 3));
-      const subscribers = createSessionEventSubscriberRegistry();
-      const references = new Map<GatewayClient, InstanceType<typeof ConnectionSessionRows>>(
-        peers.map((peer) => [peer.client, peer.rows]),
-      );
-      for (const peer of peers) {
-        subscribers.subscribe(peer.client.connId);
-      }
-      const context: Parameters<PrepareSessionEventProjection>[3] = {
-        isCurrentProjection: (current) => current === projection,
-        resolveAgentScope: () => ["main", "main", undefined],
-        forgetAncestors: () => {},
-        references: (client) => references.get(client)!,
-        createRunProjector: () => () => ({ active: false }),
-      };
+      const failures: unknown[] = [];
       let membershipReads = 0;
       let consumeMs: number[] = [];
       const readMembership = projection.readMembership.bind(projection);
@@ -221,8 +248,8 @@ try {
         return readMembership(...args);
       };
       const withPrepared = projection.withPreparedExactRows.bind(projection);
-      projection.withPreparedExactRows = (queries, consume, options) =>
-        withPrepared(
+      projection.withPreparedExactRows = (queries, consume, options) => {
+        const prepared = withPrepared(
           queries,
           (read) => {
             const started = performance.now();
@@ -234,78 +261,128 @@ try {
           },
           options,
         );
-      let ancestorTraversals = 0;
-      let frames = 0;
-      let verifyAncestors = false;
-      let digest: ReturnType<typeof createHash> | undefined;
-      const normalizeAncestorToken = (row: unknown, field: string) => {
-        assert(isRecord(row));
-        if (!Object.hasOwn(row, field)) {
-          return row;
-        }
-        assert.equal(typeof row[field], "string");
-        return { ...row, [field]: "revision" };
+        prepared.catch((error: unknown) => failures.push(error));
+        return prepared;
       };
+      let ancestorTraversals = 0;
       const ancestorRows = projection.ancestorRows;
       projection.ancestorRows = (...args) => {
         ancestorTraversals++;
         return ancestorRows(...args);
       };
-      const broadcast: GatewayBroadcastToConnIdsFn = (event, sourcePayload, connIds, options) => {
-        const project = options?.prepareSessionProjection?.(
-          event,
-          sourcePayload,
-          { sessionKeys: [], agentId: "main" },
-          context,
-        );
-        assert(project, "Lifecycle publication must retain its prepared projector");
-        for (const peer of peers) {
-          assert(connIds.has(peer.client.connId));
-          const projected = project(peer.client);
-          assert(projected, "Shared synthetic row must reach each recipient");
-          if (verifyAncestors) {
-            const payload: unknown = projected.payload;
-            assert(payload && typeof payload === "object" && "ancestorSessions" in payload);
-            assert(Array.isArray(payload.ancestorSessions));
-            assert.equal(
-              payload.ancestorSessions.length,
-              wide ? 1 : 3,
-              "Each leaf must publish its full lineage",
-            );
-          }
-          if (digest) {
-            // Only randomly generated reference tokens vary between equivalent publications.
-            const payload: unknown = projected.payload;
-            assert(isRecord(payload));
-            digest.update(
-              JSON.stringify({
-                ...payload,
-                ...(Array.isArray(payload.ancestorSessions)
-                  ? {
-                      ancestorSessions: payload.ancestorSessions.map((row) =>
-                        normalizeAncestorToken(row, "ancestorRevision"),
-                      ),
-                    }
-                  : {}),
-                ...(Array.isArray(payload.ancestorSessionRefs)
-                  ? {
-                      ancestorSessionRefs: payload.ancestorSessionRefs.map((row) =>
-                        normalizeAncestorToken(row, "revision"),
-                      ),
-                    }
-                  : {}),
-              }),
-            );
-          }
-          projected.delivered?.(peer.client);
-          frames++;
+      const sessionIds = new Map(
+        Array.from({ length: sessions }, (_, index) => [key(index), `ancestor-measure-${index}`]),
+      );
+      const lineageOf = (sessionKey: string) => {
+        if (wide) {
+          return [key(0)];
         }
-        verifyAncestors = false;
+        const leaf = leaves.indexOf(sessionKey) * 4 + 3;
+        return [key(leaf - 1), key(leaf - 2), key(leaf - 3)];
+      };
+      const records = (value: unknown = []) => {
+        assert(Array.isArray(value) && value.every(isRecord), "Expected an array of rows");
+        return value;
+      };
+      const sessionKeyAt = (index: number) => leaves[Math.floor(index / 2) % leaves.length]!;
+      const lifecycleEventAt = (index: number) => ({
+        runId: `synthetic-run-${index}`,
+        ts: anchor + index,
+      });
+      const verifyFrame = (peer: (typeof peers)[number], index: number) => {
+        const sessionKey = sessionKeyAt(index);
+        const frame: unknown = JSON.parse(String(peer.frames[index]));
+        assert(isRecord(frame) && isRecord(frame.payload));
+        const { payload } = frame;
+        assert.equal(frame.type, "event");
+        assert.equal(frame.event, "sessions.changed");
+        assert.equal(frame.recipientProfileId, peer.profileId);
+        assert.equal(frame.seq, peer.sequence + 1, "Recipient sequence must be contiguous");
+        peer.sequence++;
+        const { runId, ts } = payload;
+        assert.deepEqual({ runId, ts }, lifecycleEventAt(index));
+        assert.equal(payload.phase, "model");
+        assert.equal(payload.agentId, "main");
+        assert.equal(payload.sessionKey, sessionKey);
+        assert(isRecord(payload.session));
+        assert.equal(payload.session.key, sessionKey);
+        assert.equal(payload.session.sessionId, sessionIds.get(sessionKey));
+        assert.equal(
+          payload.session.hasActiveRun,
+          leaves.indexOf(sessionKey) < activeRuns,
+          "Active run state must match the fixture",
+        );
+        const rows = records(payload.ancestorSessions);
+        const references = records(payload.ancestorSessionRefs);
+        const referenced = new Set(references.map((reference) => reference.key));
+        const lineage = lineageOf(sessionKey);
+        assert.deepEqual(
+          [rows.map((row) => row.key), references.map((reference) => reference.key)],
+          [
+            lineage.filter((ancestor) => !referenced.has(ancestor)),
+            lineage.filter((ancestor) => referenced.has(ancestor)),
+          ],
+          "Each event must carry its full lineage as rows or references",
+        );
+        for (const row of rows) {
+          assert(typeof row.key === "string" && typeof row.ancestorRevision === "string");
+          assert.equal(row.sessionId, sessionIds.get(row.key));
+          peer.revisions.set(row.key, row.ancestorRevision);
+          row.ancestorRevision = "normalized";
+          if (privateSiblings) {
+            const { childSessions } = row;
+            assert(Array.isArray(childSessions));
+            assert.deepEqual(
+              privateKeys.filter((child) => childSessions.includes(child)),
+              peer.profileId === privateOwner ? privateKeys : [],
+              "Only the creator may receive private children",
+            );
+          }
+        }
+        for (const reference of references) {
+          assert(typeof reference.key === "string" && typeof reference.revision === "string");
+          assert.equal(
+            reference.sessionId,
+            sessionIds.get(reference.key),
+            "Ancestor references must name the delivered session",
+          );
+          assert(Number.isFinite(reference.snapshotAt), "Ancestor references need a snapshot time");
+          assert.equal(
+            reference.revision,
+            peer.revisions.get(reference.key),
+            "Ancestor references must resolve to a delivered row",
+          );
+          reference.revision = "normalized";
+        }
+        return JSON.stringify(payload);
+      };
+      const verifyDeliveries = (count: number) => {
+        if (failures.length) {
+          throw new AggregateError(failures, "Session event publication failed");
+        }
+        for (const { client, frames } of peers) {
+          assert.equal(
+            frames.length,
+            count,
+            `Missing session event for ${client.connId}: received ${frames.length} of ${count}`,
+          );
+        }
+        const digest = createHash("sha256");
+        for (let index = 0; index < count; index++) {
+          for (const peer of peers) {
+            try {
+              digest.update(verifyFrame(peer, index));
+            } catch (cause) {
+              throw new Error(`Malformed session event for ${peer.client.connId}`, { cause });
+            }
+          }
+        }
+        return digest.digest("hex");
       };
       const publishers = variants.map((variant) =>
         variant.create({
-          broadcastToConnIds: broadcast,
-          sessionEventSubscribers: subscribers,
+          broadcastToConnIds: connection.broadcastToConnIds,
+          sessionEventSubscribers: connection.sessionEventSubscribers,
           getSessionRowProjection: () => projection,
           loadGatewaySessionLifecycleSnapshotForEvent(sessionKey, options) {
             const read = options?.sessionRows ?? projection;
@@ -321,8 +398,8 @@ try {
       );
       const run = async (variantIndex: number, count: number) => {
         for (let index = 0; index < count; index++) {
-          // Adjacent publications exercise both full ancestors and retained references.
-          const sessionKey = leaves[Math.floor(index / 2) % leaves.length]!;
+          const sessionKey = sessionKeyAt(index);
+          const { runId, ts } = lifecycleEventAt(index);
           if (values.churn === "state") {
             const leafIndex = (Math.floor(index / 2) % leaves.length) + 1;
             runOpenClawAgentWriteTransaction(
@@ -344,13 +421,13 @@ try {
             phase: "model",
             sessionKey,
             agentId: "main",
-            clientRunId: "synthetic-run",
+            clientRunId: runId,
             runContext: undefined,
             event: {
-              runId: "synthetic-run",
+              runId,
               seq: index,
               stream: "lifecycle",
-              ts: anchor,
+              ts,
               data: {},
               sessionKey,
             },
@@ -358,22 +435,24 @@ try {
           await drainSessionEventPublications(projection);
         }
       };
-      const clearHistories = () => {
+      const resetPeers = () => {
+        detach();
+        detach = connection.attachSessionRowProjection(projection);
         for (const peer of peers) {
-          peer.rows.clear();
+          peer.frames.length = 0;
+          peer.revisions.clear();
         }
       };
       for (const index of variants.keys()) {
+        resetPeers();
         await run(index, leaves.length);
+        verifyDeliveries(leaves.length);
       }
       const digests: string[] = [];
       for (const index of variants.keys()) {
-        clearHistories();
-        verifyAncestors = true;
-        digest = createHash("sha256");
+        resetPeers();
         await run(index, leaves.length * 2);
-        digests.push(digest.digest("hex"));
-        digest = undefined;
+        digests.push(verifyDeliveries(leaves.length * 2));
       }
       if (variants.length > 1) {
         assert.equal(digests[0], digests[1], "Normalized recipient payload bytes must match");
@@ -384,10 +463,9 @@ try {
       const results = [];
       for (let pair = 0; pair < pairs; pair++) {
         for (const index of values.arm ? [0] : pair % 2 ? [1, 0] : [0, 1]) {
-          clearHistories();
+          resetPeers();
           globalThis.gc?.();
           ancestorTraversals = 0;
-          frames = 0;
           membershipReads = 0;
           consumeMs = [];
           if (values.allocations) {
@@ -405,7 +483,6 @@ try {
           const elapsedMs = performance.now() - started;
           const used = process.threadCpuUsage(cpu);
           const memoryAfter = process.memoryUsage();
-          assert.equal(frames, events * clientCount);
           assert.equal(
             ancestorTraversals,
             events * (!values.arm && variants[index]!.name === "base" ? baseTraversals : 1),
@@ -421,6 +498,7 @@ try {
               );
             }
           }
+          verifyDeliveries(events);
           const result = {
             membershipReadsPerEvent: membershipReads / events,
             consumeMeanMs: consumeMs.reduce((sum, value) => sum + value, 0) / consumeMs.length,
@@ -431,7 +509,7 @@ try {
             pair,
             arm: variants[index]!.name,
             events,
-            frames,
+            frames: peers.reduce((sum, { frames }) => sum + frames.length, 0),
             ancestorTraversals,
             elapsedMs,
             threadCpuMs: (used.user + used.system) / 1000,
@@ -456,6 +534,8 @@ try {
         leafSessions: leaves.length,
         clients: clientCount,
         identities,
+        activeRuns,
+        privateSiblings,
         pairs,
         mode: values.allocations ? "allocation" : "timing",
         normalizedPayloadDigest: digests[0],
@@ -472,9 +552,14 @@ try {
       console.log(JSON.stringify(report));
     } finally {
       inspector.disconnect();
-      for (const peer of peers) {
-        peer.rows.clear();
+      for (const { runId, claim } of runClaims) {
+        releaseAgentRunContext(runId, claim);
       }
+      for (const { client } of peers) {
+        connection.clients.delete(client);
+      }
+      detach();
+      await connection.mentionInbox.dispose();
       projection.dispose();
     }
   });

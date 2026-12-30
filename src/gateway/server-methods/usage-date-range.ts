@@ -260,6 +260,9 @@ export const resolveDateRange = (
     return { ok: false, error: "startDate and endDate must be provided together" };
   }
   const rangeDays = RANGE_DAYS.get(params.range);
+  if (params.range !== undefined && rangeDays === undefined) {
+    return { ok: false, error: "invalid range: expected one of 7d, 30d, 90d, 1y, all" };
+  }
   const all = !explicitStart && rangeDays === "all";
   const end = explicitEnd ?? getDateParts(now, interpretation);
   const days =

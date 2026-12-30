@@ -1,12 +1,12 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
 import type { OpenClawConfig } from "../config/types.js";
-import { normalizePluginsConfig as readNormalizedPluginsConfig } from "../plugins/config-state.js";
+import { resolvePluginConfigObject } from "../plugins/config-state.js";
 import { freezeJsonSnapshot, isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 
 export {
   createNormalizedPluginsConfig as normalizePluginsConfig,
   resolveEffectiveEnableState,
+  resolvePluginConfigObject,
 } from "../plugins/config-state.js";
 export { mergeDeep } from "../infra/deep-merge.js";
 
@@ -44,15 +44,6 @@ export function requireRuntimeConfig(config: OpenClawConfig, context: string): O
   throw new Error(
     `${context} requires a resolved runtime config. Load and resolve config at the command or gateway boundary, then pass cfg through the runtime path.`,
   );
-}
-
-export function resolvePluginConfigObject(
-  config: OpenClawConfig | undefined,
-  pluginId: string,
-): Record<string, unknown> | undefined {
-  const plugins = readNormalizedPluginsConfig(config?.plugins);
-  const pluginConfig = plugins.entries[pluginId]?.config;
-  return asOptionalRecord(pluginConfig);
 }
 
 export function resolveLivePluginConfigObject(

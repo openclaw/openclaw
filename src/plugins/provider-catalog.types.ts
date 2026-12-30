@@ -19,6 +19,7 @@ export type ProviderConfiguredModelRef = { provider: string; modelId: string; ba
 
 export type ProviderCatalogContext = {
   signal?: AbortSignal;
+  deferCleanup?: (cleanup: () => Promise<void>) => boolean;
   manifestModelDefaults?: ProviderManifestModelDefaults;
   config: OpenClawConfig;
   agentDir?: string;
@@ -42,6 +43,10 @@ export type ProviderCatalogContext = {
 export type ProviderCatalogResult =
   | {
       provider: ModelProviderConfig;
+      modelContextDefaults?: ReadonlyMap<
+        string,
+        { contextWindow?: number; contextTokens?: number }
+      >;
       outcomes?: readonly ProviderCatalogOutcome[];
     }
   | {
@@ -102,5 +107,7 @@ export type ProviderAugmentModelCatalogContext = {
   workspaceDir?: string;
   env: NodeJS.ProcessEnv;
   resolveProviderApiKey?: ProviderCatalogContext["resolveProviderApiKey"];
+  /** Ready listing for this provider and the prepared credential only. */
+  modelIdCatalog?: ProviderCatalogOutcome["modelIdCatalog"];
   entries: ModelCatalogEntry[];
 };

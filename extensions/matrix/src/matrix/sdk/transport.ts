@@ -84,7 +84,7 @@ function toFetchUrl(resource: RequestInfo | URL): string {
   return resource.url;
 }
 
-const MATRIX_STATE_AFTER_SYNC_PARAM = "org.matrix.msc4222.use_state_after";
+const MATRIX_STATE_AFTER_SYNC_PARAM = "use_state_after";
 
 function withoutMatrixStateAfterSyncParam(rawUrl: string): string {
   const url = new URL(rawUrl);
@@ -145,12 +145,12 @@ async function fetchWithMatrixGuardedRedirects(params: {
   dispatcherPolicy?: PinnedDispatcherPolicy;
   assertCurrent?: () => void;
   beforeDispatch?: () => Promise<void> | undefined;
-  assertSendCurrent?: () => void;
+  assertSendCurrent?: (phase?: "dispatch") => void;
 }): Promise<{ response: Response; release: () => Promise<void> }> {
   const effect = captureEffectAuthority();
-  const assertDispatchCurrent = () => {
+  const assertDispatchCurrent = (phase?: "dispatch") => {
     params.assertCurrent?.();
-    params.assertSendCurrent?.();
+    params.assertSendCurrent?.(phase);
   };
   assertDispatchCurrent();
   let currentUrl = new URL(params.url);
@@ -194,8 +194,8 @@ async function fetchWithMatrixGuardedRedirects(params: {
       const response = await effect
         .initiate(() => {
           entered = true;
-          assertDispatchCurrent();
           signal?.throwIfAborted();
+          assertDispatchCurrent("dispatch");
           dispatched = true;
           return fetchWithRuntimeDispatcherOrMockedGlobal(fetchUrl, requestInit);
         })
@@ -266,7 +266,7 @@ async function fetchWithMatrixGuardedRedirects(params: {
           error instanceof Error ? error.message : "Matrix request rejected before dispatch",
           { cause: error },
         );
-        if (error instanceof MatrixSdkAuthorityError) {
+        if (error instanceof Error && error.name === "AbortError") {
           rejected.name = "AbortError";
         }
         throw rejected;
@@ -293,7 +293,7 @@ export function createMatrixGuardedFetch(params: {
   captureSendCurrentness?: (
     resource: RequestInfo | URL,
     init?: RequestInit,
-  ) => (() => void) | undefined;
+  ) => ((phase?: "dispatch") => void) | undefined;
   signal?: AbortSignal;
   captureRequestSignal?: () => AbortSignal | undefined;
   beforeRequest?: (resource: RequestInfo | URL, init?: RequestInit) => Promise<void> | undefined;

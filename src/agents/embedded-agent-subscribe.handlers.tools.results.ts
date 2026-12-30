@@ -6,7 +6,6 @@ import {
   normalizeOptionalLowercaseString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
-import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { consumeRootOptionToken } from "../infra/cli-root-options.js";
 import type {
@@ -308,19 +307,6 @@ export function didShellCronAddSucceed(args: unknown, result: unknown): boolean 
   return details?.status === "completed" && details.exitCode === 0;
 }
 
-export function readApplyPatchSummary(result: unknown): ApplyPatchSummary | null {
-  const details = readToolResultDetails(result);
-  const summary = readRecordField(details?.summary);
-  if (!summary) {
-    return null;
-  }
-  return {
-    added: filterStringEntries(summary.added),
-    modified: filterStringEntries(summary.modified),
-    deleted: filterStringEntries(summary.deleted),
-  };
-}
-
 export function buildPatchSummaryText(summary: ApplyPatchSummary): string {
   const parts = (["added", "modified", "deleted"] as const).flatMap((kind) =>
     summary[kind].length > 0 ? [`${summary[kind].length} ${kind}`] : [],
@@ -372,6 +358,17 @@ function queuePendingToolMedia(
     const normalized = mediaUrl.trim();
     if (!normalized) {
       continue;
+    }
+    const boundary = ctx.state.answerSegments.at(-1);
+    if (boundary) {
+      (boundary.followingInputMediaUrls ??= new Set()).add(normalized);
+    }
+    if (mediaReply.audioAsVoice) {
+      (ctx.state.pendingToolVoiceUrls ??= new Set()).add(normalized);
+    } else if (ctx.state.pendingToolVoiceUrls?.delete(normalized)) {
+      // The previous input keeps its snapshot. The new generation of a
+      // reused URL follows the new result's delivery setting.
+      ctx.state.pendingToolAudioAsVoice = ctx.state.pendingToolVoiceUrls.size > 0;
     }
     if (mediaReply.trustedLocalMedia) {
       ctx.state.pendingToolMediaTrustByUrl.set(normalized, true);

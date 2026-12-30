@@ -1,5 +1,8 @@
 import { readConfigFileSnapshot, resolveGatewayPort } from "../config/config.js";
-import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
+import {
+  formatUserCliCommand,
+  formatUserRecoveryCliCommand,
+} from "../daemon/durable-service-entrypoint.js";
 import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credentials-secret-inputs.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
@@ -13,11 +16,14 @@ import {
 } from "./onboard-browser-handoff.js";
 import { startOnboardingGatewayProcess } from "./onboard-gateway-process.js";
 import { resolveLocalControlUiProbeLinks, waitForGatewayReachable } from "./onboard-helpers.js";
+import { requestOnboardingWelcome } from "./onboard-welcome.js";
 
 export async function runQuickstartForegroundGateway(params: {
   runtime: RuntimeEnv;
   suppressTokenOutput?: boolean;
   agentId?: string;
+  firstRunChat?: boolean;
+  onReady?: () => Promise<void>;
 }): Promise<void> {
   return await withPluginCache(createPluginCache(), async () => {
     const { runtime } = params;
@@ -39,27 +45,31 @@ export async function runQuickstartForegroundGateway(params: {
     let failed = false;
     try {
       const stopped = gateway.wait.then(() => null);
-      const reachable = await Promise.race([
-        stopped,
-        waitForGatewayReachable({
-          url: links.wsUrl,
-          token: authMode === "token" ? credentials.token : undefined,
-          password:
-            authMode === "password" || authMode === "trusted-proxy"
-              ? credentials.password
-              : undefined,
-          ...resolveGatewayStartupTiming(),
-          signal: readiness.signal,
-        }),
-      ]);
+      const probe = {
+        url: links.wsUrl,
+        token: authMode === "token" ? credentials.token : undefined,
+        password:
+          authMode === "password" || authMode === "trusted-proxy"
+            ? credentials.password
+            : undefined,
+        ...resolveGatewayStartupTiming(),
+        signal: readiness.signal,
+      };
+      const reachable = await Promise.race([stopped, waitForGatewayReachable(probe)]);
       if (!reachable) {
         return;
       }
+      let sessionKey: string | null = null;
       if (reachable.ok) {
+        await params.onReady?.();
+        if (params.firstRunChat) {
+          sessionKey = await requestOnboardingWelcome(config);
+        }
         const handoff = await Promise.race([
           stopped,
           runBrowserHatchHandoff({
             config,
+            ...(sessionKey ? { sessionKey } : {}),
             prompter: createQuickstartNotePrompter(runtime),
             suppressTokenOutput: params.suppressTokenOutput,
             ...(params.agentId ? { agentId: params.agentId } : {}),
@@ -82,12 +92,13 @@ export async function runQuickstartForegroundGateway(params: {
         links.httpUrl,
         config,
         params.agentId,
+        sessionKey ?? undefined,
       );
       runtime.log(t("wizard.guided.quickstartDashboard", { url: dashboardUrl.toString() }));
       runtime.log(t("wizard.guided.quickstartForeground"));
       runtime.log(
         t("wizard.guided.quickstartBackground", {
-          command: await formatUserCliCommand("gateway install"),
+          command: await formatUserRecoveryCliCommand("gateway install"),
         }),
       );
       runtime.log(
@@ -100,6 +111,19 @@ export async function runQuickstartForegroundGateway(params: {
         runtime.log(
           `Use ${await formatUserCliCommand("setup")} for the setup assistant. Choose a primary model with ${await formatUserCliCommand("onboard")} before regular agent chat.`,
         );
+      }
+      if (!reachable.ok && params.onReady) {
+        const late = await Promise.race([
+          stopped,
+          waitForGatewayReachable({
+            ...probe,
+            deadlineMs: Number.POSITIVE_INFINITY,
+            pollMs: 5_000,
+          }),
+        ]);
+        if (late?.ok) {
+          await params.onReady();
+        }
       }
       await gateway.wait;
     } catch (error) {

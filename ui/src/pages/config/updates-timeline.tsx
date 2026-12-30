@@ -1,8 +1,4 @@
-// Update timeline: past updates, one run's four steps, and a redacted debug report.
-// The Gateway's run ledger owns every fact here; durations are derived, never stored.
 import { createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
-import { UPDATE_RUN_PHASES } from "../../../../packages/gateway-protocol/src/update-run-vocabulary.js";
-import { formatSharedInstallGatewayFailure } from "../../../../src/infra/update-failure-facts-format.ts";
 import {
   isUpdateRepairRun,
   type UpdateRunPhase,
@@ -12,6 +8,15 @@ import { projectUpdateRunTiming } from "../../../../src/infra/update-run-timing.
 import { isReportableUpdateRun } from "../../../../src/shared/update-outcome-classification.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { formatUpdateRunDuration } from "../../app/update-run-projection.ts";
+import {
+  describeUpdateFailure,
+  hasFailedUpdateFollowUp,
+  pluginRetryMessage,
+  revision,
+  updateDiagnostics,
+  updateAdvisories,
+  visibleUpdateSteps,
+} from "../../app/update-run-report.ts";
 import { Icon, type IconName } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RetryAction } from "../../components/solid/settings-ui.tsx";
@@ -40,19 +45,20 @@ const STEP_OF: Partial<Record<string, Step>> = {
 } satisfies Partial<Record<UpdateRunPhase, Step>>;
 const stepOf = (phase: string) => STEP_OF[phase];
 
-export type TimedUpdateRun = {
+type TimedUpdateRun = {
   run: UpdateRunRecord;
   totalMs?: number;
   downtimeMs?: number;
-  /** Phase timings beyond `requested`; in-place CLI updates record only the total. */
   staged: boolean;
-  /** Changed or tried to change the install; checks and same-version rebuilds did not. */
   attempt: boolean;
 };
 
 function timeUpdateRun(run: UpdateRunRecord): TimedUpdateRun {
   const timing = projectUpdateRunTiming(run);
-  const { before, after, status } = run;
+  const { before, after, target, status } = run;
+  // Git updates within one version change only the commit; after.sha is set on the first switch only.
+  // An unrecorded starting commit counts as a change (a same-commit rebuild then shows once).
+  const commit = after.sha ?? target.sha;
   return {
     run,
     totalMs: timing.total.state === "measured" ? timing.total.ms : undefined,
@@ -67,11 +73,13 @@ function timeUpdateRun(run: UpdateRunRecord): TimedUpdateRun {
       run.steps.some((step) => step.status === "failed") ||
       isUpdateRepairRun(run) ||
       (status === "succeeded" &&
-        (!before.version || !after.version || before.version !== after.version)),
+        (!before.version ||
+          !after.version ||
+          before.version !== after.version ||
+          (target.kind === "git" && Boolean(commit) && before.sha !== commit))),
   };
 }
 
-/** The update run ledger, newest first; the overlay's live run is fresher than the list. */
 export function createUpdateHistory(props: {
   client: GatewayBrowserClient | null | undefined;
   latestRun: UpdateRunRecord | null;
@@ -82,10 +90,8 @@ export function createUpdateHistory(props: {
   const status = createMemo(() => props.latestRun?.status);
   const listed = createMemo(() => {
     const client = historyClient();
-    // Refetch when the latest run starts or settles, not on every progress write.
     runId();
     status();
-    // Without a client there is nothing to read; stay synchronous so no transition waits on it.
     return client
       ? client
           .request<{ runs: UpdateRunRecord[] }>("update.runs.list", {
@@ -105,13 +111,6 @@ export function createUpdateHistory(props: {
   });
 }
 
-/** A version, with its commit when a Git install rebuilt the version it already ran. */
-function revision(version?: string | null, sha?: string | null, other?: string | null) {
-  return version && sha && version === other
-    ? `${version} (${sha.slice(0, 7)})`
-    : (version ?? sha?.slice(0, 7));
-}
-
 export function updateTarget(run: UpdateRunRecord): string | undefined {
   return revision(run.target.version, run.target.sha, run.before.version) ?? run.target.tag;
 }
@@ -120,46 +119,6 @@ function versionLabel(run: UpdateRunRecord) {
   return run.status === "succeeded" && run.after.version
     ? revision(run.after.version, run.target.sha, run.before.version)
     : updateTarget(run);
-}
-
-/** What went wrong and where that left the install, in the reader's words. */
-export function describeUpdateFailure(run: UpdateRunRecord) {
-  const sharedGatewayBlocker = formatSharedInstallGatewayFailure(run);
-  const cause = run.origin.cause && run.origin.cause !== "none" ? run.origin.cause : "unknown";
-  const plugin = run.steps.flatMap((step) => step.failureFacts ?? []).find((fact) => fact.pluginId);
-  const activated = run.steps.some(
-    (step) => (step.step === "activating" || step.step === "restarting") && step.startedAtMs,
-  );
-  const rolledBack =
-    run.status === "rolled-back" || run.verification.rollbackOutcome?.status === "succeeded";
-  const version = revision(run.before.version, run.before.sha, run.target.version);
-  return {
-    cause,
-    plugin: plugin?.pluginId,
-    summary: [
-      sharedGatewayBlocker ||
-        (cause === "plugin-failed" && plugin?.pluginId
-          ? t("updates.history.cause.pluginNamed", { plugin: plugin.pluginId })
-          : t(`updates.history.cause.${cause}`)),
-      rolledBack && version
-        ? t(activated ? "updates.history.wentBack" : "updates.history.wentBackEarly", { version })
-        : !activated && run.status !== "running"
-          ? t("updates.history.nothingChanged")
-          : "",
-    ]
-      .filter(Boolean)
-      .join(" "),
-    next: sharedGatewayBlocker
-      ? undefined
-      : (run.origin.nextAction ??
-        t(
-          cause === "plugin-failed"
-            ? "updates.history.next.plugin"
-            : cause === "network" || cause === "interrupted"
-              ? "updates.history.next.retry"
-              : "updates.history.next.other",
-        )),
-  };
 }
 
 function projectSteps(run: UpdateRunRecord) {
@@ -187,8 +146,6 @@ function projectSteps(run: UpdateRunRecord) {
           : "todo";
     return { step, status, ms, openAt };
   });
-  // A step the updater never recorded still ran when a later step did; a release update's
-  // launcher ready check ends the restart, so a succeeded run records no separate verify.
   const last =
     run.status === "succeeded" && !isUpdateRepairRun(run)
       ? steps.length
@@ -201,19 +158,14 @@ function projectSteps(run: UpdateRunRecord) {
   return steps;
 }
 
-/** Prepare, Check, Restart, Verify: the one progress view for live and past runs. */
 export function UpdateSteps(props: {
   run: UpdateRunRecord;
   nowMs?: number;
-  /** Live progress only: offline wording needs an observed disconnect. */
   connected?: boolean;
-  /** Live progress only: elapsed time needs a run read on the current connection. */
   live?: boolean;
-  /** The run owner saw this connection outlive the scheduling of the restart. */
   restartScheduled?: boolean;
 }) {
   const steps = createMemo(() => projectSteps(props.run));
-  // A ticking duration is a timer: the enclosing status region must not announce every second.
   const detail = (step: ReturnType<typeof projectSteps>[number]): string | { timer: string } => {
     const restart = step.step === "restart";
     const duration = (ms: number) => formatUpdateRunDuration(ms);
@@ -226,7 +178,6 @@ export function UpdateSteps(props: {
       if (restart && props.restartScheduled) {
         return t("updates.run.waitingToRestart");
       }
-      // The restart step opens when the restart is scheduled, so its age is not downtime.
       if (restart && props.connected !== true) {
         return t("updates.history.step.gatewayOffline");
       }
@@ -293,63 +244,52 @@ export function UpdateSteps(props: {
   );
 }
 
-/** The failed command's output; the summary and steps above already say what happened. */
-export function UpdateFailureDetails(props: { run: UpdateRunRecord; shownNextAction?: string }) {
-  const failed = () => props.run.steps.filter((step) => step.status === "failed");
-  const output = () => {
-    const steps = failed();
-    const text = (step?: UpdateRunRecord["steps"][number]) => step?.stderrTail || step?.detail;
-    return (
-      text(steps.find((step) => !UPDATE_RUN_PHASES.some((phase) => phase === step.step))) ??
-      text(steps.find(text))
-    );
-  };
-  const facts = () =>
-    failed().flatMap((step) =>
-      (step.failureFacts ?? []).filter(
-        (fact) =>
-          fact.message &&
-          !output()?.includes(fact.message) &&
-          !props.shownNextAction?.includes(fact.message),
-      ),
-    );
+export function UpdateWarnings(props: { run: UpdateRunRecord }) {
+  const warnings = createMemo(() => {
+    getLocale();
+    return updateAdvisories(visibleUpdateSteps(props.run));
+  });
   return (
-    <>
-      <Show when={facts().length}>
-        <ul class="updates-failure-facts">
-          <For each={facts()}>
-            {(fact) => (
-              <li>
-                {fact.message}
-                {fact.npmErrorCode ? ` (npm ${fact.npmErrorCode})` : ""}
-                {fact.packageSpec ? ` · ${fact.packageSpec}` : ""}
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
-      <Show when={output()}>
-        {(text) => (
-          <details class="updates-output">
-            <summary>
-              {t(
-                props.run.status === "succeeded"
+    <For each={warnings()}>
+      {(warning) => (
+        <aside class="updates-event__body">
+          <strong>{warning.title}</strong> {warning.message}
+        </aside>
+      )}
+    </For>
+  );
+}
+
+export function UpdateFailureDetails(props: { run: UpdateRunRecord; shownNextAction?: string }) {
+  const output = createMemo(() => {
+    getLocale();
+    return updateDiagnostics(props.run, visibleUpdateSteps(props.run), props.shownNextAction);
+  });
+  return (
+    <Show when={output()}>
+      {(text) => (
+        <details class="updates-output">
+          <summary>
+            {t(
+              props.run.status === "failed" || props.run.status === "rolled-back"
+                ? "updates.history.errorOutput"
+                : props.run.steps.some(
+                      (step) => step.step === "plugins" && step.status === "failed",
+                    )
                   ? "updates.history.pluginOutput"
-                  : "updates.history.errorOutput",
-              )}
-            </summary>
-            <pre class="code-block" tabindex={0}>
-              {text()}
-            </pre>
-          </details>
-        )}
-      </Show>
-    </>
+                  : "updates.history.output",
+            )}
+          </summary>
+          <pre class="code-block" tabindex={0}>
+            {text()}
+          </pre>
+        </details>
+      )}
+    </Show>
   );
 }
 
 function ReportPreview(props: { request: Promise<string>; onClose: () => void }) {
-  // Owned by the keyed request below, so a failed read reaches that request's boundary.
   const report = createMemo(async () => await props.request);
   const [copied, setCopied] = createSignal<boolean | null>(null);
   return (
@@ -385,7 +325,6 @@ function ReportPreview(props: { request: Promise<string>; onClose: () => void })
 }
 
 export function DebugReport(props: { client: GatewayBrowserClient; runId: string }) {
-  // Boxed: a signal holding a bare promise would resolve it and rethrow outside the report.
   const [requested, setRequested] = createSignal<{ read: Promise<string> } | null>(null);
   const open = () => {
     const client = props.client;
@@ -427,7 +366,6 @@ export function DebugReport(props: { client: GatewayBrowserClient; runId: string
   );
 }
 
-/** One dot on the timeline. The current state and past updates share it. */
 export function UpdateEvent(props: {
   tone: "ok" | "accent" | "warn" | "danger" | "quiet";
   icon?: IconName;
@@ -483,13 +421,18 @@ export function formatUpdateTime(ms: number) {
 function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient | null }) {
   const run = () => props.entry.run;
   const failed = () => run().status === "failed" || run().status === "rolled-back";
-  // Core can succeed while a follow-up step such as plugin maintenance fails.
-  const partial = () =>
-    run().status === "succeeded" && run().steps.some((step) => step.status === "failed");
-  const pluginRetry = () =>
-    run()
-      .steps.flatMap((step) => step.failureFacts ?? [])
-      .find((fact) => fact.code === "plugin-maintenance-retry")?.message;
+  const partial = () => hasFailedUpdateFollowUp(run());
+  const pluginRetry = () => pluginRetryMessage(run());
+  const pluginFailure = () =>
+    run().steps.some(
+      (step) =>
+        step.status === "failed" &&
+        (step.step === "plugins" || step.failureFacts?.some((fact) => fact.check === "plugins")),
+    );
+  const failure = createMemo(() => {
+    getLocale();
+    return failed() ? describeUpdateFailure(run()) : null;
+  });
   const from = () => {
     const { before, after, target, status } = run();
     return before.version === (status === "succeeded" ? after.version : target.version)
@@ -500,7 +443,6 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
     const version = versionLabel(run());
     const status = run().status;
     if (!version) {
-      // An update that failed before resolving its target still left from a known version.
       return status === "succeeded" || status === "running" || !from()
         ? t(`updates.history.untargeted.${status}`)
         : t(`updates.history.untargetedFrom.${status}`, { version: from()! });
@@ -508,7 +450,7 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
     return {
       succeeded: isUpdateRepairRun(run())
         ? t("updates.history.repaired", { version })
-        : partial()
+        : partial() && pluginFailure()
           ? t("updates.history.partialTitle", { version })
           : t("updates.history.updated", { version }),
       "rolled-back": t("updates.history.rolledBack", { version }),
@@ -546,16 +488,16 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
       when={formatUpdateTime(run().createdAtMs)}
       runId={run().runId}
     >
-      <Show when={failed()}>
-        <p class="updates-event__body">{describeUpdateFailure(run()).summary}</p>
+      <Show when={failure()}>
+        {(result) => <p class="updates-event__body">{result().summary}</p>}
       </Show>
       <Show when={partial()}>
         <p class="updates-event__body">
-          {run().origin.nextAction
-            ? t("updates.history.partialNext", { next: run().origin.nextAction! })
-            : (pluginRetry() ?? t("updates.history.partial"))}
+          {pluginRetry() ??
+            t(pluginFailure() ? "updates.history.partial" : "updates.history.followUp")}
         </p>
       </Show>
+      <UpdateWarnings run={run()} />
       <p class="updates-event__meta">
         <For each={meta()}>{(part) => <span>{part}</span>}</For>
       </p>
@@ -568,12 +510,10 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
           >
             <UpdateSteps run={run()} />
           </Show>
-          <Show when={failed() || partial()}>
-            <UpdateFailureDetails
-              run={run()}
-              shownNextAction={partial() ? run().origin.nextAction || pluginRetry() : undefined}
-            />
-          </Show>
+          <UpdateFailureDetails
+            run={run()}
+            shownNextAction={partial() ? pluginRetry() : undefined}
+          />
           <Show when={props.client}>
             {(client) => <DebugReport client={client()} runId={run().runId} />}
           </Show>
@@ -605,12 +545,10 @@ function QuietRuns(props: { runs: TimedUpdateRun[] }) {
   );
 }
 
-/** Past updates below the current state: the newest few, or every update grouped by month. */
 export function PastUpdates(props: {
   history: () => TimedUpdateRun[];
   client: GatewayBrowserClient | null;
   full: boolean;
-  /** The run the current state already shows. */
   excludeRunId?: string;
   historyHref: string;
 }) {
@@ -680,7 +618,6 @@ export function PastUpdates(props: {
   );
 }
 
-/** Median total and downtime of the last five finished updates that measured them. */
 export function typicalUpdate(history: TimedUpdateRun[]) {
   const recent = history
     .filter((entry) => entry.attempt && entry.run.status === "succeeded")
@@ -690,7 +627,6 @@ export function typicalUpdate(history: TimedUpdateRun[]) {
     const middle = Math.floor(sorted.length / 2);
     return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
   };
-  // An estimate, so whole minutes; a sub-minute value keeps its seconds.
   const round = (ms: number) => (ms < 60_000 ? ms : Math.round(ms / 60_000) * 60_000);
   const totals = recent.flatMap((entry) => entry.totalMs ?? []);
   const downtimes = recent.flatMap((entry) => entry.downtimeMs ?? []);

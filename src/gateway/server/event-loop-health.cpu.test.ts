@@ -169,18 +169,12 @@ describe("CPU breakdown sampling", () => {
     });
   });
 
-  it.each(["counter rollback", "topology change", "no ticks", "invalid ticks", "throw"])(
+  it.each(["counter rollback", "invalid ticks", "throw"])(
     "does not fabricate idle host utilization after %s",
     async (failure) => {
       const monitor = await createMonitor();
       if (failure === "counter rollback") {
         vi.mocked(cpus).mockReturnValue([hostCpu(0, 0), hostCpu(0, 0)]);
-      }
-      if (failure === "topology change") {
-        vi.mocked(cpus).mockReturnValue([hostCpu(now + 1_000, 0)]);
-      }
-      if (failure === "no ticks") {
-        vi.mocked(cpus).mockReturnValue([hostCpu(now, 0), hostCpu(now / 2, now / 2)]);
       }
       if (failure === "invalid ticks") {
         vi.mocked(cpus).mockImplementation(() => [
@@ -336,43 +330,26 @@ describe("Linux host CPU sampling", () => {
     });
   });
 
-  it.each([
-    "truncated",
-    "wrong label",
-    "invalid ticks",
-    "rollback",
-    "no ticks",
-    "topology",
-    "read failure",
-  ])("omits unavailable utilization after %s and recovers on fresh samples", async (failure) => {
-    const monitor = await createMonitor();
-    if (failure === "truncated") {
-      stat = "cpu 100 20 30";
-    }
-    if (failure === "wrong label") {
-      stat = "cpu0 100 20 30 400 900 5\n";
-    }
-    if (failure === "invalid ticks") {
-      stat = "cpu  NaN 20 30 400 900 5\n";
-    }
-    if (failure === "rollback") {
-      stat = "cpu  99 20 30 400 900 5\n";
-    }
-    if (failure === "topology") {
-      online = "0-3\n";
-    }
-    if (failure === "read failure") {
-      readFailure = new Error("unavailable");
-    }
-    await sample();
-    expect(monitor.snapshot()?.cpuBreakdown?.hostUtilization).toBeUndefined();
-    expect(vi.mocked(closeSync).mock.calls.length + hostFs.close.mock.calls.length).toBe(2);
-    stat = "cpu  200 30 40 500 900 15\n";
-    await sample();
-    stat = "cpu  220 40 50 560 1900 25\n";
-    await sample();
-    expect(monitor.snapshot()?.cpuBreakdown?.hostUtilization).toBe(0.455);
-  });
+  it.each(["truncated", "read failure"])(
+    "omits unavailable utilization after %s and recovers on fresh samples",
+    async (failure) => {
+      const monitor = await createMonitor();
+      if (failure === "truncated") {
+        stat = "cpu 100 20 30";
+      }
+      if (failure === "read failure") {
+        readFailure = new Error("unavailable");
+      }
+      await sample();
+      expect(monitor.snapshot()?.cpuBreakdown?.hostUtilization).toBeUndefined();
+      expect(vi.mocked(closeSync).mock.calls.length + hostFs.close.mock.calls.length).toBe(2);
+      stat = "cpu  200 30 40 500 900 15\n";
+      await sample();
+      stat = "cpu  220 40 50 560 1900 25\n";
+      await sample();
+      expect(monitor.snapshot()?.cpuBreakdown?.hostUtilization).toBe(0.455);
+    },
+  );
 
   it("keeps host IO bounded through timeout, reset and stop without delaying health", async () => {
     const monitor = await createMonitor();

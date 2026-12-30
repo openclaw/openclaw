@@ -73,7 +73,6 @@ it("reloads the Gateway conversation by ACP ID in a fresh bridge and by Gateway 
   await recorded.promise;
   await first.chat(runId, "final", "Answer");
   await expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
-  // Turns from before the editor attached and after it detached live only in the Gateway.
   const messages = [
     { role: "user", content: "Before attach" },
     { role: "user", content: "Question" },

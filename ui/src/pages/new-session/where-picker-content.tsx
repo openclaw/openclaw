@@ -1,12 +1,19 @@
 import { action, createMemo, createOptimistic, For, Loading, Show, useContext } from "solid-js";
+import { hasOperatorPairingAccess } from "../../app/operator-access.ts";
 import { resolveCloudProfileIconData } from "../../components/cloud-profile-icon-data.ts";
+import { canOpenGatewayHealthChat } from "../../components/sidebar-gateway-health.ts";
 import { CloudProfileIcon } from "../../components/solid/cloud-profile-icon.tsx";
 import { HeaderSearch } from "../../components/solid/header-search.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { MenuHeading } from "../../components/solid/menu-heading.tsx";
 import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
+import { UserFacingError } from "../../lib/format-error.ts";
 import { prettifyPlatform } from "../../lib/platform-label.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import {
+  resolveSessionNavigationAgentId,
+  sessionNavigationTarget,
+} from "../../lib/sessions/route-navigation.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
 import { SessionMenuItem, CloudProfileMenuItems } from "./cloud-target-view.tsx";
 import type { SuggestedProfileAdoption } from "./draft-suggested-cloud-profile.ts";
@@ -73,7 +80,6 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
   });
   const adoptSuggestedProfile = () => {
     void props.params.place.suggestedCloudProfile.adopt((request) => {
-      // Publish the owner's admitted operation before its presentation joins the tick.
       void Promise.resolve()
         .then(() => presentAdoption(request))
         .catch(request.reportError);
@@ -87,12 +93,59 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
       props.params.submitting || props.params.pendingPlacement,
       props.params.onChange,
     );
+  const requestDeviceUpdate = async (nodeId: string) => {
+    const client = props.params.context?.gateway.snapshot.client;
+    if (!client) {
+      throw new UserFacingError(t("common.offline"));
+    }
+    await client.request("node.update", { nodeId });
+    await props.params.gateway.inventory.refresh();
+  };
+  const investigateUpdate = async (
+    device: { deviceId: string; label: string; updateStatus?: { targetVersion?: string } },
+    reason: string,
+  ) => {
+    const context = props.params.context;
+    if (!context) {
+      throw new UserFacingError(t("common.offline"));
+    }
+    const { client } = context.gateway.snapshot;
+    const agentId = resolveSessionNavigationAgentId(context);
+    const created = await context.sessions.createResult(
+      { agentId },
+      { reconciliation: "background" },
+    );
+    const { matches, pendingMatches } = context.router.getState();
+    if (
+      (pendingMatches[0] ?? matches[0])?.routeId !== "new-session" ||
+      client !== context.gateway.snapshot.client
+    ) {
+      return;
+    }
+    if (!created) {
+      throw new UserFacingError(t("common.offline"));
+    }
+    const { options } = sessionNavigationTarget({
+      context,
+      face: "chat",
+      sessionKey: created.key,
+      agentId,
+      exactKey: true,
+      focusComposer: true,
+      draft: t("newSession.updateInvestigatePrompt", {
+        device: device.label,
+        nodeId: device.deviceId,
+        version: device.updateStatus?.targetVersion ?? "",
+        reason,
+      }),
+    });
+    context.navigate("chat", options);
+  };
   const gatewayIcon = <Icon name="home" />;
   const cloudProfilesCompletion = createMemo(
     () => ({ promise: props.params.gateway.cloudProfilesRead }),
     { equals: (previous, next) => previous.promise === next.promise },
   );
-  // The owner keeps retry failures quiet and retains its accepted catalog.
   const cloudProfilesRead = createMemo(() => cloudProfilesCompletion().promise?.then(() => null));
   const inventoryCompletion = createMemo(() => ({ promise: props.params.gateway.inventory.read }), {
     equals: (previous, next) => previous.promise === next.promise,
@@ -121,7 +174,7 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
           ...device.facts,
         ),
       )
-      .toSorted((a, b) => Number(b.selectable) - Number(a.selectable));
+      .toSorted((a, b) => Number(b.listedFirst) - Number(a.listedFirst));
     const hosted = props.params.place.modelControl
       .hostedEnvironments()
       .filter((entry) => matches(entry.label, entry.id, t("newSession.hosted")));
@@ -310,6 +363,19 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
                   capabilityLabels: environmentCapabilityLabels(current.capabilities),
                   hideDetails: current.hideDetails,
                   remediation: current.remediation,
+                  updateStatus: current.updateStatus,
+                  onUpdate:
+                    current.updateSupported &&
+                    hasOperatorPairingAccess(
+                      props.params.context?.gateway.snapshot.hello?.auth ?? null,
+                    )
+                      ? () => requestDeviceUpdate(device().deviceId)
+                      : undefined,
+                  onInvestigateUpdate:
+                    props.params.context &&
+                    canOpenGatewayHealthChat(props.params.context.gateway.snapshot)
+                      ? (reason: string) => investigateUpdate(device(), reason)
+                      : undefined,
                   capacityLabel:
                     current.selectable && current.workerSlots
                       ? t("newSession.concurrentSessionsValue", {
@@ -349,6 +415,7 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
             <For each={view().hosted} keyed={(entry) => entry.id}>
               {(entry) => (
                 <SessionMenuItem
+                  hosted
                   item={{
                     value: `runtime:${entry().id}`,
                     label: entry().label,

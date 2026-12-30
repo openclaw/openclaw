@@ -5,6 +5,7 @@ import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import { resolveCronJobToolPolicyContext } from "../../cron/execution-context-admission.js";
 import { prepareCronRunAdmission } from "../../cron/run-admission.js";
 import { isCronOneShotContinuationJob } from "../../cron/service/one-shot-schedule.js";
 import { resolveCronAuthenticatedChannelRequester } from "../../cron/tools-allow-provenance.js";
@@ -22,7 +23,6 @@ import {
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
-import { resolveReplyScheduledToolPolicy } from "./agent-runner-run-params.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
 import { resolveFollowupAbortSignal } from "./queue/types.js";
 
@@ -62,6 +62,13 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
   if (automation && !sessionKey) {
     throw new Error("A scheduled session turn requires its admitted session key");
   }
+  const { permissionMode, sessionRoot, permissionCeiling } = params.followupRun.run;
+  const executionGrant = {
+    permissionMode,
+    sessionRoot,
+    permissionCeiling,
+    scheduledOwnerReadOnly: automation?.ownerReadOnly,
+  };
   const onAdmitted = (context: AdmittedRunContext) => {
     bindGatewayContextResolver(context, gatewayContextResolver);
     admittedRunContext.current = context;
@@ -89,9 +96,13 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
           jobId: automation.job.id,
           deliveryAttemptFence: automation.deliveryAttemptFence ?? null,
           operatorAuthority: params.followupRun.operatorAuthority,
+          executionGrant,
           channelRequester: resolveCronAuthenticatedChannelRequester(automation.job),
           toolsAllow: resolveCronRunToolsAllow(automation.job),
-          scheduledToolPolicy: resolveReplyScheduledToolPolicy(params.followupRun.run),
+          scheduledToolPolicy: resolveCronJobToolPolicyContext(
+            automation.job,
+            resolveCronRunToolsAllow(automation.job),
+          ),
           executionIdentity: automation.executionIdentity,
           ingressBoundary: "cron.session-agent",
           resolveGatewayContext: gatewayContextResolver,
@@ -108,6 +119,7 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
       ingressKind: "channel",
       boundary: "auto-reply.agent-runner",
       operatorAuthority: params.followupRun.operatorAuthority,
+      executionGrant,
       evidence: params.followupRun.channelAdmissionEvidence,
       gatewayLocalUserIngress: params.followupRun.gatewayLocalUserIngress,
       assertSourceCurrent,

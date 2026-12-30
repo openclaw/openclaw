@@ -224,7 +224,7 @@ describe("channel ingress claim ownership", () => {
     }),
   );
 
-  it("requires claim tokens before mutating claimed rows", () =>
+  it("checkpoints metadata under the claim token without changing replay or tombstones", () =>
     withTempState(async (stateDir) => {
       const { queue, claimed } = await seedClaim(stateDir);
       expect([
@@ -234,10 +234,27 @@ describe("channel ingress claim ownership", () => {
         await queue.delete("event-1"),
       ]).toEqual([false, false, false, false]);
 
-      expect(await queue.complete(claimed, { completedAt: 20 })).toBe(true);
-      expect(await queue.enqueue("event-1", { text: "duplicate" })).toMatchObject({
-        kind: "completed",
+      const metadata = { history: "captured" };
+      const refreshing = queue.refreshClaim!(claimed, { refreshedAt: 20, metadata });
+      metadata.history = "caller mutation";
+      expect(await refreshing).toBe(true);
+      expect(await queue.refreshClaim!(claimed, { refreshedAt: 21 })).toBe(true);
+      expect(await queue.release(claimed, { releasedAt: 22, recordAttempt: false })).toBe(true);
+      const replacement = expectDefined(await queue.claim("event-1"), "replacement claim");
+      expect(replacement).toMatchObject({
+        id: claimed.id,
+        receivedAt: claimed.receivedAt,
+        payload: { text: "claimed" },
+        metadata: { history: "captured" },
       });
+      expect(await queue.refreshClaim!(claimed, { metadata: { history: "stale" } })).toBe(false);
+      expect((await queue.listClaims())[0]?.metadata).toEqual({ history: "captured" });
+      expect(await queue.complete(replacement, { completedAt: 30 })).toBe(true);
+      expect(await queue.refreshClaim!(replacement, { metadata })).toBe(false);
+      expect(await queue.listClaims()).toEqual([]);
+      const duplicate = await queue.enqueue("event-1", { text: "duplicate" });
+      expect(duplicate).toMatchObject({ kind: "completed", record: { completedAt: 30 } });
+      expect(duplicate.record).not.toHaveProperty("metadata");
     }));
 
   it.each(["refreshed", "reclaimed", "recovered"] as const)(

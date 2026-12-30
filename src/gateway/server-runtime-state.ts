@@ -7,6 +7,7 @@ import { resolveCanvasNodeCapability } from "../canvas/constants.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import type { DeferredHookWake } from "../cron/wake-contract.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { closeHttpServers } from "../infra/http-server-lifecycle.js";
 import { captureSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
 import type { GatewayTlsRuntime } from "../infra/tls/gateway.js";
@@ -125,7 +126,11 @@ export async function createGatewayHttpTransport(params: {
   nodeDesktopStreamBroker?: NodeDesktopStreamBroker;
   clients: Set<GatewayWsClient>;
   tailscaleMode?: "off" | GatewayTailscaleIngressMode;
-  prepareManagedTailscaleIngress?: (endpoint: GatewayTailscaleIngressEndpoint) => Promise<void>;
+  prepareManagedTailscaleIngress?: (
+    endpoint: GatewayTailscaleIngressEndpoint,
+    sandbox?: () => Promise<{ targetPort: number; httpsPort: number }>,
+    sandboxWanted?: boolean,
+  ) => Promise<void>;
 }): Promise<{
   httpServer: HttpServer;
   httpServers: HttpServer[];
@@ -313,7 +318,7 @@ export async function createGatewayHttpTransport(params: {
   const httpServers: HttpServer[] = [];
   const gatewayHttpServers: HttpServer[] = [];
   const httpBindHosts: string[] = [];
-  const portalService = createGatewayPortalService({
+  const portalService = createPortalServiceForTransport({
     httpBindHosts,
     httpServers,
     getGatewayIdentityHeaders: () => {
@@ -529,7 +534,42 @@ export async function createGatewayHttpTransport(params: {
           throw new Error("Tailscale gateway ingress failed to resolve its loopback port");
         }
         tailscaleIngressEndpoint = { host: "127.0.0.1", port: address.port };
-        await params.prepareManagedTailscaleIngress?.(tailscaleIngressEndpoint);
+        let sandboxTargetPort: number | undefined;
+        const sandbox =
+          managedTailscaleMode === "serve"
+            ? async () => {
+                const httpsPort = resolveSandboxHostPort(
+                  params.port,
+                  params.cfg.mcp?.apps?.sandboxPort,
+                );
+                if (sandboxTargetPort === undefined) {
+                  const server = createSandboxHostHttpServer(undefined, {
+                    clients: params.clients,
+                  });
+                  await listenGatewayHttpServer({
+                    httpServer: server,
+                    bindHost: "127.0.0.1",
+                    port: 0,
+                    retryEaddrinuse: false,
+                    serviceName: "Tailscale sandbox ingress",
+                  });
+                  httpServers.push(server);
+                  const sandboxAddress = server.address();
+                  if (!sandboxAddress || typeof sandboxAddress === "string") {
+                    throw new Error(
+                      "Tailscale sandbox ingress failed to resolve its loopback port",
+                    );
+                  }
+                  sandboxTargetPort = sandboxAddress.port;
+                }
+                return { targetPort: sandboxTargetPort, httpsPort };
+              }
+            : undefined;
+        await params.prepareManagedTailscaleIngress?.(
+          tailscaleIngressEndpoint,
+          sandbox,
+          !params.cfg.mcp?.apps?.sandboxOrigin,
+        );
       }
       const requiredAlias =
         params.bindHost !== "127.0.0.1" && bindHosts.includes("127.0.0.1")
@@ -603,5 +643,48 @@ export async function createGatewayHttpTransport(params: {
     ensureSandboxHostPort,
     dispatchHookAgentTurn: async (pluginId, hookParams) =>
       await (await getHookDispatcher()).dispatchHookAgentTurn(hookParams, pluginId),
+  };
+}
+
+function createPortalServiceForTransport(
+  options: Parameters<typeof createGatewayPortalService>[0],
+): ReturnType<typeof createGatewayPortalService> {
+  if (
+    gatewaySubsystems.portals &&
+    (options.ingress || Object.keys(options.permanent ?? {}).length > 0)
+  ) {
+    return createGatewayPortalService(options);
+  }
+  let service: GatewayPortalService | undefined;
+  let closed = !gatewaySubsystems.portals;
+  return {
+    startIngress: () => Promise.resolve(),
+    startPermanent: () => undefined,
+    isPermanentPort: () => false,
+    listClosedPermanent: () => [],
+    list: () => service?.list() ?? [],
+    listWorkerPortals: (...args) => service?.listWorkerPortals(...args) ?? [],
+    async open(input) {
+      if (closed && !service) {
+        await input.onClose?.();
+        throw new Error("portals unavailable");
+      }
+      service ??= createGatewayPortalService(options);
+      return service.open(input);
+    },
+    async close(id, assertCurrent) {
+      if (!service) {
+        assertCurrent?.();
+        return;
+      }
+      await service.close(id, assertCurrent);
+    },
+    async closeWorkerPortals(...args) {
+      await service?.closeWorkerPortals(...args);
+    },
+    async closeAll() {
+      closed = true;
+      await service?.closeAll();
+    },
   };
 }

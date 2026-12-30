@@ -270,12 +270,13 @@ export function indexSessionRow(
   }
   function replaceIndex(map: Map<string, Set<string>>, key: string | undefined, oldKey?: string) {
     if (previous && key === oldKey) {
-      return;
+      return false;
     }
     if (oldKey) {
       updateIndex(map, oldKey, true);
     }
     updateIndex(map, key);
+    return true;
   }
   if (!previous) {
     updateIndex(byStore, row.storeTarget.storePath);
@@ -286,11 +287,50 @@ export function indexSessionRow(
       updateIndex(byKey, physical(row.storeTarget.storePath, row.key));
     }
   }
-  replaceIndex(
+  const sessionIndexChanged = replaceIndex(
     byKey,
     row.entry && `id:${row.entry.sessionId}`,
     previous?.entry && `id:${previous.entry.sessionId}`,
   );
+  const familyIds = row.entry?.usageFamilySessionIds;
+  const previousFamilyIds = previous?.entry?.usageFamilySessionIds;
+  if (
+    (familyIds?.length || previousFamilyIds?.length) &&
+    (deleting || familyIds !== previousFamilyIds || sessionIndexChanged)
+  ) {
+    const next = new Set(deleting ? undefined : familyIds);
+    const before = new Set(deleting ? familyIds : previousFamilyIds);
+    if (row.entry) {
+      (deleting ? before : next).delete(row.entry.sessionId);
+    }
+    if (previous?.entry) {
+      before.delete(previous.entry.sessionId);
+    }
+    for (const sessionId of before) {
+      if (!next.has(sessionId)) {
+        updateIndex(byKey, `usage-history:${sessionId}`, true);
+      }
+    }
+    for (const sessionId of next) {
+      if (!before.has(sessionId)) {
+        updateIndex(byKey, `usage-history:${sessionId}`);
+      }
+    }
+  }
+  const sidebarIndex = (candidate: Row | undefined) => {
+    const entry = candidate?.entry;
+    const parent = entry?.$sidebarParentKey;
+    return parent ? `sidebar:${parent}` : undefined;
+  };
+  replaceIndex(byKey, sidebarIndex(row), sidebarIndex(previous));
+  replaceIndex(
+    byKey,
+    row.entry?.$sidebarParentKey ? "sidebar:moved" : undefined,
+    previous?.entry?.$sidebarParentKey ? "sidebar:moved" : undefined,
+  );
+  const label = (row.storedEntry ?? row.entry)?.label;
+  const oldLabel = (previous?.storedEntry ?? previous?.entry)?.label;
+  replaceIndex(byKey, label && `label:${label}`, oldLabel && `label:${oldLabel}`);
   const uuid = parseAgentSessionKey(row.key)?.rest.match(SESSION_UUID_SUFFIX_RE)?.[1];
   if (uuid) {
     if (!previous) {

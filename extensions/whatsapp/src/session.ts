@@ -248,11 +248,18 @@ async function createWaSocketInternal(
     ...(opts.getMessage ? { getMessage: opts.getMessage } : {}),
     ...(opts.cachedGroupMetadata ? { cachedGroupMetadata: opts.cachedGroupMetadata } : {}),
   });
+  if (opts.getMessage && sock.messageRetryManager) {
+    // Baileys' retry cache also holds every received message and answers retry receipts
+    // before getMessage, resending other senders' messages as this account. Resend only
+    // what getMessage returns. Baileys keeps its retry counters and session recovery.
+    sock.messageRetryManager.getRecentMessage = () => undefined;
+  }
   if (receiveMode === "directory") {
     for (const event of [
       "CB:message",
       "CB:call",
       "CB:receipt",
+      "CB:status",
       "CB:notification",
       "CB:ack,class:message",
       "CB:presence",

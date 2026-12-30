@@ -7,7 +7,6 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { PreparedCompactionSession } from "../../agents/embedded-agent-runner/run/compaction-accounting-bridge.js";
 import {
-  resolveSessionWorkStartError,
   isSessionWorkStartInvalidatedError,
   SESSION_LIFECYCLE_CHANGED_ERROR_REASON,
 } from "../../config/sessions.js";
@@ -17,14 +16,19 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { persistCompactionBoundaryWithSessionEntryAsync } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
 import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
+import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
 import {
   captureSessionTarget,
   runSessionMutation,
   SessionMutationPreemptTimeoutError,
 } from "../../sessions/session-controller.lifecycle.js";
+import { isAcpSessionKey, resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
 import { recordSessionCompacted } from "../../sessions/session-state-events.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
@@ -118,6 +122,26 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      if (
+        maxLines === undefined &&
+        (resolveSessionDispatchKind(compactPrimaryKey, entry) === "acp" ||
+          isAcpSessionKey(
+            (
+              await getSessionBindingService().resolveByConversationAsync({
+                channel: INTERNAL_MESSAGE_CHANNEL,
+                accountId: DEFAULT_ACCOUNT_ID,
+                conversationId: compactPrimaryKey,
+              })
+            )?.targetSessionKey,
+          ))
+      ) {
+        respondNotCompacted({
+          ok: false,
+          reason:
+            "this conversation is bound to an ACP harness, which manages its own context; nothing was compacted",
+        });
+        return;
+      }
       const transcriptScope = {
         agentId: target.agentId,
         sessionId,
@@ -191,17 +215,23 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
             if (
               !preparedEntry ||
               preparedEntry.sessionId !== sessionId ||
-              preparedEntry.lifecycleRevision !== lifecycleRevision ||
-              resolveSessionWorkStartError(target.canonicalKey, preparedEntry)
+              preparedEntry.lifecycleRevision !== lifecycleRevision
             ) {
               admissionError = sessionChangedError();
               return;
             }
             preparedSession = prepared.preparedSession;
             compactionNoopReason = prepared.reason;
-            if (compactionNoopReason) {
-              return;
-            }
+          }
+          const blocked = resolveSessionWorkStartBlock(target.canonicalKey, preparedEntry ?? entry);
+          if (blocked && (maxLines === undefined || blocked.reason === "archived")) {
+            admissionError = errorShape(ErrorCodes.INVALID_REQUEST, blocked.message, {
+              details: { reason: blocked.reason },
+            });
+            return;
+          }
+          if (compactionNoopReason) {
+            return;
           }
           const blockedByActiveRun =
             !terminalSettled ||

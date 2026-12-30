@@ -44,7 +44,7 @@ import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { copyChannelParticipantAdmissionEvidence } from "../message-access/admission-evidence.js";
 import { resolveMessageReceiptPrimaryId } from "../message/receipt.js";
 import { createChannelReplyPipeline } from "../message/reply-pipeline.js";
-import { recordInboundSession } from "../session.js";
+import { recordInboundSession, resolvePinnedMainDmRouteSessionKey } from "../session.js";
 import { bindChannelDeliveryOwner, bindChannelReplyOptionsOwner } from "./delivery-owner.js";
 import {
   createSuppressedChannelDeliveryResult,
@@ -180,14 +180,15 @@ function resolveAssembledReplyPipeline(
 }
 
 function markChannelDeliveryErrorVisible(error: unknown): unknown {
+  const mark = { sentBeforeError: true, visibleReplySent: true, deliveredInFull: true };
   if (isRecord(error)) {
     try {
-      Object.assign(error, { sentBeforeError: true, visibleReplySent: true });
+      Object.assign(error, mark);
       return error;
     } catch {}
   }
   const visibleError = new Error("visible channel reply delivery failed", { cause: error });
-  Object.assign(visibleError, { sentBeforeError: true, visibleReplySent: true });
+  Object.assign(visibleError, mark);
   return visibleError;
 }
 
@@ -312,7 +313,11 @@ async function settleChannelDeliveryAttempt(
     await settleReplyPendingFinalDelivery(
       attempt.payload,
       pending ? "unknown" : finalized?.visibleReplySent === false ? "suppressed" : "delivered",
-    );
+    ).catch((error: unknown) => {
+      throw pending || finalized?.visibleReplySent === false
+        ? error
+        : markChannelDeliveryErrorVisible(error);
+    });
     await runChannelDeliveryObserver({
       onDelivered,
       payload: attempt.payload,
@@ -385,6 +390,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
   const replyOptions: InternalGetReplyOptions = {
     ...replyPipeline.replyOptions,
     assertChannelAuthority: params.assertAuthority,
+    pinnedMainDmRouteSessionKey: resolvePinnedMainDmRouteSessionKey(params.record?.updateLastRoute),
     ...observeAgentRunStart(replyPipeline.replyOptions, (start) => {
       agentRun = [start.runId, start.executionIdentityToken];
     }),

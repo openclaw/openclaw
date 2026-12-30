@@ -1,13 +1,3 @@
-/**
- * Real Codex line framer with synthetic 16-row catalog frames and 1 KiB chunks.
- * node --import ./scripts/tsx.mjs scripts/perf/codex-catalog-lines.ts
- * --owner /absolute/preserved/client-message-frames.ts selects a baseline owner.
- * --sample measures allocation separately from untraced CPU and natural GC.
- * --decode includes the required UTF-8 conversion and JSON parse; default is framing only.
- * This isolates line assembly/decoding; it does not measure worker projection or Gateway RPC.
- * Alternate base/candidate for five pairs. Fixture generation and warmup are excluded.
- * Acceptance: identical delivered bytes/count, lower allocation, no material CPU regression.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

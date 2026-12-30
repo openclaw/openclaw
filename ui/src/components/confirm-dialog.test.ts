@@ -108,7 +108,6 @@ describe("showConfirmDialog", () => {
       setCheckbox('input[type="checkbox"]', true);
       flush();
       expect(selected.disabled).toBe(false);
-      // A stale enabled appearance must not bypass the live click guard.
       allowed = false;
       selected.click();
       expect(dialog.open).toBe(true);

@@ -1,6 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as forms from "../browser-login-form.js";
+import * as signIn from "../browser-login.js";
 import { createBrowserNodeSessionTabRoute } from "../browser-node-proxy.js";
+import * as browserState from "../browser-runtime-state.js";
 import { resolveBrowserConfig, resolveProfile } from "../browser/config.js";
 import type { createBrowserRouteDispatcher } from "../browser/routes/dispatcher.js";
 import {
@@ -459,6 +463,100 @@ describe("session tab scope", () => {
     vi.restoreAllMocks();
   });
 
+  it("shows the paired panel its sign-in tab and allows manual completion across reconnects", async () => {
+    const targetId = "reserved";
+    const tab = { targetId, tabId: "t1" };
+    const client = {
+      ...makeClient(new AbortController().signal),
+      internal: { authenticatedControlUi: true as const },
+    };
+    const capture = vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>();
+    const login: browserState.BrowserLoginRequest = {
+      id: "request",
+      origin: "https://example.test",
+      sessionKey,
+      agentId: "main",
+      tab: { target: "host" as const, profile: profile.name, targetId },
+      expectedTarget: await capture("main", sessionKey),
+    };
+    vi.spyOn(browserState, "browserLoginForSession").mockImplementation((key) =>
+      key === sessionKey ? login : undefined,
+    );
+    hostResponse({
+      running: true,
+      tabs: [tab, { targetId: "other" }, { targetId: "alias", tabId: targetId }],
+    });
+    const list = async (key: string) => {
+      const { respond } = await runRequest(
+        "/tabs",
+        { target: "host", tabScope: { sessionKey: key } },
+        undefined,
+        [],
+        { client },
+      );
+      return reply(respond);
+    };
+    expect(await list(otherSessionKey)).toEqual([true, { running: true, tabs: [] }]);
+    expect(await list(sessionKey)).toEqual([true, { running: true, tabs: [tab] }]);
+
+    policy("manual", "disconnected");
+    const pending = await runRequest("/login", { tabScope }, undefined, [], { client });
+    expect(reply(pending.respond)).toEqual([true, { login: null, pendingLoginId: login.id }]);
+
+    m.runtime.mockReturnValueOnce({ loginRequests: new Map([[targetId, login]]) });
+    const form = vi
+      .spyOn(forms, "browserLoginForm")
+      .mockResolvedValueOnce({ readyToCheck: true })
+      .mockResolvedValue(null);
+    const finish = vi.spyOn(signIn, "finishBrowserLogin").mockResolvedValue(true);
+    const submit = await runRequest(
+      "/login/form",
+      { method: "POST", tabScope, body: { id: login.id, username: "u", password: "p" } },
+      undefined,
+      [],
+      { client },
+    );
+    expect(reply(submit.respond)).toEqual([true, { ok: true }]);
+    expect(finish).toHaveBeenCalledExactlyOnceWith(
+      sessionKey,
+      login.id,
+      false,
+      expect.any(Function),
+    );
+    expect(form).toHaveBeenCalledOnce();
+    finish.mockClear();
+
+    m.runtime.mockReturnValueOnce({ loginRequests: new Map([[targetId, login]]) });
+    const view = await runRequest(
+      "/login/view",
+      { method: "POST", tabScope, body: { id: login.id } },
+      undefined,
+      [],
+      { client },
+    );
+    expect(reply(view.respond)).toEqual([true, { ok: true }]);
+    expect(finish).not.toHaveBeenCalled();
+    expect(login.manual).toBe(true);
+
+    const reconnected = { ...client, connectionSignal: new AbortController().signal };
+    const status = await runRequest("/login", { tabScope }, undefined, [], { client: reconnected });
+    expect(reply(status.respond)).toEqual([true, { login: { id: "request", tab: login.tab } }]);
+    const done = await runRequest(
+      "/login",
+      { method: "POST", tabScope, body: { id: login.id } },
+      undefined,
+      [],
+      { client: reconnected },
+    );
+    expect(reply(done.respond)).toEqual([true, { ok: true }]);
+    expect(finish).toHaveBeenCalledExactlyOnceWith(
+      sessionKey,
+      login.id,
+      false,
+      expect.any(Function),
+    );
+  });
+
   it.each(["host", "node"] as const)(
     "filters %s tabs by session, canonical route and profile",
     async (target) => {
@@ -492,9 +590,25 @@ describe("session tab scope", () => {
             ? createBrowserNodeSessionTabRoute({ ...node, nodeId: "other-node" })
             : undefined,
       });
+      const input = { sent: 1, openedTab: { targetId: "child" } };
+      hostResponse(input);
+      const popupResponse = await runRequest(
+        "/operator/input",
+        {
+          target,
+          method: "POST",
+          body: { targetId: "t0", inputs: [{ kind: "clickCoords", x: 1, y: 2 }] },
+          tabScope,
+        },
+        { ok: true, payload: { result: input, route: routeResult } },
+        [node],
+      );
+      expect(reply(popupResponse.respond)).toEqual([true, input]);
+      const child = { targetId: "child", tabId: "t7" };
       const referenced = { targetId: "referenced", tabId: "t9" };
       const tabs = [
         owned,
+        child,
         referenced,
         { targetId: "other-owned" },
         { targetId: "outside-openclaw" },
@@ -531,7 +645,7 @@ describe("session tab scope", () => {
         { ok: true, payload: { result, route: routeResult } },
         [node],
       );
-      expect(reply(respond)).toEqual([true, { running: true, tabs: [owned, referenced] }]);
+      expect(reply(respond)).toEqual([true, { running: true, tabs: [owned, child, referenced] }]);
       if (target === "host") {
         const dock = await runRequest("/tabs", { target });
         expect(reply(dock.respond)).toEqual([true, result]);
@@ -545,35 +659,42 @@ describe("session tab scope", () => {
     },
   );
 
-  it("closes a newly opened tab on its resolved profile when cleanup tracking fails", async () => {
-    hostResponse({
-      targetId: "opened/target",
-      resolvedProfile: "openclaw",
-      ownership: {
-        status: "durable",
-        nativeTargetId: "opened/target",
-        profileFingerprint: "test-profile-fingerprint",
-        browserInstanceFingerprint: "test-browser-instance-fingerprint",
-      },
-    });
-    const { respond } = await runRequest("/tabs/open", {
-      target: "host",
-      method: "POST",
-      query: { profile: "requested-profile" },
-      body: { url: "https://example.com" },
-      tabScope: { sessionKey },
-    });
-    expectFailure(respond, {
-      message: expect.stringContaining("Browser state runtime not initialized"),
-    });
-    expect(m.dispatch).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        method: "DELETE",
-        path: "/tabs/opened%2Ftarget",
-        query: { profile: "openclaw", targetIdMode: "raw" },
-      }),
-    );
-  });
+  it.each(["/tabs/open", "/operator/input"])(
+    "closes a newly opened tab from %s when cleanup tracking fails",
+    async (path) => {
+      const opened = {
+        targetId: "opened/target",
+        resolvedProfile: "openclaw",
+        ownership: {
+          status: "durable",
+          nativeTargetId: "opened/target",
+          profileFingerprint: "test-profile-fingerprint",
+          browserInstanceFingerprint: "test-browser-instance-fingerprint",
+        },
+      };
+      hostResponse(path === "/tabs/open" ? opened : { sent: 1, openedTab: opened });
+      const { respond } = await runRequest(path, {
+        target: "host",
+        method: "POST",
+        query: { profile: "requested-profile" },
+        body:
+          path === "/tabs/open"
+            ? { url: "https://example.com" }
+            : { targetId: "source", inputs: [{ kind: "clickCoords", x: 1, y: 2 }] },
+        tabScope: { sessionKey },
+      });
+      expectFailure(respond, {
+        message: expect.stringContaining("Browser state runtime not initialized"),
+      });
+      expect(m.dispatch).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          method: "DELETE",
+          path: "/tabs/opened%2Ftarget",
+          query: { profile: "openclaw", targetIdMode: "raw" },
+        }),
+      );
+    },
+  );
 
   it.each([
     ["POST", "/tabs/open", "success", ["owned", "opened"], 1],

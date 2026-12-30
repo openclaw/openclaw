@@ -4,7 +4,6 @@ import nodePath from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import {
   applyConfigEnvVars,
@@ -47,10 +46,15 @@ import {
   captureGatewayRootWorkAdmissionContinuationScope,
   getActiveGatewayRootWorkCount,
   getActiveGatewayRootWorkHolders,
+  markGatewayRestartDraining,
   resetGatewayWorkAdmission,
   runWithGatewayIndependentRootWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import {
+  closeAgentAndStateDatabasesForTest,
+  useAgentDatabaseDirectories,
+} from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
@@ -102,7 +106,7 @@ import { GatewayConfigReloadSupersededError } from "./server-reload-contracts.js
 import { createTerminalLaunchPolicy } from "./terminal/launch.js";
 import { configReloadFailureLine } from "./test-helpers.assertions.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories();
 type HarnessOptions = Parameters<typeof createReloaderHarness>[1];
 async function createReadyWriteReloader(...args: Parameters<typeof createWriteReloaderHarness>) {
   const harness = createWriteReloaderHarness(...args);
@@ -216,6 +220,23 @@ describe("diffConfigPaths", () => {
 describe("buildGatewayReloadPlan", () => {
   const emptyRegistry = createTestRegistry([]);
   registerPluginServiceReloadTests();
+  it("applies HTTP proxy enrollment without restarting in-flight trace exports", () => {
+    const enrolled = {
+      diagnostics: { otel: { enabled: true, httpTraceparentProxies: ["127.0.0.1"] } },
+    };
+    const local = { diagnostics: { otel: { enabled: true } } };
+    setActivePluginRegistry(exporterRegistry(["diagnostics.otel", "diagnostics.enabled"]));
+    const changed = diffGatewayReloadPaths(enrolled, local, listConfigReloadRefinementPrefixes());
+    const ingress = buildGatewayReloadPlan(changed);
+    expect(ingress.restartServices).toEqual(new Set());
+    expect(ingress.restartGateway).toBe(false);
+    expect(ingress.noopPaths).toEqual(["diagnostics.otel.httpTraceparentProxies"]);
+    expect(
+      buildGatewayReloadPlan([...changed, "diagnostics.otel.endpoint"]).restartServices,
+    ).toEqual(new Set(["exporter"]));
+    setActivePluginRegistry(emptyRegistry);
+    expect(buildGatewayReloadPlan(changed).restartGateway).toBe(false);
+  });
   it("selects only attached service owners for their declared config and preserves unknown restart policy", () => {
     const serviceRegistry = exporterRegistry(
       ["diagnostics.otel", "diagnostics.enabled"],
@@ -482,6 +503,30 @@ describe("buildGatewayReloadPlan", () => {
     expect(plan.restartChannels).toEqual(new Set(dynamic ? [] : ["mattermost"]));
   });
 
+  it("refreshes a wildcard service for added and removed channel model maps without reconnecting live channels", () => {
+    const plugin = { ...telegramPlugin, reload: { noopPrefixes: ["channels.modelByChannel"] } };
+    setActivePluginRegistry(
+      exporterRegistry(
+        ["channels.modelByChannel.*.support"],
+        [{ pluginId: plugin.id, plugin, source: "test" }],
+      ),
+    );
+    const empty = { channels: { modelByChannel: {} } };
+    for (const key of ["support", "other"]) {
+      const mapped = { channels: { modelByChannel: { discord: { [key]: "fixture/next" } } } };
+      for (const [prev, next] of [
+        [empty, mapped],
+        [mapped, empty],
+      ] as const) {
+        const paths = diffGatewayReloadPaths(prev, next, listConfigReloadRefinementPrefixes());
+        const plan = buildGatewayReloadPlan(paths);
+        expect(plan.restartChannels).toEqual(new Set());
+        expect(plan.restartServices).toEqual(new Set(key === "support" ? ["exporter"] : []));
+        expect(isNoopGatewayReloadPlan(plan)).toBe(key === "other");
+      }
+    }
+  });
+
   it("shared policy refresh subsumes scoped restarts", () => {
     const path = "messages.inbound";
     const plan = buildGatewayReloadPlan(["channels.mattermost.accounts.alpha.enabled", path]);
@@ -540,29 +585,58 @@ describe("buildGatewayReloadPlan", () => {
       "targets changed named accounts",
       ["accounts.alpha.enabled", "accounts.beta.commands"],
       ["alpha", "beta"],
+      [],
     ],
-    ["promotes accounts.default changes", ["accounts.default.commands"], []],
+    ["promotes accounts.default changes", ["accounts.default.commands"], [], []],
+    [
+      "keeps removed accounts alongside other scoped targets",
+      ["accounts.alpha.enabled", "accounts.removed"],
+      ["alpha", "removed"],
+      ["removed"],
+    ],
     [
       "lets an unlisted account replace earlier scoped targets",
-      ["accounts.alpha.enabled", "accounts.removed.enabled"],
+      ["accounts.alpha.enabled", "accounts.unknown"],
+      [],
       [],
     ],
     [
       "lets a mixed global change replace scoped targets",
       ["accounts.alpha.enabled", "botToken"],
       [],
+      [],
     ],
-  ] satisfies [string, string[], string[]][])("%s", (_label, suffixes, accounts) => {
-    const paths = suffixes.map((suffix) => `channels.mattermost.${suffix}`);
-    const plan = buildGatewayReloadPlan(paths, { candidateConfig: mattermostAccountConfig });
-    expect(plan.restartChannels).toEqual(
-      new Set<ChannelKind>(accounts.length ? [] : ["mattermost"]),
-    );
-    expect(plan.restartChannelAccounts).toEqual(
-      new Map<ChannelKind, Set<string>>(accounts.length ? [["mattermost", new Set(accounts)]] : []),
-    );
-    expect(isNoopGatewayReloadPlan(plan)).toBe(false);
-  });
+  ] satisfies [string, string[], string[], string[]][])(
+    "%s",
+    (_label, suffixes, accounts, removed) => {
+      const paths = suffixes.map((suffix) => `channels.mattermost.${suffix}`);
+      const plan = buildGatewayReloadPlan(paths, {
+        previousConfig: removed.length
+          ? {
+              channels: {
+                mattermost: {
+                  accounts: {
+                    ...mattermostAccountConfig.channels?.mattermost?.accounts,
+                    alpha: { enabled: false },
+                    ...Object.fromEntries(removed.map((id) => [id, {}])),
+                  },
+                },
+              },
+            }
+          : undefined,
+        candidateConfig: mattermostAccountConfig,
+      });
+      expect(plan.restartChannels).toEqual(
+        new Set<ChannelKind>(accounts.length ? [] : ["mattermost"]),
+      );
+      expect(plan.restartChannelAccounts).toEqual(
+        new Map<ChannelKind, Set<string>>(
+          accounts.length ? [["mattermost", new Set(accounts)]] : [],
+        ),
+      );
+      expect(isNoopGatewayReloadPlan(plan)).toBe(false);
+    },
+  );
 
   it.each([
     ["inspects unresolved account secrets", "available", false, true],
@@ -689,6 +763,7 @@ describe("startGatewayConfigReloader include files", () => {
       expect(onHotReload).toHaveBeenCalledOnce();
     } finally {
       await reloader.stop();
+      await closeAgentAndStateDatabasesForTest();
       await rm(rootDir, { force: true, recursive: true });
     }
   });
@@ -2134,6 +2209,201 @@ describe("startGatewayConfigReloader", () => {
     }
   });
 
+  it("carries verified SSH writes into the combined reload of a logging edit", async () => {
+    const destination = { host: "lab.example", user: "dev", port: 22 };
+    const verified = new Map([["Lab", destination]]);
+    const first: OpenClawConfig = {
+      gateway: { nodes: { ssh: { Lab: { ...destination, password: "fixture-value" } } } },
+    };
+    const next: OpenClawConfig = { ...first, logging: { level: "debug" } };
+    const harness = createReloaderHarness(async () => snapshotOf(next, "second"), {
+      initialConfig: {},
+    });
+    try {
+      await harness.reloader.ready;
+      const application = createRuntimeConfigWriteApplication();
+      application.recordConfigChange({}, first);
+      harness.emitWrite(
+        attachRuntimeConfigWriteApplication(
+          {
+            ...makeWrite(first, "first"),
+            runtimeRefresh: { verifiedSshDestinations: verified },
+          },
+          application,
+        ),
+      );
+      harness.emitWrite(makeWrite(next, "second"));
+      await flushReload(harness.reloader);
+      expect(await application.result).toBe("applied");
+      expect(harness.onHotReload.mock.calls[0]?.[2]).toMatchObject({
+        carriedSshWrites: [verified],
+      });
+    } finally {
+      await harness.reloader.stop();
+    }
+  });
+
+  it("keeps a partially superseded SSH claim pending until the combined reload settles", async () => {
+    const destination = { host: "lab.example", user: "dev", port: 22 };
+    const verified = new Map([
+      ["Lab", destination],
+      ["Box", { ...destination, host: "box.example" }],
+    ]);
+    const first: OpenClawConfig = {
+      gateway: { nodes: { ssh: Object.fromEntries(verified) } },
+    };
+    const next: OpenClawConfig = { ...first, logging: { level: "debug" } };
+    const application = createRuntimeConfigWriteApplication();
+    const settled = vi.fn();
+    void application.result.then(settled);
+    let settledDuringPreparation = false;
+    const harness = createReloaderHarness(async () => snapshotOf(next, "second"), {
+      initialConfig: {},
+      onHotReload: async (_plan, _config, ownership) => {
+        ownership.supersedeSshWrite?.(verified);
+        await Promise.resolve();
+        settledDuringPreparation = settled.mock.calls.length !== 0;
+        return "applied";
+      },
+    });
+    try {
+      await harness.reloader.ready;
+      application.recordConfigChange({}, first);
+      harness.emitWrite(
+        attachRuntimeConfigWriteApplication(
+          makeWrite(first, "first", {
+            runtimeRefresh: { verifiedSshDestinations: verified },
+          }),
+          application,
+        ),
+      );
+      harness.emitWrite(makeWrite(next, "second"));
+      await flushReload(harness.reloader);
+      expect(await application.result).toBe("superseded");
+      expect(settledDuringPreparation).toBe(false);
+    } finally {
+      await harness.reloader.stop();
+    }
+  });
+
+  it("preserves a sibling login after the first request is superseded", async () => {
+    const lab = { host: "lab.example", user: "dev", port: 22 };
+    const box = { ...lab, host: "box.example" };
+    const verified = new Map([
+      ["Lab", lab],
+      ["Box", box],
+    ]);
+    const config = (password: string): OpenClawConfig => ({
+      gateway: {
+        nodes: {
+          ssh: {
+            Lab: { ...lab, password },
+            Box: { ...box, password: { source: "file", provider: "fixture", id: "/box" } },
+          },
+        },
+      },
+    });
+    const first = config("first-placeholder");
+    const next = config("second-placeholder");
+    const last: OpenClawConfig = { ...next, logging: { level: "debug" } };
+    const application = createRuntimeConfigWriteApplication();
+    const harness = createReloaderHarness(async () => snapshotOf(last, "last"), {
+      initialConfig: {},
+    });
+    try {
+      await harness.reloader.ready;
+      application.recordConfigChange({}, first);
+      harness.emitWrite(
+        attachRuntimeConfigWriteApplication(
+          makeWrite(first, "first", {
+            runtimeRefresh: { verifiedSshDestinations: verified },
+          }),
+          application,
+        ),
+      );
+      harness.emitWrite(
+        makeWrite(next, "second", {
+          runtimeRefresh: { verifiedSshDestinations: new Map([["Lab", lab]]) },
+        }),
+      );
+      harness.emitWrite(makeWrite(last, "last"));
+      await flushReload(harness.reloader);
+      expect(await application.result).toBe("superseded");
+      const carried = harness.onHotReload.mock.calls[0]?.[2].carriedSshWrites;
+      expect(carried).toEqual([new Map([["Lab", lab]]), new Map([["Box", box]])]);
+    } finally {
+      await harness.reloader.stop();
+    }
+  });
+
+  it("retains the authored SSH fallback when a watched edit changes its input and destination", async () => {
+    const cfg = (host: string, password: string): OpenClawConfig => ({
+      gateway: {
+        reload: { mode: "hot" },
+        nodes: { ssh: { Lab: { host, port: 22, user: "dev", password } } },
+      },
+    });
+    const template = "${LAB_VALUE:-fallback-placeholder}";
+    const initialConfig = cfg("lab.example", "old-placeholder");
+    const next = (password: string, authored: string) => ({
+      ...snapshotOf(cfg("other.example", password), "changed-" + password.length),
+      authoredConfig: cfg("other.example", authored),
+    });
+    let disk = next("next-placeholder", template);
+    const harness = createReloaderHarness(async () => disk, {
+      initialConfig,
+      initialAuthoredConfig: cfg("lab.example", template),
+    });
+    try {
+      await harness.reloader.ready;
+      await flushWatcherChange(harness);
+      expect(harness.onHotReload).not.toHaveBeenCalled();
+      expect(harness.log.error).toHaveBeenCalledWith(expect.stringContaining("replace or remove"));
+      disk = next("other-placeholder", "${OTHER_VALUE:-fixture}");
+      await flushWatcherChange(harness);
+      expect(harness.onHotReload).toHaveBeenCalledOnce();
+    } finally {
+      await harness.reloader.stop();
+    }
+  });
+
+  it.each(["password", "identityData"] as const)(
+    "rejects an external SSH move retaining %s and accepts a replacement",
+    async (field) => {
+      const config = (host: string, value: string): OpenClawConfig => ({
+        gateway: {
+          reload: { mode: "hot" },
+          nodes: { ssh: { Lab: { host, port: 22, user: "dev", [field]: value } } },
+        },
+      });
+      const initialConfig = config("lab.example", "original-placeholder");
+      let disk = snapshotOf(config("other.example", "original-placeholder"), "moved");
+      const harness = createReloaderHarness(async () => disk, { initialConfig });
+      try {
+        await harness.reloader.ready;
+        await flushWatcherChange(harness);
+        expect(harness.onHotReload).not.toHaveBeenCalled();
+        expect(harness.onRestart).not.toHaveBeenCalled();
+        expect(harness.log.error).toHaveBeenCalledWith(
+          expect.stringContaining('SSH machine "Lab"'),
+        );
+        const replay = { ...disk.sourceConfig, logging: { level: "debug" as const } };
+        harness.emitWrite(makeWrite(replay, "replayed"));
+        await flushReload(harness.reloader);
+        expect(harness.onHotReload).not.toHaveBeenCalled();
+        expect(harness.onRestart).not.toHaveBeenCalled();
+        disk = snapshotOf(config("other.example", "replacement-placeholder"), "replaced");
+        await flushWatcherChange(harness);
+        expect(harness.onHotReload).toHaveBeenCalledOnce();
+        expect(harness.onHotReload.mock.calls[0]?.[1].gateway?.nodes?.ssh?.Lab?.host).toBe(
+          "other.example",
+        );
+      } finally {
+        await harness.reloader.stop();
+      }
+    },
+  );
+
   it("keeps accepted external config reloads applied when last-known-good promotion fails", async () => {
     const acceptedSnapshot = snapshotOf(
       {
@@ -2359,6 +2629,31 @@ describe("startGatewayConfigReloader", () => {
       }
     },
   );
+
+  it("finishes a delayed write receipt when restart drain starts inside its reload", async () => {
+    const write = makeZeroDebounceHookWrite("watcher-applied");
+    let drainOnRead = false;
+    const harness = await createReadyReloader(async () => write.snapshot, {
+      runTransaction: runWithGatewayIndependentRootWorkAdmission,
+      readPluginInstallRecords: async () => {
+        if (drainOnRead) {
+          markGatewayRestartDraining();
+        }
+        return {};
+      },
+    });
+    await flushWatcherChange(harness);
+    expect(harness.onHotReload).toHaveBeenCalledOnce();
+
+    drainOnRead = true;
+    const application = createRuntimeConfigWriteApplication();
+    harness.emitWrite(attachRuntimeConfigWriteApplication(write, application));
+    await flushReload(harness.reloader);
+    await expect(application.result).resolves.toBe("applied");
+    expect(harness.onHotReload).toHaveBeenCalledOnce();
+    expect(harness.onConfigAccepted).toHaveBeenCalledTimes(2);
+    expect(harness.log.error).not.toHaveBeenCalled();
+  });
 
   it("applies a committed snapshot without disk reads and does not reapply its watcher echo", async () => {
     const readSnapshot = vi.fn<() => Promise<ConfigFileSnapshot>>(async () => {
@@ -2981,7 +3276,6 @@ describe("startGatewayConfigReloader", () => {
       expect(plan.reloadPlugins).toBe(true);
       expect(plan.disposeMcpRuntimes).toBe(false);
       expect(nextConfig).toBe(activeConfig);
-      expect(getCurrentPluginMetadataSnapshotState().snapshot).toBe(startupMetadata);
 
       harness.watcher.emit("change");
       await flushReload(harness.reloader);

@@ -39,6 +39,7 @@ import {
   mergePreparedNativeCatalog,
   prepareModelCatalogPublication,
   retainPreparedModelCatalogPublication,
+  selectPreparedModelCatalogInventory,
 } from "./prepared-model-runtime.catalog-publication.js";
 import {
   createCatalogInventoryPublisher,
@@ -47,6 +48,10 @@ import {
   preparedProviderCatalogSource,
   prepareRetainedProviderCatalog,
 } from "./prepared-model-runtime.catalog-source.js";
+import {
+  collectPreparedModelRuntimeProviderIds,
+  customContextProviderIds,
+} from "./prepared-model-runtime.configured.js";
 import * as retry from "./prepared-model-runtime.discovery-retry.js";
 import {
   assertPreparedModelRuntimeInputCurrent,
@@ -74,11 +79,23 @@ export const MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS = 1;
 const limitFullModelCatalogBuild = pLimit(MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS);
 
 export function createPersistentModelCatalogAccess(
-  { seedInventory, prospectiveSeedCandidates, ...params }: PreparedModelRuntimeCatalogAccessParams,
+  {
+    seedInventory,
+    prospectiveSeedCandidates,
+    initialConfiguredCatalog,
+    ...params
+  }: PreparedModelRuntimeCatalogAccessParams,
   normalizeProvider: ReturnType<typeof createPreparedModelCatalogProviderNormalizer>,
   eligibleProviders: readonly string[],
   initialAuth: PreparedModelCatalogAuth,
 ): PreparedModelRuntimeCatalogAccess {
+  const custom = new Set(
+    customContextProviderIds(
+      params.agentFacts.input.config,
+      params.pluginGeneration.pluginMetadataSnapshot,
+    ),
+  );
+  const canRefreshInBackground = (id: string) => !custom.has(id);
   const accountCatalog = createPreparedAccountCatalogAccess(
     params.isCurrent,
     params.retirementSignal,
@@ -117,6 +134,7 @@ export function createPersistentModelCatalogAccess(
     params,
     normalizeProvider,
     eligibleProviders,
+    canRefreshInBackground,
     seedInventory,
     prospectiveSeedCandidates,
   );
@@ -156,7 +174,11 @@ export function createPersistentModelCatalogAccess(
       retirementSignal: params.retirementSignal,
     }),
   );
-  const staticCatalog = project({ catalog: params.catalogFacts.modelCatalog });
+  const staticCatalog = project(
+    { catalog: params.catalogFacts.modelCatalog },
+    undefined,
+    initialConfiguredCatalog,
+  );
   if (hasNativeCatalog) {
     staticCatalog.authoritative = false;
   }
@@ -192,6 +214,7 @@ export function createPersistentModelCatalogAccess(
   const publishCatalog = (
     candidate: PreparedModelCatalogCandidate,
     source: "provider" | "native",
+    nativeInventoryKey?: string,
   ) => {
     assertCurrent();
     const previous = published;
@@ -208,6 +231,7 @@ export function createPersistentModelCatalogAccess(
           : providers.catalog;
       const inventory = {
         ...providers,
+        key: nativeInventoryKey ?? providers.key,
         catalog: native ? mergePreparedNativeCatalog(native, apiCatalog) : apiCatalog,
       };
       setCatalogAuth(
@@ -245,6 +269,7 @@ export function createPersistentModelCatalogAccess(
   const acquireProviderCatalog = async (
     requestedProviderIds: readonly string[] | undefined,
     refresh: boolean,
+    changedOnly: boolean,
     onFailure: (error: unknown, providers: readonly string[]) => void,
   ): Promise<PreparedModelCatalogCandidate> => {
     const providerIds = requestedProviderIds
@@ -253,12 +278,20 @@ export function createPersistentModelCatalogAccess(
     return limitFullModelCatalogBuild(async () => {
       assertCurrent();
       const providers = providerIds ?? eligibleProviders;
+      let discoveryIds = providerIds;
+      if (changedOnly && refresh && custom.size > 0) {
+        const { input, credentials } = params.agentFacts;
+        const live = collectPreparedModelRuntimeProviderIds(input.config, credentials, true, []);
+        discoveryIds = (providerIds ?? [...new Set([...eligibleProviders, ...live])]).filter(
+          canRefreshInBackground,
+        );
+      }
       const {
         modelCatalog: workerCatalog,
         configuredRuntimeModels,
         runtimeModels,
         providerExpiries,
-      } = await worker.loadCatalog(providerIds, (error) => onFailure(error, providers), refresh);
+      } = await worker.loadCatalog(discoveryIds, (error) => onFailure(error, providers), refresh);
       assertCurrent();
       const scope = new Set(
         (
@@ -274,6 +307,17 @@ export function createPersistentModelCatalogAccess(
         throw new Error("prepared model catalog worker omitted its auth generation");
       }
       const retained = published.inventory;
+      const retainedCustom =
+        retained && custom.size > 0 && (!refresh || changedOnly)
+          ? selectPreparedModelCatalogInventory(
+              retained,
+              (id) => !canRefreshInBackground(normalizeProvider(id)),
+            )
+          : undefined;
+      for (const id of retainedCustom?.providers.keys() ?? []) {
+        scope.delete(id);
+      }
+      const partial = providerIds !== undefined || Boolean(retainedCustom?.providers.size);
       const retainedAuth =
         getPreparedModelFullCatalogAuth(published.catalog ?? staticCatalog) ?? currentAuth;
       const auth = providerIds
@@ -282,7 +326,7 @@ export function createPersistentModelCatalogAccess(
           )
         : discoveredAuth;
       const { legacyProviders, ...publication } = prepareModelCatalogPublication(
-        providerIds
+        partial
           ? filterPreparedProviderCatalog(workerCatalog, (provider) =>
               scope.has(normalizeProvider(provider)),
             )
@@ -301,6 +345,7 @@ export function createPersistentModelCatalogAccess(
               params.pluginGeneration,
               provider,
               normalizeProvider,
+              canRefreshInBackground,
             );
           providerSources.set(provider, source);
           const expiresAt = providerExpiries.get(provider);
@@ -317,7 +362,11 @@ export function createPersistentModelCatalogAccess(
                 provider,
                 normalizeProvider,
               ),
-              ...retry.discoveryDeadline(failed, expiresAt, retained?.providers.get(provider)),
+              ...retry.discoveryDeadline(
+                failed && canRefreshInBackground(provider),
+                expiresAt,
+                retained?.providers.get(provider),
+              ),
               ...(legacyProviders.has(provider) ? { legacyAcquired: true } : {}),
             },
           ] as const;
@@ -331,8 +380,13 @@ export function createPersistentModelCatalogAccess(
         nativeSource,
         providers: completedProviders,
       };
-      const inventory = providerIds
-        ? mergePreparedModelCatalogInventory(retained, acquired, scope, normalizeProvider)
+      const inventory = partial
+        ? mergePreparedModelCatalogInventory(
+            providerIds ? retained : retainedCustom,
+            acquired,
+            scope,
+            normalizeProvider,
+          )
         : acquired;
       accountCatalog.reconcileAuth(discoveredAuth.authStore, (provider) =>
         scope.has(normalizeProvider(provider)),
@@ -510,6 +564,7 @@ export function createPersistentModelCatalogAccess(
       const change = publishCatalog(
         { ...latest, inventory: nextInventory, nativeCatalogAcquired: acquiredNative },
         "native",
+        completed && !failures.length && !selection && !providerIds ? inventoryKey : undefined,
       );
       notifyPreparedModelCatalogPublication(change);
       if (!completed && failures.length && (selection || refresh)) {
@@ -643,7 +698,12 @@ export function createPersistentModelCatalogAccess(
       ) {
         providerFailureRecorded = true;
         if (published.inventory) {
-          const inventory = retry.recordFailedDiscovery(published.inventory, demand.providers);
+          const inventory = retry.recordFailedDiscovery(
+            published.inventory,
+            (demand.providers ?? [...published.inventory.providers.keys()]).filter(
+              canRefreshInBackground,
+            ),
+          );
           published = { ...published, inventory };
           params.inventoryOwner.catalogInventory = inventory;
         }
@@ -655,6 +715,7 @@ export function createPersistentModelCatalogAccess(
         const candidate = await acquireProviderCatalog(
           demand.providers,
           refreshResponses,
+          options.changedOnly === true,
           failProvider,
         ).catch((error: unknown) => {
           failProvider(error, providers);

@@ -11,7 +11,6 @@ export function createProvisionOwnerFixture(
   directory: string,
   mode: "native" | "managed" = "native",
   files = 128,
-  /** Wrapper sources to run; extracted trusted-anchor copies omit the rest of the checkout. */
   source = process.cwd(),
 ) {
   const nodeExecPath = requireNodeTool("node");
@@ -19,7 +18,6 @@ export function createProvisionOwnerFixture(
   const canonical = join(root, "repo");
   const home = join(root, "home");
   const bin = join(root, "bin");
-  // These private fixture ancestors must not inherit a group-writable host umask.
   for (const dir of [canonical, home, bin]) {
     mkdirSync(dir, { mode: 0o700 });
   }

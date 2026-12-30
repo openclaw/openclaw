@@ -1,6 +1,5 @@
-/** Tests ACP runtime backend registration, health selection, and required lookup errors. */
 import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withPluginRuntimePluginScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { AcpRuntimeError } from "./errors.js";
 import {
@@ -21,9 +20,7 @@ function createRuntimeStub(): AcpRuntime {
         runtimeSessionName: `${input.sessionKey}:runtime`,
       };
     },
-    async *runTurn() {
-      // no-op stream
-    },
+    async *runTurn() {},
     async cancel() {},
     async close() {},
   };
@@ -85,17 +82,14 @@ describe("acp runtime registry", () => {
     expect(getAcpRuntimeBackend("acpx")).toBeNull();
   });
 
-  it("keeps backend state on a global registry for cross-loader access", () => {
+  it("keeps backend registrations across module reloads", async () => {
     const runtime = createRuntimeStub();
-    const sharedState = testing.getAcpRuntimeRegistryGlobalStateForTests();
+    registerAcpRuntimeBackend({ id: "acpx", runtime });
 
-    sharedState.backendsById.set("acpx", {
-      id: "acpx",
-      runtime,
-    });
+    vi.resetModules();
+    const reloaded = await import("./registry.js");
 
-    const backend = getAcpRuntimeBackend("acpx");
-    expect(backend?.runtime).toBe(runtime);
+    expect(reloaded.requireAcpRuntimeBackend("acpx").runtime).toBe(runtime);
   });
 
   it("records the plugin that registered each exact backend runtime", () => {

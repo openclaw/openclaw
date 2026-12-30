@@ -1,10 +1,12 @@
 import crypto from "node:crypto";
+import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { resolveDefaultAgentId } from "../../agents/agent-scope-config.js";
 import { MemoryFlushToolsUnavailableError } from "../../agents/agent-tools.memory-flush.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
+import { combineMemoryCheckpointSignal } from "../../agents/embedded-agent-runner/run/memory-checkpoint.js";
 import { emitInternalRunUsageDiagnostic } from "../../agents/internal-run-usage.js";
 import {
   resolveCompatibleAgentRuntimeForProvider,
@@ -55,7 +57,6 @@ import {
 } from "./memory-flush-plan.js";
 import {
   estimatePromptTokensForMemoryFlush,
-  hasAlreadyFlushedForCurrentCompaction,
   resolveCompactionThreshold,
   resolveProjectedPromptTokens,
   shouldRunPreflightCompaction,
@@ -76,10 +77,13 @@ const memoryFlushPreparationLoader = createLazyImportLoader(
 export async function runMemoryFlushIfNeeded(
   params: MemoryFlushRunParams,
 ): Promise<MemoryFlushResult> {
-  const abortSignal = resolveFollowupAbortSignal({
-    abortSignal: params.replyOperation?.abortSignal ?? params.abortSignal,
-    operatorAuthority: params.followupRun.operatorAuthority,
-  });
+  const abortSignal = combineMemoryCheckpointSignal(
+    resolveFollowupAbortSignal({
+      abortSignal: params.replyOperation?.abortSignal ?? params.abortSignal,
+      operatorAuthority: params.followupRun.operatorAuthority,
+    }),
+    params.attemptSignal,
+  );
   const assertMemoryFlushCurrent = () => abortSignal?.throwIfAborted();
   const { writable: memoryFlushWritable, toolPolicy: sandboxToolPolicy } =
     await resolveMemoryFlushSandbox(params, assertMemoryFlushCurrent);
@@ -102,7 +106,28 @@ export async function runMemoryFlushIfNeeded(
 
   const flushRunId = crypto.randomUUID();
   let flushRunRegistered = false;
-  const recordFailure = (error: unknown) => recordMemoryFlushFailure(error, params, entry);
+  const transcriptSource = {
+    agentId: params.followupRun.run.agentId,
+    sessionId: params.followupRun.run.sessionId,
+    sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
+    storePath: params.storePath,
+    abortSignal,
+  };
+  let compactionCount = entry?.compactionCount ?? 0;
+  const resolveCycle = async () => {
+    const { contextBoundary } = await readSessionLogSnapshot({
+      ...transcriptSource,
+      includeByteSize: false,
+      includeContextBoundary: true,
+      includeUsage: false,
+    });
+    if (contextBoundary) {
+      const cycle = sha256HexPrefixCore(`${contextBoundary}\0${compactionCount}`, 12);
+      compactionCount = 2 ** 48 + Number.parseInt(cycle, 16);
+    }
+  };
+  const recordFailure = (error: unknown) =>
+    recordMemoryFlushFailure(error, params, compactionCount, entry);
   const contextWindowTokens = Math.min(
     resolveFollowupContextTokens(runtimeParams, runtimeId),
     params.recoveryContextTokenBudget ?? Number.POSITIVE_INFINITY,
@@ -111,6 +136,7 @@ export async function runMemoryFlushIfNeeded(
   try {
     memoryFlushResolution = resolveMemoryFlushPlanForRun({ cfg: params.cfg, contextWindowTokens });
   } catch (error) {
+    await resolveCycle();
     return await recordFailure(error);
   }
   if (!memoryFlushResolution) {
@@ -121,8 +147,7 @@ export async function runMemoryFlushIfNeeded(
     return { sessionEntry: entry, outcome: "skipped" };
   }
 
-  if (!entry || hasAlreadyFlushedForCurrentCompaction(entry)) {
-    assertMemoryFlushCurrent();
+  if (!entry) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
   const promptTokenEstimate = estimatePromptTokensForMemoryFlush(
@@ -147,14 +172,10 @@ export async function runMemoryFlushIfNeeded(
 
   const forceFlushTranscriptBytes = memoryFlushPlan.forceFlushTranscriptBytes;
   const sessionLogSnapshot = await readSessionLogSnapshot({
-    agentId: params.followupRun.run.agentId,
-    sessionId: params.followupRun.run.sessionId,
-    sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
-    storePath: params.storePath,
+    ...transcriptSource,
     includeByteSize: asPositiveFiniteNumber(forceFlushTranscriptBytes) !== undefined,
     includeTurnTaint: true,
     includeUsage: shouldReadTranscript,
-    abortSignal,
   });
   assertMemoryFlushCurrent();
   const transcriptByteSize = sessionLogSnapshot.byteSize;
@@ -197,10 +218,14 @@ export async function runMemoryFlushIfNeeded(
   if (!shouldFlushMemory) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
+  await resolveCycle();
+  assertMemoryFlushCurrent();
+  if (entry.memoryFlush?.compactionCount === compactionCount) {
+    return { sessionEntry: entry, outcome: "skipped" };
+  }
   await params.beforeFlush?.();
   assertMemoryFlushCurrent();
 
-  params.replyOperation?.setPhase("memory_flushing");
   let bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
     entry?.systemPromptReport ??
       (params.sessionKey
@@ -218,6 +243,7 @@ export async function runMemoryFlushIfNeeded(
       ...params,
       sessionEntry: entry,
       flushRunId,
+      compactionCount,
       resolution: memoryFlushResolution,
       sandboxToolPolicy,
       abortSignal,
@@ -251,7 +277,6 @@ export async function runMemoryFlushIfNeeded(
     sessionFile: memorySession.sessionFile,
     abortSignal: stallGuard?.signal ?? abortSignal,
   });
-  const flushedCompactionCount = entry?.compactionCount ?? 0;
   let visibleErrorPayloads: ReplyPayload[] = [];
   const parentRunId = params.opts?.runId;
   if (parentRunId) {
@@ -262,6 +287,8 @@ export async function runMemoryFlushIfNeeded(
     });
   }
   const stopHeartbeat = startFollowupRunPreAdoptionHeartbeat(params.followupRun, abortSignal);
+  const replyOperationPhaseBeforeFlush = params.replyOperation?.phase;
+  params.replyOperation?.setPhase("memory_flushing");
   try {
     if (params.sessionKey) {
       registerAgentRunContext(flushRunId, {
@@ -342,12 +369,13 @@ export async function runMemoryFlushIfNeeded(
           model,
           runId: flushRunId,
           promptCacheKey: params.opts?.promptCacheKey,
-          allowTransientCooldownProbe: runOptions.allowTransientCooldownProbe,
+          cooldownProbe: runOptions,
         });
         const runtime = await embeddedAgentRuntimeLoader.load();
         const result = await runtime.runEmbeddedAgent({
           preparedRunAdmission,
           ...runBaseParams,
+          requestedThinkLevel: runOptions.plan.requestedThinkLevel,
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
           ...stallGuard?.runObservers(deferredLifecycle.signal),
@@ -372,7 +400,6 @@ export async function runMemoryFlushIfNeeded(
           initialTurnTainted:
             !params.followupRun.run.senderIsOwner || sessionLogSnapshot?.turnTainted === true,
           prompt: memoryFlushPlan.prompt,
-          transcriptPrompt: "",
           extraSystemPrompt: flushSystemPrompt,
           isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
           resolvedModelSelection: runOptions.resolvedModelSelection,
@@ -385,6 +412,8 @@ export async function runMemoryFlushIfNeeded(
           onRetryWait: deferredLifecycle.beginRetryWait,
           assistantErrorTranscript: runOptions.assistantErrorTranscript,
           authProfileFailurePolicy: runOptions.authProfileFailurePolicy,
+          modelWorkState: runOptions.modelWorkState,
+          onExecutionPhase: (info) => runOptions.observeMeteredPhase?.(info.phase),
           contextEngineLogicalTurnLease: runOptions.contextEngineLogicalTurnLease,
           onContextEngineTurnCandidate: runOptions.onContextEngineTurnCandidate,
         });
@@ -415,9 +444,13 @@ export async function runMemoryFlushIfNeeded(
     ) {
       throw new Error("no persistence tool call succeeded");
     }
-    return params.compactionPending
+    return params.compactionPending && entry?.memoryFlush?.kind !== "failed"
       ? { sessionEntry: entry, outcome: "completed" }
-      : await recordMemoryFlushSuccess(params, flushedCompactionCount, entry);
+      : await recordMemoryFlushSuccess(
+          params,
+          params.compactionPending ? undefined : compactionCount,
+          entry,
+        );
   } catch (error) {
     if (error instanceof MemoryFlushToolsUnavailableError) {
       memoryFlushLog.debug(error.message);
@@ -427,6 +460,12 @@ export async function runMemoryFlushIfNeeded(
   } finally {
     stallGuard?.stop();
     stopHeartbeat?.();
+    if (
+      replyOperationPhaseBeforeFlush === "running" &&
+      params.replyOperation?.phase === "memory_flushing"
+    ) {
+      params.replyOperation.setPhase("running");
+    }
     if (parentRunId && !abortSignal?.aborted) {
       emitAgentRunStatusEvent({
         runId: parentRunId,

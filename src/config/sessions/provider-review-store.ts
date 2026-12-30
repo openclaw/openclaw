@@ -13,6 +13,7 @@ import {
   prepareSessionStoreReaderCandidates,
   withSessionStoreTarget,
 } from "./session-store-target-runtime.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import type { SessionEntry } from "./types.js";
 
@@ -61,6 +62,7 @@ export async function readSessionProviderReview(
           snapshotFields: [],
           env: options.env ?? {},
         }),
+      sessionStoreLane,
     );
     await owner.revalidateTarget();
     owner.assertCurrent();

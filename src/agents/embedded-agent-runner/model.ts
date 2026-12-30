@@ -1,3 +1,4 @@
+import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
 import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
@@ -8,7 +9,11 @@ import { resolveDefaultAgentDir } from "../agent-scope.js";
 import type { AuthProfileCredential } from "../auth-profiles/types.js";
 import { assertModelSupportsChat } from "../failover/error.js";
 import { resolveLegacyInheritedAuthDir } from "../legacy-inherited-auth-dir.js";
-import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
+import type { ModelCatalogEntry } from "../model-catalog.types.js";
+import {
+  modelTransportRoutesMatch,
+  modelTransportRoutesPhysicallyMatch,
+} from "../model-compat-catalog.js";
 import { resolveModelWorkspaceDir } from "../model-discovery-context.js";
 import { modelKey, type ModelRef } from "../model-ref-shared.js";
 import { findNormalizedProviderValue, normalizeProviderId } from "../model-selection.js";
@@ -31,6 +36,7 @@ import {
   resolveExplicitModelWithRegistry,
   resolveModelWithPreparedRegistry,
   resolveRuntimePreferredSuppressedModel,
+  isCatalogDerivedRuntimeRow,
   shouldCompareProviderRuntimeResolvedModel,
 } from "./model.registry-resolution.js";
 import {
@@ -59,21 +65,6 @@ type AsyncModelResolutionOptions = {
   selectedModelStores?: boolean;
   deferProviderDynamicModelPreparation?: boolean;
 };
-
-async function withResolvedPricing(
-  model: Model,
-  cfg: OpenClawConfig | undefined,
-  agentDir: string,
-) {
-  const cost = await resolveModelCostConfig({
-    provider: model.provider,
-    model: model.id,
-    config: cfg,
-    agentDir,
-    runtimeCost: model.cost,
-  });
-  return cost && cost !== model.cost ? { ...model, cost } : model;
-}
 
 export function createEmptyAgentDiscoveryStores(): {
   authStorage: AuthStorage;
@@ -165,12 +156,55 @@ export async function resolveModelAsync(
     const matchesSelectedModel = (entry: { provider: string; id: string }) =>
       entry.provider === normalizedRef.provider && entry.id === normalizedRef.model;
     const declared = preparedModelRuntime?.modelCatalog.entries.find(matchesSelectedModel);
-    const captured =
-      preparedModelRuntime &&
-      readCapturedPreparedModelRuntimeCatalog(preparedModelRuntime)?.entries.find(
-        (entry) => matchesSelectedModel(entry) && modelTransportRoutesMatch(entry, declared ?? {}),
-      );
+    const catalog =
+      preparedModelRuntime && readCapturedPreparedModelRuntimeCatalog(preparedModelRuntime);
+    const captured = catalog?.entries.find(
+      (entry) => matchesSelectedModel(entry) && modelTransportRoutesMatch(entry, declared ?? {}),
+    );
     assertModelSupportsChat(captured?.inference?.chat ?? declared?.inference?.chat, normalizedRef);
+    const finishModel = async (resolved: Model, refreshed?: ProviderRuntimeModel) => {
+      // A fresh row for this route supersedes the admitted size even when the
+      // server stopped reporting a count. A preparation miss is not a refresh.
+      let selected = resolved;
+      if (
+        catalog &&
+        selected.parameterCount === undefined &&
+        selected.api &&
+        selected.baseUrl?.trim() &&
+        matchesSelectedModel(selected) &&
+        !(
+          refreshed &&
+          matchesSelectedModel(refreshed) &&
+          modelTransportRoutesPhysicallyMatch(refreshed, selected)
+        )
+      ) {
+        const matchesRoute = (entry: ModelCatalogEntry) =>
+          entry.parameterCount !== undefined &&
+          !entry.nativeRuntime &&
+          matchesSelectedModel(entry) &&
+          modelTransportRoutesPhysicallyMatch(entry, selected);
+        const donor =
+          captured && matchesRoute(captured) ? captured : catalog.routeVariants.find(matchesRoute);
+        const parameterCount = asPositiveSafeInteger(donor?.parameterCount);
+        if (parameterCount !== undefined) {
+          selected = { ...selected, parameterCount };
+        }
+      }
+      const cost = await resolveModelCostConfig({
+        provider: selected.provider,
+        model: selected.id,
+        config: cfg,
+        agentDir: resolvedAgentDir,
+        runtimeCost: selected.cost,
+      });
+      options?.assertCurrent?.();
+      return {
+        model: cost && cost !== selected.cost ? { ...selected, cost } : selected,
+        logicalRef,
+        authStorage,
+        modelRegistry,
+      };
+    };
     const runtimeHooks = resolveRuntimeHooks(options);
     let staticCatalogResolved = false;
     let staticCatalogModel: ProviderRuntimeModel | undefined;
@@ -226,18 +260,7 @@ export async function resolveModelAsync(
           : undefined;
       options?.assertCurrent?.();
       if (suppressedRuntimeModel) {
-        const pricedModel = await withResolvedPricing(
-          suppressedRuntimeModel,
-          cfg,
-          resolvedAgentDir,
-        );
-        options?.assertCurrent?.();
-        return {
-          model: pricedModel,
-          logicalRef,
-          authStorage,
-          modelRegistry,
-        };
+        return finishModel(suppressedRuntimeModel);
       }
       return {
         error: explicitModel.error ?? buildUnknownModelError(registryParams),
@@ -279,7 +302,15 @@ export async function resolveModelAsync(
         staticCatalogModel: catalogModel,
       });
     };
-    const resolveDynamicAttempt = async () => {
+    const providerRuntimeMetadataShouldWin =
+      shouldCompareProviderRuntimeResolvedModel(registryParams) ||
+      (explicitModel?.kind === "resolved" && isCatalogDerivedRuntimeRow(explicitModel.model));
+    let model =
+      explicitModel?.kind === "resolved" && !providerRuntimeMetadataShouldWin
+        ? explicitModel.model
+        : undefined;
+    let refreshed: ProviderRuntimeModel | undefined;
+    if (!model) {
       const authProfile = await resolveDynamicModelAuthProfile(registryParams);
       options?.assertCurrent?.();
       const preparedDynamicModel = options?.deferProviderDynamicModelPreparation
@@ -301,20 +332,16 @@ export async function resolveModelAsync(
             },
           });
       options?.assertCurrent?.();
-      return resolveModelWithPreparedRegistry({
+      if (preparedDynamicModel) {
+        refreshed = preparedDynamicModel;
+      }
+      model = await resolveModelWithPreparedRegistry({
         ...registryParams,
         preparedAuthProfile: authProfile,
         ...(preparedDynamicModel ? { preparedDynamicModel } : {}),
         ...(options?.allowBundledStaticCatalogFallback ? { skipConfiguredFallback: true } : {}),
       });
-    };
-    const providerRuntimeMetadataShouldWin =
-      shouldCompareProviderRuntimeResolvedModel(registryParams);
-    let model =
-      explicitModel?.kind === "resolved" && !providerRuntimeMetadataShouldWin
-        ? explicitModel.model
-        : undefined;
-    model ??= await resolveDynamicAttempt();
+    }
     options?.assertCurrent?.();
     if (!model && !explicitModel && options?.allowBundledStaticCatalogFallback) {
       model = await resolveStaticCatalogFallbackModel();
@@ -334,14 +361,7 @@ export async function resolveModelAsync(
       }
     }
     if (model) {
-      const pricedModel = await withResolvedPricing(model, cfg, resolvedAgentDir);
-      options?.assertCurrent?.();
-      return {
-        model: pricedModel,
-        logicalRef,
-        authStorage,
-        modelRegistry,
-      };
+      return finishModel(model, refreshed);
     }
     return {
       error: buildUnknownModelError(registryParams),

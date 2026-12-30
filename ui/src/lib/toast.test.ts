@@ -8,7 +8,6 @@ import { flush } from "../test-helpers/solid-settle.ts";
 import { showToast, type ToastOptions } from "./toast.ts";
 import "./toast-host.tsx";
 
-// Dismissed and timed-out toasts fade out before they report.
 const EXIT_MS = 200;
 
 async function settleHost(host: HTMLElementTagNameMap["openclaw-toast-host"]) {
@@ -91,7 +90,6 @@ describe("shared toast", () => {
     expect(titles(host)).toEqual(["Other"]);
     expect(onDismiss).toHaveBeenCalledOnce();
 
-    // An offer resolved before the host presents it never appears.
     showToast({ severity: undefined, message: "Late", signal: AbortSignal.abort() });
     await settleHost(host);
     expect(titles(host)).toEqual(["Other"]);
@@ -137,7 +135,6 @@ describe("shared toast", () => {
     const modal = document.createElement("openclaw-modal-dialog");
     document.body.append(modal);
     await modal.updateComplete;
-    // The accepted open and its CSS entrance finish before the handoff event.
     await vi.advanceTimersByTimeAsync(1_000);
     await settleHost(host);
     expect(host.parentElement).toBe(modal.getOverlayContainer());
@@ -374,7 +371,6 @@ describe("shared toast", () => {
     expect(oldest.hasAttribute("inert")).toBe(true);
     await vi.advanceTimersByTimeAsync(100);
     await settleHost(host);
-    // The three visible toasts leave; the waiting one moves to the front and starts.
     expect(oldest.dataset.depth).toBe("0");
     await vi.advanceTimersByTimeAsync(99);
     await settleHost(host);

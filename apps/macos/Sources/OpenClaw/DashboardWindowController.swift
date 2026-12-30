@@ -103,8 +103,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
     }
 
     var gatewaySnapshot: DashboardGatewaySnapshot?
-    var notificationPermission = "notDetermined"
-    var notificationTestOutcome: TestNotificationOutcome?
+    var notificationStatus = DashboardNotificationsSnapshot(permission: "notDetermined", test: nil)
     private(set) var notificationSourceID: String {
         get { self.documentHost.sourceID }
         set { self.documentHost.sourceID = newValue }
@@ -112,6 +111,12 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
 
     var onBackgroundSessionOpen: ((DashboardBackgroundSessionCompletion, URL) -> Void)?
     private let dashboardFrameAutosaveName: String
+    private var shownIssue: MacOpenClawIDConnectionIssue?
+    /// The OpenClaw ID issue the failure page explains, if it explains one.
+    var failureIssue: MacOpenClawIDConnectionIssue? {
+        self.isShowingFailurePage ? self.shownIssue : nil
+    }
+
     let updater: UpdaterProviding?
     private var updateBridgeEnabled: Bool
     private let requestBrowserProfileImportOffer:
@@ -130,6 +135,12 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
     private(set) var gatewayHealth: DashboardGatewayHealth?
     private var gatewayHealthReadRevision: UInt64 = 0
     var onGatewayHealthChanged: (() -> Void)?
+    var onUnreadSessionsChanged: ((Int) -> Void)? {
+        didSet {
+            if (oldValue == nil) != (self.onUnreadSessionsChanged == nil) { self.refreshGatewayHealth() }
+        }
+    }
+
     private(set) var isShowingFailurePage: Bool {
         get { self.documentHost.isShowingFailurePage }
         set { self.documentHost.isShowingFailurePage = newValue }
@@ -144,6 +155,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
     private var pendingNativeCommands: [DashboardNativeCommand] = []
     private var pendingNativeNavigation: DashboardNativeNavigation?
     var onClosed: (() -> Void)?
+    var openApprovalLink: (URL) -> Void = { _ = AppActivation.shared.open($0) }
     private var documentLoad: DashboardDocumentLoad? {
         (self.window as? DashboardWindow)?.documentLoad
     }
@@ -154,6 +166,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         websiteDataStore: WKWebsiteDataStore,
         isolatesReadingTabs: Bool = false,
         cookieRule: WKContentRuleList? = nil,
+        membershipSigner: DashboardMembershipSigner? = nil,
         updater: UpdaterProviding? = nil,
         updateBridgeEnabled: Bool = true,
         tlsParams: GatewayTLSParams? = nil,
@@ -176,6 +189,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         self.messageHandler = messageHandler
         let openClawIDSignIn = DashboardOpenClawIDSignIn()
         self.openClawIDSignIn = openClawIDSignIn
+        let membershipHandler = membershipSigner.map { DashboardMembershipMessageHandler(url: url, sign: $0) }
         let appLinkMessageHandler = DashboardAppLinkMessageHandler()
         let deviceSettingsMessageHandler = DashboardDeviceSettingsMessageHandler()
         self.deviceSettingsMessageHandler = deviceSettingsMessageHandler
@@ -188,6 +202,10 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
             browserSessionLease: browserSessionLease)
         { controller in
             if let cookieRule { controller.add(cookieRule) }
+            if let membershipHandler, cookieRule != nil, auth.usesBrowserIdentity {
+                controller.addScriptMessageHandler(
+                    membershipHandler, contentWorld: .page, name: DashboardMembershipMessageHandler.name)
+            }
             for name in [
                 Self.linkMessageHandlerName,
                 Self.notificationsMessageHandlerName,
@@ -220,7 +238,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
 
         let readingDataStore = browserSessionLease?.session == nil && !isolatesReadingTabs
             ? websiteDataStore : WKWebsiteDataStore.nonPersistent()
-        let dashboardPane = BrowserProfileImportBannerView.makeDashboardPane(webView: self.webView)
+        let dashboardPane = Self.makeDashboardPane(webView: self.webView)
         self.nativeBrowser = DashboardNativeBrowserHost(
             dashboardWebView: self.webView,
             container: dashboardPane,
@@ -257,6 +275,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         }
         messageHandler.owner = self
         openClawIDSignIn.owner = self
+        membershipHandler?.owner = self
         appLinkMessageHandler.owner = self
         deviceSettingsMessageHandler.owner = self
         browserMessageHandler.owner = self
@@ -455,6 +474,8 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         // Keep the document and drafts, but retire actions admitted by the
         // outgoing experience before a delayed lookup can show it again.
         (window as? DashboardWindow)?.isHiddenForExperience = self.hasRetainedWindow
+        self.onUnreadSessionsChanged?(0)
+        self.publishUnreadBadgeOwnership()
         (window as? DashboardWindow)?.lifetimeRevision &+= 1
         (self.window as? DashboardWindow)?.userIntentGeneration &+= 1
         self.notificationSourceID = UUID().uuidString
@@ -517,6 +538,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         self.documentHost.hasLiveContent = false
         self.invalidateGatewayHealth()
         self.onGatewayHealthChanged = nil
+        self.onUnreadSessionsChanged = nil
         self.onClosed = nil
         window.delegate = nil
         window.saveFrame(usingName: self.dashboardFrameAutosaveName)
@@ -665,7 +687,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
     func refreshNativeScripts() {
         let controller = self.webView.configuration.userContentController
         controller.removeAllUserScripts()
-        self.documentHost.installWindowChromeScript()
+        self.documentHost.installDocumentScripts()
         Self.installNativeChromeScript(into: controller, url: self.currentURL)
         Self.installNativeAppLinkScript(into: controller, url: self.currentURL)
         Self.installNativeGatewaysScript(into: controller, url: self.currentURL, snapshot: self.gatewaySnapshot)
@@ -704,6 +726,16 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         return self.webView
     }
 
+    static func makeDashboardPane(webView: NSView) -> NSView {
+        let container = NSView()
+        // WebKit resizes the inspected view directly when its inspector docks.
+        // Keep the dashboard frame flexible so layout preserves the docked split.
+        webView.frame = container.bounds
+        webView.autoresizingMask = [.width, .height]
+        container.addSubview(webView)
+        return container
+    }
+
     private static func makeWindow(
         contentView: NSView,
         title: String,
@@ -719,6 +751,8 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         let container = DashboardWindowContentView(frame: NSRect(origin: .zero, size: DashboardWindowLayout.windowSize))
         contentView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(contentView)
+        // WebKit restores the web view superview's constraints after fullscreen exit, even after window reuse.
+        BrowserProfileImportBannerView.install(in: container)
         let topDragRegion = DashboardWindowDragRegionView()
         topDragRegion.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(topDragRegion)
@@ -833,6 +867,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
 
 extension DashboardWindowController {
     private func prepareForFailure(preservingPendingCommands: Bool = false) {
+        self.shownIssue = nil
         self.retiredDocumentURL = nil
         self.finishDocumentLoad(.failure(URLError(.cannotLoadFromNetwork)))
         self.deferredFinishSourceID = nil
@@ -856,13 +891,33 @@ extension DashboardWindowController {
         message: String,
         detail: String? = nil,
         present: Bool = true,
-        preservingPendingCommands: Bool = false)
+        preservingPendingCommands: Bool = false,
+        issue: MacOpenClawIDConnectionIssue? = nil)
     {
         self.signedOut = nil
         self.showFailureHTML(
-            DashboardFailurePage.html(title: title, message: message, detail: detail, url: nil),
+            DashboardFailurePage.html(
+                title: title,
+                message: message,
+                detail: detail,
+                url: nil,
+                primaryButton: issue.flatMap(DashboardFailurePage.buttons),
+                reloadLabel: issue?.label(.tryAgain),
+                offersSettings: issue?.secondaryAction == nil,
+                isNextStep: issue?.isNextStep == true),
             present: present,
             preservingPendingCommands: preservingPendingCommands)
+        self.shownIssue = issue
+    }
+
+    func showIssue(_ issue: MacOpenClawIDConnectionIssue) {
+        self.showFailure(
+            title: issue.title,
+            message: issue.message,
+            detail: issue.details.joined(separator: " ").nonEmpty,
+            present: false,
+            preservingPendingCommands: true,
+            issue: issue)
     }
 
     func showRemoval(_ removal: MacOpenClawIDRemoval, present: Bool = true) {
@@ -1019,6 +1074,11 @@ extension DashboardWindowController {
             window.pendingGatewaySwitch = newValue
             if wasPending != (newValue != nil) {
                 self.updateFailureReloadProgress()
+                if wasPending {
+                    self.refreshGatewayHealth()
+                } else {
+                    self.onUnreadSessionsChanged?(0)
+                }
             }
         }
     }
@@ -1079,7 +1139,7 @@ extension DashboardWindowController {
         ControlUIDocumentHost.isTrustedLinkSource(self.webView.url, dashboardURL: self.currentURL)
     }
 
-    fileprivate var canDispatchNativeCommands: Bool {
+    var canDispatchNativeCommands: Bool {
         self.documentHost.hasLiveContent && self.pendingGatewaySwitch == nil && self.isTrustedDashboardDocument &&
             self.nativeCommandsReady
     }
@@ -1110,6 +1170,26 @@ extension DashboardWindowController {
         }
     }
 
+    /// The document keeps its session list current in the background only while it owns the badge.
+    private var unreadBadgeOwnershipScript: String {
+        let ownsBadge = self.onUnreadSessionsChanged != nil && self.hasRetainedWindow &&
+            !self.isHiddenForExperience && !self.isUnshownPreload
+        return """
+        const ownsBadge = \(ownsBadge);
+        if (Boolean(window.__OPENCLAW_NATIVE_UNREAD_BADGE__) !== ownsBadge) {
+          window.__OPENCLAW_NATIVE_UNREAD_BADGE__ = ownsBadge;
+          window.dispatchEvent(new Event('openclaw:native-unread-badge-changed'));
+        }
+        """
+    }
+
+    /// Closing or hiding the window can retain its document, so tell it before it is retired.
+    private func publishUnreadBadgeOwnership() {
+        guard self.documentHost.hasLiveContent, self.isTrustedDashboardDocument else { return }
+        self.webView.evaluateJavaScript(ControlUIDocumentHost.scopedDashboardScript(
+            self.unreadBadgeOwnershipScript, url: self.currentURL))
+    }
+
     func refreshGatewayHealth() {
         self.gatewayHealthReadRevision &+= 1
         guard self.documentHost.hasLiveContent, self.hasRetainedWindow, self.documentHost.hasCurrentBrowserSession,
@@ -1121,9 +1201,13 @@ extension DashboardWindowController {
         let lifetime = self.windowLifetimeRevision
         // A wake-up carries no health evidence: read the current main document,
         // even when a retired same-URL document sent the message.
-        self.webView.evaluateJavaScript(ControlUIDocumentHost.scopedDashboardScript(
-            "return window.__OPENCLAW_NATIVE_GATEWAY_HEALTH__;", url: sourceURL))
-        { [weak self, weak window] value, _ in
+        let script = ControlUIDocumentHost.scopedDashboardScript(
+            """
+            \(self.unreadBadgeOwnershipScript)
+            return window.__OPENCLAW_NATIVE_GATEWAY_HEALTH__;
+            """,
+            url: sourceURL)
+        self.webView.evaluateJavaScript(script) { [weak self, weak window] value, _ in
             guard let self, let window, self.window === window,
                   self.gatewayHealthReadRevision == revision, self.notificationSourceID == sourceID,
                   self.windowLifetimeRevision == lifetime, self.currentURL == sourceURL,
@@ -1132,15 +1216,14 @@ extension DashboardWindowController {
             else { return }
             // The web connection can change independently of the native picker.
             // Its health must never be attributed to this window's saved Gateway.
-            let health: DashboardGatewayHealth? = if let report = value as? [String: Any],
-                                                     let expectedURL = self.auth.gatewayUrl,
-                                                     report["gatewayUrl"] as? String == expectedURL
-            {
-                (report["health"] as? String).flatMap(DashboardGatewayHealth.init(rawValue:))
-            } else {
-                nil
+            guard let report = value as? [String: Any], let expectedURL = self.auth.gatewayUrl,
+                  report["gatewayUrl"] as? String == expectedURL
+            else {
+                self.setGatewayHealth(nil)
+                return
             }
-            self.setGatewayHealth(health)
+            let health = (report["health"] as? String).flatMap(DashboardGatewayHealth.init(rawValue:))
+            self.setGatewayHealth(health, unreadSessions: report["unreadSessions"] as? NSNumber)
         }
     }
 
@@ -1149,7 +1232,17 @@ extension DashboardWindowController {
         self.setGatewayHealth(nil)
     }
 
-    private func setGatewayHealth(_ health: DashboardGatewayHealth?) {
+    private func setGatewayHealth(_ health: DashboardGatewayHealth?, unreadSessions: NSNumber? = nil) {
+        if let onUnreadSessionsChanged {
+            if health == .ok, self.pendingGatewaySwitch == nil, !self.isHiddenForExperience, !self.isUnshownPreload,
+               let unreadSessions, CFGetTypeID(unreadSessions) != CFBooleanGetTypeID(),
+               let count = Int(exactly: unreadSessions), count > 0
+            {
+                onUnreadSessionsChanged(count)
+            } else {
+                onUnreadSessionsChanged(0)
+            }
+        }
         guard self.gatewayHealth != health else { return }
         self.gatewayHealth = health
         self.onGatewayHealthChanged?()
@@ -1167,6 +1260,35 @@ extension DashboardWindowController {
 
     func windowDidExitFullScreen(_: Notification) {
         self.updateToolbarVisibility(isFullScreen: false)
+    }
+
+    func windowDidBecomeKey(_: Notification) {
+        self.publishWindowActivity()
+    }
+
+    func windowDidResignKey(_: Notification) {
+        self.publishWindowActivity()
+    }
+
+    func windowDidChangeOcclusionState(_: Notification) {
+        self.publishWindowActivity()
+    }
+
+    func windowDidMiniaturize(_: Notification) {
+        self.publishWindowActivity()
+    }
+
+    func windowDidDeminiaturize(_: Notification) {
+        self.publishWindowActivity()
+    }
+
+    private func publishWindowActivity() {
+        guard self.documentHost.hasLiveContent, self.isTrustedDashboardDocument,
+              let window = self.window else { return }
+        let active = window.isKeyWindow && window.isVisible && !window.isMiniaturized &&
+            window.occlusionState.contains(.visible)
+        self.webView.evaluateJavaScript(ControlUIDocumentHost.scopedDashboardScript(
+            "document.documentElement.dataset.nativeWindowActive = '\(active)';", url: self.currentURL))
     }
 
     func windowDidUpdate(_: Notification) {
@@ -1201,6 +1323,7 @@ extension DashboardWindowController {
 
     func windowWillClose(_: Notification) {
         (self.window as? DashboardWindow)?.lifetime = .inactive
+        self.publishUnreadBadgeOwnership()
         self.openClawIDSignIn.cancel()
         self.finishDocumentLoad(.failure(CancellationError()))
         self.reconnectTask?.task.cancel()
@@ -1340,12 +1463,13 @@ extension DashboardWindowController {
     private func evaluateNativeNavigation(_ navigation: DashboardNativeNavigation) {
         let generation = self.navigationGeneration
         let sourceURL = self.currentURL
+        let hashLiteral = navigation.fragment.map { WebViewJavaScriptSupport.jsValue($0) } ?? "undefined"
         let searchLiteral = navigation.search.map { WebViewJavaScriptSupport.jsValue($0) } ?? "undefined"
         let script =
             """
             return !window.dispatchEvent(new CustomEvent('openclaw:native-navigate', {
               cancelable: true,
-              detail: {path: \(WebViewJavaScriptSupport.jsValue(navigation.path)), search: \(searchLiteral)}
+              detail: {path: \(WebViewJavaScriptSupport.jsValue(navigation.path)), search: \(searchLiteral), hash: \(hashLiteral)}
             }));
             """
         Task { @MainActor [weak self] in
@@ -1394,9 +1518,13 @@ extension DashboardWindowController {
               message.webView === self.webView, message.frameInfo.isMainFrame,
               self.isWindowOpen, self.canDispatchNativeCommands, self.documentHost.hasCurrentBrowserSession,
               ControlUIDocumentHost.isTrustedLinkSource(message.frameInfo.request.url, dashboardURL: self.currentURL),
-              let rawURL = message.body as? String, let url = URL(string: rawURL),
-              url.scheme?.lowercased() == "openclaw", DeepLinkParser.parse(url) != nil else { return }
-        self.openAppLink(url)
+              let rawURL = message.body as? String, let url = URL(string: rawURL) else { return }
+        // Only the isolated click handler can hand off an approval to 1Password.
+        if url.scheme?.lowercased() == "onepassword" {
+            self.openApprovalLink(url)
+        } else if url.scheme?.lowercased() == "openclaw", DeepLinkParser.parse(url) != nil {
+            self.openAppLink(url)
+        }
     }
 
     private func handleAppLinkNavigation(_ action: WKNavigationAction) -> Bool {
@@ -1581,6 +1709,7 @@ extension DashboardWindowController {
         self.documentHost.hasLiveContent = true
         guard self.isTrustedDashboardDocument else { return }
         self.deviceSettingsMessageHandler.refresh(refreshAvailability: true)
+        self.publishWindowActivity()
         self.lastPublishedNativeTitlebarInset = nil
         self.publishNativeTitlebarInset()
         self.publishNativeHistoryState()
@@ -1618,6 +1747,8 @@ extension DashboardWindowController {
                     browserAttempt: progress?.canOpenBrowser == true ? self.reconnectTask?.id : nil,
                     error: progress?.error),
                 present: false)
+        } else if webView === self.webView, let issue = self.failureIssue {
+            self.showIssue(issue)
         } else if webView === self.webView {
             // A failure page instead of reload: a crash that recurs on load would loop.
             self.showDashboardFailure(

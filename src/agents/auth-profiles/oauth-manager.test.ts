@@ -316,6 +316,30 @@ describe("createOAuthManager", () => {
   });
 
   it.each([false, true])(
+    "reuses a saved credential on forced refresh only if its access changed (changed=%s)",
+    async (changed) => {
+      await withOAuthAgentDirs("oauth-manager-reuse-", async ({ mainAgentDir }) => {
+        const profileId = "openai:default";
+        const accountId = "test-account";
+        const attempted = rotated({ accountId });
+        const saved = rotated({ accountId, access: changed ? "saved-access" : attempted.access });
+        const refreshed = rotated({ accountId, access: "fresh-access", refresh: "fresh-refresh" });
+        const refreshCredential = vi.fn(async () => refreshed);
+        const manager = createTestManager({ refreshCredential });
+        saveCredential(profileId, saved, mainAgentDir);
+        const result = await manager.resolveOAuthAccess({
+          profileId,
+          credential: attempted,
+          store: { version: 1, profiles: { [profileId]: attempted } },
+          forceRefresh: true,
+        });
+        expect(result?.apiKey).toBe(changed ? saved.access : refreshed.access);
+        expect(refreshCredential).toHaveBeenCalledTimes(changed ? 0 : 1);
+      });
+    },
+  );
+
+  it.each([false, true])(
     "refreshes adopted external OAuth and redacts failures (reject=%s)",
     async (reject) => {
       await withOAuthAgentDirs("oauth-manager-refresh-", async ({ agentDir }) => {

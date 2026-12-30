@@ -1,7 +1,7 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { resolveLlamaCppDataDir } from "./defaults.js";
 
 const GIB = 1024 ** 3;
@@ -38,19 +38,12 @@ async function runHardwareProbe(
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   try {
-    return await new Promise<string>((resolve, reject) => {
-      execFile(
-        command,
-        args,
-        {
-          encoding: "utf8",
-          timeout: 3_000,
-          maxBuffer: 64 * 1024,
-          signal,
-        },
-        (error: Error | null, stdout) => (error ? reject(error) : resolve(stdout)),
-      );
+    const { stdout } = await runExec(command, args, {
+      timeoutMs: 3_000,
+      maxBuffer: 64 * 1024,
+      signal,
     });
+    return stdout;
   } catch {
     signal?.throwIfAborted();
     return undefined;
@@ -62,7 +55,7 @@ async function readAvailableMemory(
   signal?: AbortSignal,
 ): Promise<number> {
   if (platform === "linux") {
-    const meminfo = await fs.readFile("/proc/meminfo", "utf8").catch(() => "");
+    const meminfo = await readLinuxMeminfo().catch(() => "");
     const available = /^MemAvailable:\s+(\d+)\s+kB$/mu.exec(meminfo)?.[1];
     if (available) {
       return Number(available) * 1024;
@@ -78,6 +71,17 @@ async function readAvailableMemory(
     }
   }
   return os.freemem();
+}
+
+async function readLinuxMeminfo(): Promise<string> {
+  const buffer = Buffer.allocUnsafe(4096);
+  const file = await fs.open("/proc/meminfo", "r");
+  try {
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
+    return buffer.toString("utf8", 0, bytesRead);
+  } finally {
+    await file.close();
+  }
 }
 
 async function readAvailableDisk(

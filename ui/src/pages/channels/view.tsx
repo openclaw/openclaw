@@ -27,6 +27,7 @@ import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { channelDocsUrl } from "./hub-meta.ts";
+import { ReefFriends } from "./reef-friends.tsx";
 import { renderChannelDetail as ChannelDetail } from "./view.detail.tsx";
 import { renderChannelPairingPrompt, renderChannelPairingQueue } from "./view.pairing.tsx";
 import {
@@ -144,7 +145,6 @@ export function ChannelsView(props: ChannelsProps) {
   }
 
   const snapshot = createMemo(() => props.channels.channelsSnapshot);
-  // Keep channel IDs as row keys so status updates cannot retarget an in-flight click.
   const groups = createMemo(() => {
     const current = snapshot();
     return Object.groupBy(resolveChannelOrder(current), (key) =>
@@ -184,7 +184,27 @@ export function ChannelsView(props: ChannelsProps) {
     >
       <SettingsPage>
         <ChannelStatusFeedback channels={props.channels} />
-        {/* An open channel shows this above its own footer instead. */}
+        <Show
+          when={
+            props.canAdmin &&
+            props.channels.connected &&
+            props.channels.reefFriendsAvailable &&
+            (props.channels.reefReviews !== undefined ||
+              props.channels.pairingSnapshot?.accounts.some(
+                (account) => account.channel === "reef",
+              )) &&
+            props.channels.client
+          }
+          keyed
+        >
+          {(client) => (
+            <ReefFriends
+              client={client}
+              refreshed={props.channels.pairingLastSuccess}
+              reviews={props.channels.reefReviews}
+            />
+          )}
+        </Show>
         {props.wizardHost.blockedByDirtyConfig() &&
         !props.selectedChannel &&
         (props.config.configFormDirty || Object.keys(props.configEdits).length > 0) ? (
@@ -203,7 +223,7 @@ export function ChannelsView(props: ChannelsProps) {
         >
           {!groups().connected && snapshot() ? (
             <div class="channels-empty">
-              {/* No configured transports is a true empty state, so Clawd rests here. */}
+              {}
               <openclaw-mascot mood="sleepy" prop:size={80} />
               <SettingsEmpty message={t("channels.hub.noneConnected")} />
             </div>
@@ -319,7 +339,6 @@ function ConnectedRow(params: ChannelRowParams) {
   const description = createMemo(() => {
     const issue = statusIssue() ? formatUiExternalText(statusIssue()?.message) : null;
     if (settingsDraftFor(params.props.configEdits, params.channelId)) {
-      // Unsaved edits never hide what is wrong with the channel.
       return issue
         ? t("channels.config.unsavedWithDetail", { detail: issue })
         : t("channels.config.unsaved");
@@ -366,9 +385,7 @@ function AvailableRow(params: ChannelRowParams) {
   const description = createMemo(() =>
     settingsDraftFor(params.props.configEdits, params.channelId)
       ? t("channels.config.unsaved")
-      : (plugin()?.description ??
-        resolveChannelDetailLabel(params.props, params.channelId) ??
-        t("channels.hub.guidedSetup")),
+      : (plugin()?.description ?? resolveChannelDetailLabel(params.props, params.channelId)),
   );
   return (
     <div class="settings-row channels-item" id={`channelsPage.setup.${params.channelId}`}>
@@ -388,7 +405,9 @@ function AvailableRow(params: ChannelRowParams) {
         />
         <span class="settings-row__text">
           <span class="settings-row__title">{label()}</span>
-          <span class="settings-row__desc">{description()}</span>
+          <Show when={description()}>
+            <span class="settings-row__desc">{description()}</span>
+          </Show>
         </span>
       </button>
       <div class="settings-row__control">
@@ -424,7 +443,6 @@ function renderBrowseAllRow(props: ChannelsProps) {
       </span>
       <div class="settings-row__text">
         <span class="settings-row__title">{t("channels.hub.browseAllTitle")}</span>
-        <span class="settings-row__desc">{t("channels.hub.browseAllSubtitle")}</span>
       </div>
       <div class="settings-row__control">
         <span class="settings-row__chevron">
@@ -563,7 +581,6 @@ function WizardDialog(props: { controls: ChannelsProps }) {
     const current = wizard();
     return current.phase === "step" ? current : undefined;
   };
-  // Keep same-ID controls through action settlement and fresh validation replies.
   const steps = createMemo(() => {
     const current = step();
     return current ? [current] : [];
@@ -624,13 +641,8 @@ function WizardDialog(props: { controls: ChannelsProps }) {
           <Show when={step()?.step.externalUrl}>
             {(url) => (
               <div class="channels-wizard__links">
-                <a
-                  class="channels-wizard__link"
-                  href={url()}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                >
-                  {t("channels.setup.openLink")}
+                <a class="btn" href={url()} target="_blank" rel="noreferrer noopener">
+                  {t("channels.setup.openChannel", { channel: label() })}
                 </a>
               </div>
             )}

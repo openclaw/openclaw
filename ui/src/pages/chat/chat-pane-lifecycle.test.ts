@@ -1,5 +1,3 @@
-// The non-isolated runner resets modules between files but preserves customElements.
-// A dedicated jsdom context keeps the registered pane class on this file's module graph.
 import { createComponent, createEffect, createSignal, createRoot, flush } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 /* @vitest-environment jsdom */
@@ -37,6 +35,7 @@ import {
 } from "./chat-pane.test-support.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { nativeMessage, untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { getChatComposerState, resetChatComposerState } from "./components/chat-composer-state.ts";
 import {
   dismissConfirmedActionPopovers,
@@ -67,7 +66,6 @@ function pendingSuggestion(
 }
 
 function runtimePane(sessionKey: string, context = createInitializationContext()) {
-  // The shared host forwards the controller surface declared by TestChatPane.
   const pane = createPaneTestHost(
     "openclaw-chat-runtime-test",
     ChatPaneRuntime,
@@ -179,7 +177,6 @@ it("discovers an assigned desktop when only runner inventory becomes available",
   await vi.waitFor(() => expect(pane.state.chatLoading).toBe(false));
   await vi.dynamicImportSettled();
   await pane.updateComplete;
-  // Isolate inventory publication from deferred startup frames.
   for (let pass = 0; pass < 2; pass++) {
     await vi.dynamicImportSettled();
     await vi.advanceTimersByTimeAsync(160);
@@ -251,7 +248,6 @@ it("publishes a disconnected gateway snapshot through reactive page state", () =
       phase: "reconnecting",
       canvasPluginSurfaceUrl: "/canvas/reconnected",
     });
-    // Transport consumers still observe connection retirement synchronously.
     expect(state.connected).toBe(false);
     flush();
     expect(changes).toEqual([{ connected: false, canvas: "/canvas/reconnected" }]);
@@ -317,12 +313,11 @@ it.each([
   ["live", undefined],
   [
     "cached receipt",
-    {
-      role: "user",
-      content: "keep the first prompt visible",
-      timestamp: 2,
-      __openclaw: { id: "persisted-first", idempotencyKey: "initial-run:user", seq: 1 },
-    },
+    nativeMessage("user", "keep the first prompt visible", 2, {
+      id: "persisted-first",
+      idempotencyKey: "initial-run:user",
+      seq: 1,
+    }),
   ],
 ] as const)(
   "claims the connected client's first message before attaching the pane (%s)",
@@ -331,7 +326,6 @@ it.each([
       "keep the first prompt visible",
     );
     if (receipt) {
-      // Hydrating this snapshot retires the retained prompt before admission runs.
       cache([receipt], null);
     }
     const attachedState = stopAtAttach(pane)();
@@ -343,7 +337,6 @@ it.each([
       },
     ]);
     expect(context.chatSubmissions.readInitial(key, client)?.pending).toBe(!receipt);
-    // The create ACK already started this run; the working claw must not wait for roster events.
     expect(attachedState?.chatRunId).toBe("initial-run");
   },
 );
@@ -792,15 +785,11 @@ it("shows only live author resolutions, closes dismissed chips, and retires acce
   await pane.refreshSessionSuggestions();
   expect(visible()).toEqual([pending.id, accepted.id]);
   state.chatMessages = [
-    {
-      role: "user",
-      content: accepted.text,
-      __openclaw: {
-        id: "accepted-turn",
-        idempotencyKey: "session-suggestion:accepted:user",
-        seq: 1,
-      },
-    },
+    untimedMessage("user", accepted.text, {
+      id: "accepted-turn",
+      idempotencyKey: "session-suggestion:accepted:user",
+      seq: 1,
+    }),
   ];
   expect(visible()).toEqual([pending.id]);
   pane.resetSessionSuggestions();

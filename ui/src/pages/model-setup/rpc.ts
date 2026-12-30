@@ -23,7 +23,6 @@ function createSetupRequest<Args, Result>(
   onComplete?: (result: Result) => boolean | void,
 ) {
   let controller: AbortController | undefined;
-  // Request primitives also retire when their owner is disposed before its first settle.
   onCleanup(() => {
     const retired = controller;
     controller = undefined;
@@ -37,7 +36,6 @@ function createSetupRequest<Args, Result>(
     if (controller !== current || current.signal.aborted) {
       return undefined;
     }
-    // Owner rejection also retires the result exposed to async readers.
     if (result !== undefined && onComplete?.(result) === false) {
       return undefined;
     }
@@ -47,7 +45,6 @@ function createSetupRequest<Args, Result>(
 
 export function createModelSetupDetectRequest(options: {
   getHello: () => ModelSetupConnection["hello"];
-  /** Known choices from config and manifests, published while discovery continues. */
   onOptions: (
     outcome: Extract<ModelSetupDetectTaskResult, { value: SystemAgentSetupDetectResult }>,
   ) => void;
@@ -69,7 +66,6 @@ export function createModelSetupDetectRequest(options: {
       }),
     );
     if (withOptions) {
-      // Discovery reports its own failure; this early list only shortens the wait.
       void client
         .request<SystemAgentSetupDetectResult>("openclaw.setup.options", params, {
           timeoutMs: MODEL_SETUP_DETECT_TIMEOUT_MS,

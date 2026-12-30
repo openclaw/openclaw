@@ -51,6 +51,7 @@ type RootFiles = {
   pending: Map<string, Promise<ControlUiRootAsset | null>>;
   reading: Map<string, Promise<PreparedRepresentation | null>>;
   cached: LruCache<PreparedRepresentation>;
+  gzipAssets?: Promise<Set<string>>;
   assetNames?: Promise<Map<string, fs.Dirent> | null>;
 };
 type FileRuntime = {
@@ -94,6 +95,14 @@ function rootFiles(runtime: FileRuntime, root: ControlUiRootState): RootFiles {
 
 function sameFile(a: ControlUiPreparedFile, b: ControlUiPreparedFile): boolean {
   return a.path === b.path && a.size === b.size && a.mtimeMs === b.mtimeMs;
+}
+
+async function gzipAssetNames(owner: RootFiles, root: ReadyControlUiRoot) {
+  const files = await (owner.gzipAssets ??= readControlUiRootAsset(root, "assets/gzip.list", true)
+    .then((index) => new Set(index?.file.body?.toString().split("\n")))
+    .catch(() => new Set<string>()));
+  owner.controller.signal.throwIfAborted();
+  return files;
 }
 
 export function readControlUiRootAsset(
@@ -265,7 +274,12 @@ export function readControlUiRootAsset(
             !requestedNames?.has(
               `${requestedName}.${encoding === "br" ? "br" : "gz"}`.toLowerCase(),
             ),
-        );
+        ) &&
+      !(
+        requestedNames?.has("gzip.list") &&
+        preferences.slice(0, identityIndex).includes("gzip") &&
+        (await gzipAssetNames(owner, root)).has(fileRel)
+      );
     const source = await read(
       location,
       "identity",
@@ -306,6 +320,23 @@ export function readControlUiRootAsset(
           owner.controller.signal.throwIfAborted();
           return { file, [encoding]: error instanceof Error ? error : new Error(String(error)) };
         }
+      }
+      if (
+        encoding === "gzip" &&
+        owner.cacheEnabled &&
+        (fileRel === "sw.js" ||
+          (assetNames?.has("gzip.list") !== false &&
+            (await gzipAssetNames(owner, root)).has(fileRel)))
+      ) {
+        owner.controller.signal.throwIfAborted();
+        const generated = await read({ ...location, gzip: true }, "gzip", true, file).catch(
+          () => null,
+        );
+        owner.controller.signal.throwIfAborted();
+        if (generated) {
+          return generated.asset;
+        }
+        continue;
       }
       publish("identity", file, file).asset[encoding] = null;
     }
@@ -483,6 +514,7 @@ export function createGatewayControlUiRootLifecycle(
       files.cacheEnabled = enabled;
       files.cached.clear();
       files.assetNames = undefined;
+      files.gzipAssets = undefined;
       if (enabled) {
         if (state.kind === "failed") {
           Object.assign(state, { kind: "preparing" });
@@ -499,6 +531,7 @@ export function createGatewayControlUiRootLifecycle(
       const files = rootFiles(fileRuntime(), state);
       files.controller.abort();
       files.assetNames = undefined;
+      files.gzipAssets = undefined;
       await Promise.allSettled(files.pending.values());
       files.cached.clear();
     },

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { loseFirstCronMutationReply } from "../../../test/helpers/cron/runtime-mutation.js";
 import {
@@ -24,6 +24,7 @@ import {
   type PluginCommandScheduleHost,
 } from "../plugin-command-schedule.types.js";
 import type { CronJob, CronJobCreate, CronStoredJob } from "../types.js";
+import { planCronJobMutation } from "./job-mutations.js";
 import type { CronJobMutation } from "./job-mutations.types.js";
 import { readCronRunHistoryCandidates } from "./read-only.js";
 import {
@@ -297,11 +298,13 @@ it("re-arms a restartable schedule onto the matching loaded plugin inside its cl
 });
 
 it.each([
-  ["is not replayed once its command may have started", true],
-  ["is retried once when it never reached its command", false],
-])("an occurrence interrupted by a restart %s", async (_label, started) => {
+  ["is not replayed once its command may have started", true, true],
+  ["is retried once when it never reached its command", false, true],
+  ["is not retried without restart continuity", false, false],
+] as const)("a restart-interrupted command %s", async (_label, started, survivesRestart) => {
+  const id = started ? "interrupted-started" : "interrupted-unstarted";
   const job = {
-    ...restartable(started ? "interrupted-started" : "interrupted-unstarted"),
+    ...(survivesRestart ? restartable(id) : commandJob("process-bound")),
     schedule: { kind: "every", everyMs: 60_000, anchorMs: now },
   } satisfies CronStoredJob;
   const host = restartedHost;
@@ -320,7 +323,7 @@ it.each([
   expect(recovered.state).toMatchObject({ pluginCommandRuns: 1 });
   expect(recovered.state.runningAtMs).toBeUndefined();
   const retryAtMs = recovered.state.startupCatchupAtMs;
-  if (started) {
+  if (started || !survivesRestart) {
     expect(retryAtMs).toBeUndefined();
     expect(recovered.state.nextRunAtMs).toBeGreaterThanOrEqual(now + 60_000);
     return;
@@ -332,6 +335,11 @@ it.each([
   const retried = await queue.drain([], 1, false, [host]);
   expect(retried.launches).toHaveLength(1);
   expect(retried.launches[0]?.job.state.pluginCommandRuns).toBe(2);
+  await queue.recover();
+  const afterRetry = (await queue.read()).jobs[0]!;
+  expect(afterRetry.state.startupCatchupAtMs).toBeUndefined();
+  expect(afterRetry.state.nextRunAtMs).toBeGreaterThanOrEqual(now + 60_000);
+  expect(afterRetry.state.pluginCommandRuns).toBe(2);
 });
 
 it("bounds active command schedules per plugin and parent; retired schedules do not count", async () => {
@@ -502,6 +510,26 @@ it("keeps an identical declaration and consumed counter unchanged; refuses rewri
   await expect(mutate(key, { kind: "add", input, options })).rejects.toThrow(
     /cannot be changed or rearmed/,
   );
+});
+
+it("keeps the immutable-declaration refusal ahead of a declaration replacement check", () => {
+  const declared = commandJob("declared", {
+    declarationKey: "plugin:watcher:declared",
+    ownerProfileId: "alice",
+  });
+  const checkDeclarationMatch = vi.fn();
+  expect(() =>
+    planCronJobMutation(
+      { version: 1, jobs: [declared] },
+      {
+        kind: "add",
+        input: commandCreate("replacement", "plugin:watcher:declared"),
+        options: { captured: false },
+      },
+      { nowMs: now + 1, checkDeclarationMatch },
+    ),
+  ).toThrow(/plugin command declaration already exists/);
+  expect(checkDeclarationMatch).not.toHaveBeenCalled();
 });
 
 it("rejects caller-authored run accounting on ordinary add and update paths", async () => {
@@ -735,6 +763,24 @@ it("returns durable receipt handles across queued edits and records disabled req
       error: "cron: queued job schedule changed or was disabled",
     },
   ]);
+});
+
+it("retires queued chat learning on a prompt-only opt-out", async () => {
+  const { current, queue, request } = await scheduledQueue("opt-out", {
+    declarationKey: "knowledge:scribe:conversations",
+    schedule: { kind: "cron", expr: "0 4 * * *", tz: "UTC" },
+    payload: {
+      kind: "agentTurn",
+      message:
+        "Settings:\n- Conversations: active only, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
+    },
+  });
+  expect((await queue.request([request])).accepted).toHaveLength(1);
+  await queue.update(current.id, { payload: { kind: "agentTurn", message: "Fixed range" } });
+  expect((await queue.history()).entries).toMatchObject([
+    { status: "skipped", error: CRON_QUEUED_JOB_RESCHEDULED },
+  ]);
+  expect((await queue.drain()).launches).toEqual([]);
 });
 
 it("keeps the replacement schedule while retiring its queued occurrence", async () => {

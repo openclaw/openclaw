@@ -68,8 +68,6 @@ suite.define(() => {
           "Connect providers and choose the models your agents use.",
           "Find saved accounts or set up a local model for {agent}. This changes only this agent’s model, not the defaults for other agents.",
         ];
-        // Keep each cold-boot document alive through the final assertions: replacing
-        // an observed document cancels its idle imports and creates test-owned failures.
         for (const pathname of ["new", "chat", "settings/model-providers"]) {
           const page = pathname === "new" ? firstPage : await context.newPage();
           const isSettings = pathname === "settings/model-providers";
@@ -117,8 +115,6 @@ suite.define(() => {
             });
           }
         }
-        // Observe without intercepting requests; keep documents alive until every
-        // captured body is read, so teardown cannot cancel the work being asserted.
         stopCapturing.forEach((stop) => stop());
         const [startupScripts, settingsScripts] = await Promise.all(
           [startupResponses, settingsResponses].map(async (responses) =>
@@ -165,7 +161,6 @@ suite.define(() => {
           };
         }, route);
 
-      // Keep an ordinary settings route and both workspace overrides; page geometry stays below.
       for (const [index, route] of mobileSettingsRoutes.entries()) {
         const pathname = pathForRoute(route);
         if (index === 0) {
@@ -240,7 +235,6 @@ suite.define(() => {
               const titleBox = titleElement.getBoundingClientRect();
               const workspaceBox = workspaceElement.getBoundingClientRect();
               const contentSurfaceBox = surfaceElement.getBoundingClientRect();
-              // clientWidth excludes a non-overlay scrollbar and its stable gutter.
               const scrollportRight = scrollportBox.left + scrollport.clientWidth;
               return {
                 headerLeft: Math.round(headerBox.left),
@@ -257,7 +251,6 @@ suite.define(() => {
             contentLeft: 12,
             contentRightInset: 12,
             headerLeft: 12,
-            // Clears the floating header; the title stays for assistive tech only.
             headerTop: 64,
             titleLeft: 11,
             workspaceLeft: 12,
@@ -319,7 +312,6 @@ suite.define(() => {
             getComputedStyle(document.querySelector<HTMLElement>(".settings-page")!).paddingLeft,
           ),
         }));
-      // The shared header transitions its padding after adopting the settings layout.
       await expect
         .poll(readDesktopInsets)
         .toEqual({ configPadding: 0, headerPadding: 16, pagePadding: 16 });
@@ -436,8 +428,6 @@ suite.define(() => {
       ).toEqual(["Messages", "Voice"]);
       expect(await page.locator(".settings-section__help-button").count()).toBe(0);
       const advanced = page.locator("details.config-advanced-disclosure");
-      // Scope to the disclosure's own summary; expanded advanced content can
-      // add nested collapsible-object summaries a bare locator would match.
       const advancedSummary = advanced.locator(":scope > summary");
       await expect.poll(() => advanced.count()).toBe(1);
       await expect.poll(() => advanced.getAttribute("open")).toBeNull();

@@ -10,8 +10,6 @@ import {
 import type { ChatWorkContext } from "../chat-work-context.ts";
 import { encodeTextAsDataUrl } from "./chat-attachment-text.ts";
 
-// The text payload only carries the reference through local draft persistence;
-// sends turn it into structured work context and never upload this file.
 export function createChatWorkContextAttachment(context: ChatWorkContext): ChatAttachment {
   const workContext = captureChatWorkContext(context);
   const text = formatChatWorkContext(workContext);

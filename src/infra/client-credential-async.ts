@@ -241,7 +241,10 @@ async function runClientCredentialTaskAsync(
       if (retried.kind === "result") {
         return retried.result;
       }
-      throw new Error("Client credentials are busy; retry after the current owner finishes.");
+      const { ClientCredentialBusyError } = await import("./client-credential-store.js");
+      throw new ClientCredentialBusyError(
+        "Client credentials are busy; retry after the current owner finishes.",
+      );
     },
   });
 }

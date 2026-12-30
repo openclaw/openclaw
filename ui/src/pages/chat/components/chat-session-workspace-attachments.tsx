@@ -34,17 +34,12 @@ type WorkspaceTranscriptAttachmentsProps = {
   renderName?: (name: string) => JSX.Element;
 };
 
-/**
- * Filtered transcript attachments plus the pairing-QR expiry lifetime and coverage
- * notice they share, for any catalog that lists them.
- */
 export function createTranscriptAttachmentsView(
   source: () => TranscriptAttachments | undefined,
   query: () => string,
 ) {
   const current = createMemo(() => {
     const value = source();
-    // A hidden catalog may remount after expiry without a new transcript publication.
     return value?.pairingQrExpirations.some(
       ({ nextPairingQrExpiresAt }) => nextPairingQrExpiresAt <= Date.now(),
     )
@@ -62,7 +57,6 @@ export function createTranscriptAttachmentsView(
       for (const { messageKey, nextPairingQrExpiresAt } of value.pairingQrExpirations) {
         schedulePairingQrExpiryRefresh(messageKey, nextPairingQrExpiresAt, refreshMedia);
       }
-      // Retire only this catalog subscriber, never the pane or an independent reader.
       return () => releaseChatMediaResourceOwner(refreshMedia);
     });
     return null;
@@ -162,7 +156,6 @@ const GLYPH_BUTTON = "oc-icon-button oc-icon-button--36 oc-icon-button--row-glyp
 export function TranscriptAttachmentRow(props: {
   entry: TranscriptAttachmentEntry;
   presentation: "desktop" | "mobile";
-  /** Desktop catalogs can show a tile instead of a row. */
   view?: "list" | "grid";
   renderName?: (name: string) => JSX.Element;
 }) {
@@ -171,9 +164,7 @@ export function TranscriptAttachmentRow(props: {
     const mobile = () => props.presentation === "mobile";
     const grid = () => !mobile() && props.view === "grid";
     const parts = createMemo(() => splitWorkspaceFilename(props.entry.label));
-    // Phone rows keep their height: a failure shows a tappable mark and Retry icon.
     const compact = mobile;
-    // Untitled transcript images carry only the generic fallback title; the tile speaks for itself.
     const captioned = () =>
       props.entry.kind !== "image" || transcriptImageName(props.entry.image) !== undefined;
     const position = () => {
@@ -185,7 +176,6 @@ export function TranscriptAttachmentRow(props: {
           })
         : undefined;
     };
-    // Repeated names stay exact; their transcript position tells rows and actions apart.
     const name = () => {
       const label = position();
       return label
@@ -200,7 +190,6 @@ export function TranscriptAttachmentRow(props: {
           {
             "workspace-desktop__item--actions": !mobile() && Boolean(props.entry.onShowMessage),
             "chat-image-frame": grid() && Boolean(props.entry.onShowMessage),
-            // Phone status and Retry share the row's line, so a failure never changes its height.
             row: mobile(),
           },
         ]}

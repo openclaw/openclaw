@@ -1,13 +1,14 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import type { ProviderModelRouteAuthRequirement } from "../plugin-sdk/provider-model-types.js";
+import type { ProviderModelRouteCandidate } from "../plugin-sdk/provider-model-types.js";
 import { resolveInstalledManifestRegistryIndexFingerprint } from "../plugins/manifest-registry-installed.js";
-import {
-  createProviderModelRoutesResolver,
-  resolveProviderModelPolicySurface,
-} from "../plugins/provider-model-routes.js";
-import { resolveDefaultAgentId } from "./agent-scope-config.js";
+import { resolveDefaultAgentId, resolveNativeModelPrimary } from "./agent-scope-config.js";
+import { createModelAuthAvailabilityResolver } from "./model-auth-availability.js";
+import { createAccountCatalogOutcomes } from "./model-catalog-account-outcomes.js";
 import { findModelInCatalog } from "./model-catalog-lookup.js";
+import { listModelCatalogObservedRoutes } from "./model-catalog-view.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
+import { normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
+import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import {
   getPreparedModelFullCatalogAuth,
@@ -32,7 +33,7 @@ import type {
   PreparedModelRuntimeOwner,
   PreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime.types.js";
-import { resolveProviderModelRouteAuthRequirement } from "./provider-model-route-auth.js";
+import { modelMatchesProviderModelRoute } from "./provider-model-route.js";
 
 export function createCatalogInventoryPublisher(
   owner: Pick<PreparedModelRuntimeOwner, "catalogInventory">,
@@ -58,8 +59,10 @@ export function preparedProviderCatalogSource(
   generation: PreparedModelRuntimePluginGeneration,
   provider: string,
   normalize: (provider: string) => string,
+  canRefreshInBackground: (id: string) => boolean,
 ): string {
   const { config } = facts.input;
+  const remote = canRefreshInBackground(provider) ? generation.remoteCatalog : undefined;
   const pluginIds = generation.pluginMetadataSnapshot.owners.providers.get(provider) ?? [];
   const providerEntries = <T>(entries: Record<string, T> | undefined) =>
     Object.fromEntries(Object.entries(entries ?? {}).filter(([id]) => normalize(id) === provider));
@@ -71,8 +74,8 @@ export function preparedProviderCatalogSource(
         packageVersion,
         installRecordHash,
       ]),
-    remoteCatalogSource: generation.remoteCatalog?.sourceUrl,
-    remoteCatalogRevision: generation.remoteCatalog?.revision,
+    remoteCatalogSource: remote?.sourceUrl,
+    remoteCatalogRevision: remote?.revision,
     models: { ...config.models, providers: providerEntries(config.models?.providers) },
     auth: {
       profiles: Object.fromEntries(
@@ -105,13 +108,24 @@ export function preparedProviderCatalogCredentials(
   });
 }
 
+type CandidateRequestedTarget = Readonly<{
+  modelId: string;
+  pinnedProfileId?: string;
+}>;
+
+type ConfirmedProviderListing = Readonly<{
+  profileId?: string;
+  baseUrl?: string;
+  apis: ReadonlySet<string>;
+  listedIds: ReadonlySet<string>;
+}>;
+
 type ProspectiveProviderSeedScore = Readonly<{
   usable: boolean;
-  matchesRequestedModelWithCompatibleAuth: boolean;
+  canServeRequestedModel: boolean;
   matchesRequestedModel: boolean;
-  hasCompatibleAuthRoute: boolean;
-  hasUsableRows: boolean;
   providerReady: boolean;
+  hasUsableRows: boolean;
   hasAcceptedOrigin: boolean;
   usableRouteCount: number;
   isDefaultAgent: boolean;
@@ -134,88 +148,12 @@ function seedCatalogRouteKey(entry: ModelCatalogEntry): string {
   ]);
 }
 
-function resolveCandidateRequestedModelsByProvider(
-  facts: PreparedModelRuntimeAgentFacts,
-  metadataSnapshot: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"],
-  normalizeProvider: (provider: string) => string,
-): Map<string, string[]> {
-  const requested = new Map<string, Set<string>>();
-  const add = (rawProvider: string | undefined, rawModelId: string | undefined) => {
-    const provider = rawProvider ? normalizeProvider(rawProvider) : "";
-    const modelId = rawModelId?.trim() ?? "";
-    if (!provider || !modelId) {
-      return;
-    }
-    let models = requested.get(provider);
-    if (!models) {
-      models = new Set<string>();
-      requested.set(provider, models);
-    }
-    models.add(modelId);
-  };
-  for (const selection of facts.input.runtimePluginSelections ?? []) {
-    add(selection.provider, selection.modelId);
-  }
-  if (requested.size === 0) {
-    const configured = resolveDefaultModelForAgent({
-      cfg: facts.input.config,
-      agentId: facts.input.agentId,
-      manifestPlugins: metadataSnapshot,
-      allowPluginNormalization: false,
-    });
-    if (configured) {
-      add(configured.provider, configured.model);
-    }
-  }
-  return new Map([...requested].map(([provider, models]) => [provider, [...models]]));
-}
-
-function resolveCandidateProviderAuthRequirements(
-  facts: PreparedModelRuntimeAgentFacts,
+function isSeedProviderReady(
+  catalog: ModelCatalogSnapshot,
   provider: string,
   normalizeProvider: (provider: string) => string,
-): Set<ProviderModelRouteAuthRequirement> {
-  const requirements = new Set<ProviderModelRouteAuthRequirement>();
-  for (const [credProvider, credential] of Object.entries(facts.credentials)) {
-    if (normalizeProvider(credProvider) !== provider) {
-      continue;
-    }
-    const requirement = resolveProviderModelRouteAuthRequirement(credential.type);
-    if (requirement) {
-      requirements.add(requirement);
-    }
-  }
-  for (const profile of Object.values(facts.authStore.profiles)) {
-    if (normalizeProvider(profile.provider) !== provider) {
-      continue;
-    }
-    const requirement = resolveProviderModelRouteAuthRequirement(profile.type);
-    if (requirement) {
-      requirements.add(requirement);
-    }
-  }
-  return requirements;
-}
-
-function scoreProspectiveProviderSeed(params: {
-  candidate: PreparedModelCatalogSeedCandidate;
-  provider: string;
-  requestedModelIds: readonly string[];
-  facts: PreparedModelRuntimeAgentFacts;
-  metadataSnapshot: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"];
-  normalizeProvider: (provider: string) => string;
-  defaultAgentId: string | undefined;
-}): ProspectiveProviderSeedScore {
-  const {
-    candidate,
-    provider,
-    requestedModelIds,
-    facts,
-    metadataSnapshot,
-    normalizeProvider,
-    defaultAgentId,
-  } = params;
-  const catalog = candidate.inventory.catalog;
+  hasUsableRows: boolean,
+): boolean {
   const outcomes = (catalog.providerOutcomes ?? []).filter(
     (outcome) => normalizeProvider(outcome.provider) === provider,
   );
@@ -231,82 +169,323 @@ function scoreProspectiveProviderSeed(params: {
     ) ?? false;
   const isPending =
     catalog.pendingProviders?.some((pending) => normalizeProvider(pending) === provider) ?? false;
-  const usableEntries = catalog.entries.filter(
-    (entry) => normalizeProvider(entry.provider) === provider && isUsableSeedCatalogEntry(entry),
-  );
-  const usableVariants = catalog.routeVariants.filter(
-    (entry) => normalizeProvider(entry.provider) === provider && isUsableSeedCatalogEntry(entry),
-  );
-  const usableRows = [...usableEntries, ...usableVariants];
-  const hasUsableRows = usableRows.length > 0;
   const catalogAuthoritative = catalog.authoritative !== false;
-  const providerReady =
+  return (
     !hasFailedOutcome &&
     !hasRefreshFailure &&
     !isPending &&
     (hasReadyOutcome ||
       hasAcceptedOrigin ||
-      (outcomes.length === 0 && catalogAuthoritative && hasUsableRows));
+      (outcomes.length === 0 && catalogAuthoritative && hasUsableRows))
+  );
+}
 
-  const authRequirements = resolveCandidateProviderAuthRequirements(
+function collectSeedProviderRows(
+  catalog: ModelCatalogSnapshot,
+  provider: string,
+  normalizeProvider: (provider: string) => string,
+): ModelCatalogEntry[] {
+  return [
+    ...catalog.entries.filter(
+      (entry) => normalizeProvider(entry.provider) === provider && isUsableSeedCatalogEntry(entry),
+    ),
+    ...catalog.routeVariants.filter(
+      (entry) => normalizeProvider(entry.provider) === provider && isUsableSeedCatalogEntry(entry),
+    ),
+  ];
+}
+
+function collectConfirmedProviderListings(
+  candidates: readonly PreparedModelCatalogSeedCandidate[],
+  provider: string,
+  normalizeProvider: (provider: string) => string,
+): ConfirmedProviderListing[] {
+  const listings: ConfirmedProviderListing[] = [];
+  for (const candidate of candidates) {
+    const catalog = candidate.inventory.catalog;
+    const usableRows = collectSeedProviderRows(catalog, provider, normalizeProvider);
+    if (!isSeedProviderReady(catalog, provider, normalizeProvider, usableRows.length > 0)) {
+      continue;
+    }
+    const apis = new Set(usableRows.flatMap((entry) => (entry.api ? [entry.api] : [])));
+    for (const outcome of catalog.providerOutcomes ?? []) {
+      if (
+        normalizeProvider(outcome.provider) !== provider ||
+        outcome.status !== "ready" ||
+        (outcome.listedModelIds === undefined && outcome.modelIdCatalog === undefined)
+      ) {
+        continue;
+      }
+      const listedIds = new Set<string>();
+      for (const id of outcome.listedModelIds ?? []) {
+        listedIds.add(id.trim().toLowerCase());
+      }
+      for (const id of outcome.modelIdCatalog?.modelIds ?? []) {
+        listedIds.add(id.trim().toLowerCase());
+      }
+      for (const alias of outcome.modelIdCatalog?.aliases ?? []) {
+        listedIds.add(alias.trim().toLowerCase());
+      }
+      const rawBaseUrl = outcome.modelIdCatalog?.baseUrl ?? outcome.modelAudioInput?.baseUrl;
+      const baseUrl = rawBaseUrl ? normalizeCatalogRouteBaseUrl(rawBaseUrl) : undefined;
+      listings.push({
+        profileId: outcome.profileId,
+        baseUrl,
+        apis,
+        listedIds,
+      });
+    }
+  }
+  return listings;
+}
+
+function candidateHasDiscoveryProfile(
+  candidate: PreparedModelCatalogSeedCandidate,
+  provider: string,
+  normalizeProvider: (provider: string) => string,
+  profileId: string | undefined,
+): boolean {
+  const outcomes = (candidate.inventory.catalog.providerOutcomes ?? []).filter(
+    (outcome) => normalizeProvider(outcome.provider) === provider,
+  );
+  const origins = candidate.inventory.discoveryOrigins.filter(
+    (origin) => normalizeProvider(origin.provider) === provider,
+  );
+  const profileIds = new Set<string | undefined>([
+    ...outcomes.map((outcome) => outcome.profileId),
+    ...origins.map((origin) => origin.profileId),
+  ]);
+  if (profileIds.size === 0) {
+    return profileId === undefined;
+  }
+  return profileIds.has(profileId);
+}
+
+function isRowConfirmedWithdrawn(params: {
+  entry: ModelCatalogEntry;
+  candidate: PreparedModelCatalogSeedCandidate;
+  provider: string;
+  normalizeProvider: (provider: string) => string;
+  confirmedListings: readonly ConfirmedProviderListing[];
+}): boolean {
+  const { entry, candidate, provider, normalizeProvider, confirmedListings } = params;
+  const entryId = entry.id.trim().toLowerCase();
+  const entryBaseUrl = entry.baseUrl ? normalizeCatalogRouteBaseUrl(entry.baseUrl) : undefined;
+  return confirmedListings.some((listing) => {
+    if (!candidateHasDiscoveryProfile(candidate, provider, normalizeProvider, listing.profileId)) {
+      return false;
+    }
+    if (listing.baseUrl && entryBaseUrl && listing.baseUrl !== entryBaseUrl) {
+      return false;
+    }
+    const transport = entry.api;
+    if (transport && listing.apis.size > 0 && !listing.apis.has(transport)) {
+      return false;
+    }
+    return !listing.listedIds.has(entryId);
+  });
+}
+
+function resolveCandidateRequestedTargets(
+  facts: PreparedModelRuntimeAgentFacts,
+  metadataSnapshot: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"],
+  normalizeProvider: (provider: string) => string,
+): Map<string, CandidateRequestedTarget[]> {
+  const requested = new Map<string, CandidateRequestedTarget[]>();
+  const configuredPrimaryRaw = facts.input.agentId
+    ? (resolveNativeModelPrimary(facts.input.config, facts.input.agentId) ?? "")
+    : "";
+  const configuredProfileId = splitTrailingAuthProfile(configuredPrimaryRaw).profile;
+  const configuredPrimary = resolveDefaultModelForAgent({
+    cfg: facts.input.config,
+    agentId: facts.input.agentId,
+    manifestPlugins: metadataSnapshot,
+    allowPluginNormalization: false,
+  });
+  const primaryProvider = configuredPrimary
+    ? normalizeProvider(configuredPrimary.provider)
+    : undefined;
+  const primaryModel = configuredPrimary?.model.trim();
+  const add = (
+    rawProvider: string | undefined,
+    rawModelId: string | undefined,
+    explicitPin?: string,
+  ) => {
+    const provider = rawProvider ? normalizeProvider(rawProvider) : "";
+    const parsed = splitTrailingAuthProfile(rawModelId?.trim() ?? "");
+    const modelId = parsed.model.trim();
+    if (!provider || !modelId) {
+      return;
+    }
+    const pinnedProfileId =
+      explicitPin ??
+      parsed.profile ??
+      (provider === primaryProvider && modelId === primaryModel ? configuredProfileId : undefined);
+    const list = requested.get(provider) ?? [];
+    if (
+      !list.some(
+        (existing) => existing.modelId === modelId && existing.pinnedProfileId === pinnedProfileId,
+      )
+    ) {
+      list.push({ modelId, ...(pinnedProfileId ? { pinnedProfileId } : {}) });
+    }
+    requested.set(provider, list);
+  };
+  for (const selection of facts.input.runtimePluginSelections ?? []) {
+    add(selection.provider, selection.modelId);
+  }
+  if (requested.size === 0 && configuredPrimary) {
+    add(configuredPrimary.provider, configuredPrimary.model, configuredProfileId);
+  }
+  return requested;
+}
+
+function buildPreparedRuntimeFallbackAuthModes(
+  facts: PreparedModelRuntimeAgentFacts,
+  normalizeProvider: (provider: string) => string,
+): Record<string, "api_key" | "oauth" | "token"> {
+  const profileProviders = new Set(
+    Object.values(facts.authStore.profiles).map((profile) => normalizeProvider(profile.provider)),
+  );
+  const modes: Record<string, "api_key" | "oauth" | "token"> = {};
+  for (const [rawProvider, credential] of Object.entries(facts.credentials)) {
+    const key = normalizeProvider(rawProvider);
+    if (profileProviders.has(key)) {
+      continue;
+    }
+    if (credential.type === "api_key") {
+      modes[key] = "api_key";
+    } else if (credential.type === "oauth" || credential.type === "token") {
+      modes[key] = credential.type;
+    }
+  }
+  return modes;
+}
+
+function observedRowMatchesRoute(
+  provider: string,
+  entry: ModelCatalogEntry,
+  route: ProviderModelRouteCandidate,
+): boolean {
+  if (!entry.api) {
+    return true;
+  }
+  if (entry.baseUrl !== undefined) {
+    return modelMatchesProviderModelRoute({
+      provider,
+      api: entry.api,
+      baseUrl: entry.baseUrl,
+      route,
+    });
+  }
+  return entry.api === route.api;
+}
+
+function scoreProspectiveProviderSeed(params: {
+  candidate: PreparedModelCatalogSeedCandidate;
+  provider: string;
+  requestedTargets: readonly CandidateRequestedTarget[];
+  confirmedListings: readonly ConfirmedProviderListing[];
+  facts: PreparedModelRuntimeAgentFacts;
+  metadataSnapshot: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"];
+  preparedRuntimeAuthModes: Readonly<Record<string, "api_key" | "oauth" | "token">>;
+  normalizeProvider: (provider: string) => string;
+  defaultAgentId: string | undefined;
+}): ProspectiveProviderSeedScore {
+  const {
+    candidate,
+    provider,
+    requestedTargets,
+    confirmedListings,
     facts,
+    metadataSnapshot,
+    preparedRuntimeAuthModes,
+    normalizeProvider,
+    defaultAgentId,
+  } = params;
+  const catalog = candidate.inventory.catalog;
+  const hasAcceptedOrigin = (catalog.acceptedDiscoveryOrigins ?? []).some(
+    (origin) => normalizeProvider(origin.provider) === provider,
+  );
+  const rawUsableRows = collectSeedProviderRows(catalog, provider, normalizeProvider);
+  const providerReady = isSeedProviderReady(
+    catalog,
     provider,
     normalizeProvider,
+    rawUsableRows.length > 0,
   );
-  const resolveRoutes =
-    authRequirements.size > 0 && hasUsableRows
-      ? createProviderModelRoutesResolver({
-          provider,
-          config: facts.input.config,
-          env: facts.env,
-          surface: resolveProviderModelPolicySurface(provider, metadataSnapshot),
-        })
-      : undefined;
-  const isRouteAuthCompatible = (entry: ModelCatalogEntry): boolean => {
-    if (!resolveRoutes || !entry.api) {
-      return true;
-    }
-    const resolution = resolveRoutes({
-      modelId: entry.id,
-      observedRoutes: [{ api: entry.api, baseUrl: entry.baseUrl }],
-    });
-    if (!resolution || resolution.kind !== "routes") {
-      return true;
-    }
-    const entryBaseUrl = entry.baseUrl?.replace(/\/+$/, "");
-    const matched = resolution.routes.find(
-      (route) =>
-        route.api === entry.api &&
-        (!entryBaseUrl || !route.baseUrl || route.baseUrl.replace(/\/+$/, "") === entryBaseUrl),
-    );
-    if (!matched?.authRequirement) {
-      return true;
-    }
-    return authRequirements.has(matched.authRequirement);
-  };
-
-  const matchedModelRows =
-    requestedModelIds.length > 0
-      ? usableRows.filter((entry) =>
-          requestedModelIds.some(
-            (modelId) => findModelInCatalog([entry], provider, modelId) !== undefined,
-          ),
+  const usableRows =
+    !providerReady && confirmedListings.length > 0
+      ? rawUsableRows.filter(
+          (entry) =>
+            !isRowConfirmedWithdrawn({
+              entry,
+              candidate,
+              provider,
+              normalizeProvider,
+              confirmedListings,
+            }),
         )
-      : [];
-  const matchesRequestedModel = matchedModelRows.length > 0;
-  const matchesRequestedModelWithCompatibleAuth =
-    matchesRequestedModel && matchedModelRows.some(isRouteAuthCompatible);
-  const hasCompatibleAuthRoute = hasUsableRows && usableRows.some(isRouteAuthCompatible);
-  const routePool = matchesRequestedModel ? matchedModelRows : usableRows;
+      : rawUsableRows;
+  const hasUsableRows = usableRows.length > 0;
+
+  let matchesRequestedModel = false;
+  let canServeRequestedModel = false;
+  const matchedModelRows: ModelCatalogEntry[] = [];
+  if (requestedTargets.length > 0 && hasUsableRows) {
+    const accountOutcomes = createAccountCatalogOutcomes(catalog.providerOutcomes);
+    const authResolver = createModelAuthAvailabilityResolver({
+      cfg: facts.input.config,
+      agentId: facts.input.agentId,
+      agentDir: facts.input.agentDir,
+      workspaceDir: facts.input.workspaceDir,
+      env: facts.env,
+      authStore: facts.authStore,
+      preparedRuntimeAuthStore: facts.authStore,
+      metadataSnapshot,
+      preparedRuntimeAuthModes,
+      accountListsModel: accountOutcomes.accountListsModel,
+    });
+    for (const target of requestedTargets) {
+      const targetRows = usableRows.filter(
+        (entry) => findModelInCatalog([entry], provider, target.modelId) !== undefined,
+      );
+      if (targetRows.length === 0) {
+        continue;
+      }
+      const evaluation = authResolver.evaluateRuntimeModelAuth(provider, {
+        modelId: target.modelId,
+        observedRoutes: listModelCatalogObservedRoutes(targetRows),
+        ...(target.pinnedProfileId
+          ? { pinnedProfileId: target.pinnedProfileId, requiredProfileId: target.pinnedProfileId }
+          : {}),
+      });
+      if (evaluation.routeResolution?.kind === "incompatible") {
+        continue;
+      }
+      matchesRequestedModel = true;
+      matchedModelRows.push(...targetRows);
+      if (
+        evaluation.availability === true &&
+        (!evaluation.selectedRoute ||
+          targetRows.some((entry) =>
+            observedRowMatchesRoute(provider, entry, evaluation.selectedRoute!),
+          ))
+      ) {
+        canServeRequestedModel = true;
+      }
+    }
+  }
+
+  const routePool = matchedModelRows.length > 0 ? matchedModelRows : usableRows;
   const usableRouteCount = new Set(routePool.map(seedCatalogRouteKey)).size;
 
   return {
     usable: hasUsableRows || providerReady || hasAcceptedOrigin,
-    matchesRequestedModelWithCompatibleAuth,
+    canServeRequestedModel,
     matchesRequestedModel,
-    hasCompatibleAuthRoute,
-    hasUsableRows,
     providerReady,
+    hasUsableRows,
     hasAcceptedOrigin,
     usableRouteCount,
     isDefaultAgent: defaultAgentId !== undefined && candidate.agentId === defaultAgentId,
@@ -318,12 +497,10 @@ function compareProspectiveProviderSeeds(
   right: { candidate: PreparedModelCatalogSeedCandidate; score: ProspectiveProviderSeedScore },
 ): number {
   return (
-    Number(right.score.matchesRequestedModelWithCompatibleAuth) -
-      Number(left.score.matchesRequestedModelWithCompatibleAuth) ||
+    Number(right.score.canServeRequestedModel) - Number(left.score.canServeRequestedModel) ||
     Number(right.score.matchesRequestedModel) - Number(left.score.matchesRequestedModel) ||
-    Number(right.score.hasCompatibleAuthRoute) - Number(left.score.hasCompatibleAuthRoute) ||
-    Number(right.score.hasUsableRows) - Number(left.score.hasUsableRows) ||
     Number(right.score.providerReady) - Number(left.score.providerReady) ||
+    Number(right.score.hasUsableRows) - Number(left.score.hasUsableRows) ||
     Number(right.score.hasAcceptedOrigin) - Number(left.score.hasAcceptedOrigin) ||
     right.score.usableRouteCount - left.score.usableRouteCount ||
     Number(right.score.isDefaultAgent) - Number(left.score.isDefaultAgent) ||
@@ -363,10 +540,11 @@ function prepareProspectiveProviderSlice(
 function prepareProspectiveSeededProviderCatalog(params: {
   accessParams: Omit<
     PreparedModelRuntimeCatalogAccessParams,
-    "seedInventory" | "prospectiveSeedCandidates"
+    "seedInventory" | "prospectiveSeedCandidates" | "initialConfiguredCatalog"
   >;
   normalizeProvider: (provider: string) => string;
   eligibleProviders: readonly string[];
+  canRefreshInBackground: (id: string) => boolean;
   prospectiveSeeds: readonly PreparedModelCatalogSeedCandidate[];
   inventoryKey: string;
   attemptKey: string;
@@ -377,6 +555,7 @@ function prepareProspectiveSeededProviderCatalog(params: {
     accessParams,
     normalizeProvider,
     eligibleProviders,
+    canRefreshInBackground,
     prospectiveSeeds,
     inventoryKey,
     attemptKey,
@@ -384,6 +563,7 @@ function prepareProspectiveSeededProviderCatalog(params: {
     pluginFingerprint,
   } = params;
   const facts = accessParams.agentFacts;
+  const metadataSnapshot = accessParams.pluginGeneration.pluginMetadataSnapshot;
   const compatiblePluginSeeds = prospectiveSeeds.filter(
     (candidate) => candidate.inventory.pluginFingerprint === pluginFingerprint,
   );
@@ -401,6 +581,7 @@ function prepareProspectiveSeededProviderCatalog(params: {
         accessParams.pluginGeneration,
         provider,
         normalizeProvider,
+        canRefreshInBackground,
       ),
     ]),
   );
@@ -412,11 +593,12 @@ function prepareProspectiveSeededProviderCatalog(params: {
       defaultAgentId = undefined;
     }
   }
-  const requestedModelsByProvider = resolveCandidateRequestedModelsByProvider(
+  const requestedTargetsByProvider = resolveCandidateRequestedTargets(
     facts,
-    accessParams.pluginGeneration.pluginMetadataSnapshot,
+    metadataSnapshot,
     normalizeProvider,
   );
+  const preparedRuntimeAuthModes = buildPreparedRuntimeFallbackAuthModes(facts, normalizeProvider);
 
   let retainedInventory: PreparedModelCatalogInventory | undefined;
   const retainedOAuthRefreshProviders = new Set<string>();
@@ -435,16 +617,23 @@ function prepareProspectiveSeededProviderCatalog(params: {
     if (matching.length === 0) {
       continue;
     }
-    const requestedModelIds = requestedModelsByProvider.get(provider) ?? [];
+    const confirmedListings = collectConfirmedProviderListings(
+      matching,
+      provider,
+      normalizeProvider,
+    );
+    const requestedTargets = requestedTargetsByProvider.get(provider) ?? [];
     const ranked = matching
       .map((candidate) => ({
         candidate,
         score: scoreProspectiveProviderSeed({
           candidate,
           provider,
-          requestedModelIds,
+          requestedTargets,
+          confirmedListings,
           facts,
-          metadataSnapshot: accessParams.pluginGeneration.pluginMetadataSnapshot,
+          metadataSnapshot,
+          preparedRuntimeAuthModes,
           normalizeProvider,
           defaultAgentId,
         }),
@@ -500,10 +689,11 @@ function prepareProspectiveSeededProviderCatalog(params: {
 export function prepareRetainedProviderCatalog(
   params: Omit<
     PreparedModelRuntimeCatalogAccessParams,
-    "seedInventory" | "prospectiveSeedCandidates"
+    "seedInventory" | "prospectiveSeedCandidates" | "initialConfiguredCatalog"
   >,
   normalizeProvider: (provider: string) => string,
   eligibleProviders: readonly string[],
+  canRefreshInBackground: (id: string) => boolean,
   seed?: PreparedModelCatalogInventory,
   prospectiveSeeds?: readonly PreparedModelCatalogSeedCandidate[],
 ) {
@@ -522,6 +712,7 @@ export function prepareRetainedProviderCatalog(
       accessParams: params,
       normalizeProvider,
       eligibleProviders,
+      canRefreshInBackground,
       prospectiveSeeds,
       inventoryKey,
       attemptKey,
@@ -535,7 +726,13 @@ export function prepareRetainedProviderCatalog(
   const providerSources = new Map(
     [...new Set([...eligibleProviders, ...(inventory?.providers.keys() ?? [])])].map((provider) => [
       provider,
-      preparedProviderCatalogSource(facts, params.pluginGeneration, provider, normalizeProvider),
+      preparedProviderCatalogSource(
+        facts,
+        params.pluginGeneration,
+        provider,
+        normalizeProvider,
+        canRefreshInBackground,
+      ),
     ]),
   );
   const previousAuth = inventory && getPreparedModelFullCatalogAuth(inventory.catalog);

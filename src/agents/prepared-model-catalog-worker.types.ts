@@ -1,8 +1,10 @@
+import type { captureDefaultedModelInputs } from "../config/model-provider-rows.js";
 import type { serializeConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { Model } from "../llm/types.js";
 import type { ActiveRemoteModelCatalog } from "../model-catalog/remote-overlay.js";
 import type { RemoteModelCatalogWorkerTransfer } from "../model-catalog/remote-startup-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import type { PluginSourceAdmissionPublication } from "../plugins/plugin-source-admission.types.js";
 import type {
   ProfileDefaultBinding,
   ProfileDefaultSource,
@@ -26,6 +28,7 @@ export type PreparedModelCatalogWorkerInput = Readonly<{
   remoteCatalog: ActiveRemoteModelCatalog | null;
   input: PreparedModelRuntimeInput & { env: NodeJS.ProcessEnv };
   sourceConfigForSecrets: PreparedModelRuntimeInput["config"];
+  defaultedModelInputs?: ReturnType<typeof captureDefaultedModelInputs>;
   configResolutionFacts: ReturnType<typeof serializeConfigResolutionFacts>;
   sourceConfigResolutionFacts: ReturnType<typeof serializeConfigResolutionFacts>;
   authStore: AuthProfileStore;
@@ -61,6 +64,11 @@ export type PreparedModelCatalogWorkerTask = {
         | "metadataProfileDefaultBindings"
       >;
   request: PreparedModelWorkerRequest;
+};
+
+export type PreparedModelCatalogHostRequest = null | {
+  kind: "source-admission";
+  publication: PluginSourceAdmissionPublication;
 };
 
 export type PreparedModelWorkerCommand =

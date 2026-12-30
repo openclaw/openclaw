@@ -48,6 +48,8 @@ export type GatewayServer = {
 };
 
 export type GatewayServerOptions = {
+  openClawIdAuthority?: import("./openclaw-id/live-authority.js").LiveAuthorityInputs;
+  dangerouslyAllowWorkerMessagesAsUser?: string;
   stateSchemaReader?: ReturnType<
     typeof import("../state/openclaw-agent-schema-inspection-worker.js").prestartGatewayStateSchemaReader
   >;

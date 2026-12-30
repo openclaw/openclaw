@@ -1,4 +1,3 @@
-// Setup migration staging keeps provider writes isolated until verified promotion.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -200,8 +199,6 @@ export async function createSetupMigrationStage(params: {
     const stagedDraft = getStagedConfig();
     const context = { snapshot: {} as never, previousHash: null };
     const result = await mutation.mutate(stagedDraft, context);
-    // Provider mutations may carry state or generate values. Execute them once,
-    // then project the staged result into the publishable config.
     currentStagedConfig = stagedDraft;
     finalConfig = projectConfigToFinal(stagedDraft);
     return {
@@ -293,7 +290,6 @@ export async function createSetupMigrationStage(params: {
       },
     ) {
       await disposeDatabases();
-      // Bootstrap owns this state-local lock tree; it is not provider output and must not be promoted.
       const gatewayLockDir = resolveGatewayLockDir(stagedStateDir);
       await fs.rm(gatewayLockDir, { recursive: true, force: true });
       try {
@@ -310,8 +306,6 @@ export async function createSetupMigrationStage(params: {
         );
       }
       const configTarget = structuredClone(finalConfig);
-      // Shared state is owned by the live runtime. Promote durable import artifacts,
-      // then merge the derived agent registry fact instead of replacing its database.
       const components: PromotionComponent[] = [
         {
           name: "workspace",
@@ -344,8 +338,6 @@ export async function createSetupMigrationStage(params: {
         { finalPath: params.reportDir },
       ]);
       await fs.mkdir(params.reportDir, { recursive: true, mode: 0o700 });
-      // Snapshot every permitted pre-existing empty target before the journal
-      // becomes recoverable, including components promoted later in this loop.
       for (const component of existingComponents) {
         await recordPromotionTargetState(component);
       }
@@ -371,14 +363,11 @@ export async function createSetupMigrationStage(params: {
       try {
         for (const component of journal.components) {
           if (component.targetWasEmptyDirectory) {
-            // The target state was journaled before promotion began. Persist the
-            // current phase before removal so recovery can recreate the directory.
             await writePromotionJournal(journalPath, journal);
             await moveRecordedEmptyTarget(component);
           }
           await fs.mkdir(path.dirname(component.finalPath), { recursive: true, mode: 0o700 });
           if (component.name === "agent") {
-            // Capture fresh shared history before the imported agent becomes a live store.
             openOpenClawStateDatabase({
               env: finalEnv,
               initializationAgentPaths: [path.join(finalAgentDir, "openclaw-agent.sqlite")],

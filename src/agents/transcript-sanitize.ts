@@ -1,4 +1,5 @@
 import { isOpenAIResponsesApi } from "@openclaw/ai/internal/openai-responses-payload-policy";
+import { sanitizeAnthropicSearchReplay } from "@openclaw/ai/internal/shared";
 import {
   sanitizeInlineImageBase64,
   sanitizeInlineImageDataUrlForStorage,
@@ -250,7 +251,7 @@ function sanitizeOpenAIReasoningReplayMetadata(
   };
 }
 
-export function sanitizeOpenAIReasoningSignature(
+function sanitizeOpenAIReasoningSignature(
   value: string,
   route: TranscriptAssistantRoute | undefined,
 ): string | undefined {
@@ -385,7 +386,9 @@ function sanitizeTranscriptStructuredValue(
   let next: Record<string, unknown> | null = source !== value ? source : null;
   for (const [key, item] of Object.entries(source)) {
     if (location === "root" && source.role === "assistant" && key === "providerReplay") {
-      const sanitizedReplay = sanitizeItemRecoveryReplayState(item, currentAssistantRoute);
+      const sanitizedReplay =
+        sanitizeAnthropicSearchReplay(item, currentAssistantRoute) ??
+        sanitizeItemRecoveryReplayState(item, currentAssistantRoute);
       if (sanitizedReplay !== undefined) {
         if (sanitizedReplay !== item) {
           next ??= cloneTranscriptEnvelope(source);

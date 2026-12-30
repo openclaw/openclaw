@@ -64,8 +64,6 @@ export function buildChannelAccountBindings(cfg: OpenClawConfig) {
     if (!resolved) {
       continue;
     }
-    // Map shape is channel -> agent -> accounts so callers can answer both
-    // "what accounts exist here" and "which accounts are bound to this agent".
     const byAgent = map.get(resolved.channelId) ?? new Map<string, string[]>();
     const list = byAgent.get(resolved.agentId) ?? [];
     if (!list.includes(resolved.accountId)) {

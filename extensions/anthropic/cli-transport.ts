@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { CliBackendWorktreeRefusalError } from "openclaw/plugin-sdk/cli-backend";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
@@ -8,20 +9,31 @@ import {
   type ClaudeCliSecretInput,
 } from "./cli-process.js";
 
-const MAX_LINE_CHARS = 8 * 1024 * 1024;
+const MAX_LINE_CHARS = 72 * 1024 * 1024;
 const CLOSE_GRACE_MS = 500;
+const DISCOVERY_EXIT_GRACE_MS = 8_000;
 const KILL_GRACE_MS = 1_000;
 const REPLY_USAGE_GRACE_MS = 2_000;
 
 export type ClaudeCliTransport = {
   close(): void;
+  finishDiscovery(): Promise<void> | undefined;
   drainReplyUsage(emit: (frame: Record<string, unknown>) => Promise<void>): Promise<unknown>;
   waitForExit(): Promise<void>;
   send(message: Record<string, unknown>): Promise<void>;
   initialize(): Promise<Record<string, unknown>>;
 };
 
-export async function createClaudeCliTransport(params: {
+export async function createClaudeCliTransport({
+  context: launchContext,
+  args,
+  secretInput,
+  currentContext,
+  initialize,
+  onMessage,
+  onRequest,
+  onError,
+}: {
   context: ClaudeCliProcessContext;
   args: string[];
   initialize: Record<string, unknown>;
@@ -31,17 +43,17 @@ export async function createClaudeCliTransport(params: {
   onRequest: (request: Record<string, unknown>, signal: AbortSignal) => Promise<() => unknown>;
   onError: (error: unknown) => void;
 }): Promise<ClaudeCliTransport> {
-  const owner = createClaudeCliProcessOwner(params.currentContext, params.secretInput);
+  const owner = createClaudeCliProcessOwner(currentContext, secretInput);
   let child: Awaited<ReturnType<typeof owner.spawn>>;
   try {
-    const env = { ...params.context.env };
+    const env = { ...launchContext.env };
     delete env.NODE_OPTIONS;
     delete env.DEBUG;
     child = await owner.spawn({
-      ...params.context,
-      args: params.args,
+      ...launchContext,
+      args,
       env,
-      signal: params.context.abortSignal,
+      signal: launchContext.abortSignal,
     });
   } catch (error) {
     owner[Symbol.dispose]();
@@ -119,7 +131,7 @@ export async function createClaudeCliTransport(params: {
     if (process.platform === "win32" || !isRecord(error) || error.code !== "EPIPE") {
       return undefined;
     }
-    const context = params.currentContext();
+    const context = currentContext();
     inputFailure ??= Promise.resolve()
       .then(async () => {
         beginShutdown();
@@ -142,7 +154,7 @@ export async function createClaudeCliTransport(params: {
     const diagnostic = await (inputFailure ?? owner.withDiagnostics(error));
     if (!closed) {
       rejectReady(diagnostic);
-      params.onError(diagnostic);
+      onError(diagnostic);
       close();
     }
   };
@@ -200,23 +212,31 @@ export async function createClaudeCliTransport(params: {
     const controller = new AbortController();
     requests.set(id, controller);
     try {
-      let response: () => Record<string, unknown>;
+      let response: Record<string, unknown>;
       try {
-        const reply = await params.onRequest(request, controller.signal);
-        response = () => ({
+        const reply = await onRequest(request, controller.signal);
+        response = {
           subtype: "success",
           request_id: id,
           response: reply(),
-        });
-      } catch {
-        response = () => ({
+        };
+      } catch (error) {
+        response = {
           subtype: "error",
           request_id: id,
-          error: "OpenClaw could not handle this Claude control request.",
-        });
+          error:
+            request.subtype === "hook_callback" &&
+            (request.callback_id === "WorktreeCreate" || request.callback_id === "WorktreeRemove")
+              ? controller.signal.aborted
+                ? new CliBackendWorktreeRefusalError("inactive-run").message
+                : error instanceof CliBackendWorktreeRefusalError
+                  ? error.message
+                  : "OpenClaw could not complete this native worktree request. Use OpenClaw’s managed worktree action to inspect the retained worktree."
+              : "OpenClaw could not handle this Claude control request.",
+        };
       }
       if (!closed && !afterReply) {
-        await send({ type: "control_response", response: response() });
+        await send({ type: "control_response", response });
       }
     } finally {
       if (requests.get(id) === controller) {
@@ -260,7 +280,7 @@ export async function createClaudeCliTransport(params: {
         requests.get(message.request_id)?.abort();
       }
     } else if (message.type !== "keep_alive") {
-      await params.onMessage(message);
+      await onMessage(message);
     }
   };
   const read = async () => {
@@ -300,6 +320,13 @@ export async function createClaudeCliTransport(params: {
   void reading.catch(fail);
   return {
     close,
+    finishDiscovery() {
+      if (child.jobKillOnClose && !closed && !hasExited) {
+        child.stdin?.end();
+        return raceWithTimeout(exited, DISCOVERY_EXIT_GRACE_MS, () => undefined);
+      }
+      return undefined;
+    },
     async drainReplyUsage(emit) {
       const result = createDeferred<unknown>();
       afterReply = async (frame) => {
@@ -321,7 +348,12 @@ export async function createClaudeCliTransport(params: {
               ? event.message
               : undefined;
         if (isRecord(message)) {
-          const header = { id: message.id, model: message.model, usage: message.usage };
+          const header = {
+            id: message.id,
+            model: message.model,
+            usage: message.usage,
+            ...(message.stop_reason === null ? { stop_reason: null } : {}),
+          };
           await emit(
             event
               ? { type: "stream_event", event: { type: "message_start", message: header } }
@@ -343,7 +375,7 @@ export async function createClaudeCliTransport(params: {
           Promise.race([result.promise, reading]),
           REPLY_USAGE_GRACE_MS,
           () => undefined,
-          { signal: params.currentContext()?.abortSignal },
+          { signal: currentContext()?.abortSignal },
         );
       } finally {
         close();
@@ -371,7 +403,7 @@ export async function createClaudeCliTransport(params: {
       await send({
         type: "control_request",
         request_id: initializeId,
-        request: { subtype: "initialize", ...params.initialize },
+        request: { subtype: "initialize", ...initialize },
       });
       return await ready;
     },

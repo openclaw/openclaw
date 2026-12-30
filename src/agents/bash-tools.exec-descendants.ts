@@ -30,12 +30,14 @@ export async function settleHostExecDescendants(
   managedRun: ManagedRun,
   outcome: ExecProcessOutcome,
   warnings: string[],
+  revokeEgress?: () => void,
 ): Promise<ExecProcessOutcome> {
   const handsOff =
     managedRun.releasesOnRootExit === true &&
     !session.requestCancelled &&
     (outcome.exitReason === "exit" || outcome.exitReason === "signal");
   if (!handsOff) {
+    revokeEgress?.();
     managedRun.cancel();
   }
   let finalOutcome = outcome;
@@ -43,6 +45,7 @@ export async function settleHostExecDescendants(
   try {
     extinction = await managedRun.waitForExtinction?.();
   } catch (error) {
+    revokeEgress?.();
     if (outcome.status !== "completed" || session.requestCancelled) {
       throw error;
     }
@@ -55,10 +58,12 @@ export async function settleHostExecDescendants(
   }
   session.cleanupUncertain ||= extinction?.status === "uncertain";
   if (extinction?.status === "released" && extinction.survivors.length > 0) {
-    const lines = adoptExecSurvivors(session, extinction.survivors);
+    const lines = adoptExecSurvivors(session, extinction.survivors, revokeEgress);
     if (lines.length > 0) {
       finalOutcome = withNote(session, finalOutcome, warnings, lines.join("\n"));
     }
+  } else {
+    revokeEgress?.();
   }
   if (session.requestCancelled && session.cleanupUncertain) {
     throw new Error("Command descendant cleanup could not be confirmed");

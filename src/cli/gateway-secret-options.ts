@@ -17,7 +17,7 @@ function resolveGatewaySecretOption(
 
 function warnGatewaySecretCliFlag(flag: "--token" | "--password"): void {
   defaultRuntime.error(
-    `Warning: ${flag} can be exposed via process listings. Prefer ${flag}-file or environment variables.`,
+    `Warning: process listings can expose the value of ${flag}. Prefer ${flag}-file or environment variables.`,
   );
 }
 

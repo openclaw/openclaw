@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { createWriteStream } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { finished } from "node:stream/promises";
+import { parseIngestOptions } from "./ingest-options.mjs";
 
 async function run(argv) {
   if (argv.includes("--help") || argv.includes("-h")) {
@@ -13,20 +14,7 @@ async function run(argv) {
     );
     return;
   }
-  const options = new Map();
-  for (let index = 0; index < argv.length; index += 2) {
-    if (!argv[index]?.startsWith("--") || argv[index + 1] === undefined) {
-      throw new Error("Arguments must be --name value pairs");
-    }
-    options.set(argv[index].slice(2), argv[index + 1]);
-  }
-  const need = (name) => {
-    const value = options.get(name);
-    if (!value) {
-      throw new Error("--" + name + " is required");
-    }
-    return value;
-  };
+  const { options, need } = parseIngestOptions(argv);
   const timestamp = (value, name) => {
     if (!/(?:Z|[+-]\d\d:\d\d)$/.test(value) || !Number.isFinite(Date.parse(value))) {
       throw new Error("--" + name + " must be RFC3339 with an explicit offset");

@@ -42,7 +42,6 @@ export function isStandaloneActivity(card: ToolCard): boolean {
   );
 }
 
-/** A command started: it reported an exit code, or its code reached bridge dispatch. */
 export function isExecutedCommandCard(card: ToolCard): boolean {
   if (card.exitCode !== undefined) {
     return true;
@@ -57,10 +56,6 @@ export function isExecutedCommandCard(card: ToolCard): boolean {
   );
 }
 
-/**
- * A code-mode exec or a tool search dispatch only carries recorded child calls;
- * its children are the operations, and the carrier stays inspector evidence.
- */
 export function isInvocationContainer(group: ToolCallGroup<ToolCard>): boolean {
   const call = unwrapToolCallForDisplay(group.card);
   const args = asNullableRecord(call.args);
@@ -91,7 +86,6 @@ function retainsOwnOutcome(card: ToolCard, activity: AgentActivityItem | undefin
   );
 }
 
-/** Presentation follows recorded children; execution containers remain inspector evidence. */
 export function projectActivityOperations(
   roots: readonly ToolCallGroup<ToolCard>[],
   prepared: ReadonlyMap<ToolCard, AgentActivityItem>,
@@ -149,8 +143,6 @@ export function projectActivityOperations(
     ) {
       const children = descendantCards(group);
       if (!children.some((card) => retainsOwnOutcome(card, prepared.get(card)))) {
-        // Routine work stays hidden even after its wrapper is retired. Include every
-        // card so the ordinary message renderer cannot restore the subtree.
         hidden.add(group.card);
         for (const card of children) {
           hidden.add(card);

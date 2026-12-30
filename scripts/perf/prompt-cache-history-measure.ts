@@ -1,8 +1,3 @@
-// Run on a benchmark host with --expose-gc and --import ./scripts/tsx.mjs.
-// Compare separate processes, alternating --owner base/head, for each mode/content pair.
-// Mutable append envelopes: --mode append --content blocks --count 1000 --passes 2000
-// Use --measure cpu separately from --measure allocation --output profile.json.
-// Allocation covers cold preparation plus warm/append reads; keep counts identical.
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -38,7 +33,6 @@ assert.ok(Number.isSafeInteger(count) && count > 0);
 assert.ok(Number.isSafeInteger(passes) && passes > 0);
 assert.ok(global.gc, "Pass --expose-gc");
 
-// Keep counting instrumentation out of CPU, GC, and retained-memory measurements.
 const originalHash = crypto.hash;
 let hashes = 0;
 let bytes = 0;
@@ -110,7 +104,6 @@ function observe(messages: Message[], previous: Fingerprint[] = []): Fingerprint
   return messages.map((message, index) => fingerprintMessage(message, previous[index]));
 }
 async function collect() {
-  // WeakRef targets stay alive until the end of the current job.
   await setImmediate();
   global.gc!();
   await setImmediate();
@@ -178,7 +171,6 @@ if (["cpu", "counts", "allocation"].includes(values.measure)) {
     let finished = 0;
     const observer = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
-        // Forced collections before this loop may be delivered after registration.
         if (entry.startTime < started || entry.startTime >= finished) {
           continue;
         }
@@ -192,7 +184,6 @@ if (["cpu", "counts", "allocation"].includes(values.measure)) {
     for (let pass = 0; pass < passes; pass++) {
       const next = observe(workloads?.[pass] ?? messages, history);
       assert.ok(history.every((fingerprint, index) => fingerprint === next[index]));
-      // Each appended pass includes one previously unobserved message.
       if (phase === "warm") {
         history = next;
       }

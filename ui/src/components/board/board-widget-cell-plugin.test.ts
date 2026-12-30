@@ -48,9 +48,6 @@ function trackNativeWidgetResources() {
 
 afterEach(cleanupCells);
 
-// The session progress element arrives via a lazy chunk; a cold transform can
-// exceed vi.waitFor's 1s default on loaded machines, so these waits get a
-// real budget instead of flaking.
 const CHUNK_LOAD_WAIT = { timeout: 10_000 };
 type Cell = ReturnType<typeof mountCell>;
 const progressError = (cell: Cell) => cell.querySelector('[data-test-id="session-progress-error"]');
@@ -685,7 +682,6 @@ describe("plugin board widget cells", () => {
       CHUNK_LOAD_WAIT,
     );
     expect(element?.querySelector(".session-progress-card__step--paused")).toBeNull();
-    // Liveness must not depend on dashboard gallery membership.
     expect(request).toHaveBeenCalledWith("sessions.describe", {
       key: boardlessTargetKey,
       agentId: "main",

@@ -23,22 +23,28 @@ import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
 type ReadOnlyCredentialAvailability = boolean | undefined;
 
 export function resolveAuthStoreReadOnlyValidUntil(store: AuthProfileStore, now: number): number {
-  return Math.min(
-    ...[
-      ...Object.values(store.profiles).map((profile) =>
-        profile.type === "token"
-          ? profile.expires
-          : profile.type === "oauth"
-            ? profile.refreshExpiresAt
-            : undefined,
-      ),
-      ...Object.values(store.usageStats ?? {}).flatMap((stats) => [
-        stats.blockedUntil,
-        stats.cooldownUntil,
-        stats.disabledUntil,
-      ]),
-    ].filter((deadline): deadline is number => deadline !== undefined && deadline > now),
-  );
+  let validUntil = Infinity;
+  const consider = (deadline?: number) => {
+    if (deadline !== undefined && deadline > now && deadline < validUntil) {
+      validUntil = deadline;
+    }
+  };
+  for (const profile of Object.values(store.profiles)) {
+    if (profile.type === "token") {
+      consider(profile.expires);
+    } else if (profile.type === "oauth") {
+      consider(profile.refreshExpiresAt);
+    }
+  }
+  for (const stats of Object.values(store.usageStats ?? {})) {
+    consider(stats.blockedUntil);
+    consider(stats.cooldownUntil);
+    consider(stats.disabledUntil);
+    for (const limit of stats.otherModelCooldowns ?? []) {
+      consider(limit.at);
+    }
+  }
+  return validUntil;
 }
 
 export function hasMalformedSecretInputSyntax(value: unknown): boolean {

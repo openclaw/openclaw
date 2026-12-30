@@ -235,7 +235,9 @@ export type MemoryPluginRuntime = {
     trustedAgentScope?: boolean;
     conversationRecall?: ConversationRecallContext;
   }): Promise<MemorySearchResult[]>;
+  /** @deprecated Unused: OpenClaw no longer classifies workspace memory files. */
   supportsWorkspaceMemoryReadSources?: true;
+  /** @deprecated Unused: OpenClaw no longer classifies workspace memory files. */
   classifyWorkspaceMemoryPaths?(params: {
     cfg: OpenClawConfig;
     agentId: string;
@@ -278,6 +280,7 @@ export type MemoryPluginPublicArtifactsProvider = {
 
 export type MemoryPluginCapability = {
   promptBuilder?: MemoryPromptSectionBuilder;
+  workspacePromptBuilder?: MemoryPromptSectionBuilder;
   flushPlanResolver?: MemoryFlushPlanResolver;
   providerFlushPlanResolver?: MemoryProviderFlushPlanResolver;
   runtime?: MemoryPluginRuntime;

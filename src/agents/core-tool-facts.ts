@@ -159,8 +159,8 @@ export const CORE_TOOL_DEFINITIONS = [
       { executionLocation: "gateway", factoryFamily: undefined, pluginBuilt: true },
     ],
     ["skill_library", { executionLocation: "gateway", runGranted: true }],
-    ["skills_search", { factoryFamily: undefined, replay: "blind" }],
-    ["skills_read", { factoryFamily: undefined, replay: "blind" }],
+    ["skills_search", { replay: "blind" }],
+    ["skills_read", { replay: "blind" }],
   ]),
   ...coreTools("media", { profiles: ["coding"], includeInOpenClawGroup: true }, [
     ["view_image", { replay: "both" }],
@@ -190,6 +190,13 @@ const RUNTIME_ONLY_TOOL_FACTS = new Map<string, CoreToolFacts>([
 
 export function resolveCoreToolFacts(toolId: string): Readonly<CoreToolFacts> | undefined {
   return CORE_TOOL_BY_ID.get(toolId) ?? RUNTIME_ONLY_TOOL_FACTS.get(toolId);
+}
+
+/** Core tools without side effects: the ones whose calls are safe to replay. */
+export function listReadOnlyCoreToolIds(): string[] {
+  return [...CORE_TOOL_BY_ID, ...RUNTIME_ONLY_TOOL_FACTS]
+    .filter(([, facts]) => facts.replay !== undefined)
+    .map(([id]) => id);
 }
 
 export type OpenClawCodingToolConstructionPlan = {

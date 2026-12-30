@@ -8,7 +8,7 @@ import {
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { rollbackChatGptImportRun } from "./chatgpt-import.js";
+import { importChatGptConversations, rollbackChatGptImportRun } from "./chatgpt-import.js";
 import { configureMemoryWikiCompiledCacheStore } from "./compiled-cache.js";
 import { deferred } from "./deferred.test-helpers.js";
 import type { RootMoveHooks } from "./guarded-root.test-support.js";
@@ -20,7 +20,11 @@ import {
 } from "./import-runs-state.js";
 import { WIKI_RELATED_END_MARKER, WIKI_RELATED_START_MARKER } from "./markdown.js";
 import { withMemoryWikiVaultMutation } from "./mutation-coordinator.js";
-import { createMemoryWikiTestHarness, observeKeyedQueueEnqueue } from "./test-helpers.js";
+import {
+  createChatGptConversation,
+  createMemoryWikiTestHarness,
+  observeKeyedQueueEnqueue,
+} from "./test-helpers.js";
 
 const compileControl = vi.hoisted(() => ({ calls: 0 }));
 
@@ -175,6 +179,25 @@ afterEach(() => {
   configureMemoryWikiImportRunStateStore(undefined);
   resetPluginStateStoreForTests();
   vi.restoreAllMocks();
+});
+
+it("accepts one leading UTF-8 BOM and preserves embedded message text", async () => {
+  const { config, write, read } = await createVault({ initialize: true });
+  const text = "before\uFEFFafter";
+  const json = JSON.stringify([createChatGptConversation(text, "OK")]);
+  const exportPath = await write("conversations.json", `\uFEFF${json}`);
+  const result = await importChatGptConversations({ config, exportPath });
+  expect(await read(result.pagePaths[0]!)).toContain(text);
+});
+
+it.each([
+  [Buffer.from([0xff]), "must be valid UTF-8"],
+  ["\uFEFF[", "not valid JSON"],
+  ["\uFEFF\uFEFF[]", "not valid JSON"],
+] as const)("rejects invalid ChatGPT export %j", async (content, error) => {
+  const { config, write } = await createVault({ initialize: true });
+  const exportPath = await write("conversations.json", content);
+  await expect(importChatGptConversations({ config, exportPath })).rejects.toThrow(error);
 });
 
 describe("ChatGPT import rollback recovery", () => {

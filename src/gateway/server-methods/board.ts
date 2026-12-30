@@ -120,15 +120,16 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
         widget.viewTicket = ticket;
         widget.viewTicketTtlMs = BOARD_VIEW_TICKET_TTL_MS;
         widget.viewGeneration = viewMetadata.viewGeneration;
-        if (sandboxPort !== undefined) {
-          Object.assign(
-            widget,
-            resolveSandboxView(
-              buildBoardWidgetSandboxPath(viewMetadata),
-              client,
-              context.getRuntimeConfig?.().mcp?.apps?.sandboxOrigin,
-            ),
-          );
+        const view =
+          sandboxPort === undefined
+            ? undefined
+            : resolveSandboxView(
+                buildBoardWidgetSandboxPath(viewMetadata),
+                client,
+                context.getRuntimeConfig?.().mcp?.apps?.sandboxOrigin,
+              );
+        if (view) {
+          Object.assign(widget, view);
           widget.sandboxPort = sandboxPort;
         }
       }

@@ -15,6 +15,7 @@ import {
   requireString,
   waitForRequests,
 } from "./chat-flow.test-support.ts";
+import { questionRecord, showQuestion } from "./question-flow.test-support.ts";
 import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
@@ -55,7 +56,6 @@ suite.define(() => {
     await expectUnsent("日本語");
     await composer.dispatchEvent("keyup", { key: "Enter" });
 
-    // Software keyboards can commit text through input events without keydown.
     await composer.evaluate((textarea: HTMLTextAreaElement) => {
       textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
       textarea.dispatchEvent(
@@ -81,7 +81,6 @@ suite.define(() => {
     expect(await composer.inputValue()).toContain("\n");
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
-    // Firefox fill() emits compositionend; type deliberate sends through keyboard events.
     await composer.fill("");
     await composer.pressSequentially("default enter send");
     await composer.press("Enter");
@@ -269,7 +268,6 @@ suite.define(() => {
         }),
       );
     }, composingDraft);
-    // Stop becoming a follow-up action proves the composing input rerendered the pane.
     await primary.waitFor({ state: "visible" });
     expect(await primary.isEnabled()).toBe(true);
     await stop.waitFor({ state: "detached" });
@@ -310,7 +308,6 @@ suite.define(() => {
     const stop = button("Stop");
     await stop.waitFor({ state: "visible" });
 
-    // An open menu owns Escape; closing it leaves the run alone.
     await pane
       .locator('.chat-bubble[data-entry-id="escape-outside-source"]')
       .click({ button: "right" });
@@ -324,7 +321,6 @@ suite.define(() => {
     await expectRequestCountStable(gateway, "sessions.abort", 0);
     expect(await stop.isVisible()).toBe(true);
 
-    // Focus in the transcript, or on the page after a reload, still stops the run.
     await pane.locator(".chat-thread").focus();
     await page.keyboard.press("Escape");
     const abort = await gateway.waitForRequest("sessions.abort");
@@ -349,7 +345,7 @@ suite.define(() => {
   });
 
   it.each(["queue", "steer", "collect"] as const)(
-    "explains and submits the opposite of %s with modified Enter",
+    "submits the opposite of %s with modified Enter and sends past an open question",
     async (followUpMode) => {
       const inheritsQueueMode = followUpMode === "collect";
       const runtimeConfig = { messages: { queue: { mode: followUpMode } } };
@@ -427,6 +423,52 @@ suite.define(() => {
         });
         expect(steerParams).not.toHaveProperty("expectedRunId");
         expect(steerParams).not.toHaveProperty("expectedLeafEntryId");
+
+        if (followUpMode === "queue") {
+          const requests = [
+            {
+              ...questionRecord("child-question", { question: "Which child target?" }),
+              sessionKey: "agent:main:subagent:child",
+              requesterSessionKey: defaultSessionKey,
+              runId: "child-run",
+            },
+            {
+              ...questionRecord("app-question", { question: "Which app target?" }),
+              sessionKey: defaultSessionKey,
+            },
+            {
+              ...questionRecord("side-question", { question: "Which side target?" }),
+              sessionKey: defaultSessionKey,
+              runId: "side-run",
+            },
+          ];
+          for (const request of requests) {
+            const message = `wait behind ${request.id}`;
+            await showQuestion(page, gateway, request);
+            await composer.fill(message);
+            await composer.press("Enter");
+            await page.locator(".chat-queue__item", { hasText: message }).waitFor();
+            await expectRequestCountStable(gateway, "chat.send", 2);
+            await gateway.emitGatewayEvent("question.resolved", {
+              id: request.id,
+              status: "cancelled",
+            });
+          }
+        }
+
+        const request = {
+          ...questionRecord("open-question", { multiSelect: true }),
+          sessionKey: defaultSessionKey,
+          runId,
+        };
+        await showQuestion(page, gateway, request);
+        for (const [index, key] of ["Enter", "Control+Enter"].entries()) {
+          const message = `past the question with ${key}`;
+          await composer.fill(message);
+          await composer.press(key);
+          const pastSends = await waitForRequests(gateway, "chat.send", index + 3);
+          expect(pastSends[index + 2]?.params).toMatchObject({ message, queueMode: "steer" });
+        }
       }
     },
   );

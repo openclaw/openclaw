@@ -1,6 +1,5 @@
 import path from "node:path";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { err as resultError, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { validRange, valid } from "semver";
@@ -13,14 +12,15 @@ import {
   resolveBunRuntimeInfo,
   resolveNodeRuntimeInfo,
 } from "../../daemon/runtime-paths.js";
+import { readDaemonRuntimePin } from "../../daemon/runtime-pin-state.js";
 import { isContainerEnvironment } from "../../infra/container-environment.js";
 import { resolveExecutableFromPathEnv } from "../../infra/executable-path.js";
-import { tryReadJson } from "../../infra/json-files.js";
 import { capturePackageActivationRuntime } from "../../infra/package-update-activation-paths.js";
 import type { PackageActivationRuntime } from "../../infra/package-update-activation-runtime.types.js";
 import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { nodeVersionSatisfiesEngine } from "../../infra/runtime-guard.js";
 import type { UpdateChannel } from "../../infra/update-channels.js";
+import { readInstalledPackageTarget } from "../../infra/update-check-package-target.js";
 import {
   createUpdatePreflightDiagnostics,
   type UpdateFailureFact,
@@ -33,6 +33,7 @@ import {
   type UpdateRecoveryStep,
 } from "../../shared/update-outcome.js";
 import { resolveNodeVersionManager } from "../../shared/version-manager-path.js";
+import { activeManagedNodePatch } from "../../update/managed-node.js";
 import { formatCliCommand } from "../command-format.js";
 import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import { resolveNodeRunner } from "./shared.js";
@@ -89,21 +90,12 @@ export async function resolvePackageRuntimePreflight(params: {
     });
     let target = params.target;
     if (!target && params.installedRoot) {
-      const manifest = asNullableRecord(
-        await tryReadJson<unknown>(path.join(params.installedRoot, "package.json"), {
-          maxBytes: 1024 * 1024,
-        }),
-      );
-      const version = normalizeOptionalString(manifest?.version);
-      if (!version) {
+      target = await readInstalledPackageTarget(params.installedRoot, { maxBytes: 1024 * 1024 });
+      if (!target) {
         return resultError(
           "Cannot inspect the installed OpenClaw runtime requirement; repair its package.json before retrying openclaw update.",
         );
       }
-      target = {
-        version,
-        nodeEngine: normalizeOptionalString(asNullableRecord(manifest?.engines)?.node) ?? null,
-      };
     }
     if (!target) {
       return ok(unchanged());
@@ -178,12 +170,48 @@ export async function resolvePackageRuntimePreflight(params: {
             targetVersion,
           })
         : resultError(coerceErrorMessage(captureError));
-    if (satisfies === true) {
-      return params.engineOnly ? ok(unchanged()) : runtimeResult(activationRuntime);
-    }
-    const canRefreshCurrentService =
-      params.service?.running && verdict?.kind === "owned" && verdict.refreshDefinition;
     const canRefreshService = verdict?.kind === "owned" && verdict.refreshDefinition;
+    const canRefreshCurrentService = params.service?.running && canRefreshService;
+    if (satisfies === true) {
+      if (params.engineOnly) {
+        return ok(unchanged());
+      }
+      const service = params.service;
+      if (
+        !nodeSecurityWarning ||
+        !params.shouldRestart ||
+        !canRefreshService ||
+        !service?.serviceEnv ||
+        service.serviceMutationAllowed === false ||
+        !nodeRunner ||
+        nodeRunner !== service.serviceNodeRunner ||
+        params.fallbackNodeRunner !== process.execPath ||
+        nodeVersionSatisfiesEngine(process.versions.node, target.nodeEngine) !== true
+      ) {
+        return runtimeResult(activationRuntime);
+      }
+      const patch = await activeManagedNodePatch(nodeRunner, service.serviceEnv);
+      if (!patch) {
+        return runtimeResult(activationRuntime);
+      }
+      try {
+        if (readDaemonRuntimePin({ kind: "gateway", env: service.serviceEnv }, null).stored) {
+          return runtimeResult(activationRuntime);
+        }
+        const candidate = captureRuntime(patch);
+        const check = await resolvePackageRuntimeForPreflight({
+          nodeRunner: patch,
+          timeoutMs: params.timeoutMs,
+        });
+        if (!candidate || check.failure || check.version !== process.versions.node) {
+          return runtimeResult(activationRuntime);
+        }
+        nodeSecurityWarning = null;
+        return runtimeResult(candidate, patch, nodeRunner);
+      } catch {
+        return runtimeResult(activationRuntime);
+      }
+    }
     const fallbackNodeRunner =
       params.fallbackNodeRunner ??
       (params.shouldRestart &&

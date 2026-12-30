@@ -5,11 +5,7 @@ import type {
   ArtifactsDownloadResult,
   ArtifactsListResult,
 } from "../../packages/gateway-protocol/src/schema/artifacts.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import {
   loadSessionEntry,
   persistSessionTranscriptTurn,
@@ -82,8 +78,7 @@ it("rechecks artifact membership and retains admitted GitHub receipt reads", asy
       const allowed = await bytes();
       expect(allowed.status).toBe(200);
       expect(await allowed.text()).toBe(marker);
-      const entered = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const readArtifacts = transcript.readSessionArtifacts;
       let armed = true;
       using _ = vi
@@ -92,24 +87,16 @@ it("rechecks artifact membership and retains admitted GitHub receipt reads", asy
           const result = await readArtifacts(target, query);
           if (armed && target.sessionKey === key && query.kind === "download-response") {
             armed = false;
-            entered.resolve();
-            await release.promise;
+            await gate.hold();
           }
           return result;
         });
       const pending = bytes();
       void pending.catch(() => {});
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            pending,
-            "Artifact response skipped its real read",
-          ),
-          signal,
-        );
+        await gate.waitForEntry(pending, "Artifact response skipped its real read", signal);
         await membership("remove");
-        release.resolve();
+        gate.release();
         const withheld = await pending;
         expect(withheld.status).toBe(404);
         expect(await withheld.text()).not.toContain(marker);
@@ -118,7 +105,7 @@ it("rechecks artifact membership and retains admitted GitHub receipt reads", asy
         expect(await replay.text()).not.toContain(marker);
         await expect(download()).rejects.toThrow();
       } finally {
-        release.resolve();
+        gate.release();
         await Promise.allSettled([pending]);
       }
     } finally {
@@ -162,12 +149,10 @@ it("rechecks artifact membership and retains admitted GitHub receipt reads", asy
     const pendingStatus = status();
     void pendingStatus.catch(() => {});
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          held.ready,
-          pendingStatus,
-          "GitHub status skipped the receipt read",
-        ),
+      await waitForGate(
+        held.ready,
+        pendingStatus,
+        "GitHub status skipped the receipt read",
         signal,
       );
       await membership("remove");

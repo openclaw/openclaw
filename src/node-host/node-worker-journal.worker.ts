@@ -29,6 +29,17 @@ function mergeTargetTrust(
   current: SavedNodeHostOpenClawIdTarget,
   candidate: SavedNodeHostOpenClawIdTarget,
 ): SavedNodeHostOpenClawIdTarget {
+  if (current.v === 2 || candidate.v === 2) {
+    if (
+      current.v !== 2 ||
+      candidate.v !== 2 ||
+      (current.route.revision === candidate.route.revision &&
+        current.route.routeDigest !== candidate.route.routeDigest)
+    ) {
+      throw new Error("OpenClaw ID has conflicting node routes");
+    }
+    return current.route.revision > candidate.route.revision ? current : candidate;
+  }
   if (
     current.pin.binding_seq === candidate.pin.binding_seq &&
     canonicalize(current.evidence.binding.body) !== canonicalize(candidate.evidence.binding.body)
@@ -141,15 +152,20 @@ function refreshNodeHostOpenClawIdTargetInWorker(
           const target = mergeTargetTrust(current, input.target);
           result.target = target;
           result.superseded =
-            target.pin.binding_seq > input.target.pin.binding_seq ||
-            Boolean(
-              target.freshness?.snapshot &&
-              (!input.target.freshness?.snapshot ||
-                (input.target.freshness.snapshot.k_gw === target.freshness.snapshot.k_gw &&
-                  isOlderSnapshot(input.target.freshness.snapshot, target.freshness.snapshot)) ||
-                input.target.freshness.snapshot.binding_seq <
-                  target.freshness.snapshot.binding_seq),
-            );
+            target.v === 2 || input.target.v === 2
+              ? target !== input.target
+              : target.pin.binding_seq > input.target.pin.binding_seq ||
+                Boolean(
+                  target.freshness?.snapshot &&
+                  (!input.target.freshness?.snapshot ||
+                    (input.target.freshness.snapshot.k_gw === target.freshness.snapshot.k_gw &&
+                      isOlderSnapshot(
+                        input.target.freshness.snapshot,
+                        target.freshness.snapshot,
+                      )) ||
+                    input.target.freshness.snapshot.binding_seq <
+                      target.freshness.snapshot.binding_seq),
+                );
           return {
             ...existing,
             gateway: { kind: "openclaw-id", openclawId: target },

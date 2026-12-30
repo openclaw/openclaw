@@ -22,6 +22,7 @@ import {
   resolveDiscordMemberAccessState,
 } from "./allow-list.js";
 import { formatDiscordUserTag } from "./format.js";
+import { applyDiscordHistoryEdit } from "./history-edits.js";
 import { discordEventQueueLog, runDiscordListenerWithSlowLog } from "./listeners.queue.js";
 import type { DiscordLivePolicyReader } from "./live-policy.js";
 import { clearPresences, setPresence } from "./presence-cache.js";
@@ -82,6 +83,14 @@ export class DiscordMessageListener {
   }
 }
 
+export class DiscordMessageUpdateListener {
+  readonly type = GatewayDispatchEvents.MessageUpdate;
+
+  handle(data: ListenerDataByEvent[GatewayDispatchEvents.MessageUpdate], client: Client) {
+    applyDiscordHistoryEdit(client, data);
+  }
+}
+
 export class DiscordInteractionListener {
   readonly type = GatewayDispatchEvents.InteractionCreate;
   constructor(
@@ -104,6 +113,9 @@ type PresenceUpdateEvent = ListenerDataByEvent[GatewayDispatchEvents.PresenceUpd
 type GuildCreateEvent = Parameters<GuildCreateListener["handle"]>[0];
 type GuildDeleteEvent = ListenerDataByEvent[GatewayDispatchEvents.GuildDelete];
 type GuildPresenceState = { available: boolean; inferUnknownAsNewlyAvailable: boolean };
+type PresenceTargetChannel = Awaited<
+  ReturnType<typeof resolveFetchedDiscordThreadLikeChannelContext>
+>;
 
 async function isDiscordPresenceMemberAllowed(params: {
   client: Client;
@@ -112,15 +124,16 @@ async function isDiscordPresenceMemberAllowed(params: {
   channelId: string;
   userId: string;
   allowNameMatching: boolean;
-}): Promise<boolean> {
+}): Promise<{ allowed: boolean; channel?: PresenceTargetChannel }> {
   const { client, guildInfo } = params;
   let channelConfig = null;
+  let channel: PresenceTargetChannel | undefined;
   if (hasConfiguredDiscordChannels(guildInfo.channels)) {
     const fetched = await client.fetchChannel(params.channelId);
     if (!fetched) {
-      return false;
+      return { allowed: false };
     }
-    const channel = await resolveFetchedDiscordThreadLikeChannelContext({
+    channel = await resolveFetchedDiscordThreadLikeChannelContext({
       client,
       channel: fetched,
       channelIdFallback: params.channelId,
@@ -153,12 +166,15 @@ async function isDiscordPresenceMemberAllowed(params: {
     });
   const { hasAccessRestrictions, memberAllowed } = access([]);
   if (!hasAccessRestrictions || memberAllowed) {
-    return true;
+    return { allowed: true, channel };
   }
   if (!(channelConfig?.roles ?? guildInfo.roles)?.length) {
-    return false;
+    return { allowed: false };
   }
-  return access((await client.fetchMember(params.guildId, params.userId)).roles).memberAllowed;
+  return {
+    allowed: access((await client.fetchMember(params.guildId, params.userId)).roles).memberAllowed,
+    channel,
+  };
 }
 
 export class DiscordPresenceListener {
@@ -403,7 +419,7 @@ export class DiscordPresenceListener {
         this.recordPresenceBaseline(data.guild_id, presenceKey, "online");
         return;
       }
-      const memberAllowed = await isDiscordPresenceMemberAllowed({
+      const member = await isDiscordPresenceMemberAllowed({
         client,
         guildInfo,
         guildId: data.guild_id,
@@ -411,7 +427,7 @@ export class DiscordPresenceListener {
         userId,
         allowNameMatching: policy?.allowNameMatching ?? this.params.allowNameMatching ?? false,
       });
-      if (!memberAllowed) {
+      if (!member.allowed) {
         this.recordPresenceBaseline(data.guild_id, presenceKey, "online");
         return;
       }
@@ -470,6 +486,24 @@ export class DiscordPresenceListener {
           to: `channel:${presenceEvent.channelId}`,
           accountId: this.params.accountId,
         },
+        // Same guild, parent and channel facts a message turn in this channel carries,
+        // so the turn runs under that channel's tool policy. The wake has no sender: it is an
+        // unattributed host event and keeps the session principal's authority.
+        // (docs/concepts/session-tool.md)
+        groupSpace: data.guild_id,
+        ...(member.channel?.isThreadChannel
+          ? {
+              groupParentId: member.channel.threadParentId,
+              // A thread inherits its parent's entry; its own title never selects a name key.
+              groupChannel: member.channel.threadParentSlug
+                ? `#${member.channel.threadParentSlug}`
+                : undefined,
+            }
+          : {
+              groupChannel: member.channel?.channelSlug
+                ? `#${member.channel.channelSlug}`
+                : undefined,
+            }),
       });
       const accepted = await receipt.accepted;
       if (!accepted.ok) {

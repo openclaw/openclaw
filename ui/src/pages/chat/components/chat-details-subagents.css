@@ -10,7 +10,6 @@
   gap: var(--details-row-list-gap, 4px);
 }
 
-/* Keep long names inside the desktop column rather than widening its grid track. */
 .chat-details-subagents:not(.chat-details-subagents--mobile) .chat-details-subagents__list {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -38,7 +37,6 @@
   cursor: var(--cursor-action);
 }
 
-/* Avatar ink and badges set their own colors, so only the label recedes. */
 .chat-details-subagents__row--finished {
   color: var(--muted);
 }
@@ -65,23 +63,12 @@
   box-shadow: 0 0 0 1px var(--details-subagent-surface);
 }
 
-.chat-details-subagents__spinner {
-  --spinner-art: var(--spinner-mask-small);
-  color: var(--accent);
-  display: block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  animation: btn-spinner-spin 1.5s linear infinite;
-}
-
 .chat-details-subagents__check {
   color: var(--ok);
   width: 8px;
   height: 8px;
 }
 
-/* Desktop Details owns the cutout surface; mobile keeps its grouped-row surface. */
 .chat-details-subagents:not(.chat-details-subagents--mobile) {
   --details-subagent-surface: var(--details-surface, var(--card));
 }
@@ -95,12 +82,6 @@
   height: 8px;
   corner-shape: round;
   box-shadow: 0 0 0 1.5px var(--details-subagent-surface);
-}
-
-.chat-details-subagents:not(.chat-details-subagents--mobile)
-  .chat-details-subagents__badge
-  > .chat-details-subagents__spinner {
-  corner-shape: round;
 }
 
 .chat-details-subagents:not(.chat-details-subagents--mobile) .chat-details-subagents__check {
@@ -160,7 +141,6 @@
   white-space: nowrap;
 }
 
-/* The summary holds at most two statuses: the lead one beside the avatars, the other trailing. */
 .chat-details-subagents__count:first-child {
   color: var(--text);
 }
@@ -228,10 +208,4 @@
 
 .chat-details-subagents--mobile .chat-details-subagents__status {
   font-size: var(--control-ui-text-sm);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .chat-details-subagents__spinner {
-    animation: none;
-  }
 }
