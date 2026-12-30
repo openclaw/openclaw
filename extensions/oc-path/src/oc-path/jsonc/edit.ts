@@ -117,8 +117,14 @@ function commentRanges(raw: string, from: number, to = raw.length): Array<[numbe
 }
 
 function lineStartBefore(raw: string, offset: number): number {
-  return Math.max(raw.lastIndexOf("\n", offset - 1), raw.lastIndexOf("\r", offset - 1)) + 1;
+  let index = offset;
+  while (index > 0 && raw[index - 1] !== "\n" && raw[index - 1] !== "\r") {
+    index -= 1;
+  }
+  return index;
 }
+
+const BLANK_LINE = /(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r(?!\n)|\n)/;
 
 function isLineBreak(char: string | undefined): boolean {
   return char === "\n" || char === "\r";
@@ -164,7 +170,7 @@ function commentAfterOpener(raw: string, from: number, lineStart: number): numbe
     while (next < lineStart && /[ \t\r\n]/.test(raw[next] ?? "")) {
       next += 1;
     }
-    if (/(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r(?!\n)|\n)/.test(raw.slice(end, next))) {
+    if (BLANK_LINE.test(raw.slice(end, next))) {
       return undefined;
     }
     const nextEnd = comments.get(next);
@@ -207,7 +213,7 @@ function findSeparator(
   }
 }
 
-function onlyCommentsBeforeLineEnd(raw: string, from: number): boolean {
+function commentsBeforeLineEnd(raw: string, from: number): number | undefined {
   const comments = new Map(commentRanges(raw, from));
   let index = from;
   for (;;) {
@@ -215,11 +221,11 @@ function onlyCommentsBeforeLineEnd(raw: string, from: number): boolean {
       index += 1;
     }
     if (isLineBreak(raw[index])) {
-      return true;
+      return index;
     }
     const end = comments.get(index);
     if (end === undefined) {
-      return false;
+      return undefined;
     }
     index = end;
   }
@@ -267,10 +273,17 @@ function insertEntryOnOwnLine(
       while (raw[nextComment] === " " || raw[nextComment] === "\t") {
         nextComment += 1;
       }
-      if (!onlyCommentsBeforeLineEnd(raw, nextComment)) {
+      const lineEnd = commentsBeforeLineEnd(raw, nextComment);
+      if (lineEnd === undefined) {
         return undefined;
       }
-      return `${raw.slice(0, separator.index + 1)}${eol}${indent}${entry},${eol}${indent}${raw.slice(nextComment)}`;
+      let next = lineEnd;
+      while (/[ \t\r\n]/.test(raw[next] ?? "")) {
+        next += 1;
+      }
+      if (!BLANK_LINE.test(raw.slice(lineEnd, next))) {
+        return `${raw.slice(0, separator.index + 1)}${eol}${indent}${entry},${eol}${indent}${raw.slice(nextComment)}`;
+      }
     }
     if (!previous) {
       const openerComment = commentAfterOpener(raw, from, lineStart);

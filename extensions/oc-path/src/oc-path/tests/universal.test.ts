@@ -513,6 +513,44 @@ describe("setOcPath", () => {
 
   it.each([
     [
+      "a comment above the next entry",
+      ["    1", "    , // Remaining entries are optional", "", "    // Default fallback", "    2"],
+      [
+        "    1",
+        "    , // Remaining entries are optional",
+        "",
+        "    3,",
+        "    // Default fallback",
+        "    2",
+      ],
+    ],
+    [
+      "no comment above the next entry",
+      ["    1", "    , /* optional */", "", "    2"],
+      ["    1", "    , /* optional */", "", "    3,", "    2"],
+    ],
+  ] as const)(
+    "keeps a separator-line comment detached by a blank line on the separator with %s",
+    (_kind, body, expected) => {
+      const wrap = (lines: readonly string[], eol: string) =>
+        ["{", '  "items": [', ...lines, "  ]", "}", ""].join(eol);
+      for (const eol of ["\n", "\r\n"]) {
+        const result = edit(parseJsonc(wrap(body, eol)), "oc://c.jsonc/items/+1", "3");
+        expect(result.raw).toBe(wrap(expected, eol));
+      }
+    },
+  );
+
+  it("keeps a long comment group above the first item", () => {
+    const comments = Array.from({ length: 2000 }, (_, index) => `    // note ${index}`);
+    const raw = ["{", '  "items": [', ...comments, "    1", "  ]", "}", ""].join("\n");
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+0", "3").raw).toBe(
+      ["{", '  "items": [', "    3,", ...comments, "    1", "  ]", "}", ""].join("\n"),
+    );
+  });
+
+  it.each([
+    [
       "first",
       "items/+0",
       ["{", '  "items": ['],
