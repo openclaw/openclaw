@@ -43,10 +43,7 @@ import type {
 } from "./control-ui-readiness-solid.ts";
 import type { ControlUiReadiness } from "./control-ui-readiness.ts";
 import { availableLinkReaders, availableLinkPreviewReaders } from "./link-reader-routing.ts";
-import {
-  NATIVE_ADMISSION_TIMEOUT_CODE,
-  releaseNativeTimeoutForBrowserSignIn,
-} from "./native-admission.ts";
+import { releaseNativeForBrowserSignIn } from "./native-admission.ts";
 import {
   isNativeAndroidHost,
   isNativeWebChromeHost,
@@ -166,27 +163,14 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
     loginConnection();
     return false;
   });
-  const [dialogDismissed, setDialogDismissed] = createSignal(false);
-  const pendingGatewayUrl = () => {
-    // Admission publishes through the Gateway snapshot. Never cache the pre-admission URL.
-    snapshot();
-    return dialogDismissed() ? null : runtime.pendingGatewayConnection?.gatewayUrl;
-  };
-  const cancelPendingGatewayConnection = () => {
-    runtime.cancelPendingGatewayConnection();
-    setDialogDismissed(true);
-  };
-  const nativeAdmissionRecoveryText = () => {
-    if (snapshot().nativeAdmissionPending) {
-      return t("connection.nativeAdmission.focusPending");
-    }
-    if (snapshot().lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE) {
-      return t("connection.nativeAdmission.focusTimeout");
-    }
-    return null;
-  };
+  const pendingGateway = projectOwner(
+    { subscribe: runtime.subscribePendingGateway },
+    () => runtime.pendingGatewayConnection,
+  );
+  const pendingGatewayUrl = () => pendingGateway.read()?.gatewayUrl;
+  const cancelPendingGatewayConnection = runtime.cancelPendingGatewayConnection;
   const releaseDeferredForBrowserSignIn = () => {
-    releaseNativeTimeoutForBrowserSignIn(context.gateway);
+    releaseNativeForBrowserSignIn(context.gateway);
   };
   const focusDashboardRoute = Promise.withResolvers<FocusDashboardRouteState>();
   let active = true;
@@ -223,7 +207,7 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
       (snapshot().phase === "connecting" &&
         (snapshot().lastErrorCode === null || snapshot().lastErrorCode === "GATEWAY_BUSY")));
   const showLoginGate = () => {
-    if (snapshot().nativeAdmissionPending && runtime.documentMode === null) {
+    if (snapshot().nativeAdmission && runtime.documentMode === null) {
       return true;
     }
     const browserSignInRecovery =
@@ -524,6 +508,7 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
         <Show
           when={
             !connected() &&
+            !snapshot().nativeAdmission &&
             snapshot().lastError === null &&
             !(terminal() && available() && terminalElement.read()?.toolbar)
           }
@@ -532,15 +517,14 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
         </Show>
         <Show
           when={
-            (!available() && (connected() || snapshot().lastError)) ||
-            snapshot().nativeAdmissionPending
+            (!available() && (connected() || snapshot().lastError)) || snapshot().nativeAdmission
           }
         >
           <div class={terminal() ? "terminal-view-unavailable" : "desktop-view-unavailable"}>
             <div class="stack">
               <span>{t(terminal() ? "terminal.unavailable" : "desktop.unavailable")}</span>
-              <Show when={nativeAdmissionRecoveryText()}>
-                {(message) => <span>{message()}</span>}
+              <Show when={snapshot().nativeAdmission}>
+                <span>{t("connection.nativeAdmission.focusPending")}</span>
               </Show>
               <Escape label={t("common.back")} />
             </div>
@@ -566,7 +550,8 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               (snapshot().phase === "connecting" || snapshot().phase === "reconnecting"),
             lastErrorCode: snapshot().lastErrorCode,
             lastErrorAuthReason: snapshot().lastErrorAuthReason,
-            nativeAdmissionPending: snapshot().nativeAdmissionPending === true,
+            nativeAdmission: snapshot().nativeAdmission,
+            onNativeRecovery: () => context.gateway.showNativeRecovery?.(),
             lastErrorPairing: snapshot().lastErrorPairing,
             hasToken: Boolean(loginToken().trim()),
             hasPassword: Boolean(loginPassword().trim()),
@@ -689,10 +674,7 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
           <Match when={panelTarget}>{(target) => <FocusPanels target={target()} />}</Match>
           <Match when={focusTarget?.kind === "dashboard"}>
             <Show
-              when={
-                !snapshot().nativeAdmissionPending &&
-                snapshot().lastErrorCode !== NATIVE_ADMISSION_TIMEOUT_CODE
-              }
+              when={!snapshot().nativeAdmission}
               fallback={
                 <main
                   class="connect-splash"
@@ -700,13 +682,7 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
                   style={{ "padding-inline": "var(--space-4)" }}
                 >
                   <div class="stack">
-                    <span>
-                      {t(
-                        snapshot().nativeAdmissionPending
-                          ? "connection.nativeAdmission.focusPending"
-                          : "connection.nativeAdmission.focusTimeout",
-                      )}
-                    </span>
+                    <span>{t("connection.nativeAdmission.focusPending")}</span>
                     <Escape label={t("common.back")} />
                   </div>
                 </main>
@@ -776,15 +752,10 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
                   props={{
                     pendingGatewayUrl: url(),
                     currentGatewayUrl: context.gateway.connection.gatewayUrl,
-                    linkCarriesToken: Boolean(runtime.pendingGatewayConnection?.token),
-                    nativeAdmissionPending: snapshot().nativeAdmissionPending === true,
-                    nativeAdmissionTimeout:
-                      snapshot().lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE,
-                    onConfirm: () => {
-                      if (runtime.confirmPendingGatewayConnection() !== false) {
-                        setDialogDismissed(true);
-                      }
-                    },
+                    linkCarriesToken: Boolean(pendingGateway.read()?.token),
+                    nativeAdmission: snapshot().nativeAdmission,
+                    onNativeRecovery: () => context.gateway.showNativeRecovery?.(),
+                    onConfirm: runtime.confirmPendingGatewayConnection,
                     onCancel: cancelPendingGatewayConnection,
                   }}
                 />

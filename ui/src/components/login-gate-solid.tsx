@@ -73,6 +73,7 @@ export type LoginGateProps = LoginFailureFeedbackParams & {
   onSecretChange: (value: string) => void;
   onBrowserPaired: (gatewayUrl: string) => void;
   onToggleGatewaySecret: () => void;
+  onNativeRecovery?: () => void;
   onConnect: () => void;
   onOpenGatewaySettings?: () => void;
 };
@@ -172,7 +173,7 @@ function LoginForm(
     props.model.onConnect();
   };
   const suppressEnterSubmit = () =>
-    props.feedback?.kind === "native-admission-timeout" ||
+    props.feedback?.kind === "native-admission-recovery" ||
     props.feedback?.kind === "native-admission-pending";
   const submitOnEnter = (event: KeyboardEvent) => {
     if (suppressEnterSubmit() || isComposingKeyboardEvent(event)) {
@@ -301,7 +302,7 @@ function StatusBody(
     if (props.feedback.kind === "pairing-rejected" || props.feedback.kind === "pairing-expired") {
       return t("login.failure.pairing.requestAgain");
     }
-    if (props.feedback.kind === "native-admission-timeout") {
+    if (props.feedback.kind === "native-admission-recovery") {
       return t("connection.nativeAdmission.browserSignIn");
     }
     return t(waiting() ? "login.failure.pairing.checkNow" : "common.connect");
@@ -351,6 +352,11 @@ function StatusBody(
           {props.feedback.summary}
         </p>
       )}
+      <Show when={props.feedback.kind === "native-admission-pending"}>
+        <button class="btn" type="button" onClick={() => props.model.onNativeRecovery?.()}>
+          {t("connection.nativeAdmission.trouble")}
+        </button>
+      </Show>
       <Show when={props.feedback.kind !== "native-admission-pending"}>
         <div class="login-gate__actions">
           <Show when={props.feedback.refreshAction}>
@@ -383,7 +389,7 @@ function StatusBody(
       <Show
         when={
           props.feedback.kind !== "native-admission-pending" &&
-          props.feedback.kind !== "native-admission-timeout"
+          props.feedback.kind !== "native-admission-recovery"
         }
       >
         <BrowserPairSlot {...props} />

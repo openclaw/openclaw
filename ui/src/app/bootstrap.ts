@@ -1,8 +1,5 @@
 import "./boot-capabilities.ts";
-import {
-  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
-  gatewayCredentialScope,
-} from "@openclaw/gateway-client/browser";
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import type { RouteLocation, RouterHistory } from "@openclaw/uirouter";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
@@ -608,30 +605,13 @@ export function bootstrapApplication(
     preload: (routeId) => router.preloadLocation(locationForRoute(routeId, basePath), context),
   };
   if (pendingNativeControlAuth) {
-    const pending = pendingNativeControlAuth;
-    const timeout = pending.deferBrowserStart
-      ? setTimeout(() => {
-          if (startupLifecycle.signal.aborted) {
-            return;
-          }
-          gateway.failDeferredConnection?.();
-        }, DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS)
-      : null;
-    startupLifecycle.addDisposer(() => {
-      if (timeout !== null) {
-        clearTimeout(timeout);
-      }
-    });
-    void pending.admitted.then((admittedGatewayUrl) => {
+    void pendingNativeControlAuth.admitted.then((admittedGatewayUrl) => {
       if (startupLifecycle.signal.aborted) {
         return;
       }
       const previousGatewayUrl = gateway.connection.gatewayUrl;
       if (!selection.admit(gateway, admittedGatewayUrl)) {
         return;
-      }
-      if (timeout !== null) {
-        clearTimeout(timeout);
       }
       const admittedSelection = loadGatewaySessionSelection(admittedGatewayUrl);
       if (

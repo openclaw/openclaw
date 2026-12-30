@@ -3,7 +3,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectErrorDetailCodes as Codes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { registerControlUiReloadGuard } from "../app/document-reload-guard.ts";
-import { NATIVE_ADMISSION_TIMEOUT_CODE } from "../app/native-admission.ts";
 import { showToast } from "../lib/toast.ts";
 import { gatePart as part, mountFailure } from "./login-gate.test-support.ts";
 
@@ -145,7 +144,7 @@ describe("login gate failure recovery", () => {
     element.props = {
       ...element.props,
       gatewayUrl: `ws://${window.location.host}`,
-      nativeAdmissionPending: true,
+      nativeAdmission: "pending",
     };
     await element.updateComplete;
     expectText(element, "failure-title", true).toContain("Connecting from the OpenClaw app");
@@ -153,11 +152,24 @@ describe("login gate failure recovery", () => {
     expect(element.querySelector(".login-gate__browser-pair-start")).toBeNull();
   });
 
-  it("offers Browser sign-in after a native admission timeout", async () => {
-    const element = await mountFailure(
-      "The OpenClaw app didn’t finish connecting this dashboard.",
-      NATIVE_ADMISSION_TIMEOUT_CODE,
+  it("offers Browser sign-in only after a recovery request", async () => {
+    const element = await mountFailure("", null);
+    const onNativeRecovery = vi.fn();
+    element.props = {
+      ...element.props,
+      nativeAdmission: "pending",
+      onNativeRecovery,
+      onConnect: vi.fn(),
+    };
+    await element.updateComplete;
+    const help = Array.from(element.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Having trouble?",
     );
+    expect(help).toBeDefined();
+    help?.click();
+    expect(onNativeRecovery).toHaveBeenCalledOnce();
+    expect(element.props.onConnect).not.toHaveBeenCalled();
+    element.props = { ...element.props, nativeAdmission: "recovery" };
     element.props = {
       ...element.props,
       gatewayUrl: `ws://${window.location.host}`,

@@ -33,7 +33,7 @@ export type ApplicationGatewaySnapshot = {
   accessLost?: boolean;
   deferredIntentCount?: number;
   deferredIntentDraining?: boolean;
-  nativeAdmissionPending?: boolean;
+  nativeAdmission?: "pending" | "recovery";
   restartPending?: boolean;
   suspensionPhase?: GatewaySuspension["phase"];
   hello: GatewayHelloOk | null;
@@ -105,7 +105,7 @@ export type ApplicationGateway = {
   connect: (connection?: ApplicationGatewayConnectOptions) => void;
   releaseDeferredConnection?: () => void;
   isConnectionDeferred?: () => boolean;
-  failDeferredConnection?: () => void;
+  showNativeRecovery?: () => void;
   defer: (intent: ApplicationGatewayDeferredIntent) => boolean;
   setSessionKey: (sessionKey: string) => void;
   start: () => void;

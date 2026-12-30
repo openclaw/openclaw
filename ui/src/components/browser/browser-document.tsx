@@ -2,7 +2,6 @@ import type { ControlUiFocusTarget } from "@openclaw/session-url-contract";
 import { createMemo, Show } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { resolveControlUiAuthToken } from "../../app/control-ui-auth.ts";
-import { NATIVE_ADMISSION_TIMEOUT_CODE } from "../../app/native-admission.ts";
 import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
@@ -54,23 +53,22 @@ export function BrowserDocumentContent(props: { value: BrowserDocumentViewProps 
                 password: gateway.read().connection.password,
               })}
             />
-            {!connected() && snapshot().lastError === null ? (
+            {!connected() && !snapshot().nativeAdmission && snapshot().lastError === null ? (
               <ConnectingSplash
-                status={
-                  snapshot().nativeAdmissionPending
-                    ? t("connection.nativeAdmission.focusPending")
-                    : snapshot().phase === "starting"
-                      ? t("common.gatewayStarting")
-                      : undefined
-                }
+                status={snapshot().phase === "starting" ? t("common.gatewayStarting") : undefined}
               />
             ) : null}
-            <Show when={!available() && (connected() || snapshot().lastError)}>
+            <Show
+              when={
+                snapshot().nativeAdmission ||
+                (!available() && (connected() || snapshot().lastError))
+              }
+            >
               <main class="connect-splash" role="status" style="padding-inline: var(--space-4);">
                 <div class="stack">
                   <span>{t(tab() ? "browser.unavailable" : "focus.unsupported")}</span>
-                  <Show when={snapshot().lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE}>
-                    <span>{t("connection.nativeAdmission.focusTimeout")}</span>
+                  <Show when={snapshot().nativeAdmission}>
+                    <span>{t("connection.nativeAdmission.focusPending")}</span>
                   </Show>
                   {value.renderEscape(t("common.back"))}
                 </div>

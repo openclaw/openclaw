@@ -1,10 +1,7 @@
-export const NATIVE_ADMISSION_TIMEOUT_CODE = "NATIVE_ADMISSION_TIMEOUT";
+import type { ApplicationGateway } from "./gateway.ts";
 
-export function releaseNativeTimeoutForBrowserSignIn(gateway: {
-  readonly snapshot: { readonly lastErrorCode: string | null };
-  releaseDeferredConnection?: () => void;
-}): void {
-  if (gateway.snapshot.lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE) {
+export function releaseNativeForBrowserSignIn(gateway: ApplicationGateway): void {
+  if (gateway.snapshot.nativeAdmission === "recovery") {
     gateway.releaseDeferredConnection?.();
   }
 }

@@ -209,19 +209,17 @@ function ConnectionActions(
   const reloadRequired = () => props.phase === "reload-required";
   const quiet = () => reloadRequired() || (props.connected && !props.dirty);
   const label = () =>
-    props.nativeAdmissionTimeout
-      ? t("connection.nativeAdmission.browserSignIn")
-      : quiet()
-        ? t("connection.access.reconnect")
-        : submitting()
-          ? t(
-              props.phase === "reconnecting"
-                ? "connection.access.status.reconnecting"
-                : "connection.access.status.connecting",
-            )
-          : props.connected || busy()
-            ? t("connection.access.applyReconnect")
-            : t(props.lastError ? "connection.access.retry" : "common.connect");
+    quiet()
+      ? t("connection.access.reconnect")
+      : submitting()
+        ? t(
+            props.phase === "reconnecting"
+              ? "connection.access.status.reconnecting"
+              : "connection.access.status.connecting",
+          )
+        : props.connected || busy()
+          ? t("connection.access.applyReconnect")
+          : t(props.lastError ? "connection.access.retry" : "common.connect");
   return (
     <div class="settings-row connection-actions" data-settings-info>
       <div class="settings-row__text">

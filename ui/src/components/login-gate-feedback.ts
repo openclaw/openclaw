@@ -5,7 +5,6 @@ import {
 } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { roleScopesAllow } from "../../../src/shared/operator-scope-compat.js";
 import type { BROWSER_WEBSOCKET_SECURITY_ERROR_CODE } from "../api/gateway-browser-socket.ts";
-import { NATIVE_ADMISSION_TIMEOUT_CODE } from "../app/native-admission.ts";
 import {
   redactLoginFailureError,
   resolveAuthHintKind,
@@ -45,7 +44,7 @@ type LoginFailureKind =
   | "protocol-mismatch"
   | "busy"
   | "native-admission-pending"
-  | "native-admission-timeout"
+  | "native-admission-recovery"
   | "network";
 
 type LoginFailurePlacement = "form" | "status";
@@ -87,7 +86,7 @@ export type LoginFailureFeedbackParams = Parameters<typeof resolveAuthHintKind>[
   secret?: string;
   reconnectPending?: boolean;
   reconnectAt?: number;
-  nativeAdmissionPending?: boolean;
+  nativeAdmission?: "pending" | "recovery";
 };
 
 type PairingCopy = { titleKey: string; summaryKey: string; params?: Record<string, string> };
@@ -169,7 +168,20 @@ export function resolveLoginFailureFeedback(
   if (params.connected) {
     return null;
   }
-  if (params.nativeAdmissionPending) {
+  if (params.nativeAdmission === "recovery") {
+    return buildFeedback("", "connection.nativeAdmission", {
+      kind: "native-admission-recovery",
+      placement: "status",
+      tone: "warn",
+      titleKey: "recoveryTitle",
+      summaryKey: "recoverySummary",
+      refreshAction: { label: t("connection.nativeAdmission.recoveryReload") },
+      stepKeys: ["recoveryStepOpen", "recoveryStepBrowser"],
+      docsHref: "https://docs.openclaw.ai/web/control-ui/connect-and-pair",
+    });
+  }
+
+  if (params.nativeAdmission === "pending") {
     return buildFeedback(params.lastError ?? "", "connection.nativeAdmission", {
       kind: "native-admission-pending",
       placement: "status",
@@ -192,19 +204,6 @@ export function resolveLoginFailureFeedback(
       kind: "busy",
       tone: "pending",
       stepKeys: [],
-    });
-  }
-
-  if (lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE) {
-    return buildFeedback(rawError, "connection.nativeAdmission", {
-      kind: "native-admission-timeout",
-      placement: "status",
-      tone: "warn",
-      titleKey: "timeoutTitle",
-      summaryKey: "timeoutSummary",
-      refreshAction: { label: t("connection.nativeAdmission.timeoutReload") },
-      stepKeys: ["timeoutStepOpen", "timeoutStepBrowser"],
-      docsHref: "https://docs.openclaw.ai/web/control-ui/connect-and-pair",
     });
   }
 

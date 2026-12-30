@@ -27,7 +27,6 @@ import {
   GATEWAY_STORE_TEST_HELLO,
 } from "./gateway-store.test-support.ts";
 import * as gatewayStore from "./gateway-store.ts";
-import { NATIVE_ADMISSION_TIMEOUT_CODE } from "./native-admission.ts";
 import {
   loadSettings,
   loadUiPreferences,
@@ -956,17 +955,16 @@ describe("pending Gateway credentials", () => {
     expect(store.clients).toHaveLength(1);
   });
 
-  it("surfaces a typed failure and keeps the deferred connection on the native path", () => {
+  it("opens manual recovery and keeps the deferred connection on the native path", () => {
     const store = createGatewayStoreTestStore({ deferConnectionStart: true });
     store.gateway.connect();
     expect(store.clients).toHaveLength(0);
-    store.gateway.failDeferredConnection?.();
+    store.gateway.showNativeRecovery?.();
     expect(store.gateway.snapshot).toMatchObject({
-      phase: "offline",
-      lastErrorCode: NATIVE_ADMISSION_TIMEOUT_CODE,
-      nativeAdmissionPending: false,
+      nativeAdmission: "recovery",
+      lastError: null,
     });
-    expect(store.gateway.snapshot.lastError).toContain("OpenClaw app");
+    expect(store.clients).toHaveLength(0);
     expect(store.gateway.isConnectionDeferred?.()).toBe(true);
     store.gateway.connect();
     expect(store.clients).toHaveLength(0);
@@ -977,7 +975,7 @@ describe("pending Gateway credentials", () => {
   });
 
   it.each([false, true])(
-    "handles late admission after timeout (browser takeover: %s)",
+    "handles late admission after manual recovery (browser takeover: %s)",
     async (takeover) => {
       vi.stubGlobal("navigator", {
         language: "en-US",
@@ -1005,13 +1003,16 @@ describe("pending Gateway credentials", () => {
         runtime = bootstrapApplication();
         vi.spyOn(runtime.router, "start").mockResolvedValue(undefined);
         await runtime.start();
-        expect(runtime.context.gateway.snapshot.nativeAdmissionPending).toBe(true);
+        expect(runtime.context.gateway.snapshot.nativeAdmission).toBe("pending");
         expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(true);
-        await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+        await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS + 1);
+        expect(runtime.context.gateway.snapshot.nativeAdmission).toBe("pending");
+        expect(seen).toHaveLength(0);
+        runtime.context.gateway.showNativeRecovery?.();
+        expect(seen).toHaveLength(0);
         expect(runtime.context.gateway.snapshot).toMatchObject({
-          phase: "offline",
-          lastErrorCode: NATIVE_ADMISSION_TIMEOUT_CODE,
-          nativeAdmissionPending: false,
+          nativeAdmission: "recovery",
+          lastError: null,
         });
         expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(true);
         if (takeover) {

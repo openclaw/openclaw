@@ -64,7 +64,6 @@ import type {
   ApplicationGatewayOptions,
   ApplicationGatewaySnapshot,
 } from "./gateway.ts";
-import { NATIVE_ADMISSION_TIMEOUT_CODE } from "./native-admission.ts";
 import { readHelloPluginCapabilities } from "./plugin-capabilities.ts";
 import {
   deriveDefaultGatewayUrl,
@@ -89,7 +88,6 @@ export function createApplicationGateway(
 ): ApplicationGateway {
   let settings = initialSettings;
   let persistConnectionSettings = options.persistDefaultConnectionSettings !== false;
-  let connectionDeferred = options.deferConnectionStart === true;
   let connection: ApplicationGatewayConnection = {
     gatewayUrl: settings.gatewayUrl,
     token: settings.token,
@@ -106,7 +104,7 @@ export function createApplicationGateway(
     phase: "stopped",
     offlineStable: false,
     deferredIntentCount: 0,
-    nativeAdmissionPending: connectionDeferred,
+    nativeAdmission: options.deferConnectionStart ? "pending" : undefined,
     hello: null,
     pluginCapabilities: null,
     canvasPluginSurfaceUrl: null,
@@ -356,7 +354,7 @@ export function createApplicationGateway(
     overrides: ApplicationGatewayConnectOptions = {},
     accessWithdrawnClient = false,
   ) => {
-    if (connectionDeferred) {
+    if (snapshot.nativeAdmission) {
       return;
     }
     const nextGatewayUrl = overrides.gatewayUrl ?? connection.gatewayUrl;
@@ -770,22 +768,15 @@ export function createApplicationGateway(
     },
     connect: (overrides) => connect(overrides),
     releaseDeferredConnection: () => {
-      connectionDeferred = false;
-      if (snapshot.nativeAdmissionPending) {
-        setSnapshot({ nativeAdmissionPending: false });
+      if (snapshot.nativeAdmission) {
+        setSnapshot({ nativeAdmission: undefined });
       }
     },
-    isConnectionDeferred: () => connectionDeferred,
-    failDeferredConnection: () => {
-      if (!connectionDeferred) {
-        return;
+    isConnectionDeferred: () => Boolean(snapshot.nativeAdmission),
+    showNativeRecovery: () => {
+      if (snapshot.nativeAdmission === "pending") {
+        setSnapshot({ nativeAdmission: "recovery" });
       }
-      setSnapshot({
-        phase: "offline",
-        lastError: t("connection.nativeAdmission.timeout"),
-        lastErrorCode: NATIVE_ADMISSION_TIMEOUT_CODE,
-        nativeAdmissionPending: false,
-      });
     },
     defer: deferredIntents.defer,
     setSessionKey: (sessionKey) => {

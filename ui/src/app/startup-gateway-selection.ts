@@ -1,5 +1,5 @@
 import type { ApplicationGateway } from "./gateway.ts";
-import { releaseNativeTimeoutForBrowserSignIn } from "./native-admission.ts";
+import { releaseNativeForBrowserSignIn } from "./native-admission.ts";
 import { setNativeControlHost } from "./native-web-chrome.ts";
 import { resolveGatewayCredentialsForUrlEdit } from "./settings.ts";
 import type { resolveApplicationStartupSettings } from "./startup-settings.ts";
@@ -48,7 +48,7 @@ export function createStartupGatewaySelection(
       if (!link) {
         return false;
       }
-      releaseNativeTimeoutForBrowserSignIn(gateway);
+      releaseNativeForBrowserSignIn(gateway);
       if (gateway.isConnectionDeferred?.()) {
         return false;
       }

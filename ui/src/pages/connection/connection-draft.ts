@@ -1,10 +1,6 @@
 import type { SystemInfoResult } from "../../../../packages/gateway-protocol/src/index.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import {
-  NATIVE_ADMISSION_TIMEOUT_CODE,
-  releaseNativeTimeoutForBrowserSignIn,
-} from "../../app/native-admission.ts";
-import {
   loadSettings,
   resolveGatewayCredentialsForUrlEdit,
   type UiSettings,
@@ -375,7 +371,6 @@ export class ConnectionDraft {
       liveGatewayUrl: live.gatewayUrl,
       secret: this.settings.token || this.password,
       lastError: gateway.lastError,
-      nativeAdmissionTimeout: gateway.lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE,
       systemInfo: this.systemInfo,
       systemInfoUnavailable: this.systemInfoUnavailable,
       ping: this.ping,
@@ -411,22 +406,17 @@ export class ConnectionDraft {
         this.gatewaySecretVisible = !this.gatewaySecretVisible;
         this.changed();
       },
-      onConnect: () => {
-        releaseNativeTimeoutForBrowserSignIn(this.context.gateway);
+      onConnect: () =>
         this.context.gateway.connect({
           gatewayUrl: this.settings.gatewayUrl,
           token: this.settings.token,
           password: this.password,
-        });
-      },
+        }),
       onDiscardConnection: () => {
         this.resetConnectionDraft();
         this.changed();
       },
-      onReconnect: () => {
-        releaseNativeTimeoutForBrowserSignIn(this.context.gateway);
-        this.context.gateway.connect();
-      },
+      onReconnect: () => this.context.gateway.connect(),
       onSaveSession: () => {
         this.saveSession();
         this.changed();

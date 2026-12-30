@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { NATIVE_ADMISSION_TIMEOUT_CODE } from "../app/native-admission.ts";
 import { resolveLoginFailureFeedback } from "./login-gate-feedback.ts";
 
 describe("native admission login feedback", () => {
@@ -11,7 +10,7 @@ describe("native admission login feedback", () => {
       secret: "",
       hasToken: false,
       hasPassword: false,
-      nativeAdmissionPending: true,
+      nativeAdmission: "pending",
     });
 
     expect(feedback).toMatchObject({
@@ -23,11 +22,11 @@ describe("native admission login feedback", () => {
     expect(feedback?.summary).toContain("waiting");
   });
 
-  it("shows typed, localized recovery when native admission times out", () => {
+  it("shows typed, localized recovery when the user asks for help", () => {
     const feedback = resolveLoginFailureFeedback({
       connected: false,
-      lastError: "Native app connection timed out.",
-      lastErrorCode: NATIVE_ADMISSION_TIMEOUT_CODE,
+      lastError: null,
+      nativeAdmission: "recovery",
       gatewayUrl: "wss://gateway.example",
       secret: "",
       hasToken: false,
@@ -35,7 +34,7 @@ describe("native admission login feedback", () => {
     });
 
     expect(feedback).toMatchObject({
-      kind: "native-admission-timeout",
+      kind: "native-admission-recovery",
       placement: "status",
       tone: "warn",
     });

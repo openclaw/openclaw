@@ -1262,22 +1262,19 @@ const startupEnglish = {
       summary: "This dashboard is waiting for the OpenClaw app to finish connecting it.",
       stepOpen:
         "Keep this page open. If it doesn’t finish, close it and reopen this dashboard from the OpenClaw app.",
-      timeout:
-        "The OpenClaw app didn’t finish connecting this dashboard. Reopen this page from the app, or choose Browser sign-in to connect in this browser.",
-      timeoutTitle: "The OpenClaw app didn’t finish connecting",
-      timeoutSummary:
-        "The OpenClaw app didn’t finish connecting this dashboard. Reload to retry the app handoff, or choose Browser sign-in to connect in this browser.",
-      timeoutStepOpen: "Close this page and reopen this dashboard from the OpenClaw app.",
-      timeoutStepBrowser: "To connect in this browser instead, choose Browser sign-in.",
-      timeoutReload: "Reload page",
+      trouble: "Having trouble?",
+      recoveryTitle: "Connect to the OpenClaw app",
+      recoverySummary:
+        "Keep waiting for the app, reload to try again, or sign in separately in this browser.",
+      recoveryStepOpen: "To retry, reopen the dashboard from the OpenClaw app.",
+      recoveryStepBrowser: "Browser sign-in may require a separate pairing approval.",
+      recoveryReload: "Reload page",
       browserSignIn: "Browser sign-in",
-      focusPending: "Waiting for the OpenClaw app to finish connecting this view.",
-      focusTimeout:
-        "The OpenClaw app didn’t finish connecting this view. Go back and reopen it from the OpenClaw app.",
-      dialogPending:
-        "The OpenClaw app is still connecting this dashboard. Confirm is paused until the app finishes, or choose Cancel and reopen from the app.",
-      dialogTimeout:
-        "The OpenClaw app didn’t finish connecting this dashboard. Choose Browser sign-in to continue in this browser.",
+      focusPending:
+        "Waiting for the OpenClaw app. If it doesn’t connect, go back and reopen this view from the app.",
+      dialogPending: "Waiting for the OpenClaw app. You can cancel the switch while it connects.",
+      dialogRecovery:
+        "Keep waiting for the app or choose Browser sign-in to connect separately to the requested Gateway.",
     },
     connecting: "Connecting",
     starting: "Starting…",
