@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import * as privateTempWorkspace from "@openclaw/fs-safe/temp";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
@@ -9,10 +10,12 @@ import * as processSupervisor from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
 import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
+import { runPreparedCliAgent } from "../cli-runner.js";
+import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as failoverErrors from "../failover-error.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
-import { createAgentRunDirectAbortError } from "../run-termination.js";
+import { createAgentRunDirectAbortError, isErrorFromAgentRunStop } from "../run-termination.js";
 import { buildContext } from "./execute-events.tool-result-args.test-support.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./execute.js";
 import { wrapPreparedCliRunWithTestAdmission } from "./execute.test-support.js";
@@ -208,6 +211,119 @@ describe("CLI execution cancellation", () => {
           ? { code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE }
           : { name: "AbortError", message: "CLI run aborted", cause: stop },
       );
+    },
+  );
+
+  it.each([
+    { saved: "matched result", bind: true },
+    { saved: "call outside the transcript tail", bind: true },
+    { saved: "only a tool call", bind: false },
+    { saved: "another call's result", bind: false },
+    { saved: "a sidechain result", bind: false },
+    { saved: "another tool still running", bind: false },
+    { saved: "another session's result", bind: false },
+  ])(
+    "stops a Claude replacement turn after a tool result with $saved on disk",
+    async ({ saved, bind }) => {
+      const workspaceDir = tempDirs.make("openclaw-stopped-tool-");
+      const configDir = path.join(workspaceDir, "claude");
+      const nativeProject = resolveClaudeCliProjectDirForWorkspace({ workspaceDir, configDir });
+      await fs.mkdir(nativeProject, { recursive: true });
+      let sessionId: string | undefined;
+      const tool = {
+        type: "assistant",
+        uuid: "assistant-record",
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "read-1", name: "Read", input: {} }],
+        },
+      };
+      const result = {
+        type: "user",
+        uuid: "tool-result-record",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "read-1", content: "done" }],
+        },
+      };
+      const stop = createAgentRunDirectAbortError("user-stop");
+      const persist = vi.fn();
+      context = buildContext("stopped-after-tool");
+      context.workspaceDir = workspaceDir;
+      context.params.abortSignal = controller.signal;
+      context.params.assertCurrent = () => controller.signal.throwIfAborted();
+      context.params.persistStoppedFirstCliSession = persist;
+      context.params.cliSessionBinding = { sessionId: "invalidated-session" };
+      context.reusableCliSession = { mode: "invalidate", invalidatedReason: "prompt-tools" };
+      context.preparedBackend.env = { CLAUDE_CONFIG_DIR: configDir };
+      configurePlugin(
+        context,
+        async function* (request) {
+          sessionId = request.sessionId;
+          expect(sessionId).toBeTruthy();
+          yield { type: "system", subtype: "init", session_id: sessionId };
+          yield { ...tool, session_id: sessionId };
+          const savedResult = {
+            ...result,
+            sessionId: saved === "another session's result" ? "other-session" : sessionId,
+            isSidechain: saved === "a sidechain result",
+            message:
+              saved === "another call's result"
+                ? {
+                    role: "user",
+                    content: [
+                      {
+                        type: "tool_result",
+                        id: "read-1",
+                        tool_use_id: "other-call",
+                        content: "done",
+                      },
+                    ],
+                  }
+                : result.message,
+          };
+          const rows = [
+            { ...tool, sessionId },
+            ...(saved === "call outside the transcript tail"
+              ? [{ type: "progress", data: "x".repeat(1024 * 1024) }]
+              : []),
+            ...(saved === "only a tool call" ? [] : [savedResult]),
+          ];
+          await fs.writeFile(
+            path.join(nativeProject, sessionId + ".jsonl"),
+            rows.map((row) => JSON.stringify(row)).join("\n") + "\n",
+          );
+          yield { ...result, session_id: sessionId };
+          if (saved === "another tool still running") {
+            const running = {
+              ...tool,
+              uuid: "next-assistant-record",
+              message: {
+                role: "assistant",
+                content: [{ type: "tool_use", id: "read-2", name: "Read", input: {} }],
+              },
+            };
+            await fs.appendFile(
+              path.join(nativeProject, sessionId + ".jsonl"),
+              JSON.stringify({ ...running, sessionId }) + "\n",
+            );
+            yield { ...running, session_id: sessionId };
+          }
+          controller.abort(stop);
+        },
+        process.execPath,
+      );
+      const failure = await wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent)(context).catch(
+        (error: unknown) => error,
+      );
+      expect(isErrorFromAgentRunStop(failure, controller.signal)).toBe(true);
+      if (bind) {
+        expect(persist).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId }), {
+          replacesInvalidatedSessionId: "invalidated-session",
+        });
+      } else {
+        expect(persist).not.toHaveBeenCalled();
+      }
     },
   );
 

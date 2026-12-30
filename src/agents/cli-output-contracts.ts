@@ -139,6 +139,13 @@ export type CliToolUseStartDelta = {
 
 export type CliToolInputDelta = LiveEditDiffProgress;
 
+export type CliNativeToolResultCheckpoint = {
+  sessionId: string;
+  assistantId: string;
+  resultId: string;
+  toolCallId: string;
+};
+
 export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name"> & {
   nativeCheckpoint?: { resultId: string; assistantId?: string };
   webSearchResults?: Array<{ url: string; title: string }>;

@@ -18,7 +18,7 @@ import {
   hasCompletionMessageSessionSpawn,
 } from "./accepted-session-spawn.js";
 import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted-run-context.js";
-import type { CliOutput } from "./cli-output-contracts.js";
+import type { CliNativeToolResultCheckpoint, CliOutput } from "./cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
@@ -63,6 +63,7 @@ import { resolveCliChildEnv } from "./cli-runner/execution-env.js";
 import {
   createCliFailoverError,
   readCliStreamRefusalOutput,
+  readStoppedCliToolSession,
   resolveCliRunError,
 } from "./cli-runner/exit-error.js";
 import {
@@ -121,7 +122,11 @@ export async function isCliBindingFlushed(
   sessionId: string | undefined,
   provider: string | undefined,
   workspaceDir?: string,
-  options?: { skipTranscriptProbe?: boolean; env?: NodeJS.ProcessEnv },
+  options?: {
+    skipTranscriptProbe?: boolean;
+    env?: NodeJS.ProcessEnv;
+    requiredToolResult?: CliNativeToolResultCheckpoint;
+  },
 ): Promise<boolean> {
   if (!provider || !isClaudeCliBackend(provider)) {
     return true;
@@ -132,12 +137,17 @@ export async function isCliBindingFlushed(
   if (options?.skipTranscriptProbe) {
     return true;
   }
-  for (const delayMs of [0, 50, 150]) {
+  for (const delayMs of options?.requiredToolResult ? [0] : [0, 50, 150]) {
     if (delayMs > 0) {
       await sleep(delayMs);
     }
     if (
-      await claudeCliSessionTranscriptHasContent({ sessionId, workspaceDir, env: options?.env })
+      await claudeCliSessionTranscriptHasContent({
+        sessionId,
+        workspaceDir,
+        env: options?.env,
+        requiredToolResult: options?.requiredToolResult,
+      })
     ) {
       return true;
     }
@@ -409,6 +419,7 @@ async function runPreparedCliAgentOwned(
     error: unknown,
     output: CliOutput,
     cliSessionIdToUse: string | undefined,
+    requiredToolResult?: CliNativeToolResultCheckpoint,
   ) => {
     const sessionId = output.sessionId;
     if (
@@ -424,6 +435,7 @@ async function runPreparedCliAgentOwned(
       !isClaudeCliBackend(params.provider) ||
       !(await isCliBindingFlushed(sessionId, params.provider, context.cwd ?? context.workspaceDir, {
         env: resolveCliChildEnv(context.preparedBackend).env,
+        requiredToolResult,
       }))
     ) {
       return;
@@ -506,6 +518,20 @@ async function runPreparedCliAgentOwned(
           }
         : undefined,
     ).catch(async (error: unknown) => {
+      const stopped = readStoppedCliToolSession(error);
+      if (stopped) {
+        await persistStoppedFirstCliSession(
+          params.abortSignal?.reason,
+          {
+            text: "",
+            sessionId: stopped.checkpoint.sessionId,
+            terminalInterruption: { reason: "aborted" },
+            finalPromptText: stopped.finalPromptText,
+          },
+          cliSessionIdToUse,
+          stopped.checkpoint,
+        );
+      }
       const refused = readCliStreamRefusalOutput(error);
       if (refused) {
         stopFallbackAfterToolEffects(error, refused);

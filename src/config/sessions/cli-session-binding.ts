@@ -23,6 +23,13 @@ export type OpeningCliFork = CliForkReplay & {
   successorSessionId?: string;
 };
 
+export function matchesCliSessionBinding(
+  binding: Pick<CliSessionBinding, "sessionId">,
+  sessionId: unknown,
+): boolean {
+  return binding.sessionId === sessionId;
+}
+
 export function resolveInheritedCliForkReplay(
   binding: CliSessionBinding | undefined,
   opening: OpeningCliFork | undefined,

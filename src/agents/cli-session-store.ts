@@ -1,5 +1,6 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CliSessionBinding, InternalSessionEntry, SessionEntry } from "../config/sessions.js";
+import { matchesCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -208,10 +209,6 @@ export function buildCliSessionForkRunParams(
       onEntryPatched?.(persisted);
     },
   };
-}
-
-function matchesCliSessionBinding(binding: CliSessionBinding, sessionId: string | undefined) {
-  return binding.sessionId === sessionId;
 }
 
 function getResumedCliSessionBinding(
