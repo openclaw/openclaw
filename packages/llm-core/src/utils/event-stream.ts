@@ -893,13 +893,15 @@ export function copyAssistantEventTimes(
     typeof target.delta === "string";
   if (
     buffered ||
-    target.buffered === true ||
+    (!queued && target.buffered === true) ||
     ("buffered" in source &&
       source.buffered === true &&
       "type" in source &&
       source.type === target.type)
   ) {
     markBuffered(target);
+  } else if (queued && target.buffered === true) {
+    delete target.buffered;
   }
   if (!times) {
     return;

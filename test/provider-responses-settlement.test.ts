@@ -1803,6 +1803,65 @@ it.each(
   },
 );
 
+it.each(
+  (["thinking_delta", "toolcall_delta"] as const).flatMap((type) =>
+    [false, true].flatMap((bufferedFirst) =>
+      [false, true].map((visibleFirst) => ({ type, bufferedFirst, visibleFirst })),
+    ),
+  ),
+)(
+  "raw queued $type delivery: bufferedFirst=$bufferedFirst visibleFirst=$visibleFirst",
+  async ({ type, bufferedFirst, visibleFirst }) => {
+    const marker = "<function=read><parameter=path>pending";
+    const prefix = visibleFirst ? "a" : "  ";
+    const content =
+      type === "thinking_delta"
+        ? { type: "thinking" as const, thinking: prefix + "b" }
+        : { type: "toolCall" as const, id: "tool", name: "read", arguments: {} };
+    const message = makeAssistantMessageFixture({
+      stopReason: "stop",
+      content: [{ type: "text", text: marker }, content],
+    });
+    const source = createAssistantMessageEventStream();
+    source.end(message);
+    source[Symbol.asyncIterator] = async function* (): AsyncGenerator<AssistantMessageEvent> {
+      yield { type: "text_delta", contentIndex: 0, delta: marker };
+      for (const [index, delta] of [prefix, "b"].entries()) {
+        yield {
+          type,
+          contentIndex: 1,
+          partial: message,
+          delta,
+          ...(bufferedFirst === (index === 0) ? { buffered: true as const } : {}),
+        };
+      }
+      yield { type: "done", reason: "stop", message };
+    };
+    const stream = await wrapStreamFnPromoteStandaloneTextToolCalls(
+      () => source,
+      new Set(["read"]),
+    )(
+      openRouterModel,
+      { messages: [] },
+      providerRequestObservation.attach({}, { observeOutputTiming: false }),
+    );
+    const received = [];
+    for await (const event of stream) {
+      if (event.type === type) {
+        received.push([
+          event.delta,
+          Boolean(event.buffered),
+          Object.prototype.propertyIsEnumerable.call(event, "buffered"),
+        ]);
+      }
+    }
+    expect(received).toEqual([
+      [prefix + "b", visibleFirst ? bufferedFirst : !bufferedFirst, false],
+    ]);
+    expect((await stream.result()).content).toMatchObject([content]);
+  },
+);
+
 it.each([
   { reader: "original", chunks: ["check", "ing"], first: 20, last: 60 },
   { reader: "late", chunks: ["  ", "checking"], first: 60, last: 60 },
@@ -8396,6 +8455,94 @@ it.each([
     vi.unstubAllEnvs();
   }
 });
+
+it.each([false, true].flatMap((seed) => [false, true].map((malformed) => ({ seed, malformed }))))(
+  "Google tool eligibility follows the runner result: seed=$seed malformed sibling=$malformed",
+  async ({ seed, malformed }) => {
+    const clock = producerClock();
+    const model = makeProviderModelFixture<"google-interactions">({
+      api: "google-interactions",
+      provider: "google",
+      id: "fixture",
+      baseUrl: "https://example.test/v1beta",
+    });
+    const host = getAiTransportHost();
+    const args = { q: "ready" };
+    const step = (id: string, initial: Record<string, string>, delta?: string) => [
+      {
+        event_type: "step.start",
+        step: { type: "function_call", id, name: "read", arguments: initial },
+      },
+      ...(delta
+        ? [{ event_type: "step.delta", delta: { type: "arguments_delta", arguments: delta } }]
+        : []),
+      { event_type: "step.stop" },
+    ];
+    const frames = [
+      ...step("first", seed ? args : {}, seed ? undefined : JSON.stringify(args)),
+      ...step("second", {}, malformed ? "[]" : "{}"),
+      {
+        event_type: "interaction.completed",
+        interaction: { id: "reply", status: "requires_action" },
+      },
+    ];
+    configureAiTransportHost({
+      ...host,
+      buildModelFetch: () => async () => {
+        clock.mockReturnValue(start + 40);
+        return new Response(
+          frames.map((frame) => "data: " + JSON.stringify(frame) + "\n\n").join(""),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+    try {
+      const previews: ToolCall[] = [];
+      const result = await streamAgentResponse(
+        { systemPrompt: "", messages: [] },
+        { model, convertToLlm: () => [{ role: "user", content: "test", timestamp: 1 }] },
+        undefined,
+        (event) => {
+          if (
+            event.type === "message_update" &&
+            event.assistantMessageEvent.type === "toolcall_end"
+          ) {
+            previews.push(event.assistantMessageEvent.toolCall);
+          }
+        },
+        [],
+        async () => {
+          throw new Error("ordinary calls cannot run before the reply settles");
+        },
+        (message) => message,
+        wrapStreamFnWithDiagnosticModelCallEvents(
+          () =>
+            streamGoogleInteractions(
+              model,
+              { messages: [{ role: "user", content: "test", timestamp: 1 }] },
+              { apiKey: "synthetic" },
+            ),
+          callContext(model, "google-eligibility"),
+        ),
+      );
+      expect(previews.map((tool) => tool.arguments)).toEqual(malformed ? [args] : [args, {}]);
+      expect(result.message.stopReason).toBe(malformed ? "error" : "toolUse");
+      if (malformed) {
+        expect(result.message.errorCode).toBe("malformed_tool_call_arguments");
+      }
+      expect(
+        result.message.content.filter((block) => block.type === "toolCall").map((tool) => tool.id),
+      ).toEqual(malformed ? [] : ["first", "second"]);
+      expect(await exportedTiming()).toEqual({
+        first: !malformed && !seed ? 40 : undefined,
+        bound: !malformed && seed ? 40 : undefined,
+        generation: !malformed && !seed ? 0 : undefined,
+      });
+    } finally {
+      configureAiTransportHost(host);
+    }
+  },
+);
 
 const terminalToolCases = (["anthropic", "anthropic-sdk", "bedrock", "google"] as const).flatMap(
   (provider) =>
