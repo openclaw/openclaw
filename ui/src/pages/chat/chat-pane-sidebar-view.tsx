@@ -26,7 +26,10 @@ import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { projectPresentation } from "../../lib/reactive/presentation.ts";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
-import { reserveRestoredChatPanel } from "./components/chat-sidebar-region-geometry.ts";
+import {
+  reserveRestoredChatPanel,
+  settledPanelLayout,
+} from "./components/chat-sidebar-region-geometry.ts";
 import type {
   RegionProps,
   SidebarRegionViewProps,
@@ -187,7 +190,10 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
   const presented = createMemo(() => projectPresentation(props.visualPresentation ?? true));
   const restoredPanel = createMemo(() =>
     props.layout.open === true && presented().read()
-      ? { layout: restoredLayout(), presentation: props.presentation }
+      ? {
+          layout: settledPanelLayout(restoredLayout(), props.panelDefinitions),
+          presentation: props.presentation,
+        }
       : null,
   );
   const releaseRestoredPanel = () => {

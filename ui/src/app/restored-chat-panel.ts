@@ -1,52 +1,35 @@
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
-import type { ChatPanelReservation } from "../lib/right-dock-width.ts";
-import { parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
-import { buildAgentMainSessionKey } from "../lib/sessions/session-key.ts";
-import { sidebarConversationProjection } from "../pages/chat/sidebar-layout-geometry.ts";
-import { closeSlot } from "../pages/chat/sidebar-layout.ts";
-import { loadSettings, type UiSettings } from "./settings.ts";
+import { getSafeLocalStorage } from "../local-storage.ts";
+import { loadSettings } from "./settings.ts";
 
-function linkedSessionKey(basePath: string, settings: UiSettings): string | undefined {
-  const target = sessionRefFromPath(location.pathname, basePath);
-  if (!target) {
-    return settings.sessionKey;
+const STORAGE_KEY = "openclaw.control.chatPanelFold.v1";
+
+export function rememberChatPanelFold(session: string | null) {
+  const storage = getSafeLocalStorage();
+  if (!session) {
+    storage?.removeItem(STORAGE_KEY);
+    return;
   }
-  if (target.kind === "main") {
-    return buildAgentMainSessionKey({ agentId: target.agentId });
-  }
-  if (target.kind === "short") {
-    return undefined;
-  }
-  return !target.slugCandidate || settings.sidebarSessionLayouts?.[target.sessionKey]
-    ? target.sessionKey
-    : undefined;
+  const { innerWidth: width, innerHeight: height } = window;
+  storage?.setItem(
+    STORAGE_KEY,
+    JSON.stringify({ path: location.pathname, session, width, height }),
+  );
 }
 
-export function restoredPanelReservation(
-  basePath: string,
-  routedSessionKey?: string | null,
-): (ChatPanelReservation & { readonly sessionKey: string }) | null | undefined {
-  const settings = loadSettings();
-  const sessionKey = routedSessionKey || linkedSessionKey(basePath, settings);
-  if (!sessionKey) {
-    return undefined;
-  }
-  const saved = settings.sidebarSessionLayouts?.[sessionKey];
-  if (!saved || settings.chatSplitLayout) {
+export function restoredChatPanelFold(basePath: string): string | null {
+  let shown;
+  try {
+    shown = JSON.parse(getSafeLocalStorage()?.getItem(STORAGE_KEY) ?? "null");
+  } catch {
     return null;
   }
-  const layout = closeSlot(closeSlot(saved, "companion"), "dashboard");
-  const conversationWidth = sidebarConversationProjection(
-    layout,
-    parseCatalogSessionKey(sessionKey) ? undefined : "desktop",
-  );
-  return conversationWidth
-    ? {
-        paneWidth: (width) => width,
-        paneKey: "restored",
-        conversationWidth,
-        key: saved,
-        sessionKey,
-      }
+  if (shown?.width !== window.innerWidth || shown.height !== window.innerHeight) {
+    return null;
+  }
+  return shown.path === location.pathname ||
+    (!sessionRefFromPath(location.pathname, basePath) &&
+      shown.session === loadSettings().sessionKey)
+    ? shown.session
     : null;
 }

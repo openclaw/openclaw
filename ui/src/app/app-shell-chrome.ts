@@ -99,7 +99,7 @@ import {
   type ShellNavigationSurfaces,
 } from "./navigation-surface.ts";
 import { isCustodianPanelAvailable, isHomePanelAvailable } from "./panel-availability.ts";
-import { restoredPanelReservation } from "./restored-chat-panel.ts";
+import { rememberChatPanelFold, restoredChatPanelFold } from "./restored-chat-panel.ts";
 import { retryStaleChunkReloadWhenReachable } from "./stale-chunk-reload.ts";
 
 let nativeCommandsOwner: (() => void)[] | undefined;
@@ -404,6 +404,10 @@ export class ShellChromeOwner {
     if ((firstFit || restored) && host.navigationAutoCollapse.collapsed !== previous.collapsed) {
       this.finishNavigationMotion();
     }
+    if (!this.restoredLayoutPending) {
+      const { chatCollapsed } = host.navigationAutoCollapse;
+      rememberChatPanelFold(chatCollapsed ? (host.routeState.renderedSessionKey ?? null) : null);
+    }
   };
 
   private reserveRestoredLayout(): boolean {
@@ -419,22 +423,17 @@ export class ShellChromeOwner {
     if (!isSessionRouteId(routeId) || routeFailed || renderedSessionKey === null || movedOn) {
       this.restoredLayoutPending = false;
       this.restoredSessionKey = undefined;
-      reserveRestoredPanel(null);
+      reserveRestoredPanel(false);
       return false;
     }
     if (!this.restoredLayoutPending) {
       return false;
     }
-    const reservation = hasChatPanel()
-      ? null
-      : restoredPanelReservation(host.context?.basePath ?? "", renderedSessionKey);
-    if (reservation === undefined) {
-      return false;
-    }
     this.restoredLayoutPending = false;
-    this.restoredSessionKey = reservation?.sessionKey;
-    reserveRestoredPanel(reservation);
-    return reservation !== null;
+    const session = hasChatPanel() ? null : restoredChatPanelFold(host.context?.basePath ?? "");
+    this.restoredSessionKey = session ?? undefined;
+    reserveRestoredPanel(session !== null);
+    return session !== null;
   }
 
   private nextAutoCollapse(state: NavigationAutoCollapse, preferenceCollapsed: boolean) {
