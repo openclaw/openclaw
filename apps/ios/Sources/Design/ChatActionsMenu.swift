@@ -50,7 +50,7 @@ struct ChatActionsMenu: View {
         return (buttons, menu.filter { !$0.isEmpty })
     }
 
-    private static let sideChatSymbol = "inset.filled.trailinghalf.rectangle"
+    private static let sideChatSymbol = "bubble.left.and.text.bubble.right"
     private static let shareSymbol = "person.badge.plus"
 
     private enum Editor {
