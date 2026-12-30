@@ -597,6 +597,28 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("A generated default masked the selected package on upgrade")
             local_package.write_bytes(old_package)
             legacy.unlink()
+        # A higher addition keeps this package ahead of the fallback,
+        # even if the legacy list removes it. Generic XDG uses the cache.
+        package_bytes = local_package.read_bytes()
+        package_cache = cache.read_bytes()
+        local_package.write_bytes(
+            package_bytes.replace(f"Exec={binary.name}\n".encode(), f"Exec={binary.name} %u\n".encode())
+        )
+        lower = applications / "mimeapps.list"
+        preferences.write_text(f"[Added Associations]\n{mime}={launcher.name};\n")
+        lower.write_text(f"[Removed Associations]\n{mime}={launcher.name};\n")
+        cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\n")
+        saved_routes = {p: p.read_bytes() for p in (local_package, preferences, lower, cache)}
+        app = restart_for_registration()
+        expect_handler(launcher.name)
+        if self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
+            raise RuntimeError("A lower removal displaced the added package")
+        if any(p.read_bytes() != data for p, data in saved_routes.items()):
+            raise RuntimeError("Startup changed the package or its association order")
+        preferences.unlink()
+        lower.unlink()
+        local_package.write_bytes(package_bytes)
+        cache.write_bytes(package_cache)
         local_package.rename(launcher)
         record("restart repairs a package ahead of an already indexed handler")
 

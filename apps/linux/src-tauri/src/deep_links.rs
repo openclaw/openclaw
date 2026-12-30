@@ -942,11 +942,11 @@ fn saved_registration(
     let user_package = matches!(launcher, PackageLauncher::UserEntry { .. });
     let cached_package = user_package && user_cache.iter().any(|id| id == package);
     let declared_package = matches!(launcher, PackageLauncher::UserEntry { advertises: true });
-    let mut index_package =
-        declared_package && user_cache.is_empty() && gio.is_empty() && xdg == package;
-    if cached_package && !declared_package {
-        return Ok(Registration::PackageIndex(None));
-    }
+    let mut index_package = declared_package
+        && user_cache.is_empty()
+        && gio.is_empty()
+        && (xdg == package || query_failed);
+    let mut check_package = cached_package || index_package;
     let mut added = false;
     let mut removed = false;
     let mut desktop_router = false;
@@ -984,16 +984,20 @@ fn saved_registration(
                     old.observe(&entry, mime, generated, associations);
                 }
             }
-            if associations {
-                if user_package
-                    && lists_handler(&entry, "Removed Associations", mime, package)
-                    && !lists_handler(&entry, "Added Associations", mime, package)
-                {
+            // The package and generated launcher can have different
+            // first mentions. A lower removal cannot undo a user addition.
+            if check_package && name == "mimeapps.list" {
+                if lists_handler(&entry, "Added Associations", mime, package) {
+                    check_package = false;
+                } else if lists_handler(&entry, "Removed Associations", mime, package) {
                     if cached_package {
                         return Ok(Registration::PackageIndex(None));
                     }
                     index_package = false;
+                    check_package = false;
                 }
+            }
+            if associations {
                 let lists = |group| lists_handler(&entry, group, mime, generated);
                 // GIO can still select a desktop default from a lower
                 // directory. Resolve it before applying a shared removal.
@@ -1164,10 +1168,15 @@ fn saved_registration(
         // The first applications directory is the user's. Lower data
         // directories cannot remove this association.
         if legacy.is_some() {
+            if check_package && cached_package && !declared_package {
+                return Ok(Registration::PackageIndex(None));
+            }
+            check_package = false;
             check_association = false;
         }
         if settled(&selected)
             && others.is_empty()
+            && !check_package
             && !check_association
             && !legacy_profile
                 .as_ref()
@@ -1814,9 +1823,9 @@ fn register_handler(
                 {
                     return false;
                 }
-                // Adopting an in-place per-desktop choice must not
-                // rewrite the command that other sessions still use.
-                record_only = previous == target && (preserve_discovery || selection_only);
+                // Keep a withdrawn command intact. An active desktop
+                // choice still needs a form generic xdg-mime can run.
+                record_only = previous == target && (preserve_discovery || inactive);
                 if keep {
                     let eligible = match registered.as_deref() {
                         None => previous == target,
