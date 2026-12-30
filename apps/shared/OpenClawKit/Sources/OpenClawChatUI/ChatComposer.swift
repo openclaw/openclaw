@@ -866,11 +866,12 @@ struct OpenClawChatComposer: View {
             {
                 // Listening with nothing heard yet: the field says so where the words will appear.
                 let listening = self.isDictatingInComposer && self.dictationControl?.phase == .listening
+                let listeningText = listening ? String(localized: "Listening…") : nil
                 ChatComposerPlaceholder(
-                    text: listening ? String(localized: "Listening…") : self.placeholderText,
-                    compactText: listening ? String(localized: "Listening…") : self.compactMessagePlaceholder)
+                    text: listeningText ?? self.placeholderText,
+                    compactText: listeningText ?? self.compactMessagePlaceholder)
                     .accessibilityRepresentation {
-                        if listening { Text("Listening…") }
+                        if let listeningText { Text(listeningText) }
                     }
                     .padding(.horizontal, self.cleanFieldTextInset)
                     .padding(.vertical, self.composerChrome == .clean ? 0 : 4)

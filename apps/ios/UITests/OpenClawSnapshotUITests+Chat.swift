@@ -4,13 +4,14 @@ import XCTest
 
 extension OpenClawSnapshotUITests {
     func testEmptyComposerNamesItsFieldWithThePromptOnce() throws {
-        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-empty-chat-fixture"])
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-empty-chat-fixture", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+        ])
         let app = try XCTUnwrap(self.app)
         let input = self.chatMessageInput(in: app)
         XCTAssertTrue(input.waitForExistence(timeout: 8))
+        XCTAssertTrue(input.wait(for: \.label, toEqual: "Message Molty", timeout: 5), "Field name: \(input.label)")
         let prompt = NSPredicate(format: "label BEGINSWITH %@", "Message ")
-        let named = XCTNSPredicateExpectation(predicate: prompt, object: input)
-        XCTAssertEqual(XCTWaiter.wait(for: [named], timeout: 5), .completed, "Field name: \(input.label)")
         XCTAssertEqual(app.descendants(matching: .any).matching(prompt).count, 1, app.debugDescription)
     }
 
