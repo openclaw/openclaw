@@ -150,49 +150,44 @@ async function linkOperatorAccount(
   }
 }
 
-type SetupGatewayTarget =
-  | { kind: "local" | "remote" | "explicit" | "missing-remote" }
-  | { kind: "rejected"; source: string; reason: string };
+type SetupGatewayTarget = { local: true } | { local: false; override: boolean; problem?: string };
 
 function resolveSetupGatewayTarget(cfg: OpenClawConfig): SetupGatewayTarget {
+  const override = Boolean(process.env.OPENCLAW_GATEWAY_URL?.trim());
   try {
     const details = buildGatewayConnectionDetailsWithResolvers({ config: cfg });
     if (details.remoteFallbackNote) {
-      return { kind: "missing-remote" };
+      return {
+        local: false,
+        override,
+        problem: `gateway.mode is remote, but gateway.remote.url is not set. To use this computer's Gateway, switch gateway.mode to local and run ${formatRecoveryCommand("openclaw channels status --probe")}.`,
+      };
     }
-    if (details.urlSource === "config gateway.remote.url") {
-      return { kind: "remote" };
-    }
-    return { kind: details.urlSource === "env OPENCLAW_GATEWAY_URL" ? "explicit" : "local" };
-  } catch (error) {
+    return details.urlSource === "local loopback" ? { local: true } : { local: false, override };
+  } catch {
     return {
-      kind: "rejected",
-      source: process.env.OPENCLAW_GATEWAY_URL?.trim()
-        ? "OPENCLAW_GATEWAY_URL"
-        : "gateway.remote.url",
-      reason: formatErrorMessage(error).split("\n")[0] ?? "",
+      local: false,
+      override,
+      problem: `This CLI could not use the Gateway address in ${override ? "OPENCLAW_GATEWAY_URL" : "gateway.remote.url"}.`,
     };
   }
 }
 
 function formatSetupGatewayCheck(target: SetupGatewayTarget): string {
-  const probe = formatRecoveryCommand("openclaw channels status --probe");
-  switch (target.kind) {
-    case "remote":
-      return [
-        "This CLI uses a remote Gateway, which reads its own settings. In the Gateway's own environment, set up the channel and check it:",
-        "openclaw channels add",
-        "openclaw channels status --probe",
-      ].join("\n");
-    case "explicit":
-      return `This CLI checks the Gateway set by OPENCLAW_GATEWAY_URL. If that Gateway reads these settings, run:\n${probe}\nIf it has its own settings, set up the channel and run the check in that Gateway's own environment.`;
-    case "missing-remote":
-      return `gateway.mode is remote, but gateway.remote.url is missing, so the connection can't be checked yet. Set gateway.remote.url or switch gateway.mode to local, then run:\n${probe}`;
-    case "rejected":
-      return `The Gateway address in ${target.source} was rejected, so the connection can't be checked yet: ${target.reason} Use a secure wss:// address or an SSH tunnel, then run:\n${probe}`;
-    case "local":
-      return `To check that the channel connects, run:\n${probe}`;
+  const localProbe = formatRecoveryCommand("openclaw channels status --probe");
+  if (target.local) {
+    return `To check that the channel connects, run:\n${localProbe}`;
   }
+  return [
+    target.problem,
+    "This CLI may reach a different Gateway, which reads its own settings. Set up the channel where that Gateway runs, then check it there:",
+    "openclaw channels status --probe",
+    target.override
+      ? `To check this computer's Gateway instead, unset OPENCLAW_GATEWAY_URL and run ${localProbe}. To keep the override, the check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD for that Gateway.`
+      : undefined,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowParams): Promise<void> {
@@ -435,9 +430,7 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
       runtime.log(check);
     }
     await prompter.outro(
-      target.kind === "remote"
-        ? "Channel settings saved on this computer only."
-        : "Channel settings saved.",
+      target.local ? "Channel settings saved." : "Channel settings saved on this computer.",
     );
   }
 }

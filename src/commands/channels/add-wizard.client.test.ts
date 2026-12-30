@@ -118,11 +118,12 @@ it("does not release WhatsApp linking before the Gateway applies its saved accou
   expect(onConfigured).toHaveBeenCalledWith([{ channel: "whatsapp", accountId: "default" }]);
 });
 
-const remoteCheck = [
-  "This CLI uses a remote Gateway, which reads its own settings. In the Gateway's own environment, set up the channel and check it:",
-  "openclaw channels add",
+const separateGateway = [
+  "This CLI may reach a different Gateway, which reads its own settings. Set up the channel where that Gateway runs, then check it there:",
   "openclaw channels status --probe",
-].join("\n");
+];
+const overrideHint =
+  "To check this computer's Gateway instead, unset OPENCLAW_GATEWAY_URL and run openclaw --profile work channels status --probe. To keep the override, the check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD for that Gateway.";
 
 async function runTerminalSetup(config: OpenClawConfig, prompter = createTerminalPrompter()) {
   await runChannelsAddWizardFlow({
@@ -179,42 +180,25 @@ it("sends terminal setup in remote mode to the Gateway's own environment", async
       gateway: { mode: "remote", remote: { url: "wss://gateway.example.test" } },
     });
 
-    expect(prompter.plain).toHaveBeenCalledWith(remoteCheck);
-    expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer only.");
+    expect(prompter.plain).toHaveBeenCalledWith(separateGateway.join("\n"));
+    expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
   } finally {
     vi.unstubAllEnvs();
   }
 });
 
 it.each([
-  {
-    name: "this profile's own local port, which can be an SSH tunnel",
-    env: { OPENCLAW_GATEWAY_URL: "ws://127.0.0.1:19555" },
-    check:
-      "This CLI checks the Gateway set by OPENCLAW_GATEWAY_URL. If that Gateway reads these settings, run:\nopenclaw --profile work channels status --probe\nIf it has its own settings, set up the channel and run the check in that Gateway's own environment.",
-  },
-  {
-    name: "another address",
-    env: { OPENCLAW_GATEWAY_URL: "wss://gateway.example.test" },
-    check:
-      "This CLI checks the Gateway set by OPENCLAW_GATEWAY_URL. If that Gateway reads these settings, run:\nopenclaw --profile work channels status --probe\nIf it has its own settings, set up the channel and run the check in that Gateway's own environment.",
-  },
-  {
-    name: "another local port",
-    env: { OPENCLAW_GATEWAY_URL: "ws://127.0.0.1:19556" },
-    check:
-      "This CLI checks the Gateway set by OPENCLAW_GATEWAY_URL. If that Gateway reads these settings, run:\nopenclaw --profile work channels status --probe\nIf it has its own settings, set up the channel and run the check in that Gateway's own environment.",
-  },
-])("ends terminal setup for an OPENCLAW_GATEWAY_URL set to $name", async ({ env, check }) => {
+  ["this profile's own local port, which can be an SSH tunnel", "ws://127.0.0.1:19555"],
+  ["another address", "wss://gateway.example.test"],
+  ["another local port", "ws://127.0.0.1:19556"],
+])("ends terminal setup for an OPENCLAW_GATEWAY_URL set to %s", async (_name, url) => {
   vi.stubEnv("OPENCLAW_PROFILE", "work");
-  for (const [key, value] of Object.entries(env)) {
-    vi.stubEnv(key, value);
-  }
+  vi.stubEnv("OPENCLAW_GATEWAY_URL", url);
   try {
     const prompter = await runTerminalSetup({ gateway: { mode: "local", port: 19555 } });
 
-    expect(prompter.plain).toHaveBeenCalledWith(check);
-    expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved.");
+    expect(prompter.plain).toHaveBeenCalledWith([...separateGateway, overrideHint].join("\n"));
+    expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
   } finally {
     vi.unstubAllEnvs();
   }
@@ -227,12 +211,17 @@ it.each([
     env: {},
   },
   {
+    source: "gateway.remote.url",
+    config: { gateway: { mode: "remote", remote: { url: "gateway.example.test:18789" } } },
+    env: {},
+  },
+  {
     source: "OPENCLAW_GATEWAY_URL",
     config: { gateway: { mode: "local", port: 19555 } },
     env: { OPENCLAW_GATEWAY_URL: "ws://gateway.example.test:18789" },
   },
 ] as const)(
-  "says why the Gateway address in $source was rejected",
+  "names $source without a diagnosis when its address is refused",
   async ({ source, config, env }) => {
     vi.stubEnv("OPENCLAW_PROFILE", "work");
     vi.stubEnv("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", "");
@@ -243,24 +232,31 @@ it.each([
       const prompter = await runTerminalSetup(config);
 
       expect(prompter.plain).toHaveBeenCalledWith(
-        `The Gateway address in ${source} was rejected, so the connection can't be checked yet: SECURITY ERROR: Gateway URL "ws://gateway.example.test:18789" uses plaintext ws:// to a non-loopback address. Use a secure wss:// address or an SSH tunnel, then run:\nopenclaw --profile work channels status --probe`,
+        [
+          `This CLI could not use the Gateway address in ${source}.`,
+          ...separateGateway,
+          ...(source === "OPENCLAW_GATEWAY_URL" ? [overrideHint] : []),
+        ].join("\n"),
       );
-      expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved.");
+      expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
     } finally {
       vi.unstubAllEnvs();
     }
   },
 );
 
-it("says the remote Gateway address is missing before suggesting a live check", async () => {
+it("says the remote Gateway address is missing and offers the local check", async () => {
   vi.stubEnv("OPENCLAW_PROFILE", "work");
   try {
     const prompter = await runTerminalSetup({ gateway: { mode: "remote" } });
 
     expect(prompter.plain).toHaveBeenCalledWith(
-      "gateway.mode is remote, but gateway.remote.url is missing, so the connection can't be checked yet. Set gateway.remote.url or switch gateway.mode to local, then run:\nopenclaw --profile work channels status --probe",
+      [
+        "gateway.mode is remote, but gateway.remote.url is not set. To use this computer's Gateway, switch gateway.mode to local and run openclaw --profile work channels status --probe.",
+        ...separateGateway,
+      ].join("\n"),
     );
-    expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved.");
+    expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
   } finally {
     vi.unstubAllEnvs();
   }
