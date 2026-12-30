@@ -435,11 +435,7 @@ fn mime_directories() -> impl Iterator<Item = (PathBuf, Option<&'static str>)> {
 
 #[cfg(target_os = "linux")]
 fn cached_handlers(dir: &Path, mime: &str) -> Option<Vec<String>> {
-    file_handlers(&dir.join("mimeinfo.cache"), "MIME Cache", mime)
-}
-
-#[cfg(target_os = "linux")]
-fn file_handlers(file: &Path, group: &str, mime: &str) -> Option<Vec<String>> {
+    let file = dir.join("mimeinfo.cache");
     if !file.is_file() {
         return None;
     }
@@ -447,7 +443,7 @@ fn file_handlers(file: &Path, group: &str, mime: &str) -> Option<Vec<String>> {
     index.load_from_file(file, KeyFileFlags::NONE).ok()?;
     Some(
         index
-            .string_list(group, mime)
+            .string_list("MIME Cache", mime)
             .ok()?
             .iter()
             .map(|id| id.to_string())
@@ -690,62 +686,67 @@ fn literal_default(file: &Path, mime: &str, id: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 fn menu_leader(dir: &Path, prefix: &str, mime: &str) -> Option<String> {
-    // Both generic resolvers consult the legacy defaults file before
-    // the corresponding cache, then take only the first desktop ID.
-    [
-        ("defaults.list", DEFAULTS),
-        ("mimeinfo.cache", "MIME Cache"),
-    ]
-    .into_iter()
-    .find_map(|(name, group)| {
-        file_handlers(&dir.join(format!("{prefix}{name}")), group, mime)?
-            .into_iter()
-            .next()
-    })
+    // Both generic resolvers use grep, then cut at '=' and ';'. Parsing
+    // this as a key file accepts "type =id" and can hide the real winner.
+    let key = format!("{mime}=");
+    ["defaults.list", "mimeinfo.cache"]
+        .into_iter()
+        .find_map(|name| {
+            let file = dir.join(format!("{prefix}{name}"));
+            if !file.is_file() {
+                return None;
+            }
+            let text = std::fs::read_to_string(file).ok()?;
+            let row = text.split('\n').find(|line| line.contains(&key))?;
+            Some(row.split('=').nth(1)?.split(';').next()?.to_owned())
+        })
+        .filter(|id| !id.is_empty())
 }
 
 #[cfg(target_os = "linux")]
 fn menu_conflict(
+    roots: impl Iterator<Item = PathBuf>,
     mime: &str,
-    user_cache: &[String],
     conflicts: impl Fn(&str) -> bool,
 ) -> std::io::Result<bool> {
-    // A user cache can mask a system default even in a session with a
-    // different XDG_MENU_PREFIX. Scan menu files only before changing discovery.
-    for (priority, dir) in application_directories()
-        .enumerate()
-        .filter(|(_, dir)| dir.is_dir())
-    {
+    let mut resolved = std::collections::HashSet::new();
+    for dir in roots.filter(|dir| dir.is_dir()) {
         for item in std::fs::read_dir(&dir)? {
             let item = item?;
             let name = item.file_name();
-            // An existing user row already masks system indexes. Do not
-            // block repair of its own command on a lower menu entry.
-            if priority != 0 && user_cache.is_empty() {
-                if let Some(prefix) = name.to_str().and_then(|s| s.strip_suffix("mimeinfo.cache")) {
-                    if !prefix.is_empty()
-                        && menu_leader(&dir, prefix, mime).is_some_and(|id| conflicts(&id))
-                    {
-                        return Ok(true);
-                    }
-                }
-            }
-            if name == "defaults.list" || !name.as_encoded_bytes().ends_with(b"defaults.list") {
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Some(prefix) = name
+                .strip_suffix("defaults.list")
+                .or_else(|| name.strip_suffix("mimeinfo.cache"))
+            else {
+                continue;
+            };
+            if prefix.is_empty() || resolved.contains(prefix) {
                 continue;
             }
-            let menu = KeyFile::new();
-            // Follow defaults symlinks like xdg-mime. Defer registration
-            // if the target is unreadable or a special file.
+            // Follow menu symlinks like xdg-mime. Defer on special files
+            // or unreadable preferences when the prior route is uncertain.
             if !item.path().is_file()
-                || menu
-                    .load_from_file(item.path(), KeyFileFlags::NONE)
-                    .is_err()
-                || menu
-                    .string_list(DEFAULTS, mime)
-                    .is_ok_and(|ids| ids.iter().any(|id| conflicts(id.as_str())))
+                || (name.ends_with("defaults.list")
+                    && KeyFile::new()
+                        .load_from_file(item.path(), KeyFileFlags::NONE)
+                        .is_err())
             {
                 return Ok(true);
             }
+            if let Some(id) = menu_leader(&dir, prefix, mime) {
+                if conflicts(&id) {
+                    return Ok(true);
+                }
+                resolved.insert(prefix.to_owned());
+            }
+        }
+        // XDG tries both indexes for this prefix and then the plain pair
+        // before moving down a directory. A plain hit masks every lower menu.
+        if menu_leader(&dir, "", mime).is_some() {
+            break;
         }
     }
     Ok(false)
@@ -1380,7 +1381,7 @@ fn saved_registration(
     if let Some(mut action) = selected {
         match &mut action {
             Registration::Offer { .. }
-                if !existing_slot && menu_conflict(mime, user_cache, backup)? =>
+                if !existing_slot && menu_conflict(application_directories(), mime, backup)? =>
             {
                 return Ok(Registration::Keep);
             }
@@ -1390,7 +1391,7 @@ fn saved_registration(
                 ..
             } if user_cache.is_empty()
                 && (*shared_fallback || *promote_quoted)
-                && menu_conflict(mime, user_cache, other)? =>
+                && menu_conflict(application_directories(), mime, other)? =>
             {
                 // Generic XDG can skip a quoted command. Keep its working
                 // menu route even when GIO selects the quoted command.
@@ -1409,7 +1410,7 @@ fn saved_registration(
         generated
     };
     if (user_cache.is_empty() || stale_index)
-        && menu_conflict(mime, user_cache, |id| !id.is_empty() && id != leader)?
+        && menu_conflict(application_directories(), mime, |id| id != leader)?
     {
         return Ok(Registration::Keep);
     }
@@ -2646,9 +2647,32 @@ mod tests {
         assert!(!check(""));
         assert!(!check("../"));
         let defaults = system.join("defaults.list");
+        std::fs::write(&defaults, format!("[{DEFAULTS}]\n{mime} ={nested};\n")).unwrap();
+        assert!(!check("xfce-"));
+        assert_eq!(menu_leader(&system, "", mime).as_deref(), Some(backup));
         std::fs::write(&defaults, format!("[{DEFAULTS}]\n{mime}={nested};\n")).unwrap();
         assert!(check(""));
         std::fs::remove_file(defaults).unwrap();
+        let conflict = || {
+            menu_conflict([user.clone(), system.clone()].into_iter(), mime, |id| {
+                id != backup
+            })
+            .unwrap()
+        };
+        assert!(conflict());
+        let first = user.join("xfce-mimeinfo.cache");
+        std::fs::write(&first, &contents).unwrap();
+        assert!(!conflict());
+        std::fs::remove_file(first).unwrap();
+        let first = user.join("mimeinfo.cache");
+        std::fs::write(&first, &contents).unwrap();
+        std::fs::write(
+            system.join("kde-defaults.list"),
+            format!("[{DEFAULTS}]\n{mime}={nested};\n"),
+        )
+        .unwrap();
+        assert!(!conflict());
+        std::fs::remove_file(first).unwrap();
         let router = desktop.replace("Exec=/offline", "TryExec=/offline\nExec=/usr/bin/true");
         std::fs::write(system.join(backup), router).unwrap();
         assert!(!check("xfce-"));
