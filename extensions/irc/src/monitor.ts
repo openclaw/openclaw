@@ -32,7 +32,7 @@ import {
   normalizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
-import { resolveIrcAccount } from "./accounts.js";
+import { resolveIrcAccount, resolveIrcEventConfig } from "./accounts.js";
 import { connectIrcClient, type IrcClient } from "./client.js";
 import { buildIrcConnectOptions } from "./connect-options.js";
 import { createIrcIngressSubject, ircIngressIdentity } from "./ingress-identity.js";
@@ -130,7 +130,10 @@ export async function monitorIrcProvider(
       turnAdoptionLifecycle: IrcIngressLifecycle,
       context: { connectedNick: string; connectionEpoch: string },
     ) => {
-      const cfg = readConfig();
+      const cfg = resolveIrcEventConfig(readConfig(), account);
+      if (!cfg) {
+        return { kind: "completed" };
+      }
       const activeClient = client;
       if (!activeClient || stopped || abortSignal.aborted) {
         return {

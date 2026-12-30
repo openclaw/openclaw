@@ -20,7 +20,6 @@ import type { MattermostPost } from "./client.js";
 import { createMattermostDraftStream } from "./draft-stream.js";
 import { normalizeMattermostAllowEntry } from "./ingress-identity.js";
 import {
-  bindMattermostSendToAccount,
   formatMattermostFinalDeliveryOutcomeLog,
   resolveMattermostReplyRootId,
   shouldUpdateMattermostDraftToolProgress,
@@ -59,7 +58,6 @@ export async function dispatchMattermostInboundTurn(
   params: MattermostInboundTurnParams,
 ): Promise<void> {
   const { account, client, core, runtime } = monitor;
-  const sendMessage = bindMattermostSendToAccount(monitor.cfg, client, sendMessageMattermost);
   const {
     botLoopProtection,
     channelHistories,
@@ -335,7 +333,7 @@ export async function dispatchMattermostInboundTurn(
             }),
             textLimit,
             tableMode,
-            sendMessage,
+            sendMessage: sendMessageMattermost,
           });
           const deliveryLog = formatMattermostFinalDeliveryOutcomeLog({
             outcome: deliveryResult.outcome,

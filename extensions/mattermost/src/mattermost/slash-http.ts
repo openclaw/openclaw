@@ -6,8 +6,8 @@ import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-sn
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
-import type { ResolvedMattermostAccount } from "../mattermost/accounts.js";
 import { getMattermostRuntime } from "../runtime.js";
+import { resolveMattermostEventConfig, type ResolvedMattermostAccount } from "./accounts.js";
 import {
   createMattermostClient,
   fetchMattermostChannel,
@@ -27,7 +27,6 @@ import {
   MATTERMOST_PAIRING_QUEUE_FULL_TEXT,
   normalizeMattermostAllowList,
 } from "./monitor-auth.js";
-import { bindMattermostSendToAccount } from "./monitor-context.js";
 import { planMattermostEventRoute } from "./monitor-event-plan.js";
 import { deliverMattermostReplyPayload } from "./reply-delivery.js";
 import {
@@ -307,14 +306,18 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       return;
     }
 
-    const cfg = readConfig();
     const client = createMattermostClient({
       baseUrl: account.baseUrl ?? "",
       botToken: account.botToken ?? "",
       allowPrivateNetwork: account.config.network?.dangerouslyAllowPrivateNetwork === true,
     });
 
-    const sendMessage = bindMattermostSendToAccount(params.cfg, client, sendMessageMattermost);
+    const eventCfg = resolveMattermostEventConfig(readConfig(), account, client);
+    if (!eventCfg) {
+      sendSlashCommandResponse(res, 403, "Mattermost account is unavailable.");
+      return;
+    }
+    const cfg = eventCfg;
     const validationAccountId = account.accountId;
     const admittedCommand = registeredCommand;
     const token = payload.token;
@@ -516,7 +519,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
           });
         const data = await buildPreparedModelsProviderData(cfg, route.agentId, { sessionEntry });
         if (data.providers.length === 0) {
-          const delivered = await sendMessage(
+          const delivered = await sendMessageMattermost(
             `channel:${channelId}`,
             [data.refreshWarning, "No models available."].filter(Boolean).join("\n\n"),
             { cfg, accountId, replyToId: replyRootId },
@@ -542,7 +545,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
                   provider: pickerEntry.provider,
                   page: 1,
                 });
-        const delivered = await sendMessage(
+        const delivered = await sendMessageMattermost(
           `channel:${channelId}`,
           [data.refreshWarning, view.text].filter(Boolean).join("\n\n"),
           { cfg, accountId, buttons: view.buttons, replyToId: replyRootId, singlePost: true },
@@ -603,7 +606,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
               replyToId: replyRootId,
               textLimit,
               tableMode,
-              sendMessage,
+              sendMessage: sendMessageMattermost,
             });
             if (result.visibleReplySent) {
               runtime.log?.(`delivered slash reply to ${to}`);
@@ -641,7 +644,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       );
       try {
         const to = `channel:${channelId}`;
-        await sendMessage(to, "Sorry, something went wrong processing that command.", {
+        await sendMessageMattermost(to, "Sorry, something went wrong processing that command.", {
           cfg,
           accountId: account.accountId,
           replyToId: replyRootId,

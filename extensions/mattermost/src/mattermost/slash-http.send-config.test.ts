@@ -11,7 +11,7 @@ import { createMockIncomingRequest, createMockServerResponse } from "openclaw/pl
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type * as MattermostRuntime from "../runtime.js";
-import type { ResolvedMattermostAccount } from "./accounts.js";
+import { resolveMattermostAccount, type ResolvedMattermostAccount } from "./accounts.js";
 import type { MattermostChannel } from "./client.js";
 import type {
   MattermostRegisteredCommand,
@@ -68,7 +68,10 @@ const mockState = vi.hoisted(() => ({
     channelDisplay: "Town Square",
     roomLabel: "#town-square",
   })),
-  createMattermostClient: vi.fn(() => ({})),
+  createMattermostClient: vi.fn(() => ({
+    baseUrl: "https://chat.example.com",
+    token: "bot-token",
+  })),
   fetchMattermostChannel: vi.fn(async (): Promise<MattermostChannel> => ({ ...fixtures.channel })),
   sendMessageMattermost: vi.fn<typeof import("./send.js").sendMessageMattermost>(
     async (_target, content) => sentMessage(content),
@@ -210,7 +213,9 @@ const accountFixture: ResolvedMattermostAccount = {
 function createHandler(cfg: OpenClawConfig, overrides: Partial<MattermostRegisteredCommand> = {}) {
   return createSlashCommandHttpHandler({
     account: accountFixture,
-    cfg,
+    cfg: cfg.channels?.mattermost
+      ? cfg
+      : { ...cfg, channels: { ...cfg.channels, mattermost: { accounts: { default: {} } } } },
     runtime: {} as RuntimeEnv,
     registeredCommands: [
       {
@@ -253,6 +258,7 @@ describe("slash-http cfg threading", () => {
     const config: OpenClawConfig = {
       agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
       bindings: [{ agentId: "main", match: { channel: "mattermost" } }],
+      channels: { mattermost: { baseUrl: "https://startup.example.test", botToken: "startup" } },
     };
     setRuntimeConfigSnapshot(config, config);
     const handler = createHandler(config);
@@ -260,15 +266,32 @@ describe("slash-http cfg threading", () => {
       ...config,
       session: { dmScope: "per-channel-peer" },
       bindings: [{ agentId: "helper", match: { channel: "mattermost" } }],
+      channels: {
+        mattermost: { baseUrl: "https://replacement.example.test", botToken: "replacement" },
+      },
     };
     setRuntimeConfigSnapshot(current, current);
+    mockState.getMattermostCommand.mockImplementationOnce(async () => {
+      setRuntimeConfigSnapshot(config, config);
+      return { ...fixtures.command };
+    });
     mockState.resolveMattermostModelPickerEntry.mockReturnValueOnce(null);
     mockState.resolveAgentRoute.mockImplementationOnce(resolveAgentRoute);
     mockState.fetchMattermostChannel.mockResolvedValueOnce({ id: "chan-1", type: "D" });
     await expectProcessing(handler);
+    const eventCfg = mockState.dispatchInbound.mock.calls.at(-1)![0].cfg;
+    expect(eventCfg.session).toBe(current.session);
+    expect(eventCfg.bindings).toBe(current.bindings);
+    expect(resolveMattermostAccount({ cfg: eventCfg, accountId: "default" })).toMatchObject({
+      baseUrl: "https://chat.example.com",
+      botToken: "bot-token",
+    });
+    expect(mockState.authorizeMattermostCommandInvocation).toHaveBeenCalledWith(
+      expect.objectContaining({ cfg: eventCfg }),
+    );
     expect(mockState.dispatchInbound).toHaveBeenCalledWith(
       expect.objectContaining({
-        cfg: current,
+        cfg: eventCfg,
         route: expect.objectContaining({
           agentId: "helper",
           sessionKey: "agent:helper:mattermost:direct:user-1",
@@ -301,12 +324,21 @@ describe("slash-http cfg threading", () => {
       resolvedDefault: { provider: "openai", model: "fixture-model" },
       refreshWarning,
     });
-    const cfg: OpenClawConfig = { channels: { mattermost: { botToken: "exec:secret-ref" } } };
+    const cfg: OpenClawConfig = {
+      channels: {
+        mattermost: { baseUrl: "https://chat.example.com", botToken: "exec:secret-ref" },
+      },
+    };
     const handler = createHandler(cfg);
     const deliveredText = `${text}\nPlatform-rendered note.`;
     mockState.sendMessageMattermost.mockResolvedValueOnce(sentMessage(deliveredText));
     await expectProcessing(handler);
-    expectSent(text, { cfg, accountId: "default" });
+    const eventCfg = mockState.sendMessageMattermost.mock.calls[0]![2].cfg!;
+    expect(eventCfg.channels?.mattermost?.botToken).toBe("exec:secret-ref");
+    expect(resolveMattermostAccount({ cfg: eventCfg, accountId: "default" }).botToken).toBe(
+      "bot-token",
+    );
+    expectSent(text, { cfg: eventCfg, accountId: "default" });
     expectRecorded({
       commandText: "models",
       replyText: deliveredText,
@@ -359,8 +391,10 @@ describe("slash-http cfg threading", () => {
     await saveSession({ ...sessionEntry, authProfileOverride: "openai:current", updatedAt: 2 });
 
     await expectProcessing(handler);
+    const eventCfg = mockState.sendMessageMattermost.mock.calls[0]![2].cfg!;
+    expect(eventCfg.session).toBe(cfg.session);
     expect(mockState.buildPreparedModelsProviderData).toHaveBeenCalledExactlyOnceWith(
-      cfg,
+      eventCfg,
       "agent-1",
       {
         sessionEntry: expect.objectContaining({
@@ -383,7 +417,7 @@ describe("slash-http cfg threading", () => {
             }),
           ]),
         ]),
-        cfg,
+        cfg: eventCfg,
         singlePost: true,
       }),
     );

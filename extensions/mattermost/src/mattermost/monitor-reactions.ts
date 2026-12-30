@@ -1,5 +1,6 @@
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveMattermostEventConfig } from "./accounts.js";
 import { resolveMattermostMonitorInboundAccess } from "./monitor-auth.js";
 import { buildMattermostEventPlan } from "./monitor-event-plan.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
@@ -12,7 +13,10 @@ export function createMattermostReactionHandler(monitor: MattermostMonitorContex
   const { account, botUserId, core, groupPolicy, pairing, resources } = monitor;
   const { resolveUserInfo } = resources;
   return async (payload: MattermostEventPayload) => {
-    const cfg = readConfig();
+    const cfg = resolveMattermostEventConfig(readConfig(), account, monitor.client);
+    if (!cfg) {
+      return;
+    }
     const reactionData = payload.data?.reaction;
     if (!reactionData) {
       return;

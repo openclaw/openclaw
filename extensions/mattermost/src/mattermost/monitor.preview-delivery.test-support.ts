@@ -376,9 +376,11 @@ export function registerMattermostPreviewDeliveryTests(harness: {
     expect(updateAssistantText).toHaveBeenNthCalledWith(1, "[bot] First block");
     expect(updateAssistantText).toHaveBeenNthCalledWith(2, "Second block");
     expect(resolveFinalText).toHaveBeenCalledWith("[bot] First block\n\nSecond block");
-    expect(mockState.updateMattermostPost).toHaveBeenCalledWith({}, "preview-current", {
-      message: "Second block",
-    });
+    expect(mockState.updateMattermostPost).toHaveBeenCalledWith(
+      { baseUrl: "https://mattermost.example.com", token: "bot-token" },
+      "preview-current",
+      { message: "Second block" },
+    );
     expect(mockState.sendMessageMattermost).toHaveBeenCalledWith(
       "channel:chan-1",
       "Second block",

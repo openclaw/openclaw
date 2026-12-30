@@ -2,6 +2,7 @@ import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inb
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createMockIncomingRequest, createMockServerResponse } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, expect, it, vi } from "vitest";
+import { resolveMattermostAccount } from "./accounts.js";
 
 const resolveOptionMock = vi.hoisted(() => vi.fn());
 const authorizeMock = vi.hoisted(() => vi.fn());
@@ -52,9 +53,9 @@ function captureHandlers(readConfig?: () => OpenClawConfig) {
   registerMattermostInteractions({
     monitor: {
       account: { accountId: "main", config: {} },
-      cfg: {},
+      cfg: { channels: { mattermost: { accounts: { main: {} } } } },
       readConfig,
-      client: {},
+      client: { baseUrl: "https://receiving.example.test", token: "receiving-token" },
       core: {
         channel: {
           commands: { shouldHandleTextCommands: () => true },
@@ -123,8 +124,17 @@ const questionContext = {
 it.each(["question", "model picker"])(
   "keeps the authorized snapshot for a %s and refreshes the next request",
   async (kind) => {
-    const admitted: OpenClawConfig = { session: { dmScope: "per-channel-peer" } };
-    const replacement: OpenClawConfig = { session: { dmScope: "main" } };
+    const admitted: OpenClawConfig = {
+      session: { dmScope: "per-channel-peer" },
+      channels: {
+        mattermost: {
+          accounts: {
+            main: { baseUrl: "https://replacement.example.test", botToken: "replacement-token" },
+          },
+        },
+      },
+    };
+    const replacement: OpenClawConfig = { ...admitted, session: { dmScope: "main" } };
     let published = admitted;
     const request = captureHandlers(() => published);
     const click = {
@@ -133,26 +143,32 @@ it.each(["question", "model picker"])(
       actionId: "question-1",
     };
     await request.authorize(click);
+    const eventCfg = authorizeMock.mock.calls.at(-1)![0].cfg;
+    expect(eventCfg.session).toBe(admitted.session);
+    expect(resolveMattermostAccount({ cfg: eventCfg, accountId: "main" })).toMatchObject({
+      baseUrl: "https://receiving.example.test",
+      botToken: "receiving-token",
+    });
     published = replacement;
     const interaction = questionInteraction(kind === "question" ? questionContext : {});
     await request.dispatch(interaction);
     if (kind === "question") {
       expect(resolveOptionMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({ cfg: admitted }),
+        expect.objectContaining({ cfg: eventCfg }),
       );
     } else {
-      expect(picker).toHaveBeenLastCalledWith(interaction, admitted);
+      expect(picker).toHaveBeenLastCalledWith(interaction, eventCfg);
     }
-    expect(authorizeMock.mock.calls.every(([params]) => params.cfg === admitted)).toBe(true);
+    expect(authorizeMock.mock.calls.every(([params]) => params.cfg === eventCfg)).toBe(true);
     const next = request.nextRequest();
     await next.authorize(click);
+    const nextCfg = authorizeMock.mock.calls.at(-1)![0].cfg;
+    expect(nextCfg.session).toBe(replacement.session);
     await next.dispatch(interaction);
     if (kind === "question") {
-      expect(resolveOptionMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({ cfg: replacement }),
-      );
+      expect(resolveOptionMock).toHaveBeenLastCalledWith(expect.objectContaining({ cfg: nextCfg }));
     } else {
-      expect(picker).toHaveBeenLastCalledWith(interaction, replacement);
+      expect(picker).toHaveBeenLastCalledWith(interaction, nextCfg);
     }
   },
 );
