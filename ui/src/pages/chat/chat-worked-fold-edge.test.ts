@@ -395,6 +395,37 @@ it.each([
   expect(JSON.stringify(items.find((item) => item.kind === "work-group"))).toContain("read-notes");
 });
 
+it.each([
+  ["has not been recovered", undefined],
+  ["is recovered as failed", { role: "assistant", content: [fullAnswer], stopReason: "error" }],
+])("keeps the earlier fold while a capped follow-up in the same run %s", (_state, recovered) => {
+  const items = collapse(
+    [
+      message("user", "Read the notes.", 1),
+      ...completedRead,
+      message("assistant", omitted, 5, { ...provider, runId: "done-run", ...oversized }),
+    ],
+    () => recovered,
+  );
+  const folded = JSON.stringify(items.find((item) => item.kind === "work-group"));
+
+  expect(folded).toContain("read-notes");
+  expect(folded).not.toContain("oversized-row");
+});
+
+it.each([
+  ["a tool step", { stopReason: "toolUse" }],
+  ["commentary", { phase: "commentary" }],
+])("keeps work inline when the capped last row recovers as %s", (_state, extra) => {
+  const items = collapse(readThenCapped(), () => ({
+    role: "assistant",
+    content: [fullAnswer],
+    ...extra,
+  }));
+
+  expect(items.some((item) => item.kind === "work-group")).toBe(false);
+});
+
 it("folds a resumed oversized answer once it is recovered as completed", () => {
   const items = groupHistory(readThenCapped(), true);
   items.splice(-1, 0, {

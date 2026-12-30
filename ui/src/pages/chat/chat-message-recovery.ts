@@ -172,6 +172,17 @@ export function resolveSourceMessageId(message: unknown): string | undefined {
       : undefined;
 }
 
+export function assistantOutcomeIsCapped(message: unknown): boolean {
+  const record = asNullableRecord(message);
+  return (
+    record?.role === "assistant" &&
+    Boolean(resolveCappedMessageId(record, "assistant")) &&
+    asNullableRecord(record["__openclaw"])?.reason === "oversized" &&
+    typeof record.stopReason !== "string" &&
+    !assistantMessageIsInterrupted(record)
+  );
+}
+
 export function resolveCappedMessageId(message: unknown, role: string): string | undefined {
   const record = asNullableRecord(message);
   const metadata = asNullableRecord(record?.["__openclaw"]);

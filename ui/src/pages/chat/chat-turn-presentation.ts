@@ -22,7 +22,7 @@ import {
   isProviderVoiceTranscript,
   resolveAssistantReplyPhase,
 } from "./chat-assistant-reply.ts";
-import { resolveCappedMessageId, splitReasoningContent } from "./chat-message-recovery.ts";
+import { assistantOutcomeIsCapped, splitReasoningContent } from "./chat-message-recovery.ts";
 import {
   isHandoffBoundaryItem,
   readHandoffDisplay,
@@ -184,18 +184,22 @@ function isFinalReplyGroup(
     item.kind === "group" &&
     !item.isStreaming &&
     assistantGroupCanOwnActiveRunStatus(item) &&
-    assistantMessageKind(item.messages[0]?.message, item.visibleContent) !== "commentary" &&
+    assistantMessageKind(outcomeOf(item.messages[0]?.message), item.visibleContent) !==
+      "commentary" &&
     !groupEndsRunInFailure(item, outcomeOf)
   );
 }
 
-function isReplyBoundaryGroup(item: MessageGroup): boolean {
+function isReplyBoundaryGroup(
+  item: MessageGroup,
+  outcomeOf: (message: unknown) => unknown,
+): boolean {
   return (
     assistantGroupCanOwnActiveRunStatus(item) &&
     item.messages.some(
       ({ message }) =>
         Boolean(extractTextCached(message)?.trim() || item.visibleContent === "non-text") &&
-        assistantMessageKind(message, item.visibleContent) !== "commentary",
+        assistantMessageKind(outcomeOf(message), item.visibleContent) !== "commentary",
     )
   );
 }
@@ -208,7 +212,7 @@ function failedAttemptGroups(
   const boundaryFailed = (group: MessageGroup) =>
     groupEndsRunInFailure(group, outcomeOf)
       ? true
-      : isReplyBoundaryGroup(group)
+      : isReplyBoundaryGroup(group, outcomeOf)
         ? false
         : undefined;
   const failed = new Set<MessageGroup>();
@@ -416,19 +420,10 @@ export function collapseCompletedTurnWork(
     recoveredMessage?: (message: unknown) => unknown;
   },
 ): Array<TurnRenderItem | WorkGroupRenderItem> {
-  const outcomeOf = (message: unknown) => {
-    const record = asRecord(message);
-    if (
-      record?.role !== "assistant" ||
-      !resolveCappedMessageId(record, "assistant") ||
-      asRecord(record["__openclaw"])?.reason !== "oversized" ||
-      typeof record.stopReason === "string" ||
-      assistantMessageIsInterrupted(record)
-    ) {
-      return message;
-    }
-    return opts.recoveredMessage?.(message) ?? { ...record, stopReason: "error" };
-  };
+  const outcomeOf = (message: unknown) =>
+    assistantOutcomeIsCapped(message)
+      ? (opts.recoveredMessage?.(message) ?? { ...asRecord(message), stopReason: "error" })
+      : message;
   const [scope, agentId, kind, sessionId, ...extraParts] = normalizeLowercaseStringOrEmpty(
     opts.sessionKey,
   ).split(":");

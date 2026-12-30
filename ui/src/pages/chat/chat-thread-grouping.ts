@@ -6,6 +6,7 @@ import {
   assistantMessageIsInterrupted,
   assistantMessageKind,
 } from "./chat-assistant-reply.ts";
+import { assistantOutcomeIsCapped } from "./chat-message-recovery.ts";
 import {
   groupPreparedChatMessages,
   type ReplyAttributionContext,
@@ -23,6 +24,7 @@ const preparation = {
   assistantMessageCanOwnTurnActions,
   assistantMessageIsInterrupted,
   assistantMessageKind,
+  assistantOutcomeIsCapped,
 };
 
 export function groupMessages(

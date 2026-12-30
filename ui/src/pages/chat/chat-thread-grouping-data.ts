@@ -44,6 +44,7 @@ type GroupingPreparation = {
   assistantMessageCanOwnTurnActions: typeof import("./chat-assistant-reply.ts").assistantMessageCanOwnTurnActions;
   assistantMessageIsInterrupted: typeof import("./chat-assistant-reply.ts").assistantMessageIsInterrupted;
   assistantMessageKind: typeof import("./chat-assistant-reply.ts").assistantMessageKind;
+  assistantOutcomeIsCapped: typeof import("./chat-message-recovery.ts").assistantOutcomeIsCapped;
 };
 
 type ReplyState = {
@@ -492,16 +493,20 @@ function groupChatItemSegment(
         currentGroup.visibleContent,
       ) !== preparation.assistantMessageKind(item.message, visibleContent);
 
-    const endsInFailure = (message: unknown) =>
-      preparation.assistantMessageIsInterrupted(message) ||
-      asRecord(message)?.stopReason === "error";
+    const replyOutcome = (message: unknown) =>
+      preparation.assistantOutcomeIsCapped(message)
+        ? "unknown"
+        : preparation.assistantMessageIsInterrupted(message) ||
+            asRecord(message)?.stopReason === "error"
+          ? "failed"
+          : "completed";
     const splitsReplyOutcome =
       role === "assistant" &&
       currentGroup?.role === "assistant" &&
       ["reply", "final_answer"].includes(
         preparation.assistantMessageKind(item.message, visibleContent),
       ) &&
-      endsInFailure(currentGroup.messages.at(-1)?.message) !== endsInFailure(item.message);
+      replyOutcome(currentGroup.messages.at(-1)?.message) !== replyOutcome(item.message);
 
     const next = preparedItems[index + 1];
     const nextMessage = next?.kind === "message" ? next : undefined;
