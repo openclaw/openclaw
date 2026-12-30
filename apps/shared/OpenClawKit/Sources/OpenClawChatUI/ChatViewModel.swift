@@ -343,6 +343,8 @@ public final class OpenClawChatViewModel {
     var localSendRevision: UInt64 = 0
     // Capped or filtered rosters can omit the active row. Reset this projection with session-owned state.
     var retainedActiveSession: OpenClawChatSessionEntry?
+    @ObservationIgnored private var rosterReadsInFlight = 0
+    @ObservationIgnored var hasWholeRoster = false
     @ObservationIgnored public var openedRow: OpenClawChatSessionEntry? {
         didSet { self.adoptOpenedRow() }
     }
@@ -1328,7 +1330,7 @@ extension OpenClawChatViewModel {
         // A sidebar-selected row can sit outside the bootstrap's 50-row refresh.
         // Retain its unread metadata until activation acknowledgement finishes.
         let activationEntry = self.currentSessionEntry()
-        await self.fetchSessions(limit: 50, sessionSnapshot: context.session)
+        await self.fetchSessions(limit: 50, sessionSnapshot: context.session, openChatOnly: true)
         guard self.isCurrentBootstrap(context) else { return }
         await self.markCurrentSessionReadAfterActivation(
             context.session,
@@ -1354,7 +1356,37 @@ extension OpenClawChatViewModel {
         self.reportChatLoadFailure(error, catchingUp: self.hasTranscriptContent)
     }
 
-    func fetchSessions(limit: Int?, sessionSnapshot: SessionSnapshot? = nil) async {
+    /// The open chat's key when its row alone can be refreshed. One whole read after a lost connection or a
+    /// gap in the events finds what changed meanwhile; after that, events keep the other rows current.
+    private var openChatRowKey: String? {
+        #if os(iOS)
+        guard self.sidebarData == nil, self.rosterReadsInFlight == 0, let key = self.activeSessionEntry()?.key,
+              self.hasAppliedLiveSessions, self.hasWholeRoster,
+              OpenClawChatSessionKey.agentID(from: key) != nil
+        else { return nil }
+        return key
+        #else
+        return nil
+        #endif
+    }
+
+    private func listSessions(limit: Int?, openChatKey: String?, agentID: String?) async throws
+        -> (response: OpenClawChatSessionsListResponse, openChatKey: String?)
+    {
+        if let openChatKey {
+            let page = try await self.transport.listSessions(
+                limit: 5, search: openChatKey, archived: false, agentID: agentID)
+            if page.sessions.count < 5 || page.sessions.contains(where: { $0.key == openChatKey }) {
+                return (page, openChatKey)
+            }
+        }
+        self.rosterReadsInFlight += 1
+        defer { self.rosterReadsInFlight -= 1 }
+        return try await (
+            self.transport.listSessions(limit: limit, search: nil, archived: false, agentID: agentID), nil)
+    }
+
+    func fetchSessions(limit: Int?, sessionSnapshot: SessionSnapshot? = nil, openChatOnly: Bool = false) async {
         self.nextSessionsFetchRequestID &+= 1
         let sessionsFetchRequestID = self.nextSessionsFetchRequestID
         let session = sessionSnapshot ?? self.currentSessionSnapshot()
@@ -1383,9 +1415,12 @@ extension OpenClawChatViewModel {
             let successfulSettingsPatchRequestID = self.lastSuccessfulSettingsPatchRequestIDsByTarget[target]
             let sidebarRead = self.sidebarData?.beginRead()
             let res: OpenClawChatSessionsListResponse
+            let openChatKey: String?
             do {
-                res = try await self.transport.listSessions(
-                    limit: limit, search: nil, archived: false, agentID: session.deliveryAgentID)
+                (res, openChatKey) = try await self.listSessions(
+                    limit: limit,
+                    openChatKey: openChatOnly ? self.openChatRowKey : nil,
+                    agentID: session.deliveryAgentID)
             } catch {
                 guard self.isCurrentSession(session), metadataGeneration == self.sessionMetadataGeneration else {
                     return
@@ -1436,7 +1471,12 @@ extension OpenClawChatViewModel {
                 // Keep wire order in live Mac membership, not in the offline cache.
                 sidebarData.receive(res.sessions, read: sidebarRead, replacingAgent: session.deliveryAgentID ?? "")
             } else {
-                self.sessions = self.applyingLocalUnreadOverrides(to: organized)
+                var rows = organized
+                if let openChatKey {
+                    rows = OpenClawChatSessionListOrganizer.organize(
+                        self.sessions.filter { $0.key != openChatKey } + organized.filter { $0.key == openChatKey })
+                }
+                self.sessions = self.applyingLocalUnreadOverrides(to: rows)
             }
             let parent = self.currentSessionEntry() ?? self.retainedActiveSession
             self.observeActivityChildren(
@@ -1448,9 +1488,11 @@ extension OpenClawChatViewModel {
                 requestID: overlappingSuccessfulSettingsPatchRequestID,
                 target: target)
             self.hasAppliedLiveSessions = true
+            if openChatKey == nil { self.hasWholeRoster = true }
             self.syncSelectedModel()
             syncThinkingLevelOptions()
-            persistSessionsToCache(organized, agentID: session.deliveryAgentID)
+            persistSessionsToCache(
+                openChatKey == nil ? organized : self.sessions, agentID: session.deliveryAgentID)
             self.readySessionMetadataGeneration = metadataGeneration
             self.syncSessionReactions()
             if self.healthOK {
