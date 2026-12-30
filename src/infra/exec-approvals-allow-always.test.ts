@@ -845,11 +845,17 @@ it.skipIf(process.platform === "win32")(
     const wrapper = f.exe("nice");
     const script = f.write("job.sh");
     const command = "./nice /bin/sh ./job.sh report";
-    const saved = (pattern: string, ...args: string[]) => ({
-      pattern,
-      source: "allow-always" as const,
-      argPattern: f.hash([pattern, ...args]),
-    });
+    const saved = (invoked: string, ...args: string[]) => {
+      const pattern = fs.realpathSync(invoked);
+      return {
+        pattern,
+        source: "allow-always" as const,
+        argPattern: buildCwdBoundHashedArgPattern([invoked, ...args], f.dir, process.platform, {
+          ...resolvedExecutable(invoked, path.basename(invoked)),
+          resolvedRealPath: pattern,
+        }),
+      };
+    };
     const file = saved(script, "report");
     const launcher = saved(wrapper, "/bin/sh", "./job.sh", "report");
     const allowlist = [launcher, file];
@@ -873,12 +879,15 @@ it.skipIf(process.platform === "win32")(
     await f.reject(command, [launcher]);
     await f.reject(command, [saved(wrapper, "/bin/sh", "./job.sh", "other"), file]);
     expect((await f.persist(command)).entries).toEqual([]);
-    const inner = saved(fs.realpathSync("/bin/sh"), "-", "-x", "report");
+    const inner = saved("/bin/sh", "-", "-x", "report");
     const outer = saved(wrapper, "/bin/sh", "-", "-x", "report");
     f.write("-x");
     const terminated = "./nice /bin/sh - -x report";
     await f.reject(terminated, [inner]);
     await f.reject(terminated, [inner, launcher]);
+    if (inner.pattern !== "/bin/sh") {
+      await f.reject(terminated, [saved(inner.pattern, "-", "-x", "report"), outer]);
+    }
     const paired = await f.evaluate(terminated, [inner, outer]);
     expect(paired.allowlistSatisfied).toBe(true);
     expect(paired.allowlistMatches.map((match) => match.pattern).toSorted()).toEqual(
