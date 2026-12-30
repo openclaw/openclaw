@@ -37,7 +37,10 @@ import {
   resolveReplyExpectation,
 } from "../../agents/reply-completion.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
-import { SessionReplayAdmissionConflictError } from "../../config/sessions/work-start-error.js";
+import {
+  isSessionWorkStartRetryPending,
+  SessionReplayAdmissionConflictError,
+} from "../../config/sessions/work-start-error.js";
 import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -175,7 +178,8 @@ export async function handleAgentExecutionError(params: {
     deferPendingExec = false,
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
     const suppressErrorNotice =
-      deferPendingExec && suppressPendingExecFailureNotice(turn, params.runId);
+      (deferPendingExec && suppressPendingExecFailureNotice(turn, params.runId)) ||
+      isSessionWorkStartRetryPending(err);
     const visibleReplyDelivered =
       isGenericRunnerFailure &&
       currentExpectation() === "optional" &&

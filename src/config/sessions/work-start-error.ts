@@ -47,6 +47,17 @@ export function createSessionWorkStartChangedError(
   return new SessionWorkStartChangedError(formatSessionWorkStartChange(sessionKey, change));
 }
 
+const retryPendingRejections = new WeakSet<SessionWorkStartChangedError>();
+
+/** Marks a start rejection whose owner will hand the attempt back for retry, so no failure notice is surfaced. */
+export function markSessionWorkStartRetryPending(error: SessionWorkStartChangedError): void {
+  retryPendingRejections.add(error);
+}
+
+export function isSessionWorkStartRetryPending(error: unknown): boolean {
+  return error instanceof SessionWorkStartChangedError && retryPendingRejections.has(error);
+}
+
 export function isSessionWorkStartInvalidatedError(
   error: unknown,
 ): error is SessionWorkStartInvalidatedError | SessionWorkStartChangedError {

@@ -26,7 +26,10 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
-import { SessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
+import {
+  markSessionWorkStartRetryPending,
+  SessionWorkStartChangedError,
+} from "../../config/sessions/work-start-error.js";
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
@@ -122,9 +125,11 @@ import {
 } from "./session-event-target.js";
 import {
   createSessionEventReadmission,
+  isSessionEventConfigReadmissionPending,
   resolveSessionEventTerminalOutcome,
   settleSessionEventAttempt,
   type SessionEventReadmission,
+  type SessionEventReadmissionFacts,
 } from "./session-event-terminal.js";
 
 export { assertSessionEventTargetCurrent, captureSessionEventTargetForHost };
@@ -358,17 +363,55 @@ export function enqueueSessionEventForHost(
     prepareSessionSourceEffect: () => captureSources().prepareSessionSourceEffect(),
     prepareSessionSourceStorageEffect: () => captureSources().prepareSessionSourceStorageEffect(),
   });
+  const markConfigRejectionRetryPending = (error: unknown): void => {
+    if (!(error instanceof SessionWorkStartChangedError)) {
+      return;
+    }
+    const facts: SessionEventReadmissionFacts = {
+      source: options.source,
+      failure: error,
+      configPolicy: admissionPolicy,
+      inputSettled: false,
+      accepted,
+      adopted,
+      started: startedAtMs !== undefined,
+      conversationResultCommitted,
+      previouslyCommitted,
+      delivery,
+      abandoned,
+    };
+    // Stored command results never config-readmit (canReadmit is false); the wake loop retries them
+    // while the input stays owed, so mirror settleInput's stays-owed guard for that case.
+    const retryPending =
+      options.execResultStored === true
+        ? admissionPolicy.changed &&
+          !signal.aborted &&
+          startedAtMs === undefined &&
+          !delivery.deliveryAttempted &&
+          !previouslyCommitted &&
+          !abandoned &&
+          !inputRecorder?.isPendingInputConsumed?.()
+        : isSessionEventConfigReadmissionPending(retry, facts, signal);
+    if (retryPending) {
+      markSessionWorkStartRetryPending(error);
+    }
+  };
   const assertEffectCurrent = composeSessionSourceAssertion([assertCurrent], (assertSource) => {
     assertSource();
-    if (senderPolicyChanged) {
-      throw new SessionWorkStartChangedError(
-        "The sender needs a fresh tool permission check. Try the interaction again.",
-      );
+    try {
+      if (senderPolicyChanged) {
+        throw new SessionWorkStartChangedError(
+          "The sender needs a fresh tool permission check. Try the interaction again.",
+        );
+      }
+      input.configPolicy.assertCurrent(getSessionEventRuntimeConfig(), [
+        route?.channel,
+        target?.deliveryContext?.channel,
+      ]);
+    } catch (error) {
+      markConfigRejectionRetryPending(error);
+      throw error;
     }
-    input.configPolicy.assertCurrent(getSessionEventRuntimeConfig(), [
-      route?.channel,
-      target?.deliveryContext?.channel,
-    ]);
   });
   const accept = (source?: "cli") => {
     if (accepted || settlement === "finished") {
