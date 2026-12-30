@@ -3,13 +3,14 @@ import Foundation
 /// Snapshot of how full the active session's context window is, derived from
 /// the newest usage-bearing message plus session/model metadata.
 public struct OpenClawChatContextUsage: Equatable, Sendable {
-    public let usedTokens: Int
+    /// Nil when neither the server nor the newest reply reports a measured size.
+    public let usedTokens: Int?
     public let contextWindowTokens: Int?
     public let totalCost: Double?
 
     private var usageRatio: Double? {
-        guard let contextWindowTokens, contextWindowTokens > 0 else { return nil }
-        return Double(max(0, self.usedTokens)) / Double(contextWindowTokens)
+        guard let usedTokens, let contextWindowTokens, contextWindowTokens > 0 else { return nil }
+        return Double(max(0, usedTokens)) / Double(contextWindowTokens)
     }
 
     public var fractionUsed: Double? {
@@ -30,8 +31,9 @@ enum ChatContextUsageCalculator {
         modelContextWindow: Int?) -> OpenClawChatContextUsage?
     {
         let sessionTokens = sessionEntry?.totalTokensFresh == false ? nil : sessionEntry?.totalTokens
-        let usedTokens = self.positive(sessionTokens) ?? self.latestSnapshotTokens(in: messages)
-        guard let usedTokens else { return nil }
+        let newest = messages.last { self.hasCounts($0.usage) }?.usage
+        let usedTokens = self.positive(sessionTokens) ?? self.positive(newest?.contextUsage?.totalTokens)
+        guard usedTokens != nil || newest != nil else { return nil }
         let contextWindow = self.positive(sessionEntry?.contextTokens)
             ?? self.positive(modelContextWindow)
         return OpenClawChatContextUsage(
@@ -40,8 +42,12 @@ enum ChatContextUsageCalculator {
             totalCost: self.totalCost(in: messages))
     }
 
-    private static func latestSnapshotTokens(in messages: [OpenClawChatMessage]) -> Int? {
-        messages.reversed().lazy.compactMap { self.positive($0.usage?.contextUsage?.totalTokens) }.first
+    private static func hasCounts(_ usage: OpenClawChatUsage?) -> Bool {
+        guard let usage else { return false }
+        return [
+            usage.contextUsage?.totalTokens, usage.total,
+            usage.input, usage.output, usage.cacheRead, usage.cacheWrite,
+        ].contains { self.positive($0) != nil }
     }
 
     private static func totalCost(in messages: [OpenClawChatMessage]) -> Double? {

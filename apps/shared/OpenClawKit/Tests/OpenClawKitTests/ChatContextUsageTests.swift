@@ -60,13 +60,17 @@ struct ChatContextUsageTests {
     }
 
     @Test func `uses the newest snapshot, not a sum of runs`() throws {
-        let messages = try [
+        var messages = try [
             self.message(usage: self.usage(contextUsage: self.snapshot(900))),
             self.message(role: "user"),
             self.message(usage: self.usage(contextUsage: self.snapshot(1200))),
-            self.message(usage: self.wholeTurnUsage()),
         ]
         let result = ChatContextUsageCalculator.usage(
+            messages: messages,
+            sessionEntry: nil,
+            modelContextWindow: 4000)
+        try messages.append(self.message(usage: self.wholeTurnUsage()))
+        let unmeasured = ChatContextUsageCalculator.usage(
             messages: messages,
             sessionEntry: nil,
             modelContextWindow: 4000)
@@ -74,6 +78,8 @@ struct ChatContextUsageTests {
         #expect(result?.usedTokens == 1200)
         #expect(result?.contextWindowTokens == 4000)
         #expect(result?.percentUsed == 30)
+        // An older reply's size must not stand in for a newer reply that wasn't measured.
+        #expect(unmeasured == OpenClawChatContextUsage(usedTokens: nil, contextWindowTokens: 4000, totalCost: nil))
     }
 
     @Test func `the session total or a snapshot sizes the context, never whole-turn counters`() throws {
@@ -117,7 +123,7 @@ struct ChatContextUsageTests {
             contextWindowTokens: 2000))
 
         #expect(message.usage?.contextUsage == nil)
-        #expect(result == nil)
+        #expect(result == OpenClawChatContextUsage(usedTokens: nil, contextWindowTokens: 2000, totalCost: nil))
         #expect(presentation.rows.map(\.tokens) == [200, 700, 100])
         #expect(presentation.context == nil)
     }
