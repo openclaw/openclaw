@@ -15,6 +15,7 @@ import {
   type ProviderStreamOptions,
 } from "@openclaw/ai/provider-types";
 import type {
+  AssistantHistoryMessage,
   AssistantMessage,
   Message,
   Model,
@@ -52,6 +53,7 @@ import {
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import { isSilentReplyText } from "../../../auto-reply/tokens.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   isImageMediaFact,
@@ -59,6 +61,7 @@ import {
   readRuntimePromptMediaFacts,
 } from "../../../media/media-facts.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
+import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import {
   extractObservedOverflowInputLimit,
   extractObservedOverflowTokenCount,
@@ -118,6 +121,8 @@ const CONTINUATION = "  ";
 const QUOTE_MAX_TOKENS = 2_000;
 const QUOTES_MAX_TOKENS = 16_000;
 const QUOTE_HEAD_CHARS = 300;
+const SHORT_REPLY_CHARS = 200;
+const ANSWERED_TAIL_CHARS = 600;
 
 const CITABLE_ORIGINS: Record<string, true> = { User: true, "Inter-session input": true };
 const ORIGIN_PATTERN = "User|Inter-session input";
@@ -125,7 +130,13 @@ const REF_PATTERN = /\[m:(\d+)\]/g;
 const QUOTE_START = new RegExp(`^${QUOTE_PREFIX}\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
 const RECENT_START = new RegExp(`^\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
 
-export type CheckpointMessage = { ref: number; origin: string; text: string; entryId?: string };
+export type CheckpointMessage = {
+  ref: number;
+  origin: string;
+  text: string;
+  entryId?: string;
+  answered?: string;
+};
 
 export type CheckpointSource = {
   messages: CheckpointMessage[];
@@ -149,6 +160,21 @@ export type CheckpointRequest = (
   onProgress?: () => void,
 ) => Promise<CheckpointReply>;
 
+function readShownReply(message: AssistantHistoryMessage): string {
+  if (Reflect.get(message, "display") === false) {
+    return "";
+  }
+  const text = extractCompactionMessageText({
+    ...message,
+    content: [{ type: "text", text: extractAssistantPhaseText(message) ?? "" }],
+  }).trim();
+  return isSilentReplyText(text) ? "" : text;
+}
+
+const usesMessageTool = ({ content }: AssistantHistoryMessage) =>
+  Array.isArray(content) &&
+  content.some((block) => block.type === "toolCall" && block.name === "message");
+
 export function collectCheckpointMessages(
   pathEntries: readonly { id: string }[],
   preparation: Pick<CompactionPreparation, "messagesToSummarize" | "turnPrefixMessages">,
@@ -156,7 +182,13 @@ export function collectCheckpointMessages(
 ): CheckpointMessage[] {
   const position = new Map(pathEntries.map((entry, index) => [entry.id, index + 1]));
   const messages: CheckpointMessage[] = [];
+  let answered = "";
+  let sentElsewhere = false;
   for (const message of [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]) {
+    if (message.role === "assistant") {
+      answered = readShownReply(message) || answered;
+      sentElsewhere ||= usesMessageTool(message);
+    }
     if (message.role !== "user") {
       continue;
     }
@@ -165,8 +197,18 @@ export function collectCheckpointMessages(
     const ref = entry ? position.get(entry.id) : undefined;
     const text = extractCompactionMessageText(message);
     if (ref !== undefined && text && CITABLE_ORIGINS[origin]) {
-      messages.push({ ref, origin, text, entryId: entry!.id });
+      messages.push({
+        ref,
+        origin,
+        text,
+        entryId: entry!.id,
+        ...(origin === "User" && answered && !sentElsewhere && text.length <= SHORT_REPLY_CHARS
+          ? { answered: sliceUtf16Safe(answered, -ANSWERED_TAIL_CHARS) }
+          : {}),
+      });
     }
+    answered = "";
+    sentElsewhere = false;
   }
   return messages;
 }
@@ -278,6 +320,7 @@ function buildCheckpointInstruction(params: {
       "- The state after the final reply wins: when a later message finishes, changes or cancels something, record only the latest state.",
       "- Pending asks: every request that is not fully answered or done yet, each citing its message as [m:<n>].",
       "- Constraints: every rule, preference or limit stated in the conversation, each citing its message as [m:<n>].",
+      "- When the user accepts a proposal, record the proposal. Do not work out a narrower or wider scope than the words say.",
       "- Cite only references listed in the message index. The exact text of each cited message is appended after your reply, so do not quote it.",
       "- Exact identifiers: copy file paths, commands, URLs, IDs, names, numbers and error messages character for character.",
       "- Unverified: claims, guesses and results that nobody checked.",
@@ -354,6 +397,10 @@ function renderOverheadTokens(historyTools: boolean): number {
   return estimateTokens((historyTools ? [...parts, RECOVERY_FOOTER] : parts).join("\n\n"));
 }
 
+function quotedText({ text, answered }: CheckpointMessage): string {
+  return answered ? `${text}\n(in reply to: ${answered})` : text;
+}
+
 function renderQuote(
   message: CheckpointMessage,
   historyTools: boolean,
@@ -366,7 +413,7 @@ function renderQuote(
       : "";
   const candidates =
     estimateTokens(message.text) <= QUOTE_MAX_TOKENS
-      ? [message.text, `${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`]
+      ? [quotedText(message), `${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`]
       : [`${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`];
   for (const candidate of candidates) {
     const rendered = render(candidate);
@@ -440,15 +487,15 @@ function renderCheckpointSummary(params: {
       }
     }
   }
-  const rendered = new Set([...quoted].map((ref) => params.messages.get(ref)!.text));
+  const rendered = new Set([...quoted].map((ref) => quotedText(params.messages.get(ref)!)));
   const recentOpening = openingCited ? undefined : openingQuote;
   if (opening && recentOpening !== undefined) {
-    rendered.add(opening.text);
+    rendered.add(quotedText(opening));
   }
   const recent: string[] = [];
   for (const message of params.index.toReversed()) {
-    if (message.origin === "User" && !rendered.has(message.text)) {
-      rendered.add(message.text);
+    if (message.origin === "User" && !rendered.has(quotedText(message))) {
+      rendered.add(quotedText(message));
       const quote = renderQuote(message, historyTools, allowance, recentQuoteLines(message));
       if (quote === undefined) {
         omitted += 1;
