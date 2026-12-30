@@ -201,9 +201,15 @@ class ChatMessageViewsTest {
     releaseOldLoad.complete(Unit)
     composeRule.waitForIdle()
     composeRule.onNodeWithContentDescription("Resolved inbound photo").assertExists()
-    composeRule.runOnIdle { ready.value = false }
+    composeRule.runOnIdle {
+      ready.value = false
+      basePath.value = null
+    }
     composeRule.onNodeWithContentDescription("Resolved inbound photo").assertExists()
-    composeRule.runOnIdle { ready.value = true }
+    composeRule.runOnIdle {
+      basePath.value = "/ui"
+      ready.value = true
+    }
     composeRule.waitForIdle()
     assertEquals(2, attempts)
   }
