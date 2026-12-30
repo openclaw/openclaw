@@ -159,12 +159,20 @@ describe("CommandPalette search", () => {
   });
 
   it("keeps the automation notice when sessions also fail", async () => {
-    const { palette } = await mountSearch({
-      methods: ["cron.list", "sessions.search"],
-      request: async () => {
-        throw new Error("unavailable");
+    const { palette } = await mountSearch(
+      {
+        methods: ["cron.list", "sessions.search"],
+        request: async (method: string) => {
+          if (method === "cron.list") {
+            throw new Error("Automations unavailable");
+          }
+          return { models: [], sessions: [], results: [] };
+        },
       },
-    });
+      async () => {
+        throw new Error("Sessions unavailable");
+      },
+    );
     await searchPalette(palette, "Nightly invoices");
     expect(palette.textContent).toContain("Couldn’t search automations.");
     expect(palette.textContent).toContain("OpenClaw couldn’t finish the search.");
