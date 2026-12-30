@@ -33,6 +33,8 @@ struct SettingsProTab: View {
     @AppStorage("onboarding.requestID") var onboardingRequestID: Int = 0
     @AppStorage(NotificationServingPreference.storageKey) var notificationServingEnabled: Bool =
         NotificationServingPreference.defaultEnabled
+    @ScaledMetric(relativeTo: .subheadline) var gatewayStatusHeight: CGFloat = 44
+    @Environment(\.dynamicTypeSize) var gatewayTextSize
     @State var isReconnectingGateway = false
     @State var isRefreshingGateway = false
     @State var connectingGateway: GatewayConnectionAttempt?
