@@ -908,7 +908,7 @@ jobs:
           if ($hash -ne $env:QUALIFIED_SHA256) { throw "Expected the exact smoke-tested installer" }
 
       - name: Azure OIDC login
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
