@@ -267,6 +267,41 @@ async function maintainWorktreePacks(
 
 class GitPackIndexBusyError extends Error {}
 
+function selectPackBatch(packs: Pack[], budget: number) {
+  let overBudget = false;
+  const batch: Pack[] = [];
+  let memoryBytes = 0;
+  let previousSize = 0;
+  for (const pack of packs) {
+    if (pack.memoryBytes > budget) {
+      overBudget = true;
+      continue;
+    }
+    if (pack.size >= 2 * previousSize) {
+      if (batch.length >= 2) {
+        break;
+      }
+      batch.length = 0;
+      memoryBytes = 0;
+    }
+    previousSize = pack.size;
+    if (memoryBytes + pack.memoryBytes <= budget) {
+      batch.push(pack);
+      memoryBytes += pack.memoryBytes;
+      if (batch.length === PACK_BATCH_COUNT) {
+        break;
+      }
+    } else {
+      overBudget = true;
+      if (batch.length === 1 && pack.memoryBytes < memoryBytes) {
+        batch[0] = pack;
+        memoryBytes = pack.memoryBytes;
+      }
+    }
+  }
+  return { batch, memoryBytes, overBudget };
+}
+
 async function consolidatePacks(
   repoRoot: string,
   env: NodeJS.ProcessEnv,
@@ -379,8 +414,11 @@ async function consolidatePacks(
     pending = null;
   }
   const groups: Record<PackGroup, Pack[]> = { promisor: [], ordinary: [] };
-  const packSet = (group: PackGroup) =>
-    createHash("sha256").update(JSON.stringify(groups[group])).digest("hex");
+  const automaticBatchKey = (group: PackGroup) => {
+    const { batch } = selectPackBatch(groups[group], PACK_BATCH_MEMORY_BYTES);
+    const inputs = batch.length >= 2 ? batch : groups[group];
+    return createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
+  };
   if (!pending) {
     for (const name of names) {
       if (!/^(?:pack|loose)-[a-f0-9]+\.pack$/.test(name)) {
@@ -424,7 +462,7 @@ async function consolidatePacks(
       if (!skipped) {
         continue;
       }
-      if (skipped.key === packSet(group)) {
+      if (skipped.key === automaticBatchKey(group)) {
         groups[group] = [];
       } else {
         delete schedule.skipped[group];
@@ -474,40 +512,11 @@ async function consolidatePacks(
     for (const group of order) {
       const retry = schedule.retry;
       const budget = retry?.budget ?? PACK_BATCH_MEMORY_BYTES;
-      let overBudget = false;
-      const batch = [];
-      let memoryBytes = 0;
-      let previousSize = 0;
-      for (const pack of groups[group]) {
-        if (pack.memoryBytes > budget) {
-          overBudget = true;
-          continue;
-        }
-        if (pack.size >= 2 * previousSize) {
-          if (batch.length >= 2) {
-            break;
-          }
-          batch.length = 0;
-          memoryBytes = 0;
-        }
-        previousSize = pack.size;
-        if (memoryBytes + pack.memoryBytes <= budget) {
-          batch.push(pack);
-          memoryBytes += pack.memoryBytes;
-          if (batch.length === PACK_BATCH_COUNT) {
-            break;
-          }
-        } else {
-          overBudget = true;
-          if (batch.length === 1 && pack.memoryBytes < memoryBytes) {
-            batch[0] = pack;
-            memoryBytes = pack.memoryBytes;
-          }
-        }
-      }
+      const { batch, memoryBytes, overBudget } = selectPackBatch(groups[group], budget);
       if (batch.length < 2) {
-        if (overBudget && (!retry || retry.key === packSet(group))) {
-          schedule.skipped[group] = { key: packSet(group), retryable: Boolean(retry) };
+        const key = overBudget && automaticBatchKey(group);
+        if (key && (!retry || retry.key === key)) {
+          schedule.skipped[group] = { key, retryable: Boolean(retry) };
           log.warn(
             `Skipped Git pack consolidation in ${repoRoot}. No eligible ${group} fold fits the ${retry ? "reduced" : "256 MiB"} memory budget. Inputs retained.`,
           );
@@ -534,7 +543,7 @@ async function consolidatePacks(
           schedule.retry = {
             at,
             group,
-            key: packSet(group),
+            key: retry?.key ?? automaticBatchKey(group),
             budget: Math.floor(memoryBytes * 0.75),
             reason: `${error.message}. Inputs retained. Automatic retry after ${new Date(at).toISOString()} will look for a smaller batch.`,
           };
@@ -543,7 +552,7 @@ async function consolidatePacks(
       }
       schedule.retry = undefined;
       if (!hash) {
-        schedule.skipped[group] = { key: packSet(group), retryable: true };
+        schedule.skipped[group] = { key: retry?.key ?? automaticBatchKey(group), retryable: true };
         continue;
       }
       if (!present.has(`pack-${hash}.pack`)) {
