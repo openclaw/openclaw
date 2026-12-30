@@ -151,7 +151,7 @@ export const QA_SOURCE_READ_REPORT = [
 export const QA_MODEL_SWITCH_MISSION =
   "QA mission: understand this OpenClaw repo from source + docs before acting.";
 
-function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }, preferLabeled = false) {
+function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
   if (turn.phase !== undefined && turn.phase !== null && turn.phase !== "final_answer") {
     return [];
   }
@@ -162,15 +162,19 @@ function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }, preferL
   const codes: string[] = [];
   const labeled: string[] = [];
   for (const [match, label, field] of turn.text.matchAll(
-    /\b(?:read code|(?:re)?read (?:returned|produced|yielded)):?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|(?:\b(id\b(?:\s+(?:is|was)\b)?\s*[:=]?|[\w.-]+\s*[:=])\s*[`*]*)?\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
+    /\b(?:read code(?: (?:is|was))?|(?:re)?read (?:returned|produced|yielded)|file (?:now )?(?:contains|reads)):?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|(?:\b(id\b(?:\s+(?:is|was)\b)?\s*[:=]?|[\w.-]+\s*[:=])\s*[`*]*)?\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
   )) {
-    if (preferLabeled && label) {
+    if (label) {
       labeled.push(label);
     } else if (!field) {
-      codes.push(label ?? match);
+      codes.push(match);
     }
   }
   return labeled.length ? labeled : codes;
+}
+
+function scenarioInstruction(text: string) {
+  return text.trim().replace(/^\[System\]\s*/u, "");
 }
 
 function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
@@ -181,12 +185,12 @@ function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
       if (turn.text.includes("QA_MODEL_SWITCH.md") || /tool continuity check/i.test(turn.text)) {
         break;
       }
-      if (!classifyScenarioContinuation(turn.text)) {
+      if (!classifyScenarioContinuation(scenarioInstruction(turn.text))) {
         firstAnswer = [];
         receipts.length = 0;
       }
     } else if (turn.role === "assistant" && !("leadsToolCall" in turn && turn.leadsToolCall)) {
-      const answer = modelSwitchAnswerCodes(turn, true);
+      const answer = modelSwitchAnswerCodes(turn);
       if (answer.length) {
         firstAnswer = answer.reverse();
       }
@@ -262,7 +266,7 @@ export function resolveActiveScenarioTask(
         }
       }
     } else if (role === "user") {
-      const instruction = text.trim().replace(/^\[System\]\s*/u, "");
+      const instruction = scenarioInstruction(text);
       const continuation = classifyScenarioContinuation(instruction);
       pastReadRetry ||= /^retry[.!?]?$/iu.test(instruction);
       retryUnexecutedCall ||= continuation === "tool-retry";

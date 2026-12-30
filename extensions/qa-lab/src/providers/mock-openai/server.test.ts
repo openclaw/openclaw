@@ -4341,15 +4341,24 @@ describe("qa mock openai server", () => {
         firstReport,
       );
       findToolCall(await respondOpenAi(server, traceOnly, options), "read");
+      const referenceOnly = retained(
+        "Previous read code " + oldCode + " (reference " + newCode + ").",
+        firstReport,
+      );
+      findToolCall(await respondOpenAi(server, referenceOnly, options), "read");
+      const restart =
+        "[System] Your previous turn was interrupted. Continue the user's request from the transcript and any newer message. Reconcile pending actions before retrying; do not repeat completed work. Finish and verify the remaining work, or explain the blocker.";
       const report = firstReport + " (reference " + newCode + ")";
       const previous = "Read code: " + oldCode;
       const request =
         mode === "wire"
-          ? userInputs(first, toolResult("primary", previous), final(report), alternate)
+          ? userInputs(first, restart, toolResult("primary", previous), final(report), alternate)
           : userInputs(
               project(
                 "[user]\n" +
                   first +
+                  "\n\n[user]\n" +
+                  restart +
                   "\n\n[toolResult]\ntool result: primary (read)\n" +
                   previous +
                   "\n\n[assistant]\n" +
