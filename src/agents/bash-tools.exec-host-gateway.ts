@@ -186,18 +186,14 @@ export async function processGatewayAllowlist(
   }
   const privateShell = receiver && !receiver.installed;
   const receiverAllowed = !privateShell || Boolean(receiver.receiverRuleKey);
-  const approvalContext = {
+  const approvalContext: Parameters<typeof revalidateGatewayExecApprovalBinding>[0] = {
+    agentId: params.agentId,
     binding: receiver?.binding,
     cwdSnapshot: approvedCwdSnapshot,
     command: params.command,
     cwd: params.workdir,
     env: params.env,
   };
-  const revalidateShell = () => revalidateGatewayExecApprovalBinding(approvalContext);
-  const shellConfig =
-    shell && receiver
-      ? { ...shell, invocationPath: receiver.invocationPath, beforeSnapshot: revalidateShell }
-      : undefined;
   const analysisOk = allowlistEval.analysisOk;
   const commandAllowlisted = analysisOk && allowlistEval.allowlistSatisfied;
   const allowlistAuthorizationSatisfied = receiverAllowed && commandAllowlisted;
@@ -320,6 +316,17 @@ export async function processGatewayAllowlist(
     }
     assertCommittedAuthorization();
   };
+  const revalidateShell = async (context = approvalContext) => {
+    const denied = await revalidateGatewayExecApprovalBinding(context);
+    if (!denied) {
+      assertCurrent();
+    }
+    return denied;
+  };
+  const shellConfig =
+    shell && receiver
+      ? { ...shell, invocationPath: receiver.invocationPath, beforeSnapshot: revalidateShell }
+      : undefined;
   const durableApprovalRequiresBinding =
     hostSecurity === "allowlist" &&
     durableApprovalSatisfied &&
@@ -346,6 +353,8 @@ export async function processGatewayAllowlist(
     });
     const delayedAuthorization =
       options.source === "explicit-approval" || options.source === "auto-review";
+    const receiverRuleKey =
+      options.source === "explicit-approval" ? undefined : receiver?.receiverRuleKey;
     assertCommittedAuthorization = await commitExecAuthorizationLocked({
       agentId: params.agentId,
       matches: allowlistEval.allowlistMatches,
@@ -353,8 +362,7 @@ export async function processGatewayAllowlist(
       resolvedPath: options.resolvedPath,
       authorization: {
         source: options.source,
-        receiverRuleKey:
-          options.source === "explicit-approval" ? undefined : receiver?.receiverRuleKey,
+        receiverRuleKey,
         security: options.source === "ask-fallback" ? fallbackSecurity : hostSecurity,
         ask: hostAsk,
         bypassHostApprovalFloors: params.bypassHostApprovalFloors,
@@ -369,6 +377,7 @@ export async function processGatewayAllowlist(
       },
       ...(options.allowAlwaysDecision ? { allowAlwaysDecision: options.allowAlwaysDecision } : {}),
     });
+    approvalContext.receiverRuleKey = receiverRuleKey;
   };
   const hasHeredocSegment =
     allowlistEval.authorizationPlan?.groups.some((group) =>
@@ -400,14 +409,19 @@ export async function processGatewayAllowlist(
     requiresHeredocApproval ||
     requiresInlineEvalApproval ||
     requiresOpaqueProgramApproval;
-  const allowlistMissHint =
-    hasAllowlistMiss && !receiverAllowed && hostAsk !== "always"
+  const shellRuleMissing = hasAllowlistMiss && !receiverAllowed && hostAsk !== "always";
+  const headlessGuidance = () => {
+    if (!shellRuleMissing) {
+      return undefined;
+    }
+    return commandAllowed
       ? SHELL_ALLOWLIST_MISS_GUIDANCE
-      : undefined;
+      : `${buildGatewayExecAllowlistDeniedMessage(allowlistEval)}\n${SHELL_ALLOWLIST_MISS_GUIDANCE}`;
+  };
   const denyHeadlessApproval = (): ProcessGatewayAllowlistResult => {
     const text = buildNonInteractiveApprovalDeniedText(
       params.command,
-      allowlistMissHint,
+      headlessGuidance(),
       params.approvalFollowupText,
     );
     return {
@@ -507,7 +521,7 @@ export async function processGatewayAllowlist(
           decision: "standing-grant",
         });
       const checkGrant = async (stage: "startup" | "command") => {
-        const denied = await revalidateShell();
+        const denied = await revalidateGatewayExecApprovalBinding(approvalContext);
         if (denied) {
           return denied;
         }
@@ -873,7 +887,7 @@ export async function processGatewayAllowlist(
         });
         throw execDeniedError(
           buildHeadlessExecApprovalDeniedMessage({
-            allowlistMissHint,
+            allowlistMissHint: headlessGuidance(),
             trigger: params.trigger,
             host: "gateway",
             security: hostSecurity,
@@ -1120,7 +1134,7 @@ export async function processGatewayAllowlist(
             approvalId,
             command: maskExecApprovalCommand(params.command),
           };
-          const beforeSpawn = () => revalidateGatewayExecApprovalBinding(deferredContext);
+          const beforeSpawn = () => revalidateShell(deferredContext);
           let run: Awaited<ReturnType<typeof runExecProcess>>;
           try {
             const denied = await beforeSpawn();
@@ -1255,9 +1269,9 @@ export async function processGatewayAllowlist(
   }
 
   if (hasAllowlistMiss) {
-    if (commandAllowed && allowlistMissHint) {
+    if (commandAllowed && shellRuleMissing) {
       throw execDeniedError(
-        `exec denied: allowlist miss for the configured shell. ${allowlistMissHint}`,
+        `exec denied: allowlist miss for the configured shell. ${SHELL_ALLOWLIST_MISS_GUIDANCE}`,
       );
     }
     throw execDeniedError(buildGatewayExecAllowlistDeniedMessage(allowlistEval));

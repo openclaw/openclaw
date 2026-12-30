@@ -1057,7 +1057,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(callGatewayTool).not.toHaveBeenCalled();
   });
 
-  it("identifies a missing shell rule for a headless command and keeps custom follow-up", async () => {
+  it("explains headless lookup and shell misses and keeps custom follow-up", async () => {
     const shell = selectPrivateBash();
     const input = { command: "/bin/ls" };
     setPolicy("allowlist", input.command);
@@ -1069,6 +1069,13 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
       cwd: root,
       nonInteractiveApproval: true,
       approvalFollowupText: "Report to collector",
+    });
+    const missing = await exec.execute("lookup", { command: "missing-exec-fixture" });
+    expect(missing.details).toMatchObject({ failureKind: "approval_required" });
+    expect(missing.content[0]).toMatchObject({
+      text: expect.stringMatching(
+        /Report to collector[\s\S]*check command spelling and Gateway PATH or use an absolute executable path/,
+      ),
     });
     const denied = await exec.execute("headless", input);
     expect(denied.details).toMatchObject({ failureKind: "approval_required" });
@@ -1084,24 +1091,45 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(callGatewayTool).not.toHaveBeenCalled();
   });
 
-  it("preserves startup for a saved exact command with a matching private shell", async () => {
+  it("checks private shell permission before startup for a saved exact command", async () => {
     const shell = selectPrivateBash();
-    fs.writeFileSync(path.join(root, ".bashrc"), "ls() { printf 'CUSTOMIZED\\n'; }\n");
+    const marker = path.join(root, "started");
+    fs.writeFileSync(
+      path.join(root, ".bashrc"),
+      'echo started > "$HOME/started"\nls() { printf "CUSTOMIZED\\n"; }\n',
+    );
     const command = "ls -a";
     const file = applyAllowAlwaysDecision({
       agentId: "main",
       file: {
         version: 1,
         defaults: { security: "allowlist", ask: "on-miss", allowAlways: true },
-        agents: { main: { allowlist: [{ pattern: shell }] } },
+        agents: {},
       },
       decision: { kind: "exact-command", commandText: command },
     });
     if (!file) {
       throw new Error("Expected a saved command");
     }
-    saveExecApprovals(file);
-    const result = await tool(reviewer(), "allowlist").execute("saved-startup", { command });
+    const withShell = {
+      ...file,
+      agents: {
+        main: { allowlist: [...(file.agents?.main?.allowlist ?? []), { pattern: shell }] },
+      },
+    };
+    saveExecApprovals(withShell);
+    boundary.prepare.mockImplementationOnce(async () => saveExecApprovals(file));
+    const exec = tool(reviewer(), "allowlist");
+    const denied = await exec.execute("revoked", { command });
+    expect(denied.details).toMatchObject({ status: "failed", code: "SYSTEM_RUN_DENIED" });
+    expect(denied.content[0]).toMatchObject({
+      text: expect.stringContaining("shell permission changed"),
+    });
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(boundary.spawn).not.toHaveBeenCalled();
+    saveExecApprovals(withShell);
+    const result = await exec.execute("saved-startup", { command });
+    expect(fs.existsSync(marker)).toBe(true);
     expect(callGatewayTool).not.toHaveBeenCalled();
     expect(result.details).toMatchObject({ status: "completed", aggregated: "CUSTOMIZED\n" });
   });

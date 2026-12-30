@@ -1,3 +1,8 @@
+import { buildExecApprovalPolicyRuleKey } from "../infra/exec-approval-policy-snapshot.js";
+import {
+  loadExecApprovalsReadOnlyAsync,
+  resolveExecApprovalsFromFile,
+} from "../infra/exec-approvals.js";
 import {
   revalidateSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
@@ -12,6 +17,8 @@ import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import type { AgentToolResult } from "./runtime/index.js";
 
 type GatewayExecApprovalContext = {
+  agentId?: string;
+  receiverRuleKey?: string;
   binding?: SystemRunMutableFileBinding;
   cwdSnapshot?: ApprovedCwdSnapshot;
   cwd: string;
@@ -33,6 +40,17 @@ export async function resolveGatewayExecApprovalDrift(
   }
   if (params.cwdSnapshot && !(await revalidateApprovedCwdSnapshot(params.cwdSnapshot))) {
     return APPROVAL_CWD_DRIFT_DENIED_MESSAGE;
+  }
+  if (params.receiverRuleKey !== undefined) {
+    const { allowlist } = resolveExecApprovalsFromFile({
+      file: await loadExecApprovalsReadOnlyAsync(),
+      agentId: params.agentId,
+    });
+    if (
+      !allowlist.some((rule) => buildExecApprovalPolicyRuleKey(rule) === params.receiverRuleKey)
+    ) {
+      return "The selected shell permission changed. Review the invocation and request fresh approval.";
+    }
   }
   return undefined;
 }
