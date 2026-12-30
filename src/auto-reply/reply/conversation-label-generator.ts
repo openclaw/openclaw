@@ -313,7 +313,7 @@ export async function generateConversationLabel(
       streamParamsMode: undefined,
     });
   return isDiagnosticsEnabled(params.cfg)
-    ? runWithBackgroundCompletionTrace("conversation-label", run)
+    ? runWithBackgroundCompletionTrace("conversation-label", run, (title) => title === null)
     : run();
 }
 

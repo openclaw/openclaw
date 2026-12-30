@@ -129,13 +129,22 @@ export function runWithBackgroundCompletionTrace<T>(
   if (!observer && !bridge?.startBackgroundCompletion) {
     return run();
   }
+  let dispatch: DiagnosticTraceContext | undefined;
   if (purpose === "conversation-label") {
     const active = getActiveDiagnosticTraceContext();
-    const harness = dashboardTurn.getStore()?.harness;
+    const dashboard = dashboardTurn.getStore();
+    const fromDispatch =
+      !active ||
+      (active.traceId === dashboard?.dispatch?.traceId &&
+        active.spanId === dashboard.dispatch.spanId);
+    if (fromDispatch) {
+      dispatch = dashboard?.dispatch;
+    }
+    const harness = fromDispatch && dashboard?.harness;
     let turn: ResolvedTurnTrace | undefined;
     try {
       turn =
-        (harness && bridge?.resolveTurnContext?.(harness)) ??
+        (harness ? bridge?.resolveTurnContext?.(harness) : undefined) ??
         (active && bridge?.resolveTurnContext?.(active));
     } catch {}
     if (turn) {
@@ -148,7 +157,6 @@ export function runWithBackgroundCompletionTrace<T>(
     if (observer) {
       end = bridge?.startSessionObserver?.(trace, purpose);
     } else {
-      const dispatch = purpose === "conversation-label" && dashboardTurn.getStore()?.dispatch;
       end = dispatch
         ? bridge?.startBackgroundCompletion?.(trace, purpose, dispatch)
         : bridge?.startBackgroundCompletion?.(trace, purpose);

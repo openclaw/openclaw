@@ -463,7 +463,7 @@ async function generateDashboardSessionTitle(params: {
     return null;
   };
   return isDiagnosticsEnabled(params.cfg)
-    ? runWithBackgroundCompletionTrace("conversation-label", generate)
+    ? runWithBackgroundCompletionTrace("conversation-label", generate, (title) => title === null)
     : generate();
 }
 

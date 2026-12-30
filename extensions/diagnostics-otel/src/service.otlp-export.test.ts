@@ -1077,6 +1077,9 @@ test.each(["internal logger", "public event"] as const)(
             emit({ type: "harness.run.started", ...sibling });
             await waitForDiagnosticEventsDrained();
             await runOtelBackgroundCompletion("conversation-label");
+            await runWithDiagnosticTraceContext(sibling.trace, () =>
+              runOtelBackgroundCompletion("conversation-label"),
+            );
             emit({ type: "harness.run.completed", ...sibling, ...completed });
             emit({ type: "harness.run.completed", ...first, ...completed });
             logMessageProcessed({ channel: "webchat", ...completed });
@@ -1117,7 +1120,10 @@ test.each(["internal logger", "public event"] as const)(
     expect.soft(label?.parentSpanId).toBe(dispatch?.spanId);
     expect.soft(message?.parentSpanId).toBe(dispatch?.spanId);
     const calls = spans.filter((span) => span.name === "openclaw.model.usage");
-    expect(calls).toHaveLength(6);
+    const sibling = spans.find((span) => span.attributes["openclaw.harness.id"] === "other");
+    expect(sibling?.spanId).toBeDefined();
+    expect(calls).toHaveLength(8);
+    expect(calls.filter((span) => span.parentSpanId === sibling?.spanId)).toHaveLength(2);
     expect(calls.filter((span) => span.parentSpanId === label?.spanId)).toHaveLength(2);
     expect(calls.filter((span) => span.parentSpanId === harness?.spanId)).toHaveLength(4);
     expect(new Set(spans.map((span) => span.traceId))).toEqual(new Set([dispatch?.traceId]));

@@ -1429,6 +1429,13 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     "does not restart the model budget after a %s ms retry wait",
     async (elapsed) => {
       vi.useFakeTimers();
+      const end = vi.fn();
+      onTestFinished(
+        registerDiagnosticTracePropagationBridge({
+          resolveTraceContext: () => undefined,
+          startBackgroundCompletion: () => end,
+        }),
+      );
       const reply = createDeferredCore();
       const first = pendingLabel(true);
       const pending = maybeGenerateDashboardSessionTitle({
@@ -1451,6 +1458,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         reply.resolve();
         expect(mocks.generate).toHaveBeenCalledOnce();
       }
+      expect(end).toHaveBeenCalledExactlyOnceWith(elapsed >= 1_000);
     },
   );
 

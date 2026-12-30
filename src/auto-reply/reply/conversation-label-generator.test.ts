@@ -125,6 +125,22 @@ describe("generateConversationLabel", () => {
     ]);
   });
 
+  it("marks an empty label attempt as failed without changing its result", async ({
+    onTestFinished,
+  }) => {
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startBackgroundCompletion: () => end,
+      }),
+    );
+    runIsolatedCompletion.mockResolvedValue({ text: "  " });
+    await expect(generate({ modelRef: "openai/gpt-main" })).resolves.toBeNull();
+    expect(runIsolatedCompletion).toHaveBeenCalledOnce();
+    expect(end).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   it("does not try another model after a policy blocks the text", async () => {
     runIsolatedCompletion.mockRejectedValue(new AgentHarnessModelRequestPolicyError());
     await expect(
