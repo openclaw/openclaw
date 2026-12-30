@@ -733,7 +733,7 @@ it("edits the requester’s personal automations from any conversation without b
     updated: false,
     existing: { ownedByCaller: false },
     message:
-      "This automation is already set up in this conversation, so nothing was changed. To change it, ask the person who set it up.",
+      "This automation is already set up in this conversation, so nothing was changed. To change it, ask its owner or an administrator.",
   });
   expect(
     (await fixture.read()).filter((job) => job.declarationKey === taskDeclaration.declarationKey),

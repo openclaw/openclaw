@@ -32,8 +32,8 @@ If a tool policy disables automations in that chat, use **Edit** on the
 
 The conversation already has that automation, and it can't be changed from this
 chat. Nothing was changed or copied. If you run it, for example one you turned on
-from the CI panel, change it on **Automations**. Otherwise, ask the person who
-set it up.
+from the CI panel, change it on **Automations**. Otherwise, ask its owner or an
+administrator.
 
 Gateway API callers that send `cron.add` with a `declarationKey` get this as a
 successful result without a `job`:

@@ -423,7 +423,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
         existing: { ownedByCaller },
         message: ownedByCaller
           ? "This automation is already set up in this conversation, and you run it, so nothing was changed. To change it, open it on the Automations page."
-          : "This automation is already set up in this conversation, so nothing was changed. To change it, ask the person who set it up.",
+          : "This automation is already set up in this conversation, so nothing was changed. To change it, ask its owner or an administrator.",
       },
       undefined,
     );
