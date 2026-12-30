@@ -174,6 +174,7 @@ describe("toSanitizedMarkdownHtml", () => {
     expect(diagrams).toHaveLength(1);
     expect(diagrams[0]?.getAttribute("alt")).toBe("Chart");
     expect(fragment.querySelectorAll(".markdown-inline-image-button--diagram")).toHaveLength(1);
+    expect(fragment.querySelectorAll(".markdown-diagram-viewport > button")).toHaveLength(1);
   });
 
   it("labels unlabeled inline data image buttons", () => {

@@ -1453,6 +1453,26 @@
   max-height: 640px;
 }
 
+.chat-text :where(.markdown-diagram-viewport) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+
+/* The scroll container would clip an outside ring. */
+.chat-text :where(.markdown-diagram-viewport .markdown-inline-image-button:focus-visible) {
+  outline-offset: -2px;
+}
+
+@media (max-width: 640px) {
+  .chat-text :where(.markdown-inline-image-button--diagram),
+  .chat-text :where(.markdown-inline-image--diagram) {
+    max-width: 640px;
+  }
+}
+
 .chat-thread
   .chat-group.assistant
   .chat-text

@@ -252,10 +252,10 @@ describeBrowser("chat transcript typography", () => {
                 <div class="code-block-viewport"><pre><code>const version = 3;</code></pre></div>
               </div>
               <div class="chat-diff" id="diff">+ changed</div>
-              <p><button class="markdown-inline-image-button markdown-inline-image-button--diagram">
+              <p><span class="markdown-diagram-viewport"><button class="markdown-inline-image-button markdown-inline-image-button--diagram">
                 <img class="markdown-inline-image markdown-inline-image--diagram" alt="chart"
                   src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='220'/%3E">
-              </button></p>
+              </button></span></p>
             </div>
           </div>
         </div>
@@ -297,14 +297,18 @@ describeBrowser("chat transcript typography", () => {
     });
   });
 
-  it.each([1440, 320])("lets SVG diagrams use the reading column at %i px", async (width) => {
+  it.each([
+    [1440, 642],
+    [320, 640],
+  ])("keeps SVG diagram labels legible at %i px", async (width, expected) => {
     await withReadingPage({ width }, async (page) => {
       const { image, column } = await page.evaluate(() => ({
         image: document.querySelector("img")!.getBoundingClientRect().width,
         column: document.querySelector(".chat-text")!.getBoundingClientRect().width,
       }));
 
-      expect(image).toBeCloseTo(Math.min(642, column), 0);
+      expect(image).toBeCloseTo(expected, 0);
+      expect(column).toBeLessThanOrEqual(Math.max(width, 320));
     });
   });
 

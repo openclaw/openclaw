@@ -91,9 +91,13 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
       linkedImage || env?.interactiveImages !== true
         ? image
         : `<button class="markdown-inline-image-button${diagram ? " markdown-inline-image-button--diagram" : ""}" type="button" aria-label="${escapeHtml(t("chat.imageLightbox.open", { title: token.content.trim() ? alt : t("chat.imageLightbox.untitled") }))}">${image}</button>`;
-    return roleMeta
-      ? `${renderAssistantTranscriptRoleMarker(`${t("sessionsView.assistant")}:`)} ${interactiveImage}`
+    // Phones pan a diagram instead of shrinking its labels.
+    const presented = diagram
+      ? `<span class="markdown-diagram-viewport">${interactiveImage}</span>`
       : interactiveImage;
+    return roleMeta
+      ? `${renderAssistantTranscriptRoleMarker(`${t("sessionsView.assistant")}:`)} ${presented}`
+      : presented;
   };
 }
 

@@ -124,6 +124,50 @@ suite.define(() => {
     );
   });
 
+  it.each([320, 390])("pans an SVG diagram at a legible size at %i px", async (width) => {
+    await suite.withPage(
+      {
+        ...createControlUiE2eContextOptions(),
+        viewport: { width, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+      },
+      async ({ page }) => {
+        const svg =
+          '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="220"><text x="24" y="34" font-size="12">Canary 0.4%</text></svg>';
+        await installMockGateway(page, {
+          sessionKey,
+          historyMessages: [
+            {
+              role: "assistant",
+              content: `![Rollback rate](data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")})`,
+              timestamp: 1,
+            },
+          ],
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        const diagram = page.locator(".chat-thread .markdown-inline-image--diagram");
+        await diagram.waitFor();
+        await expect
+          .poll(async () => (await diagram.boundingBox())?.width)
+          .toBeGreaterThanOrEqual(640);
+        const viewport = page.locator(".chat-thread .markdown-diagram-viewport");
+        const scroll = () =>
+          viewport.evaluate((element) => ({
+            client: element.clientWidth,
+            left: element.scrollLeft,
+            page: document.documentElement.scrollWidth,
+          }));
+        expect((await scroll()).client).toBeGreaterThan(width - 100);
+        expect((await scroll()).page).toBeLessThanOrEqual(width);
+
+        await viewport.locator("button").focus();
+        await page.keyboard.press("ArrowRight");
+        await expect.poll(async () => (await scroll()).left).toBeGreaterThan(0);
+      },
+    );
+  });
+
   it("leaves a chosen message width in charge of the prose measure", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },
