@@ -138,6 +138,7 @@ jobs:
         with:
           script: |
             const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
+            const prepReadEnd = process.env.CHECK_PROFILE === "queue-105-ui-prep" ? performance.now() + 80000 : 0;
             const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
             if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence","chaos-claw-combined","chaos-claw-cursor","chaos-claw-viewer","chat-state-039","queue-105","queue-105-ui-prep"].includes(process.env.CHECK_PROFILE) &&
                 (context.eventName !== "workflow_dispatch" ||
@@ -172,13 +173,22 @@ jobs:
             }
             const allowed = new Set(["admin", "maintain", "write"]);
             const { owner, repo } = context.repo;
-            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+            const permissionResponse = await github.rest.repos.getCollaboratorPermissionLevel({
               owner,
               repo,
               username: context.actor,
+              ...(prepReadEnd ? { request: { retries: 0,
+                signal: AbortSignal.timeout(Math.max(1, Math.floor(prepReadEnd - performance.now()))) } } : {}),
+            }).catch(error => {
+              if (!prepReadEnd) throw error;
+              const status = Number.isInteger(error?.status) && error.status >= 100 && error.status <= 599 ? error.status : "none";
+              core.setFailed("actor-permission HTTP=" + status);
+              return null;
             });
-            const permission = data.permission;
-            core.info(`Actor ${context.actor} permission: ${permission}`);
+            if (!permissionResponse) return;
+            const permission = permissionResponse.data.permission;
+            if (prepReadEnd) core.info("actor-permission HTTP=" + permissionResponse.status);
+            else core.info(`Actor ${context.actor} permission: ${permission}`);
             if (process.env.CHECK_PROFILE === "chat-state-039") {
               const branch = "validation/chaos-claw-healthy-abe3dc4a";
               const file = ".github/workflows/qa-profile-evidence.yml";
@@ -276,7 +286,8 @@ jobs:
             if (process.env.CHECK_PROFILE === "queue-105-ui-prep") {
               const branch = "validation/chaos-claw-healthy-abe3dc4a";
               const file = ".github/workflows/qa-profile-evidence.yml";
-              const parent = "4790f598207023473594334e672c242fb3ecbe05";
+              const parent = "1777a6ae914d5d7cbdd6ae06f0f674229701475c";
+              const successHead = "4790f598207023473594334e672c242fb3ecbe05";
               const inputs = context.payload.inputs ?? {};
               if (context.payload.repository?.private !== false || inputs.runner_group ||
                   process.env.Q105_RUNNER_KIND !== "github-hosted" || process.env.RUNNER_OS !== "Linux" ||
@@ -289,45 +300,119 @@ jobs:
                   String(inputs.allow_failures) !== "false" || inputs.journal_xz) {
                 return core.setFailed("Queue-105 UI prep requires a direct, exact-SHA, first-attempt maintainer dispatch.");
               }
-              const priorResponse = await fetch(
-                "https://api.github.com/repos/openclaw/openclaw/actions/runs/52851767444",
-                { redirect: "error", signal: AbortSignal.timeout(10000) },
-              );
-              if (!priorResponse.ok) return core.setFailed("Cannot establish the prior queue-105 success.");
-              const prior = await priorResponse.json();
-              if (prior.id !== 52851767444 || prior.repository?.full_name !== "openclaw/openclaw" ||
-                  prior.head_repository?.full_name !== "openclaw/openclaw" || prior.head_branch !== branch ||
-                  prior.event !== "workflow_dispatch" || prior.run_attempt !== 1 || prior.head_sha !== parent ||
-                  prior.path !== file || prior.status !== "completed" || prior.conclusion !== "success" ||
-                  prior.display_title !== "QA Profile Evidence queue-105 " + parent) {
-                return core.setFailed("Wrong prior queue-105 run, revision, attempt, workflow or result.");
-              }
-              for (const ref of [context.sha, parent]) {
-                const { data } = await github.rest.repos.getCommit({ owner, repo, ref });
-                if (data.sha !== ref || data.commit.verification?.verified !== true ||
-                    data.commit.verification.reason !== "valid" ||
-                    (ref === context.sha && (data.parents.length !== 1 || data.parents[0].sha !== parent))) {
-                  return core.setFailed("Queue-105 UI prep requires the verified signed checkpoint and its one signed child.");
+              // Public evidence only. No Octokit, token, redirects, dynamic links or report fallback.
+              const api = "https://api.github.com/repos/openclaw/openclaw";
+              let check = "child identity", retryLeft = 1, bytesLeft = 2 * 1024 * 1024;
+              const insist = ok => { if (!ok) throw new Error("hold"); };
+              const left = () => Math.floor(prepReadEnd - performance.now());
+              const read = async (name, path, cap = 256 * 1024) => {
+                check = name;
+                for (;;) {
+                  insist(left() > 0);
+                  let status = "none", transient = false, logged = false;
+                  const ctl = new AbortController();
+                  const timer = setTimeout(() => ctl.abort(), Math.min(10000, left()));
+                  try {
+                    const r = await fetch(api + path, { credentials: "omit", redirect: "manual", signal: ctl.signal,
+                      headers: { Accept: "application/vnd.github+json", "User-Agent": "OpenClaw-queue-105-ui-prep-evidence" } });
+                    status = r.status;
+                    const values = [];
+                    let invalid = false, exhausted = false;
+                    for (const key of ["x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset", "retry-after"]) {
+                      const raw = r.headers.get(key);
+                      if (raw === null) continue;
+                      if (/^[0-9]{1,12}$/.test(raw)) {
+                        values.push(key + "=" + Number(raw));
+                        if (key === "x-ratelimit-remaining" && Number(raw) === 0) exhausted = true;
+                      } else if (key === "retry-after" && Number.isFinite(Date.parse(raw)) && new Date(Date.parse(raw)).toUTCString() === raw) {
+                        values.push("retry-after-epoch=" + Date.parse(raw) / 1000);
+                      } else { invalid = true; }
+                    }
+                    core.info([name, "HTTP=" + status, ...values].join(" "));
+                    logged = true;
+                    insist(!invalid && !exhausted && !r.headers.has("retry-after"));
+                    transient = [502, 503, 504].includes(status);
+                    insist(status === 200);
+                    const length = r.headers.get("content-length");
+                    insist(length === null || (/^[0-9]{1,12}$/.test(length) && Number(length) <= Math.min(cap, bytesLeft)));
+                    insist(!/\brel\s*=\s*"?next\b/i.test(r.headers.get("link") ?? ""));
+                    const chunks = [];
+                    let n = 0;
+                    for await (const chunk of r.body) {
+                      n += chunk.byteLength; bytesLeft -= chunk.byteLength;
+                      insist(n <= cap && bytesLeft >= 0 && left() > 0);
+                      chunks.push(chunk);
+                    }
+                    insist(n > 0 && left() > 0);
+                    return JSON.parse(Buffer.concat(chunks, n).toString("utf8"));
+                  } catch (e) {
+                    if (!logged) core.info(name + " HTTP=" + status);
+                    const transport = ["ECONNRESET", "EPIPE", "ETIMEDOUT", "EAI_AGAIN", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT",
+                      "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(e?.cause?.code ?? e?.code);
+                    insist((transient || transport || (ctl.signal.aborted && e?.name === "AbortError")) && retryLeft && left() > 1500);
+                    retryLeft = 0;
+                  } finally { clearTimeout(timer); ctl.abort(); }
+                  await new Promise(resolve => setTimeout(resolve, 250));
                 }
-              }
-              const url = new URL("https://api.github.com/repos/openclaw/openclaw/actions/workflows/qa-profile-evidence.yml/runs");
-              url.search = new URLSearchParams({ branch, event: "workflow_dispatch", head_sha: context.sha, per_page: "2" }).toString();
-              const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10000) });
-              if (!response.ok) return core.setFailed("Queue-105 UI prep could not establish the first public dispatch.");
-              const list = await response.json();
-              const run = list.workflow_runs?.[0];
-              if (list.total_count !== 1 || list.workflow_runs?.length !== 1 || run?.id !== context.runId ||
-                  run.actor?.login !== context.actor || run.head_branch !== branch || run.workflow_id !== prior.workflow_id ||
-                  run.repository?.full_name !== "openclaw/openclaw" || run.event !== "workflow_dispatch" ||
-                  run.run_attempt !== 1 || run.head_sha !== context.sha || run.path !== file ||
-                  run.display_title !== "QA Profile Evidence queue-105-ui-prep " + context.sha) {
-                return core.setFailed("Queue-105 UI prep is not the unique visible dispatch at this SHA.");
-              }
-              const created = Date.parse(run.created_at);
-              if (!Number.isFinite(created) || created > Date.now() || Date.now() >= created + 30 * 60000) {
-                return core.setFailed("Queue-105 UI prep dispatch window has expired.");
-              }
-              core.setOutput("deadline", String(Math.floor(created / 1000) + 1800));
+              };
+              try {
+                insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, successHead]).size === 3);
+                for (const [name, sha, expected] of [["signed-child", context.sha, parent], ["signed-failed", parent, successHead],
+                  ["signed-success", successHead, null]]) {
+                  const c = await read(name, "/git/commits/" + sha);
+                  insist(c.sha === sha && c.verification?.verified === true && c.verification.reason === "valid" &&
+                    (!expected || (c.parents?.length === 1 && c.parents[0].sha === expected)));
+                }
+                const verifyRun = (r, id, sha, profile, conclusion) => {
+                  insist(r?.id === id && r.repository?.full_name === "openclaw/openclaw" && r.head_repository?.full_name === "openclaw/openclaw" &&
+                    r.head_branch === branch && r.event === "workflow_dispatch" && r.run_attempt === 1 && r.head_sha === sha && r.path === file &&
+                    r.display_title === "QA Profile Evidence " + profile + " " + sha && Number.isSafeInteger(r.workflow_id) && r.workflow_id > 0 &&
+                    (!conclusion || (r.status === "completed" && r.conclusion === conclusion)));
+                };
+                const prior = await read("prior-success", "/actions/runs/52851767444");
+                verifyRun(prior, 52851767444, successHead, "queue-105", "success");
+                const failed = await read("failed-dispatch", "/actions/runs/52855237173");
+                verifyRun(failed, 52855237173, parent, "queue-105-ui-prep", "failure");
+                insist(failed.workflow_id === prior.workflow_id);
+                const onlyDispatch = async (name, head) => {
+                  const query = new URLSearchParams({ event: "workflow_dispatch", head_sha: head, per_page: "2" });
+                  const list = await read(name, "/actions/workflows/qa-profile-evidence.yml/runs?" + query);
+                  insist(list.total_count === 1 && Array.isArray(list.workflow_runs) && list.workflow_runs.length === 1);
+                  return list.workflow_runs[0];
+                };
+                const onlyFailed = await onlyDispatch("unique-failed-dispatch", parent);
+                verifyRun(onlyFailed, failed.id, parent, "queue-105-ui-prep", "failure");
+                insist(onlyFailed.workflow_id === prior.workflow_id);
+                const page = await read("failed-attempt-jobs", "/actions/runs/52855237173/attempts/1/jobs?per_page=100&page=1");
+                const jobs = page.jobs;
+                insist(Array.isArray(jobs) && jobs.length > 0 && jobs.length <= 100 && page.total_count === jobs.length &&
+                  new Set(jobs.map(j => j.id)).size === jobs.length && jobs.every(j => Number.isSafeInteger(j.id) && j.id > 0 &&
+                    typeof j.name === "string" && j.name.trim() && typeof j.conclusion === "string" && j.conclusion.trim() &&
+                    j.run_id === failed.id && j.head_sha === parent &&
+                    (j.run_attempt === undefined || j.run_attempt === 1) && j.status === "completed"));
+                const auth = jobs.filter(j => j.id === 163622697082 || j.name === "Authorize workflow actor");
+                insist(auth.length === 1 && auth[0].id === 163622697082 && auth[0].name === "Authorize workflow actor" &&
+                  auth[0].conclusion === "failure");
+                const prepName = "Qualify the offline Chromium and runtime build prerequisites";
+                const prep = jobs.filter(j => j.name === prepName);
+                insist(prep.length <= 1 && prep.every(j => j.conclusion === "skipped"));
+                if (!prep.length) {
+                  // Counted complete list plus the reviewed, signed parent job definition; absence alone is not evidence.
+                  const item = await read("failed-signed-workflow", "/contents/" + file + "?ref=" + parent, 512 * 1024);
+                  insist(item.type === "file" && item.path === file && item.encoding === "base64" &&
+                    item.sha === "e82d82e05dd1a15c999b0fa1aa728eeeb0f52eb6" && typeof item.content === "string");
+                  const data = Buffer.from(item.content, "base64");
+                  insist(data.length === item.size && require("node:crypto").createHash("sha256").update(data).digest("hex") ===
+                    "994c1493fd6a557449d4c88419bdf718cb9aef380362bd6b29f2502e02695659" &&
+                    data.toString("utf8").includes("\n  queue_105_ui_prep:\n    name: " + prepName + "\n    needs: authorize_actor\n"));
+                }
+                const current = await onlyDispatch("unique-current-dispatch", context.sha);
+                verifyRun(current, context.runId, context.sha, "queue-105-ui-prep", null);
+                insist(current.workflow_id === prior.workflow_id && current.actor?.login === context.actor);
+                const created = Date.parse(current.created_at), now = Date.now();
+                insist(Number.isFinite(created) && created <= now && now < created + 30 * 60000 && left() > 0);
+                core.setOutput("deadline", String(Math.floor(created / 1000) + 1800));
+              } catch { return core.setFailed("Queue-105 UI prep HOLD: " + check); }
             }
             core.setOutput("authorized", allowed.has(permission) ? "true" : "false");
             if (!allowed.has(permission)) {
@@ -3333,16 +3418,16 @@ jobs:
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=4790f598207023473594334e672c242fb3ecbe05
+          parent=1777a6ae914d5d7cbdd6ae06f0f674229701475c
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
-          changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/queue-105-ui-prep-{run.sh,verify.py})
+          changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/queue-105-ui-prep-verify.py)
           git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
-          for file in "${changed[@]}"; do
+          for file in "${changed[@]}" scripts/qa/chaos-claw/queue-105-ui-prep-run.sh; do
             [[ -f "$file" && ! -L "$file" ]] || exit 1
           done
           sha256sum -c --strict --status <<'SHA256'
           6077925543a81995f9b45b44f0cdeed1ae41e15bc4b5178b7cf18d20cc23b23f  scripts/qa/chaos-claw/queue-105-ui-prep-run.sh
-          748b340260a2e5b3737ba56ac1737d65cfe0a1e48c34606fbc2ee65b4d8d7b16  scripts/qa/chaos-claw/queue-105-ui-prep-verify.py
+          e60fbac10acea77533a96bd9a844767f36a6fd9ad708754f95b2f49e14439314  scripts/qa/chaos-claw/queue-105-ui-prep-verify.py
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

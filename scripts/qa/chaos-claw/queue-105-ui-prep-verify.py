@@ -9,7 +9,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "queue-105-ui-prep"
-PARENT = "4790f598207023473594334e672c242fb3ecbe05"
+PARENT = "1777a6ae914d5d7cbdd6ae06f0f674229701475c"
+SUCCESS_HEAD = "4790f598207023473594334e672c242fb3ecbe05"
 PRODUCT = "1d192703af089e713df2414981e343d5f0578b05"
 TREE = "400dddbe6b38058dd77f82bb2daa14cbd61b638c"
 IMAGES = {
@@ -147,7 +148,9 @@ def verify():
                   offlineTotal=mono[7]-mono[6], browser=times[2]-times[1], runtimeBuild=times[4]-times[3],
                   outputVerification=now-mono[7], preparationTotal=now-mono[3])
     result = dict(profile=PROFILE, qualification="preparation-only", harness=sha, signedParent=PARENT,
-                  priorRun="52851767444", run=run, attempt=1, product=PRODUCT, tree=TREE, images=images,
+                  priorSuccessRun="52851767444", priorSuccessHead=SUCCESS_HEAD,
+                  failedRun="52855237173", failedHead=PARENT,
+                  run=run, attempt=1, product=PRODUCT, tree=TREE, images=images,
                   tools={"node":build["node"], "pnpm":build["pnpm"], "playwright":browser["playwright"],
                          "chromium":browser["chromium"], "chromiumRevision":browser["revision"],
                          "chromiumExecutableSha256":browser["executableSha256"]},
