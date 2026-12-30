@@ -1,10 +1,10 @@
+/** Strips internal scaffolding from text before user-facing delivery. */
 import {
   CURRENT_MESSAGE_MARKER,
   HISTORY_CONTEXT_MARKER,
   RECENT_HISTORY_CONTEXT_MARKER,
 } from "../../auto-reply/reply/history.js";
 import { inboundMetadataTextFilter } from "../../auto-reply/reply/strip-inbound-meta.js";
-import { RUNTIME_CONTEXT_HEADER } from "../../llm/types.js";
 import { coerceChatContentText } from "../../shared/chat-content.js";
 import { escapeRegExp } from "../../shared/regexp.js";
 import {
@@ -31,10 +31,9 @@ import {
 } from "../../shared/text/text-projection.js";
 import { EXEC_NO_OUTPUT_PLACEHOLDER } from "../bash-tools.exec-output.js";
 import {
-  INTERNAL_RUNTIME_CONTEXT_BEGIN,
-  INTERNAL_RUNTIME_CONTEXT_END,
-  stripInternalRuntimeContext,
-} from "../internal-runtime-context.js";
+  runtimeContextFinalTextFilter,
+  runtimeContextStreamingTextFilter,
+} from "../internal-runtime-context-stream.js";
 
 const TOOL_CALLS_OMITTED_TOKEN = "[tool calls omitted]";
 const TOOL_CALLS_OMITTED_PLACEHOLDER_LINE_RE = /^[ \t]*\[tool calls omitted\][ \t]*$/i;
@@ -55,6 +54,11 @@ function stripInternalPlaceholderLines(text: string): string {
   return stripLinesOutsideCode(text, isInternalPlaceholderLine);
 }
 
+// Quotes of an empty command transcript latch this stage for the rest of the reply. The canonical
+// scan (and the Markdown code scan it needs) used to run on the whole reply for every delta: 17.9 s
+// for a 16 KB reply that opens with a fenced transcript, 1.4 s for the same reply as a blockquote.
+// Two cheap probes keep ordinary replies away from it: only a completed (or currently unfinished)
+// line that the strip predicate accepts can change the output, and completed lines never change.
 const internalPlaceholderLinesTextFilter: TextFilter = {
   transform: stripInternalPlaceholderLines,
   create: createInternalPlaceholderLinesProjector,
@@ -64,6 +68,7 @@ function createInternalPlaceholderLinesProjector(): TextProjector {
   let matched = false;
   let lineTail: string | null = "";
   let allowToolCallsOmitted = true;
+  // Reject a nonmatching line until its newline; retain only a possible literal token prefix.
   const scanAppendedLines = (appended: string): boolean => {
     let start = 0;
     while (true) {
@@ -71,6 +76,7 @@ function createInternalPlaceholderLinesProjector(): TextProjector {
       if (lineTail !== null) {
         const line = lineTail + appended.slice(start, newline === -1 ? undefined : newline);
         const candidate = line.trimStart();
+        // Only the exec placeholder accepts Unicode padding; the bracket token accepts ASCII.
         allowToolCallsOmitted &&= /^[ \t]*$/u.test(line.slice(0, line.length - candidate.length));
         const normalized = candidate.replace(/\r$/u, "");
         if (
@@ -100,6 +106,8 @@ function createInternalPlaceholderLinesProjector(): TextProjector {
         return true;
       }
       if (input.delta === null) {
+        // A replacement can end mid-placeholder. Re-scan it through the append scanner so the
+        // unfinished tail is carried into the next delta instead of being dropped.
         matched = false;
         lineTail = "";
         allowToolCallsOmitted = true;
@@ -109,6 +117,7 @@ function createInternalPlaceholderLinesProjector(): TextProjector {
       matched = scanAppendedLines(input.delta);
       return matched;
     },
+    // Completed lines never change again, so only the unfinished tail needs the canonical scan.
     (text, settledBoundary) =>
       projectLinesOutsideCode(text, isInternalPlaceholderLine, settledBoundary),
   );
@@ -181,6 +190,7 @@ function stripVerifiedConversationContext(
         .join(`(?:\\r\\n?|\\n)${MARKDOWN_LINE_PREFIX}`);
       context.copiedPrompt = new RegExp(`(?:^${MARKDOWN_LINE_PREFIX})?${promptPattern}`, "gmu");
     }
+    // Markdown formatting does not make an exact owner-bound private prompt safe to disclose.
     result = text.replace(context.copiedPrompt, "");
   }
   if (!streaming) {
@@ -191,6 +201,7 @@ function stripVerifiedConversationContext(
   const firstSourceLine = (context.firstSourceLine ??=
     normalizedSource.split("\n", 1)[0] ?? normalizedSource);
   const completedSourceStart = result.indexOf(firstSourceLine);
+  // Anchor every completed prompt start; wrappers can be arbitrarily wide and markers can repeat.
   const searchStart =
     completedSourceStart === -1
       ? Math.max(0, result.length - normalizedSource.length * 2)
@@ -215,6 +226,7 @@ function stripVerifiedConversationContext(
       candidateStart = result.indexOf(sourceStart, candidateStart + 1);
       continue;
     }
+    // Bound attacker-controlled full-marker floods without releasing an ambiguous private suffix.
     if (++completedCandidates > 16) {
       return result.slice(0, searchStart);
     }
@@ -245,6 +257,7 @@ function stripVerifiedConversationContext(
       (unwrappedSuffix.length < normalizedSource.length &&
         normalizedSource.startsWith(unwrappedSuffix))
     ) {
+      // A later stream update can complete private prompt bytes that cannot be retracted once sent.
       return result.slice(0, candidateStart);
     }
     candidateStart = result.indexOf(sourceStart, candidateStart + 1);
@@ -272,6 +285,7 @@ export function createVerifiedConversationContextStreamFilter(
       preparedConversationContext,
       true,
     );
+    // An unchanged unowned source keeps the known prefix; changing ownership must recheck it.
     if (
       releasedText === null ||
       ((sourceChanged || preparedConversationContext) && !safeText.startsWith(releasedText))
@@ -285,138 +299,7 @@ export function createVerifiedConversationContextStreamFilter(
   };
 }
 
-const RUNTIME_CONTEXT_STREAM_DELIMITERS = [
-  INTERNAL_RUNTIME_CONTEXT_BEGIN,
-  INTERNAL_RUNTIME_CONTEXT_END,
-  RUNTIME_CONTEXT_HEADER,
-] as const;
-const RUNTIME_CONTEXT_STREAM_DELIMITERS_LOWER = RUNTIME_CONTEXT_STREAM_DELIMITERS.map((token) =>
-  token.toLowerCase(),
-);
-const RUNTIME_CONTEXT_STREAM_CARRIER =
-  /openclaw\s+runtime\s+(?:context|event)\b|this\s+context\s+is\s+runtime-generated\b/u;
-const RUNTIME_CONTEXT_STREAM_SCAN_LENGTH = 64;
-
-function isWhitespaceOnly(value: string): boolean {
-  return /^[ \t\r]*$/u.test(value);
-}
-
-function normalizeRuntimeContextScan(text: string): string {
-  return text.replace(/\s+/gu, " ").toLowerCase();
-}
-
-function advanceLineStart(atLineStart: boolean, appended: string): boolean {
-  if (appended === "") {
-    return atLineStart;
-  }
-  const lastNewline = appended.lastIndexOf("\n");
-  return lastNewline >= 0
-    ? isWhitespaceOnly(appended.slice(lastNewline + 1))
-    : atLineStart && isWhitespaceOnly(appended);
-}
-
-function hasRuntimeContextStreamTrigger(lowerText: string): boolean {
-  if (RUNTIME_CONTEXT_STREAM_DELIMITERS_LOWER.some((token) => lowerText.includes(token))) {
-    return true;
-  }
-  return (
-    (lowerText.includes("openclaw") || lowerText.includes("runtime-generated")) &&
-    RUNTIME_CONTEXT_STREAM_CARRIER.test(lowerText)
-  );
-}
-
-function isPartialRuntimeContextDelimiter(line: string): boolean {
-  const tail = line.trim();
-  return (
-    tail.length > 0 &&
-    RUNTIME_CONTEXT_STREAM_DELIMITERS.some(
-      (delimiter) => tail.length < delimiter.length && delimiter.startsWith(tail),
-    )
-  );
-}
-
-function createRuntimeContextStreamProjector(): TextProjector {
-  let active = false;
-  let published = "";
-  let atLineStart = true;
-  let withheld = "";
-  let scanTail = "";
-  let prefixOnly = true;
-  const result = (
-    input: Parameters<TextProjector>[0],
-    text: string,
-    delta: string | null,
-    previousPrefixOnly = prefixOnly,
-  ): ReturnType<TextProjector> => {
-    const retained = input.retained;
-    const mapped =
-      prefixOnly &&
-      previousPrefixOnly &&
-      retained &&
-      retained.prefix.length <= text.length &&
-      (delta !== null || retained.prefix.length <= published.length)
-        ? {
-            prefix: retained.prefix,
-            tail: retained.tail.slice(0, text.length - retained.prefix.length),
-          }
-        : undefined;
-    published = text;
-    return mapped
-      ? { text, delta, retained: mapped }
-      : text === input.text && delta === input.delta
-        ? input
-        : { text, delta };
-  };
-  const projector: TextProjector = (input) => {
-    if (input.delta === null) {
-      const text = stripInternalRuntimeContext(input.text, { streaming: true });
-      const scan = normalizeRuntimeContextScan(input.text);
-      const previousPrefixOnly = prefixOnly;
-      prefixOnly = !hasRuntimeContextStreamTrigger(scan);
-      active = !prefixOnly || text !== input.text;
-      scanTail = scan.slice(-RUNTIME_CONTEXT_STREAM_SCAN_LENGTH);
-      atLineStart = isWhitespaceOnly(text.slice(text.lastIndexOf("\n") + 1));
-      withheld = "";
-      return result(input, text, null, previousPrefixOnly);
-    }
-    const scan = normalizeRuntimeContextScan(scanTail + input.delta);
-    scanTail = scan.slice(-RUNTIME_CONTEXT_STREAM_SCAN_LENGTH);
-    if (hasRuntimeContextStreamTrigger(scan)) {
-      active = true;
-      prefixOnly = false;
-    }
-    if (active) {
-      const text = stripInternalRuntimeContext(input.text, { streaming: true });
-      const delta = text.startsWith(published) ? text.slice(published.length) : null;
-      atLineStart = text.length === 0 || text.endsWith("\n");
-      withheld = "";
-      return result(input, text, delta);
-    }
-    const complete = withheld + input.delta;
-    const lastNewline = complete.lastIndexOf("\n");
-    const candidate =
-      lastNewline >= 0
-        ? complete.slice(lastNewline + 1)
-        : withheld || atLineStart
-          ? complete
-          : undefined;
-    if (candidate !== undefined && isPartialRuntimeContextDelimiter(candidate)) {
-      const prefix = complete.slice(0, complete.length - candidate.length);
-      withheld = candidate;
-      return result(input, prefix ? published + prefix : published, prefix);
-    }
-    if (withheld) {
-      withheld = "";
-      atLineStart = advanceLineStart(true, complete);
-      return result(input, input.text, complete);
-    }
-    atLineStart = advanceLineStart(atLineStart, input.delta);
-    return result(input, input.text, input.delta);
-  };
-  projector.canReplaceFrom = () => true;
-  return projector;
-}
-
+// Share descriptors only; createTextProjection owns each stream's mutable state.
 const userFacingFilters: Partial<
   Record<`${"normal" | "error"}${"" | "-stream"}`, readonly TextFilter[]>
 > = {};
@@ -428,15 +311,7 @@ export function userFacingTextFilters(
   const key = `${errorContext ? "error" : "normal"}${streaming ? "-stream" : ""}` as const;
   return (userFacingFilters[key] ??= [
     finalTagTextFilter,
-    streaming
-      ? {
-          transform: (text) => stripInternalRuntimeContext(text, { streaming: true }),
-          create: createRuntimeContextStreamProjector,
-        }
-      : {
-          transform: stripInternalRuntimeContext,
-          activationTokens: [...RUNTIME_CONTEXT_STREAM_DELIMITERS, "runtime-generated,"],
-        },
+    streaming ? runtimeContextStreamingTextFilter : runtimeContextFinalTextFilter,
     inboundMetadataTextFilter(streaming),
     minimaxToolCallTextFilter(streaming),
     toolCallXmlTextFilter({ stripFunctionCallsXmlPayloads: true }),
