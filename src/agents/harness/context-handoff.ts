@@ -486,7 +486,7 @@ export function nextRequestView(params: {
 }
 
 export type ModelSwitch = {
-  previous: { provider: string; model: string; authProfileId?: string };
+  previous: { provider: string; model: string; authProfileId?: string; keyHash?: string };
 };
 
 export function readModelSwitch(

@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { upsertAuthProfile } from "../agents/auth-profiles/profiles.js";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
+import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import {
@@ -25,6 +27,7 @@ const {
   until,
   start,
   useSharedGateway,
+  expectReusedPrefix,
 } = createBackgroundCompactionHarness();
 
 const TASKS = Array.from({ length: 14 }, (_, index) => `Task number ${index + 1} of the plan`);
@@ -190,6 +193,9 @@ it("has the previous model save notes and summarize a chat the new one has no ro
   await start("memory");
   const key = "agent:main:switch-large-notes";
   await fillTasks(key, 300_000);
+  await send(key, "Asked on the previous model", 300_000);
+  const chatRequest = answers.at(-1)!;
+  requests.length = 0;
   const previous = await switchModel(key);
 
   await send(key, "Asked on the new model", 20_000);
@@ -197,12 +203,58 @@ it("has the previous model save notes and summarize a chat the new one has no ro
   expect(notesBodies).toHaveLength(1);
   expect(JSON.parse(notesBodies[0]!)).toMatchObject({ model: previous.model });
   expect(notesBodies[0]).not.toContain("Asked on the new model");
+  expectReusedPrefix(chatRequest, notesBodies[0]!);
   expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
-it.each(["known", "unknown", "added later"])(
+const saveKey = (provider: string, name: string, value = `key-${name}`) =>
+  upsertAuthProfile({
+    profileId: `${provider}:${name}`,
+    credential: { type: "api_key", provider, key: value },
+    agentDir: resolveAgentDir({}, "main"),
+  });
+const useSavedKey = async (key: string, profileId: string) => {
+  const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+  await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, () => ({
+    authProfileOverride: profileId,
+    authProfileOverrideSource: "user" as const,
+  }));
+};
+
+it.each(["same", "replaced"])(
+  "saves the notes a ready summary still owes only with the key that served the chat (%s)",
+  async (savedKey) => {
+    fx.contextWindow = 400_000;
+    fx.otherWindow = 300_000;
+    fx.summaries = "write";
+    fx.notes = "fail";
+    await start("memory");
+    const key = `agent:main:switch-owed-notes-${savedKey}`;
+    await send(key, "Which provider is this?", 1_000);
+    const provider = stored(key)!.modelProvider!;
+    saveKey(provider, "work");
+    await useSavedKey(key, `${provider}:work`);
+    await fillTasks(key, 310_000);
+    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+    await waitForSessionMaintenance(key);
+    if (savedKey === "replaced") {
+      saveKey(provider, "work", "key-replaced");
+    }
+    fx.notes = "write";
+    requests.length = 0;
+    await switchModel(key);
+
+    await send(key, "Asked on the new model", 20_000);
+    expect(requests).toEqual(savedKey === "same" ? ["notes", "answer"] : ["answer"]);
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(compactions(key)).toBe(1);
+  },
+  180_000,
+);
+
+it.each(["known", "unknown", "added later", "plain key replaced", "saved key replaced"])(
   "asks the previous provider for a summary only on the account that served the chat (%s)",
   async (account) => {
     fx.contextWindow = 1_000_000;
@@ -212,27 +264,35 @@ it.each(["known", "unknown", "added later"])(
     const key = `agent:main:switch-account-${account.replaceAll(" ", "-")}`;
     await send(key, "Which provider is this?", 1_000);
     const provider = stored(key)!.modelProvider!;
-    const agentDir = resolveAgentDir({}, "main");
     const saveAccounts = () => {
-      for (const name of ["first", "work"]) {
-        upsertAuthProfile({
-          profileId: `${provider}:${name}`,
-          credential: { type: "api_key", provider, key: `key-${name}` },
-          agentDir,
-        });
-      }
+      saveKey(provider, "first");
+      saveKey(provider, "work");
     };
-    if (account === "added later") {
+    if (account === "plain key replaced") {
+      await fillTasks(key, 300_000);
+      const config = getRuntimeConfig();
+      onTestFinished(() => setRuntimeConfigSnapshot(config));
+      const providers = config.models!.providers!;
+      setRuntimeConfigSnapshot({
+        ...config,
+        models: {
+          ...config.models,
+          providers: {
+            ...providers,
+            [provider]: { ...providers[provider]!, apiKey: "key-replaced" },
+          },
+        },
+      });
+    } else if (account === "added later") {
       await fillTasks(key, 300_000);
       saveAccounts();
     } else {
       saveAccounts();
-      const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
-      await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, () => ({
-        authProfileOverride: `${provider}:work`,
-        authProfileOverrideSource: "user" as const,
-      }));
+      await useSavedKey(key, `${provider}:work`);
       await fillTasks(key, 300_000);
+    }
+    if (account === "saved key replaced") {
+      saveKey(provider, "work", "key-replaced");
     }
     if (account === "unknown") {
       promptCacheKeepWarmState.served.clear();

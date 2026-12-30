@@ -17,7 +17,8 @@ export const MAX_WARM_TTL_MS = 60 * 60_000;
 /** The shortest lifetime the scheduler's first wake after a settled turn can still warm. */
 export const MIN_WARM_TTL_MS = 5 * 60_000;
 
-export type ServedRoute = { provider: string; model: string; authProfileId?: string };
+export type ServedAccount = { authProfileId?: string; keyHash?: string };
+export type ServedRoute = { provider: string; model: string } & ServedAccount;
 
 export type PromptCacheKeepWarmCandidate = {
   agentId: string;

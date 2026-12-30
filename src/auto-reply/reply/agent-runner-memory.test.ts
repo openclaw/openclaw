@@ -444,7 +444,7 @@ describe("runMemoryFlushIfNeeded", () => {
         authProfileIdSource: "user",
       }),
       recoveryContextTokenBudget: Number.POSITIVE_INFINITY,
-      onlyRoute: true,
+      onlyAccount: { authProfileId: "anthropic:work" },
     });
     expect(result.outcome).toBe("completed");
     expect(runWithModelFallbackMock).toHaveBeenCalledExactlyOnceWith(
