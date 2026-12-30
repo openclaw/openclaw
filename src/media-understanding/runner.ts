@@ -83,6 +83,7 @@ type ProviderRegistry = Map<string, MediaUnderstandingProvider>;
 type AutoModelSelectionParams = Parameters<typeof resolveAutoImageModel>[0] & {
   providerRegistry: ProviderRegistry;
   capability: MediaUnderstandingCapability;
+  nativeCapabilityModel?: ActiveMediaModel;
 };
 type LazyProviderRegistry = ProviderRegistry | (() => ProviderRegistry);
 
@@ -287,13 +288,14 @@ function hasExplicitImageUnderstandingConfig(params: {
 async function activeModelSupportsNativeVision(
   params: Omit<AutoModelSelectionParams, "capability" | "providerRegistry">,
 ): Promise<boolean> {
-  const activeProvider = params.activeModel?.provider?.trim();
+  const nativeModel = params.nativeCapabilityModel ?? params.activeModel;
+  const activeProvider = nativeModel?.provider?.trim();
   if (!activeProvider) {
     return false;
   }
   if (
     isMinimaxVlmProvider(activeProvider) &&
-    !/^MiniMax-M3(\b|[-.])/i.test(params.activeModel?.model?.trim() ?? "")
+    !/^MiniMax-M3(\b|[-.])/i.test(nativeModel?.model?.trim() ?? "")
   ) {
     return false;
   }
@@ -305,7 +307,7 @@ async function activeModelSupportsNativeVision(
     ...(params.agentDir ? { agentDir: params.agentDir } : {}),
     ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
   });
-  const entry = findModelInCatalog(catalog, activeProvider, params.activeModel?.model ?? "");
+  const entry = findModelInCatalog(catalog, activeProvider, nativeModel?.model ?? "");
   return modelSupportsVision(entry);
 }
 
@@ -526,7 +528,8 @@ async function runCapabilityForAttachments(
       "omitted",
     ]),
   );
-  const activeProvider = params.activeModel?.provider?.trim();
+  const nativeModel = params.nativeCapabilityModel ?? params.activeModel;
+  const activeProvider = nativeModel?.provider?.trim();
   let nativeVisionProbe: Promise<boolean | undefined> | undefined;
   const resolveNativeVisionFlag = (): Promise<boolean | undefined> => {
     nativeVisionProbe ??= activeModelSupportsNativeVision(params).catch((err: unknown) => {
@@ -575,7 +578,7 @@ async function runCapabilityForAttachments(
     const attempt = {
       type: "provider" as const,
       provider,
-      model: params.activeModel?.model?.trim() || undefined,
+      model: nativeModel?.model?.trim() || undefined,
       outcome: "skipped" as const,
       reason: "primary model supports vision natively",
     };
@@ -671,8 +674,8 @@ async function runCapabilityForAttachments(
       configuredModelSupportsNativeVideo({
         cfg,
         provider: activeProvider,
-        modelId: params.activeModel?.model ?? "",
-        api: params.activeModel?.api,
+        modelId: nativeModel?.model ?? "",
+        api: nativeModel?.api,
       })
     ) {
       return await handOffToNativeModel(activeProvider);

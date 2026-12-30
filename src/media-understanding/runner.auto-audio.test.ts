@@ -70,7 +70,7 @@ function withLocalTools(run: (binDir: string) => Promise<void>) {
 type RunParams = Parameters<typeof runCapability>[0];
 function runAudio(
   params: Pick<RunParams, "cfg" | "providerRegistry"> &
-    Partial<Pick<RunParams, "activeModel" | "request">>,
+    Partial<Pick<RunParams, "activeModel" | "nativeCapabilityModel" | "request">>,
 ) {
   return runMediaFixture("audio", "openclaw-auto-audio", params);
 }
@@ -106,6 +106,30 @@ describe("runCapability audio", () => {
       ),
     );
     expect(vi.mocked(logWarn).mock.lastCall?.[0]).not.toContain(marker);
+  });
+
+  it("keeps auto audio provider order on activeModel when a native capability pin differs", async () => {
+    const openaiTranscribe = vi.fn(async () => ({ text: "openai transcript" }));
+    const googleTranscribe = vi.fn(async () => ({ text: "google transcript" }));
+    const result = await runAudio({
+      cfg: {
+        models: {
+          providers: {
+            openai: { baseUrl: "https://api.openai.com/v1", models: [] },
+            google: { baseUrl: "https://generativelanguage.googleapis.com/v1beta", models: [] },
+          },
+        },
+      },
+      activeModel: { provider: "openai", model: "chat-model" },
+      nativeCapabilityModel: { provider: "google", model: "gemini-video" },
+      providerRegistry: registry({
+        openai: { transcribeAudio: openaiTranscribe },
+        google: { transcribeAudio: googleTranscribe },
+      }),
+    });
+    expect(result.outputs).toMatchObject([{ text: "openai transcript" }]);
+    expect(openaiTranscribe).toHaveBeenCalledOnce();
+    expect(googleTranscribe).not.toHaveBeenCalled();
   });
 
   it.each([

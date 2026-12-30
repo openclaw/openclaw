@@ -55,6 +55,7 @@ export async function applyMediaUnderstanding(params: {
   workspaceDir?: string;
   providers?: Record<string, MediaUnderstandingProvider>;
   activeModel?: ActiveMediaModel;
+  nativeCapabilityModel?: ActiveMediaModel;
   execution?: MediaExecutionContext;
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
@@ -108,6 +109,7 @@ export async function applyMediaUnderstanding(params: {
           providerRegistry,
           config: cfg.tools?.media?.[capability],
           activeModel: params.activeModel,
+          nativeCapabilityModel: params.nativeCapabilityModel,
           execution: params.execution,
         };
         try {

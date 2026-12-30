@@ -26,7 +26,6 @@ const mocks = vi.hoisted(() => ({
   createInternalHookEvent: vi.fn(),
   triggerInternalHook: vi.fn(async (..._args: unknown[]) => undefined),
   resolveReplyDirectives: vi.fn(),
-  handleInlineActions: vi.fn(),
   initSessionState: vi.fn(),
   resolveReplySessionPreprocessingState: vi.fn(),
 }));
@@ -49,8 +48,6 @@ registerGetReplyRuntimeOverrides(mocks);
 
 const { getReplyFromConfig } = await loadGetReplyModuleForTest({ cacheKey: import.meta.url });
 const { resolveDefaultModel: defaultModel } = await import("./directive-handling.defaults.js");
-const { runPreparedReply: runReply } = await import("./get-reply-run.js");
-const { stageSandboxMedia: stageMedia } = await import("./stage-sandbox-media.js");
 const modelSelection = await import("../../agents/model-selection.js");
 const actualHooks = await vi.importActual<typeof import("../../hooks/internal-hooks.js")>(
   "../../hooks/internal-hooks.js",
@@ -64,6 +61,15 @@ const pinnedEntry: SessionEntry = {
   updatedAt: 1,
   providerOverride: "lmstudio",
   modelOverride: "video-model",
+};
+const autoFallbackProbeEntry: SessionEntry = {
+  sessionId: "session-probe",
+  updatedAt: 1,
+  modelOverrideSource: "auto",
+  modelOverrideFallbackOriginProvider: "openai",
+  modelOverrideFallbackOriginModel: "gpt-4o-mini",
+  providerOverride: "anthropic",
+  modelOverride: "claude-fallback",
 };
 
 function videoCtx(overrides: Partial<MsgContext> = {}): ReturnType<typeof buildGetReplyCtx> {
@@ -89,19 +95,6 @@ beforeEach(() => {
   mocks.applyLinkUnderstanding.mockResolvedValue(undefined);
   mocks.createInternalHookEvent.mockImplementation(actualHooks.createInternalHookEvent);
   mocks.triggerInternalHook.mockResolvedValue(undefined);
-  mocks.handleInlineActions.mockImplementation(async (...args: unknown[]) => {
-    const params = args[0] as {
-      directives?: unknown;
-      cleanedBody?: string;
-      abortedLastRun?: boolean;
-    };
-    return {
-      kind: "continue",
-      directives: params.directives ?? {},
-      cleanedBody: params.cleanedBody ?? "",
-      abortedLastRun: params.abortedLastRun,
-    };
-  });
   mocks.resolveReplyDirectives.mockResolvedValue({ kind: "reply", reply: { text: "ok" } });
   mocks.initSessionState.mockResolvedValue(createGetReplySessionState({ sessionKey }));
   mocks.resolveReplySessionPreprocessingState.mockReturnValue(preprocessingStateWith(undefined));
@@ -111,16 +104,12 @@ beforeEach(() => {
     defaultModel: "gpt-4o-mini",
     aliasIndex: { byAlias: new Map(), byKey: new Map() },
   });
-  vi.mocked(runReply).mockReset();
-  vi.mocked(runReply).mockResolvedValue({ text: "ok" });
-  vi.mocked(stageMedia).mockReset();
-  vi.mocked(stageMedia).mockResolvedValue({ staged: new Map() });
   vi.mocked(modelSelection.resolveModelRefFromString).mockReset();
   vi.mocked(modelSelection.resolveModelRefFromString).mockReturnValue(null);
 });
 
 describe("getReplyFromConfig media model selection", () => {
-  it("judges media support against the stored session pin before session initialization", async () => {
+  it("judges native media support against the stored pin while keeping utility routing on the default model", async () => {
     mocks.resolveReplySessionPreprocessingState.mockReturnValue(
       preprocessingStateWith(pinnedEntry),
     );
@@ -128,7 +117,10 @@ describe("getReplyFromConfig media model selection", () => {
     await getReplyFromConfig(videoCtx(), undefined, withFastReplyConfig({}));
 
     expect(mocks.applyMediaUnderstanding).toHaveBeenCalledWith(
-      expect.objectContaining({ activeModel: pinnedActiveModel }),
+      expect.objectContaining({
+        activeModel: defaultActiveModel,
+        nativeCapabilityModel: pinnedActiveModel,
+      }),
     );
     expect(mocks.applyMediaUnderstanding.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.initSessionState.mock.invocationCallOrder[0],
@@ -149,10 +141,9 @@ describe("getReplyFromConfig media model selection", () => {
       withFastReplyConfig({}),
     );
 
+    const turnModel = { provider: "openai", model: "gpt-4o-turn", api: undefined };
     expect(mocks.applyMediaUnderstanding).toHaveBeenCalledWith(
-      expect.objectContaining({
-        activeModel: { provider: "openai", model: "gpt-4o-turn", api: undefined },
-      }),
+      expect.objectContaining({ activeModel: turnModel, nativeCapabilityModel: turnModel }),
     );
   });
 
@@ -164,7 +155,10 @@ describe("getReplyFromConfig media model selection", () => {
     await getReplyFromConfig(videoCtx(), undefined, withFastReplyConfig({}));
 
     expect(mocks.applyMediaUnderstanding).toHaveBeenCalledWith(
-      expect.objectContaining({ activeModel: defaultActiveModel }),
+      expect.objectContaining({
+        activeModel: defaultActiveModel,
+        nativeCapabilityModel: defaultActiveModel,
+      }),
     );
   });
 
@@ -172,7 +166,10 @@ describe("getReplyFromConfig media model selection", () => {
     await getReplyFromConfig(videoCtx(), undefined, withFastReplyConfig({}));
 
     expect(mocks.applyMediaUnderstanding).toHaveBeenCalledWith(
-      expect.objectContaining({ activeModel: defaultActiveModel }),
+      expect.objectContaining({
+        activeModel: defaultActiveModel,
+        nativeCapabilityModel: defaultActiveModel,
+      }),
     );
   });
 
@@ -184,7 +181,27 @@ describe("getReplyFromConfig media model selection", () => {
     await getReplyFromConfig(videoCtx(), undefined, withFastReplyConfig({}));
 
     expect(mocks.applyMediaUnderstanding).toHaveBeenCalledWith(
-      expect.objectContaining({ activeModel: defaultActiveModel }),
+      expect.objectContaining({
+        activeModel: defaultActiveModel,
+        nativeCapabilityModel: defaultActiveModel,
+      }),
     );
+  });
+
+  it("judges native support against the auto-fallback primary probe, not the stored fallback", async () => {
+    mocks.resolveReplySessionPreprocessingState.mockReturnValue(
+      preprocessingStateWith(autoFallbackProbeEntry),
+    );
+
+    await getReplyFromConfig(videoCtx(), undefined, withFastReplyConfig({}));
+
+    expect(mocks.applyMediaUnderstanding).toHaveBeenCalledWith(
+      expect.objectContaining({
+        activeModel: defaultActiveModel,
+        nativeCapabilityModel: defaultActiveModel,
+      }),
+    );
+    const params = mocks.applyMediaUnderstanding.mock.calls[0]?.[0];
+    expect(params?.nativeCapabilityModel).not.toMatchObject({ provider: "anthropic" });
   });
 });

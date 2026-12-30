@@ -418,31 +418,33 @@ async function resolveReplyFromConfig(
     const utilityModelSelectionLocked = isModelSelectionLocked(preprocessingState?.sessionEntry);
 
     if (mediaUnderstandingRequested) {
-      let mediaProvider = provider;
-      let mediaModel = model;
+      let nativeMediaProvider = provider;
+      let nativeMediaModel = model;
       if (
         preprocessingState?.sessionEntry &&
         !hasResolvedTurnModelOverride &&
         !utilityModelSelectionLocked
       ) {
-        const { modelOverride: storedMediaModelOverride } = await resolveReplyStoredModelSelection({
-          sessionEntry: preprocessingState.sessionEntry,
-          sessionStore: {},
-          sessionKey: preprocessingState.sessionKey,
-          parentSessionKey:
-            preprocessingState.sessionEntry.parentSessionKey ??
-            finalized.ModelParentSessionKey ??
-            finalized.ParentSessionKey,
-          defaultProvider,
-          defaultModel,
-          primaryProvider: provider,
-          primaryModel: model,
-          sessionModelSelectionLocked: utilityModelSelectionLocked,
-          hasResolvedTurnModelOverride,
-        });
-        if (storedMediaModelOverride) {
-          mediaProvider = storedMediaModelOverride.provider;
-          mediaModel = storedMediaModelOverride.model;
+        const { modelOverride: storedMediaModelOverride, autoFallbackPrimaryProbe } =
+          await resolveReplyStoredModelSelection({
+            sessionEntry: preprocessingState.sessionEntry,
+            sessionStore: {},
+            sessionKey: preprocessingState.sessionKey,
+            parentSessionKey:
+              preprocessingState.sessionEntry.parentSessionKey ??
+              finalized.ModelParentSessionKey ??
+              finalized.ParentSessionKey,
+            defaultProvider,
+            defaultModel,
+            primaryProvider: provider,
+            primaryModel: model,
+            sessionModelSelectionLocked: utilityModelSelectionLocked,
+            hasResolvedTurnModelOverride,
+          });
+        const nativeMediaSelection = autoFallbackPrimaryProbe ?? storedMediaModelOverride;
+        if (nativeMediaSelection) {
+          nativeMediaProvider = nativeMediaSelection.provider;
+          nativeMediaModel = nativeMediaSelection.model;
         }
       }
       const mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
@@ -451,9 +453,10 @@ async function resolveReplyFromConfig(
           recordAudioApiKeyFailures:
             optsWithSkillFilter?.userTurnTranscriptRecorder?.recordAudioApiKeyFailures,
           ...workspaceContext,
-          activeModel: resolveActiveMediaModel(
-            mediaProvider,
-            mediaModel,
+          activeModel: resolveActiveMediaModel(provider, model, preparedModelCatalog?.entries),
+          nativeCapabilityModel: resolveActiveMediaModel(
+            nativeMediaProvider,
+            nativeMediaModel,
             preparedModelCatalog?.entries,
           ),
           selfServeLocalPaths: false,

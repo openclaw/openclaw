@@ -48,6 +48,7 @@ export async function applyMediaUnderstandingIfNeeded(params: {
   agentDir?: string;
   workspaceDir?: string;
   activeModel?: ActiveMediaModel;
+  nativeCapabilityModel?: ActiveMediaModel;
   execution?: MediaExecutionContext;
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
