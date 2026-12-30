@@ -274,7 +274,7 @@ describe("openHarnessToolLoopback", () => {
     expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
     expect(resolveGrant(first.loopback)).toBeDefined();
     expect(resolveGrant(first.loopback)?.sessionEventSourcePolicy).toStrictEqual({
-      toolsAllow: undefined,
+      toolsAllow: ["message", "web_fetch"],
     });
     await first.loopback.close();
     expect(resolveGrant(first.loopback)).toBeUndefined();

@@ -337,15 +337,13 @@ export async function openHarnessToolLoopback(params: {
       releaseAll();
       return undefined;
     }
+    const servedToolNames = mcpGrant.context.toolsAllow ?? [];
     const minted = await mintCliMcpClientGrant(projection.params, agentId, {
       ...mcpGrant,
       sessionEventSourcePolicy: {
         toolsAllow: isExactToolGrant(runtimeToolsAllowPolicy)
-          ? intersectRuntimeToolGrants(
-              runtimeToolsAllowPolicy,
-              exactToolGrant(mcpGrant.context.toolsAllow ?? []),
-            )
-          : runtimeToolsAllowPolicy,
+          ? intersectRuntimeToolGrants(runtimeToolsAllowPolicy, exactToolGrant(servedToolNames))
+          : (runtimeToolsAllowPolicy ?? servedToolNames),
       },
       runtimeOwnerToken: runtime.ownerToken,
       turnAudience: projection.grantAudience,

@@ -75,6 +75,7 @@ beforeAll(async () => {
     skills: { load: { watch: false } },
     tools: {
       allow: ["exec", "process", "apply_patch", "session_status"],
+      toolsBySender: { "id:limited": { deny: ["apply_patch"] } },
       codeMode: false,
       toolSearch: false,
       exec: { host: "gateway", security: "full", ask: "off" },
@@ -141,12 +142,13 @@ async function readMcpToolNames(call: Awaited<ReturnType<typeof connectPreparedT
     .toSorted();
 }
 
-it.for<[string, string, string, string, string[] | undefined, ("native" | "exact")?]>([
+it.for<[string, string, string, string, string[] | undefined, ("native" | "sender" | "exact")?]>([
   ["no caller cap", "exec-full", "text", "completed", undefined],
   ["a finite caller cap", "exec-capped", "text", "failed", ["exec", "process", "session_status"]],
   ["an empty CLI final", "exec-empty", "empty", "completed", undefined],
   ["a failed CLI final", "exec-failed", "failed", "failed", undefined],
   ["an uncapped native harness", "native-full", "text", "completed", undefined, "native"],
+  ["a sender-limited native harness", "native-sender", "text", "completed", undefined, "sender"],
   [
     "a capped native harness",
     "native-capped",
@@ -211,6 +213,7 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
         await openHarnessToolLoopback({
           attempt: {
             ...attempt,
+            ...(nativeHarness === "sender" && { senderId: "limited" }),
             ...(nativeHarness === "exact" &&
               toolsAllow &&
               projectToolGrant(exactToolGrant([...toolsAllow]))),
@@ -252,6 +255,9 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
       native: [],
       mcp: toolsAllow ?? expect.arrayContaining(["exec", "session_status"]),
     });
+    if (nativeHarness === "sender") {
+      expect(normalSurface.mcp).not.toContain("apply_patch");
+    }
 
     const completionSurfaces: ToolSurface[] = [];
     const execute = vi
