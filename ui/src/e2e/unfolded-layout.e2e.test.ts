@@ -160,7 +160,15 @@ suite.define(() => {
         await composer.waitFor();
         await checkPane();
         await page.screenshot({ path: `${dir}/new.png`, animations: "disabled" });
-        await page.locator(".new-session-page__message").fill("Check the layout.");
+        const draftEditor = page.locator(".new-session-page__message");
+        await page.setViewportSize({ width: portrait.width, height: 965 });
+        await draftEditor.tap();
+        await page.setViewportSize({ width: portrait.width, height: 600 });
+        await checkPane();
+        await draftEditor.blur();
+        await checkPane();
+        await page.setViewportSize(unfolded);
+        await draftEditor.fill("Check the layout.");
         await page.evaluate(() => {
           Object.defineProperty(window.visualViewport!, "height", {
             configurable: true,

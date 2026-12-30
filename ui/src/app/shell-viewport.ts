@@ -40,6 +40,12 @@ function publish(next: ShellViewportSnapshot | undefined): void {
   listeners.forEach((notify) => notify());
 }
 
+function hasChatComposerFocus(): boolean {
+  return Boolean(
+    document.activeElement?.closest("openclaw-chat-pane .agent-chat__composer-combobox"),
+  );
+}
+
 function hasKeyboardFocus(): boolean {
   let target = document.activeElement;
   while (target?.shadowRoot?.activeElement) {
@@ -192,7 +198,7 @@ export function connectShellViewport(): () => void {
     if (focused || layoutHeight >= nextWidth || !shellViewport.portraitKeyboard) {
       window.clearTimeout(dismissal);
       dismissal = undefined;
-      if (!focused) {
+      if (!focused || !hasChatComposerFocus()) {
         portraitInput = undefined;
       } else if (layoutHeight >= nextWidth && portraitInput?.width !== nextWidth) {
         portraitInput = { width: nextWidth, height: layoutHeight };
@@ -264,7 +270,7 @@ export function connectShellViewport(): () => void {
     listen(document, "focusin", () => {
       if (hasKeyboardFocus()) {
         focusHeight ??= viewport.height;
-        if (window.innerHeight >= window.innerWidth) {
+        if (hasChatComposerFocus() && window.innerHeight >= window.innerWidth) {
           portraitInput = { width: window.innerWidth, height: window.innerHeight };
         }
       }
