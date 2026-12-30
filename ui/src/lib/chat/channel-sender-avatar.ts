@@ -16,7 +16,10 @@ export function resolveChannelSenderAvatarUrl(
   const identity = sender.identity;
   const origin = session?.origin;
   const route = session?.channelAvatarUrl;
+  const threadId = origin?.threadId;
   if (
+    sender.nativeDirectThreadId === undefined ||
+    sender.nativeDirectThreadId !== (threadId === undefined ? null : String(threadId)) ||
     identity?.type !== "observation" ||
     identity.senderKind !== "human" ||
     !identity.pluginId ||
@@ -49,5 +52,6 @@ export function channelSenderAvatarMemoKey(source: ChannelSenderAvatarSource | n
     source?.origin?.from,
     source?.origin?.nativeDirectUserId,
     source?.origin?.chatType,
+    source?.origin?.threadId,
   ];
 }

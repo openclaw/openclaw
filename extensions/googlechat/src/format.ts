@@ -71,7 +71,7 @@ function isSelfLabeledLink(label: string, href: string): boolean {
 
 export function formatGoogleChatTextChunks(
   text: string,
-  limit = GOOGLE_CHAT_FORMAT_PROFILE.chunk.limit,
+  characterLimit = GOOGLE_CHAT_FORMAT_PROFILE.chunk.limit,
 ): string[] {
   const sanitized = sanitizeGoogleChatText(text);
   let ir = markdownToIR(sanitized, {
@@ -228,10 +228,12 @@ export function formatGoogleChatTextChunks(
     }
     ir = characters ? { ...ir, text: characters.join("") } : ir;
   }
+  const byteLimit = GOOGLE_CHAT_FORMAT_PROFILE.chunk.limit;
   return renderMarkdownIRChunksWithinLimit<string>({
     ir,
-    limit: Math.min(limit, GOOGLE_CHAT_FORMAT_PROFILE.chunk.limit),
-    measureRendered: (rendered: string) => Buffer.byteLength(rendered, "utf8"),
+    limit: Math.min(characterLimit, byteLimit),
+    measureRendered: (rendered) =>
+      Buffer.byteLength(rendered, "utf8") > byteLimit ? Number.POSITIVE_INFINITY : rendered.length,
     renderChunk: (chunkIr) => {
       const rendered = renderMarkdownWithMarkers(
         chunkIr,

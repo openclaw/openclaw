@@ -4,6 +4,7 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { McpCodexToolApprovalMode } from "../config/types.mcp.js";
 import type { PluginToolMetadataRegistration } from "./host-hooks.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
+import type { OpenClawPluginToolOptions } from "./tool-types.js";
 
 export const MCP_LISTED_INPUT_SCHEMA = Symbol("mcpListedInputSchema");
 
@@ -30,6 +31,7 @@ export type PluginToolMcpMeta = {
 
 type PluginToolMeta = {
   pluginId: string;
+  nodeToolOffer?: OpenClawPluginToolOptions["nodeToolOffer"];
   kind?: PluginManifestRecord["kind"];
   optional: boolean;
   workspaceAccess?: boolean | "execute";

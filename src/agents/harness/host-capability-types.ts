@@ -80,6 +80,7 @@ export type AgentHarnessHostCapabilities = Readonly<{
         assertCurrent: () => void;
         signal?: AbortSignal;
         modelPolicyRequired?: boolean;
+        modelPolicyConfigured?: boolean;
         sourceIdentity?: object;
         bindModelExecution?: AgentHarnessModelExecutionBinder;
         release: () => void;

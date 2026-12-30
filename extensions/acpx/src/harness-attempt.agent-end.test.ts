@@ -895,6 +895,44 @@ it("gives the native Antigravity launch the turn's tool server although it does 
   });
 });
 
+it.each([
+  {
+    agent: "antigravity",
+    toolNames: ["tool_search", "tool_describe", "dispatch_action"],
+    targetToolNames: ["automations"],
+    shown: true,
+  },
+  {
+    agent: "antigravity",
+    toolNames: ["automations", "dispatch_action"],
+    targetToolNames: ["automations"],
+    shown: false,
+  },
+  {
+    agent: "antigravity",
+    toolNames: ["tool_describe"],
+    targetToolNames: ["automations"],
+    shown: false,
+  },
+  {
+    agent: "claude",
+    toolNames: ["tool_search", "tool_describe", "dispatch_action"],
+    targetToolNames: ["automations"],
+    shown: false,
+  },
+])(
+  "guides $agent to dispatch catalog-only tools only when the dispatcher is exposed ($toolNames)",
+  async ({ agent, toolNames, targetToolNames, shown }) => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    toolsMock.open.mockResolvedValueOnce({ ...loopback(), toolNames, targetToolNames });
+    const command = agent === "antigravity" ? ["agy", "acp"] : [agent];
+    const result = await runAttempt(withTools(), toolsRuntime(), command, agent);
+    expect(result.terminal.kind).toBe("ok");
+    const prompt = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+    expect(prompt.includes("call `dispatch_action` with its exact `id` and `args`")).toBe(shown);
+  },
+);
+
 it.each([true, false])(
   "sends a fresh Antigravity session its workspace instructions as a system prompt append (advertised=%s)",
   async (advertised) => {
@@ -3857,6 +3895,52 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
   }, 10_000);
 });
 
+describe("runAcpHarnessAttempt Antigravity individual quota", () => {
+  const warning =
+    "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h5m40s.";
+
+  it.each([
+    { prefix: "", providerNotice: true },
+    { prefix: "Here is the warning you asked me to quote:\n", providerNotice: false },
+  ])(
+    "distinguishes a standalone quota warning from a quoted one ($providerNotice)",
+    async ({ prefix, providerNotice }) => {
+      streamMock.consume.mockImplementation(
+        async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          await params.onPromptStarted?.({ authoritative: true });
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: `${prefix}${warning}\n`,
+          });
+          return { sawOutput: true, terminalStatus: "completed", stopReason: "end_turn" };
+        },
+      );
+      const runtime = makeRuntime();
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      const result = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+      expect(streamMock.consume).toHaveBeenCalledTimes(1);
+      if (providerNotice) {
+        expect(result.terminal).toMatchObject({
+          kind: "failed",
+          source: "prompt",
+          error: {
+            message: "429 Antigravity individual quota reached. Resets in 2h5m40s.",
+            status: 429,
+            code: "RESOURCE_EXHAUSTED",
+            headers: { "retry-after": "7540" },
+          },
+        });
+        expect(result.assistantTexts).toEqual([]);
+        expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+      } else {
+        expect(result.terminal).toEqual({ kind: "ok" });
+        expect(result.assistantTexts[0]).toContain(warning);
+      }
+    },
+  );
+});
+
 describe("runAcpHarnessAttempt Antigravity backend errors", () => {
   async function runBackendErrorTurn(flags: string[]) {
     let outcome:
@@ -3889,6 +3973,54 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     });
     return outcome!;
   }
+
+  it("records exhausted Antigravity generation as failed after completed tools", async () => {
+    const { result, history, shown } = await runBackendErrorTurn([
+      "--antigravity",
+      "--generation-error=failed",
+    ]);
+    const message = "Fixture ACP could not finish generating a response after 4 attempts.";
+    expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt", error: { message } });
+    expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
+    expect(history).toHaveLength(1);
+    expect(shown).toContain("Partial answer.");
+    expect(shown.every((text) => !text.includes("⚠") && !text.includes("Output retries"))).toBe(
+      true,
+    );
+    expect(result.assistantTexts).toEqual([]);
+    expect(transcriptMock.appendStrict.mock.calls.map(([call]) => call.message)).toEqual([
+      expect.objectContaining({
+        role: "assistant",
+        content: [expect.objectContaining({ type: "toolCall", id: "tool-1" })],
+      }),
+      expect.objectContaining({ role: "toolResult", toolCallId: "tool-1", isError: false }),
+      expect.objectContaining({
+        role: "assistant",
+        stopReason: "error",
+        errorMessage: message,
+        content: [],
+      }),
+    ]);
+  }, 25_000);
+
+  it.each([
+    { kind: "quoted", flags: ["--antigravity", "--generation-error=quoted"] },
+    { kind: "quoted in ordinary prose", flags: ["--antigravity", "--generation-error=prose"] },
+    { kind: "followed by a final answer", flags: ["--antigravity", "--generation-error=answered"] },
+    { kind: "from another ACP agent", flags: ["--generation-error=failed"] },
+  ])(
+    "preserves warning-shaped text when $kind",
+    async ({ kind, flags }) => {
+      const { result, history } = await runBackendErrorTurn(flags);
+      expect(result.terminal).toEqual({ kind: "ok" });
+      expect(history).toHaveLength(1);
+      expect(result.assistantTexts[0]).toContain("Output retries exhausted after 4 attempts");
+      if (kind === "followed by a final answer") {
+        expect(result.assistantTexts[0]).toContain("The final answer.");
+      }
+    },
+    25_000,
+  );
 
   it("continues the same chat once and keeps the error out of the reply", async () => {
     const { result, history, shown } = await runBackendErrorTurn([

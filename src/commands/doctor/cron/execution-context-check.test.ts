@@ -2,7 +2,6 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { GatewayOperatorRoleDefinition } from "../../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { createTestCronOperatorSource } from "../../../cron/execution-context.test-support.js";
 import type { CronStoredJob } from "../../../cron/types.js";
 import type { PluginDoctorCronJob } from "../../../plugins/doctor-contract-module.js";
 
@@ -123,10 +122,10 @@ it.each([
   );
 });
 
-it("leaves an admin-role profile requester to admission", async () => {
+it("accepts an admin-role profile requester", async () => {
   mocks.jobs = [jobRow("current", { createdActor: profileActor })];
   mocks.profiles = new Map([["profile-1", "admin"]]);
-  expect(await noteText(roleConfig)).toContain("Doctor could not verify it");
+  expect(await noteText(roleConfig)).toBeNull();
 });
 
 it("checks a transferred job's requester by its own role, not its creator's", async () => {
@@ -139,61 +138,23 @@ it("checks a transferred job's requester by its own role, not its creator's", as
 });
 
 const unverified = "Doctor could not verify it";
-it.each<
+it.each<[string, OpenClawConfig, { scopeLimit?: string[]; role?: string }, string | null]>([
+  ["an owner without roles", {}, {}, null],
+  ["a limited owner", {}, { scopeLimit: ["operator.write"] }, ownerTools],
+  ["a demoted admin", roleConfig, {}, ownerTools],
+  ["an admin-role owner", roleConfig, { role: "admin" }, null],
   [
-    string,
-    OpenClawConfig,
-    { scopes?: string[]; proxy?: boolean; role?: string },
-    string,
-    string | null,
-  ]
->([
-  ["an admin", {}, {}, "profile-1", null],
-  ["a writer", {}, { scopes: ["operator.write"] }, "profile-1", ownerTools],
-  ["a demoted admin", roleConfig, {}, "profile-1", ownerTools],
-  ["an admin-role", roleConfig, { role: "admin" }, "profile-1", null],
-  ["another person's admin", {}, {}, "profile-2", unverified],
-  ["a proxy admin without a current grant", {}, { proxy: true }, "profile-1", unverified],
-  [
-    "a proxy admin with a current grant",
-    { gateway: { auth: { identityScopes: { "admin@example.test": ["operator.admin"] } } } },
-    { proxy: true },
-    "profile-1",
-    null,
+    "a limited admin-role owner",
+    roleConfig,
+    { role: "admin", scopeLimit: ["operator.write"] },
+    ownerTools,
   ],
-])("checks a job saved from %s sign-in", async (_name, cfg, signIn, ownerProfileId, expected) => {
-  mocks.profiles = new Map([["profile-1", signIn.role ?? null]]);
-  const { source, executionRevision } = createTestCronOperatorSource(PARENT);
-  const snapshot = {
-    ...source.snapshot,
-    ...(signIn.scopes ? { scopes: signIn.scopes } : {}),
-    ...(signIn.proxy
-      ? {
-          authPolicy: {
-            ...source.snapshot.authPolicy,
-            authMethod: "trusted-proxy",
-            verifiedIdentity: "admin@example.test",
-          },
-        }
-      : {}),
-  } as typeof source.snapshot;
-  const gatewaySource = {
-    version: 1,
-    kind: "gateway",
-    agentId: "main",
-    sourceRunId: "source-run",
-    snapshot,
-  } as const;
+])("checks a job of %s", async (_name, cfg, { role, scopeLimit }, expected) => {
+  mocks.profiles = new Map([["profile-1", role ?? null]]);
+  const owned = { ownerProfileId: "profile-1", ...(scopeLimit ? { scopeLimit } : {}) };
   mocks.jobs = [
-    jobRow("chat", {
-      ownerProfileId,
-      operatorSource: { source: { ...source, snapshot }, executionRevision },
-    }),
-    jobRow("shell", {
-      ownerProfileId,
-      sourceConversation: undefined,
-      operatorSource: { source: gatewaySource, executionRevision },
-    }),
+    jobRow("chat", owned),
+    jobRow("shell", { ...owned, sourceConversation: undefined }),
   ];
   const text = await noteText(cfg);
   if (expected === null) {
@@ -202,7 +163,7 @@ it.each<
   }
   expect(text).toContain(`- chat (chat): ${ownerTools}`);
   expect(text).toContain(`- shell (shell): ${ownerTools}`);
-  expect(text?.includes(unverified)).toBe(expected === unverified);
+  expect(text).not.toContain(unverified);
 });
 
 it("accepts a configured channel owner", async () => {

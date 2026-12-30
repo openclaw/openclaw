@@ -17,6 +17,7 @@ public struct GatewayNodeSessionRoute: Sendable, Equatable {
     fileprivate let channelGeneration: UInt64
     fileprivate let admissionGeneration: UInt64
     fileprivate let socketGeneration: UInt64
+    fileprivate let loginGeneration: UInt64
 
     public func hasSameConnectionContext(as other: GatewayNodeSessionRoute) -> Bool {
         self.channelGeneration == other.channelGeneration
@@ -80,6 +81,7 @@ public actor GatewayNodeSession {
     private var activeCredentials: GatewayNodeSessionCredentials?
     private var activeSessionIdentity: ObjectIdentifier?
     private var channelGeneration: UInt64 = 0
+    private var loginGeneration: UInt64 = 0
     private var admissionGeneration: UInt64 = 0
     private var activeTLSRouteMetadataProvider: GatewayTLSRouteMetadataProviding?
     private var socketGenerationState = GatewaySocketGenerationState()
@@ -154,17 +156,18 @@ public actor GatewayNodeSession {
         let nextTLSRouteMetadataProvider = sessionBox?.session as? GatewayTLSRouteMetadataProviding
         let ownerChanged = self.connectOptions?.deviceAuthGatewayID.map { Array($0.utf8) } !=
             connectOptions.deviceAuthGatewayID.map { Array($0.utf8) }
-        let shouldReconnect = self.activeURL != url ||
+        let loginChanged = self.activeURL != url ||
             self.activeWorkerTransportURL != workerTransportURL ||
             self.activeCredentials != credentials ||
             self.connectOptions != connectOptions || ownerChanged ||
-            self.activeSessionIdentity != nextSessionIdentity ||
-            self.channel == nil
+            self.activeSessionIdentity != nextSessionIdentity
+        let shouldReconnect = loginChanged || self.channel == nil
 
         guard !shouldReconnect || !self.isExecutingLifecycleCallback()
         else { throw CancellationError() }
 
         let channelGeneration: UInt64
+        if loginChanged { self.loginGeneration &+= 1 }
         if shouldReconnect {
             let detached = self.detachChannel(resetConnectionHistory: false)
             channelGeneration = self.channelGeneration
@@ -271,6 +274,7 @@ public actor GatewayNodeSession {
         self.channel = nil
         self.clearActiveRoute()
         if resetConnectionHistory {
+            self.clearLogin()
             self.hasEverConnected = false
             self.resetConnectionState()
         }
@@ -285,13 +289,22 @@ public actor GatewayNodeSession {
         return (channel, teardown)
     }
 
-    private func clearActiveRoute() {
+    /// Pausing and reconnecting keep the login; disconnecting, another Gateway or other credentials end it.
+    public func hasSameLogin(as route: GatewayNodeSessionRoute) -> Bool {
+        route.loginGeneration == self.loginGeneration
+    }
+
+    private func clearLogin() {
+        self.loginGeneration &+= 1
         self.activeURL = nil
         self.activeWorkerTransportURL = nil
         self.activeCredentials = nil
         self.activeSessionIdentity = nil
-        self.activeTLSRouteMetadataProvider = nil
         self.connectOptions = nil
+    }
+
+    private func clearActiveRoute() {
+        self.activeTLSRouteMetadataProvider = nil
         self.onConnected = nil
         self.onDisconnected = nil
         self.onInvoke = nil
@@ -504,7 +517,7 @@ public actor GatewayNodeSession {
     }
 
     public func currentRemoteAddress() -> String? {
-        guard let url = activeURL else { return nil }
+        guard self.channel != nil, let url = self.activeURL else { return nil }
         guard let host = url.host else { return url.absoluteString }
         let port = url.port ?? (url.scheme == "wss" ? 443 : 80)
         if host.contains(":") {
@@ -540,7 +553,8 @@ public actor GatewayNodeSession {
         return GatewayNodeSessionRoute(
             channelGeneration: channelGeneration,
             admissionGeneration: admissionGeneration,
-            socketGeneration: socketGeneration)
+            socketGeneration: socketGeneration,
+            loginGeneration: self.loginGeneration)
     }
 
     public func workerConnectionData(ifCurrentRoute route: GatewayNodeSessionRoute) async -> Data? {
@@ -1028,7 +1042,8 @@ extension GatewayNodeSession {
             let route = GatewayNodeSessionRoute(
                 channelGeneration: channelGeneration,
                 admissionGeneration: admissionGeneration,
-                socketGeneration: socketGeneration)
+                socketGeneration: socketGeneration,
+                loginGeneration: self.loginGeneration)
             let receiptScope = self.computerInvokeReceiptScope()
             let invokeID = self.activeInvokes.register(
                 requestID: request.id,
