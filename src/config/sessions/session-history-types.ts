@@ -65,6 +65,7 @@ export type ChatHistoryPageCursor = {
   messageId: string;
   direction: "older" | "newer";
   resetSeq?: number;
+  navigationOnly?: true;
   tailId?: string;
   seq?: number;
 };

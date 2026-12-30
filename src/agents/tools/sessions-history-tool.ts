@@ -215,7 +215,8 @@ function sameHistorySource(page: HistoryPage, cursor: string) {
     expected?.direction === "older" &&
     current?.source === expected.source &&
     current.historical === expected.historical &&
-    expected.resetSeq !== undefined &&
+    !expected.navigationOnly &&
+    !current.navigationOnly &&
     current.resetSeq === expected.resetSeq
   );
 }
