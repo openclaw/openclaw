@@ -6,6 +6,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { readPresenceEntries, type PresencePayload } from "../app/user-profile.ts";
 import type { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
@@ -165,6 +166,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private presentationScope: readonly unknown[];
   readonly sessionCatalogLive = new SessionCatalogLiveState();
   sessionScopeGeneration = 0;
+  private catalogViewerKey: string | undefined;
   private catalogRelationKey: string | undefined;
   get sessionCatalogProfileRelation(): SessionCatalogProfileRelation | undefined {
     return selectSessionCatalogProfileRelation(
@@ -492,9 +494,21 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const nextCatalogAgentId =
       resolveSessionCatalogAgentId(this) ??
       (context.gateway.snapshot.phase !== "connected" ? this.sessionCatalogAgentId : null);
+    const { gateway } = context;
+    const presentation =
+      gateway.snapshot.phase === "connected" ? gatewayPresentationScope(gateway) : undefined;
+    const viewerKey = presentation
+      ? JSON.stringify({
+          presentation: presentation.key,
+          viewer: presentation.displayUser?.id,
+          profile: gateway.snapshot.hello?.auth?.profileActivityViewerId,
+        })
+      : this.catalogViewerKey;
+    const viewerChanged = viewerKey !== this.catalogViewerKey;
     const relationKey = JSON.stringify(this.sessionCatalogProfileRelation);
     const relationChanged = relationKey !== this.catalogRelationKey;
     if (
+      !viewerChanged &&
       !relationChanged &&
       nextAgentId === this.sessionScopeAgentId &&
       nextCatalogAgentId === this.sessionCatalogAgentId
@@ -513,6 +527,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       normalizeAgentId(this.sessionsAgentId) === nextAgentId &&
       this.sessionsResult === context.sessions.presentation.result;
 
+    this.catalogViewerKey = viewerKey;
     this.catalogRelationKey = relationKey;
     this.sessionScopeAgentId = nextAgentId;
     this.sessionCatalogAgentId = nextCatalogAgentId;
@@ -520,9 +535,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.sessionCatalogRevision += 1;
     this.sessionCatalogRefreshStatus = createPanelRefreshStatus();
 
-    if (agentChanged || catalogAgentChanged || relationChanged) {
+    if (agentChanged || catalogAgentChanged || relationChanged || viewerChanged) {
       this.sessionCatalogs =
-        relationChanged && !agentChanged && !catalogAgentChanged
+        relationChanged && !viewerChanged && !agentChanged && !catalogAgentChanged
           ? this.sessionCatalogs.map((catalog) =>
               catalog.capabilities.profileRelation ? { ...catalog, hosts: [] } : catalog,
             )
