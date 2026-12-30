@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { createEffect, createRoot, createSignal } from "solid-js";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { createChatModelSearchView } from "./chat-model-picker-search-view.ts";
 import { createChatModelSearch, type ChatModelSearchCatalog } from "./chat-model-picker-search.ts";
@@ -120,5 +120,142 @@ it("keeps canonical search ranks and highlight invalidation local", () => {
     expect(keys.map(fixture.view.isHighlighted)).toEqual([false, false, false]);
   } finally {
     fixture.dispose();
+  }
+});
+
+it("matches uppercase ASCII references under Turkish locale while keeping localized label matching", () => {
+  const toLocaleLowerCaseSpy = vi
+    .spyOn(String.prototype, "toLocaleLowerCase")
+    .mockImplementation(function (this: string) {
+      return this.replaceAll("I", "ı").replaceAll("İ", "i").toLowerCase();
+    });
+  const catalog: ChatModelSearchCatalog = {
+    providers: [],
+    lists: ["models"],
+    rows: [
+      {
+        key: "mistral/demo",
+        list: "models",
+        name: "demo",
+        providerLabel: "mistral",
+        reference: "mistral/demo",
+        modelId: "demo",
+        disabled: false,
+        selected: false,
+        hasShortcut: true,
+      },
+      {
+        key: "mistral/demo-plus",
+        list: "models",
+        name: "demo plus",
+        providerLabel: "mistral",
+        reference: "mistral/demo-plus",
+        modelId: "demo-plus",
+        disabled: false,
+        selected: false,
+        hasShortcut: true,
+      },
+      {
+        key: "openai/mistral-demo",
+        list: "models",
+        name: "mistral demo",
+        providerLabel: "openai",
+        reference: "openai/mistral-demo",
+        modelId: "mistral-demo",
+        disabled: false,
+        selected: false,
+        hasShortcut: true,
+      },
+      {
+        key: "example/item-id",
+        list: "models",
+        name: "widget",
+        providerLabel: "example",
+        reference: "example/item-id",
+        modelId: "item-id",
+        disabled: false,
+        selected: false,
+        hasShortcut: true,
+      },
+      {
+        key: "example/tr-city",
+        list: "models",
+        name: "İstanbul Özel".toLocaleLowerCase("tr-TR"),
+        providerLabel: "example",
+        reference: "example/tr-city",
+        modelId: "tr-city",
+        disabled: false,
+        selected: false,
+        hasShortcut: true,
+      },
+      {
+        key: "example/tr-light",
+        list: "models",
+        name: "Işık Model".toLocaleLowerCase("tr-TR"),
+        providerLabel: "example",
+        reference: "example/tr-light",
+        modelId: "tr-light",
+        disabled: false,
+        selected: false,
+        hasShortcut: true,
+      },
+    ],
+  };
+  const fixture = createRoot((dispose) => {
+    const search = createChatModelSearch();
+    const view = createChatModelSearchView(
+      search,
+      () => catalog,
+      () => {},
+    );
+    return { dispose, view, query: search.updateQuery };
+  });
+  try {
+    flush();
+    for (const query of ["MISTRAL/DEMO", "mistral/demo"]) {
+      fixture.query(query);
+      flush();
+      expect(
+        fixture.view.matches().map(({ row }) => row.key),
+        query,
+      ).toEqual(["mistral/demo", "mistral/demo-plus"]);
+      expect(fixture.view.row("mistral/demo"), query).toMatchObject({ hidden: false, rank: 0 });
+      expect(fixture.view.highlighted(), query).toBe("mistral/demo");
+    }
+
+    fixture.query("ITEM-ID");
+    flush();
+    expect(fixture.view.matches().map(({ row }) => row.key)).toEqual(["example/item-id"]);
+
+    fixture.query("MISTRAL DEMO");
+    flush();
+    expect(fixture.view.matches().map(({ row }) => row.key)).toEqual([
+      "mistral/demo",
+      "mistral/demo-plus",
+      "openai/mistral-demo",
+    ]);
+
+    for (const query of ["istanbul", "İSTANBUL"]) {
+      fixture.query(query);
+      flush();
+      expect(
+        fixture.view.matches().map(({ row }) => row.key),
+        query,
+      ).toEqual(["example/tr-city"]);
+    }
+    for (const query of ["ışık", "IŞIK"]) {
+      fixture.query(query);
+      flush();
+      expect(
+        fixture.view.matches().map(({ row }) => row.key),
+        query,
+      ).toEqual(["example/tr-light"]);
+    }
+    fixture.query("isik");
+    flush();
+    expect(fixture.view.matches()).toEqual([]);
+  } finally {
+    fixture.dispose();
+    toLocaleLowerCaseSpy.mockRestore();
   }
 });

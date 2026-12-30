@@ -1,4 +1,5 @@
 import { createMemo, createProjection, createSignal, createStore, onSettled } from "solid-js";
+import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import { findMenuShortcut, registerMenuShortcuts } from "../../../components/menu-shortcuts.ts";
 import { findOverlayParent } from "../../../components/overlay-lifecycle.ts";
 import {
@@ -23,18 +24,25 @@ type SearchMatch = { row: ChatModelSearchRow; rank: number };
 const preferenceRanks = { favorite: 0, recommended: 1, ordinary: 2, snapshot: 3 } as const;
 const preferenceCount = Object.keys(preferenceRanks).length;
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
+const normalizeReference = (value: string) => foldSearchCase(value).normalize("NFC");
 
-function modelMatchRank(row: ChatModelSearchRow, query: string, terms: string[]): number | null {
-  const reference = normalizeSearch(row.reference);
-  if (row.modelId !== undefined && reference === query && reference.includes("/")) {
+function modelMatchRank(
+  row: ChatModelSearchRow,
+  query: string,
+  terms: string[],
+  referenceQuery: string,
+  referenceTerms: string[],
+): number | null {
+  const reference = normalizeReference(row.reference);
+  if (row.modelId !== undefined && reference === referenceQuery && reference.includes("/")) {
     return 0;
   }
   const name = normalizeSearch(row.name);
   if (
     name === query ||
     (row.catalogName && normalizeSearch(row.catalogName) === query) ||
-    reference === query ||
-    (row.modelId && normalizeSearch(row.modelId) === query)
+    reference === referenceQuery ||
+    (row.modelId && normalizeReference(row.modelId) === referenceQuery)
   ) {
     return 1;
   }
@@ -55,12 +63,19 @@ function modelMatchRank(row: ChatModelSearchRow, query: string, terms: string[])
   if (providerLabel.includes(query)) {
     return 6;
   }
-  if (reference.includes(query)) {
+  if (reference.includes(referenceQuery)) {
     return 7;
   }
   if (terms.length > 1) {
-    const text = [name, keywords, providerLabel, reference].join(" ");
-    if (terms.every((term) => text.includes(term))) {
+    const text = [name, keywords, providerLabel].join(" ");
+    if (
+      terms.every((term, index) => {
+        const referenceTerm = referenceTerms[index];
+        return (
+          text.includes(term) || (referenceTerm !== undefined && reference.includes(referenceTerm))
+        );
+      })
+    ) {
       return 8;
     }
   }
@@ -106,12 +121,15 @@ export function createChatModelSearchView(
     modelProviderTab(disclosure.selected) === modelProviderTab(provider);
   const matches = createMemo(
     () => {
-      const term = normalizeSearch(query().trim());
+      const rawQuery = query().trim();
+      const term = normalizeSearch(rawQuery);
       const terms = term.split(/\s+/u);
+      const referenceTerm = normalizeReference(rawQuery);
+      const referenceTerms = referenceTerm.split(/\s+/u);
       const buckets: ChatModelSearchRow[][] = [];
       for (const row of read().rows) {
         const score = term
-          ? modelMatchRank(row, term, terms)
+          ? modelMatchRank(row, term, terms, referenceTerm, referenceTerms)
           : (
                 row.provider
                   ? providerOpen(row.provider) &&
