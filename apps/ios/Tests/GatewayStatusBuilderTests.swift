@@ -15,7 +15,9 @@ import Testing
         appModel.connectedGatewayID = stableID
         let generation = appModel.beginGatewayConnectAttempt(userInitiated: true)
         appModel.failGatewayLookup(stableID: stableID, expectedGeneration: generation)
-        #expect(GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID).displayState == .connected)
+        let status = GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
+        #expect(status.displayState == .connected)
+        #expect(status.offersReconnect(operatorConnected: appModel.isOperatorGatewayConnected))
     }
 
     @Test @MainActor func `a dropped node socket reconnects, and chat follows it without an operator`() async throws {
@@ -94,6 +96,7 @@ import Testing
         #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .connecting)
         appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
         #expect(status().displayState == .connected)
+        #expect(!status().offersReconnect(operatorConnected: appModel.isOperatorGatewayConnected))
     }
 
     @Test func `an action notice stays readable while the node is connected`() {

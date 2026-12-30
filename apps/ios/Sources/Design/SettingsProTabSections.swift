@@ -85,7 +85,9 @@ extension SettingsProTab {
                 self.pairedGatewaysCard
                 self.tailscaleIdentityCard
             }
-            if self.gatewayReconnectStatus.displayState != .connected, !self.gatewayRegistry.entries.isEmpty {
+            if !self.gatewayRegistry.entries.isEmpty,
+               self.gatewayReconnectStatus.offersReconnect(operatorConnected: self.appModel.isOperatorGatewayConnected)
+            {
                 Section {
                     self.gatewayActionButton(
                         title: "Reconnect",

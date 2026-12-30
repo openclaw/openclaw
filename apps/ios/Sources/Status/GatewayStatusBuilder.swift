@@ -43,6 +43,10 @@ enum GatewayStatusSource: Equatable {
     case notice(String, GatewaySessionPhase)
     case phase(GatewaySessionPhase)
 
+    func offersReconnect(operatorConnected: Bool) -> Bool {
+        !operatorConnected || self.displayState != .connected
+    }
+
     var displayState: GatewayDisplayState {
         switch self {
         case .problem, .progress(.awaitingTrust):

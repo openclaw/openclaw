@@ -430,6 +430,7 @@ private func pendingHandoffDiagnostic(
                 appModel.apply(.connected(GatewaySessionInfo()), to: .node, route: nil)
                 let status = GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
                 #expect(status.displayState == .error)
+                #expect(SettingsProTab.gatewayActionFailure(result ?? "", for: stableID, appModel: appModel) == nil)
                 appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
                 #expect(appModel.lookupFailure(for: stableID) == nil)
             }
