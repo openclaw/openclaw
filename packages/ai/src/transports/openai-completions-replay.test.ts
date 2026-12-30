@@ -317,6 +317,25 @@ describe("buildOpenAICompletionsParams sanitizes reasoning replay fields", () =>
     expect(message).toEqual({ role: "assistant", content: "Answer", reasoning_content: expected });
   });
 
+  it("replays a plaintext reasoning_details string when reasoning_content is explicitly required", () => {
+    const model = {
+      ...customReasoningProxyModel,
+      compat: { requiresReasoningContentOnAssistantMessages: true },
+    };
+    const message = {
+      role: "assistant" as const,
+      content: "Answer",
+      reasoning_content: "",
+      reasoning_details: "saved details",
+    };
+    applyCompletionsReplay([message], model, getCompat(model));
+    expect(message).toEqual({
+      role: "assistant",
+      content: "Answer",
+      reasoning_content: "saved details",
+    });
+  });
+
   it.each(["openai", "custom-openai-name"])(
     "strips reasoning from stock OpenAI Chat Completions under provider name %s",
     (provider) => {
