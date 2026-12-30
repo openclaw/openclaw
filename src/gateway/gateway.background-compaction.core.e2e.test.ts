@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -33,6 +34,7 @@ const {
   answers,
   summaryBodies,
   held,
+  pendingEarlySummaries,
   compactionPhases,
   stored,
   compactions,
@@ -87,6 +89,91 @@ describe("shared default gateway (200k)", () => {
     expect(applied?.type === "compaction" && applied.tokensBefore).toBeGreaterThan(170_000);
     expect(applied?.type === "compaction" && applied["__openclaw"]).not.toHaveProperty("idle");
     await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+    expect(chat.errors).toEqual([]);
+  }, 180_000);
+
+  const limitStoredHistory = (maxBytes = 800_000) => {
+    vi.spyOn(SessionManager.prototype, "getHistoryGuardLimits").mockReturnValue({
+      maxBytes,
+      maxEvents: 10_000,
+    });
+    fx.answerText = Array.from({ length: 550 }, () => randomUUID()).join(" ");
+  };
+  const sendUntil = async (key: string, reached: () => boolean) => {
+    for (let turn = 1; turn <= 25 && !reached(); turn++) {
+      await send(key, `Question ${turn}`, BELOW_EARLY_MARK);
+      await waitForSessionMaintenance(key);
+      await until(() =>
+        expect(held.length > 0 || pendingEarlySummaries.size === 0).toBe(true),
+      );
+    }
+    expect(reached()).toBe(true);
+  };
+
+  it.each([
+    ["a later message", 800_000],
+    ["the reply before it", 390_000],
+  ])("has the summary ready when %s takes the stored history to its size limit", async (_, max) => {
+    await start();
+    const key = `agent:main:large-history-${max}`;
+    limitStoredHistory(max);
+    fx.summaries = "write";
+    await sendUntil(key, () => requests.includes("summary"));
+    expect(compactions(key)).toBe(0);
+    expect(compactionPhases).toEqual([]);
+    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+
+    await sendUntil(key, () => compactions(key) > 0);
+    expect(requests.filter((kind) => kind === "summary")).toHaveLength(1);
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(answers.at(-1)).toContain("[m:1 User] Question 1");
+    expect(compactions(key)).toBe(1);
+    expect(chat.errors).toEqual([]);
+  }, 180_000);
+
+  it("waits at the size limit for a summary that is still being written", async () => {
+    await start();
+    const key = "agent:main:large-history-waits";
+    limitStoredHistory();
+    const reached = sendUntil(key, () => compactions(key) > 0);
+    void reached.catch(() => {});
+    await vi.waitFor(() => expect(requests).toContain("summary"), 60_000);
+    expect(compactionPhases).toEqual([]);
+
+    await vi.waitFor(() => expect(compactionPhases).toEqual(["start"]), 60_000);
+    expect(compactions(key)).toBe(0);
+    held.shift()?.();
+    await reached;
+    expect(requests.filter((kind) => kind === "summary")).toHaveLength(1);
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(chat.errors).toEqual([]);
+  }, 180_000);
+
+  it("writes a new summary when too much was stored after the one that is ready", async () => {
+    await start();
+    const key = "agent:main:large-history-after";
+    limitStoredHistory();
+    fx.summaries = "write";
+    await sendUntil(key, () => requests.includes("summary"));
+    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+    fx.answerText = Array.from({ length: 12_000 }, () => randomUUID()).join(" ");
+    await send(key, "Asked for a very long answer", BELOW_EARLY_MARK);
+    fx.answerText = "Short answer.";
+    await send(key, "Asked after the long answer", 5_000);
+    expect(requests.filter((kind) => kind === "summary")).toHaveLength(2);
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(compactions(key)).toBe(1);
+    expect(chat.errors).toEqual([]);
+  }, 180_000);
+
+  it("summarizes at the size limit when the early summary failed", async () => {
+    await start();
+    const key = "agent:main:large-history-failed";
+    limitStoredHistory();
+    fx.summaries = "fail once";
+    await sendUntil(key, () => compactions(key) > 0);
+    expect(requests.filter((kind) => kind === "summary")).toHaveLength(2);
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
     expect(chat.errors).toEqual([]);
   }, 180_000);
 
