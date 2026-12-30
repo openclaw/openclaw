@@ -7,6 +7,7 @@ import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { canonicalizePersistedUserMessageMedia } from "../../media/media-facts.js";
 import { withReplyRecipient } from "../../sessions/reply-recipient.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { parseRecordingKey } from "./recording-attempt.js";
 import type {
   TranscriptMessageAppendOptions,
   TranscriptMessageAppendResult,
@@ -504,7 +505,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     }
   }
 
-  if (!pending && idempotencyKey?.startsWith("rc1.") && idempotencyKey.endsWith(":user")) {
+  if (!pending && idempotencyKey && parseRecordingKey(idempotencyKey)) {
     if (!projection?.assertFreshRecording) {
       throw new Error("Recording admission requires the session writer.");
     }

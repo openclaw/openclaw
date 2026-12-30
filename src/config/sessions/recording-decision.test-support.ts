@@ -84,5 +84,13 @@ export function verifyRecordingDecision(withDatabase: WithTranscriptDatabase) {
     expect(decide(1, true)).toBe("accepted");
     expect(append(1)?.result.messageId).toBe(committed?.result.messageId);
     expect(decide(0, true)).toBe("local-only");
+    const sibling = tx(() =>
+      appendTranscriptMessageInTransaction(database, scope, {
+        parentId: null,
+        message: { role: "user", content: "other branch", timestamp: 2 },
+      }),
+    );
+    expect(sibling?.result.effectiveParentId).toBeNull();
+    expect(decide(1, true)).toBe("accepted");
   });
 }

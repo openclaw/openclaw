@@ -61,6 +61,10 @@ async function expectError(
   expect(await normalize(overrides, client)).toEqual({ ok: false, error });
 }
 
+it("keeps ordinary request IDs with a recording-like prefix", async () => {
+  expect(await normalize({ idempotencyKey: "rc1.ordinary" })).toMatchObject({ ok: true });
+});
+
 const participationCeiling = {
   kind: "send" as const,
   profileId: "guest",
