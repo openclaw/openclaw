@@ -1,3 +1,4 @@
+import type { ServedAccount } from "../../agents/prompt-cache-keep-warm-candidates.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
@@ -18,7 +19,7 @@ export type MemoryFlushRunParams = {
   recoveryContextTokenBudget?: number;
   compactionPending?: true;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
-  onlyRoute?: boolean;
+  onlyAccount?: ServedAccount;
   reuseChatPrompt?: boolean;
   cfg: OpenClawConfig;
   followupRun: FollowupRun;

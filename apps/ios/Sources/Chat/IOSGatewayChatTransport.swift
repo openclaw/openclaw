@@ -502,11 +502,18 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     }
 
     func acquireModelSignInContext(agentID: String?) async -> OpenClawChatModelSignInContext? {
-        guard let route = await self.currentSessionMutationRoute(),
-              await self.gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: route) == true,
-              let agentID = agentID ?? self.globalAgentId
+        guard let route = await self.currentSessionMutationRoute(), let agentID = agentID ?? self.globalAgentId
         else { return nil }
-        let gateway = self.gateway
+        return await Self.modelSignInContext(agentID: agentID, gateway: self.gateway, route: route)
+    }
+
+    private static func modelSignInContext(
+        agentID: String,
+        gateway: GatewayNodeSession,
+        route: GatewayNodeSessionRoute) async -> OpenClawChatModelSignInContext?
+    {
+        guard await gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: route) == true
+        else { return nil }
         let scopes = await gateway.currentOperatorScopes(ifCurrentRoute: route) ?? []
         async let keyMethod = gateway.supportsServerMethod("models.authSetApiKey", ifCurrentRoute: route)
         async let probeMethod = gateway.supportsServerMethod("models.probe", ifCurrentRoute: route)
@@ -523,7 +530,17 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     OpenClawChatGatewayRequest(method: method, params: params, timeoutMs: 26 * 60 * 1000),
                     ifCurrentRoute: route)
             },
-            isCurrent: { await gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: route) == true })
+            isCurrent: { await gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: route) == true },
+            reconnect: {
+                let next = await gateway.currentRoute()
+                guard await gateway.hasSameLogin(as: route) else { return .replaced }
+                guard let next else { return .waiting }
+                if let context = await Self.modelSignInContext(agentID: agentID, gateway: gateway, route: next) {
+                    return .ready(context)
+                }
+                let offered = await gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: next)
+                return offered == false ? .replaced : .waiting
+            })
     }
 
     func loadModelCatalog(

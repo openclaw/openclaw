@@ -6,7 +6,11 @@ import { makeMissingToolResult } from "../../packages/agent-core/src/harness/ses
 import { keepSqliteWorkersWarm } from "../../test/setup-removed-databases.js";
 import * as runtimeConfig from "../config/config.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
-import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import {
+  rewindSessionToMessage,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
+import * as sessionEntries from "../config/sessions/session-accessor.sqlite-entry.js";
 import * as sessionEntryRead from "../config/sessions/session-entry-read-runtime.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
 import { captureSessionModelContextView } from "../config/sessions/session-model-context-view.js";
@@ -14,6 +18,7 @@ import * as promptCacheRecovery from "../config/sessions/session-prompt-cache-re
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import { captureSessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
+import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import * as hostMemory from "../infra/host-memory.js";
 import * as memoryState from "../plugins/memory-state.js";
 import * as providerRuntime from "../plugins/provider-runtime.js";
@@ -26,6 +31,7 @@ import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js"
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
 import {
@@ -42,6 +48,7 @@ import {
   readStoredPromptCacheKeepWarm,
   resolvePromptCacheKeepWarmMaxPings,
   runPromptCacheKeepWarm,
+  startEarlySummary,
 } from "./prompt-cache-keep-warm.js";
 import * as sessionForkRun from "./session-fork-run.js";
 import * as sessionMaintenance from "./session-maintenance/run.js";
@@ -1227,6 +1234,89 @@ describe("keep-warm eligibility", () => {
         (await sessionEntryRead.readSessionEntryReadOnlyInWorker(target))?.promptCacheKeepWarm
           ?.pings,
       ).toBe(pings);
+    });
+  });
+
+  it.each([
+    { source: "ping", expiry: "cleared" },
+    { source: "ping", expiry: "renewed" },
+    { source: "idle summary", expiry: "cleared" },
+    { source: "early summary", expiry: "cleared" },
+  ])("keeps the $expiry expiry after a late pre-rewind $source", async ({ source, expiry }) => {
+    await withWarmSession("cache-touch", async ({ seed, storePath, workspaceDir }) => {
+      const name = `cut-${source.replace(" ", "-")}-${expiry}`;
+      const target = {
+        agentId: "main",
+        sessionKey: `agent:main:dashboard:${name}`,
+        sessionId: `${name}-sid`,
+        storePath,
+      };
+      const replyId = await seed(name, {
+        promptTokens: 150_000,
+        pings: source === "idle summary" ? 2 : 0,
+      });
+      const manager = await SessionManager.openAsync(target);
+      const entryId = expectDefined(manager.getEntry(replyId)?.parentId, "question");
+      const lifecycleRevision = source === "ping" ? undefined : "initial";
+      await upsertSessionEntryCore(target, {
+        lifecycleRevision,
+        promptCacheExpiresAt: replyTs + 30 * 60_000,
+        contextTokens: 200_000,
+        totalTokens: 150_002,
+        totalTokensFresh: true,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+      });
+      const now = await mockWorker(workspaceDir, { keepRecentTokens: 100 });
+      mockForkPin();
+      vi.spyOn(sessionMaintenance, "prepareSessionMaintenanceRequest").mockResolvedValue(undefined);
+      const summary = checkpointText({ Goal: "Answer the greeting." });
+      const fork = vi
+        .spyOn(sessionForkRun, "runSessionFork")
+        .mockImplementation(async ({ cachedReply }, settle) =>
+          settle(forkSuccess({ text: cachedReply ? summary : undefined })),
+        );
+      const gate = createEnteredGate();
+      const apply = sessionEntries.applySessionEntryOperation;
+      vi.spyOn(sessionEntries, "applySessionEntryOperation").mockImplementationOnce(
+        async (...args) => {
+          await gate.hold();
+          return apply(...args);
+        },
+      );
+      const signal = new AbortController().signal;
+      const pending =
+        source === "early summary" ? startEarlySummary(target, signal) : runPass(signal);
+      const read = async () =>
+        expectDefined(await sessionEntryRead.readSessionEntryReadOnlyInWorker(target), "cache row");
+      let expected: Awaited<ReturnType<typeof read>>;
+      try {
+        await gate.waitForEntry(pending, "cache touch never reached the writer");
+        expect(fork.mock.calls[0]?.[0]).toMatchObject(
+          source === "ping" ? { cachePrewarm: true } : { cachedReply: true },
+        );
+        expect((await rewindSessionToMessage({ ...target, entryId })).status).toBe("created");
+        expected = await read();
+        expect(expected.sessionId).toBe(target.sessionId);
+        expect(expected.lifecycleRevision).not.toBe(lifecycleRevision);
+        expect(expected.promptCacheExpiresAt).toBeUndefined();
+        if (expiry === "renewed") {
+          const replyTimestamp = dueNow + 60_000;
+          now.mockReturnValue(replyTimestamp);
+          const fresh = await seed(name, { replyTimestamp });
+          now.mockReturnValue(replyTimestamp + 28 * 60_000);
+          await runPass(signal);
+          expected = await read();
+          expect(expected.promptCacheKeepWarm?.anchorEntryId).toBe(fresh);
+          expect(expected.promptCacheExpiresAt).toBe(Date.now() + 30 * 60_000);
+        }
+      } finally {
+        gate.release();
+        await pending;
+        promptCacheKeepWarmState.held.clear();
+      }
+      const row = await read();
+      expect(row.promptCacheExpiresAt).toBe(expected.promptCacheExpiresAt);
+      expect(row.promptCacheKeepWarm).toEqual(expected.promptCacheKeepWarm);
     });
   });
 
