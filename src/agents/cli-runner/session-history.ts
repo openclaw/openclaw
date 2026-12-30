@@ -5,7 +5,6 @@ import {
   truncateUtf16Safe,
   truncateWithMarker,
 } from "@openclaw/normalization-core/utf16-slice";
-import { projectPlacedBackgroundResultMessage } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import {
   projectPlacedBackgroundResultMessage,
   selectUnplacedBackgroundResults,

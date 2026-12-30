@@ -65,7 +65,7 @@ export function selectUnplacedBackgroundResults<T extends SessionTreeEntry>(
 ): T[] {
   const unplaced = new Map<string, T>();
   for (const entry of entries) {
-    if (entry.type === "reset" || entry.type === "branch_summary") {
+    if (retiresPendingBackgroundResults(entry.type)) {
       unplaced.clear();
     }
     if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {
