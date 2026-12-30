@@ -392,39 +392,35 @@ publication may still have succeeded: check the branch and pull request before y
 
 ## Chat history
 
-`chat.history` returns messages that are ready to display. Control tokens, text tool calls, and
-answers that are only `NO_REPLY` are removed. User text is never hidden.
+`chat.history` returns display-ready messages without control tokens, text tool calls, or
+`NO_REPLY`-only answers. User text is never hidden.
 
-`chat.inject` (`operator.admin`) adds a message to the transcript. `chat.startup` opens a conversation. If
-it has no model details, load `models.list` separately.
+`chat.inject` (`operator.admin`) adds a message to the transcript. `chat.startup` opens a conversation;
+without model details, load `models.list`.
 
-Pages hold up to 512 KiB of messages by default. `maxBytes` can lower that or raise it to 6 MiB. Empty
-thinking steps can exceed `limit`. Send one of these as `cursor`, instead of `offset` or `messageId`:
+Pages hold up to 512 KiB of messages by default; `maxBytes` sets 1 KiB to 6 MiB. Empty
+thinking steps can exceed `limit`. Send one as `cursor` instead of `offset` or `messageId`:
 
 | Cursor                       | Use                                                                                                                                                                                                                                                          |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `deltaCursor`                | Catch up from the last page. Returns `{ kind: "delta", messages, deltaCursor, sessionInfo, inFlightRun? }`; apply each message like a live `session.message`. `{ kind: "reset" }` means fetch a normal page: the cursor is stale, or over 200 events behind. |
 | `olderCursor`, `newerCursor` | Page in one direction with the same `sessionKey` and `agentId`. Continue through empty pages while the cursor is present. `windowReset: true` means reopen the history.                                                                                      |
 
-- A latest page without a `deltaCursor`, such as a Claude Code chat, returns one check value per
-  message in `stateRevision.messages` when you send `knownState`. Send that list back as
-  `knownState.messages`: messages you already have then arrive as a number, their zero-based
-  position in the list you sent.
-- An oversized message arrives as a reference with its `__openclaw.id` and
-  `truncated: true`. Read it with `chat.message.get` (`sessionKey`, `agentId?`,
-  `messageId`, and the page's `sessionId`). `maxChars` allows up to 8,000,000
-  characters per text field, within the WebSocket payload limit.
-- Reading the transcript of a deleted session needs `operator.admin`.
-- Fork and Rewind can restore saved videos on clients that advertise
-  `session-editor-inline-video`. Check `editorAttachmentsIncomplete` for files missing
-  from the restored draft.
+- Without a `deltaCursor` (Claude Code chats), sending `knownState` returns one check value per
+  message in `stateRevision.messages`. Send it back as `knownState.messages`; messages you hold
+  arrive as their zero-based position in it.
+- An oversized message arrives as a `truncated: true` reference with its `__openclaw.id`. Read it
+  with `chat.message.get` (`sessionKey`, `agentId?`, `messageId`, the page's `sessionId`).
+  `maxChars` allows 8,000,000 characters per text field within the WebSocket payload limit.
+- Reading a deleted session's transcript needs `operator.admin`.
+- Fork and Rewind restore saved videos on clients advertising `session-editor-inline-video`;
+  `editorAttachmentsIncomplete` lists files missing from the restored draft.
 - `chat.toolTitles` is deprecated and returns no titles.
 
 ## Chat input reconciliation
 
-Use this to find out whether the agent has read a message you sent. It needs the
-`chat-input-custody-v1` capability on the Gateway, which also means that `chat.send` accepts
-`queueMode`.
+This shows whether the agent has read a message you sent. It needs the Gateway capability
+`chat-input-custody-v1`, which also means `chat.send` accepts `queueMode`.
 
 Send the submission IDs as `chat.history.inputRunIds`:
 

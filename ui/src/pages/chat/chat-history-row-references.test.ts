@@ -82,12 +82,8 @@ it("resolves overlapping answers against the rows each request named", async () 
   const older = read();
   const newer = read();
   await vi.waitFor(() => expect(answers).toHaveLength(2));
-  answers[1]!({ messages: [0, 1, row("c")], stateRevision: { messages: ["A", "B", "C"] } });
-  await expect(newer.then((page) => page?.messages)).resolves.toEqual([
-    row("a"),
-    row("b"),
-    row("c"),
-  ]);
+  answers[1]!({ messages: [1, row("c")], stateRevision: { messages: ["B", "C"] } });
+  await expect(newer.then((page) => page?.messages)).resolves.toEqual([row("b"), row("c")]);
   answers[0]!({ messages: [1], stateRevision: { messages: ["B"] } });
   await expect(older.then((page) => page?.messages)).resolves.toEqual([row("b")]);
 });
