@@ -144,7 +144,7 @@ Set the OpenRouter models you want under `agents.defaults.mediaModels`:
 }
 ```
 
-- **[Image](/tools/image-generation):** a per-call `timeoutMs` wins. Custom `baseUrl` destinations must support images through chat completions.
+- **[Image](/tools/image-generation):** a per-call `timeoutMs` wins. Hosted OpenRouter defaults to `google/gemini-3.1-flash-image`. A custom `baseUrl` uses chat completions and keeps `google/gemini-3.1-flash-image-preview` as its default. Set `agents.defaults.mediaModels.image.primary` to an explicit `openrouter/` model if your endpoint serves a different ID.
 - **[Video](/tools/video-generation):** text-to-video and image-to-video only. Reference images are used as first/last frames unless tagged `reference_image`. `google/veo-3.1-fast` supports 4/6/8 second durations, `720P`/`1080P`, and `16:9`/`9:16`.
 - **[Music](/tools/music-generation):** `google/lyria-3-pro-preview` (default) and `google/lyria-3-clip-preview` accept one reference image through `music_generate image=...`. `agents.defaults.mediaMaxMb` limits output size (default audio cap 16 MB).
 
