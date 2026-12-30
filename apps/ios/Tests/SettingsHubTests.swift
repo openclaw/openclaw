@@ -534,7 +534,10 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
         return try #require(text as? String)
     }
 
-    func showDesktop() async throws {
+    func showDesktop(legacy: Bool = false) async throws {
+        if legacy {
+            _ = try await self.webView.evaluateJavaScript("delete window.openclawControlUi")
+        }
         _ = try await self.webView.evaluateJavaScript("document.querySelector('openclaw-app').textContent = 'Desktop'")
     }
 

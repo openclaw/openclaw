@@ -452,7 +452,7 @@ struct EmbeddedDashboardContent: View {
                 self.loadErrorView(loadError)
             } else {
                 VStack(spacing: 0) {
-                    if self.documentState.phase == .ready {
+                    if self.documentState.phase != .loading {
                         self.gatewayUpgradeBanner
                         self.ingressSignInGuidance
                     }

@@ -68,7 +68,7 @@ struct AuthenticatedControlUIDocumentTests {
         #expect(server.requests.filter { $0.target == "/focus/desktop" }.count == 1)
         try await fixture.reload()
         #expect(state.phase == .loading)
-        try await fixture.showDesktop()
+        try await fixture.showDesktop(legacy: true)
         try await TestWait.state("Desktop reopens") { state.phase == .ready }
         #expect(server.requests.filter { $0.target == "/focus/desktop" }.count == 2)
     }
