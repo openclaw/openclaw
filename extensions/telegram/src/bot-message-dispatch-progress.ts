@@ -157,18 +157,20 @@ export async function settleTelegramReplyNotice(
 ): Promise<void> {
   if (
     turn.isSuperseded() ||
-    turn.previewLifecycle.finalSucceeded ||
     turn.finalHandoff !== undefined ||
     turn.context.ctxPayload.InboundEventKind === "room_event" ||
-    (!resumesAfterRestart && !turn.previewLifecycle.finalFailed)
+    (resumesAfterRestart
+      ? turn.previewLifecycle.finalSucceeded
+      : !turn.previewLifecycle.finalFailed && !turn.finalReplyLost)
   ) {
     return;
   }
+  const lost = turn.previewLifecycle.finalSucceeded ? "one of my replies" : "my reply";
   const text = resumesAfterRestart
     ? "Restarting. I'll finish this reply when I'm back."
     : hasTelegramNetworkErrorCode(turn.finalDeliveryError)
-      ? "I couldn't deliver my reply because of a network problem. Please ask again."
-      : "I couldn't deliver my reply. Please ask again.";
+      ? `I couldn't deliver ${lost} because of a network problem. Please ask again.`
+      : `I couldn't deliver ${lost}. Please ask again.`;
   const stream = turn.answerLane.stream;
   const messageId = stream?.messageId();
   if (

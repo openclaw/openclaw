@@ -7,7 +7,10 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withCurrentProjectionSnapshot } from "./session-accessor.sqlite-active-projection.js";
 import { clearHistoryNavigation } from "./session-accessor.sqlite-history.test-support.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
-import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
+import {
+  bindCacheTtlProjectionPrefixes,
+  readCacheTtlProjectionPrefix,
+} from "./session-cache-ttl-prefix.js";
 import { createSessionCompoundWorkerFixture } from "./session-compound-worker.test-support.js";
 import { reconcileSessionTranscriptIndexes } from "./session-transcript-reconcile.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
@@ -156,6 +159,46 @@ it.each([
     });
   },
 );
+
+it("reads the branch only once when missing cache-TTL anchors need rebinding", () => {
+  const entries = [checkpoint("marker", null, frozenData("before"))];
+  const indexed = { anchorIds: ["omitted", "leaf"], entries };
+  const bounded = {
+    activeLeafEntryId: "leaf",
+    parents: new Map([
+      ["leaf", "gap"],
+      ["retained", "anchor"],
+      ["anchor", null],
+    ]),
+    opaqueParents: new Map([
+      ["gap", "retained"],
+      ["anchor", "unreachable"],
+    ]),
+    cacheTtlProjectionPrefixes: [indexed],
+  };
+  const visible = [{ id: "retained" }, { id: "leaf" }];
+  const view = {
+    getBranch: vi.fn(() => visible),
+    getEntry: (id: string) => visible.find((entry) => entry.id === id),
+  };
+
+  expect(bindCacheTtlProjectionPrefixes(bounded, view)).toEqual([indexed]);
+  expect(view.getBranch).not.toHaveBeenCalled();
+
+  const rebound = bindCacheTtlProjectionPrefixes(
+    {
+      ...bounded,
+      cacheTtlProjectionPrefixes: [
+        indexed,
+        { anchorIds: ["anchor"], entries },
+        { anchorIds: ["unreachable"], entries },
+      ],
+    },
+    view,
+  );
+  expect(rebound).toEqual([indexed, { anchorIds: ["retained"], entries }]);
+  expect(view.getBranch).toHaveBeenCalledTimes(1);
+});
 
 it("reads the live cache-TTL prefix without decoding obsolete checkpoints", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
