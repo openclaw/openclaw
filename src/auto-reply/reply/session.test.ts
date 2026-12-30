@@ -63,6 +63,7 @@ import { markTranscriptCommand } from "../transcript-command.js";
 import { buildCommandContextForTest as buildCommandContext } from "./commands-context.test-support.js";
 import { maybeHandleResetCommand } from "./commands-reset.js";
 import { parseInlineSessionDirectives } from "./directive-handling.parse.js";
+import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import { finalizeInboundContext } from "./inbound-context.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
@@ -3013,11 +3014,11 @@ describe("initSessionState internal channel routing preservation", () => {
         updatedAt: lastActive,
         sessionStartedAt: lastActive,
         lastInteractionAt: lastActive,
-        deliveryContext: {
+        route: {
           channel: "telegram",
-          to: "telegram:-1001234567890:topic:3",
+          target: { to: "telegram:-1001234567890:topic:3" },
           accountId,
-          threadId: 3,
+          thread: { id: 3, source: "turn" },
         },
         origin: { provider: "telegram", surface: "telegram", chatType: "group" },
         ...identity,
@@ -3063,9 +3064,73 @@ describe("initSessionState internal channel routing preservation", () => {
       expect(result.isNewSession).toBe(true);
       expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject({
         ...identity,
-        delivery: { context: seeded.delivery?.kind === "external" && seeded.delivery.context },
+        delivery: seeded.delivery,
       });
     });
+
+    it("lets a sessions_send handoff reach the saved thread after a reset", async () => {
+      const { storePath } = await seedTelegramTopic();
+      await initSessionState({
+        ctx: { ...webchatTurn, Body: "/reset" },
+        cfg: { session: { store: storePath } },
+      });
+
+      expect(
+        resolveEffectiveReplyRoute({
+          ctx: {
+            Provider: "webchat",
+            InputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+          },
+          entry: loadSessionEntry({ storePath, sessionKey }),
+        }),
+      ).toMatchObject({
+        channel: "telegram",
+        to: "telegram:-1001234567890:topic:3",
+        accountId: "default",
+        threadId: 3,
+      });
+    });
+
+    it.each([
+      { name: "another chat", to: "telegram:-1009876543210" },
+      {
+        name: "another chat with its own account and thread",
+        to: "telegram:-1009876543210:topic:8",
+        accountId: "work",
+        threadId: "8",
+      },
+      {
+        name: "another account in the same topic",
+        to: "telegram:-1001234567890:topic:3",
+        accountId: "work",
+        threadId: "3",
+      },
+    ])(
+      "does not mix in the old route when a reset names $name",
+      async ({ to, accountId, threadId }) => {
+        const { storePath } = await seedTelegramTopic("retired");
+        await initSessionState({
+          ctx: {
+            ...webchatTurn,
+            Body: "/reset",
+            OriginatingChannel: "telegram",
+            OriginatingTo: to,
+            AccountId: accountId,
+            MessageThreadId: threadId,
+            ExplicitDeliverRoute: true,
+          },
+          cfg: { session: { store: storePath } },
+        });
+
+        const stored = expectDefined(loadSessionEntry({ storePath, sessionKey }), "reset session");
+        const context = stored.delivery?.kind === "external" ? stored.delivery.context : undefined;
+        expect(context?.to).toBe(to);
+        expect(context?.accountId).toBe(accountId);
+        expect(context?.threadId).toBe(threadId);
+        expect(stored.groupId).toBeUndefined();
+        expect(stored.subject).toBeUndefined();
+      },
+    );
 
     it("still takes the route from a Telegram turn", async () => {
       const { storePath } = await seedTelegramTopic("retired");

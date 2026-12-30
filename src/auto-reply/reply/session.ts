@@ -60,6 +60,10 @@ import { isDiagnosticFlagEnabled } from "../../infra/diagnostic-flags.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import {
+  channelRoutesMatchExact,
+  normalizeChannelRouteTarget,
+} from "../../plugin-sdk/channel-route.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
 import {
@@ -576,16 +580,31 @@ async function initSessionStateAttemptLocked(
   const originatingChannelRaw = ctx.OriginatingChannel as string | undefined;
   const isInterSession = isInterSessionInputProvenance(ctx.InputProvenance);
   const pinnedMainDmRoute = params.pinnedMainDmRouteSessionKey === sessionKey;
-  const keepDeliveryRoute = isSystemEvent || pinnedMainDmRoute;
-  const storedTarget = deliveryContextFromSession(entry)?.to;
+  const storedRoute = isNewSession && !isSystemEvent ? sessionDeliveryRoute(entry) : undefined;
+  const requestsStoredRoute =
+    isInternalMessageChannel(ctx.Provider) &&
+    channelRoutesMatchExact({
+      left: storedRoute,
+      right: normalizeChannelRouteTarget({
+        channel: originatingChannelRaw,
+        to: ctx.OriginatingTo,
+        accountId: resolveSessionDefaultAccountId({
+          cfg,
+          channelRaw: originatingChannelRaw,
+          accountIdRaw: ctx.AccountId,
+        }),
+        threadId: ctx.MessageThreadId,
+      }),
+    });
   const retainedExternalEntry =
-    isNewSession &&
-    storedTarget &&
-    storedTarget !== sessionKey &&
-    (isInternalMessageChannel(ctx.Provider) || isInternalMessageChannel(originatingChannelRaw))
+    storedRoute?.target?.to &&
+    storedRoute.target.to !== sessionKey &&
+    (isInternalMessageChannel(originatingChannelRaw ?? ctx.Provider) || requestsStoredRoute)
       ? entry
       : undefined;
-  const deliverySource = baseEntry ?? (pinnedMainDmRoute ? entry : retainedExternalEntry);
+  const preserveRoute = pinnedMainDmRoute || Boolean(retainedExternalEntry);
+  const keepDeliveryRoute = isSystemEvent || preserveRoute;
+  const deliverySource = preserveRoute ? (baseEntry ?? entry) : baseEntry;
   let deliveryContext = deliveryContextFromSession(deliverySource);
   const baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);
   if (!keepDeliveryRoute) {
@@ -678,7 +697,7 @@ async function initSessionStateAttemptLocked(
     existing: sessionEntry,
     groupResolution,
     skipSystemEventOrigin: isSystemEvent,
-    keepDeliveryRoute: pinnedMainDmRoute,
+    keepDeliveryRoute: preserveRoute,
   });
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };
