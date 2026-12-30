@@ -160,7 +160,7 @@ test("results share a turn only when the same waiting requests await them", asyn
     deliver: () => {},
     finals: [],
     hasAnswer: () => false,
-    send: async () => false,
+    send: async () => [],
   });
   const [first, second] = [waitingReply(), waitingReply()];
   owed("a", { replies: new Set([first]) });

@@ -17,6 +17,7 @@ import {
 import type { QueuedFollowupReplyDelivery } from "../get-reply-options.types.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
+import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 import {
   resolveReplyDispatchDeliveryOutcome,
@@ -25,6 +26,11 @@ import {
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { createMockFollowupRun } from "./test-helpers.js";
+
+vi.mock("./dispatch-from-config.pending-final.js", async (original) => ({
+  ...(await original<typeof import("./dispatch-from-config.pending-final.js")>()),
+  settleReplyPendingFinalDelivery: vi.fn(),
+}));
 
 const sessionKey = "agent:main:a2a:default:direct:peer:ctx";
 const yielded = {
@@ -205,6 +211,37 @@ it("waits for an earlier turn's command when its own command gives no answer", a
   expect(source).not.toHaveBeenCalled();
   await finish(earlier, { text: "answer" });
   expect(source.mock.calls).toMatchObject([[{ payloads: [{ text: "answer" }] }]]);
+});
+
+it("keeps an earlier command when a later request yields in the same chat", async () => {
+  const [source, later] = [request(), request()];
+  const earlier = startCommand("kept-earlier", "kept-closed");
+  const own = startCommand("kept-own", "kept-run");
+  await yieldFor("kept-run", source, [earlier, own]);
+  const laterOwn = startCommand("later-own", "later-run");
+  await yieldFor("later-run", later, [earlier, own, laterOwn]);
+  await finish(own);
+  expect(source).not.toHaveBeenCalled();
+  await finish(earlier, { text: "answer" });
+  expect(source.mock.calls).toMatchObject([[{ payloads: [{ text: "answer" }] }]]);
+  expect(later).not.toHaveBeenCalled();
+  await finish(laterOwn, { text: "later answer" });
+  expect(later.mock.calls).toMatchObject([[{ payloads: [{ text: "later answer" }] }]]);
+});
+
+it("records only the payloads that the request took as delivered", async () => {
+  const source = request();
+  const command = startCommand("mixed", "mixed-run");
+  await yieldFor("mixed-run", source, [command]);
+  const { delivery } = wakeDelivery(command);
+  const [text, file] = [{ text: "answer" }, { mediaUrl: "file:///chart.png" }];
+  await delivery.deliver(text, "final");
+  await delivery.deliver(file, "final");
+  await delivery.confirmSources();
+  expect(vi.mocked(settleReplyPendingFinalDelivery).mock.calls.slice(-2)).toEqual([
+    [text, "delivered", ["unknown"]],
+    [file, "suppressed", ["unknown"]],
+  ]);
 });
 
 it("ends the request when its own command is stopped while an earlier one runs", async () => {

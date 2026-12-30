@@ -103,8 +103,8 @@ export function prepareSourceReplyContinuation(
     let answered = false;
     const select = (payloads: ReplyPayload[]) =>
       suppressReply ? [] : selectSourceDeliverablePayloads(payloads, followupRun.run);
-    const includesAnswer = (payloads: ReplyPayload[]) =>
-      payloads.some(
+    const answersIn = (payloads: ReplyPayload[]) =>
+      payloads.filter(
         (payload) =>
           Boolean(payload.text?.trim()) &&
           !isHostNoticePayload(payload) &&
@@ -112,17 +112,17 @@ export function prepareSourceReplyContinuation(
       );
     const deliver = async (batch: QueuedFollowupReplyBatch) => {
       if (batch.completion.kind === "progress" || answered) {
-        return false;
+        return [];
       }
       answered = true;
       using resources = new DisposableStack();
       resources.defer(() => releaseCallbacks?.());
       if (signal.aborted) {
-        return false;
+        return [];
       }
       const payloads = select(batch.payloads);
       await source.deliver({ ...batch, payloads });
-      return includesAnswer(payloads);
+      return answersIn(payloads);
     };
     const deliverAnswer = (answer: QueuedFollowupReplyBatch["completion"]) =>
       deliver({
@@ -134,17 +134,21 @@ export function prepareSourceReplyContinuation(
       });
     const reply: YieldedSourceReply = {
       finals: [],
-      hasAnswer: () => includesAnswer(select(reply.finals)),
+      hasAnswer: () => answersIn(select(reply.finals)).length > 0,
       send: async () => {
         if (handover.signal.aborted || (!reply.hasAnswer() && reply.awaitsOtherCommands?.())) {
-          return false;
+          return [];
         }
         return deliverAnswer({ kind: "completed" });
       },
       deliver: Object.assign(
         async (batch: QueuedFollowupReplyBatch) => {
           const taken = await deliver(batch);
-          if (!taken && batch.completion.kind === "completed" && includesAnswer(batch.payloads)) {
+          if (
+            !taken.length &&
+            batch.completion.kind === "completed" &&
+            answersIn(batch.payloads).length
+          ) {
             throw new Error("The waiting request did not take this answer.");
           }
         },

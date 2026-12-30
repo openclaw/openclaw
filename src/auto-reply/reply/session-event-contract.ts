@@ -87,8 +87,8 @@ export type YieldedSourceReply = {
   awaitsOtherCommands?: () => boolean;
   /** Set by the command wait: true when the request that owns an awaited command was stopped. */
   wasStopped?: () => boolean;
-  /** Settles the waiting task with `finals`; false when it still waits or got no text. */
-  send: () => Promise<boolean>;
+  /** Settles the waiting task; returns the `finals` it took, none when it still waits. */
+  send: () => Promise<ReplyPayload[]>;
 };
 export type SessionEventReceipt = {
   id: string;

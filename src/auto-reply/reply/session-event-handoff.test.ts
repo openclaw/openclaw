@@ -265,7 +265,7 @@ describe("session event target custody", () => {
         settleTask.map((deliver) => ({
           finals: [],
           hasAnswer: () => false,
-          send: vi.fn(),
+          send: async () => [],
           deliver: Object.assign(deliver, { ownsCompletion: () => true, onYielded: vi.fn() }),
         })),
       );
@@ -304,7 +304,7 @@ describe("session event target custody", () => {
     receiptState: { env },
   }) => {
     const target = await captureTarget("main", sessionKey, { env });
-    const waiting = { finals: [], hasAnswer: () => true, send: async () => true, deliver: vi.fn() };
+    const waiting = { finals: [], hasAnswer: () => true, send: async () => [], deliver: vi.fn() };
     let early: unknown;
     dispatch.mockImplementationOnce(async ({ dispatcherOptions }) => {
       early = await dispatcherOptions.deliver({ text: "answer" }, { kind: "block" });

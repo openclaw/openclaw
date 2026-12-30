@@ -417,8 +417,9 @@ export function waitForExecYieldWake(
   }
   const listenerSets: Set<(adopted: boolean) => void>[] = [];
   const wake = createDeferredCore<boolean>();
+  const awaited = Array.from(sessions.keys());
   const own = sourceReply
-    ? Array.from(sessions.keys()).filter((session) =>
+    ? awaited.filter((session) =>
         matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }),
       )
     : [];
@@ -427,8 +428,11 @@ export function waitForExecYieldWake(
   let pending = 0;
   const earlierCommands = () =>
     sourceReply
-      ? Array.from(yieldWaiters.get(runId)?.keys() ?? []).filter(
-          (session) => !waiting.includes(session) && !session.yieldedSourceReplies?.size,
+      ? awaited.filter(
+          (session) =>
+            session.yieldWaiterRunId &&
+            !waiting.includes(session) &&
+            !session.yieldedSourceReplies?.size,
         )
       : [];
   if (sourceReply) {
@@ -471,7 +475,7 @@ export function waitForExecYieldWake(
       }
     }
   };
-  awaitCommands(own.length ? own : Array.from(sessions.keys()));
+  awaitCommands(own.length ? own : awaited);
   return wake.promise;
 }
 

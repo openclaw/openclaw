@@ -125,15 +125,21 @@ export function createSessionEventReplyDelivery(params: {
         replies.filter((reply) => reply.finals.length).map((reply) => reply.send()),
       );
       const failed = results.find((result) => result.status === "rejected");
-      const taken = results.some((result) => result.status === "fulfilled" && result.value);
-      state.delivered ||= taken;
+      const taken = new Set(
+        results.flatMap((result) => (result.status === "fulfilled" ? result.value : [])),
+      );
+      state.delivered ||= taken.size > 0;
       if (failed) {
         state.deliveryError = formatErrorMessage(failed.reason);
       }
-      if (taken) {
+      if (taken.size) {
         for (const payload of new Set(replies.flatMap((reply) => reply.finals))) {
           try {
-            await settleReplyPendingFinalDelivery(payload, "delivered", ["unknown"]);
+            await settleReplyPendingFinalDelivery(
+              payload,
+              taken.has(payload) ? "delivered" : "suppressed",
+              ["unknown"],
+            );
           } catch (error) {
             state.deliveryError = formatErrorMessage(error);
           }
