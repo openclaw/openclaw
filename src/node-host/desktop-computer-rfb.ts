@@ -78,59 +78,6 @@ for (let index = 0; index < 12; index++) {
   KEYS.set(0xffbe + index, `F${index + 1}`);
 }
 
-/*
- * X11 legacy KEYSYM identifier data, encoded from xorgproto-2024.1
- * include/X11/keysymdef.h in https://www.x.org/releases/individual/proto/xorgproto-2024.1.tar.xz
- * Original notices for this protocol data follow.
- */
-/*!**********************************************************
-Copyright 1987, 1994, 1998  The Open Group
-
-Permission to use, copy, modify, distribute, and sell this software and its
-documentation for any purpose is hereby granted without fee, provided that
-the above copyright notice appear in all copies and that both that
-copyright notice and this permission notice appear in supporting
-documentation.
-
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE OPEN GROUP BE LIABLE FOR ANY CLAIM, DAMAGES OR
-OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
-ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
-OTHER DEALINGS IN THE SOFTWARE.
-
-Except as contained in this notice, the name of The Open Group shall
-not be used in advertising or otherwise to promote the sale, use or
-other dealings in this Software without prior written authorization
-from The Open Group.
-
-
-Copyright 1987 by Digital Equipment Corporation, Maynard, Massachusetts
-
-                        All Rights Reserved
-
-Permission to use, copy, modify, and distribute this software and its
-documentation for any purpose and without fee is hereby granted,
-provided that the above copyright notice appear in all copies and that
-both that copyright notice and this permission notice appear in
-supporting documentation, and that the name of Digital not be
-used in advertising or publicity pertaining to distribution of the
-software without specific, written prior permission.
-
-DIGITAL DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE, INCLUDING
-ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS, IN NO EVENT SHALL
-DIGITAL BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR
-ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
-WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
-ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
-SOFTWARE.
-
-******************************************************************/
-
 const LEGACY_CHARACTERS: ReadonlyArray<readonly [number, string]> = [
   [
     0x1a1,
@@ -327,7 +274,6 @@ class ComputerRfbStream extends Duplex {
 
   private parse(): void {
     while (!this.destroyed) {
-      // A pointer message can enqueue four wheel actions; leave room before consuming it.
       if (this.actions.length > MAX_PENDING_ACTIONS - 4) {
         return;
       }
@@ -348,7 +294,6 @@ class ComputerRfbStream extends Duplex {
         }
         size = 12;
         this.phase = "security";
-        // Authentication belongs to the paired carrier, not another OS/VNC login.
         this.send(Buffer.from([1, 1]));
       } else if (this.phase === "security") {
         if (this.input.length < 1) {
@@ -527,7 +472,6 @@ class ComputerRfbStream extends Duplex {
     const layout = this.keys.has(0xff7e) || this.keys.has(0xfe03);
     const named = KEYS.get(symbol);
     const legacy = legacyCharacter(symbol);
-    // Unmapped X11 function and XF86 media keys still have a matching release.
     if (
       !named &&
       !legacy &&
@@ -560,7 +504,6 @@ class ComputerRfbStream extends Duplex {
     ) {
       return clipboard ? { action: "type", text: clipboard } : undefined;
     }
-    // noVNC already resolves Shift and the browser's layout into the printable keysym.
     if (
       !named &&
       (modifiers.every((modifier) => modifier === "shift") ||
@@ -570,7 +513,6 @@ class ComputerRfbStream extends Duplex {
     }
     const shortcut = named ?? (text === " " ? "Space" : undefined);
     if (!shortcut && !/^[a-z]$/i.test(text!)) {
-      // Consume the matching release without guessing a layout-specific shortcut.
       return undefined;
     }
     return { action: "key", keys: [...modifiers, shortcut ?? text!].join("+") };

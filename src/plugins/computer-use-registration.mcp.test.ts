@@ -213,7 +213,6 @@ it.each([
     expect(f.requests()).toHaveLength(before);
     f.reply(id, operation === "input" ? { ok: true } : frame);
     if (operation === "input") {
-      // Retirement cannot undo input the driver already accepted.
       expect(await outcome).toEqual({ ok: true });
     } else {
       expect(await outcome).toBe(reason);

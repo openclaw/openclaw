@@ -125,8 +125,6 @@ function readAttachedStream(
         const metadata = parseStreamMetadata(data, isBinary, kind);
         const stream = createWebSocketStream(ws, { allowHalfOpen: false });
         if (metadata?.auth === "paired-native") {
-          // Invocation settlement may already have destroyed the duplex. Notify the
-          // observer before ws finishes teardown and emits a generic stream close.
           ws.prependOnceListener("close", (code) => {
             const permission = NATIVE_DESKTOP_PERMISSIONS.find((item) => item.closeCode === code);
             if (permission) {

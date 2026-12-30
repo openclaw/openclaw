@@ -603,7 +603,6 @@ export function createHostDesktopService(params: {
     };
     let computer: ComputerDesktopSession | undefined;
     try {
-      // Keep the Gateway's revocation subscription alive after the observe RPC returns.
       releaseRevocation = request.requester?.retainRevocation?.();
       assertHostCurrent();
       if (request.requester?.isCurrent() === false) {
@@ -613,7 +612,6 @@ export function createHostDesktopService(params: {
       const { createDesktopComputerRfbStream } = await loadComputerRfb();
       assertHostCurrent();
       const stream = createDesktopComputerRfbStream({ computer, signal });
-      // Registry owns this local transport just like a paired-node reverse stream.
       const finished = createDeferredCore<{ error?: null }>();
       stream.once("close", () => finished.resolve({}));
       stream.on("error", () => {});
@@ -659,7 +657,6 @@ export function createHostDesktopService(params: {
       const config = params.getConfig();
       const { native, probe } = await selectComputerSource(config);
       if (native) {
-        // Setup eligibility does not start capture or certify a painted frame.
         return native.error
           ? { state: "unsupported", transport: "native", detail: native.error }
           : { state: "ready", transport: "native" };

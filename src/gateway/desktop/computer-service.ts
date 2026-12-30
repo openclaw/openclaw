@@ -281,7 +281,6 @@ export function createGatewayComputerService(options: {
             });
           }
         } catch (error) {
-          // A failed provider close blocks all further acquisitions in this helper.
           await retireForShutdown(runtime);
           throw error;
         } finally {

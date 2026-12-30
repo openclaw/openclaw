@@ -380,7 +380,6 @@ export function verifyFrame(
   refWidth: number | undefined,
 ): CuaLastFrame {
   const frame = echoedId ? state.frames?.get(echoedId) : undefined;
-  // All retained frames share one display geometry, even when the caller sends an unknown ID.
   const geometry = frame?.geometry ?? state.frames?.values().next().value?.geometry;
   if (
     geometry &&

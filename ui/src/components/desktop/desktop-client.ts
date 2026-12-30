@@ -7,7 +7,6 @@ import type { DesktopSizingMode } from "./desktop-panel-state.ts";
 import { openDesktopSocket } from "./desktop-socket.ts";
 import { observeNoVncFirstImage, type NoVncFirstImageHost } from "./novnc-first-image.ts";
 
-// Matches MAX_TEXT_BYTES in the native desktop-computer-rfb adapter.
 const MAX_NATIVE_CLIPBOARD_BYTES = 16 * 1024;
 
 export type DesktopDisconnectDetail = {
@@ -177,7 +176,6 @@ export class DesktopClient {
       throw error;
     }
     if (options.nativeInput) {
-      // noVNC encodes physical MetaLeft as Alt_L on Apple viewers; native input needs Meta.
       const sendKey = rfb.sendKey.bind(rfb);
       rfb.sendKey = (keysym, code, down) =>
         sendKey(code === "MetaLeft" && keysym === 0xffe9 ? 0xffeb : keysym, code, down);
@@ -294,7 +292,6 @@ export class DesktopClient {
       }
       let text = event.clipboardData.getData("text/plain");
       if (options.nativeInput) {
-        // The native adapter reads UTF-8 bytes from noVNC's Latin-1 ClientCutText carrier.
         const bytes = new TextEncoder().encode(text);
         const rejected = bytes.length > MAX_NATIVE_CLIPBOARD_BYTES;
         if (pasteTooLarge !== rejected) {

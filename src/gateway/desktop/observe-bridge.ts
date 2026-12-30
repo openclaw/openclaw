@@ -326,7 +326,6 @@ export function handleDesktopObserveUpgrade(
     });
     ws.once("error", () => closeBoth(1011, "desktop observer failed", "browser-error"));
     desktopSocket.once("close", () => closeBoth(1000, "desktop stream closed", "stream-close"));
-    // Code 1008 can reopen the account form after a previous ARD connection.
     desktopSocket.once(NATIVE_DESKTOP_PERMISSION_EVENT, (guidance: string) =>
       closeBoth(1011, guidance, "stream-error"),
     );

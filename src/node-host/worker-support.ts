@@ -99,8 +99,6 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
           (opened) => opened.close(reason),
           () => undefined,
         ) ?? Promise.resolve();
-      // CUA can retain a rejected close for the lifetime of this process. Only
-      // the Mac supervisor may replace it, after the failed worker has exited.
       void consumer.close.catch(() => this.onDesktopCleanupFailure?.());
     }
     return consumer.close;
@@ -126,7 +124,6 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
     let error: string | undefined;
     const controller = new AbortController();
     try {
-      // Connection replacement retires the entire map, so membership belongs to this route.
       if (!consumer || !this.isCurrentConnection(generation)) {
         throw new Error("native desktop consumer parent is unavailable");
       }
@@ -302,7 +299,6 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
         throw new Error("native desktop request id collision");
       }
       operationSignal?.addEventListener("abort", onAbort, { once: true });
-      // A close for an unknown ID reserves a Mac execution slot until route retirement.
       executionId ??= randomUUID();
       this.writeMessage({
         type: "native-desktop",

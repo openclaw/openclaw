@@ -65,8 +65,6 @@ export async function runNodeStreamTransport(params: {
   const socket = "stream" in params.target ? params.target.stream : new net.Socket();
   socket.pause();
   const diagnostics: NodeStreamDiagnostics = {};
-  // A supplied target can fail during the WebSocket handshake. Its error is
-  // available on socket.errored before attach and owned by the splice afterward.
   const onStartupError = () => {
     diagnostics.trigger ??= "target-error";
   };
@@ -286,7 +284,6 @@ export async function runNodeStreamTransport(params: {
             (item) => item.code === error.code,
           )?.closeCode;
           if (permissionCloseCode) {
-            // Let the carrier acknowledge the refusal before invocation settlement retires it.
             diagnostics.trigger = "target-error";
             return;
           }

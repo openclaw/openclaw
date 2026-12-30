@@ -71,8 +71,6 @@ export function registerComputerUseProvider(
     close(reason: string): Promise<void>;
   };
   const standalone = new Set<Standalone>();
-  // Acquisitions must also see failed cleanup. Retirements join only in-flight
-  // closes so that a failed owner can be retried without blocking other cleanup.
   const closeBarrier = (kind: "acquire" | "retire") => {
     const scoped = kind === "acquire" ? closingPromise : pendingClose;
     if (scoped) {

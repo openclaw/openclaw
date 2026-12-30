@@ -188,7 +188,6 @@ async function viewer(stream: Duplex, platform = "Linux x86_64") {
   };
 }
 
-// Real 2x2 PNGs, independently encoded red and blue pixels.
 const RED =
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==";
 const BLUE =

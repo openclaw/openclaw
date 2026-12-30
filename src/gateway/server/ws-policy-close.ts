@@ -29,7 +29,6 @@ const responses = new WeakMap<RespondFn, PolicyResponse>();
 const clients = new WeakMap<GatewayPolicyClient, PolicyClientState>();
 const invalidationListeners = new WeakMap<GatewayPolicyClient, Set<() => void>>();
 
-// A socket can lose access while its admitted source remains valid for other work.
 const transportInvalidation = new WeakMap<
   Pick<GatewayPolicyClient, "invalidated">,
   AbortController

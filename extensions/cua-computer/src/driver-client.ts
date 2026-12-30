@@ -292,8 +292,6 @@ class DirectCuaDriverSession {
       failure ??= error;
     }
     try {
-      // The direct SDK guarantees idempotent shutdown and drains admitted work.
-      // Retry only that drain, never session operations or desktop input.
       await this.runtime.shutdown().catch(() => this.runtime.shutdown());
       if (failure && mode === "terminal") {
         process.emitWarning("CUA session cleanup failed, but the native runtime shut down.");
@@ -435,8 +433,6 @@ class LazyCuaDriverSession implements CuaDriverSession {
         try {
           await runtime.dispose("expired");
         } finally {
-          // Keep a failed drain attached so both subsequent input and final close
-          // see the same refusal. Session errors after a confirmed drain can recover.
           if (!runtime.shutdownFailure) {
             this.runtime = undefined;
             this.generation = randomUUID();

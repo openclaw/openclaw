@@ -3,8 +3,6 @@ export const NODE_DESKTOP_ATTACH_PATH = "/node-desktop/attach";
 export const NODE_PORTAL_ATTACH_PATH = "/node-portal/attach";
 export const NODE_STREAM_MAX_FRAME_BYTES = 64 * 1024;
 
-// Only these private close codes cross the reverse carrier. Neither the Mac's
-// diagnostic text nor the node's WebSocket close reason is safe for the viewer.
 export const NATIVE_DESKTOP_PERMISSION_EVENT = "nativeDesktopPermissionDenied";
 export const NATIVE_DESKTOP_PERMISSIONS = [
   {
