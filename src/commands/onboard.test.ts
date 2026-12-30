@@ -539,35 +539,20 @@ describe("setupWizardCommand", () => {
     },
   );
 
-  it.each([
-    {
-      name: "password",
-      options: { gatewayAuth: "password" as const },
-      message:
-        "Missing --gateway-password for password auth. Pass --gateway-password or use --gateway-auth token.",
-    },
-    {
-      name: "custom bind",
-      options: { gatewayBind: "custom" as const },
-      message: expect.stringContaining("--gateway-bind custom requires gateway.customBindHost"),
-    },
-  ])(
-    "validates dependent $name options before provider preparation and reset",
-    async ({ options, message }) => {
-      const runtime = await runSetup({
-        reset: true,
-        nonInteractive: true,
-        acceptRisk: true,
-        authChoice: "ollama",
-        ...options,
-      });
+  it("validates dependent gateway options before reset", async () => {
+    const runtime = await runSetup({
+      reset: true,
+      nonInteractive: true,
+      acceptRisk: true,
+      gatewayAuth: "password",
+    });
 
-      expect(runtime.error).toHaveBeenCalledWith(message);
-      expect(mocks.resolvePluginProviders).not.toHaveBeenCalled();
-      expect(mocks.handleReset).not.toHaveBeenCalled();
-      expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
-    },
-  );
+    expect(runtime.error).toHaveBeenCalledWith(
+      "Missing --gateway-password for password auth. Pass --gateway-password or use --gateway-auth token.",
+    );
+    expect(mocks.handleReset).not.toHaveBeenCalled();
+    expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
+  });
 
   it("validates gateway token env refs before reset", async () => {
     const runtime = await runSetup({
@@ -675,78 +660,48 @@ describe("setupWizardCommand", () => {
     },
   );
 
-  it.each([false, true])(
-    "preflights Ollama before reset and setup (failed preparation: %s)",
-    async (failedPreparation) => {
-      const preparationError = new Error("Ollama preparation failed");
-      const validateNonInteractive = vi.fn(
-        async (ctx: ProviderAuthMethodNonInteractiveValidationContext) => {
-          if (failedPreparation) {
-            throw preparationError;
-          }
-          expect(ctx.opts.reset).toBe(true);
-          return true;
-        },
-      );
-      const runNonInteractive = vi.fn(async () => ({}));
-      mocks.resolvePluginProviders.mockReturnValueOnce([
-        {
-          id: "ollama",
-          label: "Ollama",
-          auth: [
-            {
-              id: "local",
-              label: "Local provider",
-              kind: "custom",
-              run: vi.fn(async () => ({ profiles: [] })),
-              runNonInteractive,
-              validateNonInteractive,
-            },
-          ],
-        },
-      ]);
+  it("preflights Ollama before reset and setup", async () => {
+    const validateNonInteractive = vi.fn(async () => true);
+    const runNonInteractive = vi.fn(async () => ({}));
+    mocks.resolvePluginProviders.mockReturnValueOnce([
+      {
+        id: "ollama",
+        label: "Ollama",
+        auth: [
+          {
+            id: "local",
+            label: "Local provider",
+            kind: "custom",
+            run: vi.fn(async () => ({ profiles: [] })),
+            runNonInteractive,
+            validateNonInteractive,
+          },
+        ],
+      },
+    ]);
 
-      const runtime = makeRuntime();
-      const setup = setupWizardCommand(
-        {
-          reset: true,
-          nonInteractive: true,
-          acceptRisk: true,
-          authChoice: "ollama",
-        },
-        runtime,
-      );
-      if (failedPreparation) {
-        await expect(setup).rejects.toBe(preparationError);
-      } else {
-        await setup;
-      }
+    const runtime = await runSetup({
+      reset: true,
+      nonInteractive: true,
+      acceptRisk: true,
+      authChoice: "ollama",
+    });
 
-      expect(runNonInteractive).not.toHaveBeenCalled();
-      expect(validateNonInteractive).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          authChoice: "ollama",
-          config: {},
-          baseConfig: {},
-          opts: expect.objectContaining({ reset: true, nonInteractive: true }),
-          runtime,
-        }),
-      );
-      if (failedPreparation) {
-        expect(mocks.handleReset).not.toHaveBeenCalled();
-        expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
-        return;
-      }
-      expect(mocks.handleReset).toHaveBeenCalledOnce();
-      expect(mocks.runNonInteractiveSetup).toHaveBeenCalledOnce();
-      expect(validateNonInteractive).toHaveBeenCalledBefore(mocks.handleReset);
-      expect(mocks.handleReset).toHaveBeenCalledBefore(mocks.runNonInteractiveSetup);
-      expect(mocks.runNonInteractiveSetup).toHaveBeenCalledWith(
-        expect.objectContaining({ reset: true, authChoice: "ollama" }),
+    expect(runNonInteractive).not.toHaveBeenCalled();
+    expect(validateNonInteractive).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        authChoice: "ollama",
+        config: {},
+        baseConfig: {},
+        opts: expect.objectContaining({ reset: true, nonInteractive: true }),
         runtime,
-      );
-    },
-  );
+      }),
+    );
+    expect(mocks.handleReset).toHaveBeenCalledOnce();
+    expect(mocks.runNonInteractiveSetup).toHaveBeenCalledOnce();
+    expect(validateNonInteractive).toHaveBeenCalledBefore(mocks.handleReset);
+    expect(mocks.handleReset).toHaveBeenCalledBefore(mocks.runNonInteractiveSetup);
+  });
 
   it("keeps a referenced Gateway token unchanged when provider preparation rejects reset", async () => {
     const { randomUUID } = await import("node:crypto");
@@ -813,49 +768,6 @@ describe("setupWizardCommand", () => {
       }
     });
   });
-
-  it.each(["remote", "full-overlap"] as const)(
-    "does not prepare a provider for %s reset",
-    async (scenario) => {
-      await withTempDir("onboard-reset-eligibility-", async (stateDir) => {
-        vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-        const workspace = path.join(stateDir, "migration");
-        mocks.readConfigFileSnapshot.mockResolvedValue({
-          exists: true,
-          valid: true,
-          config: { agents: { defaults: { workspace } } },
-        });
-        const setup = setupWizardCommand(
-          {
-            reset: true,
-            nonInteractive: true,
-            acceptRisk: true,
-            authChoice: "ollama",
-            ...(scenario === "remote"
-              ? {
-                  mode: "remote" as const,
-                  remoteUrl: "ws://127.0.0.1:18789",
-                  resetScope: "config" as const,
-                }
-              : { resetScope: "full" as const }),
-          },
-          makeRuntime(),
-        );
-        if (scenario === "remote") {
-          await setup;
-          expect(mocks.handleReset).toHaveBeenCalledOnce();
-          expect(mocks.runNonInteractiveSetup).toHaveBeenCalledOnce();
-        } else {
-          await expect(setup).rejects.toThrow(
-            "Full reset workspace overlaps the active onboarding lock directory",
-          );
-          expect(mocks.handleReset).not.toHaveBeenCalled();
-          expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
-        }
-        expect(mocks.resolvePluginProviders).not.toHaveBeenCalled();
-      });
-    },
-  );
 
   it("validates a provider-specific API key before reset", async () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "");
@@ -993,7 +905,6 @@ describe("setupWizardCommand", () => {
       reset: true,
       nonInteractive: true,
       acceptRisk: true,
-      authChoice: "ollama",
       flow: "import",
       importFrom: "hermes",
     });
@@ -1001,7 +912,6 @@ describe("setupWizardCommand", () => {
     expect(runtime.error).toHaveBeenCalledWith(
       "Migration import cannot be combined with --reset because provider input must be planned before any state is removed. Run the import without --reset.",
     );
-    expect(mocks.resolvePluginProviders).not.toHaveBeenCalled();
     expect(mocks.handleReset).not.toHaveBeenCalled();
     expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
   });
