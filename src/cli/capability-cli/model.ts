@@ -13,6 +13,8 @@ import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import type { HelloOk } from "../../../packages/gateway-protocol/src/schema/frames.js";
+import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { collectTextContentBlocks } from "../../agents/content-blocks.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
@@ -162,8 +164,13 @@ export function registerModelCapabilityCommands(capability: Command): void {
         });
         const agent = resolveCapabilityAgentOption(command, opts.agent);
         const run = async (
-          gateway?: <R>(params: Record<string, unknown>, modelOverride: boolean) => Promise<R>,
+          gateway?: <R>(
+            params: Record<string, unknown>,
+            modelOverride: boolean,
+            onHelloOk?: (hello: HelloOk) => void,
+          ) => Promise<R>,
           localGatewayAbsent?: true,
+          explicitGatewayTarget?: true,
         ): Promise<CapabilityEnvelope> => {
           const files = opts.file as string[] | undefined;
           const requestedModel = opts.model as string | undefined;
@@ -185,14 +192,45 @@ export function registerModelCapabilityCommands(capability: Command): void {
                 ...(localGatewayAbsent ? { localGatewayAbsent } : {}),
               })
             : await captureRuntimeConfigAsyncReader()();
-          const agentId = resolveCapabilityProviderAgentId(cfg, agent, "infer model run");
-          const modelRef = await canonicalizeCaseOnlyCatalogModelRef({
-            raw: requestedModel,
-            cfg,
-            defaultProvider: DEFAULT_PROVIDER,
-            loadCatalog: () => loadModelCatalogForInspection(cfg, agentId),
-            preserveAuthProfile: !gateway,
-          });
+          const requestedAgent = agent?.trim();
+          const remoteExplicitAgent =
+            explicitGatewayTarget &&
+            requestedAgent &&
+            !(await (
+              await import("../../gateway/call.js")
+            ).isImplicitLocalGatewayTarget({ config: cfg }))
+              ? (
+                  await import("@openclaw/normalization-core/agent-id")
+                ).normalizeAgentIdSelectorStrict(requestedAgent)
+              : undefined;
+          const remoteOnlyAgent =
+            remoteExplicitAgent?.ok &&
+            !(await import("../../agents/agent-scope-config.js"))
+              .listAgentIds(cfg)
+              .includes(remoteExplicitAgent.value)
+              ? remoteExplicitAgent.value
+              : undefined;
+          const agentId =
+            remoteOnlyAgent ?? resolveCapabilityProviderAgentId(cfg, agent, "infer model run");
+          const modelRef = gateway
+            ? normalizeOptionalString(requestedModel)
+            : await canonicalizeCaseOnlyCatalogModelRef({
+                raw: requestedModel,
+                cfg,
+                defaultProvider: DEFAULT_PROVIDER,
+                loadCatalog: () => loadModelCatalogForInspection(cfg, agentId),
+                preserveAuthProfile: !gateway,
+              });
+          const legacyGatewayModelRef =
+            gateway && !remoteOnlyAgent && modelRef && modelRef !== modelRef.toLowerCase()
+              ? await canonicalizeCaseOnlyCatalogModelRef({
+                  raw: requestedModel,
+                  cfg,
+                  defaultProvider: DEFAULT_PROVIDER,
+                  loadCatalog: () => loadModelCatalogForInspection(cfg, agentId),
+                  preserveAuthProfile: false,
+                })
+              : modelRef;
           const hasExplicitProviderModelOverride = Boolean(explicitModelOverride);
           const imageFiles = await Promise.all(
             (files ?? []).map(async (filePath) => {
@@ -392,35 +430,44 @@ export function registerModelCapabilityCommands(capability: Command): void {
           const { provider, model: gatewayModel } = requireProviderModelOverride(modelRef) ?? {};
           const sessionId = `model-run-${randomUUID()}`;
           const sessionKey = buildExplicitSessionIdSessionKey({ agentId, sessionId });
+          const requestParams = {
+            agentId,
+            sessionId,
+            sessionKey,
+            message: prompt,
+            attachments:
+              imageFiles.length > 0
+                ? imageFiles.map((image) => ({
+                    type: "image",
+                    fileName: image.fileName,
+                    mimeType: image.mimeType,
+                    content: image.data,
+                  }))
+                : undefined,
+            provider,
+            model: gatewayModel,
+            ...(thinking ? { thinking } : {}),
+            modelRun: true,
+            promptMode: "none",
+            cleanupBundleMcpOnRunEnd: true,
+            idempotencyKey: randomIdempotencyKey(),
+          };
           const response: {
             status?: string;
             summary?: string;
             result?: EmbeddedAgentRunResult;
-          } = await gateway(
-            {
-              agentId,
-              sessionId,
-              sessionKey,
-              message: prompt,
-              attachments:
-                imageFiles.length > 0
-                  ? imageFiles.map((image) => ({
-                      type: "image",
-                      fileName: image.fileName,
-                      mimeType: image.mimeType,
-                      content: image.data,
-                    }))
-                  : undefined,
-              provider,
-              model: gatewayModel,
-              ...(thinking ? { thinking } : {}),
-              modelRun: true,
-              promptMode: "none",
-              cleanupBundleMcpOnRunEnd: true,
-              idempotencyKey: randomIdempotencyKey(),
-            },
-            Boolean(provider || gatewayModel),
-          );
+          } = await gateway(requestParams, Boolean(provider || gatewayModel), (hello) => {
+            if (
+              legacyGatewayModelRef !== modelRef &&
+              !hello.features?.capabilities?.includes(
+                GATEWAY_SERVER_CAPS.MODEL_OVERRIDE_CASE_RESOLUTION,
+              )
+            ) {
+              const legacy = requireProviderModelOverride(legacyGatewayModelRef) ?? {};
+              requestParams.provider = legacy.provider;
+              requestParams.model = legacy.model;
+            }
+          });
           if (response.status && response.status !== "ok" && response.status !== "completed") {
             throw new Error(
               response.result?.meta?.error?.message ||
@@ -463,21 +510,25 @@ export function registerModelCapabilityCommands(capability: Command): void {
         };
         if (transport === "gateway") {
           const { callGateway } = await import("../../gateway/call.js");
-          return await run((params, modelOverride) =>
-            callGateway({
-              ...cliGatewayTraceOptions(),
-              method: "agent",
-              params,
-              expectFinal: true,
-              caps: [MODEL_RUN_OUTPUT, GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS],
-              signal,
-              timeoutMs: 120_000,
-              clientName: modelOverride
-                ? GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT
-                : GATEWAY_CLIENT_NAMES.CLI,
-              mode: modelOverride ? GATEWAY_CLIENT_MODES.BACKEND : GATEWAY_CLIENT_MODES.CLI,
-              ...(modelOverride ? { scopes: [ADMIN_SCOPE] } : {}),
-            }),
+          return await run(
+            (params, modelOverride, onHelloOk) =>
+              callGateway({
+                ...cliGatewayTraceOptions(),
+                method: "agent",
+                params,
+                onHelloOk,
+                expectFinal: true,
+                caps: [MODEL_RUN_OUTPUT, GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS],
+                signal,
+                timeoutMs: 120_000,
+                clientName: modelOverride
+                  ? GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT
+                  : GATEWAY_CLIENT_NAMES.CLI,
+                mode: modelOverride ? GATEWAY_CLIENT_MODES.BACKEND : GATEWAY_CLIENT_MODES.CLI,
+                ...(modelOverride ? { scopes: [ADMIN_SCOPE] } : {}),
+              }),
+            undefined,
+            true,
           );
         }
         const { runWithLocalStateOwner } = await import("../local-state-owner.js");
@@ -491,7 +542,9 @@ export function registerModelCapabilityCommands(capability: Command): void {
           onForeignOwner: opts.local
             ? "refuse"
             : ({ requestOwner }) =>
-                run((params) => requestOwner("agent", params, { expectFinal: true })),
+                run((params, _modelOverride, onHelloOk) =>
+                  requestOwner("agent", params, { expectFinal: true, onHelloOk }),
+                ),
           runLocal: ({ localGatewayAbsent }) => run(undefined, localGatewayAbsent),
         });
       }),

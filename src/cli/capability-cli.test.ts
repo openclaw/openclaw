@@ -40,6 +40,9 @@ function primeOpenAiAuthProfile(mode: "api-key" | "token" = "api-key"): void {
 type LocalAudioSelection = Awaited<ReturnType<typeof inspectLocalAudioSelection>>;
 
 const closeEmbeddingProviderMock = vi.hoisted(() => vi.fn(async () => {}));
+const gatewayHello = vi.hoisted(() => ({
+  capabilities: ["model-override-case-resolution-v1"] as string[],
+}));
 const mocks = await vi.hoisted(async () => ({
   runtime: (await import("./test-runtime-mock.js")).createInertRuntime(vi),
   loadConfig: vi.fn(() => ({})),
@@ -72,28 +75,38 @@ const mocks = await vi.hoisted(async () => ({
       content: [{ type: "text", text: "local reply" }],
     }),
   ),
-  callGateway: vi.fn(async ({ method }: { method: string; signal?: AbortSignal }) => {
-    if (method === "tts.status") {
-      return { enabled: true, provider: "openai" };
-    }
-    if (method === "tts.convert") {
-      return {
-        audioPath: "/tmp/gateway-tts.mp3",
-        provider: "openai",
-        outputFormat: "mp3",
-        voiceCompatible: false,
-      };
-    }
-    if (method === "agent") {
-      return {
-        result: {
-          payloads: [{ text: "gateway reply" }],
-          meta: { agentMeta: { provider: "anthropic", model: "claude-sonnet-4-6" } },
-        },
-      };
-    }
-    return {};
-  }),
+  callGateway: vi.fn(
+    async ({
+      method,
+      onHelloOk,
+    }: {
+      method: string;
+      signal?: AbortSignal;
+      onHelloOk?: (hello: { features?: { capabilities?: string[] } }) => void;
+    }) => {
+      if (method === "tts.status") {
+        return { enabled: true, provider: "openai" };
+      }
+      if (method === "tts.convert") {
+        return {
+          audioPath: "/tmp/gateway-tts.mp3",
+          provider: "openai",
+          outputFormat: "mp3",
+          voiceCompatible: false,
+        };
+      }
+      if (method === "agent") {
+        onHelloOk?.({ features: { capabilities: gatewayHello.capabilities } });
+        return {
+          result: {
+            payloads: [{ text: "gateway reply" }],
+            meta: { agentMeta: { provider: "anthropic", model: "claude-sonnet-4-6" } },
+          },
+        };
+      }
+      return {};
+    },
+  ),
   describeImageFile: vi.fn<typeof import("../media-understanding/runtime.js").describeImageFile>(
     async () => ({
       text: "friendly lobster",
@@ -291,10 +304,16 @@ vi.mock("../commands/models/list.status-command.js", () => ({
   modelsStatusCommand: mocks.modelsStatusCommand,
 }));
 
-vi.mock("../gateway/call.js", () => ({
+vi.mock("../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/call.js")>()),
   callGateway: mocks.callGateway,
   randomIdempotencyKey: () => "run-1",
 }));
+
+vi.mock("./local-state-owner.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./local-state-owner.js")>();
+  return { ...actual, runWithLocalStateOwner: vi.fn(actual.runWithLocalStateOwner) };
+});
 
 // mock-isolation: Media CLI cases use fixture results without provider uploads or credential lookup.
 vi.mock("../media-understanding/runtime.js", () => ({
@@ -424,6 +443,7 @@ describe("capability cli", () => {
 
   beforeEach(() => {
     vi.stubEnv("OPENAI_API_KEY", "");
+    gatewayHello.capabilities = ["model-override-case-resolution-v1"];
     const { runtime, ...functions } = mocks;
     for (const mock of Object.values(runtime)) {
       mock.mockClear();
@@ -868,13 +888,14 @@ describe("capability cli", () => {
     "authorizes Gateway model overrides and preserves profile refs (profile: %s)",
     async (profile) => {
       const model = profile ? "Anthropic/CLAUDE-OPUS-4-7@work" : "Anthropic/CLAUDE-HAIKU-4-5";
-      const catalogId = profile ? "claude-opus-4-7" : "claude-haiku-4-5";
-      const provider = profile ? "Anthropic" : "anthropic";
-      const forwardedModel = profile ? "CLAUDE-OPUS-4-7@work" : "claude-haiku-4-5";
+      const provider = "Anthropic";
+      const forwardedModel = profile ? "CLAUDE-OPUS-4-7@work" : "CLAUDE-HAIKU-4-5";
       const thinking = !profile;
-      mocks.loadModelCatalog.mockResolvedValueOnce([
-        { id: catalogId, provider: "anthropic", name: catalogId },
-      ]);
+      if (!profile) {
+        mocks.loadModelCatalog.mockResolvedValueOnce([
+          { id: "claude-haiku-4-5", provider: "anthropic", name: "claude-haiku-4-5" },
+        ]);
+      }
       await runModelProbe(
         "--gateway",
         "--model",
@@ -883,9 +904,6 @@ describe("capability cli", () => {
       );
       if (thinking) {
         expect(firstGatewayCall()?.params?.thinking).toBe("high");
-        expect(mocks.loadModelCatalog).toHaveBeenCalledWith(
-          expect.objectContaining({ readOnly: true }),
-        );
       }
       expect(firstGatewayCall()).toMatchObject({
         clientName: "gateway-client",
@@ -894,6 +912,148 @@ describe("capability cli", () => {
         scopes: ["operator.admin"],
         params: { provider, model: forwardedModel, modelRun: true, promptMode: "none" },
       });
+    },
+  );
+
+  it.each<{
+    agent?: string;
+    remote?: boolean;
+    ownerRoute?: boolean;
+    legacyPeer?: boolean;
+    model?: string;
+    forwardedProvider?: string;
+    forwardedModel?: string;
+    error?: string;
+    runtimeError?: string;
+  }>([
+    {
+      agent: "work",
+      remote: true,
+      model: "custom/DEMO",
+      forwardedProvider: "custom",
+      forwardedModel: "DEMO",
+    },
+    { remote: true },
+    {
+      agent: "main",
+      remote: true,
+      model: "custom/DEMO",
+      forwardedProvider: "custom",
+      forwardedModel: "DEMO",
+    },
+    {
+      agent: "main",
+      remote: true,
+      legacyPeer: true,
+      model: "custom/DEMO",
+      forwardedProvider: "custom",
+      forwardedModel: "demo",
+    },
+    {
+      agent: "work",
+      remote: true,
+      legacyPeer: true,
+      model: "custom/DEMO",
+      forwardedProvider: "custom",
+      forwardedModel: "DEMO",
+    },
+    {
+      agent: "main",
+      ownerRoute: true,
+      legacyPeer: true,
+      model: "custom/DEMO",
+      forwardedProvider: "custom",
+      forwardedModel: "demo",
+    },
+    { agent: "work", remote: false, error: "exit 1", runtimeError: 'Unknown agent id "work"' },
+    {
+      agent: "work",
+      ownerRoute: true,
+      error: "exit 1",
+      runtimeError: 'Unknown agent id "work"',
+    },
+    { agent: "   ", remote: true, error: "--agent must not be blank" },
+    { agent: "main!?", remote: true, error: "Invalid --agent id" },
+  ])(
+    "routes model run --agent $agent to the owning Gateway (remote: $remote, owner route: $ownerRoute, legacy peer: $legacyPeer)",
+    async ({
+      agent,
+      remote,
+      ownerRoute,
+      legacyPeer,
+      model,
+      forwardedProvider,
+      forwardedModel,
+      error,
+      runtimeError,
+    }) => {
+      gatewayHello.capabilities = legacyPeer ? [] : ["model-override-case-resolution-v1"];
+      mocks.loadConfig.mockReturnValue(
+        remote
+          ? {
+              agents: { entries: { main: {} } },
+              gateway: {
+                mode: "remote",
+                remote: { url: "ws://gateway.test", token: "fixture-token" },
+              },
+            }
+          : { agents: { entries: { main: {} } } },
+      );
+      if (model !== undefined) {
+        mocks.loadModelCatalog.mockResolvedValueOnce([
+          { id: "demo", provider: "custom", name: "demo" },
+        ]);
+      }
+      const ownerRequests: Array<{ method: string; params: Record<string, unknown> }> = [];
+      if (ownerRoute) {
+        vi.stubEnv("OPENCLAW_GATEWAY_URL", "ws://elsewhere.test");
+        const { runWithLocalStateOwner } = await import("./local-state-owner.js");
+        vi.mocked(runWithLocalStateOwner).mockImplementationOnce(async (params) => {
+          if (typeof params.onForeignOwner !== "function") {
+            throw new Error("expected an onForeignOwner callback");
+          }
+          return params.onForeignOwner({
+            env: process.env,
+            signal: new AbortController().signal,
+            assertCurrent: () => {},
+            requestOwner: async (method, input, options) => {
+              options?.onHelloOk?.({ features: { capabilities: gatewayHello.capabilities } });
+              ownerRequests.push({ method, params: input });
+              if (error) {
+                throw new Error(`Unexpected owner request: ${method}`);
+              }
+              return { result: { payloads: [{ text: "gateway reply" }] } };
+            },
+          });
+        });
+      }
+      const args = ["model", "run", "--prompt", "hello", "--json"];
+      if (!ownerRoute) {
+        args.push("--gateway");
+      }
+      if (agent !== undefined) {
+        args.push("--agent", agent);
+      }
+      if (model !== undefined) {
+        args.push("--model", model);
+      }
+      const run = runCapability(...args);
+      if (error) {
+        await expect(run).rejects.toThrow(error);
+        if (runtimeError) {
+          expectRuntimeErrorContains(runtimeError);
+        }
+        expect(mocks.callGateway).not.toHaveBeenCalled();
+        expect(ownerRequests).toHaveLength(0);
+        return;
+      }
+      await run;
+      const dispatched = ownerRoute ? ownerRequests[0]?.params : firstGatewayCall()?.params;
+      expect(dispatched?.agentId).toBe(agent ?? "main");
+      if (forwardedModel !== undefined) {
+        expect(dispatched?.provider).toBe(forwardedProvider);
+        expect(dispatched?.model).toBe(forwardedModel);
+      }
     },
   );
 

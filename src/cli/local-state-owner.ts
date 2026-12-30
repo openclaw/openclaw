@@ -6,6 +6,7 @@ import {
   GATEWAY_CLIENT_NAMES,
   type GatewayClientCap,
 } from "../../packages/gateway-protocol/src/client-info.js";
+import type { HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -52,7 +53,7 @@ type LocalMutationScope = {
 export type OwnerRequest = <R>(
   method: string,
   params: Record<string, unknown>,
-  options?: { expectFinal?: boolean; signal?: AbortSignal },
+  options?: { expectFinal?: boolean; signal?: AbortSignal; onHelloOk?: (hello: HelloOk) => void },
 ) => Promise<R>;
 
 class LocalStateOwnerError extends Error {
@@ -260,6 +261,7 @@ export async function runWithLocalStateOwner<T>(params: {
             ],
             timeoutMs,
             expectFinal: requestOptions?.expectFinal ?? (primary ? params.expectFinal : undefined),
+            onHelloOk: requestOptions?.onHelloOk,
             caps:
               (primary ? params.clientCaps : undefined) ??
               (params.method === "infer model run" && gatewayMethod === "agent"

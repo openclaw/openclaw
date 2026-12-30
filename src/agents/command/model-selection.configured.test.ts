@@ -37,6 +37,10 @@ import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js"
 import * as sessionPersistence from "./attempt-execution.shared.js";
 import { resolveEmbeddedModelSelection } from "./model-selection.js";
 
+const publishedModelCatalog = vi.hoisted(() => ({
+  entries: [] as Array<{ provider: string; id: string }>,
+}));
+
 vi.mock("../model-catalog.js", { spy: true });
 vi.mock("../model-catalog.runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../model-catalog.runtime.js")>();
@@ -45,6 +49,13 @@ vi.mock("../model-catalog.runtime.js", async (importOriginal) => {
     loadProviderScopedThinkingCatalog: vi.fn().mockResolvedValue([]),
   };
 });
+vi.mock("../prepared-model-catalog.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../prepared-model-catalog.js")>()),
+  getPublishedPreparedModelCatalogOwnerSnapshot: vi.fn(() => ({
+    modelCatalog: { entries: publishedModelCatalog.entries },
+    readFullModelCatalog: () => ({ entries: publishedModelCatalog.entries }),
+  })),
+}));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const sessionKey = "agent:main:subagent:configured-selection";
@@ -93,6 +104,7 @@ function expectedRoute(model: string, provider = "custom") {
 }
 
 beforeEach(() => {
+  publishedModelCatalog.entries = [];
   vi.spyOn(harnessRuntime, "ensureSelectedAgentHarnessPlugin").mockResolvedValue(undefined);
   vi.spyOn(sessionPersistence, "persistAgentSession").mockImplementation(async (params) => {
     const saved = structuredClone(params.entry);
@@ -508,6 +520,58 @@ describe("command selection with configured model facts", () => {
       allowModelOverride: true,
     };
     expect(await fixture.select({ opts })).toMatchObject({ provider: "custom", model: "manual" });
+
+    fixture.defaults.modelPolicy = { allow: ["custom/manual"] };
+    fixture.inventory.mockReturnValue(customCatalog("base", "child"));
+    expect(
+      await fixture.select({
+        opts: { ...fixture.opts, model: "custom/MANUAL", allowModelOverride: true },
+      }),
+    ).toMatchObject({ provider: "custom", model: "manual" });
+
+    const discoveredOperator = createTestOperatorAuthority({
+      profileId: "owner",
+      scopes: ["operator.write"],
+    });
+    fixture.defaults.modelPolicy = { allow: ["custom/Qwen/Qwen3-32B"] };
+    fixture.inventory.mockReturnValue(customCatalog("base", "child"));
+    publishedModelCatalog.entries = [catalogEntry("custom", "Qwen/Qwen3-32B")];
+    expect(
+      await fixture.select({
+        opts: {
+          ...fixture.opts,
+          operatorAuthority: discoveredOperator,
+          model: "custom/qwen/qwen3-32b",
+          allowModelOverride: true,
+        },
+      }),
+    ).toMatchObject({ provider: "custom", model: "Qwen/Qwen3-32B" });
+
+    fixture.inventory.mockReturnValue(customCatalog("base", "child", "qwen/qwen3-32b"));
+    expect(
+      await fixture.select({
+        opts: {
+          ...fixture.opts,
+          operatorAuthority: discoveredOperator,
+          model: "custom/Qwen/Qwen3-32B",
+          allowModelOverride: true,
+        },
+      }),
+    ).toMatchObject({ provider: "custom", model: "Qwen/Qwen3-32B" });
+
+    fixture.defaults.modelPolicy = { allow: ["custom/team-model"] };
+    fixture.inventory.mockReturnValue(customCatalog("base", "child"));
+    publishedModelCatalog.entries = [catalogEntry("custom", "Team-Model")];
+    expect(
+      await fixture.select({
+        opts: {
+          ...fixture.opts,
+          operatorAuthority: discoveredOperator,
+          model: "custom/team-model",
+          allowModelOverride: true,
+        },
+      }),
+    ).toMatchObject({ provider: "custom", model: "team-model" });
 
     fixture.defaults.modelPolicy = { allow: ["custom/base"] };
     await expect(fixture.select({ opts })).rejects.toThrow(

@@ -53,7 +53,7 @@ import { DEFAULT_PROVIDER } from "../defaults.js";
 import { assertModelSupportsChat } from "../failover/error.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
-import { findModelInCatalog } from "../model-catalog-lookup.js";
+import { findModelInCatalog, findSelectedCatalogEntry } from "../model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
 import { prepareProvisionalModelProfile } from "../model-profile-selection.js";
 import { splitTrailingAuthProfile } from "../model-ref-profile.js";
@@ -70,6 +70,7 @@ import {
 } from "../model-thinking-default.js";
 import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
 import { resolveOperatorModelDefault } from "../operator-model-policy.js";
+import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../prepared-model-catalog.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../session-runtime-compat.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
@@ -85,6 +86,21 @@ import {
 } from "./model-ref.js";
 import { prepareCommandModelCatalog } from "./model-selection-catalog.js";
 import type { AgentCommandOpts, AgentRunContext } from "./types.js";
+
+function readPublishedModelCatalogEntries(params: {
+  config: OpenClawConfig;
+  agentId: string;
+}): readonly ModelCatalogEntry[] | undefined {
+  try {
+    const owner = getPublishedPreparedModelCatalogOwnerSnapshot({
+      config: params.config,
+      agentId: params.agentId,
+    });
+    return (owner?.readFullModelCatalog?.() ?? owner?.modelCatalog)?.entries;
+  } catch {
+    return undefined;
+  }
+}
 
 export async function resolveEmbeddedModelSelection(params: {
   cfg: OpenClawConfig;
@@ -409,6 +425,38 @@ export async function resolveEmbeddedModelSelection(params: {
           : null;
     if (!explicitRef) {
       throw new Error("Invalid model override.");
+    }
+    const exactRefAllowed =
+      (operatorAuthority?.modelPolicy?.allows(explicitRef) ?? true) &&
+      visibilityPolicy.allows(explicitRef);
+    if (!exactRefAllowed) {
+      const publishedCatalog = readPublishedModelCatalogEntries({
+        config: params.cfg,
+        agentId: params.sessionAgentId,
+      });
+      const overrideCatalog = publishedCatalog
+        ? dedupeModelCatalogEntries([...publishedCatalog, ...visibilityPolicy.catalog])
+        : visibilityPolicy.catalog;
+      const exactCatalogEntry = findSelectedCatalogEntry({
+        catalog: overrideCatalog,
+        provider: explicitRef.provider,
+        model: explicitRef.model,
+      });
+      if (!exactCatalogEntry) {
+        const catalogMatch = findModelInCatalog(
+          overrideCatalog,
+          explicitRef.provider,
+          explicitRef.model,
+        );
+        if (
+          catalogMatch &&
+          catalogMatch.provider.toLowerCase() === explicitRef.provider.toLowerCase() &&
+          catalogMatch.id.toLowerCase() === explicitRef.model.toLowerCase()
+        ) {
+          explicitRef.provider = catalogMatch.provider;
+          explicitRef.model = catalogMatch.id;
+        }
+      }
     }
     assertOperatorModelAllowed(operatorAuthority, explicitRef);
     if (!visibilityPolicy.allows(explicitRef)) {
