@@ -5,6 +5,8 @@ import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
+import { prepareThinkingProfileFixture } from "../agents/model-profile-thinking.test-support.js";
+import { prepareThinkingPolicy } from "../auto-reply/thinking.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { captureEnv } from "../test-utils/env.js";
 import { createPluginCache, retirePluginCache, withPluginCache } from "./plugin-cache.js";
@@ -179,6 +181,55 @@ describe("provider public artifacts", () => {
         ?.resolveThinkingProfile?.({ provider: "openai", modelId: "gpt-5.5" })
         ?.levels.map((level) => level.id),
     ).toContain("xhigh");
+  });
+
+  it("applies a prepared default through the cold OpenAI catalog", () => {
+    const provider = "openai";
+    const modelId = "configured-openai-alias";
+    const catalog: ModelCatalogSnapshot = {
+      entries: [
+        {
+          provider,
+          id: modelId,
+          name: "Configured OpenAI alias",
+          api: "openai-responses",
+          reasoning: true,
+          compat: { supportedReasoningEfforts: ["low", "medium", "high"] },
+        },
+      ],
+      routeVariants: [],
+    };
+    const registry = createEmptyPluginRegistry();
+    withPluginRuntimeRegistryScope(registry, () => {
+      prepareModelCatalogThinkingPolicies({
+        catalog,
+        metadataSnapshot: createPluginMetadataSnapshotFixture(),
+        pluginRegistry: registry,
+      });
+      const policy = prepareThinkingPolicy({
+        provider,
+        model: modelId,
+        catalog: catalog.entries,
+        agentRuntime: "openclaw",
+        preparedModelProfile: prepareThinkingProfileFixture({
+          provider,
+          modelId,
+          wireModelId: modelId,
+          level: "high",
+        }),
+      });
+      expect(policy.select("low")).toEqual({
+        requestedLevel: "low",
+        level: "low",
+        supported: true,
+      });
+      expect(policy.select()).toEqual({
+        requestedLevel: "high",
+        level: "high",
+        supported: true,
+        requestedProfileDefault: true,
+      });
+    });
   });
 
   it("loads Kimi Code K3 thinking policy before runtime registration", () => {

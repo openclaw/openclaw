@@ -842,46 +842,51 @@ describe("buildOpenAIProvider", () => {
     expect(unknownModelHint).toContain("OpenAI API-key auth cannot use this model");
   });
 
-  it.each([
-    { runtime: "openclaw", level: "low", expected: "low" },
-    { runtime: "openclaw", level: "high", expected: "high" },
-    { runtime: "openclaw", level: "high", thinkingLevelMap: { high: null } },
-    { runtime: "openclaw", level: "xhigh" },
-    { runtime: "openclaw" },
-    { runtime: "auto", level: "high" },
-    { runtime: "codex", level: "high" },
-  ] as const)(
-    "selects the prepared default only when offered on the $runtime runtime (level $level, map $thinkingLevelMap)",
-    (test) => {
-      const profile = buildOpenAIProvider().resolveThinkingProfile?.({
-        provider: "openai",
-        modelId: "configured-alias",
-        agentRuntime: test.runtime,
-        api: "openai-responses",
-        compat: { supportedReasoningEfforts: ["low", "medium", "high"] },
-        modelProfileDefaultThinkingLevel: "level" in test ? test.level : undefined,
-        thinkingLevelMap: "thinkingLevelMap" in test ? test.thinkingLevelMap : undefined,
-      });
-      expect(profile).toEqual({
-        levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
-        defaultLevel: "medium",
-        ...("expected" in test ? { requestedDefaultLevel: test.expected } : {}),
-      });
-    },
-  );
+  describe.each([
+    { route: "runtime hook", getResolver: () => buildOpenAIProvider().resolveThinkingProfile },
+    { route: "public policy", getResolver: () => resolveThinkingProfile },
+  ])("$route profile defaults", ({ getResolver }) => {
+    it.each([
+      { runtime: "openclaw", level: "low", expected: "low" },
+      { runtime: "openclaw", level: "high", expected: "high" },
+      { runtime: "openclaw", level: "high", thinkingLevelMap: { high: null } },
+      { runtime: "openclaw", level: "xhigh" },
+      { runtime: "openclaw" },
+      { runtime: "auto", level: "high" },
+      { runtime: "codex", level: "high" },
+    ] as const)(
+      "selects the prepared default only when offered on the $runtime runtime (level $level, map $thinkingLevelMap)",
+      (test) => {
+        const profile = getResolver()?.({
+          provider: "openai",
+          modelId: "configured-alias",
+          agentRuntime: test.runtime,
+          api: "openai-responses",
+          compat: { supportedReasoningEfforts: ["low", "medium", "high"] },
+          modelProfileDefaultThinkingLevel: "level" in test ? test.level : undefined,
+          thinkingLevelMap: "thinkingLevelMap" in test ? test.thinkingLevelMap : undefined,
+        });
+        expect(profile).toEqual({
+          levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+          defaultLevel: "medium",
+          ...("expected" in test ? { requestedDefaultLevel: test.expected } : {}),
+        });
+      },
+    );
 
-  it("forwards a supported embedded default on the legacy ladder", () => {
-    expect(
-      buildOpenAIProvider().resolveThinkingProfile?.({
-        provider: "openai",
-        modelId: "configured-alias",
-        agentRuntime: "openclaw",
-        api: "openai-responses",
-        modelProfileDefaultThinkingLevel: "high",
-      }),
-    ).toEqual({
-      levels: [{ id: "off" }, { id: "minimal" }, { id: "low" }, { id: "medium" }, { id: "high" }],
-      requestedDefaultLevel: "high",
+    it("forwards a supported embedded default on the legacy ladder", () => {
+      expect(
+        getResolver()?.({
+          provider: "openai",
+          modelId: "configured-alias",
+          agentRuntime: "openclaw",
+          api: "openai-responses",
+          modelProfileDefaultThinkingLevel: "high",
+        }),
+      ).toEqual({
+        levels: [{ id: "off" }, { id: "minimal" }, { id: "low" }, { id: "medium" }, { id: "high" }],
+        requestedDefaultLevel: "high",
+      });
     });
   });
 
