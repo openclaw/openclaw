@@ -686,7 +686,7 @@ describe("memory-core doctor dreaming migration", () => {
       expect(result.warnings[0]).toContain("memory.search.extraPaths");
       expect(result.warnings[0]).toContain("regular files and directories");
       expect(result.warnings[0]).toContain("FsSafeError: path alias escape blocked");
-      expect(result).not.toHaveProperty("warningDisposition");
+      expect(result.warningDisposition).toBe("recoverable");
       await expect(detectEvents()).resolves.toEqual({
         preview: result.warnings.map((warning) => `- ${warning}`),
       });

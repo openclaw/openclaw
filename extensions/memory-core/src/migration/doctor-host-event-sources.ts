@@ -19,6 +19,7 @@ export type LegacyMemoryHostEventSource =
     }
   | {
       kind: "rejected";
+      linked: boolean;
       workspaceDir: string;
       filePath: string;
       reason: string;
@@ -146,6 +147,7 @@ export async function collectLegacyMemoryHostEventSources(
       seenWorkspaces.add(canonicalWorkspaceDir);
       sources.push({
         kind: "rejected",
+        linked: code === "path-alias" || code === "symlink",
         workspaceDir: canonicalWorkspaceDir,
         filePath,
         reason: `Skipped unsafe Memory Core host event source ${filePath}: ${String(error)}. Check permissions and use regular files and directories inside the workspace, then rerun openclaw doctor --fix. For shared notes, use resolved paths in memory.search.extraPaths; this does not migrate legacy events.`,
