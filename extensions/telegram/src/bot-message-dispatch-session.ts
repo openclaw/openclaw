@@ -80,11 +80,15 @@ function resolveTelegramMirroredTranscriptText(
 
 export function createTelegramTranscriptMirror(turn: Turn, sequenceOwner: Turn = turn) {
   const sessionKey = turn.context.ctxPayload.SessionKey;
-  if (!sessionKey) {
+  const expectedThread = turn.transcriptThread;
+  if (!sessionKey || expectedThread === null) {
     return undefined;
   }
+  const prefix = expectedThread
+    ? `telegram-topic-final:${expectedThread.accountId}:${expectedThread.threadOwnerId ?? "telegram"}:${expectedThread.threadId}`
+    : "telegram-final";
   return async (payload: TelegramTranscriptMirrorPayload) => {
-    const idempotencyKey = `telegram-final:${sessionKey}:${turn.transcriptMirrorTurnId}:${sequenceOwner.transcriptMirrorSequence++}`;
+    const idempotencyKey = `${prefix}:${sessionKey}:${turn.transcriptMirrorTurnId}:${sequenceOwner.transcriptMirrorSequence++}`;
     const text = resolveTelegramMirroredTranscriptText(payload);
     if (!text) {
       return;
@@ -98,6 +102,7 @@ export function createTelegramTranscriptMirror(turn: Turn, sequenceOwner: Turn =
     const appended = await appendAssistantMirrorMessageByIdentity({
       agentId,
       config: turn.cfg,
+      ...(expectedThread ? { expectedThread } : {}),
       idempotencyKey,
       ...(turn.transcriptMirrorRunId ? { sourceRunId: turn.transcriptMirrorRunId } : {}),
       deliveryMirror: { kind: "channel-final", sourceMessageId: idempotencyKey },
@@ -116,6 +121,7 @@ export function createCurrentTurnTranscriptFinalResolver(params: {
   agentId: string;
   dispatchStartedAt: number;
   loadFreshSessionEntry: FreshTelegramSessionEntryLoader;
+  expectedThread?: NonNullable<Turn["transcriptThread"]>;
   sessionKey?: string;
 }): () => Promise<CurrentTurnTranscriptFinal | undefined> {
   return async () => {
@@ -132,6 +138,7 @@ export function createCurrentTurnTranscriptFinalResolver(params: {
       }
       const latest = await readLatestAssistantTextByIdentity({
         agentId: params.agentId,
+        ...(params.expectedThread ? { expectedThread: params.expectedThread } : {}),
         sessionId: entry.sessionId,
         sessionKey: params.sessionKey,
         storePath,

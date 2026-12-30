@@ -67,6 +67,7 @@ import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-sur
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
+import { chatRef, type ChatRef } from "./chat-ref.js";
 import {
   commitConfirmedVisibleMessage,
   pluginActionHistoryHandled,
@@ -100,6 +101,7 @@ describe("confirmed visible message ownership", () => {
     const storePath = path.join(dir, "agents", "main", "sessions", "sessions.json");
     return {
       storePath,
+      stateDir: dir,
       params: {
         config: { session: { store: storePath } },
         channel: "telegram" as const,
@@ -394,6 +396,7 @@ describe("confirmed visible message ownership", () => {
     target: { channel: string; to: string; threadId?: number },
     id: string,
     owners: { threadOwnerId?: string | null; deliveryThreadOwnerId?: string | null } = {},
+    sessionGeneration?: ChatRef,
   ) {
     const payloads = [{ text: id }];
     const warnings: string[] = [];
@@ -407,6 +410,7 @@ describe("confirmed visible message ownership", () => {
           attemptCount: 1,
           retryCount: 0,
           session: { agentId: "main", key: "agent:main:background-job" },
+          sessionGeneration,
           preparedBatch: {
             ...createUnmodifiedPreparedOutboundBatch(payloads),
             channelNormalized: true,
@@ -543,6 +547,57 @@ describe("confirmed visible message ownership", () => {
       await expectHistory(session, "General");
     });
   });
+
+  it.each([false, true])(
+    "requires explicit public ownership for a recovered forum receipt (pinned=%s)",
+    async (pinned) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const { params, storePath, stateDir } = setup();
+        const session = { sessionKey: route.sessionKey, storePath, agentId: "main" };
+        const generation = pinned ? chatRef(session) : undefined;
+        const target = { channel: params.channel, to: route.to, threadId: 42 };
+        // Before endpoint scoping, both public and private Bot API servers
+        // wrote the same forum reference without recording an owner.
+        expect(await commitConfirmedVisibleMessage(params)).toMatchObject({ ok: true });
+        await closeOpenClawAgentDatabasesAsync(stateDir);
+        expect(
+          await recoverText(params.config, target, "unknown", { threadOwnerId: null }, generation),
+        ).toEqual([expect.stringContaining("thread owner")]);
+        const selected = { ...route, threadOwnerId: null };
+        expect(
+          await commitConfirmedVisibleMessage({
+            ...params,
+            route: selected,
+            expectedThreadOwnerId: null,
+            deliveryId: "late-public-receipt",
+          }),
+        ).toMatchObject({ ok: true, skipped: true });
+        await expectHistory(session, params.payload.text);
+        await bindOutboundSessionEntry({
+          cfg: params.config,
+          channel: params.channel,
+          route: selected,
+        });
+        expect(
+          await commitConfirmedVisibleMessage({
+            ...params,
+            route: selected,
+            expectedThreadOwnerId: null,
+            deliveryId: "confirmed-public",
+            payload: { text: "confirmed" },
+          }),
+        ).toMatchObject({ ok: true });
+        await closeOpenClawAgentDatabasesAsync(stateDir);
+        expect(
+          await recoverText(params.config, target, "public", { threadOwnerId: null }, generation),
+        ).toEqual([]);
+        expect(
+          await recoverText(params.config, target, "public", { threadOwnerId: null }, generation),
+        ).toEqual([]);
+        await expectHistory(session, params.payload.text, "confirmed", "public");
+      });
+    },
+  );
 
   it.each([
     ["endpoint", "threadOwnerId"],

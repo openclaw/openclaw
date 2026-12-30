@@ -30,8 +30,13 @@ export function resolveTranscriptAppendRefusal(
   entry: InternalSessionEntry | undefined,
   resolved: ResolvedTranscriptScope,
   scope: SessionTranscriptWriteScope,
+  primaryConversationRef?: string | null,
 ): TranscriptAppendRefusal | undefined {
-  if (transcriptWriteScopeIsCurrent(entry, resolved.sessionId, scope)) {
+  if (
+    transcriptWriteScopeIsCurrent(entry, resolved.sessionId, scope) &&
+    (scope.expectedPrimaryConversationRef === undefined ||
+      scope.expectedPrimaryConversationRef === primaryConversationRef)
+  ) {
     return undefined;
   }
   const identity = {
@@ -62,14 +67,25 @@ export function assertLockedTranscriptWriteAllowed(
   };
   assertOwnedTranscriptWriteCommit(fencedScope);
   if (
+    fencedScope.expectedPrimaryConversationRef === undefined &&
     fencedScope.expectedLifecycleRevision === undefined &&
     fencedScope.expectedWriterRunId === undefined &&
     fencedScope.expectedOwner === undefined
   ) {
     return undefined;
   }
-  const fresh = readSessionEntryRow(database, resolved.sessionKey);
-  const refusal = resolveTranscriptAppendRefusal(fresh?.entry, resolved, fencedScope);
+  const fresh = readSessionEntryRow(
+    database,
+    resolved.sessionKey,
+    "full",
+    fencedScope.expectedPrimaryConversationRef === undefined ? undefined : true,
+  );
+  const refusal = resolveTranscriptAppendRefusal(
+    fresh?.entry,
+    resolved,
+    fencedScope,
+    fresh?.row.window?.primary_conversation_id,
+  );
   if (refusal) {
     throw new SessionTranscriptWriterClaimReboundError(refusal);
   }

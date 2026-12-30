@@ -51,7 +51,8 @@ afterEach(async () => {
 });
 
 const { presentation, transport, observe } = telegramApprovalNativeRuntime;
-const base = { cfg: {}, accountId: "default", context: { token: "tg-token" } };
+const botToken = "123456:approval-fixture";
+const base = { cfg: {}, accountId: "default", context: { token: botToken } };
 function execRequest(id: string) {
   return { id, request: { command: "echo hi" }, createdAtMs: 0, expiresAtMs: 60_000 };
 }
@@ -142,6 +143,7 @@ async function deliverSystemCard(request: SystemAgentApprovalRequest, to: string
   }));
   const entry = await deliver({
     ...base,
+    cfg: { channels: { telegram: { botToken } } },
     request,
     approvalKind: "system-agent",
     plannedTarget: { surface: "origin", reason: "preferred", target: { to } },
@@ -335,7 +337,7 @@ it("updates the pending message and removes actions for terminal events", async 
   await transport.updateEntry?.({
     cfg: {} as never,
     accountId: "default",
-    context: { token: "tg-token" },
+    context: { token: botToken },
     entry: { chatId: "9", messageId: "m1" },
     request: execRequest("approval-1"),
     approvalKind: "exec",
@@ -345,7 +347,7 @@ it("updates the pending message and removes actions for terminal events", async 
 
   expect(editMessage).toHaveBeenCalledWith("9", "m1", "Canonical result: &lt;Denied&gt;", {
     cfg: {},
-    token: "tg-token",
+    token: botToken,
     accountId: "default",
     textMode: "html",
     buttons: [],
@@ -372,7 +374,7 @@ it("sends one terminal origin result and releases its dedupe entry after finaliz
     "✅ OpenClaw change approved. Applying: restart the Gateway",
     {
       cfg: {},
-      token: "tg-token",
+      token: botToken,
       accountId: "default",
       textMode: "html",
       messageThreadId: 42,
@@ -449,7 +451,7 @@ it.each([
       await transport.updateEntry?.({ ...terminalEntry(request, "Change denied"), entry });
       expect(editMessage).toHaveBeenCalledWith(entry.chatId, "m1", "Change denied", {
         cfg: {},
-        token: "tg-token",
+        token: botToken,
         accountId: "default",
         textMode: "html",
         buttons: [],
@@ -458,7 +460,7 @@ it.each([
       if (notice) {
         expect(sendMessage).toHaveBeenCalledWith(notice[0], "Change denied", {
           cfg: {},
-          token: "tg-token",
+          token: botToken,
           accountId: "default",
           textMode: "html",
           ...notice[1],
@@ -517,7 +519,7 @@ it.each([
       cfg: {
         channels: {
           telegram: {
-            botToken: "tg-token",
+            botToken,
             execApprovals: { enabled: true, approvers: ["1234"], target: "dm" },
           },
         },
@@ -539,7 +541,7 @@ it.each([
       expect(sendMessage).toHaveBeenCalledWith(
         "telegram:1234:topic:42",
         expect.any(String),
-        expect.any(Object),
+        expect.objectContaining({ expectedApiEndpointId: "telegram", expectedBotUserId: 123456 }),
       );
       sendMessage.mockClear();
       if (decision === null) {
@@ -597,7 +599,7 @@ it.each([
       cfg: {
         channels: {
           telegram: {
-            botToken: "tg-token",
+            botToken,
             execApprovals: { enabled: true, approvers: [...approvers], target: "dm" },
           },
         },
@@ -619,7 +621,7 @@ it.each([
       expect(sendMessage).toHaveBeenCalledWith(
         "telegram:1234:topic:42",
         expect.any(String),
-        expect.any(Object),
+        expect.objectContaining({ expectedApiEndpointId: "telegram", expectedBotUserId: 123456 }),
       );
       expect(sendMessage).toHaveBeenCalledWith(
         "telegram:5678",
@@ -681,7 +683,7 @@ it("sends the origin result when the same-topic approver card edit fails", async
   expect(sendMessage).toHaveBeenCalledWith(
     "1234",
     "⚠️ OpenClaw change approved, but it was not applied.",
-    { cfg: {}, token: "tg-token", accountId: "default", textMode: "html", messageThreadId: 42 },
+    { cfg: {}, token: botToken, accountId: "default", textMode: "html", messageThreadId: 42 },
   );
 });
 
@@ -819,7 +821,7 @@ it.each([
   const storePath = path.join(state.stateDir, "agents", "main", "sessions", "sessions.json");
   const cfg: OpenClawConfig = {
     session: { store: storePath },
-    channels: { telegram: { botToken: "tg-token" } },
+    channels: { telegram: { botToken } },
   };
   const request = { ...execRequest("req-dm"), request: { command: "echo hi", sessionKey } };
   const view: PendingApprovalView = {

@@ -175,6 +175,9 @@ export function syncSessionActorMemoryConversations(
     firstSeenAt: previous?.role === role ? previous.firstSeenAt : now,
     lastSeenAt: now,
     ...route,
+    defaultThreadOwner:
+      prepared.defaultThreadOwner ??
+      (routeContext === undefined ? inherited?.defaultThreadOwner : undefined),
   });
 }
 
@@ -292,6 +295,12 @@ export function selectSessionActorMemoryConversations(
             lastSeenAt: link.lastSeenAt,
             ...(entry ? { sessionId: entry.sessionId, sessionKey, role: link.role } : {}),
             observedFromSession: true,
+            ...(associationIsCurrent &&
+            (query.deliveryAddress || query.primarySession) &&
+            link.defaultThreadOwner &&
+            !address.identity.metadata?.threadOwnerId
+              ? { threadOwnerId: null }
+              : {}),
             ...(link.routeContextObserved ? { routeContextObserved: true as const } : {}),
             ...(link.routeContext ? { routeContext: link.routeContext } : {}),
           },

@@ -1,14 +1,17 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
 import {
   appendTranscriptEvent,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { updateSessionLastRouteInScope } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
 import {
   resolveSqliteTranscriptReadScope,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
+import { withTranscriptWriteSequence } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
 import {
   historyLane,
   sessionStoreLane,
@@ -30,6 +33,7 @@ import {
 import {
   appendAssistantMirrorMessageByIdentity as appendMirror,
   appendSessionTranscriptMessageByIdentity,
+  readLatestAssistantTextByIdentity,
   readSessionTranscriptEvents,
   readVisibleSessionTranscriptMessageEntries,
   withSessionTranscriptWrite,
@@ -107,6 +111,57 @@ describe("channel-final transcript mirrors", () => {
         message: { openclawDeliveryMirror: { sourceAssistantMessageId } },
       })),
     );
+
+  const thread = {
+    channel: "testchat",
+    to: "room",
+    accountId: "work",
+    threadId: "82",
+    threadOwnerId: "first",
+  };
+
+  it("keeps final mirrors and recovery reads on the selected thread", async () => {
+    await updateSessionLastRouteInScope(scope, thread);
+    await answer("source");
+    const current = { ...delivery("first"), expectedThread: thread };
+    expect(await readLatestAssistantTextByIdentity(current)).toMatchObject({
+      text: "The train leaves at noon.",
+    });
+    for (const change of [
+      { threadOwnerId: "second" },
+      { threadOwnerId: null },
+      { accountId: "default" },
+      { threadId: "83" },
+      { to: "another-room" },
+    ]) {
+      const request = { ...delivery("stale"), expectedThread: { ...thread, ...change } };
+      expect(await appendMirror(request)).toMatchObject({ ok: false, code: "session-rebound" });
+      expect(await readLatestAssistantTextByIdentity(request)).toBeUndefined();
+    }
+    expect(await mirrorEntries()).toEqual([]);
+    expect(await appendMirror(current)).toMatchObject({ ok: true });
+    await expectReplay(current);
+    expect(await mirrorEntries()).toHaveLength(1);
+  });
+
+  it("refuses a locked mirror after the same session moves to another owner", async () => {
+    await updateSessionLastRouteInScope(scope, thread);
+    const selected = await resolveCurrentSessionPrimaryConversation(scope);
+    expect(selected?.threadOwnerId).toBe("first");
+    const original = { ...scope, expectedPrimaryConversationRef: selected?.conversationRef };
+    const moved = await updateSessionLastRouteInScope(scope, {
+      ...thread,
+      threadOwnerId: "second",
+    });
+    expect(moved?.sessionId).toBe(scope.sessionId);
+    const before = rows();
+    await expect(
+      withTranscriptWriteSequence(original, (locked) =>
+        locked.appendMessage({ message: { role: "assistant", content: "stale" } }),
+      ),
+    ).rejects.toMatchObject({ name: "SessionTranscriptWriterClaimReboundError" });
+    expect(rows()).toEqual(before);
+  });
 
   it("replays shipped SDK mirror bytes with media", async () => {
     const request = mediaDelivery("shipped-sdk-mirror");

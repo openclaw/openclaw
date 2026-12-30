@@ -149,6 +149,7 @@ export type SessionTranscriptWriteScope = Omit<SessionTranscriptAccessScope, "se
   sessionId?: string;
   expectedWriterRunId?: string;
   expectedLifecycleRevision?: string;
+  expectedPrimaryConversationRef?: string;
   expectedOwner?: Pick<SessionEntry, "lifecycleRevision" | "activeWriterRunId">;
 };
 

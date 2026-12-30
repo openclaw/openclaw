@@ -2,12 +2,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
-import { deliveryRoutesShareConversation } from "../channels/conversation-resolution.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import { isUnobservedDirectParticipant } from "../config/sessions/conversation-record-policy.js";
 import {
   resolveCurrentConversationByDelivery,
   resolveCurrentSessionPrimaryConversation,
+  resolveSessionThreadRef,
 } from "../config/sessions/conversation-registry.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -153,32 +153,23 @@ export async function commitConfirmedVisibleMessage(
   }
   let expectedPrimaryConversationRef: string | undefined;
   if (expectedOwner !== undefined) {
-    const current = existing?.sessionId
-      ? await resolveCurrentSessionPrimaryConversation({
-          agentId,
-          storePath,
-          sessionId: existing.sessionId,
-          sessionKey: destinationKey,
-        })
-      : undefined;
-    const to = (route?.to ?? params.to).trim();
     const threadId = route?.threadId ?? params.threadId;
-    if (
-      !current ||
-      current.channel !== params.channel ||
-      current.accountId !== normalizeAccountId(params.accountId) ||
-      current.threadId !== String(threadId) ||
-      (current.target !== to &&
-        deliveryRoutesShareConversation({
-          channel: params.channel,
-          left: { to: current.target, threadId: current.threadId },
-          right: { to, threadId, transport: true },
-        }) !== true) ||
-      (current.threadOwnerId ?? null) !== expectedOwner
-    ) {
+    if (!existing?.sessionId || threadId == null) {
       return skipped(ownerChanged);
     }
-    expectedPrimaryConversationRef = current.conversationRef;
+    expectedPrimaryConversationRef = await resolveSessionThreadRef(
+      { agentId, storePath, sessionId: existing.sessionId, sessionKey: destinationKey },
+      {
+        channel: params.channel,
+        accountId: params.accountId,
+        to: route?.to ?? params.to,
+        threadId,
+        threadOwnerId: expectedOwner,
+      },
+    );
+    if (!expectedPrimaryConversationRef) {
+      return skipped(ownerChanged);
+    }
   }
   const { commitBackgroundPayloadsToSession } = await import("./background-result-payloads.js");
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
@@ -252,7 +243,7 @@ async function resolveConfirmedDestination(input: {
         route.sessionKey === primary.sessionKey &&
         route.chatType === primary.kind &&
         (params.expectedThreadOwnerId === undefined ||
-          (primary.threadOwnerId ?? null) === params.expectedThreadOwnerId)
+          primary.threadOwnerId === params.expectedThreadOwnerId)
       ) {
         return { destination: route, route, bindOnlyIfMissing: "session" };
       }
@@ -267,7 +258,7 @@ async function resolveConfirmedDestination(input: {
       destination: {
         sessionKey: local.sessionKey,
         peer: { kind: local.kind, id: local.peerId },
-        threadOwnerId: local.threadOwnerId ?? null,
+        threadOwnerId: local.threadOwnerId,
       },
       route: params.route,
     };
@@ -338,7 +329,7 @@ async function resolvePinnedDestination(
     sessionId: entry.sessionId,
     sessionKey,
   });
-  return owner ? { sessionKey, threadOwnerId: owner.threadOwnerId ?? null } : { sessionKey };
+  return { sessionKey, threadOwnerId: owner?.threadOwnerId };
 }
 
 function deliveryAddressKey(
