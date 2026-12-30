@@ -473,6 +473,7 @@ extension OpenClawChatViewModel {
                         lastError: command.lastError)
                 }
             }
+            let replacementID = UUID().uuidString
             let result = await outbox.markCommandRetriedIfPresent(
                 id: commandID,
                 expectation: failure,
@@ -480,9 +481,19 @@ extension OpenClawChatViewModel {
                 deliverySessionKey: deliverySessionKey,
                 routingContract: routingContract,
                 expectedSessionSettings: expectedSessionSettings,
-                replacementID: UUID().uuidString)
+                replacementID: replacementID)
             if result == .updated {
                 if let scope = self.outboxBranchScope(for: session) { self.heldOutboxScopes[scope] = nil }
+                if let replacement = await outbox.loadCommands().first(where: { $0.id == replacementID }),
+                   self.isCurrentSession(session)
+                {
+                    self.clearOutboxState(forCommandID: commandID)
+                    self.readerHistoryDeletionRevision &+= 1
+                    self.replaceMessages(self.messages.filter { $0.id != messageID })
+                    self.presentOutboxCommands([replacement])
+                    self.flushOutboxIfNeeded()
+                    return
+                }
                 // Durable work is gateway-global. Flush even when the visible
                 // session changed while the SQLite update was suspended.
                 self.flushOutboxIfNeeded()
@@ -1039,29 +1050,31 @@ extension OpenClawChatViewModel {
     /// An absent key proves neither outcome.
     func confirmOutboxCommands(
         in messages: [OpenClawChatMessage],
-        cancelledRunIDs: Set<String> = [],
+        cancelledInputs: [String: ChatDroppedInput?] = [:],
         consumedEventIDs: [String: String] = [:])
     {
         self.observeCanonicalOutboxMessageKeys(in: messages)
         Task { [weak self] in
             await self?.confirmOutboxCommandsNow(
-                in: messages, cancelledRunIDs: cancelledRunIDs, consumedEventIDs: consumedEventIDs)
+                in: messages,
+                cancelledInputs: cancelledInputs,
+                consumedEventIDs: consumedEventIDs)
         }
     }
 
     func confirmOutboxCommandsNow(
         in messages: [OpenClawChatMessage],
-        cancelledRunIDs: Set<String> = [],
+        cancelledInputs: [String: ChatDroppedInput?] = [:],
         consumedEventIDs: [String: String] = [:]) async
     {
         self.observeCanonicalOutboxMessageKeys(in: messages)
         guard let outbox else { return }
         let confirmedKeys = Set(messages.compactMap { ChatPayloadDecoding.trimmedNonEmptyString($0.idempotencyKey) })
-        guard !confirmedKeys.isEmpty || !cancelledRunIDs.isEmpty || !consumedEventIDs.isEmpty else { return }
+        guard !confirmedKeys.isEmpty || !cancelledInputs.isEmpty || !consumedEventIDs.isEmpty else { return }
         let commands = await outbox.loadCommands().filter { command in
             // Command UUIDs are gateway-global. Match the durable identity,
             // not a presentation alias (`main` vs `agent:<id>:main`).
-            confirmedKeys.contains(Self.outboxUserIdempotencyKey(command.id)) || cancelledRunIDs.contains(command.id) ||
+            confirmedKeys.contains(Self.outboxUserIdempotencyKey(command.id)) || cancelledInputs[command.id] != nil ||
                 consumedEventIDs[command.id] != nil
         }
         for command in commands {
@@ -1080,6 +1093,8 @@ extension OpenClawChatViewModel {
                 }
                 // Taken, but nothing here shows it: the send settles and its bubble stays as the only copy.
             } else if !self.canonicalOutboxMessageKeys.contains(Self.outboxUserIdempotencyKey(command.id)) {
+                if case let dropped?? = cancelledInputs[command.id],
+                   await self.keepDroppedCommand(command, as: dropped, in: outbox) { continue }
                 _ = await outbox.confirmCancellation(id: command.id, attemptVersion: command.attemptVersion)
                 continue
             }
@@ -1088,6 +1103,27 @@ extension OpenClawChatViewModel {
                 self.clearOutboxState(forCommandID: command.id)
             }
         }
+    }
+
+    private func keepDroppedCommand(
+        _ command: OpenClawChatOutboxCommand,
+        as dropped: ChatDroppedInput,
+        in outbox: any OpenClawChatCommandOutbox) async -> Bool
+    {
+        if command.lastError != dropped.error {
+            let result = await outbox.markCommandDropped(
+                id: command.id, attemptVersion: command.attemptVersion, lastError: dropped.error)
+            guard result == .updated else { return false }
+        }
+        guard let shownID = self.outboxMessageIDsByCommandID[command.id],
+              self.outboxStatesByMessageID[shownID] != .failed(reason: dropped.error),
+              let kept = await outbox.loadCommands().first(where: { $0.id == command.id }),
+              let messageID = self.outboxMessageIDsByCommandID[command.id]
+        else { return true }
+        self.gatewayHeldInputRunIDs.remove(command.id)
+        self.outboxDispatchedCommandIDs.remove(command.id)
+        self.mapOutboxCommand(kept, to: messageID)
+        return true
     }
 
     /// A finished `/btw` question never reaches history, so its result is the only proof of delivery.
@@ -1647,12 +1683,9 @@ extension OpenClawChatViewModel {
                     sessionKey: command.deliverySessionKey, agentID: command.agentID, inputRunIDs: [command.id])
                 let rows = await Self.decodeMessages(history.messages ?? [])
                 let key = Self.outboxUserIdempotencyKey(command.id)
-                if history.cancelledInputRunIDs.contains(command.id) || rows
-                    .contains(where: { $0.idempotencyKey == key })
-                {
-                    await self.confirmOutboxCommandsNow(
-                        in: rows,
-                        cancelledRunIDs: history.cancelledInputRunIDs.intersection([command.id]))
+                let cancelled = history.cancelledInputs.filter { $0.key == command.id }
+                if !cancelled.isEmpty || rows.contains(where: { $0.idempotencyKey == key }) {
+                    await self.confirmOutboxCommandsNow(in: rows, cancelledInputs: cancelled)
                     return .continueFlush
                 }
                 if history.hasInputReceipt(for: command.id) {
