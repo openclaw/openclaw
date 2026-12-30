@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, onSettled, Show } from "solid-js";
-import beamArtwork from "../../../extensions/beam/assets/activity.svg?inline";
 import type {
   SessionCatalog,
   SessionCatalogHost,
@@ -8,7 +7,6 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.ts";
 import { normalizeCatalogTimestamp } from "../../../packages/gateway-protocol/src/public-session-catalog.ts";
 import { normalizeSessionColorValue } from "../../../packages/gateway-protocol/src/session-agent-status.js";
-import { inferControlUiPublicAssetPath } from "../app/public-assets.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
@@ -83,14 +81,7 @@ function renderCatalogHostGroup(
 ) {
   const source = createMemo(() => {
     const { id, label } = readCatalog();
-    const provider = resolveProviderIconName(id);
-    const artwork =
-      id === "beam"
-        ? beamArtwork
-        : provider
-          ? inferControlUiPublicAssetPath(`provider-icons/ProviderIcon-${provider}.svg`)
-          : undefined;
-    return { label, artwork };
+    return { label, artwork: id === "beam" ? id : (resolveProviderIconName(id) ?? undefined) };
   });
   const identity = createMemo(() => ({ catalogId: readCatalog().id, hostId: readHost().hostId }));
   const errorHelp = createMemo(() => {

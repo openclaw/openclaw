@@ -64,6 +64,95 @@ async function withSessions(
 
 suite.define(() => {
   it.each([false, true])(
+    "keeps a selected channel clear of agent roster actions for All owners (previews: %s)",
+    async (preview) => {
+      await suite.withPage(pageOptions, async ({ page }) => {
+        const key = "agent:main:telegram:direct:123";
+        const child = sessionRow("agent:main:chat:child", "Draft agenda", now - 1, {
+          parentSessionKey: key,
+          spawnedBy: key,
+        });
+        const parent = sessionRow(
+          key,
+          "Workshop plans and conference schedule for next week",
+          now,
+          {
+            channel: "telegram",
+            lastMessagePreview: "The schedule is ready.",
+            childSessions: [child.key],
+          },
+        );
+        await seedChatSettings(page, suite.server.baseUrl, {
+          navWidth: 300,
+          sidebarAgentsMode: "roster",
+        });
+        await page.addInitScript((enabled) => {
+          localStorage.setItem("openclaw:sidebar:sessions:show-preview", String(enabled));
+        }, preview);
+        const sessions = [parent, child, selected];
+        const owners = ["Coral", "Jade"].map((label) => ({ type: "human", id: label, label }));
+        await installMockGateway(page, {
+          sessionKey: key,
+          sessions,
+          methodResponses: { "sessions.list": { ...chatSessionListResponse(sessions), owners } },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        const group = page.locator('[data-agent-group="main"]');
+        const row = group.locator(`.sidebar-recent-session[data-session-key="${key}"]`);
+        const link = row.getByRole("link", { name: /Linked to Telegram/ });
+        await link.waitFor();
+        expect(await page.locator("#sidebar-session-owner-title").getAttribute("aria-label")).toBe(
+          "Owners: All owners",
+        );
+        expect(await link.getAttribute("aria-current")).toBe("page");
+        const pin = row.locator("[data-sidebar-session-pin]");
+        const archive = row.locator("[data-sidebar-session-archive]");
+        const children = row.locator("[data-child-session-toggle]");
+        const bounds = (item: ReturnType<typeof rowFor>) =>
+          item.evaluate((el) => {
+            const { left, right, top, bottom } = el.getBoundingClientRect();
+            const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+            return { left, right, reachable: el.contains(hit) };
+          });
+        for (const enabled of [false, true]) {
+          if (enabled) {
+            const menu = await openSidebarMenu(page);
+            await menu.getByRole("switch", { name: "Show source icons" }).click();
+            await page.keyboard.press("Escape");
+            await row.locator(".session-source-icon .session-css-icon").waitFor();
+          }
+          expect(await channelVisible(row, "Telegram")).toBe(enabled);
+          expect(await link.isVisible()).toBe(true);
+          expect(await row.locator(".sidebar-recent-session__details").textContent()).not.toContain(
+            "Telegram",
+          );
+          const badge = children.locator(".sidebar-child-session-toggle__count");
+          expect(await badge.isVisible()).toBe(true);
+          expect(await badge.textContent()).toBe("1");
+          for (const focus of [false, true]) {
+            if (focus) {
+              await page.mouse.move(900, 700);
+              await pin.focus();
+            } else {
+              await row.hover();
+            }
+            const [title, first, last, count] = await Promise.all([
+              bounds(row.locator(".sidebar-recent-session__name")),
+              bounds(pin),
+              bounds(archive),
+              bounds(children),
+            ]);
+            expect(title.right).toBeLessThanOrEqual(first.left);
+            expect(first.right).toBeLessThanOrEqual(last.left);
+            expect(last.right).toBeLessThanOrEqual(count.left);
+            expect(first.reachable && last.reachable && count.reachable).toBe(true);
+          }
+        }
+      });
+    },
+  );
+
+  it.each([false, true])(
     "keeps source icons, titles and hover actions separate at 300px (previews: %s)",
     async (preview) => {
       const web = sessionRow("agent:main:dashboard:desk", "Planning desk", now, {

@@ -80,6 +80,14 @@ it("keeps linked rows compact until previews appear and preserves measured two-l
   separated();
   expect(rows()[0]).toBe(first);
   expect(first.getBoundingClientRect().height).toBe(height);
+
+  const top = first.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  const estimated = rows()[1]!.getBoundingClientRect().height;
+  const boundary = top + estimated + (estimated + height) / 2;
+  scroller.style.height = `${boundary}px`;
+  await waitForSolid(() => expect(rows()).toHaveLength(4));
+  scroller.style.height = `${boundary + height - estimated}px`;
+  await waitForSolid(() => expect(rows()).toHaveLength(5));
 });
 
 it("keeps enlarged child groups apart when child loading settles after reopening", async () => {

@@ -172,25 +172,25 @@ for worker desktop setup.
 
 - **Last updated** ignores renaming, pinning and archiving.
 - **Owners** requires multiple owners.
-- **Show source icons** adds a muted mark for known sources such as OpenClaw, Telegram, and Beam. Linked channels without artwork show their name instead. This browser remembers the choice. **Reset** turns it off.
+- **Show source icons** uses muted icons or linked channel names. Saved per browser; **Reset** turns it off.
 - **System sessions** shows internal GitHub publication records.
 - A dot marks non-Active status filters.
 
-**Zones.** **Custom groups** puts unassigned chats (including coding chats) in
-**Other**. Pins, custom groups, group conversations and CLI catalogs stay
-separate. **Project** groups by checkout, **Person** by owner, and **None**
-lists chats without grouping. **Home** opens the main session.
+**Zones.** Unassigned chats, including coding chats, appear in **Other** under
+**Custom groups**. Pins, groups, group conversations and CLI catalogs stay separate.
+**Project** groups by checkout; **Person** by owner. **None** disables grouping.
+**Home** opens the main session.
 
 Saved **Coding** chats remain accessible offline after upgrading. Reconnect for more.
 
-**Custom groups.** The **+** in a group header starts a session in that group. The group
-menu offers **New session defaults** (working directory and Local or Worktree),
-**Rename group**, **New group**, and **Delete group**. Deleting a group moves its
-sessions to Other. A Worktree needs a repository with at least one commit.
+**Custom groups.** Select **+** to start a session in the group. Its menu offers
+**New session defaults** (working directory and Local or Worktree), **Rename group**,
+**New group**, and **Delete group**. Deleting moves sessions to **Other**.
+Worktrees require a repository with a commit.
 
-**Nested sessions.** Drag a chat onto another chat of the same agent to nest it. To undo
-this, drag it onto **Move to top level** or choose that menu action. The chat itself
-does not change. Subagent runs are not rows: open **Subagents** on the parent, or use
+**Nested sessions.** Drag a chat onto another from the same agent. Nesting leaves both
+chats unchanged. To undo, drag to **Move to top level** or choose that menu action.
+Find subagent runs under the parent's **Subagents** or use
 [the subagent commands](/tools/subagents/slash-command).
 
 **Row indicators.**
