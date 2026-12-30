@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import pMap from "p-map";
 import {
   resolveAgentDir,
@@ -23,12 +24,17 @@ import {
 } from "../../agents/auth-profiles.js";
 import { resolveAuthProfileOrderWithMetadata } from "../../agents/auth-profiles/order.js";
 import { getScopedAuthProfileEnv } from "../../agents/auth-profiles/store.js";
-import { prepareAuthProfileModelProbe } from "../../agents/auth-profiles/usage.js";
+import { hasRejectedSetupSignIn } from "../../agents/auth-profiles/usage-state.js";
+import {
+  prepareAuthProfileModelProbe,
+  recordSetupKeyCheck,
+} from "../../agents/auth-profiles/usage.js";
 import { CONNECTION_CHECK_PROMPT } from "../../agents/connection-check.js";
 import { describeFailoverError } from "../../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as PROBE_STATUS_BY_FAILOVER_REASON } from "../../agents/failover/probe-status.js";
 import { IsolatedCompletionError } from "../../agents/isolated-completion-error.js";
 import type { RunIsolatedCompletionParams } from "../../agents/isolated-completion-types.js";
+import { resolveMemorySearchEmbeddingSelection } from "../../agents/memory-search.js";
 import { isNonSecretApiKeyMarker } from "../../agents/model-auth-markers.js";
 import {
   hasSyntheticLocalProviderAuthConfig,
@@ -64,6 +70,7 @@ import { createAuthProbeWork, disposeAuthProbeDirectory } from "./list.probe.cle
 import {
   buildProbeCandidateMap,
   loadProbeModelCatalog,
+  resolveChatModelRefs,
   selectProbeModel,
 } from "./list.probe.models.js";
 import { formatMs } from "./shared.js";
@@ -83,6 +90,7 @@ export type AuthProbeStatus =
 
 export type AuthProbeReasonCode =
   | "excluded_by_auth_order"
+  | "usage_limit_reached"
   | keyof typeof ELIGIBILITY_PROBE_ERRORS
   | "no_model";
 
@@ -105,6 +113,7 @@ type AuthProbeTarget = Pick<
 > & {
   model?: { provider: string; model: string } | null;
   recovery?: RunIsolatedCompletionParams["accountProbe"];
+  onVerified?: () => Promise<boolean>;
   boundValue?: string;
   useRuntimeAuth?: boolean;
 };
@@ -427,7 +436,12 @@ export async function buildProbeTargets(params: {
         });
         continue;
       }
+      const rejectedSetupModel =
+        !profile?.setup?.replacement && hasRejectedSetupSignIn(store, profileId)
+          ? profile?.setup?.modelRef
+          : undefined;
       const profileModel = selectProbeModel({
+        rejectedSetupModel,
         provider: providerKey,
         candidates,
         catalog,
@@ -500,6 +514,17 @@ export async function buildProbeTargets(params: {
       if (issue) {
         results.push(buildProbeResult(target, { status: "unknown", ...issue }));
         continue;
+      }
+      if (profileModel && rejectedSetupModel) {
+        target.onVerified = () =>
+          recordSetupKeyCheck({
+            store,
+            profileId,
+            agentDir,
+            config: cfg,
+            model: profileModel,
+            rejected: false,
+          });
       }
       if (selectedProfileApi && profileModel) {
         if (
@@ -647,6 +672,91 @@ export async function buildProbeTargets(params: {
   return { targets, results };
 }
 
+type MemoryEmbeddingSelection = ReturnType<typeof resolveMemorySearchEmbeddingSelection>;
+
+function isEmbeddingCheckTarget(params: {
+  cfg: OpenClawConfig;
+  selection: MemoryEmbeddingSelection;
+  chatModels: ReadonlySet<string>;
+  target: AuthProbeTarget;
+  model: { provider: string; model: string };
+}): boolean {
+  const { model, target } = params;
+  const configured = params.selection.model?.trim();
+  if (
+    !configured ||
+    !params.selection.enabled ||
+    target.profileId ||
+    target.mode === "oauth" ||
+    target.onVerified ||
+    target.recovery ||
+    normalizeProviderId(params.selection.provider) !== model.provider ||
+    params.chatModels.has(`${model.provider}/${model.model}`)
+  ) {
+    return false;
+  }
+  const entry = resolveMergedModelProviderEntry(params.cfg, model.provider);
+  if (
+    !entry ||
+    Object.keys(entry.providerConfig.request ?? {}).some((key) => key !== "allowPrivateNetwork")
+  ) {
+    return false;
+  }
+  const slash = configured.indexOf("/");
+  return (
+    configured === model.model ||
+    (slash > 0 &&
+      normalizeProviderId(configured.slice(0, slash)) === model.provider &&
+      configured.slice(slash + 1) === model.model)
+  );
+}
+
+async function runEmbeddingCheck(params: {
+  config: OpenClawConfig;
+  agentDir: string;
+  model: { provider: string; model: string };
+  selection: MemoryEmbeddingSelection;
+  timeoutMs: number;
+  abortSignal?: AbortSignal;
+}): Promise<number[][]> {
+  const { createEmbeddingProvider } =
+    await import("../../plugin-sdk/memory-core-bundled-runtime.js");
+  const signal = AbortSignal.any([
+    AbortSignal.timeout(Math.ceil(params.timeoutMs)),
+    ...(params.abortSignal ? [params.abortSignal] : []),
+  ]);
+  const creating = createEmbeddingProvider({
+    config: params.config,
+    agentDir: params.agentDir,
+    provider: params.model.provider,
+    model: params.model.model,
+    fallback: "none",
+    inputType: params.selection.inputType,
+    queryInputType: params.selection.queryInputType,
+    documentInputType: params.selection.documentInputType,
+    outputDimensionality: params.selection.outputDimensionality,
+  });
+  const created = await racePromiseWithAbortSignal(
+    creating,
+    signal,
+    (aborted) => aborted.reason,
+  ).catch((err: unknown) => {
+    void creating.then((late) => late.provider?.close?.()).catch(() => {});
+    throw err;
+  });
+  if (!created.provider) {
+    throw new Error(created.providerUnavailableReason ?? "No embedding provider available.");
+  }
+  try {
+    return await created.provider.embedBatch([CONNECTION_CHECK_PROMPT], {
+      inputType: "query",
+      signal,
+    });
+  } finally {
+    await Promise.resolve(created.provider.close?.()).catch(() => {});
+  }
+}
+
 type AuthProbeStateOwnership = {
   mode: "exclusive";
 };
@@ -680,6 +790,7 @@ export async function withAuthProbeStateOwnership<T>(
 export async function runAuthProbes(
   params: Parameters<typeof buildProbeTargets>[0] & {
     onProgress?: (update: { completed: number; total: number; label?: string }) => void;
+    onSetupKeyRecovered?: () => void;
     stateOwnership?: AuthProbeStateOwnership;
   },
 ) {
@@ -711,6 +822,9 @@ export async function runAuthProbes(
         await prepareLocalCapabilityAccountSecrets({ cfg, agentId });
       }
 
+      const memoryEmbedding = resolveMemorySearchEmbeddingSelection(cfg, agentId);
+      const chatModels = new Set(resolveChatModelRefs(cfg, agentId));
+
       await fs.mkdir(workspaceDir, { recursive: true });
 
       let completed = 0;
@@ -739,10 +853,12 @@ export async function runAuthProbes(
             const buildResult = (
               status: AuthProbeResult["status"],
               error?: string,
+              reasonCode?: AuthProbeReasonCode,
             ): AuthProbeResult =>
               buildProbeResult(target, {
                 status,
                 ...(error ? { error } : {}),
+                ...(reasonCode ? { reasonCode } : {}),
                 ...(latencyMs !== undefined ? { latencyMs } : {}),
               });
             try {
@@ -782,51 +898,90 @@ export async function runAuthProbes(
                   throw new Error("Could not prepare isolated auth check profile");
                 }
               }
-              const { runIsolatedCompletion } = await import("../../agents/isolated-completion.js");
-              const completionResult = await work.run(() =>
-                runIsolatedCompletion({
-                  config: probeConfig,
-                  agentId,
-                  agentDir: isolatedAgentDir ?? agentDir,
-                  workspaceDir,
-                  provider: model.provider,
-                  model: model.model,
-                  authProfileId: isolatedProfileId ?? target.profileId,
-                  accountProbe: target.recovery,
-                  ...(isolatedAgentDir
-                    ? { preparedModelRuntimeMode: "isolated-read-only" as const }
-                    : {}),
-                  agentHarnessRuntimeOverride: "openclaw",
-                  systemPrompt: "",
-                  prompt: CONNECTION_CHECK_PROMPT,
-                  timeoutMs,
-                  abortSignal: probeAbortSignal,
-                  thinkLevel: "off",
-                  ...(maxTokens !== undefined ? { streamParams: { maxTokens } } : {}),
-                  outputTextPolicy: "strict-visible",
-                  onRequestComplete: (durationMs) => {
-                    latencyMs = Math.round(durationMs);
-                  },
-                }),
-              );
-              if (!completionResult.text.trim()) {
-                return buildResult("format", "The provider returned no visible text.");
+              if (
+                isEmbeddingCheckTarget({
+                  cfg,
+                  selection: memoryEmbedding,
+                  chatModels,
+                  target,
+                  model,
+                })
+              ) {
+                const embedding = await work.run(() =>
+                  runEmbeddingCheck({
+                    config: probeConfig,
+                    agentDir: isolatedAgentDir ?? agentDir,
+                    model,
+                    selection: memoryEmbedding,
+                    timeoutMs,
+                    abortSignal: probeAbortSignal,
+                  }),
+                );
+                if (!embedding[0]?.length) {
+                  return buildResult(
+                    "format",
+                    "The provider returned no embedding. Check that the Memory Search model is an embedding model, then retry.",
+                  );
+                }
+              } else {
+                const { runIsolatedCompletion } =
+                  await import("../../agents/isolated-completion.js");
+                const completionResult = await work.run(() =>
+                  runIsolatedCompletion({
+                    config: probeConfig,
+                    agentId,
+                    agentDir: isolatedAgentDir ?? agentDir,
+                    workspaceDir,
+                    provider: model.provider,
+                    model: model.model,
+                    authProfileId: isolatedProfileId ?? target.profileId,
+                    accountProbe: target.recovery,
+                    ...(isolatedAgentDir
+                      ? { preparedModelRuntimeMode: "isolated-read-only" as const }
+                      : {}),
+                    agentHarnessRuntimeOverride: "openclaw",
+                    systemPrompt: "",
+                    prompt: CONNECTION_CHECK_PROMPT,
+                    timeoutMs,
+                    abortSignal: probeAbortSignal,
+                    thinkLevel: "off",
+                    ...(maxTokens !== undefined ? { streamParams: { maxTokens } } : {}),
+                    outputTextPolicy: "strict-visible",
+                    onRequestComplete: (durationMs) => {
+                      latencyMs = Math.round(durationMs);
+                    },
+                  }),
+                );
+                if (!completionResult.text.trim()) {
+                  return buildResult("format", "The provider returned no visible text.");
+                }
+              }
+              if (target.onVerified) {
+                if (!(await target.onVerified())) {
+                  return buildResult("unknown");
+                }
+                params.onSetupKeyRecovered?.();
               }
               return buildResult("ok");
             } catch (err) {
               const described = describeFailoverError(err);
+              let reasonCode: AuthProbeReasonCode | undefined;
               if (
                 described.reason === "rate_limit" &&
                 err instanceof IsolatedCompletionError &&
                 err.cause
               ) {
                 await target.recovery?.recordSharedLimit(err.cause);
+                if (err.cause.errorType === "usage_limit_reached") {
+                  reasonCode = err.cause.errorType;
+                }
               }
               return buildResult(
                 described.reason
                   ? (PROBE_STATUS_BY_FAILOVER_REASON[described.reason] ?? "unknown")
                   : "unknown",
                 redactAuthProbeError(described.message),
+                reasonCode,
               );
             } finally {
               await work.settle(async () => {

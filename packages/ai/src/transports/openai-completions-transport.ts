@@ -496,11 +496,7 @@ export function streamOpenAICompletionsRequest(
         params = withPrewarmOutputCap(params, getCompat(model).maxTokensField);
       }
       if (mode === "managed") {
-        if (
-          !noTools &&
-          (options as { openclawCodeModeToolSurface?: unknown } | undefined)
-            ?.openclawCodeModeToolSurface === true
-        ) {
+        if (!noTools && options?.openclawCodeModeToolSurface === true) {
           const visibleToolNames = resolveCodeModeResponsesVisibleToolNames(context);
           enforceCodeModeResponsesToolSurface(
             params,

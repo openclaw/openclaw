@@ -565,6 +565,34 @@ it.each(["hf:", "huggingface://"])(
   },
 );
 
+it("follows a Hugging Face file that changes while keeping the last verified digest", async () => {
+  await withHuggingFaceMetadataFixture(
+    { cacheDir: tempDirs.make("llama-cpp-hf-update-"), servers },
+    "file",
+    async ({ cacheDir, pathInfoBodies, setContents, setMetadataAvailable, source }) => {
+      const load = (refreshChanged = true) =>
+        ensureLlamaCppModel({ source, cacheDir, download: true, refreshChanged });
+      const file = await load();
+
+      await fs.rm(file);
+      setMetadataAvailable(false);
+      await expect(load()).rejects.toThrow("download failed");
+      await fs.writeFile(file, "GGUF");
+      await expect(load()).resolves.toBe(file);
+
+      setMetadataAvailable(true);
+      setContents("GGUF-updated");
+      await fs.writeFile(file, "GGUF-updated");
+      const lookups = pathInfoBodies.length;
+      await expect(load(false)).rejects.toThrow("download failed");
+      expect(pathInfoBodies).toHaveLength(lookups);
+      await expect(Promise.all([load(), load()])).resolves.toEqual([file, file]);
+      expect(pathInfoBodies).toHaveLength(lookups + 1);
+    },
+    "hf:owner/repo/model.gguf",
+  );
+});
+
 it("reports readiness, optional metrics and bounded inspection bodies independently", async () => {
   const model = {
     id: "embedding-model",

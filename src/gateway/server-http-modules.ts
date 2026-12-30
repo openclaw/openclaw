@@ -43,6 +43,9 @@ export const getSessionHistoryHttpModule = createLazyRuntimeModule(
 export const getSessionKillHttpModule = createLazyRuntimeModule(
   () => import("./session-kill-http.js"),
 );
+export const getSessionForceKillHttpModule = createLazyRuntimeModule(
+  () => import("./session-force-kill-http.js"),
+);
 export const getToolsInvokeHttpModule = createLazyRuntimeModule(
   () => import("./tools-invoke-http.js"),
 );

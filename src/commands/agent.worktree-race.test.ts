@@ -165,15 +165,19 @@ describe("agent command worktree admission", () => {
     });
   });
 
-  it("refuses a removed workspace, then admits its explicitly restored idle checkout", async () => {
+  it("restores a removed workspace for the turn, then admits its idle checkout", async () => {
     await withTempHome(async (home) => {
       const { id, nested } = await createSessionWorktree(home, true);
       const saved = path.join(nested, "saved.txt");
       await fs.writeFile(saved, "saved command work\n");
       await managedWorktrees.remove({ id, reason: "idle-gc" });
-      await expect(prepareSession()).rejects.toThrow("This session's worktree was removed");
-      expect(ensureAgentWorkspace).not.toHaveBeenCalled();
-      await managedWorktrees.restore({ id });
+      const restored = await prepareSession();
+      try {
+        expect(await fs.readFile(saved, "utf8")).toBe("saved command work\n");
+        expect(restored.runLease).toBeDefined();
+      } finally {
+        await restored.runLease?.release();
+      }
       await updateRegistryWorktree(process.env, id, { lastActiveAt: 1 });
       const prepared = await prepareSession();
       try {

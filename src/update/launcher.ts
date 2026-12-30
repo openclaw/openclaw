@@ -30,12 +30,13 @@ const budget = ${TRIAL_BUDGET_MS};
 const postUpgradeBudget = ${POST_UPGRADE_BUDGET_MS};
 const valueFlags = new Set(${JSON.stringify([...ROOT_VALUE_FLAGS, ...GATEWAY_RUN_VALUE_FLAGS, "--task-supervisor-child"])});
 const exitedAgo = process.argv[2]?.startsWith("--launcher-exited-ago=") ? process.argv.splice(2, 1)[0].split("=")[1] : undefined;
-const args = process.argv.slice(2);
+const unreset = (list) => list.filter((arg, i) => arg !== "--reset" || valueFlags.has(list[i - 1]) || list.slice(0, i).includes("--"));
+let args = exitedAgo === undefined ? process.argv.slice(2) : unreset(process.argv.slice(2));
 // Container routing belongs to the CLI, before any host Gateway start or retry.
 const containerOption = args.find(arg => arg === "--" || arg === "--container" || arg.startsWith("--container="));
 const containerTarget = process.env.OPENCLAW_CLI_CONTAINER_BYPASS !== "1" &&
   (process.env.OPENCLAW_CONTAINER?.trim() || (containerOption && containerOption !== "--"));
-const childArgs = [];
+let childArgs = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--task-supervisor") continue;
   if (args[i] === "--task-supervisor-child") { i++; continue; }
@@ -60,16 +61,15 @@ function readTrial() {
   try { return JSON.parse(fs.readFileSync(trialFile, "utf8")); }
   catch (error) { if (error.code !== "ENOENT") throw error; return null; }
 }
-function writeTrial(record) { replaceFile(trialFile, JSON.stringify(record)); }
-function replaceFile(file, contents) {
-  const temporary = file + "." + process.pid + "." + Date.now();
-  const fd = fs.openSync(temporary, "wx", 0o600);
-  try { fs.writeFileSync(fd, contents); fs.fsyncSync(fd); }
+function writeTrial(record) {
+  const temporary = trialFile + "." + process.pid;
+  const fd = fs.openSync(temporary, "w", 0o600);
+  try { fs.writeFileSync(fd, JSON.stringify(record)); fs.fsyncSync(fd); }
   finally { fs.closeSync(fd); }
-  fs.renameSync(temporary, file);
+  fs.renameSync(temporary, trialFile);
   // Windows cannot open a directory for fsync.
   if (process.platform !== "win32") {
-    const dir = fs.openSync(path.dirname(file), "r");
+    const dir = fs.openSync(path.dirname(trialFile), "r");
     try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
   }
 }
@@ -139,10 +139,11 @@ function startRule(trial) {
 
 if (!gatewayRun) {
   finishSwitch();
-  process.argv[1] = path.join(servingRoot(), "dist", "entry.js");
+  process.argv[1] = path.join(slot, "dist", "entry.js");
   // Before activation the slot can still select the entry currently awaiting this launcher.
   await import(pathToFileURL(process.argv[1]).href + "?release-launcher");
 } else {
+  if (path.isAbsolute(process.argv0)) process.execPath = process.argv0;
   const self = fileURLToPath(import.meta.url), loaded = fs.readFileSync(self, "utf8"); // A committed release rewrites it; start() reloads.
   let child;
   let stopping = false;
@@ -175,7 +176,7 @@ if (!gatewayRun) {
     if (child) stopChild(${GATEWAY_SERVICE_STOP_TIMEOUT_MS});
     else process.exit(0);
   }
-  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, shutdown);
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT"]) process.on(signal, shutdown);
 
   // Another Gateway can share this launcher. Only one that explicitly selects another config
   // and state directory leaves the trial alone; defaults or a failed resolution keep it shared.
@@ -203,7 +204,6 @@ if (!gatewayRun) {
     const trial = startRule(owned);
     // The previous child stopped serving when it exited; this start switched to the candidate.
     if (switching && trial?.phase === "trial") trialStoppedAt = childExitedAt;
-    const root = servingRoot();
     // This optional platform module is runtime-selected from the release, never a recovery dependency.
     if (process.platform === "win32" && !consoleBound) {
       consoleBound = true;
@@ -212,7 +212,7 @@ if (!gatewayRun) {
       if (kind === "wscript" || kind === "cmd") {
         let timer;
         try {
-          const binding = import(pathToFileURL(path.join(root, "dist/process/supervisor/service-child-windows-task-launcher.js")).href);
+          const binding = import(pathToFileURL(path.join(slot, "dist/process/supervisor/service-child-windows-task-launcher.js")).href);
           const timeout = Promise.withResolvers();
           timer = setTimeout(() => timeout.reject(new Error("binding timed out")), 2000);
           const module = await Promise.race([binding, timeout.promise]);
@@ -236,15 +236,17 @@ if (!gatewayRun) {
     let budgetExpired = false;
     let usageExitCode;
     const expireBudget = () => { budgetExpired = true; stopChild(15000); };
-    child = fork(path.join(root, "dist", "index.js"), childArgs, {
+    child = fork(path.join(slot, "dist", "index.js"), childArgs, {
       stdio: ["inherit", "inherit", "pipe", "ipc"],
+      windowsHide: true,
       env: { ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
       detached: process.platform !== "win32",
     });
+    [args, childArgs] = [unreset(args), unreset(childArgs)];
     let attempt;
     if (trial?.phase === "trial") {
       try {
-        if (selectedRoot() === linked(trial.target)) {
+        if (linked(fs.readlinkSync(slot)) === linked(trial.target)) {
           attempt = { pid: child.pid ?? "unknown", started: performance.now(), stderrTail: Buffer.alloc(0) };
         }
       } catch { /* An unobservable release is not evidence about the candidate. */ }
@@ -263,7 +265,6 @@ if (!gatewayRun) {
       if (stopping || budgetExpired) return;
       if (message?.type === "openclaw.usage-error") {
         usageExitCode = message.exitCode;
-        return;
       }
       if (message?.type !== "openclaw.ready" && message?.type !== "openclaw.trial") return;
       const current = readChildTrial();
@@ -281,7 +282,7 @@ if (!gatewayRun) {
         }
         return;
       }
-      if (current?.phase === "trial" && linked(current.target) === selectedRoot() && (!current.buildId || message.buildId === current.buildId)) {
+      if (current?.phase === "trial" && linked(current.target) === linked(fs.readlinkSync(slot)) && (!current.buildId || message.buildId === current.buildId)) {
         attempt = undefined;
         current.phase = "committed";
         const downtimeMs = trialStoppedAt === undefined ? undefined : Math.round(performance.now() - trialStoppedAt);

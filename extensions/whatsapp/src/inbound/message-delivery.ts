@@ -280,7 +280,9 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     if (prepared === null) {
       return "completed";
     }
-    const inbound = prepared ?? (await normalizeInboundMessage(msg));
+    const inbound =
+      prepared ??
+      (await normalizeInboundMessage(msg, context.skipStaleAppend ? "prepare" : "delivery"));
     if (!inbound) {
       return "completed";
     }
@@ -423,6 +425,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         reply,
         sendMedia,
       },
+      ...(enriched.forwarded ? { forwarded: true as const } : {}),
       quote: enriched.replyContext
         ? {
             context: enriched.replyContext,

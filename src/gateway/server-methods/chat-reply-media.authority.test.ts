@@ -88,7 +88,7 @@ it.each([
       sessionKey: SESSION_KEY,
       sessionLoadOptions: { agentId: "main" },
     });
-    expect(scope.workspace).toEqual({ remote: false, workspaceDir: selected });
+    expect(scope.workspace).toEqual({ managedOnly: false, workspaceDir: selected });
     onTestFinished(scope.release);
     const gate = gateMediaOpen(audioSource, phase === "metadata" ? 1 : 2);
     const controller = new AbortController();

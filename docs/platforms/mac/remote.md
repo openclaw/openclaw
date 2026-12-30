@@ -30,21 +30,17 @@ expand **Token or password**. A new device may still need approval on the
 Gateway; see
 [automatic device approval](/gateway/trusted-proxy-auth#automatic-device-approval).
 
-The session is stored in Keychain and lasts as long as the Access administrator
-configured. While you use the app, it renews sessions before they expire, which
-may open your browser. If one expires, choose **Sign in again**, or **Reconnect**
-in **Connection… → Gateways**. Signing in with a different account uses a separate
-chat cache and queue; messages queued earlier stay with their original account.
+The session is stored in Keychain. The app renews it before it expires, which may open
+your browser. If it does expire, choose **Sign in again**, or **Reconnect** in
+**Connection… → Gateways**. Signing in with a different account uses a separate chat
+cache and queue; messages queued earlier stay with their original account.
 
-Dashboard apps embedded over HTTPS sign in the same way when they use the same
-Cloudflare Access team and account and are on the same site as the Gateway. Other
-sites show their own sign-in link.
+To sign out, choose **Remove** for that Gateway in **Connection… → Gateways**. This
+deletes its saved credentials and dashboard browser data. To revoke account access,
+use your identity provider.
 
-To sign out, choose **Remove** for that Gateway in **Connection… → Gateways**.
-This deletes its saved credentials and dashboard browser data. To revoke account
-access, use your identity provider.
-
-If you deny a Keychain request, the app stops asking until you choose **Connect**
+If you deny a Keychain request, the app stops asking until you choose **Connect** or
+**Reconnect**, or restart it.
 or **Reconnect**, or restart it.
 
 ### Open the Mac app from a website
@@ -86,9 +82,9 @@ credentials, a query, or a fragment, and the link does not authorize access.
 
 Host keys are checked strictly because Gateway credentials travel through the tunnel. Add the host to your known-hosts file first. Set `"openssh"` only for an SSH alias whose trust policy you accept, after checking matching `Host *` and system configuration. Changing the target resets the policy to `strict`.
 
-The app also forwards the remote widget sandbox port (Gateway port plus one) so Dashboard widgets and MCP Apps load. It skips this if the port is in use on this Mac. A custom remote `mcp.apps.sandboxPort` is not forwarded; set `mcp.apps.sandboxOrigin` on the remote Gateway instead.
+Dashboard widgets and MCP Apps also need the remote widget sandbox port (Gateway port plus one), which the app forwards when that port is free on this Mac. A custom remote `mcp.apps.sandboxPort` is not forwarded; set `mcp.apps.sandboxOrigin` on the remote Gateway instead.
 
-The app's node includes everything this Mac needs; no CLI is required here. An already-installed headless node service stays separate. Optional [cookie sync](/platforms/macos#sync-cookies-to-a-remote-computer) still needs an external CLI.
+You do not need a CLI on this Mac, except for optional [cookie sync](/platforms/macos#sync-cookies-to-a-remote-computer).
 
 ## Run a local Gateway alongside a remote primary
 
@@ -103,9 +99,14 @@ tunnel's port, the app changes the local port once and reports it; the remote
 connection keeps its ports. If another process uses the port, resolve the conflict
 shown.
 
-The `openclaw` CLI keeps targeting the remote primary. To reach the local
-Gateway, use its own credentials and the port shown in Connection (`wss://` if
-local TLS is enabled):
+If you run a Gateway independently with `gateway.mode` set to `local`, choosing
+**Remote** in the app leaves that setting in place. The `openclaw` CLI still
+uses the local Gateway by default. If the app manages the local Gateway,
+choosing **Remote** switches both the app and the CLI to the remote Gateway.
+
+If `gateway.mode` is `remote`, the CLI targets the remote Gateway. To reach the
+local Gateway, use its own credentials and the port shown in Connection.
+Use `wss://` if local TLS is enabled.
 
 ```bash
 OPENCLAW_GATEWAY_URL=ws://127.0.0.1:18789 \
@@ -136,10 +137,13 @@ Configure the primary Gateway over SSH:
 ```bash
 openclaw-mac primary set \
   --ssh-target user@gateway-host \
-  --local-port 18789 \
   --remote-port 18789 \
   --token-file /path/to/gateway-token
 ```
+
+Omit `--local-port` to let the app choose a port for the SSH tunnel. If you
+specify one, avoid ports reserved by your local Gateway and the port needed
+for remote widgets (usually the remote Gateway port plus one).
 
 For a trusted LAN or Tailnet endpoint, replace the SSH and port flags with
 `--direct-url ws://192.168.0.202:18789`.

@@ -1,7 +1,7 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.AppearanceThemeMode
-import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.GatewayControlPage
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Looper
@@ -46,7 +46,7 @@ class ControlUiWebViewTest {
     controller.get().setContent {
       OpenClawTheme(themeMode = AppearanceThemeMode.System) {
         ControlUiWebView(
-          page = NodeRuntime.GatewayControlPage(baseUrl = "https://gateway.example.test", tlsFingerprintSha256 = null),
+          page = GatewayControlPage(baseUrl = "https://gateway.example.test", tlsFingerprintSha256 = null),
           url = url,
           interactive = interactive,
           onExternalLink = external::add,
@@ -82,7 +82,7 @@ class ControlUiWebViewTest {
   @Config(sdk = [31])
   fun desktopResizeRetainsTheViewerButTargetAndAuthenticationReplacementDoNot() {
     val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-    var page by mutableStateOf(NodeRuntime.GatewayControlPage("https://gateway.example.test", null, connectAuth = { _, _ -> JsonObject(emptyMap()) }))
+    var page by mutableStateOf(GatewayControlPage("https://gateway.example.test", null, connectAuth = { _, _ -> JsonObject(emptyMap()) }))
     var source by mutableStateOf("desktop-proof")
     var height by mutableStateOf(600.dp)
     var interactive by mutableStateOf(true)
@@ -121,7 +121,7 @@ class ControlUiWebViewTest {
       val retargeted = requireNotNull(findWebView(controller.get().window.decorView))
       assertNotSame(original, retargeted)
       assertTrue(retargeted.url.orEmpty().startsWith("https://gateway.example.test/focus/desktop/source/replacement-proof"))
-      page = NodeRuntime.GatewayControlPage("https://gateway.example.test", null, connectAuth = { _, _ -> JsonObject(emptyMap()) })
+      page = GatewayControlPage("https://gateway.example.test", null, connectAuth = { _, _ -> JsonObject(emptyMap()) })
       idleMainLooper()
       assertNotSame(retargeted, findWebView(controller.get().window.decorView))
 
@@ -329,7 +329,7 @@ private object CrashedRenderProcessDetail : RenderProcessGoneDetail() {
 private fun TestControlUiWebView() {
   ControlUiWebView(
     page =
-      NodeRuntime.GatewayControlPage(
+      GatewayControlPage(
         baseUrl = "http://127.0.0.1",
         tlsFingerprintSha256 = null,
       ),

@@ -9,7 +9,6 @@ import {
   For,
   onSettled,
   Show,
-  useContext,
 } from "solid-js";
 import { normalizeSessionColorValue } from "../../../packages/gateway-protocol/src/session-agent-status.js";
 import { formatUiError } from "../lib/format-error.ts";
@@ -38,7 +37,6 @@ import {
   sidebarSessionRowSubtitleParams,
 } from "./session-row-subtitle.ts";
 import { sameSidebarPresentation } from "./sidebar-projection-cache.ts";
-import { SidebarRenameScope, orderWhileRenaming } from "./sidebar-rename-order.ts";
 import type { createSidebarSessionWindow } from "./sidebar-session-window.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
@@ -344,25 +342,27 @@ function renderRecentSessionRow(params: RecentSessionParams) {
             </Show>
           </span>
           <span class="sidebar-recent-session__details">
-            <Show when={session().channelPresentation}>
-              {(channel) => (
-                <span class="sidebar-recent-session__channel">
-                  <span class="sr-only">
-                    {t("sessionHovercard.linkedChannel", {
-                      channel: channel().channelLabel,
-                    })}
+            <span class="sidebar-recent-session__preview">
+              <Show when={session().channelPresentation}>
+                {(channel) => (
+                  <span class="sidebar-recent-session__channel">
+                    <span class="sr-only">
+                      {t("sessionHovercard.linkedChannel", {
+                        channel: channel().channelLabel,
+                      })}
+                    </span>
+                    <span aria-hidden="true">{channel().channelLabel}</span>
                   </span>
-                  <span aria-hidden="true">{channel().channelLabel}</span>
-                </span>
+                )}
+              </Show>
+              {team() ? undefined : (
+                <SidebarSessionSubtitle
+                  subtitle={subtitle()}
+                  narration={narration()}
+                  toolName={toolName()}
+                />
               )}
-            </Show>
-            {team() ? undefined : (
-              <SidebarSessionSubtitle
-                subtitle={subtitle()}
-                narration={narration()}
-                toolName={toolName()}
-              />
-            )}
+            </span>
             {indicators.content}
           </span>
         </span>
@@ -500,6 +500,8 @@ export function renderSessionTree(params: {
   pinReorder?: boolean;
   listItem?: boolean;
   icon?: JSX.Element;
+  /** Membership reads recorded on the branch root, for nested rows that own one. */
+  branchInvolvementKeys?: readonly string[];
   listPosition?: { index: number; count: number };
   window?: Pick<ReturnType<typeof createSidebarSessionWindow>, "rowRef" | "spaceBefore" | "focus">;
 }): JSX.Element {
@@ -510,19 +512,13 @@ export function renderSessionTree(params: {
     listItem = createMemo(() => params.listItem ?? true),
     icon = createMemo(() => params.icon);
   const expanded = createMemo(() => host().isSessionChildrenExpanded(session()));
-  const renameScope = useContext(SidebarRenameScope);
-  const visibleChildren = createMemo((previous: readonly SidebarRecentSession[] | undefined) =>
-    orderWhileRenaming(
-      visibleSessionChildren({
-        session: session(),
-        fullyShown: host().isSessionChildrenFullyShown(session().key),
-        route: () => trackSidebarRouteSelection(host()),
-      }),
-      previous,
-      renameScope?.editing,
-    ),
+  const visibleChildren = createMemo(() =>
+    visibleSessionChildren({
+      session: session(),
+      fullyShown: host().isSessionChildrenFullyShown(session().key),
+      route: () => trackSidebarRouteSelection(host()),
+    }),
   );
-  const hiddenChildCount = createMemo(() => session().children.length - visibleChildren().length);
   // Involvement failures surface on the nearest rendered row; a visible child owns its own.
   const branchLoadKeys = createMemo(() => {
     const rendered = new Set<string>();
@@ -541,6 +537,15 @@ export function renderSessionTree(params: {
       ]),
     ];
   });
+  const involvementKeys = createMemo(
+    () => session().involvementParentKeys ?? params.branchInvolvementKeys ?? [],
+  );
+  // Without a disclosure, only a failed membership read can be hiding a visible child.
+  const collapsedLoadKeys = createMemo(() =>
+    session().involvementParentKeys
+      ? involvementKeys()
+      : involvementKeys().filter((key) => key === session().key),
+  );
   return (
     <div
       ref={params.window?.rowRef(() => session().key)}
@@ -570,19 +575,23 @@ export function renderSessionTree(params: {
               aria-label={listItem() ? t("sessionsView.childSessions") : undefined}
             >
               <For each={visibleChildren()} keyed={(child) => child.key}>
-                {(child) => <SessionTree host={host()} session={child()} listItem={listItem()} />}
+                {(child) => (
+                  <SessionTree
+                    host={host()}
+                    session={child()}
+                    listItem={listItem()}
+                    branchInvolvementKeys={involvementKeys()}
+                  />
+                )}
               </For>
             </div>
           ) : undefined}
-          {hiddenChildCount() > 0 ? (
+          {visibleChildren().length < session().children.length ? (
             <button
               class="sidebar-session-tree__show-more"
               type="button"
               data-show-more-children={session().key}
               aria-label={t("chat.selectors.loadMoreSessions")}
-              aria-description={t("sessionsView.showMoreChildren", {
-                count: String(hiddenChildCount()),
-              })}
               onClick={() => host().showMoreChildren(session().key)}
             >
               {t("chat.selectors.loadMoreSessions")}
@@ -593,17 +602,8 @@ export function renderSessionTree(params: {
           </For>
         </div>
       ) : undefined}
-      {/* Without a disclosure, failed reads anywhere in the observed branch surface here. */}
       <Show when={!expanded() && session().childSessionKeys.length === 0}>
-        <For
-          each={[
-            ...new Set([
-              session().key,
-              ...(session().childLoadParentKeys ?? []),
-              ...(session().involvementParentKeys ?? []),
-            ]),
-          ]}
-        >
+        <For each={collapsedLoadKeys()}>
           {(key) => renderChildSessionLoadError(host, key, session().label)}
         </For>
       </Show>

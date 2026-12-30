@@ -1,5 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDueIsolatedJob } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import * as gatewayModule from "../../agents/tools/gateway.js";
@@ -7,8 +8,11 @@ import {
   callAgentToolGatewayRequest,
   type AgentToolGatewayRequestCaller,
 } from "../../agents/tools/in-process-gateway.js";
-import { loadCronStore } from "../../cron/store.js";
+import * as previews from "../../cron/delivery-preview.js";
+import { CronJobsStoreChangedError, loadCronStore, saveCronStore } from "../../cron/store.js";
 import * as gatewayProcess from "../../gateway/process-instance.js";
+import { bindCronStreamUpdate } from "../../gateway/server-cron-drain.js";
+import { withTimeout } from "../../infra/fs-safe.js";
 import { getTotalQueueSize } from "../../process/command-queue.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -18,6 +22,7 @@ import {
   withCronGatewayState,
   type CronGatewayFixture,
 } from "./ops.gateway.test-support.js";
+import { createHeldCronRunner } from "./ops.test-support.js";
 import type { CronServiceDeps } from "./state.js";
 
 vi.mock("../isolated-agent/model-selection.js", async (importOriginal) => {
@@ -96,7 +101,240 @@ async function withCronGateway(
   );
 }
 
+async function prepareReport(fixture: CallerFixture, state?: { lastRunAtMs: number }) {
+  const update = bindCronStreamUpdate({
+    cron: fixture.cron,
+    streamWatchers: { stop: vi.fn() },
+    reconcile: vi.fn(),
+    cancelDisabledExitWatcher: vi.fn(),
+    logger: fixture.logger,
+  });
+  fixture.cron.updateWithPrecondition = (id, patch, precondition, opts) =>
+    update(id, patch, opts, precondition);
+  const report = await fixture.cron.add({
+    ...jobInput,
+    enabled: true,
+    delivery: { mode: "announce", channel: "last", to: "123", accountId: "work" },
+  });
+  const edit = (sessionMutationCommitGuard?: () => void) =>
+    fixture.call({
+      method: "cron.update",
+      sessionMutationCommitGuard,
+      params: {
+        id: report.id,
+        patch: { delivery: { channel: "telegram", to: "123" }, ...(state && { state }) },
+      },
+    });
+  return { report, edit };
+}
+
 describe("Cron mutation outcomes through the in-process router", () => {
+  it.for([
+    { stage: "origin", run: "another job" },
+    { stage: "preview", run: "another job" },
+    { stage: "origin", run: "the edited job" },
+    { stage: "preview", run: "the edited job" },
+  ] as const)(
+    "lets $run finish while cron.update waits for the $stage",
+    async ({ stage, run: target }, { signal }) => {
+      await withCronGateway(async (fixture) => {
+        const { cron, state } = fixture;
+        const { report, edit: editReport } = await prepareReport(fixture);
+        const healthy =
+          target === "the edited job"
+            ? report
+            : await cron.add({ ...jobInput, enabled: true, name: "healthy" });
+        const entered = createDeferredCore();
+        const release = createDeferredCore();
+        const hold = () => {
+          entered.resolve();
+          return release.promise;
+        };
+        const preview = previews.resolveCronDeliveryFailurePreview;
+        const spy = vi
+          .spyOn(previews, "resolveCronDeliveryFailurePreview")
+          .mockImplementation(async (args) => {
+            if (stage === "preview") {
+              await hold();
+            }
+            return preview(args);
+          });
+        const origin = vi.fn(async () => {
+          if (stage === "origin") {
+            await hold();
+          }
+          return { channel: "telegram" };
+        });
+        state.deps.resolveOriginDeliveryContext = origin;
+        const held = createHeldCronRunner();
+        vi.mocked(fixture.runIsolatedAgentJob).mockImplementation(held.runner);
+        const run = cron.run(healthy.id, "force");
+        let edit: Promise<unknown> | undefined;
+        try {
+          await withinTest(held.started, signal);
+          edit = editReport();
+          await withinTest(
+            Promise.race([
+              entered.promise,
+              edit.then(() => {
+                throw new Error("Missing " + stage);
+              }),
+            ]),
+            signal,
+          );
+          held.release.resolve({ status: "ok" });
+          await expect(
+            withTimeout(run, 5_000, { message: "Blocked finalization during Gateway " + stage }),
+          ).resolves.toEqual({ ok: true, ran: true });
+          await expect(fixture.finished(healthy.id)).resolves.toMatchObject({ status: "ok" });
+          const saved = await readJob(fixture, healthy.id);
+          expect(saved?.state.lastRunStatus).toBe("ok");
+          expect(saved?.state.runningAtMs).toBeUndefined();
+          expect(saved?.state.lastRunAtMs).toBeTypeOf("number");
+          release.resolve();
+          await expect(edit).resolves.toMatchObject({
+            id: report.id,
+            delivery: { channel: "telegram", accountId: "work" },
+          });
+          expect(origin).toHaveBeenCalledOnce();
+          expect(spy).toHaveBeenCalledOnce();
+          expect((await readJob(fixture, report.id))?.delivery).toMatchObject({
+            channel: "telegram",
+            accountId: "work",
+          });
+          const settled = await readJob(fixture, healthy.id);
+          expect(settled?.state.lastRunStatus).toBe("ok");
+          expect(settled?.state.lastRunAtMs).toBe(saved?.state.lastRunAtMs);
+          expect(settled?.state.runningAtMs).toBeUndefined();
+          expect(held.runner).toHaveBeenCalledOnce();
+        } finally {
+          release.resolve();
+          held.release.resolve({ status: "ok" });
+          await Promise.allSettled([run, edit]);
+          spy.mockRestore();
+        }
+      });
+    },
+  );
+
+  it.each([
+    { change: "pending transfer", peer: { pendingOwnerProfileId: "new-owner" } },
+    { change: "authority recovery", peer: { runtimeAuthorityRecoveryRequired: true } },
+    {
+      change: "replacement grant",
+      peer: {
+        runtimeAuthority: {
+          version: 1,
+          runtimeId: "fixture",
+          namespace: "fixture.apps",
+          payload: { apps: [{ id: "calendar" }] },
+        },
+      },
+    },
+    { change: "explicit state edit", peer: { state: { lastRunAtMs: 500 } } },
+    {
+      change: "replacement run",
+      peer: { state: { runningAtMs: 500, runningReceiptId: "new-run" } },
+    },
+  ] as const)(
+    "preserves a competing $change during the Gateway preview",
+    async ({ change, peer }) => {
+      await withCronGateway(async (fixture) => {
+        const { report, edit } = await prepareReport(
+          fixture,
+          change === "explicit state edit" ? { lastRunAtMs: 100 } : undefined,
+        );
+        if (change === "replacement run") {
+          const current = await loadCronStore(fixture.storePath);
+          current.jobs[0]!.state = { ...peer.state, runningReceiptId: "original-run" };
+          await saveCronStore(fixture.storePath, current);
+        }
+        const preview = previews.resolveCronDeliveryFailurePreview;
+        const spy = vi
+          .spyOn(previews, "resolveCronDeliveryFailurePreview")
+          .mockImplementationOnce(async (args) => {
+            const current = await loadCronStore(fixture.storePath);
+            Object.assign(current.jobs[0]!, peer);
+            await saveCronStore(fixture.storePath, current);
+            return preview(args);
+          });
+        try {
+          await expect(edit()).rejects.toBeInstanceOf(CronJobsStoreChangedError);
+          expect(spy).toHaveBeenCalledOnce();
+          expect(await readJob(fixture, report.id)).toMatchObject({
+            ...peer,
+            delivery: report.delivery,
+          });
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    },
+  );
+
+  it.each(["origin", "preview", "default agent", "revoked", "aborted"] as const)(
+    "rejects a stale Gateway delivery edit during %s",
+    async (change) => {
+      await withCronGateway(async (fixture) => {
+        const { report, edit } = await prepareReport(fixture);
+        let authorized = true;
+        const rename = () =>
+          withTimeout(fixture.cron.update(report.id, { name: "Peer edit" }), 5_000, {
+            message: "Blocked concurrent edit",
+          });
+        const read = vi.fn(async () => {
+          if (change === "origin") {
+            await rename();
+          } else if (change === "default agent") {
+            fixture.state.deps.resolveDefaultAgentId = () => "other";
+          }
+          return { channel: "telegram" };
+        });
+        fixture.state.deps.resolveOriginDeliveryContext = read;
+        const preview = previews.resolveCronDeliveryFailurePreview;
+        const spy = vi
+          .spyOn(previews, "resolveCronDeliveryFailurePreview")
+          .mockImplementationOnce(async (args) => {
+            if (change === "preview") {
+              await rename();
+            } else if (change === "revoked") {
+              authorized = false;
+            } else if (change === "aborted") {
+              fixture.closeCaller(change);
+            }
+            return preview(args);
+          });
+        try {
+          const changed = change === "origin" || change === "preview";
+          const write = edit(() => {
+            if (!authorized) {
+              throw new Error("Caller no longer active");
+            }
+          });
+          if (changed) {
+            await expect(write).rejects.toMatchObject({ details: { code: "CRON_JOB_CHANGED" } });
+          } else {
+            await expect(write).rejects.toThrow(
+              change === "default agent"
+                ? /default agent changed/
+                : change === "revoked"
+                  ? /no longer active/
+                  : /request aborted/,
+            );
+          }
+          await fixture.settle();
+          expect(read).toHaveBeenCalledOnce();
+          expect(await readJob(fixture, report.id)).toMatchObject({
+            name: changed ? "Peer edit" : report.name,
+            delivery: report.delivery,
+          });
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    },
+  );
+
   it("persists the current timezone on expression-only tool edits, including revision conflicts", async () => {
     await withCronGateway(async (fixture) => {
       const job = await fixture.cron.add({

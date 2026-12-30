@@ -930,6 +930,42 @@ it("keeps an expanded pin's off-page grandchild only when it involves the viewer
   });
 });
 
+it("retries a failed involvement lookup from a collapsed child of an expanded pin", async () => {
+  const parent = "agent:main:planning";
+  const child = "agent:main:project";
+  const review = pinRow("agent:main:review", { spawnedBy: child, label: "Review notes" });
+  const middle = pinRow(child, { spawnedBy: parent, childSessions: [review.key] });
+  const { sidebar, sessions, result } = await mountRoster(undefined, [middle], undefined, [
+    pinRow(parent, { childSessions: [child] }),
+  ]);
+  const list = sessions.list.getMockImplementation()!;
+  let failing = true;
+  sessions.list.mockImplementation((query) => {
+    if (!query?.spawnedBy) {
+      return list(query);
+    }
+    if (query.spawnedBy === child && failing) {
+      return Promise.reject(new Error("Could not load child chats"));
+    }
+    const rows = query.spawnedBy === child ? [review] : [middle];
+    return Promise.resolve({ ...result, sessions: rows, count: rows.length });
+  });
+  sidebar.sidebarEntries = [`session:${parent}`];
+  const pins = '[data-session-section="pinned"]';
+  const toggle = (key: string) =>
+    sidebar.querySelector<HTMLButtonElement>(`${pins} [data-child-session-toggle="${key}"]`);
+  const retries = () =>
+    sidebar.querySelectorAll<HTMLButtonElement>(`${pins} [data-retry-child-sessions="${child}"]`);
+  (await vi.waitFor(() => expectDefined(toggle(parent), "branch disclosure"))).click();
+  await selectFilter(sidebar, "involving-me");
+  await vi.waitFor(() => expect(retries()).toHaveLength(1));
+  expect(toggle(child)).toBeNull();
+  failing = false;
+  retries()[0]!.click();
+  await vi.waitFor(() => expect(toggle(child)).not.toBeNull());
+  expect(retries()).toHaveLength(0);
+});
+
 it("uses the accepted roster, not the chip window, for a pin's child membership", async () => {
   const parent = "agent:main:project";
   const admitted = pinRow("agent:main:participated-child", { spawnedBy: parent });

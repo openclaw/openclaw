@@ -38,6 +38,7 @@ export class TranscriptOffsetState {
   inputAwaitingScroll = false;
   renderedTouchActive = false;
   maintenanceScrollOffset: number | null = null;
+  hiddenOffset: number | null = null;
   syncNativeOffset: ((measurement?: boolean) => void) | null = null;
   readNativeOffset: (() => number | null) | null = null;
   measuringOffset = false;
@@ -78,21 +79,25 @@ export function isTranscriptProgrammaticScroll(
   );
 }
 
-function hasReachedIssuedEnd(
+function issuedEndStatus(
   state: TranscriptOffsetState,
   element: HTMLDivElement | null,
   tolerance: number,
-): boolean {
+): "pending" | "reached" | "grown" {
   const command = state.scrollCommand;
-  if (!element || command?.target !== "end" || command.offset === undefined) {
-    return false;
+  if (
+    !element ||
+    command?.target !== "end" ||
+    command.offset === undefined ||
+    Math.abs(command.offset - element.scrollTop) > tolerance
+  ) {
+    return "pending";
   }
   const max = maxTranscriptScrollOffset(element);
-  return (
-    max !== null &&
-    Math.abs(command.offset - element.scrollTop) <= tolerance &&
-    Math.abs(max - element.scrollTop) <= tolerance
-  );
+  if (max === null || element.scrollTop > max + tolerance) {
+    return "pending";
+  }
+  return max - element.scrollTop <= tolerance ? "reached" : "grown";
 }
 
 export function scrollTranscriptToEnd(
@@ -135,7 +140,7 @@ export function scrollTranscriptToEnd(
   const scroll = () => {
     instance.scrollToEnd({ behavior });
     const element = instance.scrollElement;
-    if (hasReachedIssuedEnd(state, element, 1)) {
+    if (issuedEndStatus(state, element, 1) === "reached") {
       cancelScroll(true);
     }
     if (behavior !== "smooth" || endAnchor.recordViewport(element)) {
@@ -196,12 +201,12 @@ type OffsetOwner = {
   motionSettled(): void;
   readonly endAnchor: TranscriptEndAnchor;
   canFollowEnd(): boolean;
+  followEnd(): void;
   isProgrammaticScroll(): boolean;
   cancelScroll(preserveEnd?: boolean): void;
   onLayoutCorrection(before: number, after: number): void;
   invalidate(): void;
   onOffset(readerDelta: number): void;
-  onWheel?(delta: number): void;
   onReaderScroll(towardEnd?: boolean): void;
   onRequestEnd?(): void;
   onNativeScroll?(event: Event): void;
@@ -231,7 +236,9 @@ export function observeTranscriptOffset(
     publish({ type: "input", event, touching: owner.state.touching });
   };
   const publishReaderIntent = (towardEnd?: boolean) => {
-    owner.endAnchor.clear();
+    if (towardEnd !== undefined) {
+      owner.endAnchor.clear();
+    }
     owner.onReaderScroll(towardEnd);
     if (towardEnd && owner.canFollowEnd()) {
       owner.endAnchor.capture(element, CHAT_TRANSCRIPT_END_THRESHOLD_PX);
@@ -366,7 +373,12 @@ export function observeTranscriptOffset(
     }
   };
   const syncOffset = (measurement = false) => {
-    if (!element || element !== owner.getScrollElement() || instance.scrollElement !== element) {
+    if (
+      !element?.clientHeight ||
+      owner.state.hiddenOffset !== null ||
+      element !== owner.getScrollElement() ||
+      instance.scrollElement !== element
+    ) {
       return;
     }
     const offset = element.scrollTop;
@@ -420,48 +432,15 @@ export function observeTranscriptOffset(
     }
     owner.motionSettled();
   };
-  const finishScroll = () => {
-    if (!owner.state.inputAwaitingScroll) {
+  const finishScroll = (event?: Event) => {
+    const homeInProgress = event && owner.state.inputTargetsStart && nativeOffset > 0;
+    if (!owner.state.inputAwaitingScroll && !homeInProgress) {
       owner.state.nativeInputActive = false;
     }
     if (!owner.state.touching && owner.state.touchScrolling) {
       owner.state.touchScrolling = false;
       owner.invalidate();
     }
-  };
-  const wheelForecastDelta = (event: WheelEvent): number => {
-    if (
-      !owner.onWheel ||
-      event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.altKey ||
-      event.shiftKey ||
-      !event.deltaY ||
-      Math.abs(event.deltaX) > Math.abs(event.deltaY)
-    ) {
-      return 0;
-    }
-    for (const target of event.composedPath()) {
-      if (target === element) {
-        break;
-      }
-      if (!(target instanceof HTMLElement)) {
-        continue;
-      }
-      const style = getComputedStyle(target);
-      if (
-        /^(auto|scroll)$/.test(style.overflowY) &&
-        ((event.deltaY < 0
-          ? target.scrollTop > 0
-          : target.scrollTop + target.clientHeight < target.scrollHeight - 1) ||
-          style.overscrollBehaviorY === "contain" ||
-          style.overscrollBehaviorY === "none")
-      ) {
-        return 0;
-      }
-    }
-    return event.deltaY;
   };
   const interrupt = (event: Event) => {
     if (
@@ -470,6 +449,9 @@ export function observeTranscriptOffset(
       element !== owner.getScrollElement() ||
       instance.scrollElement !== element
     ) {
+      return;
+    }
+    if (event instanceof WheelEvent && !isTranscriptScrollWheel(event, element)) {
       return;
     }
     if (event instanceof KeyboardEvent && !isTranscriptScrollKey(event, element)) {
@@ -499,7 +481,6 @@ export function observeTranscriptOffset(
       owner.state.touching = contacts.size > 0;
       touchY = localTouchY(event);
     }
-    const wheelDelta = event instanceof WheelEvent ? wheelForecastDelta(event) : 0;
     owner.endAnchor.cancelComposerResize();
     owner.releaseAnchor();
     owner.state.maintenanceScrollOffset = null;
@@ -515,7 +496,6 @@ export function observeTranscriptOffset(
     ) {
       owner.cancelScroll();
     }
-    const beforeSync = nativeOffset;
     syncOffset();
     if (
       event instanceof KeyboardEvent &&
@@ -533,22 +513,12 @@ export function observeTranscriptOffset(
     }
     const towardEnd =
       event instanceof WheelEvent
-        ? isTranscriptScrollWheel(event, element)
-          ? event.deltaY > 0
-          : undefined
+        ? event.deltaY > 0
         : event instanceof KeyboardEvent
           ? ["ArrowDown", "PageDown", "End"].includes(event.key) ||
             (event.key === " " && !event.shiftKey)
           : undefined;
     publishReaderIntent(towardEnd);
-    if (wheelDelta) {
-      const observed = nativeOffset - beforeSync;
-      const remaining =
-        Math.sign(observed) === Math.sign(wheelDelta)
-          ? Math.sign(wheelDelta) * Math.max(0, Math.abs(wheelDelta) - Math.abs(observed))
-          : wheelDelta;
-      owner.onWheel?.(remaining);
-    }
   };
   const moveTouch = (event: TouchEvent) => {
     const nextY = localTouchY(event);
@@ -582,9 +552,12 @@ export function observeTranscriptOffset(
     if (element !== owner.getScrollElement()) {
       return;
     }
-    publishOffset(offset, scrolling);
+    const command = owner.state.scrollCommand;
+    const lostOffset = offset === 0 && !element?.clientHeight ? nativeOffset : null;
+    const hiddenOffset = owner.state.hiddenOffset ?? lostOffset;
+    publishOffset(hiddenOffset ?? offset, scrolling);
     settleMessageReveal();
-    if (event?.currentTarget === element) {
+    if (event?.currentTarget === element && hiddenOffset === null) {
       owner.onNativeScroll?.(event);
     }
     if (scrolling && owner.state.maintenanceScrollOffset !== null) {
@@ -605,8 +578,20 @@ export function observeTranscriptOffset(
     if (!scrolling && owner.hasPrepend()) {
       owner.invalidate();
     }
-    if (hasReachedIssuedEnd(owner.state, element, scrolling ? 0 : 1)) {
+    const status = issuedEndStatus(owner.state, element, scrolling ? 0 : 1);
+    if (status === "reached") {
       owner.cancelScroll(true);
+    } else if (
+      !scrolling &&
+      status === "grown" &&
+      command === owner.state.scrollCommand &&
+      command?.behavior === "smooth" &&
+      element === owner.getScrollElement() &&
+      !owner.state.touchActive
+    ) {
+      // Row measurement can move the bottom after the virtualizer stops retargeting.
+      // Renew only on arrival at our issued offset, through the normal measured end path.
+      owner.followEnd();
     }
   });
   return () => {
@@ -616,6 +601,7 @@ export function observeTranscriptOffset(
     if (owner.state.syncNativeOffset === syncOffset) {
       owner.state.syncNativeOffset = null;
       owner.state.readNativeOffset = null;
+      owner.state.hiddenOffset = null;
     }
     if (owner.state.recordProgrammaticScroll === recordVirtualizerScroll) {
       owner.state.recordProgrammaticScroll = null;

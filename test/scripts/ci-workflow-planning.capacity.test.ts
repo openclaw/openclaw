@@ -14,6 +14,7 @@ import {
 } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import { listNodeTestConfigFiles } from "../../scripts/lib/ci-node-test-inventory.mts";
 import {
+  type CompactNodeTestShard,
   createNodeTestShardBundles,
   createSelectedNodeTestShardBundles,
 } from "../../scripts/lib/ci-node-test-plan.mts";
@@ -163,18 +164,75 @@ describe("ci workflow guards", () => {
       return rows;
     }
 
-    const ordinaryEventTargets = [
+    const compilerTargets = [
       "test/scripts/run-vitest-bounded.test.ts",
       "test/scripts/run-vitest-state-cleanup.test.ts",
       "test/scripts/vitest-worker-artifacts.test.ts",
       "test/scripts/test-projects-empty-native.test.ts",
+    ];
+    const preparedWorkspace = "src/node-host/node-worker-prepared-workspace.test.ts";
+    const ordinaryEventTargets = [
+      ...compilerTargets,
       "src/gateway/board-store.test.ts",
-      "src/node-host/node-worker-prepared-workspace.test.ts",
+      preparedWorkspace,
       "src/infra/sqlite-capabilities.test.ts",
     ];
-    let ordinaryEventPlan:
-      | NonNullable<ReturnType<typeof createSelectedNodeTestShardBundles>>
-      | undefined;
+    const defaultRunner = "blacksmith-8vcpu-ubuntu-2404";
+    function shard(
+      name: string,
+      predictedSeconds: number,
+      memoryGiB = 0,
+      {
+        runner = defaultRunner,
+        includePatterns,
+      }: { runner?: string; includePatterns?: string[] } = {},
+    ): CompactNodeTestShard {
+      return {
+        checkName: name,
+        shardName: name,
+        runner,
+        predictedSeconds,
+        requiresDist: false,
+        groups: [
+          {
+            shard_name: name,
+            configs: ["test/vitest/vitest.unit-fast.config.ts"],
+            runner,
+            requiresDist: false,
+            minTotalMemoryBytes: memoryGiB * 1024 ** 3,
+            includePatterns,
+          },
+        ],
+      };
+    }
+    const compilerOnly = shard("compiler-only", 23, 0, { includePatterns: compilerTargets });
+    // The first eligible job must win even when the compiler-only row ranks higher.
+    // Put the overflow row first so selection by input order fails at both limits.
+    const eligible = [
+      ...Array.from({ length: 16 }, (_, i) => shard(`memory-${i + 1}`, i + 1, 12)),
+      shard("wide", 17, 0, { runner: "blacksmith-32vcpu-ubuntu-2404" }),
+      shard("checks-node-compact-large-5", 19),
+      shard("memory-28", 20, 28),
+      shard("checks-node-compact-large-9", 18),
+      shard("compiler-and-memory", 21, 12, { includePatterns: compilerTargets }),
+    ];
+    let inventory: CompactNodeTestShard[] | undefined;
+
+    it("retains the 16 GiB compiler floor for full Boat qualification", () => {
+      const result = runBundledManifest({
+        historicalCompatibility: false,
+        eventName: "push",
+        runnerBackend: "hybrid",
+        nodeRunnerBackend: "hybrid",
+        nodeTestShards: [compilerOnly],
+        scopeEnv: { OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND: "boat" },
+      });
+      expect(
+        readJsonOutput(result.outputs, "checks_node_core_nondist_matrix").include,
+      ).toMatchObject([
+        { check_name: compilerOnly.checkName, runner: "boat-large", cpu_budget: 2 },
+      ]);
+    });
 
     it.each([
       { limit: 1, eventName: "push" as const },
@@ -204,6 +262,19 @@ describe("ci workflow guards", () => {
           placement_runner_backend: "github",
           boat_node_job_limit: String(limit),
         });
+        const workflow = readCiWorkflow();
+        const { env } = requiredWorkflowStep(workflow.jobs.preflight.steps, "Build CI manifest");
+        const fromProfile = (expression: unknown) =>
+          evaluateWorkflowExpression(expression, {
+            ...planningContext(eventName),
+            steps: { runner_profile: { outputs: admitted.outputs } },
+          });
+        const budget = fromProfile(env.OPENCLAW_CI_BOAT_NODE_JOB_LIMIT);
+        expect(budget).toBe(String(limit));
+        inventory ??= expectDefined(
+          createSelectedNodeTestShardBundles(ordinaryEventTargets, { runnerBackend: "github" }),
+          "selected inventory",
+        );
         const options = {
           bundledPlanner: true,
           historicalCompatibility: false,
@@ -211,26 +282,28 @@ describe("ci workflow guards", () => {
           checkFamilyScope: eventName === "pull_request",
           changedPaths:
             eventName === "pull_request" ? ["src/infra/sqlite-capabilities.ts"] : undefined,
-          runnerBackend: "github" as const,
-          nodeRunnerBackend: "github" as const,
+          runnerBackend: fromProfile(env.OPENCLAW_CI_RUNNER_BACKEND),
+          nodeRunnerBackend: fromProfile(env.OPENCLAW_CI_NODE_RUNNER_BACKEND),
           runtimeJobs: true,
           bunTestRuntime: true,
-          nodeTestShards: (ordinaryEventPlan ??= expectDefined(
-            createSelectedNodeTestShardBundles(ordinaryEventTargets, { runnerBackend: "github" }),
-            "hosted selected plan",
-          )),
+          // Keep real inventory, but make placement independent of how the planner
+          // packs it. The controls spend the allowance before these zero-time rows.
+          nodeTestShards: [
+            compilerOnly,
+            shard("prepared", 22, 28, { includePatterns: [preparedWorkspace] }),
+            ...eligible,
+            ...inventory.map((job) => ({ ...job, predictedSeconds: 0 })),
+          ],
           scopeEnv: {
-            OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND: expectDefined(
-              admitted.outputs.effective_runner_backend,
-              "admitted runner backend",
+            OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND: fromProfile(
+              env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND,
             ),
-            OPENCLAW_CI_TEST_RUNTIME_POLICY: "dual-all",
           },
         };
         const baseline = runCiManifestFixture(options);
         const routed = runCiManifestFixture({
           ...options,
-          scopeEnv: { ...options.scopeEnv, OPENCLAW_CI_BOAT_NODE_JOB_LIMIT: String(limit) },
+          scopeEnv: { ...options.scopeEnv, OPENCLAW_CI_BOAT_NODE_JOB_LIMIT: budget },
         });
         expect(baseline.status, baseline.output).toBe(0);
         expect(routed.status, routed.output).toBe(0);
@@ -247,8 +320,44 @@ describe("ci workflow guards", () => {
           ),
         );
         const boatRows = rows.filter((row: { runner: string }) => row.runner.startsWith("boat"));
-        expect(boatRows.length).toBeGreaterThan(0);
-        expect(boatRows.length).toBeLessThanOrEqual(limit);
+        const files = (row: { groups_gzip_base64: string }) =>
+          resolveShardPlans({
+            OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: row.groups_gzip_base64,
+          }).flatMap((entry) => (entry.kind === "group" ? (entry.plan.includePatterns ?? []) : []));
+        const checkName = (row: { check_name: string }) => row.check_name;
+        const byName = (name: string) =>
+          expectDefined(
+            rows.find((row: { check_name: string }) => row.check_name === name),
+            name,
+          );
+        expect(byName(compilerOnly.checkName).runner, compilerTargets.join(", ")).toBe(
+          defaultRunner,
+        );
+        expect(inventory.flatMap((job) => files(byName(job.checkName)))).toEqual(
+          expect.arrayContaining(ordinaryEventTargets),
+        );
+        expect(boatRows.flatMap(files)).not.toContain(preparedWorkspace);
+        expect(rows.map(checkName).toSorted()).toEqual(
+          options.nodeTestShards.map((job) => job.checkName).toSorted(),
+        );
+        const expected = eligible.toSorted(
+          (a, b) => (b.predictedSeconds ?? 0) - (a.predictedSeconds ?? 0),
+        );
+        expect(boatRows.map(checkName)).toEqual(
+          expected.slice(0, limit).map((job) => job.checkName),
+        );
+        expect(byName("memory-1").runner).toBe(defaultRunner);
+        expect(byName("compiler-and-memory")).toMatchObject({
+          runner: "boat-large",
+          cpu_budget: 2,
+        });
+        if (limit === 20) {
+          expect(byName("wide")).toMatchObject({ runner: "boat-xlarge", cpu_budget: 4 });
+          expect(byName("memory-28")).toMatchObject({ runner: "boat-xlarge", cpu_budget: 2 });
+          for (const name of ["checks-node-compact-large-5", "checks-node-compact-large-9"]) {
+            expect(byName(name)).toMatchObject({ runner: "boat-large", cpu_budget: 4 });
+          }
+        }
         const hosted = emittedHostedRows(
           { ...routed.outputs, ...admitted.outputs },
           {
@@ -273,28 +382,34 @@ describe("ci workflow guards", () => {
           expect(hosted).toContain("build-artifacts");
         }
         expect(hosted).toContain("check-shard");
-        const workflow = readCiWorkflow();
         expect(workflow.jobs.preflight.outputs.boat_node_job_limit).toBe(
           "${{ steps.runner_profile.outputs.boat_node_job_limit }}",
         );
         const job = workflow.jobs["checks-node-core-test-nondist-shard"];
+        const run = requiredWorkflowStep(job.steps, "Run Node test shard");
         for (const row of rows) {
           const context = {
-            ...planningContext("pull_request", admitted.outputs),
+            ...planningContext(eventName, admitted.outputs),
             headRepository: "openclaw/openclaw",
             matrix: row,
           };
+          expect(row.test_runtime_policy).toBe("bun-all");
+          expect(evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_RUNTIME_POLICY, context)).toBe(
+            "bun-all",
+          );
           const physical = evaluateWorkflowExpression(job["runs-on"], context);
           expect(physical).toBe(row.runner.startsWith("boat") ? row.runner : "ubuntu-24.04");
           expect(evaluateWorkflowExpression(job["runs-on"], { ...context, runAttempt: 2 })).toBe(
             "ubuntu-24.04",
           );
-          expect(
-            evaluateWorkflowExpression(job["runs-on"], {
-              ...context,
-              headRepository: "fork/openclaw",
-            }),
-          ).toBe("ubuntu-24.04");
+          if (eventName === "pull_request") {
+            expect(
+              evaluateWorkflowExpression(job["runs-on"], {
+                ...context,
+                headRepository: "fork/openclaw",
+              }),
+            ).toBe("ubuntu-24.04");
+          }
           expect(
             evaluateWorkflowExpression(job["runs-on"], {
               ...context,
@@ -312,9 +427,6 @@ describe("ci workflow guards", () => {
           if (row.runner.startsWith("boat")) {
             expect(["boat-large", "boat-xlarge"]).toContain(row.runner);
             expect(row.cpu_budget).toBeLessThanOrEqual(4);
-            expect(resolveSelectedUiIncludes(row.groups_gzip_base64).flat()).not.toContain(
-              "src/node-host/node-worker-prepared-workspace.test.ts",
-            );
           }
         }
       },

@@ -7,6 +7,7 @@ import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
+import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -40,9 +41,14 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   }),
 );
 
+const PEER = "+15555550123";
+
 async function seedSession(sessionId: string, withCheckpoint: boolean) {
   const dir = tempDirs.make("openclaw-bounded-compaction-");
-  const scope = sessionScope(path.join(dir, "sessions.json"), sessionId);
+  const scope = {
+    ...sessionScope(path.join(dir, "sessions.json"), sessionId),
+    sessionKey: `agent:main:whatsapp:direct:${PEER}`,
+  };
   await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1 });
   const writer = await SessionManager.openAsync(scope, dir);
   let timestamp = 1;
@@ -101,10 +107,19 @@ it("summarizes a bounded view on top of the earlier checkpoint it still holds", 
 });
 
 it("marks a checkpoint degraded when the bounded view dropped history without a boundary", async () => {
-  const { branch, compaction } = await compactBoundedView("bounded-without-boundary", false);
+  const warnings = createWarnLogCapture("openclaw-degraded-checkpoint");
+  try {
+    const { branch, compaction } = await compactBoundedView("bounded-without-boundary", false);
 
-  expect(branch.some((entry) => entry.id === compaction.firstKeptEntryId)).toBe(true);
-  expect(compaction.details).toMatchObject({ qualityDegraded: true });
+    expect(branch.some((entry) => entry.id === compaction.firstKeptEntryId)).toBe(true);
+    expect(compaction.details).toMatchObject({ qualityDegraded: true });
+    expect(await warnings.findText("Compaction checkpoint degraded")).toMatch(
+      /sessionId=bounded-without-boundary sessionKey=sha256:\w+ reason=history not in view$/,
+    );
+    expect(await warnings.findText(PEER)).toBeUndefined();
+  } finally {
+    warnings.cleanup();
+  }
 });
 
 it.each(["missing", "off-branch", "valid"] as const)(

@@ -21,6 +21,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   createGatewaySchedulerClock,
@@ -62,7 +63,19 @@ vi.mock("../agents/embedded-agent-runner/run-loop.js", () => ({
   runPreparedEmbeddedLoop: runLoop,
 }));
 
-const dirs = useAutoCleanupTempDirTracker(afterAll);
+const dirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterAll(async () => {
+    try {
+      await flushPendingSessionsChangedEvents();
+      memorySessionActorOwners.closeDatabase(location);
+      await closeOpenClawAgentDatabasesAsync();
+      await closeOpenClawStateDatabaseAsync();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    cleanup();
+  }),
+);
 const authority = { assertCurrent() {}, authorize() {} };
 const lifetime = { assertCurrent() {}, assertReadable() {} };
 let cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
@@ -104,12 +117,6 @@ beforeEach(() => {
 afterEach(() => {
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
-});
-afterAll(async () => {
-  await flushPendingSessionsChangedEvents();
-  memorySessionActorOwners.closeDatabase(location);
-  await closeOpenClawAgentDatabasesAsync();
-  vi.unstubAllEnvs();
 });
 
 async function seed(

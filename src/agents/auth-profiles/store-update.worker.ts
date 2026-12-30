@@ -245,6 +245,7 @@ export function updateAuthProfileStoreInDatabase(
         ? {
             selectionChanged: !isDeepStrictEqual(existingState, statePayload),
             availabilityOnly: false,
+            oauthRenewal: undefined,
           }
         : {}),
     };

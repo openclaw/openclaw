@@ -253,23 +253,37 @@ describe("Matrix public message actions", () => {
     expect(mocks.readMatrixMessages).not.toHaveBeenCalled();
   });
 
-  it("rejects pageToken on history reads and accepts the same cursor as before", async () => {
+  it("pages older history by returning nextBatch as an opaque pageToken", async () => {
     const nextBatch = "s123_456";
-    const rejection = runScoped("read", { roomId, limit: 30, pageToken: nextBatch });
-    await expect(rejection).rejects.toThrow(/does not support pageToken/);
-    await expect(rejection).rejects.toThrow(/nextBatch as before[^.]*older/);
-    await expect(rejection).rejects.toThrow(/nextBatch[^.]*as after[^.]*newer/);
-    await expect(rejection).rejects.not.toThrow(/prevBatch/);
-    expect(mocks.withAuthorizedMatrixReadTarget).not.toHaveBeenCalled();
-    expect(mocks.readMatrixMessages).not.toHaveBeenCalled();
+    mocks.readMatrixMessages.mockResolvedValueOnce({ messages: [], nextBatch });
+    const first = await runScoped("read", { roomId, limit: 10 });
+    const { nextPageToken } = first.details as { nextPageToken?: string };
+    expect(nextPageToken).toEqual(expect.any(String));
+    expect(nextPageToken).not.toContain(nextBatch);
 
     mocks.readMatrixMessages.mockResolvedValueOnce({ messages: [], nextBatch: null });
-    await runScoped("read", { roomId, limit: 30, before: nextBatch });
-    expect(mocks.readMatrixMessages).toHaveBeenCalledWith(roomId, {
+    const second = await runScoped("read", { roomId, limit: 10, pageToken: nextPageToken });
+    expect(mocks.readMatrixMessages).toHaveBeenLastCalledWith(roomId, {
       ...authorizedOpts,
-      limit: 30,
+      limit: 10,
       before: nextBatch,
     });
+    expect(second.details).not.toHaveProperty("nextPageToken");
+
+    mocks.readMatrixMessages.mockResolvedValueOnce({ messages: [], nextBatch });
+    const forward = await runScoped("read", { roomId, after: "t1" });
+    expect(forward.details).not.toHaveProperty("nextPageToken");
+  });
+
+  it.each([
+    [{ pageToken: "s123_456" }, "must be the nextPageToken from a previous read"],
+    [{ pageToken: "omxp1.!!" }, "must be the nextPageToken from a previous read"],
+    [{ pageToken: "omxp1.czEyMw", before: "t1" }, "pageToken or before/after, not both"],
+    [{ pageToken: "omxp1.czEyMw", after: "t1" }, "pageToken or before/after, not both"],
+  ])("rejects unusable pageToken %j before reading", async (params, message) => {
+    await expectError(runScoped("read", { roomId, ...params }), message);
+    expect(mocks.withAuthorizedMatrixReadTarget).not.toHaveBeenCalled();
+    expect(mocks.readMatrixMessages).not.toHaveBeenCalled();
   });
 
   it("still reads an exact event when a leftover pageToken is present", async () => {

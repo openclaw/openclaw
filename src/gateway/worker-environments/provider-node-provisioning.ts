@@ -10,6 +10,7 @@ import type {
 } from "../../plugins/types.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import type { WorkerCredentialBroker } from "./credential-broker.js";
+import { usesGatewayWorkerBundle } from "./device-provider-identity.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
 import {
   readWorkerPreparation,
@@ -338,11 +339,13 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
             throw new Error(ORPHANED_LEASE_ERROR);
           }
         }));
+    const installsBundle = usesGatewayWorkerBundle(record);
     let nodeBuild: WorkerAdmissionHandshake;
     try {
       assertCurrent();
-      if (!options.ensureNodeWorkerBundle) {
-        throw new Error("Device worker bundle installer is unavailable");
+      const installBundle = installsBundle ? options.ensureNodeWorkerBundle : undefined;
+      if (installsBundle && !installBundle) {
+        throw new Error("Worker node bundle installer is unavailable");
       }
       const artifact = await prepareBundle(await preparedInstallation, workSignal);
       assertCurrent();
@@ -357,16 +360,22 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
         throw new Error("Prepared worker requires a dedicated environment");
       }
       const [installed, registered] = await Promise.allSettled([
-        options.ensureNodeWorkerBundle({
-          reason: "provision",
-          environmentId: record.environmentId,
-          deviceId: lease.node.deviceId,
-          artifact,
-          prewarm,
-          signal: workSignal,
-          onDisconnect,
-          assertCurrent,
-        }),
+        installBundle
+          ? installBundle({
+              reason: "provision",
+              environmentId: record.environmentId,
+              deviceId: lease.node.deviceId,
+              artifact,
+              prewarm,
+              signal: workSignal,
+              onDisconnect,
+              assertCurrent,
+            })
+          : {
+              bundleHash: artifact.bundleHash,
+              openclawVersion: artifact.openclawVersion,
+              protocolFeatures: [...artifact.protocolFeatures],
+            },
         (async () => {
           if (!projectPreparation) {
             return;

@@ -310,7 +310,8 @@ it("records an effectful result while its webhook is still pending", async () =>
   const f = await fixture(false, { mode: "webhook", to: "https://example.invalid/report" });
   const entered = createDeferred();
   const release = createDeferred();
-  f.state.deps.sendCronWebhook = async () => {
+  f.state.deps.sendCronWebhook = async ({ onDeliveryState }) => {
+    onDeliveryState?.({ status: "unknown" });
     entered.resolve();
     await release.promise;
     return { status: "delivered" };

@@ -436,7 +436,17 @@ var isModelsConfig = (() => {
                         Number.isFinite(unique_10.cost.input) &&
                         Number.isFinite(unique_10.cost.output) &&
                         Number.isFinite(unique_10.cost.cacheRead) &&
-                        Number.isFinite(unique_10.cost.cacheWrite))) &&
+                        Number.isFinite(unique_10.cost.cacheWrite) &&
+                        (unique_10.cost.unpriced === void 0 ||
+                          !("unpriced" in unique_10.cost) ||
+                          (Array.isArray(unique_10.cost.unpriced) &&
+                            unique_10.cost.unpriced.every(
+                              (unique_12, index2) =>
+                                (typeof unique_12 == "string" && unique_12 === "input") ||
+                                (typeof unique_12 == "string" && unique_12 === "output") ||
+                                (typeof unique_12 == "string" && unique_12 === "cacheRead") ||
+                                (typeof unique_12 == "string" && unique_12 === "cacheWrite"),
+                            ))))) &&
                     (unique_10.contextWindow === void 0 ||
                       !("contextWindow" in unique_10) ||
                       Number.isFinite(unique_10.contextWindow)) &&
@@ -463,7 +473,7 @@ var isModelsConfig = (() => {
                         unique_10.params !== null &&
                         !Array.isArray(unique_10.params) &&
                         Object.entries(unique_10.params).every(
-                          ([unique_12, unique_13], _2) => !External[2].test(unique_12) || !0,
+                          ([unique_13, unique_14], _2) => !External[2].test(unique_13) || !0,
                         ))) &&
                     (unique_10.headers === void 0 ||
                       !("headers" in unique_10) ||
@@ -471,8 +481,8 @@ var isModelsConfig = (() => {
                         unique_10.headers !== null &&
                         !Array.isArray(unique_10.headers) &&
                         Object.entries(unique_10.headers).every(
-                          ([unique_14, unique_15], _2) =>
-                            !External[3].test(unique_14) || typeof unique_15 == "string",
+                          ([unique_15, unique_16], _2) =>
+                            !External[3].test(unique_15) || typeof unique_16 == "string",
                         ))) &&
                     (unique_10.compat === void 0 ||
                       !("compat" in unique_10) ||
@@ -563,25 +573,25 @@ var isModelsConfig = (() => {
                               !("order" in unique_10.compat.openRouterRouting) ||
                               (Array.isArray(unique_10.compat.openRouterRouting.order) &&
                                 unique_10.compat.openRouterRouting.order.every(
-                                  (unique_16, index2) => typeof unique_16 == "string",
+                                  (unique_17, index2) => typeof unique_17 == "string",
                                 ))) &&
                             (unique_10.compat.openRouterRouting.only === void 0 ||
                               !("only" in unique_10.compat.openRouterRouting) ||
                               (Array.isArray(unique_10.compat.openRouterRouting.only) &&
                                 unique_10.compat.openRouterRouting.only.every(
-                                  (unique_17, index2) => typeof unique_17 == "string",
+                                  (unique_18, index2) => typeof unique_18 == "string",
                                 ))) &&
                             (unique_10.compat.openRouterRouting.ignore === void 0 ||
                               !("ignore" in unique_10.compat.openRouterRouting) ||
                               (Array.isArray(unique_10.compat.openRouterRouting.ignore) &&
                                 unique_10.compat.openRouterRouting.ignore.every(
-                                  (unique_18, index2) => typeof unique_18 == "string",
+                                  (unique_19, index2) => typeof unique_19 == "string",
                                 ))) &&
                             (unique_10.compat.openRouterRouting.quantizations === void 0 ||
                               !("quantizations" in unique_10.compat.openRouterRouting) ||
                               (Array.isArray(unique_10.compat.openRouterRouting.quantizations) &&
                                 unique_10.compat.openRouterRouting.quantizations.every(
-                                  (unique_19, index2) => typeof unique_19 == "string",
+                                  (unique_20, index2) => typeof unique_20 == "string",
                                 ))) &&
                             (unique_10.compat.openRouterRouting.sort === void 0 ||
                               !("sort" in unique_10.compat.openRouterRouting) ||
@@ -743,13 +753,13 @@ var isModelsConfig = (() => {
                               !("only" in unique_10.compat.vercelGatewayRouting) ||
                               (Array.isArray(unique_10.compat.vercelGatewayRouting.only) &&
                                 unique_10.compat.vercelGatewayRouting.only.every(
-                                  (unique_20, index2) => typeof unique_20 == "string",
+                                  (unique_21, index2) => typeof unique_21 == "string",
                                 ))) &&
                             (unique_10.compat.vercelGatewayRouting.order === void 0 ||
                               !("order" in unique_10.compat.vercelGatewayRouting) ||
                               (Array.isArray(unique_10.compat.vercelGatewayRouting.order) &&
                                 unique_10.compat.vercelGatewayRouting.order.every(
-                                  (unique_21, index2) => typeof unique_21 == "string",
+                                  (unique_22, index2) => typeof unique_22 == "string",
                                 ))))) &&
                         (unique_10.compat.supportsStrictMode === void 0 ||
                           !("supportsStrictMode" in unique_10.compat) ||

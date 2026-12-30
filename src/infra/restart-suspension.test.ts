@@ -29,7 +29,7 @@ import {
   resumeGatewaySuspend,
 } from "./gateway-suspend-coordinator.js";
 import { inspectors } from "./gateway-suspend-coordinator.test-support.js";
-import { hasPendingGatewayRestart } from "./restart-pending.js";
+import { beginGatewayUpdatePreparation, hasPendingGatewayRestart } from "./restart-pending.js";
 import {
   isGatewayRestartExternallyAllowed,
   setGatewayRestartPolicy,
@@ -149,6 +149,54 @@ describe("deferGatewayRestartUntilIdle timeout", () => {
       }
     },
   );
+
+  it("restarts once for the prepared update even after the reload deadline expires", async () => {
+    const recovery = forceAfterBudget({ emitRestart }, () => 1);
+    {
+      using _ = beginGatewayUpdatePreparation();
+      await advanceRestart(6_000, 0);
+      expect(recovery.onTimeout).not.toHaveBeenCalled();
+      scheduleGatewayRestart({ reason: "update.run", updateRunId: "prepared", delayMs: 1_000 });
+    }
+    await advanceRestart(500, 0);
+    expect(emitRestart).not.toHaveBeenCalled();
+    await advanceRestart(500, 1);
+    expect(consumeGatewayRestartIntent()).toMatchObject({ updateRunId: "prepared" });
+    await advanceRestart(6_000, 1);
+    expect(emitRestart).not.toHaveBeenCalled();
+  });
+
+  it("releases recovery after the last active update stops", async () => {
+    const stopped = new AbortController();
+    const first = beginGatewayUpdatePreparation(stopped.signal);
+    onTestFinished(() => first[Symbol.dispose]());
+    forceAfterBudget({ emitRestart });
+    {
+      using _ = beginGatewayUpdatePreparation();
+      stopped.abort();
+      await advanceRestart(1_000, 0);
+      expect(emitRestart).not.toHaveBeenCalled();
+    }
+    await advanceRestart(500, 0);
+    expect(emitRestart).toHaveBeenCalledOnce();
+  });
+
+  it("honors an explicit safe restart deadline during an update", async () => {
+    using _ = beginGatewayUpdatePreparation();
+    setPreRestartDeferralCheck(() => 1);
+    scheduleGatewayRestart({ reason: "gateway.restart.safe", delayMs: 0 });
+    await advanceRestart(299_500, 0);
+    await advanceRestart(500, 1);
+    expect(consumeGatewayRestartIntent()).toMatchObject({ force: true });
+  });
+
+  it("runs the chat restart acknowledgement during an update", async () => {
+    using _ = beginGatewayUpdatePreparation();
+    const beforeEmit = vi.fn(async () => {});
+    scheduleGatewayRestart({ reason: "/restart", delayMs: 0, emitHooks: { beforeEmit } });
+    await advanceRestart(0, 1);
+    expect(beforeEmit).toHaveBeenCalledOnce();
+  });
 
   it("waits indefinitely when maxWaitMs is not specified", () => {
     const hooks: RestartDeferralHooks = {

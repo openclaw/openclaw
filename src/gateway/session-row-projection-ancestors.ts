@@ -395,7 +395,11 @@ export function createSessionRowRelationReads(owner: {
       }
       return count ? pendingLinkedAncestors(targets, context, activeRelinks, membershipKeys) : [];
     },
-    readPreparedSpawnedBy(this: void, query: records.Lookup): string | undefined {
+    readPreparedSpawnedBy(
+      this: void,
+      query: records.Lookup,
+      readIncognitoRow?: () => records.Row | undefined,
+    ): string | undefined {
       if (!owner.isReady()) {
         return undefined;
       }
@@ -409,6 +413,14 @@ export function createSessionRowRelationReads(owner: {
             if (!isIncognitoSessionKey(storedKey)) {
               const row = owner.lookup({ ...query, agentId, key: storedKey });
               return row?.key === storedKey ? row.sharingEntry : undefined;
+            }
+            // A lazy lifecycle event belongs to the captured occurrence. Never
+            // resolve a missing or retired sender to the next session at this key.
+            if (readIncognitoRow) {
+              const row = readIncognitoRow();
+              return row?.privateSource && row.agentId === agentId && row.key === storedKey
+                ? row.privateSource.readEntry?.()
+                : undefined;
             }
             const selected = captureSessionActorStorageOwner(
               { agentId, sessionKey: storedKey, sessionActor: memory, env: owner.env },

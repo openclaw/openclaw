@@ -126,7 +126,7 @@ export async function resolveUnstoppedGatewayRestoration(params: {
   ) {
     return {
       restore: false,
-      warning: `Gateway service is stopped and remains stopped; update repair does not start a Gateway that a failed update or the operator stopped. Start it with \`${formatCliCommand("openclaw gateway start", serviceEnv)}\`, then check \`${formatCliCommand("openclaw gateway status --deep", serviceEnv)}\`.`,
+      warning: `The Gateway service was already stopped when this repair ran, so repair did not start it. A failed update or a person may have stopped it. If it is still stopped, start it with \`${formatCliCommand("openclaw gateway start", serviceEnv)}\`, then check \`${formatCliCommand("openclaw gateway status --deep", serviceEnv)}\`.`,
     };
   }
   return { restore: false };

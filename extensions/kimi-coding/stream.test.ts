@@ -30,7 +30,7 @@ const KIMI_MULTI_TOOL_TEXT =
 const KIMI_MODEL = {
   api: "anthropic-messages",
   provider: "kimi",
-  id: "k2p5",
+  id: "kimi-for-coding-highspeed",
   reasoning: true,
 } as Model<"anthropic-messages">;
 const KIMI_CONTEXT = { messages: [] } as Context;
@@ -101,6 +101,7 @@ function expectPayload(
   return captured.captured;
 }
 
+const thinkingFloor = { max_tokens: 16000 };
 const adaptiveThinking = { type: "adaptive", display: "summarized" };
 const budgetedThinking = (budget_tokens: number, max_tokens = 16000) => ({
   max_tokens,
@@ -186,7 +187,7 @@ describe("kimi tool-call markup wrapper", () => {
     });
   });
 
-  it.each(["kimi-for-coding", "kimi-for-coding-highspeed"])(
+  it.each(["kimi-for-coding-highspeed"])(
     "keeps %s omission distinct from an explicit override on each API",
     (modelId) => {
       const stale = { reasoning_effort: "max", reasoning: { effort: "max" } };
@@ -210,7 +211,7 @@ describe("kimi tool-call markup wrapper", () => {
     expectPayload({ modelId, api: "openai-completions" }, { thinking: { type: "disabled" } });
   });
 
-  it.each(["k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed", "k3.2-flash"])(
+  it.each(["k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed", "k3.2-flash", "kimi-for-coding"])(
     "isolates %s policy and default effort",
     async (changedId) => {
       vi.resetModules();
@@ -230,14 +231,18 @@ describe("kimi tool-call markup wrapper", () => {
         const pro = changedId === "k3.1-pro" ? "low" : "high";
         const fast = changedId === "k3.1-pro-highspeed" ? "low" : "high";
         const flash = changedId === "k3.2-flash" ? "low" : "high";
-        for (const [modelId, defaultLevel, effort] of [
-          ["k3", standard, standard],
-          ["k3[1m]", standard, standard],
-          ["k3-256k", compact, compact],
-          ["k3.1-pro", pro, pro],
-          ["k3.1-pro-highspeed", fast, fast],
-          ["k3.2-flash", flash, flash],
-          ["kimi-k3", "off", "high"],
+        const preview = changedId === "kimi-for-coding" ? "low" : "high";
+        for (const [modelId, defaultLevel, effort, floor] of [
+          ["k3", standard, standard, {}],
+          ["k3[1m]", standard, standard, {}],
+          ["k3-256k", compact, compact, {}],
+          ["k3.1-pro", pro, pro, thinkingFloor],
+          ["k3.1-pro-highspeed", fast, fast, thinkingFloor],
+          ["k3.2-flash", flash, flash, thinkingFloor],
+          ["kimi-for-coding", preview, preview, thinkingFloor],
+          ["kimi-code", preview, preview, thinkingFloor],
+          ["k2p5", preview, preview, thinkingFloor],
+          ["kimi-k3", "off", "high", {}],
         ] as const) {
           const route = { provider: "kimi", modelId };
           expect(resolveThinkingProfile(route).defaultLevel).toBe(defaultLevel);
@@ -248,13 +253,19 @@ describe("kimi tool-call markup wrapper", () => {
           expect(captured.payload).toEqual({
             thinking: adaptiveThinking,
             output_config: { effort },
+            ...floor,
           });
           await wrapped({ ...selected, api: "openai-completions" }, KIMI_CONTEXT, {});
-          expect(captured.payload).toEqual({ thinking: { type: "disabled" } });
+          expect(captured.payload).toEqual(
+            "max_tokens" in floor
+              ? { thinking: { type: "enabled" }, reasoning_effort: effort }
+              : { thinking: { type: "disabled" } },
+          );
           await wrapped(selected, KIMI_CONTEXT, { reasoning: "max" });
           expect(captured.payload).toEqual({
             thinking: adaptiveThinking,
             output_config: { effort: "max" },
+            ...floor,
           });
         }
       } finally {
@@ -296,6 +307,10 @@ describe("kimi tool-call markup wrapper", () => {
     ["k3.1-pro", "low", "off", "low"],
     ["k3.2-flash", "off", "off", "high"],
     ["k3.2-flash", "max", "off", "max"],
+    ["kimi-for-coding", "off", undefined, "high"],
+    ["kimi-for-coding", "low", undefined, "low"],
+    ["kimi-for-coding", "max", undefined, "max"],
+    ["kimi-for-coding", "max", "off", undefined],
     ["k3", "off", "enabled", "high"],
   ] as const)(
     "maps %s session %s / explicit %s to effort %s",
@@ -303,6 +318,7 @@ describe("kimi tool-call markup wrapper", () => {
       expectPayload(
         { modelId, extraParams: { thinking }, thinkingLevel },
         {
+          ...(effort && !modelId.startsWith("k3-") && modelId !== "k3" ? thinkingFloor : {}),
           thinking: effort ? adaptiveThinking : { type: "disabled" },
           output_config: { format: { type: "json_schema" }, ...(effort ? { effort } : {}) },
         },
@@ -313,6 +329,44 @@ describe("kimi tool-call markup wrapper", () => {
           reasoning_effort: "max",
           reasoningEffort: "max",
         },
+      );
+    },
+  );
+
+  it.each([
+    ["kimi-for-coding", undefined, "max_tokens", 64, 16000],
+    ["kimi-for-coding", undefined, "max_completion_tokens", 64, 16000],
+    ["k3.2-flash", undefined, "max_completion_tokens", 32000, 32000],
+    ["kimi-for-coding", "off", "max_tokens", 64, 64],
+    ["k3", "enabled", "max_tokens", 64, 64],
+  ] as const)(
+    "reserves reply tokens for OpenAI-compatible %s with explicit %s in %s",
+    (modelId, thinking, field, requested, expected) => {
+      expectPayload(
+        { modelId, api: "openai-completions", extraParams: { thinking } },
+        {
+          [field]: expected,
+          thinking: { type: thinking === "off" ? "disabled" : "enabled" },
+          ...(thinking === "off" ? {} : { reasoning_effort: "high" }),
+        },
+        { [field]: requested },
+      );
+    },
+  );
+
+  it.each([
+    ["k3.1-pro", "off", "high"],
+    ["k3.2-flash", "off", "high"],
+    ["kimi-for-coding", "off", undefined],
+    ["kimi-for-coding", undefined, "high"],
+  ] as const)(
+    "keeps OpenAI-compatible %s with explicit %s at effort %s",
+    (modelId, thinking, effort) => {
+      expectPayload(
+        { modelId, api: "openai-completions", thinkingLevel: "off", extraParams: { thinking } },
+        effort
+          ? { thinking: { type: "enabled" }, reasoning_effort: effort }
+          : { thinking: { type: "disabled" } },
       );
     },
   );
@@ -371,7 +425,7 @@ describe("kimi tool-call markup wrapper", () => {
     const plainText = { type: "text", text: "bye" };
     const cache_control = { type: "ephemeral" };
     expectPayload(
-      { modelId: "kimi-code", extraParams: { thinking: "enabled" } },
+      { modelId: "kimi-for-coding-highspeed", extraParams: { thinking: "enabled" } },
       {
         ...budgetedThinking(1024),
         system: [{ type: "text", text: "stable" }],
@@ -401,7 +455,7 @@ describe("kimi tool-call markup wrapper", () => {
     "explicit %s overrides session %s and call %s",
     (thinking, thinkingLevel, reasoning, expected) => {
       expectPayload(
-        { modelId: "kimi-code", extraParams: { thinking }, thinkingLevel },
+        { modelId: "kimi-for-coding-highspeed", extraParams: { thinking }, thinkingLevel },
         expected,
         {},
         { reasoning },
@@ -426,6 +480,7 @@ describe("kimi tool-call markup wrapper", () => {
       {
         messages: [user, { ...replayToolCall, reasoning_content: "" }, nativeReasoning],
         thinking: { type: "enabled" },
+        reasoning_effort: "high",
       },
       { messages: [user, replayToolCall, nativeReasoning] },
     );
@@ -450,7 +505,7 @@ describe("kimi tool-call markup wrapper", () => {
     "resolves Anthropic budget for %j at %s",
     (thinking, thinkingLevel, budget, reasoning, max_tokens) => {
       const { options } = expectPayload(
-        { modelId: "kimi-code", extraParams: { thinking }, thinkingLevel },
+        { modelId: "kimi-for-coding-highspeed", extraParams: { thinking }, thinkingLevel },
         budgetedThinking(budget, max_tokens),
         { max_tokens },
       );
@@ -472,7 +527,7 @@ describe("kimi tool-call markup wrapper", () => {
     const { streamFn, captured } = createPayloadCapturingStream();
     const wrapped = wrapKimiProviderStream({
       provider: "kimi",
-      modelId: "kimi-code",
+      modelId: "kimi-for-coding-highspeed",
       thinkingLevel: "adaptive",
       streamFn,
     } as never);

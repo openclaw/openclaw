@@ -12,8 +12,8 @@ import {
   createModelVisibilityPolicy,
   type ModelVisibilityPolicy,
 } from "../agents/model-visibility-policy.js";
+import { resolveAgentHarnessOperatorPolicyError } from "../agents/operator-access-program.js";
 import { resolveOperatorModelDefault } from "../agents/operator-model-policy.js";
-import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import {
   persistStickyModelSelectionBestEffort,
   type StickyModelSelectionDispatchOutcome,
@@ -28,6 +28,7 @@ import { resolveContextTokens } from "../auto-reply/reply/model-selection-contex
 import { refreshQueuedFollowupSession } from "../auto-reply/reply/queue.js";
 import { hasPendingFollowupQueueWork } from "../auto-reply/reply/queue/state.js";
 import { persistReplySessionEntry } from "../auto-reply/reply/session-entry-persistence.js";
+import type { MsgContext } from "../auto-reply/templating.js";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import {
@@ -39,6 +40,11 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { triggerSessionPatchHook } from "../gateway/session-patch-hooks.js";
+import {
+  resolveEffectiveSessionModelRef,
+  resolveSessionChannelModelRef,
+  shouldClearSessionModelPin,
+} from "../gateway/session-utils-model-selection.js";
 import { resolveSessionWorkerPlacementContext } from "../gateway/session-worker-placement-context.js";
 import { resolveDevicePlacementRuntimeSwitchError } from "../gateway/worker-environments/device-placement-eligibility.js";
 import {
@@ -91,6 +97,7 @@ export type ApplySessionModelSelectionParams = {
 };
 
 export type InternalApplySessionModelSelectionParams = ApplySessionModelSelectionParams & {
+  ctx?: MsgContext;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   nativeCommitValidation?: true;
 };
@@ -174,7 +181,7 @@ export async function applySessionModelSelectionInternal(
         : undefined,
       agentId: params.agentId,
     });
-  const selectedRef = resetToDefault
+  const configuredRef = resetToDefault
     ? resolveOperatorModelDefault({
         cfg: params.cfg,
         agentId: params.agentId,
@@ -183,6 +190,14 @@ export async function applySessionModelSelectionInternal(
         allows: policy.allows,
       })
     : params.request;
+  const selectedRef = resetToDefault
+    ? (resolveSessionChannelModelRef({
+        ...params,
+        entry: startingEntry,
+        agentPolicy: policy,
+        operatorPolicy: operatorAuthority?.modelPolicy,
+      }) ?? configuredRef)
+    : configuredRef;
   const validateOperatorSelection = () => {
     try {
       assertOperatorModelAllowed(operatorAuthority, selectedRef);
@@ -192,7 +207,7 @@ export async function applySessionModelSelectionInternal(
     }
   };
   const operatorError = validateOperatorSelection();
-  if (operatorError || !selectedRef) {
+  if (operatorError || !selectedRef || !configuredRef) {
     return {
       status: "rejected",
       reason: "not-allowed",
@@ -213,6 +228,7 @@ export async function applySessionModelSelectionInternal(
       (params.defaultModel !== undefined &&
         normalizedModelKey === modelKey(params.defaultProvider, params.defaultModel)),
   };
+  request.isDefault = shouldClearSessionModelPin(request, startingEntry, params);
   if (!resetToDefault && !policy.allows(request)) {
     return rejectNotAllowed(request.provider, request.model);
   }
@@ -224,20 +240,36 @@ export async function applySessionModelSelectionInternal(
         params.storePath,
       )
     : undefined;
+  await using catalogResources =
+    source === "command" && request.profileOverride ? new AsyncDisposableStack() : undefined;
+  const previousModelRef = startingEntry.agentRuntimeOverride
+    ? resolveEffectiveSessionModelRef({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        entry: startingEntry,
+        sessionKey: params.sessionKey,
+        ctx: params.ctx,
+        defaultProvider: params.defaultProvider,
+      })
+    : undefined;
   const prepared = await prepareModelSelectionRuntime({
     cfg: params.cfg,
     agentId: params.agentId,
     workspaceDir: startingEntry.spawnedWorkspaceDir,
     sessionEntry: startingEntry,
     profileOverride: request.profileOverride,
+    profileSelection: catalogResources && { accountOnly: false, catalogResources },
     provider: request.provider,
     previousProvider: startingEntry.agentRuntimeOverride
-      ? (resolveSessionModelRef(params.cfg, startingEntry, params.agentId)?.provider ??
-        params.currentProvider)
+      ? (previousModelRef?.provider ?? params.currentProvider)
       : undefined,
     model: request.model,
+    previousModel: startingEntry.agentRuntimeOverride
+      ? (previousModelRef?.model ?? params.currentModel)
+      : undefined,
     catalog: params.thinkingCatalog ?? params.modelCatalog,
     thinkingPolicyRequired: hasPendingFollowupQueueWork([params.sessionKey], target),
+    prepareNativeCatalog: (operation) => operation(),
     rawRuntime:
       request.runtime.kind === "set"
         ? request.runtime.runtime
@@ -256,6 +288,7 @@ export async function applySessionModelSelectionInternal(
   const validateSelection = () =>
     validateOperatorSelection() ??
     params.validateAuthProfileSelection?.() ??
+    resolveAgentHarnessOperatorPolicyError(prepared.harness, operatorAuthority) ??
     prepared.validateRuntimeSelection?.();
   const authProfileError = validateSelection();
   if (authProfileError) {
@@ -451,7 +484,7 @@ export async function applySessionModelSelectionInternal(
     (!request.isDefault || params.stickyModelSelectionTarget)
       ? persistStickyModelSelectionBestEffort({
           agentId: params.agentId,
-          model: effectiveModelRef,
+          model: `${configuredRef.provider}/${configuredRef.model}`,
           target: params.stickyModelSelectionTarget ?? "effective",
         })
       : undefined;

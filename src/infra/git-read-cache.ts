@@ -422,6 +422,16 @@ function createDiffReadCache(
 ) {
   const hasManagedBase = (input: GitReadOperations["checkout.diff"]["input"]) =>
     Boolean(input.workspaceRoot && input.baseCommit);
+  const revisionPaths = (files: GitReadOperations["checkout.diff"]["output"]["files"]) => {
+    const paths = files.map((file) => file.path);
+    for (const { oldPath } of files) {
+      if (oldPath) {
+        paths.push(oldPath);
+      }
+    }
+    paths.sort();
+    return paths;
+  };
   const revisionInput = (
     input: GitReadOperations["checkout.diff"]["input"],
     previous?: GitReadOperations["checkout.diff"]["output"],
@@ -432,9 +442,7 @@ function createDiffReadCache(
     scope: "diff",
     summaryOnly: input.summaryOnly === true,
     refreshIndex: input.refreshIndex === true,
-    paths: previous?.files
-      .flatMap((file) => (file.oldPath ? [file.path, file.oldPath] : [file.path]))
-      .toSorted(),
+    paths: previous && revisionPaths(previous.files),
   });
   return createReadCache<
     GitReadOperations["checkout.diff"]["input"],

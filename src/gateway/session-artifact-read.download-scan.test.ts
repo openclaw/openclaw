@@ -73,6 +73,7 @@ it("stops the download scan at the requested artifact and keeps its id and numbe
       let visited = 0;
       const readers = {
         readSessionMessagesPageWithStatsAsync: reader.readSessionMessagesPageWithStatsAsync,
+        readVisibleMessageBySeqAsync: reader.readVisibleMessageBySeqAsync,
         visitSessionMessagesAsync: (
           ...[readScope, visit, ...rest]: Parameters<typeof reader.visitSessionMessagesAsync>
         ) =>
@@ -158,5 +159,161 @@ it("stops the download scan at the requested artifact and keeps its id and numbe
     });
     expect(missing.visited).toBe(MESSAGES);
     expect(missing.result.selection).toBeUndefined();
+
+    // Hinted lookup reads only the hinted message (0 full-scan visits) for titled and untitled artifacts.
+    const summarySynced = await owner.run(target.database, () =>
+      reader.readArtifactSummaries({
+        kind: "list",
+        sessionKey: scope.sessionKey,
+        includeDownloadData: false,
+      }),
+    );
+    expect(summarySynced.summarySync?.sync).toBe("full");
+    if (summarySynced.summarySync?.sync !== "full") {
+      throw new Error("expected full summary sync cursor");
+    }
+    const currentCursor = {
+      scopeToken: summarySynced.summarySync.cursor.scopeToken,
+      indexedSeq: summarySynced.summarySync.cursor.indexedSeq,
+      boundaryActivePosition: summarySynced.summarySync.cursor.boundaryActivePosition,
+      postStart: summarySynced.summarySync.cursor.postStart,
+      keptCount: summarySynced.summarySync.cursor.keptCount,
+      visibleTotal: summarySynced.summarySync.cursor.visibleTotal,
+      lastVisibleSeq: summarySynced.summarySync.cursor.lastVisibleSeq,
+    };
+    for (const position of [0, 1, listed.length - 1]) {
+      const expected = listed[position]!;
+      const hint = {
+        messageSeq: expected.messageSeq!,
+        title: expected.title,
+        cursor: currentCursor,
+      };
+      const grant = await select({
+        kind: "download-grant",
+        sessionKey: scope.sessionKey,
+        artifactId: expected.id,
+        hint,
+      });
+      expect(grant.visited).toBe(0);
+      expect(grant.result.selection?.kind).toBe("prepared");
+      if (grant.result.selection?.kind !== "prepared") {
+        throw new Error("expected prepared download via hint");
+      }
+      expect(grant.result.selection.download.artifact).toMatchObject({
+        id: expected.id,
+        title: expected.title,
+        messageSeq: expected.messageSeq,
+      });
+      const response = await select({
+        kind: "download-response",
+        sessionKey: scope.sessionKey,
+        artifactId: expected.id,
+        response: {
+          expectedDigest: grant.result.selection.download.digest,
+          method: "GET",
+          headers: {},
+        },
+        hint: { messageSeq: expected.messageSeq!, title: expected.title },
+      });
+      expect(response.visited).toBe(0);
+      expect(Buffer.from(response.result.response!.body!).toString()).toBe(
+        `body ${messageIndex(position) - 1}`,
+      );
+    }
+
+    // Wrong or out-of-range hint falls back to the full scan and still returns the exact artifact.
+    const last = listed[listed.length - 1]!;
+    for (const badHint of [
+      { messageSeq: 1, title: last.title, cursor: currentCursor },
+      { messageSeq: MESSAGES + 50, title: last.title, cursor: currentCursor },
+      { messageSeq: last.messageSeq!, title: "file 999", cursor: currentCursor },
+    ]) {
+      const fallback = await select({
+        kind: "download-grant",
+        sessionKey: scope.sessionKey,
+        artifactId: last.id,
+        hint: badHint,
+      });
+      expect(fallback.visited).toBe(MESSAGES);
+      expect(fallback.result.selection?.kind).toBe("prepared");
+    }
+
+    // Same-length replacement transcript (50 messages -> 50 messages): remove the artifact at index 4
+    // (seq 5), replace the untitled file bytes at the exact same block index in index 9 (seq 10, now
+    // "file 1" instead of old "file 2"), and place a user-authored file at index 10 (seq 11).
+    const oldSecond = listed[1]!;
+    const replacementEvents: Record<string, unknown>[] = [
+      { type: "session", version: 3, id: scope.sessionId },
+    ];
+    for (let index = 0; index < MESSAGES; index++) {
+      const content =
+        index === 9
+          ? [
+              { type: "text", text: `message ${index}` },
+              {
+                type: "file",
+                mimeType: "text/plain",
+                data: Buffer.from("replacement body").toString("base64"),
+              },
+            ]
+          : index === 10
+            ? [
+                {
+                  type: "file",
+                  title: "user-only.txt",
+                  mimeType: "text/plain",
+                  data: Buffer.from("user body").toString("base64"),
+                },
+              ]
+            : [{ type: "text", text: `replaced ${index}` }];
+      replacementEvents.push(
+        messageEvent(
+          `r${index}`,
+          { role: index === 10 ? "user" : "assistant", content },
+          index === 0 ? null : `r${index - 1}`,
+        ),
+      );
+    }
+    await replaceTranscriptEvents(scope, replacementEvents);
+    await waitForSessionTranscriptProjection(scope);
+
+    // Stale cached hint for oldSecond ("file 2" at seq 10) must fail scopeToken check, fall back,
+    // and never reconstruct the old ID or deliver replacement bytes.
+    const staleReplacement = await select({
+      kind: "download-grant",
+      sessionKey: scope.sessionKey,
+      artifactId: oldSecond.id,
+      hint: { messageSeq: oldSecond.messageSeq!, title: oldSecond.title, cursor: currentCursor },
+    });
+    expect(staleReplacement.visited).toBe(MESSAGES);
+    expect(staleReplacement.result.selection).toBeUndefined();
+
+    // Role filter "assistant" excludes the user-authored file at seq 11 even with a direct valid hint.
+    const replacedList = await select({
+      kind: "list",
+      sessionKey: scope.sessionKey,
+      includeDownloadData: false,
+    });
+    const userArtifact = replacedList.result.artifacts.find((a) => a.title === "user-only.txt")!;
+    expect(userArtifact).toBeDefined();
+    const assistantFiltered = await select({
+      kind: "download-grant",
+      sessionKey: scope.sessionKey,
+      artifactId: userArtifact.id,
+      messageRole: "assistant",
+      hint: { messageSeq: userArtifact.messageSeq!, title: userArtifact.title },
+    });
+    expect(assistantFiltered.result.selection).toBeUndefined();
+
+    // After a reset, a stale hint returns undefined like main.
+    await replaceTranscriptEvents(scope, [{ type: "session", version: 3, id: scope.sessionId }]);
+    await waitForSessionTranscriptProjection(scope);
+    const afterReset = await select({
+      kind: "download-grant",
+      sessionKey: scope.sessionKey,
+      artifactId: last.id,
+      hint: { messageSeq: last.messageSeq!, title: last.title, cursor: currentCursor },
+    });
+    expect(afterReset.result.selection).toBeUndefined();
   });
 });

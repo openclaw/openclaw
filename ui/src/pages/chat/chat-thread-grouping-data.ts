@@ -7,7 +7,11 @@ import {
   userTurnRunId,
 } from "../../lib/chat/history-message-identity.ts";
 import { extractThinkingCached } from "../../lib/chat/message-extract.ts";
-import { normalizeMessage, normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
+import {
+  normalizeMessage,
+  normalizeRoleForGrouping,
+  readMessageSenderSession,
+} from "../../lib/chat/message-normalizer.ts";
 import { resolveMessageVisibleContent } from "../../lib/chat/message-visibility.ts";
 import {
   senderIdentityKey,
@@ -24,9 +28,11 @@ import {
   chatItemStartsDisplayTurn,
   chatItemStartsUserTurn,
   hasForwardedSource,
+  isDirectAnswer,
   isInterSessionMessage,
   messageStartsProjectedTurnBoundary,
   readAutomationRun,
+  readProjectedContinuation,
 } from "./chat-turn-boundary.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import type { ChatReasoning } from "./tool-stream-contract.ts";
@@ -56,7 +62,7 @@ export type ReplyAttributionContext = {
 export type ReplyAttributionFacts = {
   people?: ReadonlySet<string>;
   prompts?: ReadonlyMap<string, number>;
-  currentReplies?: ReadonlySet<string>;
+  lastReplyByPromptRun?: ReadonlyMap<string, unknown>;
 };
 
 const groupedSegments = new WeakMap<
@@ -243,9 +249,9 @@ export function groupPreparedChatMessages(
     );
   }
   const shared = people.size >= 2;
-  const currentReplies = new Set<string>();
+  const lastReplyByPromptRun = new Map<string, unknown>();
   if (replyContext.facts) {
-    Object.assign(replyContext.facts, { people, prompts: promptCounts, currentReplies });
+    Object.assign(replyContext.facts, { people, prompts: promptCounts, lastReplyByPromptRun });
   }
 
   const states: ReplyState[] = [];
@@ -262,8 +268,12 @@ export function groupPreparedChatMessages(
     states[index] = next;
   }
   let previousMessageId: string | undefined;
+  let directAnswer: { key: string; runId?: string } | undefined;
   for (const [index, item] of result.entries()) {
     const { sender, message, turnSource } = states[index]!;
+    if (directAnswer && directAnswer.key !== turnSource?.key) {
+      directAnswer = undefined;
+    }
     if (item.kind === "group" || item.kind === "stream") {
       item.replyPreviousMessageId = previousMessageId;
     }
@@ -271,7 +281,7 @@ export function groupPreparedChatMessages(
       if (item.role === "user" || item.role === "assistant") {
         for (const source of item.messages) {
           if (source.hasVisibleContent) {
-            previousMessageId = persistedMessageEntryId(source.message) ?? undefined;
+            previousMessageId = persistedMessageEntryId(source.message) ?? source.key;
           }
         }
       }
@@ -284,13 +294,29 @@ export function groupPreparedChatMessages(
         assistantGroupIsIndependentBoundary(item) ||
         item.messages.some((source) => assistantMessageIsDeliveredSend(source.message))
       ) {
+        if (item.role === "assistant" && item.messages.some((source) => source.hasVisibleContent)) {
+          directAnswer = undefined;
+        }
         continue;
+      }
+      const recipient = readMessageSenderSession(
+        asRecord(asRecord(item.messages.at(-1)?.message)?.["__openclaw"])?.replyRecipient,
+      );
+      if (
+        recipient &&
+        !item.isStreaming &&
+        item.messages.every(
+          (entry) =>
+            !entry.replyTarget && preparation.assistantMessageCanOwnTurnActions(entry.message),
+        )
+      ) {
+        item.recipientSession = recipient;
       }
       const currentRun = item.messages.some((source) => source.replyTarget?.kind === "current")
         ? item.runId
         : undefined;
-      if (currentRun) {
-        currentReplies.add(currentRun);
+      if (item.runId && (shared || currentRun)) {
+        lastReplyByPromptRun.set(item.runId, item.messages.at(-1)?.message);
       }
       const currentSource = currentRun ? runPrompts.get(currentRun) : undefined;
       if (turnSource) {
@@ -308,9 +334,30 @@ export function groupPreparedChatMessages(
     } else if (item.kind !== "stream") {
       continue;
     }
-    if (shared && (item.kind === "stream" || sender)) {
-      item.replyToSender = sender;
-      item.replyToMessage = message;
+    if (shared) {
+      const prompt =
+        item.runId && persistedSteerTargetRunId(turnSource?.message) !== item.runId
+          ? runPrompts.get(item.runId)
+          : undefined;
+      const source = prompt ?? message;
+      if (
+        item.kind === "group" &&
+        directAnswer &&
+        directAnswer.key === source?.key &&
+        (!item.runId || item.runId === directAnswer.runId) &&
+        !readProjectedContinuation(item.messages[0]?.message)
+      ) {
+        continue;
+      }
+      item.replyToSender =
+        prompt && prompt !== turnSource ? normalizeMessage(prompt.message).sender : sender;
+      item.replyToMessage = source;
+      if (item.kind === "group") {
+        directAnswer =
+          source && isDirectAnswer(item)
+            ? { key: source.key, runId: item.runId ?? userTurnRunId(source.message) ?? undefined }
+            : undefined;
+      }
     }
   }
   let activityBoundary = false;
@@ -356,6 +403,7 @@ function groupChatItemSegment(
   let currentGroup: MessageGroup | null = null;
   let currentUserTurnIdentity: string | null = null;
   let currentReplyTargetKey: string | null = null;
+  let turnStartId: string | null = null;
 
   const preparedItems = prepareMessagesForGrouping(items);
   for (const [index, prepared] of preparedItems.entries()) {
@@ -423,15 +471,19 @@ function groupChatItemSegment(
     const timestamp = normalized.timestamp || Date.now();
     const runId =
       role === "assistant" || role === "tool" ? transcriptRunId(item.message) : undefined;
-    const steerTarget = role === "user" ? persistedSteerTargetRunId(item.message) : null;
-    const userTurnIdentity = role === "user" ? (steerTarget ?? userTurnRunId(item.message)) : null;
+    const userTurnIdentity = role === "user" ? userTurnRunId(item.message) : null;
     const replyTargetKey =
       role === "assistant" ? JSON.stringify(normalized.replyTarget ?? null) : null;
     const shouldSplitBySender = role === "user" || role === "assistant";
+    const markedTurnId = messageStartsProjectedTurnBoundary(item.message)
+      ? persistedMessageEntryId(item.message)
+      : null;
+    const continuesTurn = markedTurnId !== null && markedTurnId === turnStartId;
+    turnStartId = markedTurnId ?? turnStartId;
     const startsProjectedTurn =
       item.startsTurn === true ||
       rowsAfterHiddenTurn?.has(item.key) === true ||
-      messageStartsProjectedTurnBoundary(item.message);
+      (!continuesTurn && messageStartsProjectedTurnBoundary(item.message));
     const splitsAssistantKind =
       role === "assistant" &&
       currentGroup?.role === "assistant" &&
@@ -488,6 +540,7 @@ function groupChatItemSegment(
         kind: "group",
         key: `group:${role}:${item.key}`,
         ...(startsViewActivity ? { startsActivityGroup: true as const } : {}),
+        ...(continuesTurn ? { continuesTurn: true as const } : {}),
         role,
         senderLabel,
         ...(normalized.senderSession ? { senderSession: normalized.senderSession } : {}),
