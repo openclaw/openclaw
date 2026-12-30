@@ -217,12 +217,16 @@ it
               { run: updateRun },
               packageRoot,
             );
+            const callerDeadline = external
+              ? { remainingMs: () => 30_000, signal: deadline.signal }
+              : undefined;
             const attempt = maybeStopManagedServiceBeforeMutableUpdate({
               ...maintenanceDefaults,
               root,
               handoffRoot: splitRoot ? packageRoot : undefined,
               phase,
               updateRun,
+              deadline: callerDeadline,
               recordPhase,
               ...(replacedAtStop ? {} : { handoffFromGateway: async () => false }),
             });
@@ -262,7 +266,10 @@ it
             );
             if ((authorized || external) && phase === "prepare") {
               expect(service.stop).toHaveBeenCalledWith(
-                expect.objectContaining({ deadline, updateHandoff: { root: packageRoot, runId } }),
+                expect.objectContaining({
+                  deadline: callerDeadline ?? deadline,
+                  updateHandoff: { root: packageRoot, runId },
+                }),
               );
             }
             expectNoCalls(service.start, service.restart, service.stage, service.install);

@@ -611,7 +611,10 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
                 try {
                   await settle(async () => {
                     try {
-                      stopDeadline = performance.now() + GATEWAY_SERVICE_STOP_TIMEOUT_MS;
+                      const now = performance.now();
+                      stopDeadline = now + GATEWAY_SERVICE_STOP_TIMEOUT_MS;
+                      const until = now + (remainingServiceInspectionMs() ?? Infinity);
+                      const limit = Math.min(stopDeadline, until);
                       const stopService = () =>
                         maybeStopManagedServiceBeforeMutableUpdate({
                           updateInstallKind: "package",
@@ -626,6 +629,10 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
                             assertServiceCurrent?.();
                           },
                           assertDeadline,
+                          deadline: {
+                            remainingMs: () => limit - performance.now(),
+                            signal: exit.signal,
+                          },
                           warn,
                           onStopped: (before) => {
                             stopped = before;

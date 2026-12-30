@@ -90,11 +90,13 @@ async function mockLoginItemGateway(env: Record<string, string>, onPoll: (pid: n
   const processes = [
     { ProcessId: 5151, CommandLine: `${command} --task-supervisor` },
     { ProcessId: 4242, CommandLine: `${command} --task-supervisor-child=305419896` },
+    { ProcessId: 6161, CommandLine: `${command} --task-supervisor` },
   ];
   const started = new Map([
     [5151, 90],
     [4242, 100],
   ]);
+  const parents = new Map([[4242, 5151]]);
   const taskkilled = new Set<number>();
   const lease: GatewayOwnerLeaseIdentity = {
     owner: "gateway-owner-1",
@@ -109,8 +111,8 @@ async function mockLoginItemGateway(env: Record<string, string>, onPoll: (pid: n
   };
   readGatewayOwnerLeaseAsync.mockResolvedValue(lease);
   readWindowsProcessStartTimeSync.mockImplementation((pid) => started.get(pid) ?? null);
-  readProcessAncestry.mockImplementation((_pid, { throughPid }) => ({
-    stoppedBy: throughPid === 5151 ? "through-pid" : "missing-parent",
+  readProcessAncestry.mockImplementation((pid, { throughPid }) => ({
+    stoppedBy: parents.get(pid) === throughPid ? "through-pid" : "missing-parent",
   }));
   spawnSync.mockImplementation((executable, args) => {
     if (args?.some((arg) => arg.includes("Win32_Process"))) {
@@ -124,12 +126,17 @@ async function mockLoginItemGateway(env: Record<string, string>, onPoll: (pid: n
       return makeSpawnSyncResult({ stdout: started.has(pid) ? `"node.exe","${pid}",` : "" });
     }
     if (executable.endsWith("taskkill.exe")) {
-      taskkilled.add(Number(args?.at(-1)));
-      started.clear();
+      const root = Number(args?.at(-1));
+      taskkilled.add(root);
+      for (const pid of started.keys()) {
+        if (pid === root || parents.get(pid) === root) {
+          started.delete(pid);
+        }
+      }
     }
     return makeSpawnSyncResult();
   });
-  return { started, taskkilled, lease };
+  return { started, parents, taskkilled, lease };
 }
 
 async function writeCmdScript(env: Record<string, string | undefined>) {
@@ -500,7 +507,7 @@ describe("Windows Startup launcher", () => {
       await withWindowsEnv("openclaw-win-startup-graceful-", async ({ env }) => {
         let pollsUntilExit = Number.POSITIVE_INFINITY;
         let supervisorPolls = 0;
-        const { started, taskkilled, lease } = await mockLoginItemGateway(env, (pid) => {
+        const { started, parents, taskkilled, lease } = await mockLoginItemGateway(env, (pid) => {
           if (pid === 4242 && --pollsUntilExit === 0) {
             started.delete(4242);
             if (request === "both exit" || request === "supervisor pid reused") {
@@ -527,7 +534,8 @@ describe("Windows Startup launcher", () => {
             throw new Error("access denied");
           });
         } else if (owner === "another launch") {
-          readProcessAncestry.mockReturnValue({ stoppedBy: "missing-parent" });
+          started.set(6161, 95);
+          parents.set(4242, 6161);
         }
         if (owner === "unreadable") {
           readGatewayOwnerLeaseAsync.mockRejectedValue(
@@ -579,7 +587,8 @@ describe("Windows Startup launcher", () => {
             : [],
         );
         expect([...taskkilled]).toEqual(killed);
-        expect(started.has(4242)).toBe(request === "authority lost");
+        expect(started.has(4242)).toBe(request === "authority lost" || owner === "another launch");
+        expect(started.has(6161)).toBe(owner === "another launch");
         expect(spawn).toHaveBeenCalledTimes(action === "restart" && !failure ? 1 : 0);
       });
     },
@@ -627,16 +636,42 @@ describe("Windows Startup launcher", () => {
   );
 
   it.each([
-    { action: "stop", control: stopScheduledTask, launches: 0 },
-    { action: "restart", control: restartScheduledTask, launches: 1 },
+    { action: "stop", limitMs: 600_000, gateway: "exits", askedForMs: 10_000, waitsMs: 90_000 },
+    { action: "restart", limitMs: 600_000, gateway: "exits", askedForMs: 10_000, waitsMs: 90_000 },
+    { action: "stop", limitMs: 60_000, gateway: "hangs", askedForMs: 10_000, waitsMs: 45_000 },
+    { action: "restart", limitMs: 60_000, gateway: "hangs", askedForMs: 10_000, waitsMs: 45_000 },
+    { action: "stop", limitMs: 600_000, gateway: "hangs", askedForMs: 10_000, waitsMs: 330_000 },
+    { action: "stop", limitMs: 18_000, gateway: "hangs", askedForMs: 3_000, waitsMs: 3_000 },
+    {
+      action: "stop",
+      limitMs: 600_000,
+      gateway: "hangs",
+      cancelled: true,
+      askedForMs: 10_000,
+      waitsMs: 9_000,
+    },
+    { action: "stop", limitMs: 15_000, gateway: "hangs", waitsMs: 0 },
+    { action: "restart", limitMs: 15_000, gateway: "hangs", waitsMs: 0 },
   ])(
-    "$action ends a login item at once within the time limit of its caller",
-    async ({ control, launches }) => {
+    "$action leaves its caller time after the wait (limit=$limitMs, Gateway $gateway, cancelled=$cancelled)",
+    async ({ action, limitMs, gateway, cancelled, askedForMs, waitsMs }) => {
       await withWindowsEnv("openclaw-win-startup-limit-", async ({ env }) => {
-        let now = performance.now();
+        let now = 1_000_000;
         vi.spyOn(performance, "now").mockImplementation(() => now);
-        const { taskkilled } = await mockLoginItemGateway(env, (pid) => {
-          now += pid === 4242 ? 15_000 : 0;
+        const startedAt = now;
+        const caller = new AbortController();
+        const { started, taskkilled } = await mockLoginItemGateway(env, (pid) => {
+          if (pid !== 4242 || !started.has(4242)) {
+            return;
+          }
+          now += waitsMs / 9;
+          if (now - startedAt >= waitsMs) {
+            if (gateway === "exits") {
+              started.clear();
+            } else if (cancelled) {
+              caller.abort();
+            }
+          }
         });
         const startup = resolveStartupEntryPath(env);
         await fs.mkdir(path.dirname(startup), { recursive: true });
@@ -647,23 +682,29 @@ describe("Windows Startup launcher", () => {
           await options.prepareDispatchCurrent();
           options.assertDispatchCurrent();
         });
-        const limitAt = now + 60_000;
-        const { signal } = new AbortController();
+        const deadline = {
+          remainingMs: () => startedAt + limitMs - now,
+          signal: caller.signal,
+        };
 
-        await control({
+        await (action === "stop" ? stopScheduledTask : restartScheduledTask)({
           env,
           stdout: new PassThrough(),
           assertCurrent: () => {
-            if (now >= limitAt) {
+            if (deadline.remainingMs() <= 0) {
               throw new Error("update time limit");
             }
           },
-          deadline: { remainingMs: () => limitAt - now, signal },
+          deadline,
         });
 
-        expect(callGatewayCli).not.toHaveBeenCalled();
-        expect([...taskkilled]).toEqual([5151]);
-        expect(spawn).toHaveBeenCalledTimes(launches);
+        expect(
+          callGatewayCli.mock.calls.map(([{ timeoutMs, signal }]) => [timeoutMs, signal]),
+        ).toEqual(askedForMs ? [[askedForMs, caller.signal]] : []);
+        expect(now - startedAt).toBeGreaterThanOrEqual(waitsMs);
+        expect(now - startedAt).toBeLessThanOrEqual(waitsMs * 1.2);
+        expect([...taskkilled]).toEqual(gateway === "exits" ? [] : [5151]);
+        expect(spawn).toHaveBeenCalledTimes(action === "restart" ? 1 : 0);
       });
     },
   );

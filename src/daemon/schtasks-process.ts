@@ -6,11 +6,16 @@ import { isGatewayProtocolResponseError } from "../../packages/gateway-client/sr
 import { readGatewayDispatchConfig } from "../config/gateway-dispatch-config.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import { resolveGatewayCallTimeout } from "../gateway/call-timeout.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
-import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import {
+  GATEWAY_SERVICE_STOP_TIMEOUT_MS,
+  GATEWAY_SHUTDOWN_RESERVE_MS,
+  GATEWAY_SUPERVISOR_EXIT_MARGIN_MS,
+} from "../infra/gateway-shutdown-budget.js";
 import { captureStalledGatewayStartup } from "../infra/gateway-startup-owner.js";
 import { tryAcquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
@@ -69,6 +74,7 @@ import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js
 import { WINDOWS_TASK_SUPERVISOR_FLAG } from "./windows-task-supervisor-contract.js";
 
 const WINDOWS_FORCED_PROCESS_EXIT_TIMEOUT_MS = 15_000;
+const LOGIN_ITEM_STOP_RESERVE_MS = GATEWAY_SHUTDOWN_RESERVE_MS + GATEWAY_SUPERVISOR_EXIT_MARGIN_MS;
 
 class ScheduledTaskStopRefusal extends Error {}
 
@@ -460,6 +466,7 @@ async function requestGatewayStop(
   ownership: ScheduledTaskGatewayOwnership,
   assertCurrent?: () => void,
   rootPid?: number,
+  deadline?: GatewayServiceControlArgs["deadline"],
 ): Promise<boolean> {
   const owner = ownership.owner;
   const lock =
@@ -477,6 +484,8 @@ async function requestGatewayStop(
   if (!target || !ownership.pids.includes(target.pid)) {
     return false;
   }
+  const remainingMs = () =>
+    deadline ? Math.max(1, deadline.remainingMs() - LOGIN_ITEM_STOP_RESERVE_MS) : Infinity;
   let waitMs = 0;
   try {
     if (
@@ -490,6 +499,8 @@ async function requestGatewayStop(
     const { callGatewayCli } = await import("../gateway/call.js");
     await callGatewayCli({
       method: "gateway.stop.request",
+      timeoutMs: Math.min(resolveGatewayCallTimeout(undefined).startupTimeoutMs, remainingMs()),
+      signal: deadline?.signal,
       params: { target: { pid: target.pid, ownerId: target.ownerId, port: target.port } },
       localPortOverride: target.port,
       sharedStateMode: "read-only",
@@ -508,7 +519,7 @@ async function requestGatewayStop(
       waitMs = 0;
     }
   }
-  return await waitForProcessExit(target.pid, waitMs);
+  return await waitForProcessExit(target.pid, Math.min(waitMs, remainingMs()), deadline?.signal);
 }
 
 export async function terminateStartupGateway(
@@ -517,7 +528,7 @@ export async function terminateStartupGateway(
   assertCurrent?: () => void,
   deadline?: GatewayServiceControlArgs["deadline"],
 ): Promise<void> {
-  if (deadline) {
+  if (deadline && deadline.remainingMs() <= LOGIN_ITEM_STOP_RESERVE_MS) {
     await terminateGatewayProcessTree(pid, assertCurrent);
     return;
   }
@@ -528,7 +539,9 @@ export async function terminateStartupGateway(
           ignoreNonCleanupCommandError,
         )
       : null;
-  const stopped = ownership ? await requestGatewayStop(ownership, assertCurrent, pid) : false;
+  const stopped = ownership
+    ? await requestGatewayStop(ownership, assertCurrent, pid, deadline)
+    : false;
   const gone = new Error("Login item process exited after the Gateway stopped");
   try {
     await terminateGatewayProcessTree(pid, assertCurrent, async () => {
@@ -702,10 +715,10 @@ function probeWindowsTasklistProcessState(pid: number): "alive" | "missing" | "u
     : "missing";
 }
 
-async function waitForProcessExit(pid: number, timeoutMs: number): Promise<boolean> {
+async function waitForProcessExit(pid: number, timeoutMs: number, signal?: AbortSignal) {
   const probe = process.platform === "win32" ? probeWindowsTasklistProcessState : probeProcessState;
   const deadline = monotonicDeadlineAfter(timeoutMs);
-  while (remainingMonotonicMs(deadline) > 0) {
+  while (remainingMonotonicMs(deadline) > 0 && !signal?.aborted) {
     if (probe(pid) === "missing") {
       return true;
     }

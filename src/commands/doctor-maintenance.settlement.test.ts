@@ -519,6 +519,37 @@ it("waits for the stopped Gateway to release lifecycle ownership", async () => {
   expect(boundary.restart).toHaveBeenCalledOnce();
 });
 
+it.each([
+  { parentMs: undefined, leftMs: GATEWAY_SERVICE_STOP_TIMEOUT_MS },
+  { parentMs: 60_000, leftMs: 60_000 },
+])("limits the service stop to the time Doctor has left (parent=$parentMs)", async (scenario) => {
+  let elapsedMs = 0;
+  vi.spyOn(Date, "now").mockReturnValue(1_000);
+  vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
+  boundary.owner.mockReturnValue({ state: "live", mode: "supervised" });
+  const left: unknown[] = [];
+  const stop = boundary.stop.getMockImplementation()!;
+  boundary.stop.mockImplementation(async (params) => {
+    if (params.phase !== "inspect") {
+      left.push(params.deadline?.remainingMs());
+      elapsedMs += 5_000;
+      left.push(params.deadline?.remainingMs(), params.deadline?.signal.aborted);
+    }
+    return await stop(params);
+  });
+
+  const maintenance = await beginDoctorMaintenance({
+    root,
+    options: { repair: true, nonInteractive: true },
+    runtime: { log: boundary.log, error: vi.fn(), exit: vi.fn() },
+    serviceInspectionDeadlineAtMs:
+      scenario.parentMs === undefined ? undefined : 1_000 + scenario.parentMs,
+  });
+  await maintenance!.finish({});
+
+  expect(left).toEqual([scenario.leftMs, scenario.leftMs - 5_000, false]);
+});
+
 it("releases ownership acquired after the parent deadline without starting repair", async () => {
   let elapsedMs = 0;
   vi.spyOn(Date, "now").mockReturnValue(1_000);

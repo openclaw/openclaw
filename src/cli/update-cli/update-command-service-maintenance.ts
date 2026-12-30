@@ -593,7 +593,7 @@ async function stopManagedServiceBeforeMutableUpdate(
         stdout: params.jsonMode ? JSON_MODE_SERVICE_STDOUT : process.stdout,
         assertCurrent,
         beforeEffect: params.assertDeadline,
-        deadline: updateRun?.deadline,
+        deadline: params.deadline ?? updateRun?.deadline,
         warn,
         ...(updateRun
           ? { updateHandoff: { root: params.handoffRoot ?? params.root, runId: updateRun.runId } }

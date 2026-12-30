@@ -132,7 +132,7 @@ These waits have their own settings in `timeouts`. Raising `session-title` does 
 | `gateway.service-stop`           | 330000 ms | On Windows, how long `openclaw gateway stop` and `restart` wait for the Gateway to exit before ending it.         |
 | `projects.project-checkout-wait` | 30000 ms  | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out. |
 
-Raising `gateway.service-stop` above 325000 doesn't give the Gateway more time to finish its work: it has its own 325-second limit. With a shorter value, answers that are still in progress can be lost.
+`gateway.service-stop` applies only on Windows, to a Gateway that runs from the login item or from a Scheduled Task. It limits how long the command waits, not how long the Gateway may take: the Gateway has its own 325-second limit, so a value above 325000 doesn't give it more time. With a shorter value, answers that are still in progress can be lost. For the login item, a command with a shorter time limit of its own, such as `openclaw doctor --fix`, stops waiting 15 seconds before that limit.
 
 For example, with a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.
 

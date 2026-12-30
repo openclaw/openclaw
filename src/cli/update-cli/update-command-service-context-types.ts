@@ -3,6 +3,7 @@ import type { ServiceInspectionReason } from "../../daemon/service-inspection-er
 import type { GatewayServiceDefinitionBackupReceipt } from "../../daemon/service-stage.js";
 import type {
   GatewayServiceCommandConfig,
+  GatewayServiceControlArgs,
   GatewayServiceState,
   SystemdServiceIdentity,
 } from "../../daemon/service-types.js";
@@ -136,6 +137,7 @@ export type ManagedServiceStopParams = {
   retainNativeIdentity?: boolean;
   assertCurrent?: (phase?: "restore") => void;
   assertDeadline?: () => void;
+  deadline?: GatewayServiceControlArgs["deadline"];
   waitForCurrent?: () => Promise<void>;
   timeoutMs?: number;
   warn?: (message: string) => void;
