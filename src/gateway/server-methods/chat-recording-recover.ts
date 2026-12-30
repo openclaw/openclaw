@@ -4,8 +4,10 @@ import {
   validateChatRecordingRecoverParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { recordingRunId } from "../../config/sessions/recording-attempt.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { resolveRecordingDelivery } from "../../config/sessions/session-pending-input-withdrawal.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { prepareChatHistorySessionRead } from "./chat-history-session-read.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import { assertValidParams } from "./validation.js";
@@ -62,19 +64,23 @@ export async function recoverRecording(options: GatewayRequestHandlerOptions) {
     if (
       selected.agentId !== agentId ||
       selected.canonicalKey !== sessionKey ||
-      !selection.entry ||
-      selection.entry.sessionId !== authority.target.sessionId
+      !matchesSessionGeneration({ ...authority.target, exact: "transcript" }, selection.entry)
     ) {
       return local();
     }
+    const current = matchesSessionGeneration(
+      { ...authority.target, exact: "transcript" },
+      { sessionId, lifecycleRevision: params.recordingAttempt.lifecycleRevision ?? undefined },
+    );
     const assertCurrent = () => {
       signal?.throwIfAborted();
       authority.assertCurrent();
     };
     const status = await resolveRecordingDelivery(
-      { sessionKey, sessionId, agentId, storePath: selected.storePath },
+      chatRef({ sessionKey, agentId, storePath: selected.storePath }),
+      sessionId,
       idempotencyKey,
-      sessionId === authority.target.sessionId ? true : "retained",
+      current ? true : "retained",
       assertCurrent,
     );
     assertCurrent();

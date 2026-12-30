@@ -28,7 +28,11 @@ import {
   formatChatWorkContext,
   type AttachedChatWorkContext,
 } from "../../chat/work-context.js";
-import { recordingRevisionTag, recordingRunId } from "../../config/sessions/recording-attempt.js";
+import {
+  parseRecordingKey,
+  recordingRevisionTag,
+  recordingRunId,
+} from "../../config/sessions/recording-attempt.js";
 import { captureSessionWorkTarget } from "../../config/sessions/session-work-start.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { loadChatRequestIdentityKeyAsync } from "../../infra/device-identity-async.js";
@@ -375,10 +379,14 @@ export function normalizeChatSendRequest(params: {
   if (p.retryAbortedAttempt && !p.requireIdle) {
     return reject("Retrying a stopped attempt requires idle admission.");
   }
+  const targetPrecondition = captureSessionWorkTarget(p);
   const tagged = normalizedAttachments.find(
     (a) => a.type === "native-audio" && a.recordingRevision?.startsWith("rc1."),
   );
-  if (!recoveredInput && (tagged || p.recordingAttempt || p.idempotencyKey.startsWith("rc1."))) {
+  if (
+    !recoveredInput &&
+    (tagged || p.recordingAttempt || parseRecordingKey(p.idempotencyKey + ":user"))
+  ) {
     const binding = p.recordingAttempt;
     if (
       !binding ||
@@ -387,7 +395,7 @@ export function normalizeChatSendRequest(params: {
       tagged.recordingRevision !== recordingRevisionTag(p.idempotencyKey, binding.destination) ||
       !ordinaryChat ||
       !p.sessionId ||
-      p.expectedSessionId !== p.sessionId ||
+      !targetPrecondition?.matches({ sessionId: p.sessionId }) ||
       p.expectedLeafEntryId === undefined ||
       !p.agentId ||
       p.queueMode ||
@@ -418,7 +426,6 @@ export function normalizeChatSendRequest(params: {
     }
     tagged.recordingRevision = binding.destination;
   }
-  const targetPrecondition = captureSessionWorkTarget(p);
   if (
     p.requireIdle &&
     (!ordinaryChat ||

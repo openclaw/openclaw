@@ -22,6 +22,7 @@ import {
   hasSessionPendingInputsSchema,
 } from "../../state/openclaw-agent-pending-inputs-schema.js";
 import { tableHasColumn } from "../../state/openclaw-state-db-schema-helpers.js";
+import { parseRecordingKey } from "./recording-attempt.js";
 import { pointCollectedInputReceiptsAtEntry } from "./session-accessor.sqlite-pending-input-receipts.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { MAX_SESSION_ACTOR_COMPLETIONS } from "./session-actor-hydration.types.js";
@@ -350,7 +351,8 @@ export function readSessionInputCompletion(
 ): SessionInputCompletion | undefined {
   const actor = readSessionActorTransactionState(database, scope);
   let row = actor?.completions.get(scope.idempotencyKey);
-  if (scope.idempotencyKey.startsWith("rc1.") || (!row && !actor?.completionsComplete)) {
+  const recording = parseRecordingKey(scope.idempotencyKey);
+  if (recording || (!row && !actor?.completionsComplete)) {
     row = executeSqliteQueryTakeFirstSync(
       database.db,
       getSessionKysely(database.db)
@@ -364,10 +366,7 @@ export function readSessionInputCompletion(
   if (!row) {
     return undefined;
   }
-  if (
-    scope.idempotencyKey.startsWith("rc1.") &&
-    asOptionalRecord(JSON.parse(row.outcome_json))?.kind === "recording-refused"
-  ) {
+  if (recording && asOptionalRecord(JSON.parse(row.outcome_json))?.kind === "recording-refused") {
     throw new SessionPendingInputCustodyError("Recording admission is closed.");
   }
   // SAFETY: only writeSessionInputCompletion writes this feature-owned table with typed terminal outcomes.

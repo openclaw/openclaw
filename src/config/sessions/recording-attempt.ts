@@ -51,6 +51,9 @@ export function recordingRevisionTag(runId: string, destination: string) {
 }
 
 export function parseRecordingKey(key: string) {
+  if (!key.startsWith("rc1.")) {
+    return undefined;
+  }
   const match =
     /^(rc1\.[A-Za-z0-9_-]{43}\.([a-f0-9]{32}|empty)\.(-?\d{1,16})\.([A-Za-z0-9_-]{43}))\.(\d{1,4}):user$/.exec(
       key,

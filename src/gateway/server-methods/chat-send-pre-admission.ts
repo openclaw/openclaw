@@ -4,6 +4,7 @@ import { resolveSessionWorkStartError } from "../../config/sessions.js";
 import { resolveRecordingDelivery } from "../../config/sessions/session-pending-input-withdrawal.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
@@ -360,7 +361,7 @@ export async function runChatSendPreAdmission(
         undefined,
         errorShape(
           ErrorCodes.INVALID_REQUEST,
-          "Check delivery before sending this recording. Refresh this tab if needed.",
+          "Unable to check delivery for this recording. Refresh this tab.",
         ),
       );
       return false;
@@ -369,12 +370,13 @@ export async function runChatSendPreAdmission(
       !entry ||
       sessionKey !== request.p.sessionKey ||
       session.agentId !== request.p.agentId ||
-      entry.sessionId !== request.p.sessionId
+      !request.targetPrecondition?.matches(entry)
     ) {
       return refuse();
     }
     const decision = await resolveRecordingDelivery(
-      { sessionKey, sessionId: entry.sessionId, agentId: session.agentId, storePath },
+      chatRef(session),
+      entry.sessionId,
       clientRunId,
       false,
       () => params.assertCurrent?.(),

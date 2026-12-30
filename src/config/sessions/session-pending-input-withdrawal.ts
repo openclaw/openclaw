@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import { resolveStateDir } from "../state-dir.js";
@@ -185,13 +186,14 @@ async function withdrawSessionPendingInputs(
 }
 
 export async function resolveRecordingDelivery(
-  scope: WithdrawalScope,
+  chat: ChatRef,
+  sessionId: string,
   runId: string,
   close: boolean | "retained",
   assertCurrent: () => void,
 ) {
   const outcome = await withdrawSessionPendingInputs(
-    scope,
+    { ...chat, sessionId },
     { recordingKey: runId + ":user", close },
     assertCurrent,
   );
