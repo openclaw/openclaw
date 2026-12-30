@@ -37,12 +37,13 @@ const CHECKPOINT = CHECKPOINT_SECTIONS.map((title) => `## ${title}\n- carried-by
 );
 
 export const OTHER_MODEL = "other-background-model";
+export const OTHER_PROVIDER = "other-background-provider";
 export const DELEGATE = "Delegate this to helpers";
 const helperTask = (index: number) => `Helper task number ${index}`;
 export const helperResult = (index: number) =>
   `Full result of helper ${index}, line one.\nLine two.`;
 
-type RequestKind = "answer" | "notes" | "ping" | "summary";
+type RequestKind = "answer" | "notes" | "ping" | "refused" | "summary";
 
 const FREE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 export const PAID = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
@@ -51,6 +52,8 @@ export const SUMMARY_CHARGE = { cacheRead: expect.closeTo(0.049945, 5) };
 type GatewayConfig = {
   plugins?: "memory";
   contextWindow?: number;
+  otherWindow?: number;
+  usesFallback?: boolean;
   price?: typeof FREE;
 };
 
@@ -59,6 +62,10 @@ const createDefaultFx = () => ({
   measured: 1_000,
   answerText: "Short answer.",
   contextWindow: WINDOW,
+  otherWindow: undefined as number | undefined,
+  usesFallback: false,
+  automatic: true,
+  primaryDown: false,
   timeoutSeconds: undefined as number | undefined,
   plugins: undefined as "memory" | undefined,
   retention: "short" as "short" | "none",
@@ -85,6 +92,8 @@ export function createBackgroundCompactionHarness() {
   const requests: RequestKind[] = [];
   const answers: string[] = [];
   const summaryBodies: string[] = [];
+  const notesBodies: string[] = [];
+  const summaryKeys: unknown[] = [];
   const held: Array<() => void> = [];
   const helperReplies = new Map<number, () => void>();
   const pendingEarlySummaries = new Set<Promise<unknown>>();
@@ -173,11 +182,20 @@ export function createBackgroundCompactionHarness() {
             ...config.agents?.defaults,
             ...(fx.timeoutSeconds ? { compaction: { timeoutSeconds: fx.timeoutSeconds } } : {}),
             ...(fx.background ? {} : { compaction: { idle: false } }),
+            ...(fx.usesFallback
+              ? {
+                  model: {
+                    primary: model.modelRef,
+                    fallbacks: [`${model.providerId}/${OTHER_MODEL}`],
+                  },
+                }
+              : {}),
             models: Object.fromEntries(
-              [model.modelRef, `${model.providerId}/${OTHER_MODEL}`].map((ref) => [
-                ref,
-                { params: { cacheRetention: fx.retention, transport: "sse" } },
-              ]),
+              [
+                model.modelRef,
+                `${model.providerId}/${OTHER_MODEL}`,
+                `${OTHER_PROVIDER}/${OTHER_MODEL}`,
+              ].map((ref) => [ref, { params: { cacheRetention: fx.retention, transport: "sse" } }]),
             ),
           },
         },
@@ -193,29 +211,44 @@ export function createBackgroundCompactionHarness() {
           : {}),
         models: {
           mode: "replace",
-          providers: {
-            [model.providerId]: {
-              ...model.config,
-              api: "anthropic-messages",
-              baseUrl: model.config.baseUrl.replace(/\/v1\/?$/u, ""),
-              models: [model.modelId, OTHER_MODEL].map((id) => ({
-                id,
-                name: id,
-                api: "anthropic-messages" as const,
-                reasoning: false,
-                input: ["text" as const],
-                contextWindow: fx.contextWindow,
-                maxTokens: fx.maxTokens,
-                cost: fx.price,
-              })),
-            },
-          },
+          providers: Object.fromEntries(
+            [model.providerId, OTHER_PROVIDER].map((provider) => [
+              provider,
+              {
+                ...model.config,
+                api: "anthropic-messages",
+                baseUrl: model.config.baseUrl.replace(/\/v1\/?$/u, ""),
+                models: [model.modelId, OTHER_MODEL].map((id) => ({
+                  id,
+                  name: id,
+                  api: "anthropic-messages" as const,
+                  reasoning: false,
+                  input: ["text" as const],
+                  contextWindow:
+                    id === OTHER_MODEL ? (fx.otherWindow ?? fx.contextWindow) : fx.contextWindow,
+                  maxTokens: fx.maxTokens,
+                  cost: fx.price,
+                })),
+              },
+            ]),
+          ),
         },
       };
     },
     respond: async (body, _sessionId, response) => {
       if (!acceptingRequests) {
         chat.errors.push(new Error("stray provider request outside active test case"));
+      }
+      if (fx.primaryDown && (JSON.parse(body) as { model: string }).model !== OTHER_MODEL) {
+        requests.push("refused");
+        response.writeHead(404, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            type: "error",
+            error: { type: "not_found_error", message: "model not found" },
+          }),
+        );
+        return undefined;
       }
       if (fx.countsOutput) {
         const { max_tokens: requested } = JSON.parse(body) as { max_tokens: number };
@@ -240,6 +273,7 @@ export function createBackgroundCompactionHarness() {
       if (body.includes(SUMMARY_REQUEST)) {
         requests.push("summary");
         summaryBodies.push(body);
+        summaryKeys.push(response.req.headers["x-api-key"] ?? response.req.headers.authorization);
         if (
           fx.summaries === "fail" ||
           fx.summaries === "fail once" ||
@@ -280,6 +314,7 @@ export function createBackgroundCompactionHarness() {
       }
       if (body.includes(NOTES_REQUEST)) {
         requests.push("notes");
+        notesBodies.push(body);
         const finish = () => write(response, "NO_REPLY", 1_000);
         if (fx.notes === "fail") {
           response.writeHead(400, { "content-type": "application/json" });
@@ -394,14 +429,14 @@ export function createBackgroundCompactionHarness() {
   };
 
   const wantedKey = () =>
-    `${fx.plugins}/${fx.retention}/${fx.contextWindow}/${fx.timeoutSeconds}/${fx.maxTokens}/${fx.background}/${fx.price.input}/${fx.helpers > 0}`;
+    `${fx.plugins}/${fx.retention}/${fx.contextWindow}/${fx.timeoutSeconds}/${fx.maxTokens}/${fx.background}/${fx.price.input}/${fx.helpers > 0}/${fx.otherWindow}/${fx.usesFallback}`;
 
   const writeDefaultSettings = async () => {
     const agentDir = resolveAgentDir({}, "main");
     await fs.mkdir(agentDir, { recursive: true });
     await fs.writeFile(
       path.join(agentDir, "settings.json"),
-      JSON.stringify({ compaction: { keepRecentTokens: 1_000 } }),
+      JSON.stringify({ compaction: { keepRecentTokens: 1_000, enabled: fx.automatic } }),
     );
   };
 
@@ -419,6 +454,8 @@ export function createBackgroundCompactionHarness() {
       Object.assign(fx, createDefaultFx(), {
         plugins: config.plugins,
         contextWindow: config.contextWindow ?? WINDOW,
+        otherWindow: config.otherWindow,
+        usesFallback: config.usesFallback ?? false,
         price: config.price ?? FREE,
       });
       await stop();
@@ -444,6 +481,8 @@ export function createBackgroundCompactionHarness() {
     requests.length = 0;
     answers.length = 0;
     summaryBodies.length = 0;
+    notesBodies.length = 0;
+    summaryKeys.length = 0;
     compactionPhases.length = 0;
     held.length = 0;
     helperReplies.clear();
@@ -809,6 +848,8 @@ export function createBackgroundCompactionHarness() {
     requests,
     answers,
     summaryBodies,
+    notesBodies,
+    summaryKeys,
     held,
     helperReplies,
     refused,

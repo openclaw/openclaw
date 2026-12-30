@@ -7,6 +7,7 @@ import type { ConversationEntry } from "../../../gateway/agent-prompt.js";
 import type { HistoryUsage, Model } from "../../../llm/types.js";
 import type { ReplyMessageJoinObservation } from "../../../sessions/session-controller.message-join-observation.js";
 import type { SessionControllerWatchdogAttempt } from "../../../sessions/session-controller.watchdog.js";
+import type { UserTurnTranscriptAdmissionReceipt } from "../../../sessions/user-turn-transcript.types.js";
 import type { PreparedTtsPreferences } from "../../../tts/tts-preferences.js";
 import type { AgentExecutionAuthBinding } from "../../execution-auth-binding.js";
 import type { FailoverError } from "../../failover/error.js";
@@ -71,6 +72,8 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
     authProfileId?: string;
     authProfileIdSource: "auto" | "user";
     contextTokenBudget: number;
+    preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
+    onlyRoute?: boolean;
     signal?: AbortSignal;
   }) => Promise<string>;
   disableCompactionRecovery?: true;

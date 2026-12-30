@@ -4,7 +4,6 @@ import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
-import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import {
   captureOwnedTranscriptWriteAssertion,
   withOwnedSessionTranscriptWriterFence,
@@ -34,8 +33,6 @@ import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import {
   agentSessionAutomaticCompaction,
   agentSessionSetContextReplacementHook,
-  recordBilledReplies,
-  type BilledReply,
 } from "../sessions/agent-session-compaction.js";
 import type { AgentSession } from "../sessions/agent-session.js";
 import { CheckpointSummaryError } from "../sessions/compaction/checkpoint.js";
@@ -46,7 +43,7 @@ import { createAgentSession } from "../sessions/sdk.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { setSessionModelUsageSink } from "../sessions/session-model-usage.js";
-import { isBilledUsage, normalizeUsage, type UsageLike } from "../usage.js";
+import { normalizeUsage, type UsageLike } from "../usage.js";
 import { resolveCompactionFailure } from "./compact-reasons.js";
 import {
   estimateTokensAfterCompaction,
@@ -65,6 +62,7 @@ import { prepareCompactionSessionReplay } from "./compaction-session-replay.js";
 import { buildEmbeddedExtensionFactories } from "./extensions.js";
 import { log } from "./logger.js";
 import type { PreparedCompactionRuntime } from "./prepared-compaction-runtime.js";
+import { takePreparedSummary } from "./prepared-summary.js";
 import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
 import { readCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 import { resolveEmbeddedSessionContextLimits } from "./run/session-context-limits.js";
@@ -72,51 +70,6 @@ import { readSessionSentTools } from "./session-prompt-state.js";
 import { collectRegisteredToolNames, toSessionToolAllowlist } from "./tool-name-allowlist.js";
 import { prepareEmbeddedThinking } from "./utils.js";
 import { flushPendingToolResultsAfterIdle } from "./wait-for-idle-before-flush.js";
-
-type TakeSummaryParams = Parameters<
-  typeof import("../prompt-cache-keep-warm.js").takeCompactionSummary
->[0];
-
-async function takePreparedSummary(
-  params: Omit<TakeSummaryParams, "write">,
-  write: false | { authProfileId: string | undefined; openForUsage: () => Promise<SessionManager> },
-) {
-  const billed: BilledReply[] = [];
-  try {
-    const { takeCompactionSummary } = await import("../prompt-cache-keep-warm.js");
-    return await runWithoutOwnedSessionTranscriptWrites(() =>
-      takeCompactionSummary({
-        ...params,
-        ...(write
-          ? {
-              write: {
-                authProfileId: write.authProfileId,
-                onUsage: (usage) => {
-                  if (isBilledUsage(usage)) {
-                    billed.push({ usage, ...params.route, timestamp: Date.now() });
-                  }
-                },
-              },
-            }
-          : {}),
-      }),
-    );
-  } catch (error) {
-    params.signal.throwIfAborted();
-    log.warn(`[compaction] no prepared summary: ${formatErrorMessage(error)}`);
-    return undefined;
-  } finally {
-    if (write && billed.length > 0) {
-      try {
-        await runWithoutOwnedSessionTranscriptWrites(async () =>
-          recordBilledReplies(await write.openForUsage(), billed),
-        );
-      } catch (error) {
-        log.warn(`[compaction] summary usage was not recorded: ${formatErrorMessage(error)}`);
-      }
-    }
-  }
-}
 
 export async function executePreparedCompactionSession(runtime: PreparedCompactionRuntime) {
   const {
