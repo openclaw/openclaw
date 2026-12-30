@@ -15,7 +15,6 @@ import type { MessagePresentation } from "../../interactive/payload.js";
 import {
   enforceConversationConfinement,
   resolveConfinementReason,
-  settleConfinedIds,
   settleConfinedReply,
 } from "./conversation-confinement.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
@@ -127,20 +126,12 @@ type CrossContextPolicyParams = {
   agentId?: string | null;
 };
 
-export function prepareCrossContextArgs(params: CrossContextPolicyParams): Record<string, unknown> {
-  const { crossContext } = resolveEffectiveMessageToolsConfig(params) ?? {};
-  return resolveConfinementReason(params.action, crossContext, params.toolContext)
-    ? settleConfinedIds(params)
-    : params.args;
-}
-
-export function settleCrossContextReply(params: CrossContextPolicyParams & { text: string }): {
-  replyTo?: string;
-  toolContext?: InternalChannelThreadingToolContext;
-} {
+export function settleCrossContextReply(
+  params: CrossContextPolicyParams & { text: string },
+): string | undefined {
   const { crossContext } = resolveEffectiveMessageToolsConfig(params) ?? {};
   const reason = resolveConfinementReason(params.action, crossContext, params.toolContext);
-  return reason ? settleConfinedReply({ ...params, reason }) : { toolContext: params.toolContext };
+  return reason ? settleConfinedReply({ ...params, reason }) : undefined;
 }
 
 export function enforceCrossContextPolicy(params: CrossContextPolicyParams): void {

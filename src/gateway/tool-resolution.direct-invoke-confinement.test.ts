@@ -123,64 +123,10 @@ it.each([{ confined: false }, { confined: true }])(
 );
 
 it.each([
-  { action: "delete", confined: true },
-  { action: "edit", confined: true },
-  { action: "react", confined: true },
-  { action: "delete", confined: false },
-])(
-  "judges a header-bound operator $action of another message (confined: $confined)",
-  async ({ action, confined }) => {
-    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
-      pluginId: "telegram",
-      artifactBasename: "api.ts",
-    });
-    setActivePluginRegistry(
-      createTestRegistry([
-        { pluginId: "telegram", plugin: telegramPlugin, source: "test", origin: "bundled" },
-      ]),
-    );
-    const operatorCfg: OpenClawConfig = confined ? cfg : { ...cfg, tools: {} };
-    setRuntimeConfigSnapshot(operatorCfg);
-    const { tools } = await resolveGatewayScopedTools({
-      cfg: operatorCfg,
-      sessionKey: "agent:main:main",
-      surface: "http",
-      senderIsOwner: true,
-      conversationReadOrigin: "direct-operator",
-      ...topicHints,
-    });
-    const change = tools
-      .find((tool) => tool.name === "message")
-      ?.execute("direct-1", {
-        action,
-        channel: "telegram",
-        target: `${chat}:topic:42`,
-        messageId: 500,
-        message: "edited",
-        emoji: "👀",
-        dryRun: true,
-      });
-    if (confined) {
-      await expect(change).rejects.toThrow('message="500"');
-    } else {
-      expect(JSON.stringify(await change)).toContain('"dryRun":true');
-    }
-  },
-);
-
-it.each([
   {
     name: "a Slack DM bound by its conversation id",
     channel: "slack",
     agentTo: "D0123456789",
-    target: "channel:C0999999999",
-    confine: ["direct" as const],
-    reason: "could not be confirmed (its target reads as channel)",
-  },
-  {
-    name: "a Slack channel bound by its id",
-    channel: "slack",
-    agentTo: "channel:C0123456789",
     target: "channel:C0999999999",
     confine: ["direct" as const],
     reason: "could not be confirmed (its target reads as channel)",
@@ -192,40 +138,18 @@ it.each([
     target: "channel:C0999999999",
     confine: ["channel" as const],
   },
-  {
-    name: "a Matrix room bound by its room id",
-    channel: "matrix",
-    agentTo: "room:!dm:example.org",
-    target: "room:!other:example.org",
-    confine: ["direct" as const],
-    reason: "could not be confirmed (its target reads as channel)",
-  },
 ])("judges a send from $name", async ({ channel, agentTo, target, confine, reason }) => {
-  const [{ slackPlugin }, { matrixPlugin }] = await Promise.all([
-    loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
-      pluginId: "slack",
-      artifactBasename: "channel-plugin-api.ts",
-    }),
-    loadBundledPluginFacade<{ matrixPlugin: ChannelPlugin }>({
-      pluginId: "matrix",
-      artifactBasename: "channel-plugin-api.ts",
-    }),
-  ]);
+  const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
+    pluginId: "slack",
+    artifactBasename: "channel-plugin-api.ts",
+  });
   setActivePluginRegistry(
-    createTestRegistry([
-      { pluginId: "slack", plugin: slackPlugin, source: "test" },
-      { pluginId: "matrix", plugin: matrixPlugin, source: "test" },
-    ]),
+    createTestRegistry([{ pluginId: "slack", plugin: slackPlugin, source: "test" }]),
   );
   const boundCfg: OpenClawConfig = {
     plugins: { enabled: false },
     channels: {
       slack: { botToken: "xoxb-test", appToken: "xapp-test" },
-      matrix: {
-        homeserver: "https://matrix.example.org",
-        accessToken: "test",
-        userId: "@bot:example.org",
-      },
     },
     tools: { message: { crossContext: { confineChatTypes: confine } } },
   };

@@ -9,7 +9,6 @@ type CrossContextConfig = NonNullable<MessageToolsConfig["crossContext"]>;
 let applyCrossContextDecoration: typeof import("./outbound-policy.js").applyCrossContextDecoration;
 let buildCrossContextDecoration: typeof import("./outbound-policy.js").buildCrossContextDecoration;
 let enforceCrossContextPolicy: typeof import("./outbound-policy.js").enforceCrossContextPolicy;
-let settleCrossContextReply: typeof import("./outbound-policy.js").settleCrossContextReply;
 
 const mocks = vi.hoisted(() => ({
   getChannelPlugin: vi.fn<(channel: string) => Partial<ChannelPlugin> | undefined>((channel) => {
@@ -82,12 +81,8 @@ function expectCrossContextPolicyResult(
 
 describe("outbound policy helpers", () => {
   beforeAll(async () => {
-    ({
-      applyCrossContextDecoration,
-      buildCrossContextDecoration,
-      enforceCrossContextPolicy,
-      settleCrossContextReply,
-    } = await import("./outbound-policy.js"));
+    ({ applyCrossContextDecoration, buildCrossContextDecoration, enforceCrossContextPolicy } =
+      await import("./outbound-policy.js"));
   });
 
   beforeEach(() => {
@@ -173,12 +168,6 @@ describe("outbound policy helpers", () => {
       expected: /confineChatTypes keeps group turns/,
     },
     {
-      name: "a group turn when an agent adds direct to the global confinement",
-      global: confined,
-      agent: { confineChatTypes: ["direct"] },
-      expected: /confineChatTypes keeps group turns/,
-    },
-    {
       name: "a direct turn when an agent adds direct to the global confinement",
       global: confined,
       agent: { confineChatTypes: ["direct"] },
@@ -243,22 +232,11 @@ describe("outbound policy helpers", () => {
   });
 
   it.each([
-    { action: "react", args: { messageId: "M3" }, expected: /message="M3"/ },
-    { action: "react", args: { messageId: "M2" }, expected: "allow" },
-    { action: "unsend", args: { messageId: "M3" }, expected: /message="M3"/ },
-    { action: "poll-vote", args: { messageId: "M2", pollId: "M3" }, expected: /message="M3"/ },
-    { action: "react", args: { replyTo: "M3" }, expected: /message="M3"/ },
-    { action: "react", args: { messageId: "M2", threadId: "C9" }, expected: /thread="C9"/ },
-    { action: "react", args: { messageId: "M2", chatId: "C9" }, expected: /target="C9"/ },
-    { action: "react", args: { messageId: "M2", roomId: "C9" }, expected: /target="C9"/ },
-    {
-      action: "react",
-      args: { messageId: "M2", chatId: "C1", roomId: "C9" },
-      expected: /target="C9"/,
-    },
-    { action: "react", args: { messageId: "M2", roomId: "C1" }, expected: "allow" },
-    { action: "react", args: { postId: "M3" }, expected: /message="M3"/ },
-    { action: "unpin", args: { pinnedMessageId: "M3" }, expected: /message="M3"/ },
+    { action: "react", args: { messageId: "M3" }, expected: "allow" },
+    { action: "react", args: { threadId: "C9" }, expected: /thread="C9"/ },
+    { action: "unsend", args: { chatId: "C9" }, expected: /target="C9"/ },
+    { action: "react", args: { chatId: "C1", roomId: "C9" }, expected: /target="C9"/ },
+    { action: "react", args: { roomId: "C1" }, expected: "allow" },
     { action: "thread-reply", args: { messageId: "M3" }, expected: /reply to message="M3"/ },
   ] as const)("judges a thread turn's $action with $args", ({ action, args, expected }) => {
     const call = (crossContext: CrossContextConfig) => ({
@@ -277,35 +255,6 @@ describe("outbound policy helpers", () => {
     expectCrossContextPolicyResult(expected, call({ confineChatTypes: ["channel"] }));
     expectCrossContextPolicyResult("allow", call({ allowWithinProvider: false }));
     expectCrossContextPolicyResult("allow", call({}));
-  });
-
-  it.each([
-    { args: { replyTo: "M3" }, expected: /reply to message="M3"/ },
-    { args: { replyTo: "M2" }, expected: undefined },
-    { args: {}, expected: /needs threadId="M1"/ },
-  ])("settles a thread turn's send with $args", ({ args, expected }) => {
-    const settle = (crossContext: CrossContextConfig) => () =>
-      settleCrossContextReply({
-        cfg: { tools: { message: { crossContext } } },
-        channel: "workspace",
-        action: "send",
-        args: { to: "C1", ...args },
-        text: "probe",
-        toolContext: {
-          currentChannelId: "C1",
-          currentChannelProvider: "workspace",
-          currentChatType: "channel",
-          currentThreadTs: "M1",
-          currentMessageId: "M2",
-        },
-      });
-    if (expected) {
-      expect(settle({ confineChatTypes: ["channel"] })).toThrow(expected);
-    } else {
-      expect(settle({ confineChatTypes: ["channel"] })).not.toThrow();
-    }
-    expect(settle({ allowWithinProvider: false })).not.toThrow();
-    expect(settle({})).not.toThrow();
   });
 
   it("uses presentation when available and preferred", async () => {

@@ -445,15 +445,15 @@ export async function executeMessageSend(
     agentId,
   };
   const judgedMessage = sendPayload.message;
-  const settledReply = settleCrossContextReply({ ...replyPolicy, text: judgedMessage });
-  if (settledReply.replyTo) {
-    params.replyTo = settledReply.replyTo;
-    requestedArgs.replyTo = settledReply.replyTo;
+  const settledReplyTo = settleCrossContextReply({ ...replyPolicy, text: judgedMessage });
+  if (settledReplyTo) {
+    params.replyTo = settledReplyTo;
+    requestedArgs.replyTo = settledReplyTo;
   }
 
   const initialReply = resolveAndApplyOutboundReplyToId(params, {
     channel,
-    toolContext: settledReply.toolContext,
+    toolContext: input.toolContext,
     matchesToolContextTarget: channelPlugin.threading?.matchesToolContextTarget,
   });
   const resolvedThreadId = resolveAndApplyOutboundThreadId(params, {

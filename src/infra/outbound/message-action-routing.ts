@@ -31,7 +31,7 @@ import {
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
 import { actionRequiresTarget } from "./message-action-spec.js";
 import { addTargetCandidates, resolveMessageAgentBinding } from "./message-agent-binding.js";
-import { enforceCrossContextPolicy, prepareCrossContextArgs } from "./outbound-policy.js";
+import { enforceCrossContextPolicy } from "./outbound-policy.js";
 import {
   invalidMessageActionTargetError,
   missingMessageActionTargetError,
@@ -184,14 +184,7 @@ export async function prepareMessageRoute(params: {
   }
   actionParams = normalizeMessageActionInput({
     action,
-    args: prepareCrossContextArgs({
-      channel,
-      action,
-      args: actionParams,
-      toolContext: input.toolContext,
-      cfg,
-      agentId,
-    }),
+    args: actionParams,
     toolContext: input.toolContext,
     targetAliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action] ?? null,
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",

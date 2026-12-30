@@ -37,23 +37,6 @@ type ConfinedAction = {
 
 const REPLY_ID_KEYS = ["replyTo", "reply_to", "replyToMessageId", "reply_to_message_id"];
 const MESSAGE_ID_KEYS = ["messageId", "message_id"];
-const CHANGED_MESSAGE_ID_KEYS = [
-  ...MESSAGE_ID_KEYS,
-  ...REPLY_ID_KEYS,
-  "pollId",
-  "poll_id",
-  "postId",
-  "pinnedMessageId",
-];
-const MESSAGE_CHANGE_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
-  "edit",
-  "delete",
-  "pin",
-  "unpin",
-  "react",
-  "unsend",
-  "poll-vote",
-]);
 const THREAD_DELIVERY_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
   "send",
   "upload-file",
@@ -71,7 +54,8 @@ export function resolveConfinementReason(
     return undefined;
   }
   if (
-    !MESSAGE_CHANGE_ACTIONS.has(action) &&
+    action !== "react" &&
+    action !== "unsend" &&
     !resolveChannelMessageActionFacts(action)?.crossContext
   ) {
     return undefined;
@@ -103,84 +87,14 @@ function resolveTargetThreadId(channel: ChannelId, target: string | undefined) {
     : undefined;
 }
 
-function resolveCarriedThreadId(params: ConfinedAction, target: string | undefined) {
-  return target
-    ? getChannelPlugin(params.channel)?.threading?.resolveAutoThreadId?.({
-        cfg: params.cfg,
-        accountId: readToolStringParam(params.args, "accountId"),
-        to: target,
-      })
-    : undefined;
-}
-
-function resolveSource(
-  channel: ChannelId,
-  toolContext: ChannelThreadingToolContext | undefined,
-  carriedThreadId?: string,
-) {
+function resolveSource(channel: ChannelId, toolContext: ChannelThreadingToolContext | undefined) {
   const message = normalizeOptionalStringifiedId(toolContext?.currentMessageId);
   const thread =
     normalizeOptionalString(toolContext?.currentThreadTs) ??
-    carriedThreadId ??
     resolveTargetThreadId(channel, toolContext?.currentChannelId) ??
     resolveTargetThreadId(channel, toolContext?.currentMessagingTarget);
   const inside = thread !== message || toolContext?.sameChannelThreadRequired === true;
   return { message, thread: inside ? thread : undefined };
-}
-
-function readReplyAnchors(action: ChannelMessageActionName, args: Record<string, unknown>) {
-  return readIds(
-    args,
-    action === "thread-reply" || action === "reply"
-      ? [...MESSAGE_ID_KEYS, ...REPLY_ID_KEYS]
-      : REPLY_ID_KEYS,
-  );
-}
-
-function keepsThreadsApart(channel: ChannelId): boolean {
-  const threading = getChannelPlugin(channel)?.threading;
-  return !threading?.resolveCurrentChannelId && threading?.threadAddressing !== "message";
-}
-
-function replyCanLeaveThread(
-  channel: ChannelId,
-  toolContext: ChannelThreadingToolContext | undefined,
-): boolean {
-  const threading = getChannelPlugin(channel)?.threading;
-  return (
-    keepsThreadsApart(channel) &&
-    Boolean(threading?.resolveReplyTransport) &&
-    !threading?.resolveAutoThreadId &&
-    resolveSource(channel, toolContext).thread !== undefined
-  );
-}
-
-/** Runs before targets are resolved, so policy, delivery and the provider act on the same ids. */
-export function settleConfinedIds(
-  params: Pick<ConfinedAction, "action" | "args">,
-): Record<string, unknown> {
-  const { action } = params;
-  const args = { ...params.args };
-  for (const key of ["target", "to", "channelId", "channel_id", "threadId", "thread_id"]) {
-    const value = args[key];
-    if (typeof value !== "number") {
-      continue;
-    }
-    if (!Number.isSafeInteger(value)) {
-      throw new Error(`Action ${action} received a numeric ${key} that is not an exact id.`);
-    }
-    args[key] = String(value);
-  }
-  const alias = normalizeOptionalString(args.thread_id);
-  if (alias) {
-    const canonical = normalizeOptionalString(args.threadId);
-    if (args.threadId === null || (canonical && canonical !== alias)) {
-      throw new Error(`Action ${action} received conflicting thread id values.`);
-    }
-    args.threadId = alias;
-    delete args.thread_id;
-  }
-  return args;
 }
 
 function resolveDelivery(params: ConfinedAction, to: string) {
@@ -265,38 +179,12 @@ function resolveNativeChatTargets(params: ConfinedAction, to: string): string[] 
 function describeOutsidePlacement(params: ConfinedAction, to: string): string | undefined {
   const { action, args, channel, toolContext } = params;
   const threading = getChannelPlugin(channel)?.threading;
-  const boundThreadId = normalizeOptionalString(toolContext?.currentThreadTs);
-  const boundTargetThreadId = resolveCarriedThreadId(
-    params,
-    normalizeOptionalString(toolContext?.currentChannelId),
-  );
-  const source = resolveSource(channel, toolContext, boundTargetThreadId);
+  const source = resolveSource(channel, toolContext);
   const known = new Set([source.message, source.thread]);
-  const findOutside = (ids: string[]) => ids.find((id) => !known.has(id));
-  const messageAddressed = threading?.threadAddressing === "message";
-  const threadsApart = keepsThreadsApart(channel);
-  const changesMessage = MESSAGE_CHANGE_ACTIONS.has(action);
-  if (!changesMessage && resolveChannelMessageActionFacts(action)?.crossContext !== "marker") {
-    return undefined;
-  }
-  if (
-    threadsApart &&
-    boundThreadId &&
-    boundTargetThreadId &&
-    boundThreadId !== boundTargetThreadId
-  ) {
-    return `is refused, because this call is bound to both thread="${boundTargetThreadId}" and thread="${boundThreadId}",`;
-  }
-  if (!source.thread && !threadsApart) {
-    return undefined;
-  }
   const threadId = normalizeOptionalString(args.threadId);
-
-  if (changesMessage) {
-    const message = source.thread ? findOutside(readIds(args, CHANGED_MESSAGE_ID_KEYS)) : undefined;
-    if (message) {
-      return `message="${message}"`;
-    }
+  const messageAddressed = threading?.threadAddressing === "message";
+  const threadsApart = !threading?.resolveCurrentChannelId && !messageAddressed;
+  if (resolveChannelMessageActionFacts(action)?.crossContext !== "marker") {
     return threadsApart &&
       threadId &&
       !known.has(threadId) &&
@@ -309,44 +197,28 @@ function describeOutsidePlacement(params: ConfinedAction, to: string): string | 
       ? `thread="${threadId}"`
       : undefined;
   }
+  if (!source.thread && !threadsApart) {
+    return undefined;
+  }
 
   if (!messageAddressed) {
-    const anchors = readReplyAnchors(action, args);
-    const anchor = findOutside(anchors);
+    const answers = action === "thread-reply" || action === "reply";
+    const anchor = readIds(
+      args,
+      answers ? [...MESSAGE_ID_KEYS, ...REPLY_ID_KEYS] : REPLY_ID_KEYS,
+    ).find((id) => !known.has(id));
     if (anchor) {
       return `reply to message="${anchor}"`;
     }
     if (!threadsApart) {
       return undefined;
     }
-    const carriedThreadId = resolveCarriedThreadId(params, to);
-    if (action === "upload-file" && source.thread && carriedThreadId !== source.thread) {
-      return `needs a target that itself names thread="${source.thread}", because uploads here can ignore threadId,`;
+    if (threadId) {
+      return threadId === (source.thread ?? source.message) ? undefined : `thread="${threadId}"`;
     }
-    if (anchors.length > 0) {
-      if (action !== "thread-reply" && replyCanLeaveThread(channel, toolContext)) {
-        return `needs threadId="${source.thread}" and no reply id`;
-      }
-    } else if (source.thread && !threadId && !threading?.resolveAutoThreadId) {
-      return `needs threadId="${source.thread}"`;
-    }
-    const sentThreadId = carriedThreadId ?? threadId;
-    if (sentThreadId) {
-      return sentThreadId === (source.thread ?? source.message)
-        ? undefined
-        : `thread="${sentThreadId}"`;
-    }
-    const optsOut = args.topLevel === true || args.threadId === null;
-    if (!source.thread) {
-      const inheriting = { ...args, topLevel: undefined, threadId: undefined };
-      const opened = optsOut && resolveDelivery({ ...params, args: inheriting }, to).threadId;
-      return opened ? "at the top level" : undefined;
-    }
-    const inherited = resolveDelivery(params, to).threadId;
-    if (optsOut || (!inherited && threading?.resolveAutoThreadId)) {
-      return "at the top level";
-    }
-    return inherited && inherited !== source.thread ? `thread="${inherited}"` : undefined;
+    return source.thread && (args.topLevel === true || args.threadId === null)
+      ? "at the top level"
+      : undefined;
   }
 
   const delivery = resolveDelivery(params, to);
@@ -384,9 +256,16 @@ function resolveThreadedContext(
 }
 
 export function enforceConversationConfinement(
-  params: ConfinedAction & { reason: string; text?: string },
+  request: ConfinedAction & { reason: string; text?: string },
 ): void {
-  const { action, args, channel, reason, toolContext } = params;
+  const args = Object.fromEntries(
+    Object.entries(request.args).map(([key, value]) => [
+      key,
+      typeof value === "number" ? String(value) : value,
+    ]),
+  );
+  const params = { ...request, args };
+  const { action, channel, reason, toolContext } = params;
   const currentProvider = toolContext?.currentChannelProvider;
   if (currentProvider && currentProvider !== channel) {
     throw new MessageActionDeniedError(
@@ -457,20 +336,14 @@ function readReplyTagIds(text: string): string[] {
   return ids;
 }
 
-export function settleConfinedReply(params: ConfinedAction & { reason: string; text: string }): {
-  replyTo?: string;
-  toolContext?: InternalChannelThreadingToolContext;
-} {
-  const { args, channel, text, toolContext } = params;
+export function settleConfinedReply(
+  params: ConfinedAction & { reason: string; text: string },
+): string | undefined {
+  const { args, text } = params;
   const taggedIds = readReplyTagIds(text);
   const replyTo = readToolStringParam(args, "replyTo") ?? taggedIds[0];
   for (const id of new Set([replyTo, ...taggedIds])) {
     enforceConversationConfinement({ ...params, args: id ? { ...args, replyTo: id } : args });
   }
-  return {
-    replyTo,
-    toolContext: replyCanLeaveThread(channel, toolContext)
-      ? { ...toolContext, replyToMode: "off" }
-      : toolContext,
-  };
+  return replyTo;
 }
