@@ -254,8 +254,13 @@ export function resolveModelDirectiveSelection(params: {
     const provider = normalizeProviderId(rawTrimmed.slice(0, slash).trim());
     const fragment = rawTrimmed.slice(slash + 1).trim();
     const fuzzy = resolveFuzzy({ provider, fragment });
-    const fuzzyKey = fuzzy && modelKey(fuzzy.provider, fuzzy.model);
-    if (fuzzy && (!deniedExplicit || fuzzy.model === fragment || fuzzyKey === fragment)) {
+    if (
+      fuzzy &&
+      (!deniedExplicit ||
+        fuzzy.model === fragment ||
+        (modelKey(fuzzy.provider, fuzzy.model) === fragment &&
+          !hasExactConfiguredProviderModel({ cfg: params.cfg, provider, model: fragment })))
+    ) {
       return { selection: fuzzy };
     }
   }

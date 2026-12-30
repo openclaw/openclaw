@@ -166,3 +166,18 @@ it("keeps a fully matching namespaced model available through its allowed provid
   });
   expect(result.selection).toMatchObject({ provider: "router", model: "vendor/model" });
 });
+
+it("rejects a denied literal model even when the allowed sibling has the same full key", () => {
+  const { result } = resolveDirective({
+    cfg: {
+      ...config({ modelPolicy: { allow: ["custom/Foo"] } }),
+      ...providerConfig("custom", {
+        api: "openai-responses",
+        models: [modelDefinition("Foo"), modelDefinition("custom/Foo")],
+      }),
+    },
+    raw: "custom/custom/Foo",
+  });
+  expect(result.selection).toBeUndefined();
+  expect(result.error).toContain("is not allowed");
+});
