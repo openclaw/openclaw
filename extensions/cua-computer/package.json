@@ -9,7 +9,7 @@
   "type": "module",
   "dependencies": {
     "@openclaw/fs-safe": "0.29.1",
-    "@trycua/cua-driver": "0.37.0",
+    "@trycua/cua-driver": "0.39.0",
     "rastermill": "0.4.2",
     "zod": "4.6.7"
   },
@@ -18,30 +18,30 @@
   },
   "cuaDriverArtifacts": {
     "darwin-universal-binary": {
-      "archiveSha256": "7d491f67f54be5f3b380ffd85c64b242eaefd05dad6df78012cde227c95aee2a"
+      "archiveSha256": "653b587615a9ccc61db959f460c4ec7277d20a65116d7ccd1efd3c31d2226a3d"
     },
     "linux-arm64-gnu": {
       "files": {
-        "cua_driver_node_runtime.node": "cdb5ab69156c4b7ed207b560878febb9b3d60c0b7567f59dbc4c325b569da8a0",
-        "libcua_driver_sdk.so": "7b41c69ae5e98566a22746561cba249aba05a7640ee282215d5eb247a7ebf956"
+        "cua_driver_node_runtime.node": "cd75a4b181bcd255e8e739a0cab0211b42355375d09dc5da953bee67c3e6a9ab",
+        "libcua_driver_sdk.so": "eee4c2889b839ccd087a3f3840976507bca0a63163d55336a1764619d9a9b699"
       }
     },
     "linux-x64-gnu": {
       "files": {
-        "cua_driver_node_runtime.node": "6b697379c7d4e8a9f92c5e9adfaaaca182fc533d8b73ca90e1c5a8baba646662",
-        "libcua_driver_sdk.so": "7efbf2000a17315c8dd8fb65deedf1f73a0de8b9945269f46c0bf49d1a31b574"
+        "cua_driver_node_runtime.node": "a23eb76bdcd95dc778e0a0ce57de158a3da3ecc9aacb26e64477c3a51d442834",
+        "libcua_driver_sdk.so": "933014c2f36ea8d0239c9b448df9b34226bbd22ce0cee2b21404e75434044132"
       }
     },
     "win32-arm64-msvc": {
       "files": {
-        "cua_driver_sdk.dll": "e385988a459a47383cc3e440ae4abba56bad53f2f6238df8c1f4ef238558e845",
-        "cua_driver_node_runtime.node": "ff1b1c32413df8ed99b38fea54aefb13e672584d75d91c35a55961f9db7e7db3"
+        "cua_driver_sdk.dll": "5d2c4aaa98adde0daae19b92e8844920884b38734b915e6b634bc5206c87300f",
+        "cua_driver_node_runtime.node": "5d274f5d2d3fa4fbae2e2ada07d2c2fa0c71c0cacb260a8bafe912d05e02ce5d"
       }
     },
     "win32-x64-msvc": {
       "files": {
-        "cua_driver_sdk.dll": "8f3ca450310b1e86694f314052ef5dc68f3c325fac65b235d689d1c51e642d04",
-        "cua_driver_node_runtime.node": "ca2d817447cd0687d9439876fab936e6694c1cf14e5867d5a950da02e7cd3b3d"
+        "cua_driver_sdk.dll": "896b5e1347e1656c6f325a89317aa606cf3a0ec7aafbb405bbecc599c50b64d3",
+        "cua_driver_node_runtime.node": "5917d399f049950bacf274f18ae4a436c52458ff721cad82b54ee9dbf3162775"
       }
     }
   },

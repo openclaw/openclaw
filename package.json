@@ -2520,7 +2520,7 @@
     "@opentelemetry/semantic-conventions": "1.44.0",
     "@resvg/resvg-js": "2.6.2",
     "@silvia-odwyer/photon-node": "0.3.4",
-    "@trycua/cua-driver": "0.37.0",
+    "@trycua/cua-driver": "0.39.0",
     "@types/pg": "8.23.1",
     "acorn": "8.19.0",
     "agentprofiles": "0.2.0",
