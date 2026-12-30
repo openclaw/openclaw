@@ -86,6 +86,11 @@ export function extractTranscriptIndexEntry(
   if (!message || !id || (role !== "user" && role !== "assistant")) {
     return undefined;
   }
+  // Hidden assistant messages are dropped by chat.history, so indexing them creates
+  // search hits that cannot be opened. Hidden user messages stay searchable.
+  if (role === "assistant" && message.display === false) {
+    return undefined;
+  }
   const text = readMessageText(projectAssistantDisplayContent(message))?.replaceAll("\0", " ");
   if (!text) {
     return undefined;

@@ -183,6 +183,43 @@ describe("searchSessionTranscripts", () => {
     }
   });
 
+  it("excludes display: false assistant messages from transcript search results", async () => {
+    const scope = transcriptScope("hidden-assistant", "agent:main:hidden-assistant");
+    await appendTranscriptMessage(scope, {
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "visible unicornmarker" }],
+      },
+    });
+    await appendTranscriptMessage(scope, {
+      message: {
+        role: "assistant",
+        display: false,
+        content: [{ type: "text", text: "hidden unicornmarker" }],
+      },
+    });
+    await waitForSearchReconcile("unicornmarker");
+    const { hits } = search("unicornmarker");
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.snippet).toContain("visible unicornmarker");
+    expect(hits[0]?.snippet).not.toContain("hidden unicornmarker");
+  });
+
+  it("keeps display: false user messages searchable", async () => {
+    const scope = transcriptScope("hidden-user", "agent:main:hidden-user");
+    await appendTranscriptMessage(scope, {
+      message: {
+        role: "user",
+        display: false,
+        content: [{ type: "text", text: "hidden user pegasusmarker" }],
+      },
+    });
+    await waitForSearchReconcile("pegasusmarker");
+    const { hits } = search("pegasusmarker");
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.snippet).toContain("hidden user pegasusmarker");
+  });
+
   it.each([
     { query: "cafe", match: undefined, word: "café" },
     { query: "caf", match: "prefix", word: "caféteria" },
