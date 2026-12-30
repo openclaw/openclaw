@@ -72,3 +72,44 @@ it.each(["ECANCELED", "ERR_STREAM_DESTROYED", "EIO"])(
     expect(notifications).toEqual(["write", "error"]);
   },
 );
+
+it("reports each outstanding write when the first queued write completes before destroy", async () => {
+  let completeFirst: (error?: Error | null) => void = () => {};
+  let completeSecond: (error?: Error | null) => void = () => {};
+  let first = true;
+  const stream = new Writable({
+    write(_chunk, _encoding, callback) {
+      if (first) {
+        first = false;
+        completeFirst = callback;
+      } else {
+        completeSecond = callback;
+      }
+    },
+    destroy(error, callback) {
+      completeSecond(
+        Object.assign(new Error("destroyed while buffered"), { code: "ERR_STREAM_DESTROYED" }),
+      );
+      callback(error);
+    },
+  });
+  const onError = vi.fn();
+  const stdin = createManagedChildStdin(stream, undefined, onError)!;
+  const onFirstWrite = vi.fn();
+  const onSecondWrite = vi.fn();
+  stdin.write("first", onFirstWrite);
+  stdin.write("second", onSecondWrite);
+  completeFirst();
+  expect(onFirstWrite).not.toHaveBeenCalledWith(expect.objectContaining({ code: "EPIPE" }));
+  const closed = new Promise<void>((resolve) => {
+    stream.once("close", resolve);
+  });
+  stdin.destroy!();
+  await closed;
+
+  expect(onFirstWrite).toHaveBeenCalledExactlyOnceWith(null);
+  expect(onSecondWrite).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ code: "EPIPE" }),
+  );
+  expect(onError).toHaveBeenCalledExactlyOnceWith(onSecondWrite.mock.calls[0]?.[0]);
+});
