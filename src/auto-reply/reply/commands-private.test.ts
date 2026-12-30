@@ -58,11 +58,17 @@ let lateBindFailure: string | undefined;
 let resolveFailsAfterBind = false;
 let bindAttempted = false;
 let lastBind: SessionBindingBindInput | undefined;
-let unbindFailure: string | undefined;
+let unbindFailure: string | Error | undefined;
+let lateUnbindFailure: string | undefined;
 let unbindRemovesNothing = false;
 let unbindSupported = true;
 let bindingsDurable = true;
 let previousRegistry: ReturnType<typeof captureActivePluginRegistrySnapshot>;
+
+const unknownOutcome = () =>
+  new Error("restart the account", {
+    cause: new SqliteWorkerError("worker lost", "outcome-unknown"),
+  });
 
 beforeEach(() => {
   previousRegistry = captureActivePluginRegistrySnapshot();
@@ -73,6 +79,7 @@ beforeEach(() => {
   resolveFailsAfterBind = false;
   bindAttempted = false;
   unbindFailure = undefined;
+  lateUnbindFailure = undefined;
   unbindRemovesNothing = false;
   unbindSupported = true;
   resetCommit.failure = undefined;
@@ -96,6 +103,15 @@ beforeEach(() => {
   );
   const resolve = (ref: { conversationId: string }) =>
     records.find((record) => record.conversation.conversationId === ref.conversationId) ?? null;
+  const assertReadable = () => {
+    if (resolveFailsAfterBind && bindAttempted) {
+      throw new Error("binding store unavailable");
+    }
+  };
+  const read = async (ref: { conversationId: string }) => {
+    assertReadable();
+    return resolve(ref);
+  };
   registerSessionBindingAdapterV2({
     version: 2,
     channel,
@@ -113,17 +129,15 @@ beforeEach(() => {
     listBySession: (key) => records.filter((r) => r.targetSessionKey === key),
     listBySessionAsync: async (key) => records.filter((r) => r.targetSessionKey === key),
     resolveByConversation: resolve,
-    resolveByConversationAsync: async (ref) => {
-      if (resolveFailsAfterBind && bindAttempted) {
-        throw new Error("binding store unavailable");
-      }
-      return resolve(ref);
+    resolveByConversationAsync: read,
+    inspectByConversationAsync: read,
+    inspectByConversationsAsync: async (refs) => {
+      assertReadable();
+      return {
+        bindings: refs.map(resolve),
+        assertCurrent() {},
+      };
     },
-    inspectByConversationAsync: async (ref) => resolve(ref),
-    inspectByConversationsAsync: async (refs) => ({
-      bindings: refs.map(resolve),
-      assertCurrent() {},
-    }),
     touchAsync: async () => {},
     bind: async (input) => {
       input.assertCurrent?.();
@@ -156,13 +170,16 @@ beforeEach(() => {
     },
     unbind: async (input) => {
       if (unbindFailure) {
-        throw new Error(unbindFailure);
+        throw typeof unbindFailure === "string" ? new Error(unbindFailure) : unbindFailure;
       }
       if (unbindRemovesNothing) {
         return [];
       }
       const removed = records.filter((r) => r.bindingId === input.bindingId);
       records.splice(0, records.length, ...records.filter((r) => r.bindingId !== input.bindingId));
+      if (lateUnbindFailure) {
+        throw new Error(lateUnbindFailure);
+      }
       return removed;
     },
   });
@@ -291,9 +308,7 @@ it("keeps the private session when the binding write has an unknown outcome", as
     const cfg = configWithWorkspace(state.workspaceDir);
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
-    bindFailure = new Error("restart the account", {
-      cause: new SqliteWorkerError("worker lost", "outcome-unknown"),
-    });
+    bindFailure = unknownOutcome();
     const result = await handlePrivateCommand(params("/private on", cfg), true);
     expect(result?.reply?.text).toBe(
       "Could not complete /private on: restart the account | worker lost | outcome-unknown. This conversation may already use the new private session, or start using it after the Gateway restarts. Send /private status to check.",
@@ -396,6 +411,64 @@ it("stays private when the normal session cannot be reset on /private off", asyn
         metadata: expect.objectContaining({ idleTimeoutMs: 0, maxAgeMs: 0 }),
       }),
     ]);
+  });
+});
+
+const unknownExit =
+  "This conversation may already be back on its normal session, or return to it after the Gateway restarts, so don't rely on it being private. Send /private status to check.";
+
+it.each([
+  { step: "removing the route", from: dmKey, resetFails: false, resets: 0 },
+  { step: "restoring the earlier route", from: "agent:main:focus", resetFails: false, resets: 0 },
+  { step: "putting the private route back", from: dmKey, resetFails: true, resets: 1 },
+])(
+  "doesn't claim the session is private when $step has an unknown outcome",
+  async ({ from, resetFails, resets }) => {
+    await withOpenClawTestState({ label: "private-command-off-unknown" }, async (state) => {
+      const cfg = configWithWorkspace(state.workspaceDir);
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      if (from !== dmKey) {
+        records.push({
+          bindingId: "binding-focus",
+          targetSessionKey: from,
+          targetKind: "session",
+          conversation: { channel, accountId: "default", conversationId: "user-1" },
+          status: "active",
+          boundAt: 1,
+        });
+      }
+      await handlePrivateCommand(params("/private on", cfg, { SessionKey: from }), true);
+      const off = params("/private off", cfg, { SessionKey: records[0]!.targetSessionKey });
+      off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+      bindFailure = unknownOutcome();
+      if (resetFails) {
+        resetMock.mockResolvedValueOnce({ ok: false, error: { message: "locked" } } as never);
+      } else {
+        unbindFailure = unknownOutcome();
+      }
+      const reply = (await handlePrivateCommand(off, true))?.reply?.text;
+      expect(reply).toContain("Could not complete /private off: ");
+      expect(reply).toContain(unknownExit);
+      expect(reply).not.toContain("still private");
+      expect(resetMock).toHaveBeenCalledTimes(resets);
+    });
+  },
+);
+
+it("finishes /private off when removing the route reports a failure after it took effect", async () => {
+  await withOpenClawTestState({ label: "private-command-off-late" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    await handlePrivateCommand(params("/private on", cfg), true);
+    const off = params("/private off", cfg, { SessionKey: records[0]!.targetSessionKey });
+    off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+    lateUnbindFailure = "connection lost";
+    expect((await handlePrivateCommand(off, true))?.reply?.text).toBe(
+      "Private session closed and sealed. Started a fresh normal session.",
+    );
+    expect(records).toEqual([]);
   });
 });
 

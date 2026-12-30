@@ -31,7 +31,7 @@ const PRIVATE_OFF_FRESH_REPLY = `${PRIVATE_OFF_REPLY} Started a fresh normal ses
 const PRIVATE_OFF_RETURN_REPLY = `${PRIVATE_OFF_REPLY} This conversation is back on the session it used before /private on.`;
 const PRIVATE_OFF_EXPIRED_REPLY = `${PRIVATE_OFF_REPLY} The session this conversation used before /private on has timed out, so new messages go to its usual session.`;
 const PRIVATE_STATUS_REPLY =
-  "This session is private: OpenClaw won't save it to memory or let other sessions search it. Send /private off to leave it.";
+  "This session is private: OpenClaw won't save it to memory or let other sessions search it. Shell commands can still write files, and a few other paths aren't covered: https://docs.openclaw.ai/concepts/private-sessions. Send /private off to leave it.";
 const RETURN_SESSION_KEY = "privateReturnSessionKey";
 const RETURN_BINDING = "privateReturnBinding";
 const NOT_PRIVATE_REPLY =
@@ -40,6 +40,9 @@ const UNAVAILABLE_REPLY =
   "/private isn't available here: OpenClaw can't move this conversation to a separate session. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.";
 const UNKNOWN_ROUTE_REPLY =
   "This conversation may already use the new private session, or start using it after the Gateway restarts. Send /private status to check.";
+const UNKNOWN_EXIT_REPLY =
+  "This conversation may already be back on its normal session, or return to it after the Gateway restarts, so don't rely on it being private. Send /private status to check.";
+const STILL_PRIVATE_REPLY = "This session is still private.";
 const NOT_DURABLE_REPLY =
   "/private isn't available here: this channel can't keep a private conversation separate after the Gateway restarts. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.";
 const SHARED_MAIN_REPLY =
@@ -139,21 +142,35 @@ async function startPrivateSession(
       lifetime: { idleTimeoutMs: 0, maxAgeMs: 0 },
     });
   } catch (error) {
-    if (hasSqliteWorkerOutcomeUnknown(error)) {
+    const route = await routeAfterFailure(conversation, created.key, error);
+    if (route === "unknown") {
       return failedSwitch("on", formatErrorMessage(error), UNKNOWN_ROUTE_REPLY);
     }
-    let route: SessionBindingRecord | null;
-    try {
-      route = await bindings.resolveByConversationAsync(conversation);
-    } catch {
-      return failedSwitch("on", formatErrorMessage(error), UNKNOWN_ROUTE_REPLY);
-    }
-    if (route?.targetSessionKey !== created.key) {
+    if (route === "normal") {
       await deleteUnboundPrivateSession(params, created);
       return failedSwitch("on", formatErrorMessage(error), "Your current session is unchanged.");
     }
   }
   return commandReply(PRIVATE_ON_REPLY);
+}
+
+async function routeAfterFailure(
+  conversation: ConversationRef,
+  privateSessionKey: string,
+  error: unknown,
+): Promise<"private" | "normal" | "unknown"> {
+  if (hasSqliteWorkerOutcomeUnknown(error)) {
+    return "unknown";
+  }
+  try {
+    const route = await getSessionBindingService().inspectByConversationAsync(conversation);
+    if (route.status === "unavailable") {
+      return "unknown";
+    }
+    return route.binding?.targetSessionKey === privateSessionKey ? "private" : "normal";
+  } catch {
+    return "unknown";
+  }
 }
 
 async function deleteUnboundPrivateSession(
@@ -221,7 +238,15 @@ async function closePrivateSession(
     }
     await removeRoute();
   } catch (error) {
-    return failedSwitch("off", formatErrorMessage(error), "This session is still private.");
+    const route = await routeAfterFailure(
+      conversation,
+      bound?.targetSessionKey ?? params.sessionKey,
+      error,
+    );
+    if (route !== "normal") {
+      return failedExit(route, formatErrorMessage(error));
+    }
+    return commandReply(PRIVATE_OFF_REPLY);
   }
   return commandReply(returnBinding ? PRIVATE_OFF_EXPIRED_REPLY : PRIVATE_OFF_REPLY);
 }
@@ -236,7 +261,10 @@ async function resetAndLeave(
   try {
     await removeRoute();
   } catch (error) {
-    return failedSwitch("off", formatErrorMessage(error), "This session is still private.");
+    const route = await routeAfterFailure(conversation, bound.targetSessionKey, error);
+    if (route !== "normal") {
+      return failedExit(route, formatErrorMessage(error));
+    }
   }
   const { performGatewaySessionReset } = await import("../../gateway/session-reset-service.js");
   let committed = false;
@@ -264,14 +292,18 @@ async function resetAndLeave(
   }
   try {
     await restoreBinding(conversation, returnBindingOf(bound));
-  } catch {
+  } catch (error) {
+    const route = await routeAfterFailure(conversation, bound.targetSessionKey, error);
+    if (route !== "normal") {
+      return failedExit(route, reason);
+    }
     return failedSwitch(
       "off",
       reason,
       "This conversation is back on its normal session, which was not reset.",
     );
   }
-  return failedSwitch("off", reason, "This session is still private.");
+  return failedExit("private", reason);
 }
 
 type ReturnBinding = Pick<SessionBindingRecord, "targetSessionKey" | "targetKind" | "metadata"> & {
@@ -358,6 +390,14 @@ function withRemainingLifetime(binding: ReturnBinding, now: number): ReturnBindi
 async function restoreBinding(conversation: ConversationRef, binding: ReturnBinding) {
   const { boundAt: _boundAt, builtIn: _builtIn, expiresAt: _expiresAt, ...input } = binding;
   await getSessionBindingService().bind({ ...input, placement: "current", conversation });
+}
+
+function failedExit(route: "private" | "unknown", reason: string): CommandHandlerResult {
+  return failedSwitch(
+    "off",
+    reason,
+    route === "private" ? STILL_PRIVATE_REPLY : UNKNOWN_EXIT_REPLY,
+  );
 }
 
 function failedSwitch(mode: "on" | "off", reason: string, state: string): CommandHandlerResult {
