@@ -1828,6 +1828,8 @@ describe("checkpoint inputs", () => {
       { ...user("Yes"), __openclaw: { replyToId: "an-older-message" } },
       says("Use production now?"),
       { ...user("Yes"), __openclaw: { externalReply: { messageId: "an-older-message" } } },
+      says("Use production today?"),
+      { ...user("Yes"), __openclaw: { transport: { replyToId: "an-older-message" } } },
     ] as AgentMessage[];
     const entries = messages.map((message, index) => ({ id: `e${index}`, message }));
 
@@ -1848,11 +1850,12 @@ describe("checkpoint inputs", () => {
       [18, "Use the usual port?"],
       [20, undefined],
       [22, undefined],
+      [24, undefined],
     ]);
 
     const warm = async () => reply(checkpointText({ Constraints: "- env=staging [m:3]" }));
     const quote =
-      "- env=staging [m:3]\n  > [m:3 User] Agreed, from now on.\n  >   (in reply to: Shall I put env=staging in each file?)\n";
+      "- env=staging [m:3]\n  > [m:3 User] Agreed, from now on.\n  > (in reply to: Shall I put env=staging in each file?)\n";
     const first = await run({ warm, messages: collected });
     expect(first.summary).toContain(quote);
     const second = await run({ warm, messages: [], previousSummary: first.summary });
@@ -1867,8 +1870,20 @@ describe("checkpoint inputs", () => {
         answered,
       })),
     });
-    expect(uncited.summary).toContain("[m:1 User] Yes\n  (in reply to: Use port 80?)");
-    expect(uncited.summary).toContain("[m:2 User] Yes\n  (in reply to: Delete the logs?)");
+    expect(uncited.summary).toContain("[m:1 User] Yes\n(in reply to: Use port 80?)");
+    expect(uncited.summary).toContain("[m:2 User] Yes\n(in reply to: Delete the logs?)");
+
+    const literal = "Keep this wording\n(in reply to: staging only)";
+    const typed = await run({
+      warm: async () => reply(checkpointText({ Constraints: "- Wording [m:1]" })),
+      messages: [1, 2].map((ref) => ({ ref, origin: "User", text: `${literal} ${ref}` })),
+    });
+    const reread = await run({ warm, messages: [], previousSummary: typed.summary });
+    for (const { summary } of [typed, reread]) {
+      expect(summary).toContain("[m:2 User] Keep this wording\n  (in reply to: staging only) 2");
+    }
+    expect(typed.summary).toContain("Keep this wording\n  >   (in reply to: staging only) 1");
+    expect(reread.summary).toContain("Keep this wording\n  (in reply to: staging only) 1");
 
     const crowded = await run({
       warm: async () => reply(checkpointText({})),

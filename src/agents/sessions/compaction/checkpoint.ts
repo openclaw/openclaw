@@ -123,7 +123,7 @@ const QUOTES_MAX_TOKENS = 16_000;
 const QUOTE_HEAD_CHARS = 300;
 const SHORT_REPLY_CHARS = 200;
 const ANSWERED_TAIL_CHARS = 600;
-const ANSWERED_QUOTE = /^([^]{1,200})\n\(in reply to: ([^]+)\)$/;
+const ANSWERED_LINE = /^(?: {2}> )?\(in reply to: (.+)\)$/;
 
 const CITABLE_ORIGINS: Record<string, true> = { User: true, "Inter-session input": true };
 const ORIGIN_PATTERN = "User|Inter-session input";
@@ -163,7 +163,9 @@ export type CheckpointRequest = (
 
 function readShownReply(message: AssistantHistoryMessage): string {
   const text = extractStoredAssistantText(message) ?? "";
-  return extractCompactionMessageText({ ...message, content: [{ type: "text", text }] }).trim();
+  return extractCompactionMessageText({ ...message, content: [{ type: "text", text }] })
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 const sendsByTool = ({ content }: AssistantHistoryMessage) =>
@@ -197,7 +199,11 @@ export function collectCheckpointMessages(
     const ref = entry ? position.get(entry.id) : undefined;
     const text = extractCompactionMessageText(message);
     const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
-    const answersLatest = !sentElsewhere && !metadata?.replyToId && !metadata?.externalReply;
+    const answersLatest =
+      !sentElsewhere &&
+      !metadata?.replyToId &&
+      !metadata?.externalReply &&
+      !asOptionalRecord(metadata?.transport)?.replyToId;
     if (ref !== undefined && text && CITABLE_ORIGINS[origin]) {
       messages.push({
         ref,
@@ -234,6 +240,8 @@ function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
       messages.push(quote);
     } else if (quote && line.startsWith(QUOTE_PREFIX + CONTINUATION)) {
       quote.text += `\n${line.slice(QUOTE_PREFIX.length + CONTINUATION.length)}`;
+    } else if (quote && line.startsWith(QUOTE_PREFIX) && ANSWERED_LINE.test(line)) {
+      quote.answered = ANSWERED_LINE.exec(line)![1]!;
     } else {
       quote = undefined;
       kept.push(line);
@@ -252,14 +260,9 @@ function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
         messages.push(recent);
       } else if (recent && line.startsWith(CONTINUATION)) {
         recent.text += `\n${line.slice(CONTINUATION.length)}`;
+      } else if (recent && ANSWERED_LINE.test(line)) {
+        recent.answered = ANSWERED_LINE.exec(line)![1]!;
       }
-    }
-  }
-  for (const message of messages) {
-    const pair = ANSWERED_QUOTE.exec(message.text);
-    if (pair) {
-      message.text = pair[1]!;
-      message.answered = pair[2]!;
     }
   }
   const checkpoint = kept.join("\n").trim();
@@ -410,15 +413,15 @@ function renderOverheadTokens(historyTools: boolean): number {
   return estimateTokens((historyTools ? [...parts, RECOVERY_FOOTER] : parts).join("\n\n"));
 }
 
-function quotedText({ text, answered }: CheckpointMessage): string {
-  return answered ? `${text}\n(in reply to: ${answered})` : text;
+function quoteKey({ text, answered }: CheckpointMessage): string {
+  return JSON.stringify([text, answered]);
 }
 
 function renderQuote(
   message: CheckpointMessage,
   historyTools: boolean,
   allowance: { tokens: number; answered: number },
-  render: (text: string) => string,
+  render: (text: string, answered?: string) => string,
   repeated = false,
 ): string | undefined {
   const pointer =
@@ -436,7 +439,7 @@ function renderQuote(
       continue;
     }
     if (message.answered && candidate === message.text) {
-      const paired = render(quotedText(message));
+      const paired = render(message.text, message.answered);
       const pairedTokens = estimateTokens(`${paired}\n\n`);
       const extra = repeated ? pairedTokens : pairedTokens - tokens;
       if (extra <= allowance.answered) {
@@ -455,13 +458,14 @@ function renderQuote(
 }
 
 function citedQuoteLines(message: CheckpointMessage) {
-  return (text: string) =>
+  return (text: string, answered?: string) =>
     text
       .split("\n")
       .map(
         (line, index) =>
           `${QUOTE_PREFIX}${index === 0 ? `[m:${message.ref} ${message.origin}] ` : CONTINUATION}${line}`,
       )
+      .concat(answered ? `${QUOTE_PREFIX}(in reply to: ${answered})` : [])
       .join("\n");
 }
 
@@ -492,8 +496,10 @@ function renderWithQuotes(
     tokens: Math.max(0, Math.min(QUOTES_MAX_TOKENS, room)),
     answered: answeredTokens,
   };
-  const recentQuoteLines = (message: CheckpointMessage) => (text: string) =>
-    `[m:${message.ref} ${message.origin}] ${text.replaceAll("\n", `\n${CONTINUATION}`)}`;
+  const recentQuoteLines = (message: CheckpointMessage) => (text: string, answered?: string) =>
+    `[m:${message.ref} ${message.origin}] ${text.replaceAll("\n", `\n${CONTINUATION}`)}${
+      answered ? `\n(in reply to: ${answered})` : ""
+    }`;
   const opening = params.index.find((message) => message.origin === "User");
   const openingCited =
     opening !== undefined &&
@@ -528,10 +534,10 @@ function renderWithQuotes(
       }
     }
   }
-  const rendered = new Set([...quoted].map((ref) => quotedText(params.messages.get(ref)!)));
+  const rendered = new Set([...quoted].map((ref) => quoteKey(params.messages.get(ref)!)));
   const recentOpening = openingCited ? undefined : openingQuote;
   if (opening && recentOpening !== undefined) {
-    rendered.add(quotedText(opening));
+    rendered.add(quoteKey(opening));
   }
   const texts = new Set([...quoted].map((ref) => params.messages.get(ref)!.text));
   if (opening && recentOpening !== undefined) {
@@ -539,9 +545,9 @@ function renderWithQuotes(
   }
   const recent: string[] = [];
   for (const message of params.index.toReversed()) {
-    if (message.origin === "User" && !rendered.has(quotedText(message))) {
+    if (message.origin === "User" && !rendered.has(quoteKey(message))) {
       const repeated = texts.has(message.text);
-      rendered.add(quotedText(message));
+      rendered.add(quoteKey(message));
       texts.add(message.text);
       const quote = renderQuote(
         message,
