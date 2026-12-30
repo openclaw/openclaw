@@ -67,6 +67,7 @@ import {
   type ChannelRouteRef,
   channelRoutesMatchExact,
   normalizeChannelRouteTarget,
+  stringifyRouteThreadId,
 } from "../../plugin-sdk/channel-route.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
@@ -169,24 +170,32 @@ function matchesStoredDeliveryRoute(
     return false;
   }
   const accountId = normalizeOptionalString(ctx.AccountId);
-  const plugin = !accountId && stored.accountId ? getChannelPlugin(channel) : undefined;
+  const plugin = getChannelPlugin(channel);
   const requested = normalizeChannelRouteTarget({
     channel,
     to: ctx.OriginatingTo,
     accountId:
       accountId ??
-      (plugin
+      (plugin && stored.accountId
         ? resolveChannelDefaultAccountId({ plugin, cfg })
         : resolveSessionDefaultAccountId({ cfg, channelRaw: channel })),
-    threadId: ctx.MessageThreadId,
+    threadId: ctx.MessageThreadId ?? ctx.TransportThreadId,
   });
   if (!requested?.target?.to || stored.accountId !== requested.accountId) {
     return false;
   }
+  const storedThread = stringifyRouteThreadId(stored.thread?.id);
+  const encodedThread = storedThread
+    ? plugin?.messaging?.resolveDeliveryTarget?.({ conversationId: stored.target.to })?.threadId
+    : undefined;
   return (
     deliveryRoutesShareConversation({
       channel,
-      left: { to: stored.target.to, threadId: stored.thread?.id },
+      left: {
+        to: stored.target.to,
+        threadId: storedThread === encodedThread ? undefined : stored.thread?.id,
+        transport: true,
+      },
       right: { to: requested.target.to, threadId: requested.thread?.id, transport: true },
     }) ?? channelRoutesMatchExact({ left: stored, right: requested })
   );
@@ -631,7 +640,20 @@ async function initSessionStateAttemptLocked(
   const keepDeliveryRoute = isSystemEvent || preserveRoute;
   const deliverySource = preserveRoute ? (baseEntry ?? entry) : baseEntry;
   let deliveryContext = deliveryContextFromSession(deliverySource);
-  const baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);
+  let baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);
+  let deliveryRoute = keepDeliveryRoute ? sessionDeliveryRoute(deliverySource) : undefined;
+  const internalThread =
+    retainedExternalEntry && isInternalMessageChannel(originatingChannelRaw ?? ctx.Provider)
+      ? (ctx.MessageThreadId ?? ctx.TransportThreadId)
+      : undefined;
+  if (
+    deliveryRoute &&
+    internalThread != null &&
+    stringifyRouteThreadId(internalThread) !== stringifyRouteThreadId(deliveryRoute.thread?.id)
+  ) {
+    deliveryRoute = { ...deliveryRoute, thread: { id: internalThread, source: "explicit" } };
+    baseDeliveryOrigin = { ...baseDeliveryOrigin, threadId: internalThread };
+  }
   if (!keepDeliveryRoute) {
     const { channel, to } = resolveSessionDeliveryRoute({
       originatingChannelRaw,
@@ -662,7 +684,7 @@ async function initSessionStateAttemptLocked(
     isSystemEvent && !isThread
       ? withoutThreadDelivery(baseEntry)
       : normalizeSessionDeliveryState({
-          route: keepDeliveryRoute ? sessionDeliveryRoute(deliverySource) : undefined,
+          route: deliveryRoute,
           context: deliveryContext,
           origin: baseDeliveryOrigin,
         });

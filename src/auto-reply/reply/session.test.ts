@@ -3015,7 +3015,7 @@ describe("initSessionState internal channel routing preservation", () => {
     const singleBot = { telegram: { accounts: { default: { enabled: true } } } };
     const workBot = { telegram: { accounts: { work: { enabled: true } } } };
 
-    async function seedTelegramTopic(accountId = "default", to = topic) {
+    async function seedTelegramTopic(accountId = "default", to = topic, storedThread = 3) {
       const groupId = to === directTopic ? "-1001234567890:direct-topic:3" : identity.groupId;
       const key = `agent:main:telegram:group:${groupId}`;
       const storePath = await makeStorePath("webchat-rollover-");
@@ -3029,7 +3029,7 @@ describe("initSessionState internal channel routing preservation", () => {
           channel: "telegram",
           target: { to },
           accountId,
-          thread: { id: 3, source: "turn" },
+          thread: { id: storedThread, source: "turn" },
         },
         origin: { provider: "telegram", surface: "telegram", chatType: "group" },
         ...identity,
@@ -3133,6 +3133,25 @@ describe("initSessionState internal channel routing preservation", () => {
       },
     );
 
+    it.each([
+      { name: "message", MessageThreadId: 8, TransportThreadId: 9, expected: 8 },
+      { name: "transport", MessageThreadId: undefined, TransportThreadId: 9, expected: 9 },
+    ])(
+      "honors an explicit $name thread on an internal reset",
+      async ({ MessageThreadId, TransportThreadId, expected }) => {
+        const { storePath } = await seedTelegramTopic("default", chat);
+        await initSessionState({
+          ctx: { ...webchatTurn, Body: "/reset", MessageThreadId, TransportThreadId },
+          cfg: { session: { store: storePath } },
+        });
+        expect(loadSessionEntry({ storePath, sessionKey })?.delivery).toMatchObject({
+          route: { channel: "telegram", target: { to: chat }, thread: { id: expected } },
+          context: { to: chat, threadId: expected },
+          origin: { threadId: expected },
+        });
+      },
+    );
+
     it("lets a sessions_send handoff reach the saved thread after a reset", async () => {
       const { storePath } = await seedTelegramTopic();
       await initSessionState({
@@ -3157,6 +3176,19 @@ describe("initSessionState internal channel routing preservation", () => {
     });
 
     it.each([
+      {
+        name: "the encoded topic instead of a saved override",
+        to: topic,
+        storedThread: 8,
+        accountId: "default",
+      },
+      {
+        name: "the bare chat instead of a saved override",
+        to: chat,
+        storedThread: 8,
+        accountId: "default",
+        threadId: "3",
+      },
       { name: "a different implicit account", to: topic, channels: workBot },
       {
         name: "a forum topic with the same number",
@@ -3178,6 +3210,7 @@ describe("initSessionState internal channel routing preservation", () => {
         to: chat,
         accountId: "default",
       },
+      { name: "a transport override", to: topic, accountId: "default", transportThread: "8" },
       { name: "a conflicting thread", to: topic, accountId: "default", threadId: "8" },
       { name: "another topic", to: "telegram:-1001234567890:topic:8", accountId: "default" },
       {
@@ -3194,9 +3227,9 @@ describe("initSessionState internal channel routing preservation", () => {
       },
     ])(
       "does not mix in the old route when a reset names $name",
-      async ({ to, accountId, threadId, storedTo, channels }) => {
+      async ({ to, accountId, threadId, storedTo, channels, storedThread, transportThread }) => {
         await registerTelegram();
-        const { storePath, key } = await seedTelegramTopic("default", storedTo);
+        const { storePath, key } = await seedTelegramTopic("default", storedTo, storedThread);
         await initSessionState({
           ctx: {
             ...webchatTurn,
@@ -3206,6 +3239,7 @@ describe("initSessionState internal channel routing preservation", () => {
             OriginatingTo: to,
             AccountId: accountId,
             MessageThreadId: threadId,
+            TransportThreadId: transportThread,
             ExplicitDeliverRoute: true,
           },
           cfg: { channels, session: { store: storePath } },
@@ -3218,7 +3252,7 @@ describe("initSessionState internal channel routing preservation", () => {
         const context = stored.delivery?.kind === "external" ? stored.delivery.context : undefined;
         expect(context?.to).toBe(to);
         expect(context?.accountId).toBe(accountId);
-        expect(context?.threadId).toBe(threadId);
+        expect(context?.threadId).toBe(threadId ?? transportThread);
         expect(stored.groupId).toBeUndefined();
         expect(stored.subject).toBeUndefined();
       },
