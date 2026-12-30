@@ -659,6 +659,9 @@ export function createModelObserver(params: {
       observeTiming: boolean,
     ) {
       const timing = isRecord(chunk) ? getAssistantEventTimes(chunk, observeTiming) : undefined;
+      if (request.onCompletionChunk && timing) {
+        state.timeToFirstByteMs ??= Math.max(0, timing.first - startedAt);
+      }
       const elapsed = observeModelResponse(
         state,
         startedAt,

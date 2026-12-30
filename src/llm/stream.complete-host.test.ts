@@ -31,6 +31,8 @@ it.each([
   "result only",
   "result driven",
   "opaque result",
+  "opaque ended",
+  "rejected",
   "end only",
   "failed",
 ] as const)("isolated completion timing: %s", async (mode) => {
@@ -45,7 +47,10 @@ it.each([
   } = await import("../infra/diagnostic-events.js");
   const origin = 1_800_000_000_000;
   const calls: unknown[] = [];
-  const failed = mode === "failed";
+  const rejected = mode === "rejected";
+  const opaque = mode === "opaque result" || mode === "opaque ended";
+  const failed = mode === "failed" || rejected;
+  let providerFailure: unknown;
   const final = failed
     ? { ...message, stopReason: "error" as const, errorMessage: "provider failed" }
     : message;
@@ -71,7 +76,7 @@ it.each([
   providerStream.mockImplementationOnce(() => {
     const output = createAssistantMessageEventStream();
     const produce = () => {
-      if (mode === "result only" || mode === "opaque result") {
+      if (mode === "result only" || opaque) {
         return;
       }
 
@@ -97,6 +102,10 @@ it.each([
         writes.mockRestore();
       }
       clock.mockReturnValue(origin + 100);
+      if (rejected) {
+        output.end();
+        return;
+      }
       if (mode === "end only" || mode === "result driven") {
         output.end(final);
         return;
@@ -110,14 +119,14 @@ it.each([
     if (mode !== "result driven") {
       produce();
     }
-    if (mode === "result only") {
+    if (mode === "result only" || mode === "opaque ended") {
       output.end(final);
     }
     const result = output.result.bind(output);
     const iterate = output[Symbol.asyncIterator].bind(output);
     let invoked = false;
     output[Symbol.asyncIterator] = () => {
-      if (mode === "opaque result" || (mode === "result driven" && !invoked)) {
+      if (opaque || (mode === "result driven" && !invoked)) {
         throw new Error("cannot iterate before producer completion");
       }
       return iterate();
@@ -131,18 +140,32 @@ it.each([
         produce();
       }
       clock.mockReturnValue(origin + 750);
-      return mode === "opaque result" ? final : result();
+      if (mode === "opaque result") {
+        return final;
+      }
+      try {
+        return await result();
+      } catch (error) {
+        providerFailure = error;
+        throw error;
+      }
     };
     return output;
   });
   try {
-    const result = await completeWithPreparedSimpleCompletionModel({
+    const pending = completeWithPreparedSimpleCompletionModel({
       model,
       auth: { apiKey: "synthetic", source: "test", mode: "api-key" },
       context: emptyContext,
       purpose: "session-activity-summary",
     });
-    expect(result).toBe(final);
+    if (rejected) {
+      const error = await pending.catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).toBe(providerFailure);
+    } else {
+      expect(await pending).toBe(final);
+    }
     expect(providerStream).toHaveBeenCalledTimes(1);
     await waitForDiagnosticEventsDrained();
     if (!enabled || mode === "metrics") {
@@ -165,7 +188,11 @@ it.each([
       durationMs: 750,
       purpose: "session-activity-summary",
     });
-    if (mode === "result only" || mode === "opaque result" || mode === "buffered") {
+    expect
+      .soft(calls[0])
+      .toHaveProperty("timeToFirstByteMs", mode === "result only" || opaque ? 750 : 20);
+    expect.soft(calls[0]).toHaveProperty("responseStreamBytes", expect.any(Number));
+    if (mode === "result only" || opaque || mode === "buffered") {
       expect(calls[0]).toHaveProperty(
         "timeToFirstTokenUpperBoundMs",
         mode === "buffered" ? 60 : 750,

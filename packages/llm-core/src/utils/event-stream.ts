@@ -29,8 +29,15 @@ type StreamTimingContext = () => { observeOutputTiming?: boolean } | undefined;
 const streamStateKey = Symbol.for("openclaw.llmCore.streamTiming");
 function createStreamState(readTimingContext?: StreamTimingContext) {
   return {
-    eventStreamCompletions: new WeakMap<object, Promise<unknown>>(),
-    streamInterest: new WeakMap<object, { enabled?: boolean; endedAt?: number }>(),
+    eventStreamCompletions: new WeakMap<
+      object,
+      {
+        result: Promise<unknown>;
+        events?: readonly (AssistantMessageEvent | undefined)[];
+        endedAt?: number;
+      }
+    >(),
+    streamInterest: new WeakMap<object, { enabled?: boolean }>(),
     assistantEventTimes: new WeakMap<object, StoredTiming | undefined>(),
     readTimingContext,
     arrivalOrder: 0,
@@ -56,10 +63,6 @@ function streamTimingState(stream: object) {
 
 export function setStreamTimingInterest(stream: object, enabled: boolean) {
   streamTimingState(stream).enabled ||= enabled;
-}
-
-export function getStreamEndTime(stream: object) {
-  return streamInterest.get(stream)?.endedAt;
 }
 
 export function getStreamTimingInterest(stream: object) {
@@ -968,7 +971,22 @@ export function copyAssistantEventTimes(
 }
 
 export function getEventStreamCompletion(stream: object): Promise<unknown> | undefined {
-  return eventStreamCompletions.get(stream);
+  return eventStreamCompletions.get(stream)?.result;
+}
+
+export function observeCompletedStream(
+  stream: object,
+  observe: (chunk: AssistantMessageEvent) => void,
+) {
+  const completion = eventStreamCompletions.get(stream);
+  if (completion?.events) {
+    for (const event of completion.events) {
+      if (event) {
+        observe(event);
+      }
+    }
+  }
+  return completion?.endedAt;
 }
 
 export function bindAssistantMessageEventStream(
@@ -1026,7 +1044,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
       this.resolveFinalResult = resolve;
       this.rejectFinalResult = reject;
     });
-    eventStreamCompletions.set(this, this.finalResultPromise);
+    eventStreamCompletions.set(this, { result: this.finalResultPromise });
   }
 
   push(event: T): void {
@@ -1262,11 +1280,22 @@ export class AssistantMessageEventStream
       this.clearThinkingAppends(event.type === "done" ? event.message : event.error);
     }
     super.push(event);
+    if (this.done && interested === true) {
+      this.retainCompletion();
+    }
+  }
+
+  private retainCompletion(endedAt?: number) {
+    const completion = eventStreamCompletions.get(this);
+    if (completion && !completion.events) {
+      completion.events = this.queue;
+      completion.endedAt = endedAt;
+    }
   }
 
   override end(result?: AssistantMessage): void {
-    if (!this.done && result && getStreamTimingInterest(this) === true) {
-      streamTimingState(this).endedAt = Date.now();
+    if (!this.done && getStreamTimingInterest(this) === true) {
+      this.retainCompletion(Date.now());
     }
     this.clearThinkingAppends(result);
     super.end(result);
