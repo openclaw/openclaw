@@ -209,43 +209,45 @@ it("has the previous model save notes and summarize a chat the new one has no ro
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
-function replacePlainKey(provider: string) {
-  const config = getRuntimeConfig();
-  onTestFinished(() => setRuntimeConfigSnapshot(config));
-  const providers = config.models!.providers!;
-  setRuntimeConfigSnapshot({
-    ...config,
-    models: {
-      ...config.models,
-      providers: {
-        ...providers,
-        [provider]: { ...providers[provider]!, apiKey: "key-replaced" },
-      },
-    },
+const saveKey = (provider: string, name: string, value = `key-${name}`) =>
+  upsertAuthProfile({
+    profileId: `${provider}:${name}`,
+    credential: { type: "api_key", provider, key: value },
+    agentDir: resolveAgentDir({}, "main"),
   });
-}
+const useSavedKey = async (key: string, profileId: string) => {
+  const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+  await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, () => ({
+    authProfileOverride: profileId,
+    authProfileOverrideSource: "user" as const,
+  }));
+};
 
 it.each(["same", "replaced"])(
   "saves the notes a ready summary still owes only with the key that served the chat (%s)",
-  async (plainKey) => {
+  async (savedKey) => {
     fx.contextWindow = 400_000;
     fx.otherWindow = 300_000;
     fx.summaries = "write";
     fx.notes = "fail";
     await start("memory");
-    const key = `agent:main:switch-owed-notes-${plainKey}`;
+    const key = `agent:main:switch-owed-notes-${savedKey}`;
+    await send(key, "Which provider is this?", 1_000);
+    const provider = stored(key)!.modelProvider!;
+    saveKey(provider, "work");
+    await useSavedKey(key, `${provider}:work`);
     await fillTasks(key, 310_000);
     await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
     await waitForSessionMaintenance(key);
-    if (plainKey === "replaced") {
-      replacePlainKey(stored(key)!.modelProvider!);
+    if (savedKey === "replaced") {
+      saveKey(provider, "work", "key-replaced");
     }
     fx.notes = "write";
     requests.length = 0;
     await switchModel(key);
 
     await send(key, "Asked on the new model", 20_000);
-    expect(requests).toEqual(plainKey === "same" ? ["notes", "answer"] : ["answer"]);
+    expect(requests).toEqual(savedKey === "same" ? ["notes", "answer"] : ["answer"]);
     expect(answers.at(-1)).toContain("carried-by-checkpoint");
     expect(compactions(key)).toBe(1);
   },
@@ -262,34 +264,35 @@ it.each(["known", "unknown", "added later", "plain key replaced", "saved key rep
     const key = `agent:main:switch-account-${account.replaceAll(" ", "-")}`;
     await send(key, "Which provider is this?", 1_000);
     const provider = stored(key)!.modelProvider!;
-    const agentDir = resolveAgentDir({}, "main");
-    const saveKey = (name: string, value = `key-${name}`) =>
-      upsertAuthProfile({
-        profileId: `${provider}:${name}`,
-        credential: { type: "api_key", provider, key: value },
-        agentDir,
-      });
     const saveAccounts = () => {
-      saveKey("first");
-      saveKey("work");
+      saveKey(provider, "first");
+      saveKey(provider, "work");
     };
     if (account === "plain key replaced") {
       await fillTasks(key, 300_000);
-      replacePlainKey(provider);
+      const config = getRuntimeConfig();
+      onTestFinished(() => setRuntimeConfigSnapshot(config));
+      const providers = config.models!.providers!;
+      setRuntimeConfigSnapshot({
+        ...config,
+        models: {
+          ...config.models,
+          providers: {
+            ...providers,
+            [provider]: { ...providers[provider]!, apiKey: "key-replaced" },
+          },
+        },
+      });
     } else if (account === "added later") {
       await fillTasks(key, 300_000);
       saveAccounts();
     } else {
       saveAccounts();
-      const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
-      await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, () => ({
-        authProfileOverride: `${provider}:work`,
-        authProfileOverrideSource: "user" as const,
-      }));
+      await useSavedKey(key, `${provider}:work`);
       await fillTasks(key, 300_000);
     }
     if (account === "saved key replaced") {
-      saveKey("work", "key-replaced");
+      saveKey(provider, "work", "key-replaced");
     }
     if (account === "unknown") {
       promptCacheKeepWarmState.served.clear();
