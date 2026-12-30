@@ -69,8 +69,22 @@ it.each([
 });
 
 it("only fast-resolves an exact advertised branch tip when requested", () => {
+  const bin = tempDirs.make("openclaw-ref-probe-");
+  writeFileSync(
+    join(bin, "timeout"),
+    `#!/bin/sh
+[ "$1" = --signal=KILL ] && [ "$2" = 7s ] || exit 2
+shift 2
+exec "$@"
+`,
+    { mode: 0o755 },
+  );
   const resolve = (remote: string, sha: string) =>
-    runResolver(remote, ["--ref", sha, "--expected-sha", sha, "--check-branch-tip"]);
+    runResolver(
+      remote,
+      ["--ref", sha, "--expected-sha", sha, "--branch-tip-timeout-seconds", "7"],
+      `${bin}:${process.env.PATH}`,
+    );
   const tip = resolve(remoteRepo, remoteSha.toUpperCase());
   expect(tip.status).toBe(0);
   expectOutput(tip.stdout, "sha");
@@ -80,6 +94,17 @@ it("only fast-resolves an exact advertised branch tip when requested", () => {
   const unavailable = resolve(join(remoteRepo, "missing.git"), remoteSha);
   expect(unavailable.status).toBe(0);
   expectOutput(unavailable.stdout, "sha", true);
+});
+
+it.each(["0", "-1", "1s", "1000"])("rejects an invalid branch-tip budget %s", (budget) => {
+  const result = runResolver(remoteRepo, [
+    "--ref",
+    remoteSha,
+    "--branch-tip-timeout-seconds",
+    budget,
+  ]);
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain("1 to 999");
 });
 
 it("falls back when the lookup times out after advertising a matching tip", () => {
@@ -96,7 +121,7 @@ exit 124
   );
   const result = runResolver(
     remoteRepo,
-    ["--ref", remoteSha, "--check-branch-tip"],
+    ["--ref", remoteSha, "--branch-tip-timeout-seconds", "10"],
     `${bin}:${process.env.PATH}`,
   );
   expect(result.status).toBe(0);

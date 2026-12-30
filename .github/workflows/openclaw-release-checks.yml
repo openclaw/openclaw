@@ -301,7 +301,7 @@ jobs:
           bash workflow/scripts/github/resolve-openclaw-ref.sh \
             --ref "$RELEASE_REF" \
             --expected-sha "$EXPECTED_SHA" \
-            --check-branch-tip \
+            --branch-tip-timeout-seconds 10 \
             --fallback-ok \
             --github-output "$GITHUB_OUTPUT"
 

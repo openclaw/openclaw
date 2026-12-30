@@ -9,15 +9,16 @@ REMOTE_URL="${OPENCLAW_REF_REMOTE:-https://github.com/openclaw/openclaw.git}"
 REF=""
 EXPECTED_SHA=""
 FALLBACK_OK=0
-CHECK_BRANCH_TIP=0
+BRANCH_TIP_TIMEOUT_SECONDS=""
 GITHUB_OUTPUT_FILE="${GITHUB_OUTPUT:-}"
 
 usage() {
   cat >&2 <<'EOF'
-Usage: resolve-openclaw-ref.sh --ref <ref> [--expected-sha <sha>] [--fallback-ok] [--check-branch-tip] [--github-output <file>]
+Usage: resolve-openclaw-ref.sh --ref <ref> [--expected-sha <sha>] [--fallback-ok] [--branch-tip-timeout-seconds <seconds>] [--github-output <file>]
 
 Fast-resolves OpenClaw branch and tag refs with git ls-remote. Full SHAs
-require fallback validation unless --check-branch-tip confirms a branch tip.
+require fallback validation unless a branch tip is confirmed. The optional
+probe is disabled by default; supply 1 to 999 seconds to enable it.
 EOF
 }
 
@@ -31,9 +32,13 @@ while [[ $# -gt 0 ]]; do
       EXPECTED_SHA="${2:-}"
       shift 2
       ;;
-    --check-branch-tip)
-      CHECK_BRANCH_TIP=1
-      shift
+    --branch-tip-timeout-seconds)
+      if [[ ! "${2:-}" =~ ^[1-9][0-9]{0,2}$ ]]; then
+        echo "Branch-tip timeout must be 1 to 999 seconds." >&2
+        exit 2
+      fi
+      BRANCH_TIP_TIMEOUT_SECONDS="$2"
+      shift 2
       ;;
     --fallback-ok)
       FALLBACK_OK=1
@@ -163,8 +168,8 @@ if [[ "$REF" =~ ^[0-9a-fA-F]{40}$ ]]; then
   sha="$(lower_sha "$REF")"
   write_output sha "$sha"
   write_output ref_kind sha
-  if [[ "$CHECK_BRANCH_TIP" -eq 1 ]] &&
-    timeout --kill-after=2s 10s git ls-remote --heads "$REMOTE_URL" |
+  if [[ -n "$BRANCH_TIP_TIMEOUT_SECONDS" ]] &&
+    timeout --signal=KILL "${BRANCH_TIP_TIMEOUT_SECONDS}s" git ls-remote --heads "$REMOTE_URL" |
       awk -v sha="$sha" '$1 == sha && $2 ~ /^refs\/heads\// { found = 1 } END { exit !found }'; then
     write_output fast true
     write_output fallback false
