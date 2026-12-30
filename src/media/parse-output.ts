@@ -15,7 +15,7 @@ import { findCodeRegions } from "../shared/text/code-ranges.js";
 import type { parseInlineDirectives } from "../utils/directive-tags-batch.js";
 import { parseInboundMediaUri } from "./inbound-media-uri.js";
 
-const MEDIA_TOKEN_RE = /\bMEDIA:\s*`?([^\n]+)`?/i;
+const MEDIA_TOKEN_RE = /\bMEDIA:\s*([^\n]+)/i;
 
 type MediaDirectiveMode = boolean | "redact-plain" | "redact-all";
 
@@ -439,10 +439,12 @@ function unwrapQuoted(value: string): string | undefined {
 }
 
 function parseMediaReferences(
-  payload: string,
+  rawPayload: string,
   onReference?: (filename: string, start: number, quoted: boolean) => void,
 ) {
-  const quotedList = readQuotedMediaReferenceList(payload);
+  const quotedList = readQuotedMediaReferenceList(rawPayload);
+  const payload = !quotedList && rawPayload.startsWith("`") ? rawPayload.slice(1) : rawPayload;
+  const offset = rawPayload.length - payload.length;
   const stripped = unwrapQuoted(payload);
   const unwrapped = quotedList ? undefined : stripped;
   const payloadValue = unwrapped ?? payload;
@@ -469,7 +471,7 @@ function parseMediaReferences(
       cursor = start + part.length;
       onReference(
         candidate,
-        start + part.indexOf(candidate),
+        offset + start + part.indexOf(candidate),
         unwrapped !== undefined || quotedPart !== undefined,
       );
     }
@@ -490,7 +492,7 @@ function parseMediaReferences(
     const fallback = cleanCandidate(payloadValue);
     if (isValidMedia(fallback, { allowSpaces: true })) {
       media[0] = fallback;
-      onReference?.(fallback, payload.indexOf(fallback), false);
+      onReference?.(fallback, offset + payload.indexOf(fallback), false);
       invalidParts.length = 0;
     }
   }
@@ -499,7 +501,7 @@ function parseMediaReferences(
     const fallback = unwrapped ?? cleanCandidate(payloadValue);
     if (isValidMedia(fallback, { allowSpaces: true, allowBareFilename: true })) {
       media.push(fallback);
-      onReference?.(fallback, payload.indexOf(fallback), unwrapped !== undefined);
+      onReference?.(fallback, offset + payload.indexOf(fallback), unwrapped !== undefined);
       invalidParts.length = 0;
     }
   }
