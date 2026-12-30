@@ -59,17 +59,9 @@ const pinnedActiveModel = { provider: "lmstudio", model: "video-model", api: und
 const pinnedEntry: SessionEntry = {
   sessionId: "session-pin",
   updatedAt: 1,
+  modelOverrideSource: "user",
   providerOverride: "lmstudio",
   modelOverride: "video-model",
-};
-const autoFallbackProbeEntry: SessionEntry = {
-  sessionId: "session-probe",
-  updatedAt: 1,
-  modelOverrideSource: "auto",
-  modelOverrideFallbackOriginProvider: "openai",
-  modelOverrideFallbackOriginModel: "gpt-4o-mini",
-  providerOverride: "anthropic",
-  modelOverride: "claude-fallback",
 };
 
 function videoCtx(overrides: Partial<MsgContext> = {}): ReturnType<typeof buildGetReplyCtx> {
@@ -109,7 +101,7 @@ beforeEach(() => {
 });
 
 describe("getReplyFromConfig media model selection", () => {
-  it("judges native media support against the stored pin while keeping utility routing on the default model", async () => {
+  it("judges native video support against a user pin while keeping utility routing on the default model", async () => {
     mocks.resolveReplySessionPreprocessingState.mockReturnValue(
       preprocessingStateWith(pinnedEntry),
     );
@@ -173,7 +165,7 @@ describe("getReplyFromConfig media model selection", () => {
     );
   });
 
-  it("ignores a stale legacy auto-fallback pin without provenance", async () => {
+  it("keeps the default model for an auto-sourced override (only user pins redirect native video)", async () => {
     mocks.resolveReplySessionPreprocessingState.mockReturnValue(
       preprocessingStateWith({ ...pinnedEntry, modelOverrideSource: "auto" }),
     );
@@ -186,22 +178,5 @@ describe("getReplyFromConfig media model selection", () => {
         nativeCapabilityModel: defaultActiveModel,
       }),
     );
-  });
-
-  it("judges native support against the auto-fallback primary probe, not the stored fallback", async () => {
-    mocks.resolveReplySessionPreprocessingState.mockReturnValue(
-      preprocessingStateWith(autoFallbackProbeEntry),
-    );
-
-    await getReplyFromConfig(videoCtx(), undefined, withFastReplyConfig({}));
-
-    expect(mocks.applyMediaUnderstanding).toHaveBeenCalledWith(
-      expect.objectContaining({
-        activeModel: defaultActiveModel,
-        nativeCapabilityModel: defaultActiveModel,
-      }),
-    );
-    const params = mocks.applyMediaUnderstanding.mock.calls[0]?.[0];
-    expect(params?.nativeCapabilityModel).not.toMatchObject({ provider: "anthropic" });
   });
 });
