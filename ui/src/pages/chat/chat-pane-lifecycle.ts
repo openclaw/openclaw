@@ -339,7 +339,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   };
 
   private ownsUnclaimedTranscriptSearch(event: KeyboardEvent): boolean {
-    if (!this.state || !this.conversationPresented) {
+    if (!this.state || !this.conversationPresented || this.element.hasAttribute("data-outgoing")) {
       return false;
     }
     const fromDock = this.focusedTarget(event)

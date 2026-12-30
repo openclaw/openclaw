@@ -572,6 +572,10 @@ describe("Mac app search shortcut outside the chat", () => {
   it.each<[string, (pane: TestChatPane, event: KeyboardEvent) => void]>([
     ["the pane is inactive", (pane) => (pane.active = false)],
     ["the pane is hidden", (pane) => (pane.presented = false)],
+    [
+      "a chat switch is leaving the pane",
+      (pane) => pane.element.toggleAttribute("data-outgoing", true),
+    ],
     ["another control already handled the key", (_pane, event) => event.preventDefault()],
     [
       "a modal is open",
