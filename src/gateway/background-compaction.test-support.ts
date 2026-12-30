@@ -467,8 +467,8 @@ export function createBackgroundCompactionHarness() {
     vi.spyOn(promptCacheKeepWarm, "startEarlySummary").mockImplementation((...args) => {
       const promise = originalStartEarlySummary(...args);
       pendingEarlySummaries.add(promise);
-      const settled = () => pendingEarlySummaries.delete(promise);
-      void promise.then(settled, settled);
+      const forget = () => pendingEarlySummaries.delete(promise);
+      void promise.then(forget, forget);
       return promise;
     });
     restarted = false;
