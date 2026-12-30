@@ -32,7 +32,7 @@ import {
   normalizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
-import { resolveIrcAccount, resolveIrcEventConfig } from "./accounts.js";
+import { resolveIrcAccount } from "./accounts.js";
 import { connectIrcClient, type IrcClient } from "./client.js";
 import { buildIrcConnectOptions } from "./connect-options.js";
 import { createIrcIngressSubject, ircIngressIdentity } from "./ingress-identity.js";
@@ -88,10 +88,10 @@ export async function monitorIrcProvider(
   opts: IrcMonitorOptions,
 ): Promise<{ stop: () => Promise<void> }> {
   const core = getIrcRuntime();
-  const startupCfg = opts.config ?? (core.config.current() as CoreConfig);
-  const readConfig = createRuntimeConfigReader(startupCfg);
+  const cfg = opts.config ?? (core.config.current() as CoreConfig);
+  const readConfig = createRuntimeConfigReader(cfg);
   const account = resolveIrcAccount({
-    cfg: startupCfg,
+    cfg,
     accountId: opts.accountId,
   });
 
@@ -130,10 +130,13 @@ export async function monitorIrcProvider(
       turnAdoptionLifecycle: IrcIngressLifecycle,
       context: { connectedNick: string; connectionEpoch: string },
     ) => {
-      const cfg = resolveIrcEventConfig(readConfig(), account);
-      if (!cfg) {
-        return { kind: "completed" };
-      }
+      const current = readConfig();
+      const routingCfg: CoreConfig = {
+        ...cfg,
+        agents: current.agents,
+        bindings: current.bindings,
+        session: { ...cfg.session, dmScope: current.session?.dmScope },
+      };
       const activeClient = client;
       if (!activeClient || stopped || abortSignal.aborted) {
         return {
@@ -200,10 +203,10 @@ export async function monitorIrcProvider(
       const allowNameMatching = isDangerousNameMatchingEnabled(account.config);
 
       const dmPolicy = account.config.dmPolicy ?? "pairing";
-      const defaultGroupPolicy = resolveDefaultGroupPolicy(startupCfg);
+      const defaultGroupPolicy = resolveDefaultGroupPolicy(cfg);
       const { groupPolicy, providerMissingFallbackApplied } =
         resolveAllowlistProviderRuntimeGroupPolicy({
-          providerConfigPresent: startupCfg.channels?.irc !== undefined,
+          providerConfigPresent: cfg.channels?.irc !== undefined,
           groupPolicy: account.config.groupPolicy,
           defaultGroupPolicy,
         });
@@ -221,11 +224,11 @@ export async function monitorIrcProvider(
       });
 
       const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
-        cfg: startupCfg,
+        cfg,
         surface: CHANNEL_ID,
       });
-      const hasControlCommand = core.channel.text.hasControlCommand(rawBody, startupCfg);
-      const mentionRegexes = core.channel.mentions.buildMentionRegexes(startupCfg);
+      const hasControlCommand = core.channel.text.hasControlCommand(rawBody, cfg);
+      const mentionRegexes = core.channel.mentions.buildMentionRegexes(cfg);
       const mentionNick = context.connectedNick.trim() || account.nick;
       const explicitMentionRegex = mentionNick
         ? new RegExp(
@@ -252,7 +255,7 @@ export async function monitorIrcProvider(
           : `#${message.target}`;
       const peerId = message.isGroup ? channelTarget : message.senderNick;
       const route = resolveAgentRoute({
-        cfg,
+        cfg: routingCfg,
         channel: CHANNEL_ID,
         accountId: account.accountId,
         peer: {
@@ -265,7 +268,7 @@ export async function monitorIrcProvider(
           channelId: CHANNEL_ID,
           accountId: account.accountId,
           identity: ircIngressIdentity,
-          cfg: startupCfg,
+          cfg,
           readStoreAllowFrom: async () => await pairing.readAllowFromStore(),
         })
         .message({
@@ -385,7 +388,10 @@ export async function monitorIrcProvider(
       }
 
       const fromLabel = message.isGroup ? message.target : senderDisplay;
-      const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({ cfg, route });
+      const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({
+        cfg: routingCfg,
+        route,
+      });
       const body = buildEnvelope({
         channel: "IRC",
         from: fromLabel,
@@ -431,10 +437,10 @@ export async function monitorIrcProvider(
       });
 
       await core.channel.inbound.dispatch({
-        cfg,
+        cfg: routingCfg,
         channel: CHANNEL_ID,
         accountId: account.accountId,
-        route: { agentId: route.agentId, sessionKey: route.sessionKey },
+        route: { agentId: route.agentId, dmScope: route.dmScope, sessionKey: route.sessionKey },
         ctxPayload,
         delivery: {
           deliver: async (payload) => {

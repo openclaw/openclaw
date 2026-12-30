@@ -12,7 +12,6 @@ import {
   isDangerousNameMatchingEnabled,
   type ChatType,
   type HistoryEntry,
-  type OpenClawConfig,
 } from "./runtime-api.js";
 
 const TIMEOUT_MS = 5_000;
@@ -27,7 +26,6 @@ const ThreadSchema = z.object({
 });
 
 type ThreadTurn = {
-  cfg: OpenClawConfig;
   historyKey: string;
   agentId: string;
   channelId: string;
@@ -53,7 +51,7 @@ export function createMattermostThreadBackfill(params: {
   historyLimit: number;
 }) {
   const { monitor, channelHistories, historyLimit } = params;
-  const { account, client } = monitor;
+  const { account, cfg, client } = monitor;
   const histories = createChannelHistoryWindow({ historyMap: channelHistories });
   const recoveries = new Map<string, Recovery>();
   const inFlight = new Set<Promise<HistoryEntry[]>>();
@@ -61,7 +59,7 @@ export function createMattermostThreadBackfill(params: {
   const readIdentity = async (turn: ThreadTurn): Promise<string | null> => {
     const entry = await getSessionEntryAsync({
       agentId: turn.agentId,
-      storePath: resolveStorePath(turn.cfg.session?.store, { agentId: turn.agentId }),
+      storePath: resolveStorePath(cfg.session?.store, { agentId: turn.agentId }),
       sessionKey: turn.historyKey,
       readConsistency: "latest",
     });
@@ -139,7 +137,7 @@ export function createMattermostThreadBackfill(params: {
             signal.throwIfAborted();
             const access = await resolveMattermostMonitorInboundAccess({
               account,
-              cfg: monitor.cfg,
+              cfg,
               senderId,
               senderName: names.get(senderId) ?? senderId,
               channelId: turn.channelId,
@@ -155,7 +153,7 @@ export function createMattermostThreadBackfill(params: {
               senderId,
               !storeFailed &&
                 shouldRetainMattermostSenderHistory({
-                  cfg: monitor.cfg,
+                  cfg,
                   accountId: account.accountId,
                   kind: turn.kind,
                   ingress: access.ingress,

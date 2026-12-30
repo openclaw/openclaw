@@ -8,6 +8,7 @@ import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveMattermostAccount } from "./accounts.js";
 import { createMattermostClient } from "./client.js";
+import { createMattermostRoutingConfigReader } from "./monitor-event-plan.js";
 import { createMattermostReactionHandler } from "./monitor-reactions.js";
 import { createMattermostMonitorResources } from "./monitor-resources.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
@@ -29,7 +30,6 @@ vi.mock("../runtime.js", () => ({
 afterEach(() => {
   loopbackState.enqueueSystemEvent.mockClear();
   clearRuntimeConfigSnapshot();
-  vi.unstubAllEnvs();
 });
 
 type LoopbackPost = { id: string; channel_id?: string; user_id?: string; root_id?: string };
@@ -37,6 +37,7 @@ type LoopbackPost = { id: string; channel_id?: string; user_id?: string; root_id
 async function withLoopbackMattermost(
   post: LoopbackPost | null,
   run: (baseUrl: string, requests: string[]) => Promise<void>,
+  channelType = "O",
 ) {
   const requests: string[] = [];
   const payloads: Record<string, unknown> = {
@@ -44,7 +45,7 @@ async function withLoopbackMattermost(
       id: CHANNEL_ID,
       name: "town-square",
       display_name: "Town Square",
-      type: "O",
+      type: channelType,
     },
     "/api/v4/users/user-1": { id: "user-1", username: "alice", update_at: 1 },
     "/api/v4/users/user-2": { id: "user-2", username: "bob", update_at: 1 },
@@ -75,8 +76,6 @@ async function runReactionThroughMonitor(params: {
   postId: string;
   broadcast: boolean;
 }) {
-  vi.stubEnv("MATTERMOST_URL", undefined);
-  vi.stubEnv("MATTERMOST_BOT_TOKEN", undefined);
   const runtimeCore = createPluginRuntimeMock();
   runtimeCore.channel.routing.resolveAgentRoute = resolveAgentRoute;
   runtimeCore.system.enqueueSystemEvent = loopbackState.enqueueSystemEvent;
@@ -93,23 +92,25 @@ async function runReactionThroughMonitor(params: {
     saveRemoteMedia: async () => ({ path: "/tmp/mattermost-loopback-media" }),
     mediaKindFromMime: () => null,
   });
-  const config = {
-    ...connection,
-    enabled: true,
-    dmPolicy: "open",
-    groupPolicy: "open",
-    network: { dangerouslyAllowPrivateNetwork: true },
-  } as const;
   const cfg: MattermostMonitorContext["cfg"] = {
     agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
     bindings: [{ agentId: "main", match: { channel: "mattermost" } }],
-    channels: { mattermost: config },
+    channels: {
+      mattermost: {
+        ...connection,
+        enabled: true,
+        dmPolicy: "open",
+        allowFrom: ["*"],
+        groupPolicy: "open",
+      },
+    },
   };
+  setRuntimeConfigSnapshot(cfg, cfg);
   const monitor = {
     account: resolveMattermostAccount({ cfg }),
     botUserId: "bot-user",
     cfg,
-    client,
+    readConfig: createMattermostRoutingConfigReader(cfg),
     core: runtimeCore,
     groupPolicy: "open",
     pairing: { readAllowFromStore: async () => [] },
@@ -118,10 +119,9 @@ async function runReactionThroughMonitor(params: {
     logDebugMessage: () => {},
   } as unknown as MattermostMonitorContext;
 
-  setRuntimeConfigSnapshot(cfg, cfg);
   const handler = createMattermostReactionHandler(monitor);
-  const receive = (senderId = "user-1", receiver = handler) =>
-    receiver({
+  const receive = (senderId = "user-1") =>
+    handler({
       event: "reaction_added",
       data: {
         reaction: JSON.stringify({
@@ -134,75 +134,39 @@ async function runReactionThroughMonitor(params: {
       broadcast: params.broadcast ? { channel_id: CHANNEL_ID } : undefined,
     });
   await receive();
-  return { cfg, receive, monitor };
+  return { cfg, receive };
 }
 
 describe("mattermost reaction thread placement", () => {
-  it("keeps reaction admission on startup policy while access groups change", async () => {
-    await withLoopbackMattermost({ id: "post-policy" }, async (baseUrl) => {
-      const { cfg, receive, monitor } = await runReactionThroughMonitor({
-        baseUrl,
-        postId: "post-policy",
-        broadcast: true,
-      });
-      expect(loopbackState.enqueueSystemEvent).toHaveBeenCalledOnce();
-      const policyCfg: MattermostMonitorContext["cfg"] = {
-        ...cfg,
-        accessGroups: {
-          operators: { type: "message.senders", members: { mattermost: ["user-1"] } },
-        },
-        channels: {
-          mattermost: {
-            ...cfg.channels?.mattermost,
-            groupPolicy: "allowlist",
-            groupAllowFrom: ["accessGroup:operators"],
+  it("routes DM reactions to the newly isolated bound conversation", async () => {
+    await withLoopbackMattermost(
+      { id: "post-dm" },
+      async (baseUrl) => {
+        const { cfg, receive } = await runReactionThroughMonitor({
+          baseUrl,
+          postId: "post-dm",
+          broadcast: true,
+        });
+        expect(loopbackState.enqueueSystemEvent.mock.calls[0]?.[1].sessionKey).toBe(
+          "agent:main:main",
+        );
+        const current: MattermostMonitorContext["cfg"] = {
+          ...cfg,
+          session: { dmScope: "per-channel-peer" },
+          bindings: [{ agentId: "helper", match: { channel: "mattermost" } }],
+        };
+        setRuntimeConfigSnapshot(current, current);
+        await receive("user-2");
+        expect(loopbackState.enqueueSystemEvent).toHaveBeenLastCalledWith(
+          "Mattermost reaction added: :thumbsup: by @bob on post post-dm in channel chan-1",
+          {
+            sessionKey: "agent:helper:mattermost:direct:user-2",
+            contextKey: "mattermost:reaction:post-dm:thumbsup:user-2:added",
           },
-        },
-      };
-      setRuntimeConfigSnapshot(policyCfg, policyCfg);
-      const handler = createMattermostReactionHandler({
-        ...monitor,
-        cfg: policyCfg,
-        account: resolveMattermostAccount({ cfg: policyCfg }),
-        groupPolicy: "allowlist",
-      });
-      await receive("user-2", handler);
-      expect(loopbackState.enqueueSystemEvent).toHaveBeenCalledOnce();
-
-      const current: MattermostMonitorContext["cfg"] = {
-        ...policyCfg,
-        accessGroups: {
-          operators: { type: "message.senders", members: { mattermost: ["user-2"] } },
-        },
-        channels: { mattermost: { ...policyCfg.channels?.mattermost, groupPolicy: "disabled" } },
-      };
-      setRuntimeConfigSnapshot(current, current);
-      await receive("user-2", handler);
-      expect(loopbackState.enqueueSystemEvent).toHaveBeenCalledOnce();
-
-      const open: MattermostMonitorContext["cfg"] = {
-        ...current,
-        channels: { mattermost: { ...current.channels?.mattermost, groupPolicy: "open" } },
-      };
-      setRuntimeConfigSnapshot(open, open);
-      await receive(
-        "user-2",
-        createMattermostReactionHandler({
-          ...monitor,
-          cfg: open,
-          account: resolveMattermostAccount({ cfg: open }),
-          groupPolicy: "open",
-        }),
-      );
-      expect(loopbackState.enqueueSystemEvent).toHaveBeenCalledTimes(2);
-      expect(loopbackState.enqueueSystemEvent).toHaveBeenLastCalledWith(
-        "Mattermost reaction added: :thumbsup: by @bob on post post-policy in channel chan-1",
-        {
-          sessionKey: BASE_SESSION_KEY,
-          contextKey: "mattermost:reaction:post-policy:thumbsup:user-2:added",
-        },
-      );
-    });
+        );
+      },
+      "D",
+    );
   });
 
   it.each([
@@ -214,7 +178,7 @@ describe("mattermost reaction thread placement", () => {
   ])("uses session $sessionKey after the production post lookup", async ({ post, sessionKey }) => {
     const postId = post?.id ?? "post-unknown";
     await withLoopbackMattermost(post, async (baseUrl, requests) => {
-      const { cfg, receive } = await runReactionThroughMonitor({
+      await runReactionThroughMonitor({
         baseUrl,
         postId,
         broadcast: post !== null,
@@ -228,26 +192,6 @@ describe("mattermost reaction thread placement", () => {
           contextKey: `mattermost:reaction:${postId}:thumbsup:user-1:added`,
         }),
       );
-      const current: MattermostMonitorContext["cfg"] = {
-        ...cfg,
-        bindings: [{ agentId: "helper", match: { channel: "mattermost" } }],
-      };
-      setRuntimeConfigSnapshot(current, current);
-      await receive();
-      expect(loopbackState.enqueueSystemEvent).toHaveBeenCalledTimes(2);
-      expect(loopbackState.enqueueSystemEvent).toHaveBeenLastCalledWith(
-        `Mattermost reaction added: :thumbsup: by @alice on post ${postId} in channel ${CHANNEL_ID}`,
-        {
-          sessionKey: sessionKey.replace("agent:main:", "agent:helper:"),
-          contextKey: `mattermost:reaction:${postId}:thumbsup:user-1:added`,
-        },
-      );
-      for (const mattermost of [{ ...current.channels?.mattermost, enabled: false }, undefined]) {
-        const unavailable = { ...current, channels: { mattermost } };
-        setRuntimeConfigSnapshot(unavailable, unavailable);
-        await receive();
-        expect(loopbackState.enqueueSystemEvent).toHaveBeenCalledTimes(2);
-      }
     });
   });
 });

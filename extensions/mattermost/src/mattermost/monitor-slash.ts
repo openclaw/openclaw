@@ -132,11 +132,7 @@ export async function registerMattermostMonitorSlashCommands(params: {
       }
     }
     activateSlashCommands({
-      account: {
-        ...params.account,
-        baseUrl: params.client.baseUrl,
-        botToken: params.client.token,
-      },
+      account: { ...params.account, baseUrl: params.client.baseUrl, botToken: params.client.token },
       registeredCommands: registered,
       triggerMap,
       api: { cfg: params.cfg, readConfig: params.readConfig, runtime: params.runtime },

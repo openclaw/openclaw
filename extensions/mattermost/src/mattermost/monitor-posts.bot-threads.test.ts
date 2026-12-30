@@ -46,8 +46,6 @@ function setup(
   dispatch.mockReset();
   hasParticipation.mockReset().mockResolvedValue(false);
   const mattermost: MattermostConfig = {
-    baseUrl: "https://chat.example.test",
-    botToken: "fixture-token",
     requireMention: true,
     groupPolicy: "open",
     historyLimit: 0,
@@ -70,7 +68,7 @@ function setup(
     cfg,
     account,
     core,
-    client: { request, baseUrl: account.baseUrl, token: account.botToken },
+    client: { request },
     botUserId: "bot",
     botUsername,
     groupPolicy: account.config.groupPolicy ?? "open",

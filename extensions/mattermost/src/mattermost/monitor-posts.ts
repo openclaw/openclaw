@@ -15,14 +15,12 @@ import {
 } from "openclaw/plugin-sdk/channel-policy";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { mergePairLoopGuardConfig } from "openclaw/plugin-sdk/pair-loop-guard-runtime";
-import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import {
   normalizeOptionalString,
   normalizeTrimmedStringList,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveMattermostEventConfig } from "./accounts.js";
 import { MattermostPostSchema } from "./client.js";
 import { createMattermostGroupHistory } from "./group-history.js";
 import { normalizeMattermostAllowEntry } from "./ingress-identity.js";
@@ -60,11 +58,10 @@ export function createMattermostPostHandler(
   monitor: MattermostMonitorContext,
   groupHistory = createMattermostGroupHistory(),
 ) {
-  const readConfig = monitor.readConfig ?? createRuntimeConfigReader(monitor.cfg);
-  const { account, botUserId, botUsername, core, groupPolicy, pairing, resources } = monitor;
-  const groups = resolveChannelGroups(monitor.cfg, "mattermost", account.accountId);
+  const { account, botUserId, botUsername, cfg, core, groupPolicy, pairing, resources } = monitor;
+  const groups = resolveChannelGroups(cfg, "mattermost", account.accountId);
   const groupsConfigPath = resolveChannelGroupsConfigPath({
-    cfg: monitor.cfg,
+    cfg,
     channel: "mattermost",
     accountId: account.accountId,
     groups,
@@ -72,7 +69,7 @@ export function createMattermostPostHandler(
   const { resolveMattermostMedia, resolveUserInfo } = resources;
   const channelHistories = groupHistory.histories;
   const historyLimit = resolvePromptHistoryLimit(
-    account.config.historyLimit ?? monitor.cfg.messages?.groupChat?.historyLimit,
+    account.config.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
     DEFAULT_GROUP_HISTORY_LIMIT,
   );
 
@@ -84,10 +81,6 @@ export function createMattermostPostHandler(
     turnAdoptionLifecycle?: MattermostIngressLifecycle,
     batchedPosts?: MattermostIngressPost[],
   ) => {
-    const cfg = resolveMattermostEventConfig(readConfig(), account, monitor.client);
-    if (!cfg) {
-      return;
-    }
     const channelId = post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
     if (!channelId) {
       monitor.logVerboseMessage("mattermost: drop post (missing channel id)");
@@ -109,24 +102,21 @@ export function createMattermostPostHandler(
       return;
     }
 
-    const eventPlan = await buildMattermostEventPlan(
-      { ...monitor, cfg },
-      {
-        channelId,
-        senderId,
-        postId: post.id,
-        threadRootId: normalizeOptionalString(post.root_id),
-        channelTypeFallback: payload.data?.channel_type,
-        teamId: payload.data?.team_id,
-        channelName: payload.data?.channel_name,
-        channelDisplay: payload.data?.channel_display_name,
-        dropLabel: "post",
-      },
-    );
+    const eventPlan = await buildMattermostEventPlan(monitor, {
+      channelId,
+      senderId,
+      postId: post.id,
+      threadRootId: normalizeOptionalString(post.root_id),
+      channelTypeFallback: payload.data?.channel_type,
+      teamId: payload.data?.team_id,
+      channelName: payload.data?.channel_name,
+      channelDisplay: payload.data?.channel_display_name,
+      dropLabel: "post",
+    });
     if (!eventPlan) {
       return;
     }
-    const { channelDisplay, kind, roomLabel, route, thread } = eventPlan;
+    const { cfg: routingCfg, channelDisplay, kind, roomLabel, route, thread } = eventPlan;
     const isBotPost = post.props?.from_bot === "true";
     const channelBotConfig = kind === "direct" ? undefined : account.config.groups?.[channelId];
     const wildcardBotConfig = kind === "direct" ? undefined : account.config.groups?.["*"];
@@ -148,7 +138,7 @@ export function createMattermostPostHandler(
     const commandBody = normalizeMention(rawText, botUsername).trim();
     const { effectiveReplyToId, sessionKey } = thread;
     const { envelopeOptions, previousTimestamp } = await resolveInboundSessionEnvelopeContextAsync({
-      cfg,
+      cfg: routingCfg,
       agentId: route.agentId,
       sessionKey,
     });
@@ -187,14 +177,14 @@ export function createMattermostPostHandler(
       });
     };
     const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
-      cfg: monitor.cfg,
+      cfg,
       surface: "mattermost",
     });
     const isControlCommand =
-      allowTextCommands && core.channel.commands.isControlCommandMessage(commandBody, monitor.cfg);
+      allowTextCommands && core.channel.commands.isControlCommandMessage(commandBody, cfg);
     const accessDecision = await resolveMattermostMonitorInboundAccess({
       account,
-      cfg: monitor.cfg,
+      cfg,
       senderId,
       senderName,
       channelId,
@@ -239,7 +229,7 @@ export function createMattermostPostHandler(
                   idLine: `Your Mattermost user id: ${senderId}`,
                   code,
                 }),
-                { cfg, accountId: account.accountId },
+                { cfg: routingCfg, accountId: account.accountId },
               );
               monitor.statusSink?.({ lastOutboundAt: Date.now() });
             } catch (err) {
@@ -270,7 +260,7 @@ export function createMattermostPostHandler(
       if (accessDecision.ingress.reasonCode === "group_policy_not_allowlisted") {
         if (
           shouldRetainMattermostSenderHistory({
-            cfg: monitor.cfg,
+            cfg,
             accountId: account.accountId,
             kind,
             ingress: accessDecision.ingress,
@@ -299,7 +289,7 @@ export function createMattermostPostHandler(
       return;
     }
 
-    const mentionRegexes = core.channel.mentions.buildMentionRegexes(cfg, route.agentId);
+    const mentionRegexes = core.channel.mentions.buildMentionRegexes(routingCfg, route.agentId);
     const wasMentioned =
       kind !== "direct" &&
       (matchesMattermostBotMention(rawText, botUsername) ||
@@ -325,7 +315,7 @@ export function createMattermostPostHandler(
     const shouldRequireMention =
       kind !== "direct" &&
       core.channel.groups.resolveRequireMention({
-        cfg: monitor.cfg,
+        cfg,
         channel: "mattermost",
         accountId: account.accountId,
         groupId: channelId,
@@ -363,7 +353,7 @@ export function createMattermostPostHandler(
     });
     const botThreadMentionRequired = isBotOwnedThread && requireMentionInBotThreads === true;
     const implicitMentions = resolveChannelImplicitMentions({
-      cfg: monitor.cfg,
+      cfg,
       channel: "mattermost",
       accountId: account.accountId,
     });
@@ -473,7 +463,6 @@ export function createMattermostPostHandler(
     const backfill =
       historyKey && effectiveReplyToId
         ? await recoverThread({
-            cfg,
             historyKey,
             threadRootId: effectiveReplyToId,
             currentPostId: post.id,
@@ -564,7 +553,7 @@ export function createMattermostPostHandler(
     const pinnedMainDmOwner =
       kind === "direct"
         ? resolvePinnedMainDmOwnerFromAllowlist({
-            dmScope: cfg.session?.dmScope,
+            dmScope: route.dmScope,
             allowFrom: account.config.allowFrom,
             normalizeEntry: normalizeMattermostAllowEntry,
           })
@@ -584,7 +573,7 @@ export function createMattermostPostHandler(
             wildcardBotConfig?.botLoopProtection,
             channelBotConfig?.botLoopProtection,
           ),
-          defaultsConfig: monitor.cfg.channels?.defaults?.botLoopProtection,
+          defaultsConfig: cfg.channels?.defaults?.botLoopProtection,
           defaultEnabled: true,
           nowMs: post.create_at ?? undefined,
         }

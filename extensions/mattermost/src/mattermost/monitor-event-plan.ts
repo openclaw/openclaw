@@ -1,5 +1,6 @@
 import type { BuildChannelInboundEventContextParams } from "openclaw/plugin-sdk/channel-inbound";
 import type { ResolvedChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveMattermostReplyToMode } from "./accounts.js";
 import type { MattermostChannel } from "./client.js";
 import { resolveMattermostTrustedChatKind, type MattermostCommandTurn } from "./monitor-auth.js";
@@ -18,6 +19,24 @@ type MattermostEventRouteParams = {
   channelName?: string | null;
   channelDisplay?: string | null;
 };
+
+export function createMattermostRoutingConfigReader(
+  cfg: MattermostMonitorContext["cfg"],
+  readConfig = createRuntimeConfigReader(cfg),
+) {
+  return () => {
+    const current = readConfig();
+    if (current === cfg) {
+      return cfg;
+    }
+    return {
+      ...cfg,
+      agents: current.agents,
+      bindings: current.bindings,
+      session: { ...cfg.session, dmScope: current.session?.dmScope },
+    };
+  };
+}
 
 export function planMattermostEventRoute(
   monitor: Pick<MattermostMonitorContext, "core" | "cfg" | "account">,
@@ -130,6 +149,7 @@ export async function buildMattermostEventPlan(
   monitor: MattermostMonitorContext,
   params: MattermostEventRouteParams & { dropLabel: string },
 ) {
+  const cfg = monitor.readConfig?.() ?? monitor.cfg;
   const channelInfo =
     params.channelInfo ?? (await monitor.resources.resolveChannelInfo(params.channelId));
   const channelType = channelInfo?.type?.trim() || params.channelTypeFallback?.trim();
@@ -139,7 +159,10 @@ export async function buildMattermostEventPlan(
     );
     return null;
   }
-  const plan = planMattermostEventRoute(monitor, { ...params, channelInfo, channelType });
+  const plan = planMattermostEventRoute(
+    { ...monitor, cfg },
+    { ...params, channelInfo, channelType },
+  );
   return {
     ...plan,
     createReplyPlan: () => ({
