@@ -181,7 +181,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       }
       const body = activity.text.trim() ? text : "";
       const keys =
-        isChannel && (!facts.threadId || facts.threadId === id)
+        isChannel && !facts.privateSenderId && (!facts.threadId || facts.threadId === id)
           ? [conversationId, `${conversationId}:thread:${id}`]
           : [facts.historyKey];
       for (const key of keys) {
@@ -257,6 +257,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       isChannel,
       conversationMessageId,
       replyToId: context.activity.replyToId,
+      privateSenderId: facts.privateSenderId,
     });
 
     let resolvedTeamAadGroupId =
@@ -336,7 +337,12 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       },
     });
 
-    if (isChannel && facts.threadId && conversationHistories.has(conversationId)) {
+    if (
+      isChannel &&
+      !facts.privateSenderId &&
+      facts.threadId &&
+      conversationHistories.has(conversationId)
+    ) {
       groupHistory.moveRoot(conversationId, facts.historyKey, facts.threadId);
     }
     if (!isDirectMessage) {

@@ -300,6 +300,37 @@ describe("Teams follow-ups in channel threads the bot replied in", () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it("keeps private messages out of the public thread's history and session", async () => {
+    const { handle } = setup();
+    const root = `human-root-${++sequence}`;
+    const target = { conversation: conversation(root) };
+    const recipient = { id: "bot-id", isTargeted: true };
+    const lastContext = () => dispatch.mock.calls.at(-1)![0].ctx;
+    const history = () => JSON.stringify([lastContext().Body, lastContext().InboundHistory]);
+    await botRepliesInThread(handle, root);
+    await handle({ ...target, recipient, entities: [], text: "private note" });
+    expect(dispatch).not.toHaveBeenCalled();
+
+    await handle({ ...target, entities: [], text: "public follow-up" });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(history()).not.toContain("private note");
+    const publicSession = lastContext().SessionKey;
+
+    await handle({ ...target, recipient, text: "private question" });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(history()).toContain("private note");
+    expect(lastContext().SessionKey).toBe(`${publicSession}:private:user-aad`);
+
+    await handle({
+      ...target,
+      recipient,
+      from: { id: "other-id", aadObjectId: "other-aad", name: "Other User" },
+      text: "another person's question",
+    });
+    expect(history()).not.toContain("private note");
+    expect(lastContext().SessionKey).toBe(`${publicSession}:private:other-aad`);
+  });
+
   it("does not carry participation over to a replacement bot", async () => {
     const { handle } = setup();
     const root = `human-root-${++sequence}`;

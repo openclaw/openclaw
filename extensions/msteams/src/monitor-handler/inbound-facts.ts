@@ -139,6 +139,11 @@ export function assembleMSTeamsInboundFacts(entry: MSTeamsDebounceEntry) {
   const isChannel = conversationType === "channel";
   const teamId = activity.channelData?.team?.id;
   const threadId = isChannel ? (conversationMessageId ?? activity.replyToId) : undefined;
+  const privateSenderId =
+    activity.recipient?.isTargeted && conversationType !== "personal"
+      ? (activity.from?.aadObjectId ?? activity.from?.id)
+      : undefined;
+  const publicHistoryKey = threadId ? `${conversationId}:thread:${threadId}` : conversationId;
   const advertisedMedia = resolveMSTeamsAdvertisedMedia(entry.attachments);
   const conversationRef = buildMSTeamsConversationReference(activity, threadId);
 
@@ -158,7 +163,10 @@ export function assembleMSTeamsInboundFacts(entry: MSTeamsDebounceEntry) {
     teamId,
     graphChannelId: activity.channelData?.channel?.id?.trim() || conversationId,
     threadId,
-    historyKey: threadId ? `${conversationId}:thread:${threadId}` : conversationId,
+    privateSenderId,
+    historyKey: privateSenderId
+      ? `${publicHistoryKey}:private:${privateSenderId}`
+      : publicHistoryKey,
     conversationRef,
   };
 }
