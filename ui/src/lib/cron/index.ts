@@ -514,8 +514,8 @@ async function updateCronJobDefinition(
       state.cronEditingJob?.id === job.id &&
       state.cronEditingJob.configRevision === job.configRevision
     ) {
-      const form = { ...state.cronForm, enabled: updatedJob.enabled };
-      setCronEditState(state, updatedJob, form, state.cronFormEdited);
+      const nextForm = { ...state.cronForm, enabled: updatedJob.enabled };
+      setCronEditState(state, updatedJob, nextForm, state.cronFormEdited);
     }
     if (warning) {
       reportFeedback(warning, "cronNotice");

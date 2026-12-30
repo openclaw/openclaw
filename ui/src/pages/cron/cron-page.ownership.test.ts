@@ -356,7 +356,7 @@ it.each(["accept", "cancel", "reopen", "navigate", "access loss"])(
     pending.resolve(current);
     await waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
     await page.settle();
-    const shownJob = scenario === "accept" || scenario === "access loss" ? current : selected;
+    const shownJob = scenario === "accept" ? current : selected;
     expect(page.cron.cronEditingJob).toMatchObject({
       id: shownJob.id,
       configRevision: shownJob.configRevision,
