@@ -63,15 +63,22 @@ class ChatControllerSessionMessageSubscriptionTest {
       fun rendered() = controller.messages.value.any { it.entryId == "live-custom" && it.role == "custom" }
       assertTrue("live row renders before the session list and transcript read settle", rendered())
 
-      val cursor = requests.last { it.first == "chat.history" }.second
-      val params = Json.parseToJsonElement(checkNotNull(cursor)).jsonObject
-      assertEquals("refreshed", params["cursor"]?.jsonPrimitive?.content)
+      fun lastCursor(): String? {
+        val request = requests.last { it.first == "chat.history" }.second
+        val params = Json.parseToJsonElement(checkNotNull(request)).jsonObject
+        return params["cursor"]?.jsonPrimitive?.content
+      }
+      assertEquals("refreshed", lastCursor())
       delta.complete("""{"kind":"delta","messages":[$event],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical-first","activeLeafEntryId":"live-custom","totalTokens":200}}""")
       runCurrent()
       assertTrue("the confirming delta keeps the row", rendered())
       val confirmed = controller.sessions.value.single { it.key == first }
       assertEquals(200L, confirmed.totalTokens)
 
+      gateway.respond("chat.history", """{"kind":"delta","messages":[],"deltaCursor":"d3","sessionInfo":{"sessionId":"physical-first"}}""")
+      controller.handleGatewayEvent("session.message", event)
+      runCurrent()
+      assertEquals("d2", lastCursor())
       roster.complete("""{"sessions":[{"key":"$first","sessionId":"physical-first","totalTokens":100,"label":"Project"}]}""")
       runCurrent()
       val selected = controller.sessions.value.single { it.key == first }

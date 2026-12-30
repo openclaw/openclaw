@@ -399,6 +399,16 @@ class ChatController internal constructor(
     val settingsSnapshots = mutableMapOf<String, SessionSettingsSnapshot>()
     var selectedHistory: ChatSessionEntry? = null
 
+    fun observeHistory(entry: ChatSessionEntry) {
+      val previous = selectedHistory
+      selectedHistory =
+        if (previous == null || previous.key != entry.key || (previous.sessionId != null && entry.sessionId != null && previous.sessionId != entry.sessionId)) {
+          entry
+        } else {
+          mergeChatSessionEntry(previous, entry, preserveExistingContextUsageWithoutTotal = true, replaceRunActivity = true)
+        }
+    }
+
     fun observe(snapshot: SessionSettingsSnapshot) {
       val previous = settingsSnapshots[snapshot.entry.key]
       settingsSnapshots[snapshot.entry.key] =
@@ -9308,7 +9318,7 @@ class ChatController internal constructor(
     if (hasSessionInfo) {
       val gatewayScope = currentCacheScope()
       activeSessionReads.forEach { read ->
-        if (read.gatewayScope == gatewayScope && read.ownerAgentId == ownerAgentId) read.selectedHistory = entry
+        if (read.gatewayScope == gatewayScope && read.ownerAgentId == ownerAgentId) read.observeHistory(entry)
       }
     }
     return upsertSessionEntry(
