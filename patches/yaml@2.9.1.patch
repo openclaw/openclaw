@@ -1,3 +1,29 @@
+diff --git a/browser/dist/compose/compose-collection.js b/browser/dist/compose/compose-collection.js
+index cb8eff768529c2ef6dfbb537dd72b76626aef2e3..c3f5062ac5c17b1b0d81917c79e4cefec939bd47 100644
+--- a/browser/dist/compose/compose-collection.js
++++ b/browser/dist/compose/compose-collection.js
+@@ -27,7 +27,7 @@ function composeCollection(CN, ctx, token, props, onError) {
+     const tagToken = props.tag;
+     const tagName = !tagToken
+         ? null
+-        : ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg));
++        : (tagToken.verbatimTag ?? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg)));
+     if (token.type === 'block-seq') {
+         const { anchor, newlineAfterProp: nl } = props;
+         const lastProp = anchor && tagToken
+diff --git a/browser/dist/compose/compose-scalar.js b/browser/dist/compose/compose-scalar.js
+index 13ceda554be26b128c984ff349e84670abd6b327..16744e01510b5a8bf2a5e30b7674d1965ace4592 100644
+--- a/browser/dist/compose/compose-scalar.js
++++ b/browser/dist/compose/compose-scalar.js
+@@ -8,7 +8,7 @@ function composeScalar(ctx, token, tagToken, onError) {
+         ? resolveBlockScalar(ctx, token, onError)
+         : resolveFlowScalar(token, ctx.options.strict, onError);
+     const tagName = tagToken
+-        ? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg))
++        ? (tagToken.verbatimTag ?? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg)))
+         : null;
+     let tag;
+     if (ctx.options.stringKeys && ctx.atKey) {
 diff --git a/browser/dist/compose/resolve-props.js b/browser/dist/compose/resolve-props.js
 index b6336e1eb18d5b229187ef0e58e7b6c84043841a..0d04106dde0f0613ba6757b375a0a689f22d7677 100644
 --- a/browser/dist/compose/resolve-props.js
@@ -12,7 +38,7 @@ index b6336e1eb18d5b229187ef0e58e7b6c84043841a..0d04106dde0f0613ba6757b375a0a689
              case 'tag': {
                  if (tag)
 diff --git a/browser/dist/parse/lexer.js b/browser/dist/parse/lexer.js
-index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..88e072ee2146dbaff89131ff5d34912a9fccc638 100644
+index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c536d7afa79 100644
 --- a/browser/dist/parse/lexer.js
 +++ b/browser/dist/parse/lexer.js
 @@ -101,6 +101,7 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
@@ -149,7 +175,31 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..88e072ee2146dbaff89131ff5d34912a
                          if (!inFlow)
                              this.indentNext = this.indentValue + 1;
                          else if (this.flowKey)
-@@ -703,12 +710,23 @@ class Lexer {
+@@ -663,6 +670,23 @@ class Lexer {
+         return n;
+     }
+     *pushTag() {
++        if (this.pyYaml) {
++            let end = this.pos + 1;
++            while (!isEmpty(this.buffer[end])) ++end;
++            const tag = this.buffer.slice(this.pos, end);
++            if (tag !== '!') {
++                const verbatim = tag[1] === '<';
++                const sep = verbatim ? -1 : tag.indexOf('!', 1);
++                if ((verbatim && !tag.endsWith('>')) ||
++                    (sep !== -1 && !/^[a-zA-Z0-9_-]*$/.test(tag.slice(1, sep))))
++                    throw new SyntaxError('Invalid YAML tag');
++                const uri = verbatim ? tag.slice(2, -1) : tag.slice(sep === -1 ? 1 : sep + 1);
++                if (!/^[a-zA-Z0-9;/:?@&=+$,_.!~*'()\[\]%\-]+$/.test(uri))
++                    throw new SyntaxError('Invalid YAML tag URI');
++                if (uri.includes('%')) decodeURIComponent(uri);
++            }
++            return yield* this.pushToIndex(end, false);
++        }
+         if (this.charAt(1) === '<') {
+             let i = this.pos + 2;
+             let ch = this.buffer[i];
+@@ -703,12 +727,23 @@ class Lexer {
              ch = this.buffer[++i];
          } while (ch === ' ' || (allowTabs && ch === '\t'));
          const n = i - this.pos;
@@ -174,31 +224,63 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..88e072ee2146dbaff89131ff5d34912a
          let i = this.pos;
          let ch = this.buffer[i];
 diff --git a/browser/dist/parse/parser.js b/browser/dist/parse/parser.js
-index 2009ddc2b96bed1b71d02054725f602876a96dc5..6f8945b5ca34093646f86f105a5672fab110991e 100644
+index 2009ddc2b96bed1b71d02054725f602876a96dc5..89bca33040aec405366f86335f1e5b8ad252e152 100644
 --- a/browser/dist/parse/parser.js
 +++ b/browser/dist/parse/parser.js
-@@ -126,6 +126,13 @@ function fixFlowSeqItems(fc) {
+@@ -126,6 +126,15 @@ function fixFlowSeqItems(fc) {
   * ```
   */
  class Parser {
 +    // PyYAML uses indentation-independent flow scalars. This profile accepts
 +    // a complete document so a chunk boundary cannot hide a document marker.
-+    static parsePyYaml(source) {
++    static *parsePyYaml(source) {
++        if (/[^\x09\x0a\x0d\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u.test(source))
++            throw new SyntaxError('Non-printable character in YAML input');
 +        const parser = new Parser();
 +        parser.lexer.pyYaml = true;
-+        return parser.parse(source);
++        yield* parser.parse(source);
 +    }
      /**
       * @param onNewLine - If defined, called separately with the start position of
       *   each new line (in `parse()`, including the start of input).
-@@ -230,6 +237,7 @@ class Parser {
+@@ -230,6 +239,11 @@ class Parser {
              indent: this.indent,
              source: this.source
          };
-+        if (this.type === 'anchor' && this.lexer.pyYaml) st.terminatorChecked = true;
++        if (this.lexer.pyYaml) {
++            if (this.type === 'anchor') st.terminatorChecked = true;
++            if (this.type === 'tag' && this.source.startsWith('!<'))
++                st.verbatimTag = decodeURIComponent(this.source.slice(2, -1));
++        }
          return st;
      }
      *step() {
+diff --git a/dist/compose/compose-collection.js b/dist/compose/compose-collection.js
+index 852efe2a4d0240e6a260435c22d4220008ff19c5..a8d98f4a7b932adda1d8ec0bcddd25a04f286ae1 100644
+--- a/dist/compose/compose-collection.js
++++ b/dist/compose/compose-collection.js
+@@ -29,7 +29,7 @@ function composeCollection(CN, ctx, token, props, onError) {
+     const tagToken = props.tag;
+     const tagName = !tagToken
+         ? null
+-        : ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg));
++        : (tagToken.verbatimTag ?? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg)));
+     if (token.type === 'block-seq') {
+         const { anchor, newlineAfterProp: nl } = props;
+         const lastProp = anchor && tagToken
+diff --git a/dist/compose/compose-scalar.js b/dist/compose/compose-scalar.js
+index 7fc7ed4d8ef417f275ad59f9c9f231bff865d12f..c20b8d323d788a53b24097508d4a8d720f01c48a 100644
+--- a/dist/compose/compose-scalar.js
++++ b/dist/compose/compose-scalar.js
+@@ -10,7 +10,7 @@ function composeScalar(ctx, token, tagToken, onError) {
+         ? resolveBlockScalar.resolveBlockScalar(ctx, token, onError)
+         : resolveFlowScalar.resolveFlowScalar(token, ctx.options.strict, onError);
+     const tagName = tagToken
+-        ? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg))
++        ? (tagToken.verbatimTag ?? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg)))
+         : null;
+     let tag;
+     if (ctx.options.stringKeys && ctx.atKey) {
 diff --git a/dist/compose/resolve-props.js b/dist/compose/resolve-props.js
 index a3598c892d68c6da0c86b11042981abca5354090..be8344b0c1acdabf358527f862da2a442dc0be0a 100644
 --- a/dist/compose/resolve-props.js
@@ -213,15 +295,17 @@ index a3598c892d68c6da0c86b11042981abca5354090..be8344b0c1acdabf358527f862da2a44
              case 'tag': {
                  if (tag)
 diff --git a/dist/parse/cst.d.ts b/dist/parse/cst.d.ts
-index 3606c0cf341cf0cb74d04986b3f4e23353ec8573..4fd57080131ad6c348a8490b3cbe8a4fae372729 100644
+index 3606c0cf341cf0cb74d04986b3f4e23353ec8573..22bb3c058ec21dabbccd54cb38dcff731cbd3186 100644
 --- a/dist/parse/cst.d.ts
 +++ b/dist/parse/cst.d.ts
-@@ -7,6 +7,8 @@ export interface SourceToken {
+@@ -7,6 +7,10 @@ export interface SourceToken {
      offset: number;
      indent: number;
      source: string;
 +    /** The lexer already checked this anchor terminator. */
 +    terminatorChecked?: true;
++    /** The decoded URI of a PyYAML verbatim tag. */
++    verbatimTag?: string;
  }
  export interface ErrorToken {
      type: 'error';
@@ -245,7 +329,7 @@ index 4c01430d7adbe2149483984d13261ead72cf56a4..42b7b2cb1ea507abacd8d5f3d27d4f78
      private pushUntil;
  }
 diff --git a/dist/parse/lexer.js b/dist/parse/lexer.js
-index 01d8643bfb9056375737344e6095bc789fe0cd4b..289497919dbe5640e1c470a5c9651f66cca1bf2f 100644
+index 01d8643bfb9056375737344e6095bc789fe0cd4b..4bb8dfaf1b6ddab43589232e9fc953202e3c12ff 100644
 --- a/dist/parse/lexer.js
 +++ b/dist/parse/lexer.js
 @@ -103,6 +103,7 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
@@ -382,7 +466,31 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..289497919dbe5640e1c470a5c9651f66
                          if (!inFlow)
                              this.indentNext = this.indentValue + 1;
                          else if (this.flowKey)
-@@ -705,12 +712,23 @@ class Lexer {
+@@ -665,6 +672,23 @@ class Lexer {
+         return n;
+     }
+     *pushTag() {
++        if (this.pyYaml) {
++            let end = this.pos + 1;
++            while (!isEmpty(this.buffer[end])) ++end;
++            const tag = this.buffer.slice(this.pos, end);
++            if (tag !== '!') {
++                const verbatim = tag[1] === '<';
++                const sep = verbatim ? -1 : tag.indexOf('!', 1);
++                if ((verbatim && !tag.endsWith('>')) ||
++                    (sep !== -1 && !/^[a-zA-Z0-9_-]*$/.test(tag.slice(1, sep))))
++                    throw new SyntaxError('Invalid YAML tag');
++                const uri = verbatim ? tag.slice(2, -1) : tag.slice(sep === -1 ? 1 : sep + 1);
++                if (!/^[a-zA-Z0-9;/:?@&=+$,_.!~*'()\[\]%\-]+$/.test(uri))
++                    throw new SyntaxError('Invalid YAML tag URI');
++                if (uri.includes('%')) decodeURIComponent(uri);
++            }
++            return yield* this.pushToIndex(end, false);
++        }
+         if (this.charAt(1) === '<') {
+             let i = this.pos + 2;
+             let ch = this.buffer[i];
+@@ -705,12 +729,23 @@ class Lexer {
              ch = this.buffer[++i];
          } while (ch === ' ' || (allowTabs && ch === '\t'));
          const n = i - this.pos;
@@ -420,28 +528,34 @@ index b7ab5451171a2fdd3e8743b315c26bd7f63a7e2f..944f62eab023efc9387b1afd7e53217a
       * Parse `source` as a YAML stream.
       * If `incomplete`, a part of the last line may be left as a buffer for the next call.
 diff --git a/dist/parse/parser.js b/dist/parse/parser.js
-index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..eb1a6a19b989fe95adc650ac6d7bcfd2c793fb12 100644
+index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..ead05fee56de2f9b322171d9b23ba69a33daeec2 100644
 --- a/dist/parse/parser.js
 +++ b/dist/parse/parser.js
-@@ -129,6 +129,13 @@ function fixFlowSeqItems(fc) {
+@@ -129,6 +129,15 @@ function fixFlowSeqItems(fc) {
   * ```
   */
  class Parser {
 +    // PyYAML uses indentation-independent flow scalars. This profile accepts
 +    // a complete document so a chunk boundary cannot hide a document marker.
-+    static parsePyYaml(source) {
++    static *parsePyYaml(source) {
++        if (/[^\x09\x0a\x0d\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u.test(source))
++            throw new SyntaxError('Non-printable character in YAML input');
 +        const parser = new Parser();
 +        parser.lexer.pyYaml = true;
-+        return parser.parse(source);
++        yield* parser.parse(source);
 +    }
      /**
       * @param onNewLine - If defined, called separately with the start position of
       *   each new line (in `parse()`, including the start of input).
-@@ -235,6 +242,7 @@ class Parser {
+@@ -235,6 +244,11 @@ class Parser {
              indent: this.indent,
              source: this.source
          };
-+        if (this.type === 'anchor' && this.lexer.pyYaml) st.terminatorChecked = true;
++        if (this.lexer.pyYaml) {
++            if (this.type === 'anchor') st.terminatorChecked = true;
++            if (this.type === 'tag' && this.source.startsWith('!<'))
++                st.verbatimTag = decodeURIComponent(this.source.slice(2, -1));
++        }
          return st;
      }
      *step() {
