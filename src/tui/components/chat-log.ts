@@ -494,6 +494,9 @@ export class ChatLog extends Container {
 
   private updateAssistantSegment(text: string, runId: string, reserveEmpty: boolean) {
     const run = this.getAssistantRun(runId);
+    if (!reserveEmpty && run.savedPrefix && !text.startsWith(run.savedPrefix.text)) {
+      run.savedPrefix = undefined;
+    }
     run.latestText = text;
     const segmentText = this.resolveAssistantSegment(run, text);
     if (run.streaming) {

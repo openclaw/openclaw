@@ -1250,6 +1250,37 @@ describe("tui session actions", () => {
     expect(order()).toEqual(["probe.txt", "NOTE-1", "NOTE-5"]);
   });
 
+  it.each(["", "Different draft"])(
+    "keeps the full new reply after replacing a saved draft with %j",
+    async (replacement) => {
+      const chatLog = new ChatLog();
+      const { loadHistory, events } = createHarness({
+        chatLog,
+        backend: {
+          loadHistory: mockHistory([assistantMessage("Ready")], {
+            sessionInfo: mainSession,
+            inFlightRun: { runId: "active", textFromMessage: 0, text: "" },
+          }),
+        },
+      });
+      const handlers = events();
+      try {
+        await loadHistory();
+        expect(renderChat(chatLog)).toContain("Ready");
+        handlers.handleChatEvent({
+          ...assistantEvent("active", mainSession.key, 1, "delta", replacement),
+          replace: true,
+        });
+        handlers.handleChatEvent(
+          assistantEvent("active", mainSession.key, 2, "delta", "Ready to ship."),
+        );
+        expect(renderChat(chatLog)).toContain("Ready to ship.");
+      } finally {
+        handlers.dispose();
+      }
+    },
+  );
+
   it("keeps live text intact when a saved prefix reference is missing", async () => {
     const chatLog = new ChatLog();
     const { loadHistory } = createHarness({
