@@ -424,6 +424,7 @@ export function markPreparedModelRuntimeSnapshotsStale(
   captureModelRuntimeLifetime();
   refreshCancellation.signal.throwIfAborted();
   const previousCancellation = refreshCancellation;
+  const previousReplacement = pendingModelRuntimeReplacement;
   refreshCancellation = new AbortController();
   setPreparedModelRuntimeStartupStatus(undefined);
   if (options.agentIds) {
@@ -433,12 +434,11 @@ export function markPreparedModelRuntimeSnapshotsStale(
   }
   const requestEpoch = ++refreshRequestEpoch;
   if (options.waitForReplacement) {
-    const superseded = pendingModelRuntimeReplacement;
     const replacement = createPreparedModelRuntimeReplacement(options.agentIds);
     pendingModelRuntimeReplacement = replacement;
     publicationQueue.admit(replacement.promise, () => requestEpoch === refreshRequestEpoch);
     authPublication.adopt(replacement.gateId);
-    superseded?.resolve();
+    previousReplacement?.resolve();
   } else if (!options.preserveReplacementWait && pendingModelRuntimeReplacement) {
     const cancelled = pendingModelRuntimeReplacement;
     pendingModelRuntimeReplacement = undefined;
@@ -455,6 +455,7 @@ export function markPreparedModelRuntimeSnapshotsStale(
   });
   previousCancellation.abort(new PreparedModelRuntimePublicationSupersededError(reason));
   materializeErrorStack(previousCancellation.signal.reason);
+  previousReplacement?.checkBuildExtension?.();
   const replacement = getBlockingReplacement();
   notifyPreparedModelRuntimePublication({
     phase: "invalidated",
@@ -534,8 +535,8 @@ export function refreshPreparedModelRuntimeSnapshots(
   const isPublicationCurrent = () =>
     requestEpoch === refreshRequestEpoch && options.isPublicationCurrent?.() !== false;
   const background = options.startup === "background";
-  const extension = background ? new AbortController() : undefined;
   const deferredAgentIds = background ? options.agentIds : undefined;
+  const extension = deferredAgentIds?.size ? new AbortController() : undefined;
   const stagedAdmissions: Array<() => void> = [];
   if (replacement) {
     replacement.deferredAgentIds = deferredAgentIds;
@@ -558,16 +559,6 @@ export function refreshPreparedModelRuntimeSnapshots(
             notifyPreparedModelRuntimePublication({ phase: "published" });
           },
           onDegraded: (publish) => {
-            // Only live work gets the extended startup budget. A config-only reload
-            // can retire a stalled build without enqueuing another model refresh.
-            if (extension) {
-              replacement.checkBuildExtension = () => {
-                if (!isPublicationCurrent()) {
-                  extension.abort();
-                }
-              };
-              replacement.checkBuildExtension();
-            }
             const transaction = authPublication.releaseAdopted(replacement.gateId);
             if (!transaction) {
               return;
@@ -594,6 +585,19 @@ export function refreshPreparedModelRuntimeSnapshots(
           },
         })
       : undefined;
+  if (startup && replacement && extension) {
+    void startup.release.then(() => {
+      replacement.checkBuildExtension = () => {
+        if (
+          acquisitionSignal.reason instanceof PreparedModelRuntimePublicationSupersededError ||
+          (replacement.degraded && !isPublicationCurrent())
+        ) {
+          extension.abort();
+        }
+      };
+      replacement.checkBuildExtension();
+    });
+  }
   const rejectReplacement = (error: Error) => {
     if (replacement && pendingModelRuntimeReplacement !== replacement) {
       return;
@@ -858,10 +862,12 @@ async function drainPendingAuthMutations(
     commit: () => commit?.(componentFailure),
     onOwnerFailure: (error) => {
       const refreshError = toStringifiedError(error);
-      // A failed profile has its own rejected gate. Let startup commit the ready
-      // siblings before deciding whether the shared metadata read also failed.
-      if (!completing && pendingModelRuntimeReplacement?.degraded) {
-        componentFailure ??= refreshError;
+      if (pendingModelRuntimeReplacement?.degraded) {
+        if (!completing) {
+          componentFailure ??= refreshError;
+        } else if (completing === pendingModelRuntimeReplacement && !acquisitionSignal.aborted) {
+          completing.restoreReadyProfiles?.();
+        }
       } else {
         notifyPreparedModelRuntimePublication({ phase: "failed", error: refreshError });
       }

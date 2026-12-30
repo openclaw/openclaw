@@ -607,8 +607,6 @@ export function startSerializedSnapshotBuildBatch(
     );
   })();
   let abandoned = false;
-  // End the publication wait even if a provider ignores cancellation. The
-  // per-directory completion below still owns the build until it really exits.
   const pending = runAbortableTimeout(
     () =>
       racePromiseWithAbortSignal(

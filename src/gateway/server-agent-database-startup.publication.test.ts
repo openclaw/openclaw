@@ -18,6 +18,7 @@ import {
   getPendingPreparedModelRuntimeReplacement,
   getPreparedModelRuntimeSnapshot,
   loadPublishedGatewayReplyDispatchRuntime,
+  markPreparedModelRuntimeSnapshotsStale,
   type PreparedModelRuntimeLease,
   refreshPreparedModelRuntimeSnapshots,
   registerPreparedModelRuntimePublicationListener,
@@ -261,7 +262,13 @@ it.for(["complete", "shutdown", "shutdown prelude"] as const)(
   },
 );
 
-it.for(["current", "reload before grace", "reload after grace"] as const)(
+it.for([
+  "current",
+  "reload before grace",
+  "reload after grace",
+  "replacement before grace",
+  "replacement after grace",
+] as const)(
   "admits the next deferred agent when a stalled catalog exhausts its budget (%s)",
   async (scenario, { signal }) => {
     const agentIds = ["first", "second"];
@@ -285,12 +292,16 @@ it.for(["current", "reload before grace", "reload after grace"] as const)(
         const refusals = () =>
           agentIds.map((agentId) => readAgentDatabaseAdmissionRefusal(agentId, { env })?.code);
         await withinTest(stalled.promise, signal);
+        const replaceModels = () =>
+          markPreparedModelRuntimeSnapshotsStale("hot reload", { waitForReplacement: true });
         if (scenario === "reload before grace") {
           advanceConfig();
+        } else if (scenario === "replacement before grace") {
+          replaceModels();
         }
-        expect(first?.aborted).toBe(false);
+        expect(first?.aborted).toBe(scenario === "replacement before grace");
         await vi.advanceTimersByTimeAsync(120_001);
-        if (scenario !== "reload before grace") {
+        if (!scenario.endsWith("before grace")) {
           expect(catalog).toHaveBeenCalledOnce();
           expect(refusals()).toEqual([
             "agent-database-inspection-pending",
@@ -298,8 +309,12 @@ it.for(["current", "reload before grace", "reload after grace"] as const)(
           ]);
           expect(first?.aborted).toBe(false);
         }
-        if (scenario === "reload after grace") {
-          advanceConfig();
+        if (scenario === "reload after grace" || scenario === "replacement after grace") {
+          if (scenario === "reload after grace") {
+            advanceConfig();
+          } else {
+            replaceModels();
+          }
           await vi.advanceTimersByTimeAsync(1);
         } else if (scenario === "current") {
           await vi.advanceTimersByTimeAsync(480_000);
@@ -1053,48 +1068,83 @@ it.for([
   },
 );
 
-it("settles an independent profile queued during failed admission replay", async ({ signal }) => {
-  using catalogs = vi.spyOn(refreshScope, "refreshCommittedProviderCatalogs");
-  let duringReplay: (() => void) | undefined;
-  await withInheritedProjection(
-    signal,
-    {
-      deferred: "first",
-      onProjection: (dir) => {
-        if (dir === fixture.state.agentDir("first")) {
-          duringReplay?.();
-        }
+it.for(["observer", "second"] as const)(
+  "settles an independent %s profile queued during failed admission replay",
+  async (agentId, { signal }) => {
+    using catalogs = vi.spyOn(refreshScope, "refreshCommittedProviderCatalogs");
+    let duringReplay: (() => void) | undefined;
+    const updating = createDeferredCore();
+    let independent: Promise<void> | undefined;
+    await withInheritedProjection(
+      signal,
+      {
+        deferred: "first",
+        onProjection: (dir) => {
+          if (dir === fixture.state.agentDir("first")) {
+            duringReplay?.();
+          } else if (independent && dir === fixture.state.agentDir(agentId)) {
+            updating.resolve();
+          }
+        },
       },
-    },
-    async ({ releaseStartup, profile, releaseProjection, snapshot, admission }) => {
-      await releaseStartup();
-      const rejected = profile("first").then(
-        () => false,
-        () => true,
-      );
-      let independent: Promise<void> | undefined;
-      duringReplay = () => {
-        duringReplay = undefined;
-        independent = profile("observer");
-        void independent.catch(() => {});
-      };
-      await releaseProjection(true);
-      expect(await rejected).toBe(true);
-      expect(independent).toBeDefined();
-      await independent;
-      await nextEventLoopTurn();
-      expect(
-        catalogs.mock.calls
-          .flatMap(([owners]) => [...owners].map((owner) => owner.input.agentId))
-          .toSorted(),
-      ).toEqual(["observer", "second"]);
-      expect(admission()?.reason).toContain("deferred profile projection interrupted");
-      expect(snapshot("first")).toBeUndefined();
-      expect(snapshot("observer")).toBeDefined();
-      await expectDispatch(signal, "observer");
-    },
-  );
-});
+      async ({ releaseStartup, profile, releaseProjection, snapshot, admission, readMetadata }) => {
+        await releaseStartup();
+        const rejected = profile("first").then(
+          () => false,
+          () => true,
+        );
+        const hold = createDeferredCore();
+        let writer: Promise<unknown> | undefined;
+        let waiting: Promise<unknown> | undefined;
+        duringReplay = () => {
+          duringReplay = undefined;
+          writer = modelsJsonState.MODELS_JSON_STATE.writeQueue.enqueue(
+            path.join(fixture.state.agentDir(agentId), "models.json"),
+            () => hold.promise,
+          );
+          independent = profile(agentId);
+          void independent.catch(() => {});
+          if (agentId === "second") {
+            waiting = readMetadata();
+            void waiting.catch(() => {});
+          }
+        };
+        const finishing = releaseProjection(true);
+        try {
+          await withinTest(
+            awaitGateBeforeSettlement(
+              updating.promise,
+              finishing,
+              "Expected a blocked independent replay",
+            ),
+            signal,
+          );
+          expect(await rejected).toBe(true);
+          expect(independent).toBeDefined();
+          if (agentId === "second") {
+            expect(await withinTest(waiting!, signal)).toBeDefined();
+            expect(await withinTest(readMetadata(), signal)).toBeDefined();
+          }
+        } finally {
+          hold.resolve();
+          await writer;
+          await finishing;
+        }
+        await independent;
+        await nextEventLoopTurn();
+        expect(
+          catalogs.mock.calls
+            .flatMap(([owners]) => [...owners].map((owner) => owner.input.agentId))
+            .toSorted(),
+        ).toEqual(["observer", "second"]);
+        expect(admission()?.reason).toContain("deferred profile projection interrupted");
+        expect(snapshot("first")).toBeUndefined();
+        expect(snapshot("observer")).toBeDefined();
+        await expectDispatch(signal, "observer");
+      },
+    );
+  },
+);
 
 it("discards a late sibling projection during database cleanup after a timeout", async ({
   signal,
