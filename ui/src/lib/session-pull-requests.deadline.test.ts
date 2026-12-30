@@ -57,6 +57,24 @@ afterEach(async () => {
 });
 
 describe("pull request subscription acknowledgment lifetime", () => {
+  it("keeps the timeout backoff when a visible row becomes a lingering watch", async () => {
+    const a = "agent:main:a";
+    const b = "agent:main:b";
+    store.watch(owner, [a, b], { passive: true });
+    await flushSync();
+    expect(params(0)).toEqual({ sessionKeys: [], passiveSessionKeys: [a, b] });
+    store.watch(owner, [b], { passive: true, lingeringKeys: [a] });
+    await flushSync();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(retired).toEqual(["CLIENT_TIMEOUT"]);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(harness.request).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(params(1)).toEqual({ sessionKeys: [], passiveSessionKeys: [b, a] });
+    acknowledge(1);
+    await flushSync();
+  });
+
   it.each(["acknowledgment", "timeout"] as const)(
     "sends only the latest sidebar rows after %s",
     async (outcome) => {

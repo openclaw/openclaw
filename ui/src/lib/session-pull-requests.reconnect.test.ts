@@ -15,7 +15,7 @@ it("keeps a returning sidebar badge when reconnect defers the replacement after 
   const pane = {};
   const sidebar = {};
   const active = "agent:main:active";
-  const rows = ["agent:main:other", "agent:main:updated"];
+  const rows = ["agent:main:other", "agent:main:updated"] as const;
   const [row, updated] = rows;
   const pending = createDeferred<unknown>();
   request.mockReturnValueOnce(pending.promise);

@@ -533,7 +533,10 @@ export function sessionPullRequestsForGateway(
         },
         onSettled: (acknowledged) => {
           inFlight = null;
-          const sidebarChanged = !hidden && !sameKeys(passiveSessionKeys, orderedPassiveKeys);
+          const sidebarChanged =
+            !hidden &&
+            (declaredPassive.size !== orderedPassiveKeys.length ||
+              orderedPassiveKeys.some((key) => !declaredPassive.has(key)));
           if (sidebarChanged || (acknowledged && pendingRefreshes.size > 0)) {
             lifecycle.schedule();
           }
