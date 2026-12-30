@@ -241,7 +241,6 @@ export async function persistExtractedSource(params: {
       await fs.rename(stagedPackage, destination);
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-      // Windows reports EPERM when renaming onto an existing directory.
       const windowsDirectoryCollision =
         code === "EPERM" &&
         process.platform === "win32" &&
