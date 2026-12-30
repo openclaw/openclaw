@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it } from "vitest";
 import { GatewayPendingRequests } from "../../packages/gateway-client/src/pending-request.js";
 import {
   type RequestFrame,
@@ -33,17 +33,19 @@ const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
 function tracedInvocation(payload: unknown, maxBytes?: number) {
   const caller = createDiagnosticTraceContext();
-  onTestFinished(
-    registerDiagnosticTracePropagationBridge({
-      resolveTraceContext: (scope, purpose) =>
-        scope.spanId === caller.spanId && purpose === "node"
-          ? createDiagnosticTraceContext({ traceparent })
-          : undefined,
-    }),
-  );
-  return runWithDiagnosticTraceContext(caller, () =>
-    serializeNodeEvent("node.invoke.request", payload, maxBytes),
-  );
+  const detach = registerDiagnosticTracePropagationBridge({
+    resolveTraceContext: (scope, purpose) =>
+      scope.spanId === caller.spanId && purpose === "node"
+        ? createDiagnosticTraceContext({ traceparent })
+        : undefined,
+  });
+  try {
+    return runWithDiagnosticTraceContext(caller, () =>
+      serializeNodeEvent("node.invoke.request", payload, maxBytes),
+    );
+  } finally {
+    detach();
+  }
 }
 
 describe("node invocation lifecycle contract", () => {
@@ -68,7 +70,7 @@ describe("node invocation lifecycle contract", () => {
     },
   );
 
-  it("returns the exported caller on progress and result frames, not in command parameters", async () => {
+  it("returns the caller on progress and result frames without a node-side exporter", async () => {
     const request = buildNodeInvokeRequest(fixture.request.canonical);
     const frame = coerceNodeInvokePayload(
       JSON.parse(tracedInvocation(request, MAX_PAYLOAD_BYTES)).payload,
