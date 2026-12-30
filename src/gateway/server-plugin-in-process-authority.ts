@@ -496,7 +496,13 @@ export function resolveInProcessGatewayDispatch(
   const delegatedToolPolicyHandoffId = options?.delegatedToolPolicyHandoff
     ? registerSubagentCompletionToolHandoff(options.delegatedToolPolicyHandoff)
     : undefined;
-  const scopedSystemScopes = resolveSystemScopeCeiling(method, options, scope?.client, caller);
+  const scopedSystemScopes = resolveSystemScopeCeiling(
+    method,
+    options,
+    scope?.client,
+    caller,
+    !operatorRunAuthority && method.startsWith("question.") ? { params, context } : undefined,
+  );
   const selectedScopes =
     selection && operatorRunAuthority && caller?.operatorAuthority
       ? intersectOperatorScopes(operatorRunAuthority.scopes, caller.operatorAuthority.scopes)

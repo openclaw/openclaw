@@ -1,18 +1,25 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
+import {
+  createOperationalRunInstanceRef,
+  prepareSystemAgentRunAdmission,
+} from "../../agents/admitted-run-context.js";
 import { createAskUserTool } from "../../agents/tools/ask-user-tool.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../../agents/tools/gateway-caller-context.js";
+import { callGatewayTool } from "../../agents/tools/gateway.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
-import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  bindGatewayContextResolver,
+  withPluginRuntimeGatewayRequestScope,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -24,6 +31,7 @@ import { QuestionManager } from "../question-manager.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { dispatchGatewayMethodInProcessRaw } from "../server-plugin-in-process-dispatch.js";
+import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { createQuestionHandlers } from "./question.js";
 import { createSecretStoreWriteService } from "./secrets.js";
@@ -44,7 +52,9 @@ const toolArgs = {
 
 async function withHostedQuestion(
   run: (fixture: {
-    ask: () => Promise<Awaited<ReturnType<ReturnType<typeof createAskUserTool>["execute"]>>>;
+    ask: (
+      systemLaunch?: boolean,
+    ) => Promise<Awaited<ReturnType<ReturnType<typeof createAskUserTool>["execute"]>>>;
     waiting: Promise<void>;
     manager: QuestionManager;
     answer: (id: string) => Promise<Parameters<RespondFn>>;
@@ -192,15 +202,29 @@ async function withHostedQuestion(
     };
     try {
       await run({
-        ask: () =>
-          withGatewayToolCallerIdentity(caller, async () => {
-            const tool = createAskUserTool({
-              agentId: "main",
-              sessionKey,
-              runId: admitted.operationalRunInstance.runId,
+        ask: (systemLaunch) => {
+          const execute = () =>
+            withGatewayToolCallerIdentity(caller, async () => {
+              const tool = createAskUserTool({
+                agentId: "main",
+                sessionKey,
+                runId: admitted.operationalRunInstance.runId,
+              });
+              return await tool.execute("hosted-question-call", toolArgs);
             });
-            return await tool.execute("hosted-question-call", toolArgs);
-          }),
+          return systemLaunch
+            ? withPluginRuntimeGatewayRequestScope(
+                {
+                  client: createSyntheticPluginRuntimeClient({
+                    operatorRoleActor: { kind: "system" },
+                  }),
+                  context,
+                  isWebchatConnect: () => false,
+                },
+                execute,
+              )
+            : execute();
+        },
         waiting: waiting.promise,
         manager,
         request,
@@ -233,9 +257,9 @@ async function withHostedQuestion(
   });
 }
 
-it("runs hosted ask_user through the real router with its original narrow operator grant", async () => {
+it.each([false, true])("keeps narrow ask_user access (System launch %s)", async (systemLaunch) => {
   await withHostedQuestion(async (fixture) => {
-    const result = fixture.ask();
+    const result = fixture.ask(systemLaunch);
     const settled = Promise.allSettled([result]);
     try {
       await Promise.race([
@@ -353,3 +377,122 @@ it.each(["write", "view", "none"] as const)(
     );
   },
 );
+
+it("limits a System parent to ordinary questions from its own live run", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg = { session: { store: state.path("sessions.json") } };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const key = "agent:main:telegram:group:-100123";
+    const scheduler = createTestGatewayScheduler();
+    const manager = new QuestionManager(scheduler);
+    const context = createDirectChatContext({
+      getRuntimeConfig: () => cfg,
+      questionManager: manager,
+      validateAgentRuntimeApprovalAuthority: createAgentRuntimeApprovalAuthorityValidator(),
+    });
+    context.resolveGatewayContext = () => context;
+    const handlers = createQuestionHandlers(
+      manager,
+      createSecretStoreWriteService({ reloadSecrets: async () => ({ warningCount: 0 }) }),
+      scheduler,
+    );
+    const registry = createGatewayMethodRegistry(
+      Object.entries(handlers).map(([name, handler]) => ({
+        name,
+        handler,
+        scope: "operator.questions" as const,
+        owner: { kind: "core" as const, area: "questions" },
+      })),
+    );
+    context.getGatewayMethodRegistry = () => registry;
+    const parent = prepareSystemAgentRunAdmission(cfg, "resumed", "main", "question-test");
+    const admitted = await parent.admit("embedded");
+    bindGatewayContextResolver(admitted, () => context);
+    const caller = expectDefined(
+      createAdmittedGatewayToolCallerIdentity({
+        admittedRunContext: admitted,
+        agentId: "main",
+        sessionKey: key,
+      }),
+      "resumed parent",
+    );
+    const client = createSyntheticPluginRuntimeClient({ operatorRoleActor: { kind: "system" } });
+    const { id: questionId, ...fields } = expectDefined(toolArgs.questions[0], "ordinary question");
+    const question = { questionId, ...fields };
+    const request = { questions: [question] };
+    const call = (method: string, params: Record<string, unknown>) =>
+      withPluginRuntimeGatewayRequestScope({ client, context, isWebchatConnect: () => false }, () =>
+        withGatewayToolCallerIdentity(caller, () => callGatewayTool(method, {}, params)),
+      );
+    try {
+      for (const target of [undefined, " ", "main", key, "agent:main:other"]) {
+        const { id } = await call("question.request", { ...request, sessionKey: target });
+        expect(manager.get(String(id))).toMatchObject({
+          sessionKey: key,
+          runId: "resumed",
+          status: "pending",
+        });
+        const waiting = call("question.waitAnswer", { id });
+        manager.resolve(String(id), { answers: { destination: ["Home"] } });
+        await expect(waiting).resolves.toMatchObject({
+          status: "answered",
+          answers: { answers: { destination: ["Home"] } },
+        });
+      }
+      await expect(call("question.request", { ...request, sessionKey: "" })).rejects.toThrow(
+        /invalid/i,
+      );
+      const denied = "Session-scoped access requires a verified user profile.";
+      for (const sensitive of [
+        { isSecret: true },
+        { secretStore: { name: "EXAMPLE", kind: "secret" } },
+      ]) {
+        await expect(
+          call("question.request", { questions: [{ ...question, ...sensitive }] }),
+        ).rejects.toThrow(denied);
+      }
+      const own = await call("question.request", request);
+      await expect(
+        call("question.resolve", { id: own.id, answers: { answers: { destination: ["Home"] } } }),
+      ).rejects.toThrow(denied);
+      await expect(call("question.resolve", { id: own.id, cancel: true })).resolves.toMatchObject({
+        status: "cancelled",
+      });
+      const other = manager.request({
+        ...request,
+        sessionKey: key,
+        runId: "resumed",
+        requesterRun: createOperationalRunInstanceRef("resumed"),
+        timeoutMs: 10_000,
+      });
+      for (const id of [undefined, "", " ", other.id]) {
+        await expect(call("question.waitAnswer", { id })).rejects.toThrow(denied);
+      }
+      await expect(call("question.list", {})).rejects.toThrow(denied);
+      await expect(call("question.resolve", { id: other.id, cancel: true })).rejects.toThrow(
+        denied,
+      );
+      expect(manager.isPending(other)).toBe(true);
+      await expect(
+        withPluginRuntimeGatewayRequestScope(
+          { client, context, isWebchatConnect: () => false },
+          () =>
+            withGatewayToolCallerIdentity(caller, () =>
+              callGatewayTool("question.request", {}, request, { scopes: ["operator.questions"] }),
+            ),
+        ),
+      ).rejects.toThrow(/missing scope/);
+      client.connect.scopes = ["operator.read"];
+      await expect(call("question.request", request)).rejects.toThrow(/missing scope/);
+      client.connect.scopes = ["operator.write"];
+      parent.close();
+      await expect(call("question.request", request)).rejects.toThrow();
+    } finally {
+      parent.close();
+      manager.close();
+      await manager.drain();
+      await scheduler.stop();
+    }
+  });
+});
