@@ -9368,9 +9368,10 @@ class ChatController internal constructor(
         if (read.gatewayScope == gatewayScope && read.ownerAgentId == ownerAgentId) read.historyUpdates.add(sequence to entry)
       }
     }
-    val replace = list?.replacesSession(list.row, entry) == true
+    val current = list?.let { currentSelectedSession() ?: it.row }
+    val replace = list != null && current != null && list.replacesSession(current, entry)
     return upsertSessionEntry(
-      if (list == null || replace) entry else list.fillMissingUsage(list.row, entry),
+      if (list == null || current == null || replace) entry else list.fillMissingUsage(current, entry),
       replace = replace,
       preserveExistingContextUsageWithoutTotal = true,
       replaceRunActivity = hasSessionInfo,

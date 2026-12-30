@@ -93,11 +93,15 @@ class ChatControllerSessionMessageSubscriptionTest {
     if (!listFirst) {
       val confirmed = controller.sessions.value.single { it.key == first }
       assertEquals(200L, confirmed.totalTokens)
-      gateway.respond("chat.history", """{"kind":"delta","messages":[],"deltaCursor":"d3","sessionInfo":{"sessionId":"physical-first","snapshotAt":4}}""")
+      val partial = CompletableDeferred<String>()
+      gateway.respond("chat.history") { partial.await() }
       controller.handleGatewayEvent("session.message", event)
       runCurrent()
       assertEquals("d2", lastCursor())
-      finishList()
+      if (listSnapshotAt == 1) finishList()
+      partial.complete("""{"kind":"delta","messages":[],"deltaCursor":"d3","sessionInfo":{"sessionId":"physical-first","snapshotAt":4}}""")
+      runCurrent()
+      if (listSnapshotAt != 1) finishList()
     }
     val selected = controller.sessions.value.single { it.key == first }
     assertEquals("Project", selected.label)
