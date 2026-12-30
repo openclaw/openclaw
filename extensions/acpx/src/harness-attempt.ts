@@ -42,6 +42,7 @@ import {
   type AgentHarnessAttemptParamsV2,
   type EmbeddedRunAttemptResult,
   type AgentMessage,
+  prepareAgentRunTerminalReply,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   type ContextHandoffRecord,
@@ -110,7 +111,7 @@ type ActiveRunInjection = NonNullable<
 const ACP_TOOL_NARRATION =
   'Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").';
 const HEARTBEAT_EDGE_ACKS =
-  /^(?:[*`~_]*HEARTBEAT_OK[*`~_]*\s*)+|(?:\s*[*`~_]*HEARTBEAT_OK[*`~_]*)+$/gu;
+  /^(?:[*`~_]*HEARTBEAT_OK[*`~_]*\s*)+|(?:(?:^|\s)[*`~_]*HEARTBEAT_OK[*`~_]*\s*)+$/gu;
 
 // Gemini-based ACP agents sometimes close their silent reply with Liquid tags
 // ("NO_REPLY{% endraw %}"). Read that line as the plain token; core rules do the rest.
@@ -705,18 +706,24 @@ export async function runAcpHarnessAttempt(params: {
   let lastCommentaryItemId: string | undefined;
   let requestTextStart = 0;
   let antigravity = false;
+  const stripEdgeHeartbeats = (value: string) =>
+    value.trim().replace(HEARTBEAT_EDGE_ACKS, "").trim();
   const answerText = (value: string) => {
     const visible = sanitizeAssistantVisibleText(
       antigravity ? stripAgyCompletionMarker(value) : value,
     ).trim();
-    const cleaned = visible.includes("HEARTBEAT_OK")
-      ? visible
-          .replace(/<[^>]*>|&nbsp;/giu, " ")
-          .trim()
-          .replace(HEARTBEAT_EDGE_ACKS, "")
-          .trim()
-      : visible;
-    return isSilentReplyText(cleaned) ? "" : cleaned;
+    if (!visible || isSilentReplyText(visible)) {
+      return "";
+    }
+    if (!visible.includes("HEARTBEAT_OK")) {
+      return visible;
+    }
+    const direct = stripEdgeHeartbeats(visible);
+    if (direct !== visible && direct) {
+      return isSilentReplyText(direct) ? "" : direct;
+    }
+    const normalized = stripEdgeHeartbeats(visible.replace(/<[^>]*>|&nbsp;/giu, " ").trim());
+    return isSilentReplyText(normalized) ? "" : normalized;
   };
   const hasVisibleAnswer = (value: string) => Boolean(answerText(value));
   const joinedText = () => {
@@ -1773,11 +1780,11 @@ export async function runAcpHarnessAttempt(params: {
     const publishText = async (next: string) => {
       let replace = false;
       if (pendingNewAssistantStream) {
+        const presented = answerText(next);
+        const heartbeatPrefix = presented.replace(/^(?:<[^>]*>|&nbsp;|[*`~_\s])+/giu, "");
         const heartbeatStart =
           denied &&
-          "HEARTBEAT_OK".startsWith(
-            answerText(next).replace(/^(?:<[^>]*>|&nbsp;|[*`~_\s])+/giu, ""),
-          );
+          (!presented || (Boolean(heartbeatPrefix) && "HEARTBEAT_OK".startsWith(heartbeatPrefix)));
         if (!next || heartbeatStart) {
           return;
         }
@@ -2223,7 +2230,9 @@ export async function runAcpHarnessAttempt(params: {
     await toolCalls.settle();
     const emptyReply = !text.trim();
     const quietCronReply =
-      input.trigger === "cron" && isSilentReplyText(text) && !toolFacts?.didSendViaMessagingTool;
+      input.trigger === "cron" &&
+      prepareAgentRunTerminalReply({ rawText: text }).terminalReply.disposition === "silent" &&
+      !toolFacts?.didSendViaMessagingTool;
     if (
       denied &&
       !generationFailure &&

@@ -96,7 +96,7 @@ Pass tool arguments unchanged to execution and event consumers. `sanitizeToolArg
 
 Set `AgentHarnessAttemptResult.hostOwnedToolMediaUrls` only for native artifacts that the trusted harness runtime created and persisted itself. Every entry must also appear in `toolMediaUrls`. Never include model-selected dynamic-tool or OpenClaw-tool media. On `message_tool_only` routes, these artifacts survive source-reply suppression; send policy and ambient-room admission still apply.
 
-Set `AgentHarnessAttemptResult.permissionDenial` when a tool request was refused during a turn that still produced a reply. OpenClaw leaves the model's reply unchanged and delivers its own permission notice after it, including cron announcements. The notice is not sent when the attempt produces no reply payload, and cron does not use it as the run output or summary.
+Set `AgentHarnessAttemptResult.permissionDenial` when a tool request was refused during a turn that still produced a reply. OpenClaw leaves the model's reply unchanged and delivers its own permission notice after it, including cron announcements. Omit `permissionDenial` when a message-tool send already delivered the final reply to the source (`didDeliverSourceReplyViaMessageTool`). The notice is not sent when the attempt produces no reply payload, and cron does not use it as the run output or summary.
 
 ## Harness delivery defaults
 
