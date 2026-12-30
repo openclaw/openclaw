@@ -359,9 +359,7 @@ export function createGatewayEventLoopHealthMonitor(deps: {
       attributed.delayMaxMs,
     );
     if (!histogramEnabled && delayMaxMs > EVENT_LOOP_DELAY_WARN_MS && !attributed.stalls.length) {
-      log.warn(
-        `health sampler late: lateMs=${Math.round(now - sampleDueAt)} (idle sampling pauses stall attribution)`,
-      );
+      log.warn(`health sampler late: lateMs=${Math.round(now - sampleDueAt)} (no stall recorded)`);
     }
     let longestStall: (typeof attributed.stalls)[number] | undefined;
     const reportedAtMs = Math.round(performance.timeOrigin + nowMs());

@@ -134,6 +134,8 @@ A missing field means that the value is not available, not zero. The **Gateway C
 
 The log line `main-thread stall` means that one operation blocked the Gateway for at least 250 ms. `task` names the operation when it is known, and `composition` lists the tasks that took the most time. A `main-thread stall profile` line can follow with stack samples.
 
+The log line `health sampler late` means an idle health check woke up after its deadline and no stall was recorded for that wake. `lateMs` is how overdue the check itself was, not time the Gateway spent blocked, and no profile follows it. Repeated lines mean the host is delaying timers; the health sample still reports the delay and returns to one-second sampling.
+
 Occasional stalls are normal under load. If they repeat, run `openclaw gateway diagnostics export` and attach the file to a bug report. On Linux, the `kernel` field shows what the process waited for:
 
 | Evidence                                       | Points to                                |

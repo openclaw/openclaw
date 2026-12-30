@@ -172,7 +172,10 @@ describe("createGatewayEventLoopHealthMonitor", () => {
         isIdle: () => true,
         schedulerWallOffsetMs: 1_700_000_000_000,
       });
-      await harness.samples(500, { degraded: false });
+      await harness.samples(50, { degraded: false, intervalMs: 1_000 });
+      harness.elapseWithoutSampling(9_000);
+      await harness.sample(0);
+      harness.expectHealth({ degraded: false, intervalMs: 9_000, delayMaxMs: 0 });
       harness.elapseWithoutSampling(12_000);
       nativeDelay.max = 20_000_000;
       await harness.samples(1, {
@@ -182,7 +185,9 @@ describe("createGatewayEventLoopHealthMonitor", () => {
       });
       const messages = warn.mock.calls.map((call) => String(call[0]));
       expect(
-        messages.filter((message) => message.includes("health sampler late: lateMs=2020")),
+        messages.filter((message) =>
+          message.includes("health sampler late: lateMs=2020 (no stall recorded)"),
+        ),
       ).toHaveLength(1);
       expect(messages.filter((message) => message.includes("main-thread stall"))).toEqual([]);
     } finally {
