@@ -10,7 +10,7 @@ final class HookExecutorTests: XCTestCase {
 
             var config = SwabbleConfig()
             config.hook.command = "/bin/sh"
-            config.hook.args = ["-c", #"head -c 200000 /dev/zero > "/dev/$HOOK_STREAM"; touch "$HOOK_MARKER""#]
+            config.hook.args = ["-c", #"head -c 200000 /dev/zero > "/dev/$HOOK_STREAM" && touch "$HOOK_MARKER""#]
             config.hook.env = ["HOOK_STREAM": stream, "HOOK_MARKER": marker.path]
             try await HookExecutor(config: config).run(job: HookJob(text: "hello", timestamp: Date()))
 
