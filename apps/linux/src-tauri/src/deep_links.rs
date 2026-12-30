@@ -1353,9 +1353,7 @@ pub(crate) fn register_linux(
     let quoted_fallback = exec.as_deref().is_some_and(|line| line.starts_with('"'))
         && match action {
             Registration::Offer { protect_backup, .. } => protect_backup,
-            Registration::Selected { promote_quoted, .. }
-                if !promote_quoted || prior_order.is_empty() =>
-            {
+            Registration::Selected { .. } => {
                 default.as_deref().is_ok_and(|id| {
                     !id.is_empty()
                         && id != generated

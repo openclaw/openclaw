@@ -1815,10 +1815,14 @@ class GatewaySwitchFixture(GatewayFixture):
         preferences.write_bytes(single_default)
         app = restart_for_registration(executable)
         expect_current_handler(executable)
-        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
-            raise RuntimeError("The cached router displaced the quoted global choice")
-        if f"{mime}={generated.name};{fallback_router.name};" not in cache.read_text().splitlines():
-            raise RuntimeError("The quoted choice lost its fallback router")
+        # A cached ID alone does not prove delivery. Generic xdg-open
+        # cannot run this quoted command even when xdg-mime reports it.
+        if preferences.read_bytes() != single_default or cache.read_bytes() != saved_order:
+            raise RuntimeError("The quoted choice displaced a working cache leader")
+        self.chrome.command("xdg-open", "openclaw://dashboard")
+        self.chrome.until(lambda: received.exists() and received.read_text() == "openclaw://dashboard\n",
+                          "dashboard link delivered to the implicit fallback")
+        received.unlink()
         fallback_router.unlink()
         record("restart recovers from a stale package cache with and without saved defaults")
 
