@@ -20,7 +20,6 @@ describe("changed path facts", () => {
       [".agents/skills/openclaw-pr-maintainer/scripts/github-activity.sh", "rootTooling"],
       [".agents/skills/openclaw-pr-maintainer/SKILL.md", "docs"],
       [".agents/skills/unknown/controller/run.mjs", "unknown"],
-      ["test/scripts/github-activity-helper.test.ts", "rootTest"],
       [".github/workflows/ci.yml", "rootTooling"],
       ["config/env-var-count-budget.txt", "rootTooling"],
       ["package.json", "rootGlobal"],

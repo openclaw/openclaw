@@ -58,7 +58,6 @@ function main() {
 
   const candidateSha = policy.candidateSha;
   const git = (args) => execFileSync("git", ["-C", repositoryRoot, ...args], { stdio: "inherit" });
-  // Acquire pinned commits in the source repository, before linking the object-only worktree.
   for (const sha of new Set([candidateSha, policy.baseCandidateSha, policy.reviewedHeadSha])) {
     ensurePinnedCommit(repositoryRoot, sha);
   }
@@ -67,7 +66,6 @@ function main() {
   const candidateRoot = join(directory, "candidate");
   let worktreeAdded = false;
   try {
-    // Verification reads Git objects only; no checkout also prevents candidate checkout hooks.
     git(["worktree", "add", "--detach", "--no-checkout", candidateRoot, candidateSha]);
     worktreeAdded = true;
     execFileSync(

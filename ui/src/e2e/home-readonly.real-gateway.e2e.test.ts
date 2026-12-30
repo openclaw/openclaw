@@ -194,19 +194,17 @@ suite.define(() => {
           );
           await writeFile(path.join(suite.artifactDir, "after.png"), frame.png);
         }
-        await dock.getByRole("button", { name: "Open Home full page", exact: true }).click();
+        await dock.getByRole("link", { name: /^Open .+ chat$/ }).click();
         await reader
           .locator("openclaw-chat-page")
           .getByText(message, { exact: true })
           .waitFor({ state: "visible" });
-        // Draft protection is the same target-session policy in both presentations.
         await rpc(owner, "session.visibility.set", { sessionKey: homeKey, visibility: "draft" });
         await reader.reload();
         await waitForControlUiGatewayReady(reader);
         await expect.poll(() => reader.getByText(message, { exact: true }).count()).toBe(0);
         await reader.goto(new URL("sessions", suite.server.baseUrl).href);
         await waitForControlUiGatewayReady(reader);
-        // The saved dock can already be restored on return; open rather than toggle it closed.
         await reader.evaluate(
           (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
           HOME_PANEL_TOGGLE_EVENT,

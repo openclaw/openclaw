@@ -70,7 +70,10 @@ it.each([
         profileId: "question-owner",
         scopes: ["operator.admin"],
         gatewayAccessGrant: null,
-        modelPolicy: prepareOperatorModelPolicy({ cfg: {}, policy: {} }),
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg: {},
+          policy: { allow: [`${owner.run.provider}/${owner.run.model}`] },
+        }),
       });
       const incomingAuthority =
         caller === "different profile"
@@ -152,7 +155,6 @@ it.each([
           },
           session: {
             agentId: "main",
-            resolvedSessionModel: { provider: owner.run.provider, model: owner.run.model },
             cfg: { messages: { queue: { allowCollaborativeSteering: true } } },
             entry: undefined,
             sessionKey,

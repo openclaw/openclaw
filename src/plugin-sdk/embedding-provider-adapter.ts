@@ -1,4 +1,3 @@
-// Descriptor construction and synchronous selection must not load the embedding engine.
 export {
   isMissingEmbeddingApiKeyError,
   mapBatchEmbeddingsByIndex,

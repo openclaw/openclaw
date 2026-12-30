@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the published updater against a packed candidate in a disposable home.
+
 set -euo pipefail
 umask 077
 candidate=$(realpath "${1:?usage: truncated-audit-upgrade.sh <candidate.tgz>}")
@@ -34,7 +34,7 @@ test -s "$raw"
 test -s "$companion"
 test "$(tr -d '[:space:]' < "$raw" | wc -c)" -eq 0
 truncate -s -1 "$companion"
-touch -m -d @1 "$raw" # Rediscover the unchanged raw archive, as after a restore.
+touch -m -d @1 "$raw"
 sha256sum "$raw" "$companion" > archives.sha256
 printf '%s
 ' '{"version":1,"defaults":{"security":"allowlist"},"agents":{}}' > "$state/exec-approvals.json"

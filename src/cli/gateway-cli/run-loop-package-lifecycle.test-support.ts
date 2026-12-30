@@ -26,7 +26,6 @@ import {
 } from "./run-loop-package-helper.test-support.js";
 import { expectUncalled, type UpdateRespawnFixtures } from "./run-loop.test-support.js";
 
-/** Real package staging, helper IPC and run-loop Stop share one held script. */
 export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixtures): void {
   let receipts: FixtureReceiptChannel;
   beforeAll(async () => {
@@ -50,8 +49,6 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
       const hosted = signal === "hosted Gateway stop";
       fixtures.setPlatform(fixtures.originalPlatformDescriptor!.value);
       const dirs = createTempDirTracker();
-      // The runner removes its TMPDIR after failure; unresolved ownership evidence
-      // must survive that outer cleanup until its test owner can inspect it.
       const evidenceRoot = path.resolve(".artifacts", "run-loop-package-lifecycle");
       await fs.mkdir(evidenceRoot, { recursive: true });
       const home = dirs.make("case-", await fs.realpath(evidenceRoot));
@@ -92,7 +89,6 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
               if (server.listening) {
                 await new Promise<void>((resolve) => {
                   server.close(() => resolve());
-                  // Synthetic health probes own no request work after the fixture response.
                   for (const socket of sockets) {
                     socket.destroy();
                   }
@@ -330,8 +326,6 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                     expect(runtime.exit).not.toHaveBeenCalled();
                     expect(store.read(root).kind).toBe("current");
                     released = true;
-                    // The RPC caller already cancels when its transfer is refused.
-                    // Process closure and lease absence establish the joined result.
                     await handoff.cancelManagedServiceUpdateHandoff(identity);
                     await withinTest(helper.waitForClose(), context.signal);
                     expect(await withTimeout(exited, 15000)).toBe(0);
@@ -341,8 +335,6 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                     return;
                   }
                   expect(await handoff.transferManagedServiceUpdateHandoff(identity)).toBe(true);
-                  // The script writes the marker before reporting on its separate receipt
-                  // socket; helper close can overtake that socket's final delivery.
                   await withinTest(
                     Promise.race([
                       receipts.waitFor(control, "script-entered"),
@@ -365,7 +357,6 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                     "pending candidate lifecycle\n",
                   );
                   expect(await handoff.claimManagedServiceUpdateHandoff(identity)).toBe(true);
-                  // Observe the real Stop owner's wait or the regression's premature exit.
                   await requestStop();
                   expect(
                     stop.earlyExit,
@@ -492,7 +483,6 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                         .poll(() => isPidAlive(lifecycleScriptPid!), { timeout: 15000 })
                         .toBe(false);
                     });
-                    // Cancellation alone is not settlement: join the captured child and lease below.
                     await settle(() => handoff.cancelManagedServiceUpdateHandoff(identity));
                     await settle(() => helper.close());
                     await settle(() => {
@@ -533,7 +523,6 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
             }
           },
         );
-        // Retain this body and its cleanup after Vitest cancels its timeout wrapper.
         context.onTestFinished(() => work.catch(() => {}));
         await work;
       } catch (error) {

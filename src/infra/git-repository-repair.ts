@@ -32,17 +32,16 @@ type FetchResult = {
   outputLimitExceeded?: boolean;
 };
 
-/** The caller keeps its checkout/ref mutation admission through repair and retry. */
 export async function withGitRepositoryRepair<T extends FetchResult>(params: {
   cwd: string;
   result: T;
+  // Requested commit not confirmed after fetch; retain it even when its tracking ref is pruned.
+  missingTip?: string;
   run: RepairCommand;
   retry: () => Promise<T>;
   remote: string;
-  /** Project refresh owns this mapping independently of checkout-local config. */
   canonicalTracking?: boolean;
   pruneTracking?: boolean;
-  /** Carry source-ref preservation through a caller's later publication. */
   onRepaired?: (protectedRefs: ReadonlySet<string>) => void;
   signal?: AbortSignal;
   assertCurrent?: () => void;
@@ -50,7 +49,7 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
   const { result } = params;
   if (
     result.termination !== "exit" ||
-    result.code !== 128 ||
+    (result.code !== 128 && !(result.code === 0 && params.missingTip)) ||
     result.cleanup === "uncertain" ||
     result.outputLimitExceeded
   ) {
@@ -58,7 +57,12 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
   }
   const stderr =
     typeof result.stderr === "string" ? result.stderr : Buffer.from(result.stderr).toString("utf8");
+  const missingObject =
+    result.code === 0
+      ? params.missingTip
+      : /^fatal: object ([a-f0-9]{40}(?:[a-f0-9]{24})?) not found$/imu.exec(stderr)?.[1];
   if (
+    !missingObject &&
     !/which is in the commit graph file but not in the object database|trying to write ref '[^']+' with nonexistent object/iu.test(
       stderr,
     )
@@ -69,7 +73,6 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
     params.signal?.throwIfAborted();
     params.assertCurrent?.();
   };
-  log.warn(`Git repository has missing ref tips; attempting repair for ${params.cwd}`);
   try {
     const started = performance.now();
     const remainingBudget = () => {
@@ -97,7 +100,14 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
           beforeRun: assertCurrent,
           timeoutMs: remainingBudget(),
           maxOutputBytes: 8 * 1024 * 1024,
-          env: { GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
+          env: {
+            GIT_NO_LAZY_FETCH: "1",
+            GIT_NO_REPLACE_OBJECTS: "1",
+            // Older Git can ignore the lazy-fetch flag; only explicit transport steps may fetch.
+            ...(args.includes("fetch") || args.includes("ls-remote")
+              ? {}
+              : { GIT_ALLOW_PROTOCOL: "" }),
+          },
           killProcessTree: true,
         },
       );
@@ -112,7 +122,6 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
         outcome.stdoutTruncatedBytes ||
         outcome.outputLimitExceeded
       ) {
-        // Remote diagnostics can contain credentials; keep the warning local and actionable.
         throw new Error(`repair ${args[0]} failed (${outcome.termination}, exit ${outcome.code})`);
       }
       return outcome.stdout;
@@ -160,6 +169,25 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
         protect(field.slice(7));
       }
     }
+    if (missingObject) {
+      const oid = missingObject.toLowerCase();
+      if (
+        params.missingTip !== oid &&
+        ![...refs.values()].includes(oid) &&
+        !worktrees.includes(`HEAD ${oid}`)
+      ) {
+        return result;
+      }
+      // Older Git reports only an object ID; confirm a missing local tip before any repair writes.
+      const object = await run(
+        ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        `${oid}\n`,
+      );
+      if (object.trim() !== `${oid} missing`) {
+        return result;
+      }
+    }
+    log.warn(`Git repository has missing ref tips; attempting repair for ${params.cwd}`);
     const remoteRefs = new Set<string>();
     for (const row of (await run(["ls-remote", "--heads", "--", params.remote]))
       .trim()
@@ -179,7 +207,6 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
       params.canonicalTracking ||
       (await run(["config", "--get-all", "remote.origin.fetch"])).trim() ===
         "+refs/heads/*:refs/remotes/origin/*";
-    // A remapped tracking name need not equal its upstream branch name.
     const obsolete =
       canonicalTracking && params.pruneTracking !== false
         ? tracking.filter((ref) => !remoteRefs.has(ref) && !protectedRefs.has(ref))
@@ -194,6 +221,9 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
       }
     }
     const tips = new Set(refs.values());
+    if (params.missingTip) {
+      tips.add(params.missingTip);
+    }
     for (const field of worktrees) {
       if (field.startsWith("HEAD ") && OID.test(field.slice(5)) && !/^0+$/u.test(field.slice(5))) {
         tips.add(field.slice(5));
@@ -219,7 +249,6 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
         (
           await run(["config", "--type=bool", "--default=false", "--get", "remote.origin.promisor"])
         ).trim() === "true";
-      // No ref updates or FETCH_HEAD: avoid connectivity walking the very refs being repaired.
       const fetchArgs = [
         "--no-auto-maintenance",
         "--no-tags",
@@ -234,12 +263,10 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
       ];
       const input = `${missing.join("\n")}\n`;
       await run(
-        // Repair can run in ref-less transport metadata sharing this object store.
         ["fetch", ...(negotiationTip ? [`--negotiation-tip=${negotiationTip}`] : []), ...fetchArgs],
         input,
         true,
       );
-      // A resident descendant can hide a missing ancestor from negotiation.
       if (
         (await run(["cat-file", "--batch-check=%(objectname) %(objecttype)"], input)).includes(
           " missing",

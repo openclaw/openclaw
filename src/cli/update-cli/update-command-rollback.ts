@@ -63,7 +63,6 @@ import {
   type PreManagedServiceStop,
 } from "./update-command-service.js";
 
-/** Restores the previous generation only while schemas and activation-owned config stay intact. */
 export async function rollbackFailedUpdate(params: {
   result: UpdateRunResult;
   previousRoot: string;
@@ -119,8 +118,6 @@ export async function rollbackFailedUpdate(params: {
   if (!opts.recovery) {
     try {
       assertCurrent();
-      // A lost live context (including the same run ID) is not permission to
-      // fall back to legacy rollback, even when publication removed the main DB.
       await assertUpdateCommandPackageFinalization({
         opts,
         result: params.result,
@@ -132,15 +129,11 @@ export async function rollbackFailedUpdate(params: {
     }
   }
   if (opts.recovery) {
-    // Retained full-state recovery is inspection-only in this delivery. Never
-    // downgrade its claim to package-only rollback or rewrite its journal.
     return pendingRecovery(
       params.result,
       "Full-state checkpoint recovery is deferred; the retained record and artifacts were left unchanged.",
     );
   }
-  // A's original service is independent of B's package transaction. Keep the
-  // existing admission and explicit recovery refusals above this selection.
   if (params.originalManagedServiceRuntime) {
     return compensateOriginalManagedService(params, assertCurrent);
   }
@@ -177,7 +170,6 @@ export async function rollbackFailedUpdate(params: {
         ...result,
         status: "error" as const,
         rollbackOutcome: result.rollbackOutcome ?? { status: "not-attempted" as const, reason },
-        // Keep the initiating failure when restoration or receipt verification is secondary.
         reason:
           (result.recovery?.serviceRestartSafe === true &&
             result.recovery.packageRollbackVerified) ||
@@ -219,8 +211,6 @@ export async function rollbackFailedUpdate(params: {
       if (version === null || baselineVersions.get(entry.path) != null) {
         continue;
       }
-      // First-use creation is not migration, but the retained runtime must still
-      // support that new store before replacing a reachable candidate.
       const kind = entry.path === sharedPath ? "state" : "agent";
       const supported = params.previousSchemaVersions?.[kind];
       if (supported === undefined || version > supported) {
@@ -239,9 +229,6 @@ export async function rollbackFailedUpdate(params: {
   };
   let stoppedForRollback: PreManagedServiceStop | undefined;
   let failureReason = "rollback-state-unverified";
-  // A state read that fails before restoration leaves the candidate installed with
-  // nothing restored: that is unverified, not at risk. Risks need evidence: a forward
-  // schema, preserved operator edits, an unknown active root or a partial restoration.
   let dataAtRisk: "rollback-state-unverified" | "state-migrated-no-rollback" | undefined;
   const assertConfigUnchanged = async () => {
     assertCurrent();
@@ -281,8 +268,6 @@ export async function rollbackFailedUpdate(params: {
   const stop = async () => {
     assertCurrent();
     failureReason = "service-revalidation-failed";
-    // The parent binary can be older than the candidate's stamp even before bytes are restored.
-    // This existing recovery allowance belongs only to this guarded stop invocation.
     const stopped = await withOwnedManagedUpdateEnv(recoveryEnv, () =>
       maybeStopManagedServiceBeforeMutableUpdate({
         updateRun: run,
@@ -302,8 +287,6 @@ export async function rollbackFailedUpdate(params: {
       stopped.serviceEnv = { ...stopped.serviceEnv };
       delete stopped.serviceEnv[ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV];
     }
-    // Reinspection of an already disabled task creates no new suspension owner.
-    // Keep the original authority through rollback activation and final settlement.
     stopped.windowsTaskAutoStartRecovery ??= before?.windowsTaskAutoStartRecovery;
     stoppedForRollback = stopped;
     if (
@@ -324,15 +307,11 @@ export async function rollbackFailedUpdate(params: {
       return failed("service-definition-rollback-unverified");
     }
     if (!result.root) {
-      // Without the active root, no runtime can be named to serve this state.
       return failed("rollback-state-unverified", "rollback-state-unverified");
     }
     if (!params.schemaVersions) {
-      // PostgreSQL state has no pre-activation baseline; the candidate remains installed.
       return failed("rollback-state-unverified");
     }
-    // Restored databases or plugin cohort state are a live mutation; an unreadable recheck
-    // leaves them unverified.
     let databasesRestored = false;
     const restoredStateUnchanged = async () => {
       dataAtRisk =
@@ -342,8 +321,6 @@ export async function rollbackFailedUpdate(params: {
       return unchanged;
     };
     if (!(await stateUnchanged())) {
-      // Compatible databases stay in place: update ledger writes alone must
-      // not force snapshot restoration or prevent package-only rollback.
       if (!params.databaseBackup || !run || !packageTransaction) {
         return failed("state-migrated-no-rollback", "state-migrated-no-rollback");
       }
@@ -358,7 +335,6 @@ export async function rollbackFailedUpdate(params: {
           assertRollbackSafe: packageTransaction.assertRollbackSafe,
         });
       } catch (cause) {
-        // A partial restore must not reopen the ledger through ordinary failure reporting.
         throw new UpdateCommandPendingRecoveryFailure(result, formatErrorMessage(cause), {
           cause,
         });
@@ -419,7 +395,6 @@ export async function rollbackFailedUpdate(params: {
         cohortConfigSettled = true;
       }
       const restore = async () => {
-        // Recheck after stop so a final startup migration cannot race the first read.
         failureReason = "rollback-state-unverified";
         if (!(await restoredStateUnchanged())) {
           return failed("state-migrated-no-rollback", "state-migrated-no-rollback");
@@ -433,10 +408,7 @@ export async function rollbackFailedUpdate(params: {
           status: "failed",
           reason: "Previous generation restoration did not complete",
         };
-        // Package cleanup retains this executor after the native lock closes.
         const { activePackageRoot, ...restored } = await packageTransaction.rollback(assertCurrent);
-        // Restoration changes the active runtime before any later reporting or
-        // restart can fail. Carry that identity through every recovery outcome.
         result = {
           ...result,
           root: activePackageRoot ?? undefined,
@@ -445,8 +417,6 @@ export async function rollbackFailedUpdate(params: {
         };
         assertRestorationCurrent();
         if (restored.exitCode === 0) {
-          // The transaction verified the previous package. Do not gate its restart
-          // on an extra diagnostic read whose result would be discarded.
           result.after = result.before;
           result.recovery = {
             serviceRestartSafe: false,
@@ -475,7 +445,6 @@ export async function rollbackFailedUpdate(params: {
         failureReason = "rollback-state-unverified";
         dataAtRisk = "rollback-state-unverified";
         await assertConfigUnchanged();
-        // Restore dependencies before the root that selects them.
         for (const file of changedConfigFiles.toReversed()) {
           await assertConfigUnchanged();
           assertRestorationCurrent();
@@ -503,9 +472,6 @@ export async function rollbackFailedUpdate(params: {
         dataAtRisk = undefined;
         return undefined;
       };
-      // Unchanged config needs only the legacy read checks, including read-only
-      // installs. Doctor-owned replacement must exclude config writers before
-      // package rollback and retain that owner until config restoration settles.
       const includeLocks = [
         ...new Set(
           changedConfigFiles
@@ -553,8 +519,6 @@ export async function rollbackFailedUpdate(params: {
       reason: "Previous package and configuration restored",
     };
     const { stopped } = restoration;
-    // A no-service or --no-restart update owns file restoration only. Preserve
-    // its original failure without claiming or changing a Gateway generation.
     if (!stopped || port === undefined) {
       return { result, rolledBack: false };
     }
@@ -564,8 +528,6 @@ export async function rollbackFailedUpdate(params: {
     const serviceRoot = restoresDifferentService ? originalVerdict.root : params.previousRoot;
     const serviceIdentity = restoresDifferentService ? before?.serviceIdentity : result.before;
     if (!params.previousVerified || !serviceIdentity?.version) {
-      // Restoring retained bytes is safe after the schema fence. Starting the
-      // previous runtime additionally requires its pre-activation verification.
       return failed("previous-version-unverified");
     }
     if (
@@ -575,8 +537,6 @@ export async function rollbackFailedUpdate(params: {
       return failed("previous-version-unverified");
     }
     assertCurrent();
-    // A receipt can restore service A while the package transaction restores CLI B.
-    // Pin A's original command instead of granting the candidate stop snapshot its identity.
     const restoredService = restoresDifferentService
       ? {
           ...stopped,
@@ -603,8 +563,6 @@ export async function rollbackFailedUpdate(params: {
       assertCurrent,
     );
     assertCurrent();
-    // A failed candidate does not authorize its restart. The previous package's
-    // pre-activation verification authorizes restarting this schema-neutral restoration.
     const nodeRunner = before?.serviceNodeRunner ?? params.nodeRunner;
     const state = await readGatewayServiceStateForUpdate(
       resolveGatewayService(),
@@ -661,8 +619,6 @@ export async function rollbackFailedUpdate(params: {
       gatewayPort: port,
       requireRunningServiceAfterRestart: true,
       timeoutMs: params.timeoutMs,
-      // Prior verification covers this executable too; refreshing with the
-      // candidate's newer Node would not restore the previously serving runtime.
       nodeRunner,
       invocationCwd: params.invocationCwd,
       onVerified: (at) => {

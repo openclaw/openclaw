@@ -19,7 +19,8 @@ import type {
 } from "./manager-source-index-kernel.js";
 import type {
   loadMemorySourceFileState,
-  refreshMemorySessionSourceState,
+  refreshMemorySourceState,
+  restoreMemoryFileProvenance,
 } from "./manager-source-state.js";
 
 export const MEMORY_INDEX_WRITE_SCOPE = "memory-index";
@@ -69,7 +70,12 @@ export type MemoryPublicationOperations = {
   "database.stage.start": { input: undefined; output: MemoryPublicationResult<void> };
   "database.stage.discard": { input: { stageId: string }; output: void };
   "database.stage.publish": {
-    input: { stageId?: string; expectedRevision: number; vectorIndexComplete: boolean };
+    input: {
+      stageId?: string;
+      expectedRevision: number;
+      vectorIndexComplete: boolean;
+      preserveSessions?: boolean;
+    };
     output: MemoryPublicationResult<void>;
   };
   "connection.inspect": { input: undefined; output: MemoryShadowConnection };
@@ -101,7 +107,11 @@ export type MemoryPublicationOperations = {
     >;
   };
   "source.refresh": {
-    input: Parameters<typeof refreshMemorySessionSourceState>[1];
+    input: Parameters<typeof refreshMemorySourceState>[1];
+    output: MemoryPublicationResult<boolean>;
+  };
+  "source.restoreFileProvenance": {
+    input: Parameters<typeof restoreMemoryFileProvenance>[1];
     output: MemoryPublicationResult<boolean>;
   };
   "source.state": {
@@ -133,7 +143,6 @@ export type MemoryPublicationOperations = {
   };
   "cache.retire": {
     input: MemoryEmbeddingCacheRetirement;
-    /** The next page cursor, or null once the fenced rows are exhausted. */
     output: MemoryPublicationResult<MemoryEmbeddingCacheRetireCursor | null>;
   };
   "cache.stage.start": {
@@ -203,6 +212,7 @@ export type MemoryPublicationOperations = {
       expectedRevision: number;
       sourceSchema: MemoryPublicationSchema;
       vectorIndexComplete: boolean;
+      preserveSessions?: boolean;
       state: MemoryPublicationState;
     };
     output: MemoryPublicationResult<void>;

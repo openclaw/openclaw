@@ -26,7 +26,6 @@ type Preparation = {
   compatAssertCurrent(this: void): void;
 };
 
-// Preserves v2026.9.8 synchronous reply operations and two-method snapshot literals.
 type ReleasedSnapshot = {
   fingerprint: (route?: Route) => string;
   project: (overlay: Overlay, route: Route) => string;
@@ -60,7 +59,6 @@ expectTypeOf<NonNullable<Snapshot["projectAsync"]>>().toEqualTypeOf<
   (overlay: Overlay, route: Route) => Promise<string>
 >();
 
-// Accepts released V2 injection implementations alongside the prepared queue companion.
 type ReleasedInjection = {
   version: 2;
   isAvailable: () => boolean;
@@ -94,7 +92,6 @@ expectTypeOf<NonNullable<Injection["cancelPendingUserInputAsync"]>>().toEqualTyp
   (resolvedBy: string, preparation: Preparation, kind: Kind) => Promise<boolean>
 >();
 
-// Keeps native withCurrent implementations valid alongside optional policy composition.
 type ReleasedNativeAuthority = Omit<NativeSessionBindingAuthority, "withPreparedCurrent">;
 expectTypeOf<ReleasedNativeAuthority>().toExtend<NativeSessionBindingAuthority>();
 expectTypeOf<
@@ -107,7 +104,6 @@ expectTypeOf<NonNullable<NativeSessionBindingAuthority["withPreparedCurrent"]>>(
   ) => Promise<T>
 >();
 
-// Keeps the released custom question dispatcher assertion synchronous.
 type Dispatcher = Exclude<
   NonNullable<Parameters<typeof runAgentHarnessGatewayQuestion>[0]["gatewayCall"]>,
   (...args: never[]) => unknown
@@ -119,7 +115,6 @@ expectTypeOf<ReleasedQuestionAuthority>().toExtend<Authority>();
 expectTypeOf<Authority["assertCurrent"]>().returns.toEqualTypeOf<void>();
 expectTypeOf<NonNullable<Authority["assertCurrentAsync"]>>().returns.toEqualTypeOf<Promise<void>>();
 
-// Accepts released realtime voice guarded queue adapters without preparation options.
 type Dependencies = NonNullable<Parameters<typeof controlRealtimeVoiceAgentRun>[1]>;
 type Queue = NonNullable<Dependencies["queueGuardedEmbeddedAgentMessageWithOutcomeAsync"]>;
 type ReleasedOptions = Omit<

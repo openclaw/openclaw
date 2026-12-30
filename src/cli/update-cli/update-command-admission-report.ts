@@ -1,6 +1,7 @@
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { SystemdProfileConflictError } from "../../infra/gateway-supervision.js";
 import { readPackageVersion } from "../../infra/package-json.js";
 import {
   resolveManagedServiceUpdateFailureExitCode,
@@ -22,8 +23,11 @@ import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { SystemPackageOwnershipError } from "../../infra/update-system-package-ownership.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
-import { isNodeOnlyUpdateInstallation } from "../../update/installation-identity.js";
-import { hasReleaseUpdateOwner } from "../../update/store.js";
+import {
+  isNodeOnlyUpdateInstallation,
+  readNodeOnlyPendingTrial,
+} from "../../update/installation-identity.js";
+import { hasReleaseUpdateOwner, type Trial } from "../../update/store.js";
 import { formatCliCommand } from "../command-format.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { prepareResult, printResult } from "./progress.js";
@@ -35,6 +39,7 @@ import {
   UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "./shared.js";
+import { findSystemServicePackageUnit } from "./update-command-admit-service-account.js";
 import { resolveUpdateOwnershipFailure } from "./update-command-config-failure.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
 import {
@@ -56,7 +61,6 @@ import { GatewayServiceUpdateOwnershipError } from "./update-command-service-pla
 
 type Run = NonNullable<UpdateCommandOptions["run"]>;
 
-/** Keep release-client refusals read-only before delegation to the Gateway. */
 async function assertReleaseUpdateAdmission(
   params: Parameters<typeof assertGlobalUpdateOwner>[0] &
     Pick<UpdateAdmissionReportParams, "opts" | "controlPlaneUpdateSentinelMeta">,
@@ -105,20 +109,26 @@ function assertReleaseOptions(opts: UpdateCommandOptions, firstDevSwitch = false
   }
 }
 
-/** Keep installer selection ahead of the retained in-place executor. */
+export function resolveReleasePackageTag(tag: string | null) {
+  const requested = tag ?? "";
+  const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
+  return spec === `openclaw@${requested}` ? (tag ?? undefined) : spec;
+}
+
 export async function tryRunReleaseUpdateCommand(
   opts: UpdateCommandOptions,
-  prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>>,
+  prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>> & {
+    nodeOnlyTrial?: Trial;
+    preparesRelease?: boolean;
+  },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
-  // Release readers use process.env; retain admission's service selectors
-  // through routing and execution so they cannot touch the caller's profile.
   const operatorEnv = resolveServiceRefreshEnv(process.env);
   return await withOwnedManagedUpdateEnv(env, async () => {
-    if (opts.dryRun) {
-      return false;
-    }
-    const channelConfig = await readUpdateChannelConfig(false);
+    const channelConfig = await readUpdateChannelConfig(false, {
+      dryRun: opts.dryRun,
+      tolerateReadFailure: opts.dryRun,
+    });
     const tagOverride = normalizeTag(opts.tag);
     const switching =
       prepared.installKind === "package" &&
@@ -128,7 +138,7 @@ export async function tryRunReleaseUpdateCommand(
       (prepared.installKind === "git" && prepared.requestedChannel !== "extended-stable");
     const owned = await hasReleaseUpdateOwner(env);
     const legacyRoute = (resident: boolean) => {
-      if (resident) {
+      if (resident && !opts.dryRun) {
         const channel = switching ? "dev" : opts.channel;
         const route = channel ? `--channel ${channel}` : "--tag main";
         throw new Error(
@@ -141,12 +151,18 @@ export async function tryRunReleaseUpdateCommand(
       return legacyRoute(owned);
     }
     const resume = prepared.controlPlaneUpdateSentinelMeta?.historicalDev;
-    if (
-      !resume &&
-      prepared.installKind === "package" &&
-      !owned &&
-      (await isNodeOnlyUpdateInstallation(env))
-    ) {
+    if (!resume && prepared.installKind === "package") {
+      prepared.nodeOnlyTrial =
+        owned && !switching
+          ? await readNodeOnlyPendingTrial(prepared.discoveredRoot, env)
+          : undefined;
+      if (owned ? prepared.nodeOnlyTrial : await isNodeOnlyUpdateInstallation(env)) {
+        return false;
+      }
+    }
+    if (opts.dryRun) {
+      const root = prepared.servicePlan?.rootRedirect?.root ?? prepared.discoveredRoot;
+      prepared.preparesRelease = !(await findSystemServicePackageUnit(env, root));
       return false;
     }
     const helper =
@@ -167,7 +183,6 @@ export async function tryRunReleaseUpdateCommand(
       prepared.devTarget = { ...pin, cursor: resume.cursor };
     }
     if (helper) {
-      // This executor already owns the native run and its parked service.
       return legacyRoute(owned);
     }
     await assertReleaseUpdateAdmission({
@@ -185,15 +200,17 @@ export async function tryRunReleaseUpdateCommand(
     const devTarget = switching ? (prepared.devTarget ?? readDevUpdateTarget()) : undefined;
     const { runReleaseUpdateCli } = await import("../../update/cli.js");
     let tag: string | undefined;
+    let gitTag: string | undefined;
     if (
       !switching &&
       (prepared.installKind === "package" ||
         prepared.requestedChannel === "stable" ||
         prepared.requestedChannel === "beta")
     ) {
-      const requested = tagOverride ?? "";
-      const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
-      tag = spec === `openclaw@${requested}` ? (tagOverride ?? undefined) : spec;
+      tag = resolveReleasePackageTag(tagOverride);
+    } else if (!switching) {
+      const { resolveGitReleaseTag } = await import("../../update/target.js");
+      gitTag = resolveGitReleaseTag(opts);
     }
     await runReleaseUpdateCli({
       json: Boolean(opts.json),
@@ -211,6 +228,7 @@ export async function tryRunReleaseUpdateCommand(
       storedChannel: channelConfig.storedChannel ?? undefined,
       sha: opts.sha,
       tag,
+      gitTag,
       yes: Boolean(opts.yes),
       timeoutMs: prepared.timeoutMs,
       acceptCapabilities: Boolean(opts.acceptCapabilities),
@@ -219,7 +237,6 @@ export async function tryRunReleaseUpdateCommand(
   });
 }
 
-/** Report rejected read-only admission without creating a run or recovery diagnostics. */
 export async function withUpdateAdmissionReporting<T>(
   opts: UpdateCommandOptions,
   admit: () => Promise<T>,
@@ -228,7 +245,16 @@ export async function withUpdateAdmissionReporting<T>(
   const startedAt = Date.now();
   try {
     return await admit();
-  } catch (error) {
+  } catch (cause) {
+    const error =
+      cause instanceof SystemdProfileConflictError
+        ? new GatewayServiceUpdateOwnershipError(
+            cause.message,
+            cause,
+            undefined,
+            "service-mutation-refused",
+          )
+        : cause;
     if (
       error instanceof UpdateRunAdmissionBusyError ||
       (error instanceof SystemPackageOwnershipError && error.owned)
@@ -247,11 +273,19 @@ export async function withUpdateAdmissionReporting<T>(
       } else {
         defaultRuntime.log(theme.warn(error.message));
       }
-      // Existing parents treat zero as completed convergence, even without reading JSON.
       return exitCliAfterOutput(defaultRuntime, result.mode === "finalize" ? 1 : 0);
     }
     if (error instanceof UpdateCommandPendingRecoveryFailure) {
       return reportUpdateCommandPendingRecovery(error, opts);
+    }
+    if (
+      !opts.json &&
+      error instanceof GatewayServiceUpdateOwnershipError &&
+      error.cause instanceof SystemdProfileConflictError
+    ) {
+      const { problem, nextAction } = error.cause;
+      defaultRuntime.error(`${problem}\nNext: ${nextAction}`);
+      return exitCliAfterOutput(defaultRuntime, 1);
     }
     const ownershipFailure = !hasCommandProcessCleanupError(error)
       ? resolveUpdateOwnershipFailure(error)
@@ -424,8 +458,6 @@ async function preparePreMutationUpdateOutcome(
   detached = false,
 ): Promise<{ result: UpdateRunResult; publish: () => UpdateRunResult }> {
   assertCurrent?.();
-  // A settled, unregistered admission owns only its captured refusal. Even a
-  // nested report's Run is not authority to reopen history or publish a sentinel.
   const malformedPreview = params.opts.dryRun === true && params.malformedPreview === true;
   const run = detached || malformedPreview ? undefined : params.opts.run;
   const active = run ? getUpdateRun(run.runId, { env: run.env }) : undefined;
@@ -450,7 +482,9 @@ async function preparePreMutationUpdateOutcome(
       : undefined);
   assertCurrent?.();
   const captured = createPreMutationUpdateResult({ ...params, before }, outcome, active?.phase);
-  const result = completeUpdateCommandRun(captured, run);
+  const result = completeUpdateCommandRun(captured, run, {
+    refusedPreview: params.opts.dryRun && outcome.status === "error",
+  });
   if (!detached && params.opts.dryRun !== true) {
     await writeControlPlaneUpdateRestartSentinelBestEffort({
       meta: params.controlPlaneUpdateSentinelMeta,
@@ -460,7 +494,6 @@ async function preparePreMutationUpdateOutcome(
     });
     assertCurrent?.();
   }
-  // Keep legacy dry-run and text-mode refusals on stderr.
   const stderrOnly =
     (params.opts.dryRun || (params.opts.run && !params.opts.json)) &&
     params.reason === "invalid-dev-target" &&

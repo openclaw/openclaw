@@ -19,6 +19,7 @@ export function prepareSessionRepositoryWorkspace(
     runSetupScript: boolean;
     branchPrefix?: string;
     assertCurrent: SessionSourceAssertion;
+    markEffects?: () => void;
   },
 ): PrepareGatewaySessionLifecycle {
   const { assertCurrent } = options;
@@ -44,6 +45,7 @@ export function prepareSessionRepositoryWorkspace(
       return invalidSessionRequest("session repository source cannot be changed");
     }
     assertSourceCurrent();
+    options.markEffects?.();
     const workspace = await store.create({
       agentId: target.agentId,
       sessionKey: target.key,
@@ -63,8 +65,6 @@ export function prepareSessionRepositoryWorkspace(
       ...(!existing
         ? {
             rollback: async () => {
-              // Creation still holds the session lifecycle lock. Cleanup owns only the
-              // untouched row it allocated, even when the initiating caller has gone away.
               source.admission.assertCurrent();
               const prepared = await store.prepare(workspace.workspaceId);
               await store.delete({

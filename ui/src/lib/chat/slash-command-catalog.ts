@@ -18,7 +18,6 @@ type RemoteSlashCommandCacheEntry = {
   inFlight?: Promise<SlashCommandDef[]>;
 };
 
-// Logical session (agent + session key) -> catalog variant (project or execution root).
 const remoteSlashCommandCache = new WeakMap<
   GatewayBrowserClient,
   Map<string, Map<string, RemoteSlashCommandCacheEntry>>
@@ -27,12 +26,7 @@ const remoteSlashCommandCache = new WeakMap<
 type RemoteSlashCommandScope = {
   agentId?: string;
   sessionKey?: string;
-  /** Registered project selected by a New session draft; never combined with sessionKey. */
   projectId?: string;
-  /**
-   * The existing session's execution-root facts. Agent-scoped chat metadata cannot carry
-   * that session's project skills, so a scoped session reads its own commands.list.
-   */
   sessionSkillScope?: string;
 };
 
@@ -45,13 +39,10 @@ function loadRemoteSlashCommands(
   scope: RemoteSlashCommandScope,
 ): Promise<SlashCommandDef[]> {
   const { agentId, sessionKey, projectId } = scope;
-  // Chat metadata carries agent-scoped commands; a project needs its own catalog.
   const metadata =
     projectId || scope.sessionSkillScope
       ? undefined
       : peekChatMetadata(client, { agentId, sessionKey });
-  // Store-held metadata carries app-level invalidation on config changes and logical reconnects,
-  // so no TTL applies here. The cache below owns only commands.list-derived entries.
   if (metadata) {
     return Promise.resolve(buildSlashCommandsFromEntries(metadata.commands));
   }
@@ -114,13 +105,9 @@ function loadRemoteSlashCommands(
   return inFlight;
 }
 
-/**
- * Retires every cached variant of one session. A late commands.list result settles into the
- * detached entry, so it can neither apply nor repopulate the cache.
- */
 export function invalidateSessionSlashCommands(
   client: GatewayBrowserClient,
-  scope: { agentId?: string; sessionKey: string },
+  scope: { agentId?: string; sessionKey?: string },
 ): void {
   refreshSeq += 1;
   remoteSlashCommandCache.get(client)?.delete(sessionCacheKey(scope));
@@ -152,7 +139,7 @@ export async function refreshSlashCommands(params: {
         agentId,
         sessionKey: params.sessionKey,
         projectId,
-        sessionSkillScope: params.sessionKey ? params.sessionSkillScope || undefined : undefined,
+        sessionSkillScope: params.sessionSkillScope || undefined,
       })
     : undefined;
   if (params.shouldApply?.() === false) {
@@ -161,7 +148,6 @@ export async function refreshSlashCommands(params: {
   if (seq === refreshSeq) {
     replaceSlashCommands(commands ?? buildFallbackSlashCommands());
   }
-  // A split pane still receives its own catalog if another pane updated the composer list.
   if (commands) {
     params.onResolved?.(commands);
   }

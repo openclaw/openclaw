@@ -86,9 +86,6 @@ class PersonalInstructionsState {
   syncContext() {
     const snapshot = this.context.gateway.snapshot;
     const connected = snapshot.phase === "connected";
-    // Hello can arrive before profile resolution. Keep the draft private until
-    // identity is known, then restore it only for the same person and Gateway.
-    // A reconnect keeps the old hash so concurrent edits still conflict.
     const profileId = snapshot.selfUser?.id ?? this.profileId;
     const gatewayUrl = this.context.gateway.connection.gatewayUrl;
     const connectionId = snapshot.hello?.server?.connId ?? null;
@@ -117,14 +114,12 @@ class PersonalInstructionsState {
         this.drafts.clear();
       }
     }
-    // Settings owns the target. Keep unsaved drafts scoped to this person,
-    // Gateway and agent rather than blocking or reverting the global selector.
     const selectedId = this.context.settingsAgentSelection.state.selectedId;
     const nextAgentId = this.agents.some((agent) => agent.id === selectedId) ? selectedId! : "";
     const previousAgentId = this.agentId;
     const agentChanged = nextAgentId !== previousAgentId;
     if (agentChanged) {
-      if (this.dirty && this.file) {
+      if (this.file && (this.dirty || this.detachedSaves.has(this.agentId))) {
         this.drafts.set(this.agentId, { file: this.file, content: this.draft });
       } else {
         this.drafts.delete(this.agentId);
@@ -155,7 +150,7 @@ class PersonalInstructionsState {
     const client = this.client;
     const agentId = this.agentId;
     const profileId = this.profileId;
-    if (!client || !this.available || !agentId || this.pending) {
+    if (!client || !this.available || !agentId || this.pending || this.detachedSaves.has(agentId)) {
       return;
     }
     void this.requestFile("load", { agentId, profileId }, () =>
@@ -196,11 +191,18 @@ class PersonalInstructionsState {
     this.publish();
     try {
       const result = await request();
-      if (!isCurrent()) {
-        return;
-      }
       if (result.agentId !== target.agentId || result.profileId !== target.profileId) {
         throw new Error(t("profilePage.personalInstructions.contextChanged"));
+      }
+      if (!isCurrent()) {
+        const pending = this.drafts.get(target.agentId);
+        if (pending && this.detachedSaves.get(target.agentId) === receipt) {
+          pending.file = result;
+          if (pending.content === draft) {
+            pending.content = result.content;
+          }
+        }
+        return;
       }
       this.file = result;
       if (this.draft === draft) {
@@ -254,11 +256,8 @@ export function PersonalInstructions(props: { hidden?: boolean }) {
   onSettled(() => {
     const sync = () => state.syncContext();
     const stops = [
-      // Connection changes retire personal-file requests and isolate drafts by person and Gateway.
       context.gateway.subscribe(sync),
-      // Roster changes reconcile the personal-file target before another read or save.
       context.agents.subscribe(sync),
-      // Selection receipts preserve the old agent's draft and retire its pending file work.
       context.settingsAgentSelection.subscribe(sync),
     ];
     state.syncContext();

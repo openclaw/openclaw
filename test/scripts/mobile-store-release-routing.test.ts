@@ -11,7 +11,6 @@ const dirs = useAutoCleanupTempDirTracker(afterAll);
 let bin: string;
 beforeAll(() => {
   bin = dirs.make("mobile-store-routing-");
-  // The diagnostics wrapper spawns pnpm outside the workflow's Bash process.
   fs.writeFileSync(join(bin, "pnpm"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n", { mode: 0o755 });
 });
 
@@ -145,7 +144,6 @@ function assertAdmission(
   expect(Boolean(evaluate(workflow.jobs.qualify.if)), JSON.stringify(scenario)).toBe(
     scenario.qualify ?? false,
   );
-  // GitHub adds success() unless the condition includes a status function.
   const condition = workflow.jobs.release.if;
   const releaseCondition = /\b(always|cancelled|failure|success)\s*\(/u.test(condition)
     ? condition

@@ -13,7 +13,6 @@ import {
 
 type OpenAIRouteAuthDecision = ReturnType<typeof selectOpenAIModelRouteAuth>;
 
-/** Projects selected or rejected routes after runtime-owned auth has been handled. */
 export function projectOpenAIModelAuth({
   routeAuthDecision,
   routeResolution,
@@ -21,7 +20,7 @@ export function projectOpenAIModelAuth({
   ref,
   directUnavailableReason,
   hasDirectFallback,
-  syntheticCodexOwnsAuth,
+  runtimeOwnsAuth,
   evaluateSource,
   evaluateRejectedSource,
 }: {
@@ -31,7 +30,7 @@ export function projectOpenAIModelAuth({
   ref: AuthTarget;
   directUnavailableReason: AuthSourceEvaluation["unavailableReason"];
   hasDirectFallback: boolean;
-  syntheticCodexOwnsAuth: boolean;
+  runtimeOwnsAuth: boolean;
   evaluateSource: (
     selection: ProviderModelAuthSourceSelection,
     target: AuthTarget,
@@ -99,7 +98,7 @@ export function projectOpenAIModelAuth({
   const syntheticSubscriptionRoute = routeResolution.routes.find(
     (route) => route.authRequirement === "subscription",
   );
-  if (syntheticCodexOwnsAuth && evaluation.availability !== true && syntheticSubscriptionRoute) {
+  if (runtimeOwnsAuth && evaluation.availability !== true && syntheticSubscriptionRoute) {
     return {
       availability: undefined,
       routeResolution,

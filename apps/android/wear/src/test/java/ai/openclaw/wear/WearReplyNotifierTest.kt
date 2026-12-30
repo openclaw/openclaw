@@ -201,6 +201,16 @@ class WearReplyNotifierTest {
           assertEquals(WearLaunchTarget.ChooseChat, parseWearLaunchTarget(shadowOf(recovery.notification.contentIntent).savedIntent))
           manager.cancel(recovery.tag, recovery.id)
         }
+
+        notifier.show(inbound.copy(payload = JsonObject(payload.jsonObject + ("sessionKey" to JsonPrimitive("agent:main:second")))))
+        val tag = manager.activeNotifications.single { it.tag != otherChat }.tag
+        tap(tag, "timeout", typedReply = "On my way")
+        val timedOut = requests.last()
+        tap(tag, "gateway_changed")
+        assertEquals(timedOut.params, requests.last().params)
+        assertEquals(app.getString(R.string.notification_reply_gateway_offline), card(tag).extras.getString(Notification.EXTRA_TEXT))
+        deliverTerminal(timedOut, "final", "phone")
+        assertTrue("The original run succeeded; its retry card must disappear", manager.activeNotifications.none { it.tag == tag })
       } finally {
         field.set(app, previous)
       }
@@ -253,7 +263,7 @@ class WearReplyNotifierTest {
     val notification = replacement.notification
     assertEquals(context.getString(R.string.notification_reply_failed_title), notification.extras.getString(Notification.EXTRA_TITLE))
     assertEquals(context.getString(R.string.notification_reply_failed_text), notification.extras.getString(Notification.EXTRA_TEXT))
-    assertTrue(notification.flags and Notification.FLAG_AUTO_CANCEL != 0)
+    assertEquals(0, notification.flags and Notification.FLAG_AUTO_CANCEL)
     assertTrue(notification.flags and Notification.FLAG_LOCAL_ONLY != 0)
     val reply = notification.actions.single { !it.remoteInputs.isNullOrEmpty() }
     assertEquals(context.getString(R.string.notification_reply), reply.title.toString())

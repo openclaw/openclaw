@@ -34,7 +34,6 @@ it("stops cancelled relay output while a stale cancellation leaves the live turn
     async dispose() {},
     async [Symbol.asyncDispose]() {},
   };
-  // The fixture installs only an init script and this route; no browser is required for its timer contract.
   const page = {
     addInitScript: async (script: unknown, args?: unknown) => {
       initializer = String(script);

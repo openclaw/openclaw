@@ -2,7 +2,6 @@ import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Loads with dictation capture; keep it out of the composer's startup copy.
 const enChatDictation = {
   chat: {
     composer: {

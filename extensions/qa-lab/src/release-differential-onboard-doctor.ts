@@ -69,7 +69,6 @@ export async function runOnboardDoctorLane(
     }
     if (lane === "onboard") {
       await fs.writeFile(receipt, "", { flag: "wx", mode: 0o600 });
-      // The Docker process uses an unprivileged UID and can write only this mounted file.
       await fs.chmod(receipt, 0o666);
       try {
         await run(

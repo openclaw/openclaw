@@ -1,14 +1,3 @@
-/**
- * Real publication-reservation renewal, using synthetic state and native workers.
- * Run from a built source checkout:
- * node --import ./scripts/tsx.mjs scripts/perf/lease-main-thread-renewal.mjs STATE_DIR
- * STATE_DIR must not exist. The probe keeps both reservations through their real
- * 20-second cadence under concurrent worker writes, reports main-thread
- * UPDATE/COMMIT counts and max commit ms,
- * and fails if renewal writes run on the main thread. Run the same script on
- * base and candidate. This owner proof supplements team-shape-stress.ts; it is
- * intentionally outside PR unit suites because worker clocks must run normally.
- */
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
@@ -77,7 +66,6 @@ for (const method of ["run", "all"]) {
 }
 try {
   await placements.withLocalWorkspaceReservation(identity, async (assertCurrent) => {
-    // Direct inspection is measurement-only; no product read path is replaced.
     const read = () =>
       database.db
         .prepare("SELECT scope, heartbeat_at FROM state_leases WHERE lease_key = ?")

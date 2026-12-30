@@ -192,7 +192,6 @@ export function useSessionMenuEntries(
       shortcut: "d",
     });
   const [groupQuery, setGroupQuery] = createSignal("");
-  // Each opening starts from the full list.
   function prepareView(view: CompactSessionMenuView) {
     if (view === "group") {
       setGroupQuery("");
@@ -263,7 +262,6 @@ export function useSessionMenuEntries(
       };
     };
     return [
-      // Short lists stay plain; search appears once the list can scroll.
       ...(state.groups.length > GROUP_SEARCH_MIN_COUNT ? [groupSearchEntry] : []),
       ...(groups.length || !state.groups.length
         ? choices.map(row)

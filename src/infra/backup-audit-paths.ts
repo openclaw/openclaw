@@ -4,7 +4,6 @@ import { hasErrnoCode } from "./errno.js";
 
 const LEGACY_AUDIT_PATHS = [
   { directory: "logs", basename: "config-audit.jsonl" },
-  // Beta installs also left system-agent audit migration artifacts.
   { directory: "audit", basename: "system-agent.jsonl" },
   { directory: "audit", basename: "crestodian.jsonl" },
 ].map(({ directory, basename }) => {
@@ -18,7 +17,6 @@ const LEGACY_AUDIT_PATHS = [
   };
 });
 
-/** Raw audit artifacts inherit their export exclusion after quarantine. */
 export function isLegacyAuditMigrationBackupPath(sourcePath: string, stateDir: string): boolean {
   const relativePath = path.relative(path.resolve(stateDir), path.resolve(sourcePath));
   if (!relativePath || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) {

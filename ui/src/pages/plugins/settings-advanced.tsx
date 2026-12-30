@@ -83,7 +83,7 @@ export function AdvancedSettings(props: InventoryProps): JSX.Element {
         }
         carapace
       >
-        {/* config.get sends plugin load paths, slots and entries only to operator.admin. */}
+        {}
         <Show
           when={hasOperatorAdminAccess(props.settingsContext.gateway.snapshot.hello?.auth ?? null)}
           fallback={<SettingsUnavailable message={t("configView.readRestricted")} />}

@@ -22,11 +22,9 @@ export async function verifyPackageMember(packageRoot: string, tarball: string, 
   const maxBytes = 32 * 1024 * 1024;
   let matches = 0;
   let sha256: string | undefined;
-  // Read drive-letter paths directly; GNU tar can interpret them as remote hosts.
   await listTar({
     file: tarball,
     strict: true,
-    // The member byte ceiling owns this verifier's limit, including compressible files.
     maxDecompressionRatio: Infinity,
     filter: (name) => name === `package/${relative}`,
     async onEntry(entry) {
@@ -66,8 +64,6 @@ export async function verifyPackageMember(packageRoot: string, tarball: string, 
   return { file: relative, sha256 };
 }
 
-// Authenticate the installed package once, before any owner can import computed
-// or transitive local modules. External npm dependencies are installed separately.
 export async function createPackagedOwnerLoader(installedRoot: string, tarball: string) {
   assert.ok(
     (await fs.lstat(installedRoot)).isDirectory(),
@@ -96,8 +92,6 @@ export async function createPackagedOwnerLoader(installedRoot: string, tarball: 
         errors.push(`Unsupported or duplicate package member: ${entry.path}`);
         return;
       }
-      // Published tarballs carry this marker; successful postinstall removes it.
-      // A still-installed marker is rejected as an unbound member below.
       if (relative === PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH) {
         return;
       }
@@ -135,8 +129,6 @@ export async function createPackagedOwnerLoader(installedRoot: string, tarball: 
     for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
       const file = path.join(directory, entry.name);
       const relative = path.relative(packageRoot, file).replaceAll(path.sep, "/");
-      // Only top-level dependency roots may belong to npm instead of the archive.
-      // Once inside a bundled package, nested dependencies must remain bound too.
       if (isExternalDependency(relative)) {
         continue;
       }
@@ -190,8 +182,6 @@ export async function createPackagedOwnerLoader(installedRoot: string, tarball: 
   const manifest: unknown = JSON.parse(readBoundManifest().toString("utf8"));
   assert.ok(isRecord(manifest) && typeof manifest.name === "string", "Missing package name");
   const packageName = manifest.name;
-  // Keep the import's actual source bound through lazy imports and require(), not
-  // just the initial scan. The observer owns this hook until its process finishes.
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       let required = false;
@@ -204,8 +194,6 @@ export async function createPackagedOwnerLoader(installedRoot: string, tarball: 
       } else if (specifier.startsWith("file:") || specifier.startsWith(".")) {
         required = localMember(new URL(specifier, context.parentURL).href) !== undefined;
       } else if (parent !== undefined && !isBuiltin(specifier) && !specifier.includes(":")) {
-        // OpenClaw artifacts have no external # aliases. Internal aliases and
-        // self-references must remain archive-bound; bare npm dependencies may not.
         required =
           specifier.startsWith("#") ||
           specifier === packageName ||
@@ -214,8 +202,6 @@ export async function createPackagedOwnerLoader(installedRoot: string, tarball: 
           .split("/")
           .slice(0, specifier.startsWith("@") ? 2 : 1)
           .join("/");
-        // Preserve Node's extension and package resolution, including bundled CJS.
-        // An archive-owned dependency cannot escape via a replacement symlink.
         for (
           let directory: string | undefined = path.posix.dirname(parent);
           directory;
@@ -267,8 +253,6 @@ function isCallable(value: unknown): value is Callable {
   return typeof value === "function";
 }
 
-// Use named owner exports, never coincidental minified function names. Missing or
-// ambiguous owners fail instead of replacing production authority in the fixture.
 async function loadPackagedOwner(
   packageRoot: string,
   bindings: ReadonlyMap<string, PackagedOwnerEvidence>,

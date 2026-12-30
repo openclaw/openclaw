@@ -64,8 +64,17 @@ struct RootSearchPageResults {
         if changedQuery {
             self.ids = ranked
         } else {
+            let matching = Set(RootSearchRanking.pages(base: base + catalog, catalog: [], query: query).map(\.id))
+            self.ids.removeAll { !matching.contains($0) }
             let seen = Set(self.ids)
-            self.ids += ranked.filter { !seen.contains($0) }.prefix(max(0, ranked.count - seen.count))
+            let baseIDs = Set(base.map(\.id))
+            var catalogVacancies = RootSearchRanking.catalogLimit - seen.subtracting(baseIDs).count
+            self.ids += ranked.filter { id in
+                guard !seen.contains(id) else { return false }
+                if baseIDs.contains(id) { return true }
+                catalogVacancies -= 1
+                return catalogVacancies >= 0
+            }
         }
         let byID = Dictionary((base + catalog).lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.pages = self.ids.compactMap { byID[$0] }
@@ -337,16 +346,30 @@ final class RootSearchModel {
         guard let route = await session.currentRoute() else { return }
         let agentID = appModel.chatAgentId
         let namesOnly = await session.supportsServerCapability(.skillPluginCatalogNames, ifCurrentRoute: route) == true
-        let projection: [String: AnyCodable] = namesOnly ? ["projection": AnyCodable("names")] : [:]
-        var skillParams = projection
-        skillParams["agentId"] = AnyCodable(agentID)
-        if await session.supportsServerMethod("skills.status", ifCurrentRoute: route) == true,
-           let data = try? await session.request(
-               method: "skills.status",
-               params: skillParams,
-               ifCurrentRoute: route),
-           let report = try? JSONDecoder().decode(NamedReport.self, from: data)
-        {
+        await self.loadCatalog(agentID: agentID, namesOnly: namesOnly) { request in
+            guard await session.supportsServerMethod(request.method, ifCurrentRoute: route) == true else {
+                throw CancellationError()
+            }
+            return try await session.request(request, ifCurrentRoute: route)
+        }
+    }
+
+    func loadCatalog(agentID: String, namesOnly: Bool, request: Request) async {
+        async let skills: Void = self.load(.skills, agentID: agentID, namesOnly: namesOnly, request: request)
+        await self.load(.plugins, agentID: agentID, namesOnly: namesOnly, request: request)
+        await skills
+    }
+
+    private func load(_ kind: NativeToolSettingsKind, agentID: String, namesOnly: Bool, request: Request) async {
+        var params: [String: AnyCodable] = namesOnly ? ["projection": AnyCodable("names")] : [:]
+        if kind == .skills { params["agentId"] = AnyCodable(agentID) }
+        let read = OpenClawChatGatewayRequest(method: kind.readMethod, params: params, timeoutMs: 15000)
+        guard !Task.isCancelled,
+              let data = try? await request(read),
+              !Task.isCancelled,
+              let report = try? JSONDecoder().decode(NamedReport.self, from: data) else { return }
+        switch kind {
+        case .skills:
             self.skills = (report.skills ?? []).map {
                 RootSearchPage(
                     id: "skill:\($0.name)",
@@ -355,12 +378,7 @@ final class RootSearchModel {
                     kind: .skill,
                     target: .settings(.skills, query: $0.name))
             }
-        }
-        guard !Task.isCancelled else { return }
-        if await session.supportsServerMethod("plugins.list", ifCurrentRoute: route) == true,
-           let data = try? await session.request(method: "plugins.list", params: projection, ifCurrentRoute: route),
-           let report = try? JSONDecoder().decode(NamedReport.self, from: data)
-        {
+        case .plugins:
             self.plugins = (report.plugins ?? []).map {
                 RootSearchPage(
                     id: "plugin:\($0.name)",

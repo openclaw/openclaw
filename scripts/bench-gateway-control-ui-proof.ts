@@ -1,4 +1,3 @@
-// Manual Linux integration proof; this intentionally boots processes outside per-PR unit CI.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -205,7 +204,6 @@ async function main() {
               errors: result.errors,
               valid: result.valid,
             });
-            // Each cohort creates journals exclusively, including after failed setup.
             rmSync(path.join(root, "driver-0.jsonl"), { force: true });
           }
         }

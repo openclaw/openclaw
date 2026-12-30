@@ -143,7 +143,6 @@ async function mintCompletionGrant(
   const admittedRunContext = await admission.admit("gateway");
   const captureKey = "capture-" + runId;
   captures.push(captureKey);
-  // The dispatch boundary reports "prepared" synchronously before it authorizes the call.
   const prepared = createDeferredCore();
   beginMcpLoopbackToolCallCapture({
     captureKey,
@@ -263,7 +262,6 @@ describe("MCP loopback completion lineage at the final tool-effect fence", () =>
       if (method === "plugin.approval.request") {
         return { id: "approval-1", status: "accepted" };
       }
-      // The operator approves only after the child has been removed.
       waited(method);
       await removeChild();
       return { id: "approval-1", decision: "allow-once" };
@@ -275,8 +273,6 @@ describe("MCP loopback completion lineage at the final tool-effect fence", () =>
 
   it("finishes an admitted write when the lineage is removed after dispatch", async () => {
     const grant = await prepareCompletion("lineage-removed-in-tool");
-    // Another mutation of the same file holds its queue, so the authorized write waits
-    // inside the tool, after dispatch authorization and before its own I/O.
     const releaseQueue = createDeferredCore();
     const holder = withFileMutationQueueKeyResolution(
       resolveFileMutationQueueKey(grant.target),

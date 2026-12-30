@@ -7,6 +7,11 @@ import { createOpenClawTools } from "./openclaw-tools.js";
 import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import * as gateway from "./tools/in-process-gateway.js";
 
+const { logWarn } = vi.hoisted(() => ({ logWarn: vi.fn<(message: string) => void>() }));
+vi.mock("../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../logger.js")>()),
+  logWarn,
+}));
 vi.mock("./openclaw-plugin-tools.js", () => ({
   resolveOpenClawPluginToolsForOptions: () => [],
 }));
@@ -45,7 +50,6 @@ it("applies tool policy to recovered dashboard authoring", async () => {
   };
   expectPinnedOnlySchema(createOpenClawCodingTools(options));
   expectPinnedOnlySchema(await createOpenClawCodingToolsAsync({ ...options, clientCaps: [] }));
-  // A session keeps show_widget listed; without an inline client its calls are refused.
   for (const listingClientCaps of [[], ["tool-events"]]) {
     const listed = widget(createOpenClawCodingTools({ ...options, listingClientCaps }));
     expect(listed && isAgentToolExecutionAvailable(listed)).toBe(false);
@@ -64,7 +68,6 @@ it.each([
     config: { tools: { deny: ["show_widget"] } },
   },
 ])("applies scheduled widget capability and deny policy: %j", (options) => {
-  // The session keeps show_widget listed; a scheduled turn without an inline client cannot call it.
   const listed = createWidget({
     agentSessionKey: "agent:main:dashboard:scheduled",
     gatewayCallerScheduled: true,
@@ -158,3 +161,26 @@ it.each([undefined, []] as Array<string[] | undefined>)(
     );
   },
 );
+
+it.each([
+  { agentId: "cron-implied", allow: ["group:openclaw", "canvas"], unknown: "canvas" },
+  {
+    agentId: "cron-literal",
+    allow: ["group:openclaw", "canvas", "show_widget"],
+    unknown: "canvas, show_widget",
+  },
+])("names $unknown as unavailable in a cron run that allows $allow", (testCase) => {
+  const { agentId, allow, unknown } = testCase;
+  const tools = createOpenClawCodingTools({
+    agentId,
+    sessionKey: `agent:${agentId}:cron:job:run:1`,
+    config: { agents: { entries: { [agentId]: { tools: { allow } } } } },
+    toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+  });
+  expect(widget(tools)).toBeUndefined();
+  expect(
+    logWarn.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.includes(`agents.${agentId}.tools.allow`)),
+  ).toEqual([expect.stringContaining(`entries (${unknown})`)]);
+});

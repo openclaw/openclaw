@@ -26,7 +26,6 @@ function appleMessageDateLowerBoundMs(sentAfterMs: number | undefined): number |
   if (typeof sentAfterMs !== "number" || !Number.isFinite(sentAfterMs)) {
     return null;
   }
-  // Messages dates use nanoseconds since 2001; retain five seconds of bridge write skew.
   return Math.max(0, Math.floor((sentAfterMs - 978_307_200_000 - 5_000) * 1_000_000));
 }
 

@@ -13,7 +13,6 @@ import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
 export type RecoveryLease = NonNullable<ReturnType<typeof readOpenClawStateLease>>;
 
-/** Recovery inspects a private snapshot without borrowing the unverified owner's authority. */
 export async function inspectGatewayRecoveryLease(
   databasePath: string,
 ): Promise<RecoveryLease | null> {
@@ -57,7 +56,6 @@ export function assertGatewayRecoveryLeaseNotLive(lease: RecoveryLease | null): 
   }
 }
 
-/** CLI-only repair: physical custody and the exact reviewed row guard this deletion. */
 export function removeGatewayRecoveryLease(
   databasePath: string,
   expected: RecoveryLease | null,

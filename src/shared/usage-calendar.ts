@@ -5,7 +5,6 @@ export function includesUsageDay(date: string, days?: UsageCivilDays): boolean {
   return !days || (date >= days.from && date <= days.through);
 }
 
-/** Maps UTC timestamps to the requested report calendar; one instance caches each lookup. */
 export function createUsageCalendar(bucket: UsageDailyBucket) {
   const formatter =
     bucket.mode === "time-zone"

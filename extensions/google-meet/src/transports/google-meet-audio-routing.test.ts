@@ -161,7 +161,11 @@ it.each([
   }
 });
 
-it.each([true, false])("requires current Meet capture ownership (%s)", async (owns) => {
+it.each([
+  [true, "https://meet.google.com/abc-defg-hij"],
+  [true, "https://meet.google.com/meet/abc-defg-hij?hl=en"],
+  [false, "https://meet.google.com/abc-defg-hij"],
+])("requires current Meet capture ownership (%s, %s)", async (owns, href) => {
   const url = "https://meet.google.com/abc-defg-hij";
   const source = GOOGLE_MEET_PLATFORM_ADAPTER.browser.buildAudioCaptureScript?.({
     action: "start",
@@ -171,7 +175,7 @@ it.each([true, false])("requires current Meet capture ownership (%s)", async (ow
   });
   const result = runInNewContext(`(${source})()`, {
     URL,
-    location: { href: url },
+    location: { href },
     window: {
       __openclawMeetAudioSession: owns ? "session-1" : "session-2",
       __openclawMeetPlayback: { early: true },
@@ -272,5 +276,29 @@ it.each([false, true])(
         : `1 Meet media element(s) rejected the speaker route: ${rejection}`,
     );
     expect(ready(health)).toBe(!audioRejects);
+  },
+);
+
+it.each([
+  [speakerMenu, true],
+  ['<button aria-haspopup="menu" aria-label="Speaker: Built-in Speakers"></button>', false],
+] as const)(
+  "ignores silent video-only Meet media when verifying the speaker (%s)",
+  async (speaker, routed) => {
+    const setSinkId = vi.fn(async () => {
+      throw new Error("AbortError: The operation could not be performed");
+    });
+    const { health } = await inspectAudioPage(nativeMicrophone + speaker, {
+      setup(document) {
+        const video = document.createElement("video");
+        Object.defineProperty(video, "srcObject", { value: { getAudioTracks: () => [] } });
+        video.setSinkId = setSinkId;
+        document.body.append(video);
+      },
+    });
+    expect(health.audioOutputRouted).toBe(routed);
+    expect(ready(health)).toBe(routed);
+    expect(health.audioOutputRouteError).toBeUndefined();
+    expect(setSinkId).not.toHaveBeenCalled();
   },
 );

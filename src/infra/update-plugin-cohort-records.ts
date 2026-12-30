@@ -57,7 +57,6 @@ function readInstallRecords(raw: string | undefined): Record<string, PluginInsta
   return records;
 }
 
-/** Doctor generation receipts can include outside writes; the backup must not erase those plugins. */
 export function assertPluginCohortDatabaseRestoreRecords(
   publications: PluginCohortRecovery["publications"],
   baselineRaw: string | undefined,
@@ -85,7 +84,6 @@ export function assertPluginCohortDatabaseRestoreRecords(
   }
 }
 
-/** Repeated publications retain one original preimage and reject discontinuities. */
 export function foldPluginCohortMigrationPublications(
   publications: readonly PluginCohortMigrationPublication[],
 ): ReadonlyMap<string, PluginCohortMigrationPublication["rows"][number]> {
@@ -126,7 +124,6 @@ function readMigrationRows(rows: readonly PluginCohortDatabaseMigrationRow[]) {
   );
 }
 
-/** Compare before physical replacement: compensation cannot observe a decision the backup erased. */
 export function assertPluginCohortDatabaseRestoreMigrations(
   publications: PluginCohortRecovery["publications"],
   baselineRows: readonly PluginCohortDatabaseMigrationRow[],

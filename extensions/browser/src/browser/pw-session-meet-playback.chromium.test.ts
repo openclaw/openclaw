@@ -52,8 +52,6 @@ async function readPeak(page: Page): Promise<number> {
   return peak;
 }
 
-// Real rendering is required: an AudioNode mock cannot prove that a zero-input
-// worklet reaches PCM or that switching the native sink keeps it running.
 describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
   "Meet WebAudio playback capture in Chromium",
   () => {

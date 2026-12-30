@@ -13,7 +13,6 @@ export const TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE = 2;
 const IMAGE_CHAR_ESTIMATE = 8_000;
 export const TOOL_IMAGE_CHARS = IMAGE_CHAR_ESTIMATE * TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE;
 
-/** The context guard's notice for images it drops from a tool result to fit the context. */
 export function formatImageOmissionNotice(imageCount: number, retainedImages: number): string {
   const omittedImages = imageCount - retainedImages;
   return (
@@ -132,7 +131,6 @@ export function estimateMessageChars(msg: AgentMessage, contentOverride?: unknow
   }
 
   if (isToolResultMessage(msg)) {
-    // `details` is stripped before provider conversion; estimate only visible content.
     const content = contentOverride ?? getToolResultContent(msg);
     return estimateContentBlockChars(content, true);
   }

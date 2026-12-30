@@ -42,8 +42,6 @@ export async function createBrowserMeetingRealtimeAudioTransport(params: {
   let fatalHandler: (() => void) | undefined;
   let stopPromise: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // Pulls and cleanup outlive the request that joined the meeting; only "start" runs
-  // under the joining request's authority.
   const runInBackground = captureCurrentPluginBackgroundRunner();
   const callCapture = (action: MeetingBrowserAudioCaptureRequest["action"]) =>
     runMeetingBrowserAct({
@@ -128,7 +126,6 @@ export async function createBrowserMeetingRealtimeAudioTransport(params: {
         throw new Error("audio input transport already started");
       }
       inputStarted = true;
-      // The native bus contains assistant injection. Keep it solely for waveform verification.
       params.nativeTransport.startInput(() => {});
       const pull = async () => {
         if (stopped) {

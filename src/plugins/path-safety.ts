@@ -1,4 +1,3 @@
-/** Plugin-local re-export of shared path safety helpers for plugin install/runtime code. */
 import fs from "node:fs";
 import path from "node:path";
 import { isPathInside as isPathInsideLexical } from "@openclaw/fs-safe/path";
@@ -21,8 +20,6 @@ function canProbeWindowsPhysicalAlias(rootPath: string, targetPath: string): boo
     return isPathInsideLexical(driveRoot, targetPath);
   }
   const normalizedRoot = normalizeWindowsPathPreservingCase(rootPath);
-  // Lexical compatibility permits share-level alias searches, but must not
-  // widen an ambiguous namespace into authority over another host or device.
   const probeRoot =
     isPathInsideLexical(rootPath, normalizedRoot) && isPathInsideLexical(normalizedRoot, rootPath)
       ? path.win32.parse(normalizedRoot).root || normalizedRoot
@@ -30,7 +27,6 @@ function canProbeWindowsPhysicalAlias(rootPath: string, targetPath: string): boo
   return isPathInsideLexical(probeRoot, targetPath);
 }
 
-/** Resolves matching physical spellings when Windows presents one tree through different aliases. */
 function resolvePhysicalPathInsideRootSync(
   rootPath: string,
   targetPath: string,
@@ -49,14 +45,10 @@ function resolvePhysicalPathInsideRootSync(
     if (!root.isDirectory() || root.ino === 0n) {
       return undefined;
     }
-    // Walk the observed target spelling to prove identity, then rebuild the
-    // target beneath the root spelling that the descriptor boundary admits.
     let current = path.resolve(targetPath);
     while (true) {
       const candidate = fs.statSync(current, { bigint: true });
       if (candidate.dev === root.dev && candidate.ino === root.ino) {
-        // Resolve ancestor junctions too; ordinary realpath preserves 8.3 names.
-        // The descriptor boundary revalidates this spelling against rootIdentity.
         const physicalRoot = fs.realpathSync(current);
         return {
           rootPath: physicalRoot,
@@ -82,7 +74,6 @@ export function isPathInside(rootPath: string, targetPath: string): boolean {
   );
 }
 
-/** Returns a target's relative path after proving a Windows alias names the same root. */
 export function relativePluginPathInsideRootSync(
   rootPath: string,
   targetPath: string,
@@ -131,7 +122,6 @@ function createIdentityBoundRootFileFs(
   };
 }
 
-/** Opens a plugin artifact after reconciling Windows root aliases. */
 export function openPluginRootFileSync(params: {
   rootPath: string;
   rootRealPath?: string;

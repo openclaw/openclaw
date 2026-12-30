@@ -59,7 +59,6 @@ test("deleting a conversation does not disable its linked command automation", a
     expect((await loadSessionEntryAsync(key)).entry).toBeUndefined();
     expect(cron.getJob(job.id)?.enabled).toBe(true);
 
-    // Real deletion, storage and occurrence admission; only the host command is synthetic.
     await cron.run(job.id, "force");
     expect(command).toHaveBeenCalledOnce();
     expect(cron.getJob(job.id)).toMatchObject({ enabled: true, state: { lastRunStatus: "ok" } });

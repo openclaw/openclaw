@@ -5,7 +5,6 @@ import type {
 } from "./session-accessor.sqlite-lifecycle-types.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 
-/** Worker-local reset notifications become eligible only with the owning commit receipt. */
 export function publishSessionLifecycleWorkerEffects(
   plan: SqliteSessionReclamationPlan,
   result: SqliteSessionReclamationResult,

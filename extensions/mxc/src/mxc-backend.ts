@@ -8,7 +8,6 @@ import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
 import {
   resolvePreferredOpenClawTmpDir,
   type SandboxBackendHandle,
-  type SandboxBackendExecSpec,
   type SandboxBackendCommandParams,
   type SandboxBackendCommandResult,
   type SandboxBackendManager,
@@ -30,7 +29,11 @@ import {
   type LoadedSandboxBaselinePolicy,
   type SandboxConfiguredPathEntry,
 } from "./sandbox-policy-loader.js";
-import { createWindowsCommandBridge, buildCommandLine } from "./windows-command.js";
+import {
+  buildCommandLine,
+  buildNativeCommandLine,
+  createWindowsCommandBridge,
+} from "./windows-command.js";
 import { buildLauncherEnv, normalizeWindowsProcessEnvRecord } from "./windows-env.js";
 
 const MXC_SCHEMA_VERSION = "0.7.0-alpha";
@@ -108,8 +111,7 @@ function buildMxcContainerConfig(params: {
   baseline: LoadedSandboxBaselinePolicy;
   baselineContext: BaselineApplicationContext;
   containerId: string;
-  command: string;
-  args?: readonly string[];
+  commandLine: string;
   sandboxTempDir: string;
   workdir: string;
   workspace: MxcWorkspaceContext;
@@ -144,8 +146,6 @@ function buildMxcContainerConfig(params: {
   );
 
   const readwritePaths = resolveExistingFilesystemPaths(readwritePathSpecs, "readwrite");
-  // ProcessContainer writable-parent grants override nested read-only grants.
-  // Fail closed instead of claiming protected skill overlays are enforceable.
   assertNoMxcReadwriteReadonlyOverlap({
     readwritePaths,
     readonlyPaths: protectedSkillPolicyPaths,
@@ -169,12 +169,9 @@ function buildMxcContainerConfig(params: {
     version: MXC_SCHEMA_VERSION,
     containerId: params.containerId,
     containment: params.config.containment,
-    // The raw config goes straight to wxc-exec, which only understands the wire
-    // `lifecycle.preservePolicy`; the SDK's `filesystem.clearPolicyOnExit` alias is
-    // mapped only by `createConfigFromPolicy`.
     lifecycle: { destroyOnExit: true, preservePolicy: false },
     process: {
-      commandLine: buildCommandLine(params.command, params.args ?? []),
+      commandLine: params.commandLine,
       cwd: params.workdir,
       env: processEnv,
       timeout:
@@ -341,8 +338,6 @@ type MxcExecFinalizeToken = {
   sandboxTempDir?: string;
 };
 
-// MXC uses containerId as the 64-character-limited AppContainer profile name.
-// Keep runtimeId stable for bookkeeping; mint a per-call ID to avoid collisions.
 const CONTAINER_ID_MAX_LEN = 64;
 function uniqueContainerId(runtimeId: string): string {
   const suffix = randomBytes(4).toString("hex");
@@ -457,7 +452,7 @@ export function createMxcSandboxBackendHandle(params: {
     },
     capabilities: {},
 
-    async buildExecSpec({ command, workdir, env, usePty }): Promise<SandboxBackendExecSpec> {
+    async buildExecSpec({ command, argv, workdir, env, usePty, stdin }) {
       const effectiveWorkdir = resolveWorkdirInsideWorkspace(
         params.workdir,
         workdir ?? params.workdir,
@@ -472,20 +467,13 @@ export function createMxcSandboxBackendHandle(params: {
           baseline,
           baselineContext,
           containerId: uniqueContainerId(params.runtimeId),
-          command,
+          commandLine: argv ? buildNativeCommandLine(argv) : buildCommandLine(command, []),
           sandboxTempDir,
           workdir: runtimeWorkdir,
           workspace,
           env,
         });
 
-        // Spawn via a plugin-side Node launcher that calls
-        // `@microsoft/mxc-sdk`'s `spawnSandboxFromConfig` directly. The SDK
-        // owns the PTY allocation, so the launcher process appears as a plain
-        // child to the host runtime. AppContainer on Windows needs ConPTY for
-        // stdio inheritance; routing through the launcher keeps that detail
-        // inside the plugin instead of forcing the host to promote argv into
-        // a shell-quoted PTY command line.
         const payloadFile = createMxcLauncherPayload(
           params.config,
           payload,
@@ -500,10 +488,9 @@ export function createMxcSandboxBackendHandle(params: {
             "--payload-file",
             payloadFile.payloadFile,
           ],
-          // The SDK may resolve host executables relative to the launcher cwd.
           cwd: path.dirname(process.execPath),
           env: buildLauncherEnv(),
-          stdinMode: usePty ? "pipe-open" : "pipe-closed",
+          stdinMode: usePty || stdin ? "pipe-open" : "pipe-closed",
           finalizeToken: payloadFile satisfies MxcExecFinalizeToken,
         };
       } catch (err) {
@@ -521,7 +508,6 @@ export function createMxcSandboxBackendHandle(params: {
     async runShellCommand(
       cmdParams: SandboxBackendCommandParams,
     ): Promise<SandboxBackendCommandResult> {
-      // Shell commands use a restrictive policy (no network, 30s timeout)
       const restrictiveConfig: MxcConfig = {
         ...params.config,
         network: "none",
@@ -549,8 +535,7 @@ export function createMxcSandboxBackendHandle(params: {
           baseline,
           baselineContext,
           containerId: uniqueContainerId(params.runtimeId),
-          command: commandBridge.command,
-          args: cmdParams.args,
+          commandLine: buildCommandLine(commandBridge.command, cmdParams.args ?? []),
           sandboxTempDir,
           workdir: runtimeWorkdir,
           workspace,
@@ -611,7 +596,6 @@ export function createMxcSandboxBackendHandle(params: {
   };
 }
 
-/** Manager for `openclaw sandbox list` and `openclaw sandbox remove`. */
 export const mxcSandboxBackendManager: SandboxBackendManager = {
   async describeRuntime() {
     return {
@@ -620,7 +604,5 @@ export const mxcSandboxBackendManager: SandboxBackendManager = {
       configLabelMatch: true,
     };
   },
-  async removeRuntime() {
-    // MXC containers are ephemeral and destroyed on exit automatically.
-  },
+  async removeRuntime() {},
 };

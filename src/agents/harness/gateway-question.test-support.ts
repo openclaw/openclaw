@@ -17,7 +17,6 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../../test-utils/gateway-scheduler-clock.js";
-// Collect the real transport before test deadlines; production still imports it lazily.
 export { callGatewayTool } from "../tools/gateway.js";
 
 type Held = { entered: Deferred; release: Deferred<boolean> };
@@ -33,8 +32,6 @@ function hold(holds: Holds, key: keyof Holds) {
 }
 type HoldControl = ReturnType<typeof hold>;
 
-// Only the peer is synthetic: question claims use the production tool, one-shot
-// call, client, and WebSocket send, with real QuestionManager terminal state.
 export async function withQuestionGateway(
   run: (fixture: {
     manager: QuestionManager;
@@ -151,7 +148,6 @@ export async function withQuestionGateway(
             } else if (frame.method === "question.list") {
               respond({ questions: manager.list() });
             } else if (frame.method === "node.list") {
-              // A session's loopback lists its whole tool set, including node and computer tools.
               respond({ nodes: [] });
             } else if (frame.method === "computer.status") {
               respond({ configured: false, available: false });

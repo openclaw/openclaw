@@ -45,7 +45,6 @@ export function resolveSubagentEntryForToken(
     const entry = entries[0];
     return entry ? { entry } : undefined;
   };
-  // Both IDs are command aliases for the visible worker after it resumes.
   const matchRun = (allowPrefix: boolean) =>
     match(
       latest.filter((run) => {

@@ -305,7 +305,6 @@ describe("Agents API output attachment publication", () => {
     const detectMime = mediaMime.detectMime;
     vi.spyOn(mediaMime, "detectMime").mockImplementation(async (params) => {
       const mime = await detectMime(params);
-      // Revoke inside saveMediaBuffer's awaited MIME preparation, before its final write.
       if (params.filePath === "result.pdf") {
         reachedSave = true;
         revoke();

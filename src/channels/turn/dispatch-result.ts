@@ -14,7 +14,6 @@ export type ChannelTurnDispatchResultLike =
   | null
   | undefined;
 
-/** Extra delivery signals observed outside the normal dispatch count payload. */
 export type ChannelTurnVisibleDeliverySignals = {
   observedReplyDelivery?: boolean;
   fallbackDelivered?: boolean;

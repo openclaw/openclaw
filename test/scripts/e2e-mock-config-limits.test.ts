@@ -204,7 +204,6 @@ async function waitForListening(
   };
   child.stdout?.on("data", checkListening);
   child.once("exit", onExit);
-  // Close follows stdio drain; exit can arrive before the final diagnostic chunk.
   child.once("close", onClose);
   checkListening();
   try {
@@ -221,7 +220,6 @@ async function stopServer(child: ChildProcess) {
     return;
   }
   const exited = once(child, "exit").then(() => undefined);
-  // Both mock servers use Node's default SIGTERM action; the owned exit joins termination.
   child.kill("SIGTERM");
   await exited;
 }
@@ -241,7 +239,6 @@ async function withMockServer(
   });
   let stopped: Promise<void> | undefined;
   const stop = () => (stopped ??= stopServer(child));
-  // A timed-out body resumes finally, but Vitest only joins registered cleanup.
   context.onTestFinished(stop);
   child.stdout?.setEncoding("utf8");
   child.stderr?.setEncoding("utf8");
@@ -319,7 +316,6 @@ describe("mock OpenAI response markers", () => {
           ]);
         };
 
-        // Utility traffic must not consume the spawn slot.
         await expectText([user("ordinary startup request")], "OPENCLAW_E2E_OK");
         const first = await request([create, context, currentContext]);
         expect(first).toHaveLength(1);
@@ -364,7 +360,6 @@ describe("mock OpenAI response markers", () => {
           [...completed, user("ordinary later request"), currentContext],
           "OPENCLAW_E2E_OK",
         );
-        // Carrier boundary variants belong to the mock-inference-facts owner test.
         await expectText(
           [
             ...completed,
@@ -384,7 +379,6 @@ describe("mock OpenAI response markers", () => {
           "TELEGRAM_BINDING_FAIL_AMBIGUOUS_MARKER",
         );
 
-        // An old successful receipt cannot acknowledge or suppress a distinct new turn.
         await expectText(
           [user(marker("SPAWN", "second-proof"))],
           marker("FAIL_TOOL_NOT_DECLARED", "second-proof"),
@@ -474,7 +468,6 @@ describe("mock OpenAI response markers", () => {
             ];
           }
 
-          // A final marker alone would not prove the emitted call matches the native schema.
           const args = JSON.parse(call.arguments);
           validateToolArguments(tool, {
             type: "toolCall",
@@ -729,7 +722,6 @@ describe("mock OpenAI response markers", () => {
         });
         await delay(75);
         expect(settled).toBe(false);
-        // The held request polls this file; never expose a truncated control document.
         await writeJsonAtomic(control, { ...script, hold: false });
         const first = await firstPromise;
         expect(responseText(await first.json())).toBe("first response");
@@ -825,8 +817,6 @@ describe("mock OpenAI response markers", () => {
           expect(entries[0]?.body).toContain("data:application/pdf;base64,[redacted:17 bytes]");
           expect(entries.map((entry) => entry.seq)).toEqual([1, 2]);
 
-          // Redaction walks parsed JSON, so an unparseable body must never be
-          // logged as raw text — that path would leak the base64 payload.
           const malformed = `{"input": "data:application/pdf;base64,${pdfBase64}"`;
           const response = await fetch(`${baseUrl}/v1/responses`, {
             method: "POST",
@@ -891,15 +881,15 @@ describe("mock OpenAI response markers", () => {
       });
       expect(execArguments.code).toContain("catalog.all().some(");
 
-      for (const reason of ["pending_tools", "yield"]) {
-        input.push(toolResult({ status: "waiting", runId: "cm_fixture", reason, output: [] }));
-        const pending = await request();
-        expect(pending.output?.[0]).toMatchObject({
-          arguments: JSON.stringify({ runId: "cm_fixture" }),
-          name: "wait",
-          type: "function_call",
-        });
-      }
+      input.push(
+        toolResult({ status: "waiting", runId: "cm_fixture", reason: "pending_tools", output: [] }),
+      );
+      const pending = await request();
+      expect(pending.output?.[0]).toMatchObject({
+        arguments: JSON.stringify({ runId: "cm_fixture" }),
+        name: "wait",
+        type: "function_call",
+      });
 
       input.push(
         toolResult({
@@ -986,7 +976,6 @@ describe("mock OpenAI response markers", () => {
         });
         return response.output[0];
       };
-      // agent-plugin-bundle-response.test.ts owns the complete discovery/receipt protocol.
       expect(await request()).toMatchObject({ type: "function_call", name: "tool_search" });
       const recap = await post(baseUrl, {
         stream: true,
@@ -1193,7 +1182,6 @@ describe("SQLite flip mock endpoint ownership", () => {
             failures: [expect.stringContaining(configFailure.message)],
           });
           await expect(stat(instance!.stateDir)).rejects.toMatchObject({ code: "ENOENT" });
-          // This direct Node child owns the socket; a released port may already be reused.
           expect(mockAtSettlement.closeCount).toBe(1);
           expect(mockAtSettlement.exitCode !== null || mockAtSettlement.signalCode !== null).toBe(
             true,

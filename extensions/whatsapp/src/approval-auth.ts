@@ -1,6 +1,7 @@
 import { createChannelApprovalAuth } from "openclaw/plugin-sdk/approval-auth-runtime";
 import type { ChannelApprovalCapability } from "openclaw/plugin-sdk/channel-contract";
 import { resolveWhatsAppAccount } from "./accounts.js";
+import { resolveWhatsAppInboundPolicy, resolveWhatsAppIngressAccess } from "./inbound-policy.js";
 import { isWhatsAppGroupJid, normalizeWhatsAppTarget } from "./normalize-target.js";
 
 function normalizeWhatsAppApproverId(value: string | number): string | undefined {
@@ -58,8 +59,6 @@ export const whatsappApprovalAuth = {
     if (!approver.authorized || !conversationId || !isWhatsAppGroupJid(conversationId)) {
       return approver;
     }
-    const { resolveWhatsAppInboundPolicy, resolveWhatsAppIngressAccess } =
-      await import("./inbound-policy.js");
     const access = await resolveWhatsAppIngressAccess({
       cfg: input.cfg,
       policy: resolveWhatsAppInboundPolicy(input),

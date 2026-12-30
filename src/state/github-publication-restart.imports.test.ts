@@ -21,7 +21,6 @@ import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-conte
 import { openExistingSqliteWorkerBackend } from "./openclaw-state.worker.js";
 
 const loaded = vi.hoisted(() => ({ publication: false, source: false }));
-// Pass through real operations while observing the cold backend's module boundary.
 vi.mock("./github-publication.worker.js", async (importOriginal) => {
   loaded.publication = true;
   return importOriginal();

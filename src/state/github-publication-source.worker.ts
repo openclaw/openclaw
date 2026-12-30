@@ -24,7 +24,6 @@ import {
 
 const reservations = new WeakMap<EngineConnection, () => void>();
 
-/** The command's durable predicates have been checked while every source is reserved. */
 export function assertGitHubPublicationWorkerSourceCurrent(db: EngineConnection): void {
   const assertCurrent = reservations.get(db);
   if (!assertCurrent) {
@@ -33,7 +32,6 @@ export function assertGitHubPublicationWorkerSourceCurrent(db: EngineConnection)
   assertCurrent();
 }
 
-/** Source handles belong to one command and close only after its reservations settle. */
 export function createGitHubPublicationSourceWorker() {
   let anchor: DatabaseSync | undefined;
   let source: EngineConnection | undefined;
@@ -137,7 +135,6 @@ export function createGitHubPublicationSourceWorker() {
   };
 }
 
-/** Policy callbacks run before the destination transaction because they may write SQLite. */
 export function withGitHubPublicationSourceTransaction<T>(
   database: OpenClawStateDatabase,
   source: GitHubPublicationSourcePredicate,

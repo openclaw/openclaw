@@ -1,5 +1,3 @@
-// Edit tool tests cover exact-match diagnostics, post-write recovery, newline
-// preservation, and custom operations.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -79,6 +77,30 @@ describe("edit tool", () => {
       [{ oldText: "price: 5", newText: "price: 7" }],
       "\uFEFFheading\nprice: 7\n",
     );
+  });
+
+  const notFound = /Could not find the exact text/;
+  it.each([
+    ["port = 8080\n", "port = 80 ", "port = 443", notFound],
+    ["server:\n  port = 8080\n", "server:\n  port = 80 ", "port = 443", notFound],
+    ["“foo” \n“foo” bar\n", '"foo" ', '"bar" ', /Found 2 occurrences/],
+    ["a\u00a0b\n", " ", "X", /trimmed-whitespace boundary/],
+  ])("rejects unsafe fuzzy edits in %j", async (original, oldText, newText, error) => {
+    const filePath = await createTempFile(original);
+    await expect(executeEdit(tool, filePath, [{ oldText, newText }])).rejects.toThrow(error);
+    expect(await fs.readFile(filePath)).toEqual(Buffer.from(original));
+  });
+
+  it.each([
+    ["label = “hello” world\n", 'label = "hello" ', 'label = "hi" ', 'label = "hi" world\n'],
+    ["alt_port = 8080\nport = 80\n", "port = 80 ", "port = 443", "alt_port = 8080\nport = 443\n"],
+    ["“Hello” \n“Hello”!\n", '"Hello" ', '"Hi" ', '"Hi" \n“Hello”!\n'],
+    ["foo\u00a0\nfoobar\n", "foo ", "bar", "bar\nfoobar\n"],
+    ["“Hello”   \n“Hello”!\n", '"Hello" ', '"Hi" ', '"Hi"   \n“Hello”!\n'],
+    ["“Hello” ", '"Hello" ', '"Hi" ', '"Hi" '],
+    ["foo\t\n", "foo ", "bar", "bar\t\n"],
+  ])("respects fuzzy whitespace in %j", async (original, oldText, newText, expected) => {
+    await expectEdit(original, [{ oldText, newText }], expected);
   });
 
   it("writes and reports only the requested fuzzy Unicode replacement", async () => {
@@ -175,8 +197,6 @@ describe("edit tool", () => {
   });
 
   it("recovers success after a post-write throw when the edit already applied", async () => {
-    // Some backends throw after flushing content; a readback match is the
-    // contract that lets the tool report success without duplicating edits.
     const filePath = await createTempFile('const value = "foo";\r\n');
     const operations = createEditOperations(async (absolutePath, content) => {
       await fs.writeFile(absolutePath, content, "utf-8");
@@ -369,8 +389,8 @@ describe("edit tool", () => {
     const filePath = await createTempFile("alpha beta gamma\n");
 
     const result = await executeEdit(tool, filePath, [
-      { oldText: "alpha", newText: "alpha" }, // no-op
-      { oldText: "gamma", newText: "GAMMA" }, // real change
+      { oldText: "alpha", newText: "alpha" },
+      { oldText: "gamma", newText: "GAMMA" },
     ]);
 
     const tcText = expectDefined(result.content[0], "result.content[0] test invariant");

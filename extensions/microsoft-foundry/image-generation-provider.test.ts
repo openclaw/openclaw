@@ -187,7 +187,6 @@ describe("microsoft foundry image generation provider", () => {
   });
 
   it("rejects oversized MAI image JSON responses", async () => {
-    // One image result: the bound is the 64 MiB download ceiling as base64.
     http.postJsonRequest.mockResolvedValue(imageResponse("x".repeat(90 * 1024 * 1024)));
 
     await expect(generateImage()).rejects.toThrow(

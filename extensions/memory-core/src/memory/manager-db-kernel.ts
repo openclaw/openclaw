@@ -10,9 +10,15 @@ import {
   rebuildMemoryChunkFts,
   stageMemoryIndexSchemaExtension,
 } from "openclaw/plugin-sdk/memory-core-host-engine-schema";
-import { runSqliteImmediateTransactionSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { decodeMemoryEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import {
+  getNodeSqliteKysely,
+  iterateSqliteQuerySync,
+  runSqliteImmediateTransactionSync,
+} from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { advanceMemoryIndexRevision } from "../memory-index-revision.worker.js";
 import type { MemoryPublicationSchema } from "./manager-publication-task.js";
+import { admitMemoryVectorIndex } from "./manager-search-knn.js";
 import { markMemoryVectorIndexClean } from "./manager-vector-rebuild-state.js";
 
 const MEMORY_REINDEX_SCHEMA = "memory_reindex";
@@ -35,14 +41,9 @@ export class MemoryIndexRevisionConflictError extends Error {
 function replaceMemoryVectorTable(db: DatabaseSync, createSql: string | null): void {
   const tableName = "memory_index_chunks_vec";
   if (!createSql) {
-    // A vector-disabled connection may not have sqlite-vec loaded and cannot
-    // drop an old virtual table. Missing vector metadata forces a strict
-    // rebuild before that table can be queried again.
     try {
       db.exec(`DROP TABLE IF EXISTS main.${tableName}`);
-    } catch {
-      // Without sqlite-vec, retaining the unused virtual table is intentional.
-    }
+    } catch {}
     return;
   }
   db.exec(`DROP TABLE IF EXISTS main.${tableName}`);
@@ -53,7 +54,28 @@ function replaceMemoryVectorTable(db: DatabaseSync, createSql: string | null): v
   );
 }
 
-/** The native publication owner receives prepared connection and source facts. */
+function restoreSessionVectors(db: DatabaseSync) {
+  const { capability, index } = admitMemoryVectorIndex(db);
+  const chunks = getNodeSqliteKysely<{
+    memory_index_chunks: { id: string; source: string; embedding: Uint8Array };
+  }>(db)
+    .selectFrom("memory_index_chunks")
+    .select(["id", "embedding"])
+    .where("source", "=", "sessions");
+  const batch: { id: string; embedding: number[] }[] = [];
+  for (const row of iterateSqliteQuerySync(db, chunks)) {
+    const embedding = decodeMemoryEmbedding(row.embedding);
+    if (embedding.length) {
+      batch.push({ id: row.id, embedding });
+    }
+    if (batch.length === 128) {
+      capability.write(index, batch);
+      batch.length = 0;
+    }
+  }
+  capability.write(index, batch);
+}
+
 type MemoryDatabasePublication = {
   targetDb: DatabaseSync;
   sourcePath: string;
@@ -63,11 +85,10 @@ type MemoryDatabasePublication = {
   onBegin?: () => void;
   withCommit?: (commit: () => void) => void;
   vectorIndexComplete?: boolean;
+  preserveSessions?: boolean;
 };
 
-/** The admitted connection owns ATTACH, atomic replacement, COMMIT and DETACH. */
 export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): void {
-  // Admission precedes ATTACH; no shadow attachment or transaction crosses an await.
   params.targetDb.prepare(`ATTACH DATABASE ? AS ${MEMORY_REINDEX_SCHEMA}`).run(params.sourcePath);
   try {
     runSqliteImmediateTransactionSync(
@@ -88,8 +109,6 @@ export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): 
         stageMemoryIndexSchemaExtension(params.targetDb, {
           ftsAvailable: Boolean(params.sourceSchema.fts && params.sourceSchema.paths),
         });
-        // Bulk source replacement must not fire one FTS5 scan per old row.
-        // Restore the schema-owned triggers only after the derived table is replaced.
         dropMemoryPathFtsTriggers(params.targetDb);
         dropMemoryChunkFtsTriggers(params.targetDb);
         params.targetDb
@@ -102,11 +121,15 @@ export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): 
           )
           .run(params.metaKey);
 
+        const keep = params.preserveSessions;
+        const filter = keep ? " WHERE source = 'memory'" : "";
+        params.targetDb.exec(
+          `DELETE FROM main.memory_index_chunks${filter}; DELETE FROM main.memory_index_sources${filter};`,
+        );
         params.targetDb.exec(
           Object.entries({
-            memory_index_sources: "id, path, source, hash, mtime, size",
-            memory_index_chunks:
-              "chunk_rowid, id, path, source, start_line, end_line, hash, model, text, embedding, updated_at",
+            memory_index_sources: `${keep ? "" : "id, "}path, source, hash, mtime, size`,
+            memory_index_chunks: `${keep ? "" : "chunk_rowid, "}id, path, source, start_line, end_line, hash, model, text, embedding, updated_at`,
             [MEMORY_INDEX_CHUNK_RECALL_METADATA_TABLE]:
               "chunk_id, importance, triggers, project_key",
             memory_index_chunk_provenance:
@@ -114,7 +137,6 @@ export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): 
           })
             .map(
               ([table, columns]) =>
-                `DELETE FROM main.${table};\n` +
                 `INSERT INTO main.${table} (${columns})\n` +
                 `SELECT ${columns} FROM ${MEMORY_REINDEX_SCHEMA}.${table};`,
             )
@@ -131,7 +153,6 @@ export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): 
             rebuildMemoryChunkFts(params.targetDb, table, { fresh: true });
             ensureMemoryChunkFtsTriggers(params.targetDb);
           } else {
-            // Rebuild from the copied stable source ids while row triggers are suspended.
             params.targetDb.exec(
               `INSERT INTO main.${MEMORY_INDEX_PATHS_FTS_TABLE} (rowid, path, source) ` +
                 `SELECT id, path, source FROM main.memory_index_sources`,
@@ -142,6 +163,9 @@ export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): 
           ensureMemoryPathFtsTriggers(params.targetDb);
         }
         replaceMemoryVectorTable(params.targetDb, params.sourceSchema.vector);
+        if (keep && params.sourceSchema.vector) {
+          restoreSessionVectors(params.targetDb);
+        }
         if (params.vectorIndexComplete) {
           markMemoryVectorIndexClean(params.targetDb);
         }

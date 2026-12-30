@@ -166,7 +166,6 @@ function readConversationSource(
   };
 }
 
-/** Doctor/runtime v1 decoder key for shipped conversation bindings that stored a file locator. */
 export function legacyCodexConversationBindingId(sessionFile: string): string {
   return `legacy-${createHash("sha256").update(sessionFile).digest("base64url")}`;
 }

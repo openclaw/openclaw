@@ -26,7 +26,6 @@ suite.define(() => {
         } satisfies GatewaySessionRow;
         const now = Date.now();
         const children = Array.from({ length: 4_115 }, (_, i) => {
-          // The sixteen working agents are older than every finished one.
           const running = i >= 4_099;
           return {
             key: `agent:main:subagent:review-${i}`,

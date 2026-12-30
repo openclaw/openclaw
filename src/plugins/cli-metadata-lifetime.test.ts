@@ -266,7 +266,6 @@ module.exports = { id: "unrelated-help", register(api) {
       expect(fs.existsSync(unrelatedLoaded)).toBe(false);
     }
 
-    // Metadata registration closed its preparation; expansion must acquire full entries afresh.
     await helpProgram.parseAsync(["nodes", "widget", "run"], { from: "user" });
     expect(fs.readFileSync(action, "utf8")).toBe("executed");
     expect(fs.readFileSync(loaded, "utf8")).toBe("full");
@@ -480,7 +479,6 @@ it.each([false, true])("reuses discovery through registration (legacy=%s)", asyn
   writeJson(env.OPENCLAW_CONFIG_PATH, cfg);
   setRuntimeConfigSnapshot(cfg, cfg);
   const session = createPluginCliLoadSession();
-  // This invocation already validated the manifest before removing it below.
   const options = { primary: "prepared", skipPluginValidation: true, session };
   const params = { cfg, env, primaryCommand: "prepared", session };
   const descriptors = await loadPluginCliDescriptors(params);
@@ -568,7 +566,6 @@ it.each(["enabled", "disabled", "invalid"] as const)(
     });
     const manifestRegistry = loadPluginManifestRegistryCore({ config, env });
     expect(manifestRegistry.plugins.map((entry) => entry.id)).toEqual([plugin.id]);
-    // The caller owns this graph; subsequent discovery cannot recover the removed manifest.
     fs.unlinkSync(path.join(plugin.dir, "openclaw.plugin.json"));
     const registry = await loadOpenClawPluginCliRegistry({
       config,

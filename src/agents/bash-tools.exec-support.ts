@@ -2,10 +2,12 @@ import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
 import { listActiveProcessSessionReferences } from "./bash-process-references.js";
+import { renderExecOutputTrim } from "./bash-tools.exec-output-trim.js";
 import {
   buildBackgroundExecFollowUp,
   type ExecDroppedOutputFacts,
   type ExecProcessOutcome,
+  EXEC_EARLIER_OUTPUT_OMITTED,
   renderExecDroppedOutputNote,
   renderExecOutputText,
 } from "./bash-tools.exec-output.js";
@@ -13,6 +15,7 @@ import type { ExecToolApprovalReview, ExecToolDetails } from "./bash-tools.exec-
 import type { ExecProcessHandle } from "./bash-tools.exec-runtime.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import { textResult } from "./tools/tool-results.js";
 
 export function attachExecApprovalReview(
@@ -26,14 +29,12 @@ export function attachExecApprovalReview(
   return result;
 }
 
-/** Report process ownership only when the foreground wait actually yielded. */
 export function buildExecRunningResult(
   run: Pick<ExecProcessHandle, "session" | "startedAt">,
   yieldMs: number | undefined,
   warnings: readonly string[],
 ): AgentToolResult<ExecToolDetails> {
   const { session, startedAt } = run;
-  // A waiter started during this turn is absent from the turn-start snapshot.
   const otherRunning = listActiveProcessSessionReferences({
     scopeKey: session.scopeKey,
     exclude: session,
@@ -61,6 +62,16 @@ export function buildExecRunningResult(
   );
 }
 
+const EXEC_DURATION_NOTE_MS = 10_000;
+
+function renderExecDurationNote(outcome: ExecProcessOutcome): string {
+  return outcome.durationMs >= EXEC_DURATION_NOTE_MS &&
+    !outcome.timedOut &&
+    !outcome.noOutputTimedOut
+    ? `\n\n(took ${formatDurationCompact(outcome.durationMs)})`
+    : "";
+}
+
 export function buildExecForegroundResult(params: {
   outcome: ExecProcessOutcome;
   cwd?: string;
@@ -70,7 +81,12 @@ export function buildExecForegroundResult(params: {
   const warning = params.warningText?.trim();
   const warningText = warning ? `${params.warningText}\n\n` : "";
   const retentionCapNote = params.session ? renderExecDroppedOutputNote(params.session) : "";
+  const detailWarning = [warning, retentionCapNote && EXEC_EARLIER_OUTPUT_OMITTED]
+    .filter(Boolean)
+    .join("\n\n");
   const file = params.session?.outputFile;
+  const spillPath = file?.path ?? params.session?.logPath;
+  const spillTruncated = file?.limitReached === true;
   const outcome = params.outcome;
   const details: ExecToolDetails = {
     status: outcome.status,
@@ -86,11 +102,9 @@ export function buildExecForegroundResult(params: {
     ...(outcome.status === "failed" ? { timedOut: outcome.timedOut } : {}),
     noOutputTimedOut: outcome.noOutputTimedOut,
     cwd: params.cwd,
-    ...(warning ? { warningText: warning } : {}),
-    // Record-time truncation keeps this path visible when it cuts the result; a file cut at
-    // its limit stays marked partial through history elision.
-    ...(file
-      ? { spill: { path: file.path, ...(file.limitReached ? { truncated: true } : {}) } }
+    ...(detailWarning ? { warningText: detailWarning } : {}),
+    ...(spillPath
+      ? { spill: { path: spillPath, ...(spillTruncated ? { truncated: true } : {}) } }
       : {}),
   };
   if (params.outcome.status === "failed") {
@@ -103,11 +117,24 @@ export function buildExecForegroundResult(params: {
           "SIGKILL alone does not identify whether the Linux OOM killer, an operator, or another process sent it. " +
           "Check cgroup memory events or kernel logs. If they show memory pressure, narrow the command or adjust memory, concurrency, or resource limits."
         : "";
-    const outputText = `${retentionCapNote}${warningText}${params.outcome.reason}${linuxOomGuidance}`;
+    const outputText = `${retentionCapNote}${warningText}${params.outcome.reason}${linuxOomGuidance}${renderExecDurationNote(outcome)}`;
     const message = `${retentionCapNote}${warningText}${params.outcome.message}${linuxOomGuidance}`;
     return textResult(outputText, { ...details, status: "failed", message });
   }
-  const outputText = `${retentionCapNote}${warningText}${renderExecOutputText(params.outcome.aggregated)}`;
+  // Settlement owns foreground trim eligibility; Code Mode value calls keep the full value.
+  const trimPlan =
+    spillPath && !spillTruncated && !isToolResultValueDelivery()
+      ? params.session?.foregroundTrimPlan
+      : undefined;
+  const exitSuffix =
+    outcome.exitCode !== 0 && params.session?.aggregated !== undefined
+      ? `\n\n(Command exited with code ${outcome.exitCode})`
+      : "";
+  const renderedOutput =
+    trimPlan && spillPath
+      ? `${renderExecOutputTrim(trimPlan, { path: spillPath })}${exitSuffix}`
+      : renderExecOutputText(params.outcome.aggregated);
+  const outputText = `${retentionCapNote}${warningText}${renderedOutput}${renderExecDurationNote(outcome)}`;
   return textResult(outputText, details);
 }
 

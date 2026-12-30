@@ -53,7 +53,6 @@ describe.skipIf(process.platform !== "linux")("private Codex node enrollment", (
   it("stages before launch, strips transport env, and rejects changed version or contents on replay", async () => {
     const home = fs.realpathSync(tempDirs.make("crabbox-codex-enrollment-"));
     const stateDir = path.join(home, ".openclaw", "cloud-workers", leaseId);
-    // A verified prepared runtime is an independent external CLI fixture; enrollment is unchanged.
     const runtime = path.join(
       home,
       ".openclaw-worker",

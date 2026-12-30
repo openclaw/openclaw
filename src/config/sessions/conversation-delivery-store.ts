@@ -75,13 +75,11 @@ function readConversationDelivery(
     );
   }
   const { options, scope: preparedScope } = pinConversationDatabaseScope(scope);
-  // Reads share writer admission so they cannot overtake an accepted transition.
   return deliveryResult(() =>
     runOpenClawAgentWriteAdmission(options, () =>
       withSessionHistoryWorkerDatabase(
         options,
         (reader) => reader.readConversationDelivery({ lookup, env: preparedScope.env }),
-        // Conflict cleanup retains this FIFO turn and must not drain independent readers.
         sessionStoreLane,
       ),
     ),

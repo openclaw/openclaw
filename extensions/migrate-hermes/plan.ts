@@ -56,22 +56,16 @@ function mapSkillEntries(config: Record<string, unknown>): Record<string, unknow
     }
   }
   let disabled = skills.disabled;
-  // Hermes config commands also persist JSON/Python array strings. YAML accepts
-  // both list forms without evaluating source code; malformed strings stay names.
   if (typeof disabled === "string" && disabled.trimStart().startsWith("[")) {
     try {
       disabled = parseYaml(disabled);
-    } catch {
-      // Hermes treats a malformed list string as a single skill name.
-    }
+    } catch {}
   }
   for (const skillKey of normalizeSingleOrTrimmedStringList(disabled)) {
-    // Hermes always keeps its operating manual active, even in skills.disabled.
     if (skillKey !== "hermes-agent") {
       entries.set(skillKey, { ...entries.get(skillKey), enabled: false });
     }
   }
-  // Apply the shared untrusted-key policy before skill names become path segments.
   return asNonArrayRecord(mergeMigrationConfigValue({}, Object.fromEntries(entries)));
 }
 
@@ -198,7 +192,6 @@ export async function buildHermesPlan(ctx: MigrationProviderContext): Promise<Mi
         ? "config.yaml:mcp.servers"
         : "config.yaml:mcp";
   if (isRecord(rawMcpServers)) {
-    // Hermes loads process env first, then lets its source .env override those values.
     const mcpEnv = { ...runtimeEnv, ...env };
     for (const [name, rawServer] of Object.entries(rawMcpServers)) {
       if (!isRecord(rawServer)) {

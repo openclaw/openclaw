@@ -2,7 +2,7 @@ import Testing
 @testable import OpenClaw
 
 struct ChatActionsMenuTests {
-    @Test func `a saved chat offers every section in order`() {
+    @Test func `a saved chat with an info page still ends with Archive`() {
         let sections = ChatActionsMenu.sections(
             isMainChat: false,
             isSaved: true,
@@ -11,7 +11,7 @@ struct ChatActionsMenuTests {
             canArchive: true)
         #expect(sections == [
             [.newChat],
-            [.pin, .moveToGroup],
+            [.pin, .moveToGroup, .hiddenPullRequests],
             [.archive],
         ])
     }
@@ -23,10 +23,15 @@ struct ChatActionsMenuTests {
             hasInfoPage: false,
             hasContextUsage: true,
             canArchive: true)
-        #expect(sections == [[.newChat], [.pin, .rename, .moveToGroup], [.contextUsage], [.archive]])
+        #expect(sections == [
+            [.newChat],
+            [.pin, .rename, .moveToGroup, .hiddenPullRequests],
+            [.contextUsage],
+            [.archive],
+        ])
     }
 
-    @Test func `the main chat has no New Chat, Archive or Delete`() {
+    @Test func `the main chat has no New Chat or Archive`() {
         let sections = ChatActionsMenu.sections(
             isMainChat: true,
             isSaved: true,
@@ -34,8 +39,32 @@ struct ChatActionsMenuTests {
             hasContextUsage: true,
             canArchive: false)
         #expect(sections == [
-            [.pin, .rename, .moveToGroup],
+            [.pin, .rename, .moveToGroup, .hiddenPullRequests],
         ])
+    }
+
+    @Test(arguments: [false, true])
+    func `every action but New Chat stays reachable in the side rail`(foldsActions: Bool) {
+        let sections = ChatActionsMenu.sections(
+            isMainChat: false,
+            isSaved: true,
+            hasInfoPage: true,
+            hasContextUsage: false,
+            canArchive: true,
+            canShare: true,
+            canSideChat: true)
+        let layout = ChatActionsMenu.railLayout(sections, foldsActions: foldsActions)
+        #expect(layout.buttons == (foldsActions ? [] : [.sideChat, .share]))
+        #expect(layout.menu == (foldsActions ? [[.sideChat, .share]] : []) + [
+            [.pin, .moveToGroup, .hiddenPullRequests],
+            [.archive],
+        ])
+    }
+
+    @Test func `an unsaved chat has nothing to show in the side rail`() {
+        let layout = ChatActionsMenu.railLayout([[.newChat]], foldsActions: false)
+        #expect(layout.buttons.isEmpty)
+        #expect(layout.menu.isEmpty)
     }
 
     @Test func `a new chat before its first message offers only New Chat`() {

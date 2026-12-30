@@ -21,7 +21,6 @@ struct GatewayNetworkPathTracker {
         guard path != self.observed else { return false }
         let initial = self.observed == nil
         self.observed = path
-        // The first delivery describes the current network, not a network change.
         if initial { self.settled = path }
         return !initial
     }
@@ -38,7 +37,6 @@ enum GatewayNetworkPathMonitor {
         #if os(iOS) || os(macOS)
         { Observer.shared.updates() }
         #else
-        // Watch sockets use TN3135 audio-session networking, not path-driven recovery.
         nil
         #endif
     }()

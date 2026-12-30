@@ -39,7 +39,6 @@ def sudo(*args, **kwargs):
 
 
 def root_path(value):
-    # Resolve only the parent, not a candidate-replaced final component.
     path = Path(value).absolute()
     return path.parent.resolve() / path.name
 
@@ -93,8 +92,6 @@ def kill_uid(uid):
     raise RuntimeError("candidate processes did not exit; retaining root and UID reservation")
 
 
-# Keep Python 3.9's older special-address table conservative, including IPv6
-# transition mechanisms that can conceal an IPv4 destination.
 NONPUBLIC_NETWORKS = tuple(ipaddress.ip_network(value) for value in (
     "192.0.0.0/24", "192.88.99.0/24", "2001::/23", "2002::/16", "3fff::/20",
 ))
@@ -124,7 +121,6 @@ def host_interface_addresses():
         addresses.add(address)
     if not addresses:
         raise RuntimeError("could not enumerate host interface addresses")
-    # Qualification does not change host network interfaces during a build.
     return addresses
 
 
@@ -162,7 +158,6 @@ class DependencyProxy:
 
     def serve(self):
         while not self.stopping.is_set():
-            # Backpressure concurrent package fetches rather than resetting them.
             if not self.slots.acquire(timeout=0.2):
                 continue
             try:
@@ -182,8 +177,6 @@ class DependencyProxy:
         try:
             addresses = [str(ipaddress.ip_address(host))]
         except ValueError:
-            # getaddrinfo has no timeout. A bounded Q subprocess avoids orphan
-            # DNS threads and returns only numeric addresses, never C code.
             script = ("import json,socket,sys; "
                       "addresses=list(dict.fromkeys(x[4][0] for x in "
                       "socket.getaddrinfo(sys.argv[1],443,type=socket.SOCK_STREAM))); "
@@ -194,7 +187,6 @@ class DependencyProxy:
             addresses = json.loads(output)
         if not addresses:
             raise ValueError("dependency destination has no addresses")
-        # Reject mixed public/private answers as well as direct numeric targets.
         return [public_address(value, self.host_addresses) for value in addresses]
 
     def handle(self, client):
@@ -226,7 +218,6 @@ class DependencyProxy:
                                          socket.SOCK_STREAM)
                 upstream.settimeout(max(0.001, deadline - time.monotonic()))
                 try:
-                    # Numeric address only: never resolve again after validation.
                     upstream.connect((str(address), 443))
                     break
                 except OSError:
@@ -298,7 +289,6 @@ def profile(candidate, build=False, ports=(), gateway_port=None, proxy_port=None
     if build:
         if proxy_port is None:
             raise ValueError("build requires a dependency proxy")
-        # Only TLS trust services; DNS and Internet sockets belong to Q's proxy.
         rules.append('''(allow mach-lookup
   (global-name "com.apple.SecurityServer")
   (global-name "com.apple.ocspd")
@@ -315,10 +305,8 @@ def profile(candidate, build=False, ports=(), gateway_port=None, proxy_port=None
 
 
 def environment(candidate, home, proxy_port=None):
-    # No host npm config, proxy settings, NODE_OPTIONS, tokens, or SSH agents.
     env = {**SYSTEM_ENV, "PATH": f"{candidate}/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": str(home), "TMPDIR": str(home / "tmp"), "CI": "1",
-            # pnpm v12 deliberately ignores TMPDIR for store-operation locks.
             "XDG_RUNTIME_DIR": str(home),
             "npm_config_cache": str(home / "npm-cache"),
             "npm_config_userconfig": str(home / "npmrc"),
@@ -328,7 +316,6 @@ def environment(candidate, home, proxy_port=None):
             "OPENCLAW_SKIP_GMAIL_WATCHER": "1"}
     if proxy_port is not None:
         proxy = f"http://127.0.0.1:{proxy_port}"
-        # Node global fetch does not honor these URLs without its explicit opt-in.
         env.update({"NODE_USE_ENV_PROXY": "1", "HTTPS_PROXY": proxy, "HTTP_PROXY": proxy,
                     "https_proxy": proxy, "http_proxy": proxy,
                     "npm_config_https_proxy": proxy, "npm_config_proxy": proxy})
@@ -342,8 +329,6 @@ def child(payload):
     os.setgroups([uid])
     os.setgid(uid)
     os.setuid(uid)
-    # Darwin Python getgroups() may use the account-directory extension.
-    # Inspect the actual kernel group vector via the unsuffixed libc symbol.
     libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     libc.getgroups.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint32)]
     libc.getgroups.restype = ctypes.c_int
@@ -354,8 +339,6 @@ def child(payload):
             or os.getgid() != uid or os.getegid() != uid):
         raise RuntimeError("candidate credential drop failed")
     os.umask(0o077)
-    # Before exec the trusted launcher writes only via no-follow directory FDs.
-    # C may have replaced any of these paths during an earlier invocation.
     candidate = Path(payload["cwd"]).parent
     fd = os.open(candidate, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -380,7 +363,6 @@ def child(payload):
                                     0o600, dir_fd=state_fd)
                 with os.fdopen(config_fd, "w") as stream:
                     stream.write(payload["config"])
-                # Replace, never truncate a C-planted hardlink or symlink.
                 os.rename(temporary, "openclaw.json", src_dir_fd=state_fd, dst_dir_fd=state_fd)
             finally:
                 os.close(state_fd)
@@ -416,7 +398,6 @@ def launch(payload, build=False):
                     if not chunk:
                         selector.unregister(key.fd)
                     else:
-                        # Escaping prevents CR/ANSI/newline-prefixed Actions commands.
                         print("[candidate build] " + json.dumps(chunk.decode("utf-8", "replace")), flush=True)
         return proc.wait(timeout=max(0.1, deadline - time.monotonic()))
     finally:
@@ -452,7 +433,6 @@ def stage_archive(source, sha, root, destination):
                 path.chmod(entry.mode & 0o777)
             else:
                 raise ValueError("unsupported git archive entry")
-        # Deferred symlinks keep Q extraction from traversing candidate links.
         for path, target in links:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.symlink_to(target)
@@ -484,12 +464,10 @@ def build(args):
     (candidate / "bin").mkdir()
     shutil.copy2(Path(args.node).resolve(), candidate / "bin" / "node")
     shutil.copytree(Path(args.npm_dir).resolve(), candidate / "npm", symlinks=False)
-    # Last Q write beneath candidate/. -P never dereferences source links.
     sudo("/usr/sbin/chown", "-R", "-P", f"{uid}:{uid}", str(candidate))
     home = candidate / "build-home"
     with DependencyProxy() as proxy:
         env = environment(candidate, home, proxy_port=proxy.port)
-        # build-identity.mts/write-build-info.ts own GIT_COMMIT (not OPENCLAW_BUILD_COMMIT).
         env["GIT_COMMIT"] = data["targetSha"]
         npm = [str(candidate / "bin" / "node"), str(candidate / "npm/bin/npm-cli.js"),
                "exec", "--yes", f"--package=pnpm@{args.pnpm_version}", "--", "pnpm"]
@@ -554,7 +532,6 @@ def cleanup(args):
         return 0
     data = metadata(root)
     kill_uid(data["uid"])
-    # BSD rm does not traverse symlinks; root itself was checked with lstat.
     sudo("/bin/rm", "-rf", "--", str(root))
     Path(f"/private/tmp/openclaw-native-candidate-uid-{data['uid']}").rmdir()
     return 0

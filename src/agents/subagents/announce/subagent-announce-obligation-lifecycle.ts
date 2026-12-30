@@ -6,7 +6,6 @@ import {
   type SubagentAnnounceFlowOutcome,
 } from "./subagent-announce-obligation.js";
 
-/** A committed transport receipt wins even when its persistence observer fails. */
 type AnnounceObligation = {
   readonly outcome: SubagentAnnounceFlowOutcome;
   readonly reported: boolean;
@@ -83,8 +82,6 @@ export function createSubagentAnnounceObligation<Completion>(
   return lifecycle ? registerDetachedCompletion(lifecycle, obligation) : obligation;
 }
 
-// Detached native results retain only delivery custody between attempts. Their
-// six-delay budget predates the persisted registry's separate expiry policy.
 const DETACHED_COMPLETION_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, 120_000, 300_000];
 type DetachedCompletionOwner = {
   obligation: AnnounceObligation;
@@ -174,7 +171,6 @@ function registerDetachedCompletion<Completion>(
     timer.unref();
   };
   const retire = async () => {
-    // Native cleanup can release its handle before the persistence call returns.
     shared.retiring = true;
     const consumed = isConsumed();
     try {
@@ -214,7 +210,6 @@ function registerDetachedCompletion<Completion>(
         return;
       }
       if (!claim()) {
-        // A duplicate still observes native receipts while the delivery owner runs.
         if (isConsumed()) {
           await lifecycle.retire("consumed", assertActive);
           release();
@@ -253,8 +248,6 @@ function registerDetachedCompletion<Completion>(
       }
       const delivery = await lifecycle.deliver(completion, () => {
         assertCurrent();
-        // A receipt during requester lookup suppresses a new wake. A later
-        // receipt cannot revoke an admitted handoff. Ownership stays live.
         consumedAtAdmission ??= isConsumed();
         if (consumedAtAdmission) {
           throw new Error("Completion was already consumed");
@@ -301,7 +294,6 @@ function registerDetachedCompletion<Completion>(
         }
       }
     } finally {
-      // A detach or receipt can wake us before the outer promise settles.
       inFlight = undefined;
       if (!waiting) {
         lifecycle.settleExecution();
@@ -315,7 +307,6 @@ function registerDetachedCompletion<Completion>(
     const pending = Promise.resolve().then(attempt);
     inFlight = pending;
     void pending.catch(() => {
-      // isCurrent can throw before the attempt enters its try block.
       if (inFlight === pending) {
         inFlight = undefined;
       }

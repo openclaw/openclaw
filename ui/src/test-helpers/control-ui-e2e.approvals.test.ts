@@ -58,7 +58,6 @@ it.for([
     await request("health");
     expect(await request(list)).toEqual([approval]);
 
-    // Another approval namespace may reuse an opaque id without sharing its queue.
     const sibling = kind === "exec" ? "plugin" : "exec";
     gateway.emit(`${sibling}.approval.requested`, approval);
     gateway.deferNext(resolve);

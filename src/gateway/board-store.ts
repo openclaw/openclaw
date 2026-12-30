@@ -37,7 +37,6 @@ export const boardStore = new SqliteBoardStore({
     const database =
       memory ?? (await prepareSqliteTargetFromSessionStorePath(scope.storePath, scope));
     return {
-      // Shared stores keep logical session keys under their persisted database owner.
       agentId: database.agentId ?? scope.agentId,
       path: database.path,
       sessionKey: scope.sessionKey,

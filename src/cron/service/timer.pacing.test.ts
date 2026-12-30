@@ -93,7 +93,6 @@ it.each(["recurring retry", "pacing"])(
       consecutiveErrors: 1,
     });
     expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
-    // The schedule-error notice, plus the failed retry's own first-failure alert.
     expect(deferredNotifications.map(({ kind }) => kind)).toEqual(
       retry ? ["auto-disabled", "failure-alert"] : ["auto-disabled"],
     );

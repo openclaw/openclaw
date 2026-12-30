@@ -13,8 +13,6 @@ import {
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
 import { isExpectedNativeCommand } from "./gateway-codex-harness.live-helpers.js";
 
-// Inspect persisted calls, not tool-shaped JSON in model prose. Code Mode stores a
-// completed nested invocation in one custom row instead of two messages.
 function recordedTool(
   messages: unknown[],
   matches: (name: string, args: Record<string, unknown>) => boolean,
@@ -61,7 +59,6 @@ export async function runExecHistoryProbe(params: {
   runTurn: (prompt: string) => Promise<string>;
   readMessages: () => Promise<unknown[]>;
 }) {
-  // Invalid line count: head exits before reading stdin or opening any file.
   const marker = `history-${randomUUID().slice(0, 8)}`;
   const command = `head -n ${marker}`;
   const firstAnswer =
@@ -117,7 +114,6 @@ The invalid count is deliberate. Do not correct or retry it. Reply only DONE.`);
   expect(typeof row?.command === "string" && isExpectedNativeCommand(row.command, command)).toBe(
     true,
   );
-  // This store-generated anchor isn't in either prompt or in the shell's diagnostic.
   expect(row?.messageId).toEqual(expect.stringMatching(/./u));
   expect(firstAnswer).not.toContain(row?.messageId);
   expect(answer).toContain(row?.messageId);

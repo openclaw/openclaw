@@ -56,7 +56,6 @@ async function inspectSurfaces(page: Page) {
       host: hostStyle.backgroundColor,
       mobileHost: host.classList.contains("sidebar-region--mobile-host"),
       fade: { display: fade.display, background: fade.backgroundImage },
-      // Safari tints its bars from theme-color and exposes the document canvas in safe areas.
       chrome: {
         meta: document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content,
         html: getComputedStyle(root).backgroundColor,
@@ -268,7 +267,6 @@ suite.define(() => {
               .toContain(`${original.host} 2px`);
           }
 
-          // Composer surface overrides must not replace the participant palette.
           const surface = mode === "light" ? "rgb(228, 223, 213)" : "rgb(52, 48, 42)";
           const fixture = await page.addStyleTag({
             content: `:root[data-theme] { --chat-composer-surface: ${surface}; }`,

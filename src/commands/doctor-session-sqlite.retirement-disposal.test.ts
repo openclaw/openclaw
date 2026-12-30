@@ -192,7 +192,6 @@ it.each([
     const preview = await inspectSessionSqliteRecovery({ cfg: {}, env: store.env });
     const fsync = fs.fsyncSync;
     const failureCode = syncFailure === "EIO" ? "EIO" : platform === "win32" ? "EPERM" : "ENOTSUP";
-    // Avoid foreign-platform ACL APIs while testing directory-sync policy.
     using stagingRootSpy = vi.spyOn(
       sqlitePrivateDirectory,
       "resolvePrivateSqliteSnapshotStagingRoot",
@@ -437,7 +436,6 @@ it("retires verified originals after remount while preserving current SQLite and
   const sqlitePath = imported.targets[0]!.sqlitePath;
   const databaseBefore = fs.readFileSync(sqlitePath);
   expectMissing(`${sqlitePath}-wal`, `${sqlitePath}-shm`);
-  // Keep real source sidecars present independently of cached owner inspection.
   using sourceReader = new DatabaseSync(sqlitePath, { readOnly: true });
   sourceReader.prepare("SELECT count(*) FROM sqlite_schema").get();
   const locks =
@@ -451,7 +449,6 @@ it("retires verified originals after remount while preserving current SQLite and
     async () => {
       expect(fs.existsSync(`${sqlitePath}-wal`)).toBe(true);
       expect(fs.existsSync(`${sqlitePath}-shm`)).toBe(true);
-      // Read-only opens can update sidecar bookkeeping without changing history.
       using reader = new DatabaseSync(sqlitePath, { readOnly: true });
       reader.prepare("SELECT count(*) FROM sqlite_schema").get();
       for (const suffix of ["-wal", "-shm"]) {

@@ -109,7 +109,6 @@ export async function withRequestFixture(
         runtimeAuthState: null,
         runtimeAuthRefreshCancelled: false,
         profileIndex: 0,
-        thinkLevel: "off",
       };
       let installed = "";
       const controller = createEmbeddedRunAuthController({
@@ -123,8 +122,6 @@ export async function withRequestFixture(
           },
         },
         profileCandidates: [profileId],
-        initialThinkLevel: "off",
-        attemptedThinking: new Set(),
         fallbackConfigured: false,
         allowTransientCooldownProbe: false,
         provider,

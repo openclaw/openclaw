@@ -1,4 +1,3 @@
-// ACP result and event projection does not need the embedded or CLI execution runtime.
 import type { AcpRuntimeEvent } from "@openclaw/acp-core/runtime/types";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -9,6 +8,7 @@ import { emitAgentAuditEvent, emitAgentEvent } from "../../infra/agent-events.js
 import { emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
 import { PROXY_ENV_KEYS as ACP_PROXY_ENV_KEYS } from "../../infra/net/proxy-env.js";
 import { redactSensitiveText } from "../../logging/redact.js";
+import { readSessionStallFields } from "../../sessions/session-controller.watchdog-error.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
 import type { AgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.types.js";
 import { resolveAgentRunAbortLifecycleFields } from "../run-termination.js";
@@ -151,7 +151,7 @@ export function resolveAcpLifecycleEndFields(
 ) {
   const abortFields = resolveAgentRunAbortLifecycleFields(signal);
   if (abortFields.aborted) {
-    return abortFields;
+    return { ...abortFields, ...readSessionStallFields(signal?.reason) };
   }
   const terminalReason = resolveAcpToolTerminalReason(
     undefined,
@@ -181,22 +181,16 @@ function emitAcpToolExecutionEvent(
   const activeTool = toolCallId ? params.toolTracker.active.get(toolCallId) : undefined;
   const terminalOutcome = resolveAcpToolTerminalOutcome(event.status);
   const toolName = acpAuditToolName(event.kind);
-  // ACP runtimes may replay terminal updates. Keep the closed identity until the run ends so a
-  // late progress/terminal pair cannot reopen one invocation as a second durable audit action.
   if (toolCallId && !activeTool) {
     if (params.toolTracker.terminalToolCallIds.has(toolCallId)) {
       return;
     }
-    // Never evict an open identity: once this run reaches its bound, ignore new identities until
-    // lifecycle cleanup releases the complete set. Other runs own independent trackers.
     const trackedIdentities =
       params.toolTracker.active.size + params.toolTracker.terminalToolCallIds.size;
     if (trackedIdentities >= MAX_TRACKED_ACP_TOOLS) {
       return;
     }
   }
-  // Without an identity, wait for a terminal event so every observed action closes immediately.
-  // Opening on progress would leave an unmatched audit action if the runtime omits its result.
   const startsUnidentifiedTool = toolCallId === undefined && terminalOutcome !== undefined;
   if (!activeTool && (toolCallId !== undefined || startsUnidentifiedTool)) {
     emitTrustedDiagnosticEvent({
@@ -421,6 +415,7 @@ export function emitAcpLifecycleError(
   return emitAcpTerminalLifecycle(params, {
     phase: "error",
     ...(!params.auditOnly ? { error: formatAcpErrorChain(params.error) } : {}),
+    ...readSessionStallFields(params.abortSignal?.reason),
     endedAt: Date.now(),
     ...lifecycleFields,
     ...(params.terminalReply ? { terminalReply: params.terminalReply } : {}),

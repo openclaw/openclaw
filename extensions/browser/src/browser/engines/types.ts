@@ -13,9 +13,7 @@ type BrowserProfileMode =
 export type BrowserProfileCapabilities = {
   mode: BrowserProfileMode;
   isRemote: boolean;
-  /** Browser process reads paths from the same filesystem as OpenClaw. */
   browserFilesystemLocal: boolean;
-  /** Profile uses the Chrome DevTools MCP server (existing-session driver). */
   usesChromeMcp: boolean;
   usesPersistentPlaywright: boolean;
   supportsPerTabWs: boolean;
@@ -33,7 +31,6 @@ export type BrowserProfileCapabilities = {
   supportsUploads: boolean;
   supportsDialogs: boolean;
   supportsConsole: boolean;
-  /** Supports native CDP accessibility/role snapshot formats and scoped snapshots. */
   supportsNativeSnapshots: boolean;
   requiresCompleteTargetEnumeration: boolean;
 };
@@ -52,17 +49,14 @@ type BrowserEngineCdpNormalizer = {
   clear: () => void;
 };
 
-/** Engine behavior only. Browser sessions, navigation policy and tools keep their existing owners. */
 export type BrowserEngineAdapter = {
   descriptor: Readonly<BrowserEngineDescriptor>;
   requiresDedicatedEndpoint: boolean;
   canReconnectForSafeReads: boolean;
   maxPagesPerConnection?: number;
-  /** Engines whose only page can be released only by disconnecting. */
   closePageClosesConnection?: boolean;
   defaultSnapshotRefs?: "aria" | "role";
   capabilities: (profile: ResolvedBrowserProfile) => BrowserProfileCapabilities;
-  /** Engines with their own external launch protocol validate and resolve their profile here. */
   resolveExternalProfile?: (name: string, profile: BrowserProfileConfig) => ResolvedBrowserProfile;
   supportsRequest: (request: {
     path: string;

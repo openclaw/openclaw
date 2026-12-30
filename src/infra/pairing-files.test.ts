@@ -1,4 +1,3 @@
-// Covers shared pairing file helpers.
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { pruneExpiredPending, resolvePairingPaths } from "./pairing-files.js";

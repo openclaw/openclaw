@@ -39,8 +39,6 @@ it.skipIf(process.platform !== "linux")(
       expect(descendant).toBeGreaterThan(0);
       expect(existsSync(`/proc/${descendant}`)).toBe(true);
       process.kill(anchor!, "SIGKILL");
-      // The root result can be lost, but cleanup must independently adopt,
-      // stop and reap every descendant before permitting another stream.
       await expect(run.wait()).rejects.toThrow("anchor exited before its command result");
       await expect(run.waitForExtinction!()).resolves.toBeUndefined();
       expect(existsSync(`/proc/${run.pid}`)).toBe(false);
@@ -146,8 +144,6 @@ it.skipIf(process.platform !== "linux")(
     )!.parentPid;
     expect(readFileSync(`/proc/${custody}/cmdline`, "utf8")).toContain("service-child-relay");
     try {
-      // Stall the independent custodian, not the now-recoverable command anchor,
-      // so no kernel extinction certificate can beat the host deadline.
       process.kill(custody, "SIGSTOP");
       const cleanup = runWithProcessCleanupBudget(
         { deadline: performance.now() + 100, warn() {} },
@@ -158,7 +154,6 @@ it.skipIf(process.platform !== "linux")(
       await expect.poll(() => existsSync(`/proc/${descendant}`)).toBe(false);
       await expect.poll(() => existsSync(`/proc/${anchor}`)).toBe(false);
       await expect(run.waitForExtinction!()).rejects.toThrow("hard deadline");
-      // The failed run retains its diagnostic; it is no longer live ownership.
       await expect(supervisor.shutdown()).resolves.toBeUndefined();
     } finally {
       if (existsSync(`/proc/${custody}`)) {

@@ -1,5 +1,5 @@
 {
-  "commit": "717efdcffbbea0a66b5c6113889e1d0562550e3c",
+  "commit": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -54,11 +54,13 @@
     "agent-harness": [
       "AgentHarness",
       "AgentHarnessV2",
+      "AgentHarnessV3",
       "AgentToolResultMiddleware",
       "AgentToolResultMiddlewareEvent",
       "AnyAgentTool",
       "EmbeddedRunAttemptParams",
       "EmbeddedRunAttemptParamsV2",
+      "EmbeddedRunAttemptParamsV3",
       "OpenClawAgentToolResult",
       "abortAgentHarnessRun",
       "abortAndDrainAgentHarnessRun",
@@ -80,6 +82,7 @@
       "AgentHarness",
       "AgentHarnessAttemptParams",
       "AgentHarnessAttemptParamsV2",
+      "AgentHarnessAttemptParamsV3",
       "AgentHarnessAttemptResult",
       "AgentHarnessAuthBindingFingerprintParams",
       "AgentHarnessCompactParams",
@@ -117,6 +120,7 @@
       "AgentHarnessUserInputPromptOptions",
       "AgentHarnessUserInputQuestion",
       "AgentHarnessV2",
+      "AgentHarnessV3",
       "AgentMessage",
       "AgentToolResultMiddleware",
       "AgentToolResultMiddlewareContext",
@@ -144,6 +148,7 @@
       "EmbeddedForegroundPromptContext",
       "EmbeddedRunAttemptParams",
       "EmbeddedRunAttemptParamsV2",
+      "EmbeddedRunAttemptParamsV3",
       "EmbeddedRunAttemptResult",
       "ExecApprovalDecision",
       "ExecAutoReviewDecision",
@@ -231,6 +236,7 @@
       "disposeRegisteredAgentHarnesses",
       "embeddedAgentLog",
       "emitAgentEvent",
+      "emitAgentEventWithAssistantSourceIfCurrent",
       "emptyAgentHarnessUserInputAnswers",
       "estimateRenderedLlmBoundaryTokenPressure",
       "execPolicy",
@@ -340,6 +346,7 @@
       "resolveSessionAgentIds",
       "resolveSessionWriteLockAcquireTimeoutMs",
       "resolveSessionWriteLockOptions",
+      "resolveSubagentCapabilities",
       "resolveToolExecutionErrorKind",
       "resolveToolResultFailureKind",
       "resolveUserPath",
@@ -472,6 +479,7 @@
     ],
     "agent-workspace-runtime": [
       "AgentWorkspaceAccess",
+      "AgentWorkspaceMemoryResourceV1",
       "WorkspaceAccessUnavailableError",
       "createWorkspaceAttachmentPreparer",
       "createWorkspaceBootstrapFilePolicy",
@@ -655,7 +663,9 @@
       "parseExecApprovalCommandText",
       "resolveExecApprovalAllowedDecisions",
       "resolveExecApprovalCommandDisplay",
-      "resolveExecApprovalRequestAllowedDecisions"
+      "resolveExecApprovalRequestAllowedDecisions",
+      "resolveExecApprovalReviewUrl",
+      "truncateExecApprovalCommand"
     ],
     "approval-runtime": [
       "ApprovalRequestFilterInput",
@@ -773,6 +783,7 @@
       "buildAccountScopedDmSecurityPolicy",
       "canBypassConfigWritePolicy",
       "clearAccountFieldsFromConfigSection",
+      "collectAccountCommandOwnerWarnings",
       "createHybridChannelConfigAdapter",
       "createHybridChannelConfigBase",
       "createScopedAccountConfigAccessors",
@@ -791,6 +802,7 @@
       "resolveChannelDmAccess",
       "resolveChannelDmAllowFrom",
       "resolveChannelDmPolicy",
+      "resolveCommandOwnerEntries",
       "resolveOptionalConfigString",
       "setCanonicalDmAllowFrom"
     ],
@@ -2606,9 +2618,12 @@
       "writeQrPngTempFile"
     ],
     "media-store": [
+      "ChannelMediaLimit",
       "SavedMedia",
+      "formatChannelMediaLimitExceeded",
       "normalizeMediaReferenceForComparison",
       "readMediaBuffer",
+      "resolveChannelMediaLimit",
       "resolveMediaBufferPath",
       "saveMediaBuffer",
       "saveMediaSource",
@@ -3010,6 +3025,8 @@
       "ProviderDeferSyntheticProfileAuthContext",
       "ProviderFailoverErrorContext",
       "ProviderFetchUsageSnapshotContext",
+      "ProviderModelProfileClassesContext",
+      "ProviderModelProfileExtraParamsContext",
       "ProviderModernModelPolicyContext",
       "ProviderNormalizeConfigContext",
       "ProviderNormalizeModelIdContext",
@@ -3719,6 +3736,7 @@
       "isValidAgentHarnessSessionStoreEntry",
       "listSessionEntries",
       "listSessionEntriesAsync",
+      "listSessionEntriesByKeyAsync",
       "loadTranscriptEvents",
       "loadTranscriptEventsSync",
       "normalizeSessionDeliveryState",
@@ -3739,6 +3757,7 @@
       "resolveGroupSessionKey",
       "resolveSendPolicy",
       "resolveSessionKey",
+      "resolveSessionMaintenanceConfig",
       "resolveSessionResetPolicy",
       "resolveSessionResetType",
       "resolveSessionStoreBackupPaths",
@@ -4123,6 +4142,7 @@
     ],
     "tool-results": ["AgentToolResult", "jsonResult", "textResult"],
     "tool-send": ["ChannelToolSend", "extractToolSend"],
+    "vendor-model-row-runtime": ["VendorModelRow", "resolveVendorModelRow"],
     "web-media": [
       "LocalMediaAccessError",
       "LocalMediaAccessErrorCode",
@@ -4224,6 +4244,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.12.7",
+  "release": "v2026.12.23",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }

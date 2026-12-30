@@ -22,7 +22,6 @@ import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.
 
 let faviconSvg: string;
 beforeAll(async () => {
-  // Vitest serves its own /favicon.svg; load the shipped asset from the UI root.
   faviconSvg = await commands.readFile("public/favicon.svg", "utf8");
 });
 
@@ -130,8 +129,6 @@ it("keeps personal artwork SVG-preferred without cropping or changing its status
   });
   await Promise.resolve();
   const idleHref = svgIcon.href;
-  // Firefox prefers any queued SVG candidate over a newer PNG, including a
-  // default restored briefly while personal artwork is being decoded.
   expect(idleHref).toMatch(/^data:image\/svg\+xml,/u);
   expect([svgIcon.type, pngIcon.type]).toEqual(["image/svg+xml", "image/svg+xml"]);
   expect(decode).not.toHaveBeenCalled();
@@ -173,7 +170,6 @@ it("changes favicon shapes and badges without changing the full-square Apple tou
   touchDrawing.drawImage(touch, 0, 0);
   expect([...touchDrawing.getImageData(0, 0, 1, 1).data]).toEqual([32, 36, 44, 255]);
   expect([...touchDrawing.getImageData(90, 90, 1, 1).data]).toEqual([180, 40, 110, 255]);
-  // Artwork reaches the square's side: the rounded mask only belongs to the preview.
   expect([...touchDrawing.getImageData(0, 90, 1, 1).data]).toEqual([180, 40, 110, 255]);
   const drawing = drawingContext();
   const pixels = async () => {
@@ -391,7 +387,6 @@ it("reuses palette reads through session publications while retaining retries an
     expectSvg("rect", "fill", "rgb(160, 40, 60)");
     await changePresentation(() => mascot("claw"));
     expect(environmentPath()).not.toBeNull();
-    // Reset the injected primary color through its owner, independently of environment updates.
     applyControlUiAccent();
     applyControlUiPresentation({ environment: null });
     await vi.waitFor(() => expect(animations().length).toBeGreaterThan(0));

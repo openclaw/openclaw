@@ -32,7 +32,6 @@ async function prepareOverride(base: string, canonicalize = false) {
   return { packageRoot, indexPath, plan };
 }
 
-// Intercept real OS publication only in disposable children, never the installed dependency.
 function publicationFaultPreload(root: string, marker: string, scenario: string): string {
   const nativeUrl = new URL("native.js", import.meta.resolve("@openclaw/fs-safe/root")).href;
   return `

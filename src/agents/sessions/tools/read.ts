@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { opendir as fsOpendir, readdir as fsReaddir, stat as fsStat } from "node:fs/promises";
 import * as os from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
 import type { Component, Keybinding, Text } from "@earendil-works/pi-tui";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
-import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classify";
+import { isNativeAudioMime, MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { hasErrnoCode, toErrorObject } from "../../../infra/errors.js";
 import { shortenPathWithHome } from "../../../infra/home-display.js";
@@ -18,6 +19,7 @@ import { normalizeNativePathSeparators } from "../../../shared/ignore-rules.js";
 import { levenshteinDistance } from "../../../shared/levenshtein-distance.js";
 import { openSkillReadRoot, type SkillReadPath } from "../../../skills/runtime/resource-root.js";
 import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
+import { memoryReadSourceCapture } from "../../knowledge-memory-scribe.js";
 import {
   getLanguageFromPath,
   highlightCode,
@@ -26,6 +28,7 @@ import {
 } from "../../modes/interactive/theme/theme.js";
 import { loadTuiRuntime } from "../../modes/interactive/tui-runtime.js";
 import { getReadmePath } from "../../package-metadata.js";
+import { retryMissingFileAfterEarlierCalls } from "../../retry-missing-file.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { sanitizeBinaryOutput } from "../../shell-utils.js";
 import { bindAgentToolReplaySafety } from "../../tool-replay-safety.js";
@@ -41,11 +44,13 @@ import {
 import { assertFileToolNotAborted } from "./file-tool-abort.js";
 import { normalizePositiveLimit } from "./limits.js";
 import {
-  getReadPathVariants,
+  selectReadPath,
   getReadQueuePaths,
   resolveLocalPathToCwd,
   resolveToCwd,
 } from "./path-utils.js";
+import { savedOutputExpiredMessage } from "./private-temp-file.js";
+import { classifyReadAttachment, hasAudioSamples } from "./read-audio.js";
 import { captureLocalReadFile, readLocalFile } from "./read-file.js";
 import { createBoundedReadTextPage } from "./read-page.js";
 import {
@@ -58,7 +63,6 @@ import { wrapToolDefinition } from "./tool-definition-wrapper.js";
 import { readToolInputSchema, readToolOutputSchema } from "./tool-schemas.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize } from "./truncate.js";
 
-/** Returns a display string for string/nullish values, or null for unsupported values. */
 function str(value: unknown): string | null {
   if (typeof value === "string") {
     return value;
@@ -69,7 +73,6 @@ function str(value: unknown): string | null {
   return null;
 }
 
-/** Replaces tabs with stable spaces so terminal layout does not shift by tab stop. */
 function replaceTabs(text: string): string {
   return text.replace(/\t/g, "   ");
 }
@@ -148,12 +151,10 @@ async function suggestLocalReadPaths(filePath: string): Promise<string> {
   let entries: (string | Buffer)[];
   try {
     if (process.versions.bun) {
-      // Bun's Dir iterator materializes the entire listing with Dirents. Ask for just names.
       entries = await fsReaddir(parent);
     } else {
       entries = [];
       const directory: AsyncIterable<Dirent<string | Buffer>> = await fsOpendir(parent, {
-        // POSIX Node readdir breaks collation ties in raw byte order.
         // @ts-expect-error @types/node omits the buffer encoding for opendir.
         encoding: process.platform === "win32" ? "utf8" : "buffer",
       });
@@ -207,21 +208,12 @@ interface CompactReadClassification {
 
 const COMPACT_RESOURCE_FILE_NAMES = new Set(["AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"]);
 
-/**
- * Pluggable operations for the read tool.
- * Override these to delegate file reading to remote systems (for example SSH).
- */
 interface ReadOperations {
-  /** Resolve the physical identity used to order this backend's file operations. */
   resolveQueueKey?: (absolutePath: string, signal?: AbortSignal) => string | Promise<string>;
-  /** Resolve a user-supplied path for this read backend. */
   resolvePath?: (filePath: string, cwd: string) => string | Promise<string>;
-  /** Decode backend text, or retain complete UTF-8 bytes for range selection. */
   decodeText?: (params: { buffer: Buffer; absolutePath: string }) => string | Buffer;
   readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer>;
-  /** Check if file is readable (throw if not) */
   access: (absolutePath: string, signal?: AbortSignal) => Promise<void>;
-  /** Detect image MIME type, return null or undefined for non-images */
   detectImageMimeType?: (
     absolutePath: string,
     buffer: Buffer,
@@ -236,16 +228,16 @@ const defaultReadOperations: ReadOperations = {
 };
 
 export interface ReadToolOptions {
-  /** Whether to auto-resize images to 2000x2000 max. Default: true */
   autoResizeImages?: boolean;
-  /** Custom operations for file reading. Default: local filesystem */
   operations?: ReadOperations;
-  /** Complete model-visible call budget; individual pages never exceed the session ceiling. */
   maxBytes?: number;
-  /** Prepared text budget; standalone readers retain their byte-only allowance. */
   modelBudget?: ToolResultBudget;
-  /** Prepared capability for embedded calls, which carry no extension model context. */
   modelHasVision?: boolean;
+  onReadAudio?: ((clip: {
+    data: Buffer;
+    mimeType: "audio/wav" | "audio/mpeg";
+    path?: string;
+  }) => TextContent) & { available?: () => boolean; remainingBytes?: () => number };
 }
 
 type ReadRenderArgs = {
@@ -348,48 +340,28 @@ async function resolveReadToolPathFromAbsolute(
   access = ops.access,
   suggestPaths = ops === defaultReadOperations,
 ): Promise<{ absolutePath: string; note?: string }> {
-  try {
-    await access(absolutePath, signal);
+  const selected = await selectReadPath(absolutePath, access, signal);
+  if (selected.kind === "exact") {
     return { absolutePath };
-  } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
-      throw error;
-    }
-
-    const matches: string[] = [];
-    for (const candidate of getReadPathVariants(absolutePath)) {
-      try {
-        await access(candidate, signal);
-        matches.push(candidate);
-      } catch (candidateError) {
-        if (!hasErrnoCode(candidateError, "ENOENT") && !hasErrnoCode(candidateError, "ENOTDIR")) {
-          throw candidateError;
-        }
-      }
-    }
-
-    if (matches.length > 1) {
-      throw new Error(
-        `Read path is ambiguous: ${basename(absolutePath)} matches ${matches.map((match) => basename(match)).join(", ")}.`,
-        { cause: error },
-      );
-    }
-    const match = matches[0];
-    if (match !== undefined) {
-      return {
-        absolutePath: match,
-        note: `[Resolved filename: ${basename(absolutePath)} -> ${basename(match)}.]`,
-      };
-    }
-
-    const suggestion = suggestPaths ? await suggestLocalReadPaths(absolutePath) : "";
-    throw Object.assign(
-      new Error(`File not found: ${absolutePath}.${suggestion}`, { cause: error }),
-      {
-        code: "ENOENT",
-      },
+  }
+  if (selected.kind === "ambiguous") {
+    throw new Error(
+      `Read path is ambiguous: ${basename(absolutePath)} matches ${selected.matches.map((match) => basename(match)).join(", ")}.`,
+      { cause: selected.error },
     );
   }
+  if (selected.kind === "variant") {
+    return {
+      absolutePath: selected.absolutePath,
+      note: `[Resolved filename: ${basename(absolutePath)} -> ${basename(selected.absolutePath)}.]`,
+    };
+  }
+  const message =
+    (ops === defaultReadOperations ? savedOutputExpiredMessage(absolutePath) : undefined) ??
+    `File not found: ${absolutePath}.${suggestPaths ? await suggestLocalReadPaths(absolutePath) : ""}`;
+  throw Object.assign(new Error(message, { cause: selected.error }), {
+    code: "ENOENT",
+  });
 }
 
 function formatCompactReadCall(
@@ -440,7 +412,6 @@ function formatReadResult(
   const { getCapabilities, getImageDimensions, imageFallback } = loadTuiRuntime();
   const caps = getCapabilities();
   if (imageBlocks.length > 0 && (!caps.images || !showImages)) {
-    // When inline images are unavailable, preserve visible evidence that media was returned.
     const imageIndicators = imageBlocks
       .map((img) => {
         const mimeType = img.mimeType ?? "image/unknown";
@@ -485,10 +456,11 @@ function createReadToolDefinitionInternal(
   const autoResizeImages = options?.autoResizeImages ?? true;
   const ops = options?.operations ?? defaultReadOperations;
   const maxBytes = options?.maxBytes ?? DEFAULT_MAX_BYTES;
+  let loadingAudioBytes = 0;
   const definition: ToolDefinition<typeof readToolInputSchema, ReadToolDetails> = {
     name: "read",
     label: "read",
-    description: `Read text/image file (jpg/png/gif/webp/bmp); images attach to model context. Text caps ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB. Continue with offset/limit, or cursor within a long line. Totals are absent until EOF is reached.`,
+    description: `Read text or attach jpg/png/gif/webp/bmp. WAV/MP3: this turn only with Labs Audio recordings and model support. Text: ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB. Page via offset/limit; cursor within lines. Totals at EOF.`,
     promptSnippet: "Read file contents",
     promptGuidelines: ["Use read to examine files and its offset, limit, or cursor to continue."],
     parameters: readToolInputSchema,
@@ -511,72 +483,107 @@ function createReadToolDefinitionInternal(
           content: (TextContent | ImageContent)[];
           details: ReadToolDetails;
         }> => {
+          const onReadAudio =
+            options?.onReadAudio?.available?.() === false ? undefined : options?.onReadAudio;
+          let reserved = 0;
           try {
             let absolutePath: string;
             let note: string | undefined;
             let buffer: Buffer;
+            let omittedAudioBytes: number | undefined;
             let capturedText: ReadTextCapture | undefined;
+            const sourceCapture = memoryReadSourceCapture.getStore();
+            let capture: ((version: string, sha256?: string) => void) | undefined;
+            let version: string | undefined;
+            let sha256: string | undefined;
             try {
-              // Share write/edit ordering through capture, retaining only a bounded
-              // text snapshot before releasing the path queue for rendering.
-              const inputPathResolution = resolveReadToolInputPath(ops, path, cwd);
-              const queueKeysResolution = inputPathResolution.then(
-                async (absoluteInputPath) =>
-                  await Promise.all(
-                    getReadQueuePaths(absoluteInputPath).map(
-                      async (candidate) =>
-                        await resolveFileMutationQueueKey(candidate, ops.resolveQueueKey, signal),
+              const takeSnapshot = async () => {
+                const inputPathResolution = resolveReadToolInputPath(ops, path, cwd);
+                const queueKeysResolution = inputPathResolution.then(
+                  async (absoluteInputPath) =>
+                    await Promise.all(
+                      getReadQueuePaths(absoluteInputPath).map(
+                        async (candidate) =>
+                          await resolveFileMutationQueueKey(candidate, ops.resolveQueueKey, signal),
+                      ),
                     ),
-                  ),
-              );
-              const snapshot = await withFileMutationQueueKeysResolution(
-                queueKeysResolution,
-                async () => {
-                  const absoluteInputPath = await inputPathResolution;
-                  const skillRoot = resolveSkillRoot?.(absoluteInputPath);
-                  const selectedPath = (candidate: string) => {
-                    const selected = resolveSkillRoot?.(candidate);
-                    if (!selected) {
-                      throw new Error(SKILL_READ_CHANGED_MESSAGE);
-                    }
-                    return selected;
-                  };
-                  const resolved = await resolveReadToolPathFromAbsolute(
-                    ops,
-                    absoluteInputPath,
-                    signal,
-                    skillRoot
-                      ? async (candidate) => assertSkillReadableFile(selectedPath(candidate))
-                      : ops.access,
-                    !skillRoot && ops === defaultReadOperations,
-                  );
-                  assertFileToolNotAborted(signal);
-                  return {
-                    ...resolved,
-                    ...(ops === defaultReadOperations
-                      ? await captureLocalReadFile(
-                          resolved.absolutePath,
-                          {
-                            skillRoot: skillRoot ? selectedPath(resolved.absolutePath) : undefined,
-                            offset: offset ?? 1,
-                            cursor,
-                            limit:
-                              limit === undefined
-                                ? undefined
-                                : normalizePositiveLimit(limit, DEFAULT_MAX_LINES),
-                            maxChars: Math.min(DEFAULT_MAX_BYTES, maxBytes) + 2,
-                          },
-                          signal,
-                        )
-                      : {
-                          buffer: await ops.readFile(resolved.absolutePath, signal),
-                          text: undefined,
-                        }),
-                  };
-                },
-                signal,
-              );
-              ({ absolutePath, note, buffer, text: capturedText } = snapshot);
+                );
+                return await withFileMutationQueueKeysResolution(
+                  queueKeysResolution,
+                  async () => {
+                    const absoluteInputPath = await inputPathResolution;
+                    const skillRoot = resolveSkillRoot?.(absoluteInputPath);
+                    const selectedPath = (candidate: string) => {
+                      const selected = resolveSkillRoot?.(candidate);
+                      if (!selected) {
+                        throw new Error(SKILL_READ_CHANGED_MESSAGE);
+                      }
+                      return selected;
+                    };
+                    const resolved = await resolveReadToolPathFromAbsolute(
+                      ops,
+                      absoluteInputPath,
+                      signal,
+                      skillRoot
+                        ? async (candidate) => assertSkillReadableFile(selectedPath(candidate))
+                        : ops.access,
+                      !skillRoot && ops === defaultReadOperations,
+                    );
+                    assertFileToolNotAborted(signal);
+                    capture = sourceCapture?.forPath(resolved.absolutePath);
+                    return {
+                      ...resolved,
+                      ...(ops === defaultReadOperations
+                        ? await captureLocalReadFile(
+                            resolved.absolutePath,
+                            {
+                              skillRoot: skillRoot
+                                ? selectedPath(resolved.absolutePath)
+                                : undefined,
+                              offset: offset ?? 1,
+                              cursor,
+                              limit:
+                                limit === undefined
+                                  ? undefined
+                                  : normalizePositiveLimit(limit, DEFAULT_MAX_LINES),
+                              maxChars: Math.min(DEFAULT_MAX_BYTES, maxBytes) + 2,
+                              audioLimit: onReadAudio
+                                ? (onReadAudio.remainingBytes?.() ?? MAX_AUDIO_BYTES)
+                                : undefined,
+                              verifySource: capture !== undefined,
+                            },
+                            signal,
+                            (size) => {
+                              if (
+                                loadingAudioBytes + size >
+                                (onReadAudio?.remainingBytes?.() ?? MAX_AUDIO_BYTES)
+                              ) {
+                                return false;
+                              }
+                              reserved = size;
+                              loadingAudioBytes += size;
+                              return true;
+                            },
+                          )
+                        : {
+                            buffer: await ops.readFile(resolved.absolutePath, signal),
+                            text: undefined,
+                          }),
+                    };
+                  },
+                  signal,
+                );
+              };
+              const snapshot = await retryMissingFileAfterEarlierCalls(takeSnapshot, signal);
+              ({
+                absolutePath,
+                note,
+                buffer,
+                omittedAudioBytes,
+                text: capturedText,
+                version,
+                sha256,
+              } = snapshot);
             } catch (error) {
               if (
                 signal?.aborted ||
@@ -601,7 +608,7 @@ function createReadToolDefinitionInternal(
                   ? ops.detectImageMimeType(absolutePath, buffer)
                   : detectSupportedImageMimeType(buffer));
             const attachment =
-              mimeType || capturedText ? undefined : await classifyAttachmentBytes({ buffer });
+              mimeType || capturedText ? undefined : await classifyReadAttachment(buffer);
             let content: (TextContent | ImageContent)[];
             let textDetails: Extract<ReadToolDetails, { kind: "text" | "truncated" }> | undefined;
             const modelHasVision = options?.modelHasVision ?? ctx?.model?.input.includes("image");
@@ -609,6 +616,41 @@ function createReadToolDefinitionInternal(
               modelHasVision === false
                 ? "[Current model does not support images. The image will be omitted from this request.]"
                 : undefined;
+            if (attachment?.class === "audio") {
+              let block: TextContent;
+              if (!onReadAudio) {
+                block = {
+                  type: "text",
+                  text: "Audio omitted: enable Settings → Labs → Audio recordings and choose a model with audio input, or attach the file directly.",
+                };
+              } else if (
+                omittedAudioBytes ||
+                buffer.length > (onReadAudio.remainingBytes?.() ?? MAX_AUDIO_BYTES)
+              ) {
+                block = {
+                  type: "text",
+                  text: "Audio omitted: not enough of the 16 MiB turn allowance remains. Read a shorter clip.",
+                };
+              } else if (
+                !isNativeAudioMime(attachment.mime) ||
+                !(await hasAudioSamples(buffer, attachment.mime))
+              ) {
+                block = { type: "text", text: "Audio omitted: expected a valid WAV or MP3 file." };
+              } else {
+                assertFileToolNotAborted(signal);
+                const data =
+                  buffer.buffer.byteLength > buffer.length + 1
+                    ? Buffer.from(
+                        buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.length),
+                      )
+                    : buffer;
+                block = onReadAudio({ data, mimeType: attachment.mime, path });
+              }
+              return {
+                content: note ? [{ type: "text", text: note }, block] : [block],
+                details: { kind: "text", content: note ? `${note}\n${block.text}` : block.text },
+              };
+            }
             if (attachment?.class === "document") {
               content = [
                 {
@@ -617,7 +659,6 @@ function createReadToolDefinitionInternal(
                 },
               ];
             } else if (mimeType) {
-              // Backends may reuse their Buffer while image preparation awaits processing.
               const imageBytes = Buffer.from(buffer);
               const processed = await processImage(
                 { data: imageBytes, mimeType },
@@ -712,9 +753,14 @@ function createReadToolDefinitionInternal(
                   }
                 }
               }
+              if (capture && (textDetails || totalFileLines === 0)) {
+                if (!version) {
+                  sha256 = createHash("sha256").update(buffer).digest("hex");
+                  version = sha256;
+                }
+                capture(version, sha256);
+              }
               if (textDetails) {
-                // A full-fit selection can still have a continuation and borrow the decoded file.
-                // Detach both bounded channels regardless of EOF, preserving exact UTF-16 units.
                 const sameContent = outputText === textDetails.content;
                 outputText = Buffer.from(outputText, "utf16le").toString("utf16le");
                 textDetails.content = sameContent
@@ -743,6 +789,8 @@ function createReadToolDefinitionInternal(
             };
           } catch (error: unknown) {
             throw normalizeReadError(error, path);
+          } finally {
+            loadingAudioBytes -= reserved;
           }
         },
         signal,
@@ -781,7 +829,6 @@ export function createReadToolDefinition(
   return createReadToolDefinitionInternal(cwd, options);
 }
 
-/** Core-only selected-root admission; the public SDK factory keeps its existing contract. */
 export function createSkillRootReadTool(
   cwd: string,
   options: ReadToolOptions,

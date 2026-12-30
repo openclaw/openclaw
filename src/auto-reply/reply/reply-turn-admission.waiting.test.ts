@@ -197,14 +197,12 @@ describe("reply turn admission", () => {
     const attempt = active.watchdog.attachAttempt({ assertCurrent: () => {} });
     attempt.beginTool({ toolName: "exec", toolCallId: "tool-quiet-1" });
 
-    // Silence past generic takeover but inside the blocked-tool floor.
     vi.setSystemTime(startedAt + 12 * 60_000);
     const waiting = abortableWait();
     await vi.advanceTimersByTimeAsync(REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS);
     expect(waiting.isSettled()).toBe(false);
     expect(cancel).not.toHaveBeenCalled();
 
-    // Past the 15-minute floor the same waiting turn reclaims it.
     vi.setSystemTime(startedAt + 16 * 60_000);
     await vi.advanceTimersByTimeAsync(REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS);
     const result = await waiting.pending;

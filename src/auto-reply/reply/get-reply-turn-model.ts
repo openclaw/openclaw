@@ -2,7 +2,6 @@ import type { ActiveMediaModel } from "../../../packages/media-understanding-com
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 
-/** Media understanding sees the turn's model when one is known. */
 export function resolveActiveMediaModel(
   provider: string,
   model: string | undefined,

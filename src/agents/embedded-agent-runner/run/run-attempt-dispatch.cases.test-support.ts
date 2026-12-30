@@ -204,6 +204,9 @@ export async function assertFreshTranscriptAfterRetirement(
 }
 
 type DispatchCase = {
+  nativeAccess?: true;
+  preliminaryProvider?: "anthropic";
+  nativeResultProvider?: "anthropic";
   cyberAccessProgram?: AgentHarnessAttemptParamsV2["cyberAccessProgram"];
   agentId?: string;
   sandboxSessionKey?: string;
@@ -215,6 +218,7 @@ type DispatchCase = {
   realManagedWorkspace?: boolean;
   hostMedia?: "allowed" | "outside";
   retirePlacement?: boolean;
+  retireDuringProjection?: boolean;
   configuredContextEngine?: boolean;
   diffBaseline?: "settled" | "failed" | "revoked";
   retryCount?: number;
@@ -250,10 +254,25 @@ export const dispatchCases: DispatchCase[] = [
   ),
   { agentId: "main", cyberAccessProgram: "standard" },
   { agentId: "main", cyberAccessProgram: "daybreak_blue" },
+  { agentId: "main", cyberAccessProgram: "daybreak_blue", nativeAccess: true },
+  {
+    agentId: "main",
+    cyberAccessProgram: "daybreak_blue",
+    nativeAccess: true,
+    preliminaryProvider: "anthropic",
+  },
+  {
+    agentId: "main",
+    cyberAccessProgram: "daybreak_blue",
+    nativeAccess: true,
+    preliminaryProvider: "anthropic",
+    nativeResultProvider: "anthropic",
+  },
   ...(["explicit-header", "no-auth"] as const).map((preparedAuth) => ({
     agentId: "main",
     preparedAuth,
   })),
+  { agentId: "main", retireDuringProjection: true },
   { agentId: "main", cancelTrajectory: true },
   ...(["settled", "failed", "revoked"] as const).map((diffBaseline) => ({
     sandboxSessionKey: "global",

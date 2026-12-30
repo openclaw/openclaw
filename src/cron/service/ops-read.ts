@@ -1,6 +1,9 @@
 import { performance } from "node:perf_hooks";
+import { isDeepStrictEqual } from "node:util";
 import { isMainThread, threadId } from "node:worker_threads";
+import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { foldSearchCase } from "../../shared/search-case.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -12,7 +15,7 @@ import { readCronScratchSnapshotByKey } from "../scratch-read.js";
 import { writeCronJobScratchByKey } from "../scratch-store.js";
 import { getCronJobsStoreRevision, noteCronJobsStoreCommit } from "../store.js";
 import { CronJobsStoreChangedError } from "../store/save-error.js";
-import { cronJobNeedsCreatorReauthorization } from "../tools-allow.js";
+import { type CronCreatorChannelCheck, resolveCronCreatorReauthorization } from "../tools-allow.js";
 import type { CronJob } from "../types.js";
 import {
   findJobOrThrow,
@@ -26,12 +29,11 @@ import { locked } from "./locked.js";
 import { normalizeOptionalAgentId } from "./normalize.js";
 import { ensureLoadedForRead, resolveCurrentDefaultAgentId } from "./ops-shared.js";
 import { prepareCronServiceStore, type CronServiceState } from "./state.js";
-import { captureCronJobMutationSource, ensureLoaded } from "./store.js";
+import { captureCronJobMutationSource, confirmCronCreatorChannels, ensureLoaded } from "./store.js";
 
-/** Called under the read lock, after loading passive or newly committed state. */
-async function readSnapshot(
-  state: CronServiceState,
-): Promise<NonNullable<CronServiceState["readSnapshot"]>> {
+type InventorySnapshot = NonNullable<CronServiceState["readSnapshot"]>;
+
+async function readSnapshot(state: CronServiceState): Promise<InventorySnapshot> {
   await ensureLoadedForRead(state);
   const storeRevision = getCronJobsStoreRevision(state.deps.storeKey);
   const source = state.store?.jobs;
@@ -41,7 +43,19 @@ async function readSnapshot(
   }
   const sqlitePath = resolveOpenClawStateSqlitePath();
   const storedJobs = state.store?.jobs ?? [];
+  const channelChecks = new Map<string, CronCreatorChannelCheck>();
+  let reauthorizationRequired = 0;
+  for (const job of storedJobs) {
+    const required = resolveCronCreatorReauthorization(job);
+    if (required) {
+      reauthorizationRequired++;
+      if (typeof required === "object") {
+        channelChecks.set(job.id, required);
+      }
+    }
+  }
   return (state.readSnapshot = {
+    channelChecks,
     storeRevision,
     source,
     lists: [],
@@ -53,20 +67,65 @@ async function readSnapshot(
       storage: "sqlite" as const,
       sqlitePath,
       jobs: storedJobs.length,
-      reauthorizationRequired: storedJobs.filter((job) =>
-        cronJobNeedsCreatorReauthorization({ job }),
-      ).length,
+      reauthorizationRequired,
       nextWakeAtMs: state.deps.cronEnabled ? (nextWakeAtMs(state) ?? null) : null,
     }),
   });
 }
 
-/** Returns the current scheduler generation's immutable aggregate status. */
-export async function status(state: CronServiceState) {
-  return await locked(state, async () => (await readSnapshot(state)).status);
+async function readInventory<T extends Pick<InventorySnapshot, "channelChecks">>(
+  state: CronServiceState,
+  select: () => Promise<{ read: InventorySnapshot; view: T }>,
+) {
+  const capture = async () => {
+    const { read, view } = await select();
+    const source = view.channelChecks.size ? captureCronJobMutationSource(state) : undefined;
+    return { read, view, source };
+  };
+  let snapshot = await locked(state, capture);
+  for (let attempt = 0; ; attempt++) {
+    const { read, view, source } = snapshot;
+    if (!source) {
+      return { view, confirmed: undefined };
+    }
+    // Run finalization needs the same queue. Let it commit during session I/O,
+    // then reuse the answer only if the current jobs ask the same questions.
+    const confirmed = await confirmCronCreatorChannels(state, view.channelChecks, source);
+    const current = await locked(state, async () => {
+      source.assertCurrent();
+      if (
+        read.source === state.store?.jobs &&
+        read.storeRevision === getCronJobsStoreRevision(source.storeKey)
+      ) {
+        return snapshot;
+      }
+      const fresh = await capture();
+      source.assertCurrent();
+      return fresh;
+    });
+    if (current === snapshot || isDeepStrictEqual(view.channelChecks, current.view.channelChecks)) {
+      return { view: current.view, confirmed };
+    }
+    if (current.source && attempt > 0) {
+      throw new Error("Automation conversations changed during lookup. Refresh the list.");
+    }
+    snapshot = current;
+  }
 }
 
-/** Lists cron jobs sorted by next run time, excluding disabled jobs unless requested. */
+export async function status(state: CronServiceState) {
+  const { view, confirmed } = await readInventory(state, async () => {
+    const read = await readSnapshot(state);
+    return { read, view: read };
+  });
+  return confirmed?.size
+    ? Object.freeze({
+        ...view.status,
+        reauthorizationRequired: view.status.reauthorizationRequired - confirmed.size,
+      })
+    : view.status;
+}
+
 export async function list(state: CronServiceState, opts?: { includeDisabled?: boolean }) {
   return await locked(state, async () => {
     await ensureLoadedForRead(state);
@@ -76,7 +135,6 @@ export async function list(state: CronServiceState, opts?: { includeDisabled?: b
   });
 }
 
-/** Reads one cron job by id without advancing due schedules. */
 export async function readJob(state: CronServiceState, id: string) {
   return await locked(state, async () => {
     await ensureLoadedForRead(state);
@@ -84,7 +142,6 @@ export async function readJob(state: CronServiceState, id: string) {
   });
 }
 
-/** Reads one job's private scratch state after proving the job exists in this store. */
 export async function readScratch(
   state: CronServiceState,
   id: string,
@@ -117,7 +174,6 @@ export async function readScratch(
     );
     assertCurrent();
     if (!snapshot || snapshot.configRevision !== revision) {
-      // A foreign owner change cannot lend private content to the earlier authorized job.
       noteCronJobsStoreCommit(source.storeKey);
       throw new CronJobsStoreChangedError(source.storeKey);
     }
@@ -125,7 +181,6 @@ export async function readScratch(
   });
 }
 
-/** Writes or clears one job's private scratch under the cron mutation lock. */
 export async function writeScratch(
   state: CronServiceState,
   id: string,
@@ -179,7 +234,6 @@ export async function writeScratch(
 const SLOW_LIST_PAGE_MS = 1_000;
 const MAX_LIST_SNAPSHOTS = 4;
 
-/** Lists a filtered, sorted, bounded page of cron jobs for CLI/RPC callers. */
 export async function listPage(
   state: CronServiceState,
   opts?: CronListPageOptions,
@@ -191,12 +245,11 @@ export async function listPage(
   let sourceCount: number | undefined;
   let result: CronListPageResult | undefined;
   try {
-    return await locked(state, async () => {
-      enteredAt = performance.now();
+    const { view, confirmed } = await readInventory(state, async () => {
+      enteredAt ??= performance.now();
       try {
         const read = await readSnapshot(state);
-        // Normalize comparison text only; stored cron job fields stay original.
-        const query = normalizeLowercaseStringOrEmpty(opts?.query).normalize("NFC");
+        const query = foldSearchCase(normalizeLowercaseStringOrEmpty(opts?.query)).normalize("NFC");
         const enabledFilter = opts?.enabled ?? (opts?.includeDisabled ? "all" : "enabled");
         const scheduleKindFilter = opts?.scheduleKind ?? "all";
         const lastRunStatusFilter = opts?.lastRunStatus ?? "all";
@@ -238,7 +291,7 @@ export async function listPage(
           if (query) {
             let haystack = read.searchText.get(job);
             if (haystack === undefined) {
-              haystack = normalizeLowercaseStringOrEmpty(
+              const text = normalizeLowercaseStringOrEmpty(
                 [
                   job.id,
                   job.name,
@@ -246,17 +299,16 @@ export async function listPage(
                   job.agentId ?? "",
                   ...(job.displayName ? [job.displayName] : []),
                 ].join(" "),
-              ).normalize("NFC");
+              );
+              haystack = foldSearchCase(text).normalize("NFC");
               read.searchText.set(job, haystack);
             }
             if (!haystack.includes(query)) {
               return false;
             }
           }
-          // In-process visibility must share the sorted snapshot and its revision.
           return !matchesJob || matchesJob(job);
         });
-        // Recheck visibility before sharing work across interleaved list variants.
         let snapshot = read.lists.find(
           (candidate) =>
             candidate.sortBy === sortBy &&
@@ -265,7 +317,6 @@ export async function listPage(
             candidate.filteredJobs.every((job, index) => job === filtered[index]),
         );
         if (!snapshot) {
-          // A list miss also covers row replacements inside the same source array.
           const readJobs = resolveCronListSnapshotRows(
             source,
             state.listSnapshotRows,
@@ -277,14 +328,23 @@ export async function listPage(
             sortBy,
             sortDir,
           );
+          const channelChecks = new Map<string, CronCreatorChannelCheck>();
+          if (read.channelChecks.size) {
+            for (const job of jobs) {
+              const check = read.channelChecks.get(job.id);
+              if (check) {
+                channelChecks.set(job.id, check);
+              }
+            }
+          }
           snapshot = {
+            channelChecks,
             filteredJobs: filtered,
             sortBy,
             sortDir,
             jobs,
             snapshotRevision: resolveCronListSnapshotRevision(jobs, readJobs),
           };
-          // Empty visibility prepasses must not evict prepared nonempty lists.
           if (jobs.length > 0 || read.lists.length === 0) {
             read.lists.push(snapshot);
             if (read.lists.length > MAX_LIST_SNAPSHOTS) {
@@ -292,32 +352,50 @@ export async function listPage(
             }
           }
         }
-        const { jobs: sortedJobs, snapshotRevision } = snapshot;
-        const total = sortedJobs.length;
-        const offset = Math.max(0, Math.min(total, Math.floor(opts?.offset ?? 0)));
-        const defaultLimit = total === 0 ? 50 : total;
-        const limit = Math.max(1, Math.min(200, Math.floor(opts?.limit ?? defaultLimit)));
-        const jobs = sortedJobs.slice(offset, offset + limit);
-        const nextOffset = offset + jobs.length;
-        return (result = {
-          jobs,
-          snapshotRevision,
-          total,
-          offset,
-          limit,
-          hasMore: nextOffset < total,
-          nextOffset: nextOffset < total ? nextOffset : null,
-        } satisfies CronListPageResult);
+        return { read, view: snapshot };
       } finally {
-        finishedAt = performance.now();
+        finishedAt ??= performance.now();
       }
     });
+    // Session changes don't advance the cron revision. Bind all visible
+    // pages to the same channel decisions, including off-page rows.
+    const { jobs: sortedJobs, channelChecks } = view;
+    const snapshotRevision = confirmed?.size
+      ? sha256StableValue([
+          view.snapshotRevision,
+          ...Array.from(channelChecks.keys()).filter((id) => confirmed.has(id)),
+        ]).digest
+      : view.snapshotRevision;
+    const total = sortedJobs.length;
+    const offset = Math.max(0, Math.min(total, Math.floor(opts?.offset ?? 0)));
+    const defaultLimit = total === 0 ? 50 : total;
+    const limit = Math.max(1, Math.min(200, Math.floor(opts?.limit ?? defaultLimit)));
+    const jobs = sortedJobs.slice(offset, offset + limit);
+    const nextOffset = offset + jobs.length;
+    return (result = {
+      jobs,
+      ...(matchesJob ? { selectedJobIds: new Set(sortedJobs.map((job) => job.id)) } : {}),
+      ...(confirmed?.size
+        ? {
+            confirmedChannels: new Map(
+              jobs.flatMap(({ id }) => {
+                const check = confirmed.get(id);
+                return check ? [[id, check] as const] : [];
+              }),
+            ),
+          }
+        : {}),
+      snapshotRevision,
+      total,
+      offset,
+      limit,
+      hasMore: nextOffset < total,
+      nextOffset: nextOffset < total ? nextOffset : null,
+    } satisfies CronListPageResult);
   } finally {
     const completedAt = performance.now();
     const elapsedMs = completedAt - startedAt;
     if (elapsedMs >= SLOW_LIST_PAGE_MS) {
-      // These are wall times: waiting includes scheduling, and callback awaits
-      // include unrelated work. Keep queue completion delay separate from both.
       try {
         state.deps.log.warn(
           {
@@ -342,9 +420,7 @@ export async function listPage(
           },
           "cron: slow list page",
         );
-      } catch {
-        // Diagnostics must not replace the operation result or original error.
-      }
+      } catch {}
     }
   }
 }

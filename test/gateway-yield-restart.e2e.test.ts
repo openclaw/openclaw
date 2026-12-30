@@ -162,7 +162,6 @@ it
               return;
             }
             if (interruptedRoot) {
-              // Hold the executing child until shutdown; its resumed turn supplies the result.
               return;
             }
             call("sessions_yield", {
@@ -198,7 +197,6 @@ it
           }
           if (action === "parked-message" && rootResumes === 0) {
             if (text.includes("Waiting for the requester continuation.")) {
-              // A retained pause notice must finish before the later user input can run.
               reply("REQUESTER_ACKNOWLEDGED_PAUSED_CHILD");
               return;
             }
@@ -212,7 +210,6 @@ it
               return;
             }
             if (mainTool && phase === "child parked") {
-              // Hold this requester turn while its child executes the long-running tool.
               return;
             }
             if (
@@ -231,7 +228,6 @@ it
               reply("REQUESTER_FINISHED_WITHOUT_CONTINUATION");
             };
             if (requesterFinished && !text.includes("CONTINUE_RETAINED_CHILD")) {
-              // A retained pause notice can arrive after the restart turn finishes.
               reply("REQUESTER_ACKNOWLEDGED_PAUSED_CHILD");
               return;
             }
@@ -267,7 +263,6 @@ it
               });
             };
           }
-          // Hold the model response until the fixture chooses yield, restart, or continuation.
         }),
     });
     const model = buildMockOpenAiResponsesProvider(`http://127.0.0.1:${reservation.claim.port}/v1`);
@@ -454,8 +449,6 @@ it
           expect(
             await client.request("agent.wait", { runId: root.runId, timeoutMs: 30_000 }),
           ).toMatchObject({ status: "ok", yielded: true });
-          // agent.wait observes the yielded terminal before controller cleanup.
-          // Restart only after the real root execution and terminal write have drained.
           if (action !== "parked-message") {
             await vi.waitFor(
               async () => {
@@ -498,8 +491,6 @@ it
           });
         }
         if (legacyShutdown) {
-          // Previous Gateways recorded this exact quiet-kill state during shutdown.
-          // Reproduce the persisted upgrade input after the real main-lane tool is aborted.
           const legacy = readChildRun();
           assert(isRecord(legacy.execution));
           Object.assign(legacy.execution, {
@@ -616,7 +607,6 @@ it
             expect(resumed.lastRunId).not.toBe(childRunId);
             childRunId = resumed.lastRunId;
           }
-          // A resumed run takes over the owed completion; a legacy stopped run keeps its notice.
           await vi.waitFor(
             () => {
               const db = openNodeSqliteDatabase(
@@ -697,7 +687,6 @@ it
             },
             { timeout: 15_000 },
           );
-          // An unclaimed restored wait survives this committed requester turn.
           const retained = readRestartSession(instance.state.agentDir(childAgent), childKey);
           expect(retained?.status).toBeUndefined();
           expect(retained?.lifecycleRunId).toBe(parked?.lifecycleRunId);
@@ -716,7 +705,6 @@ it
         }
         phase = "requester continues child";
         if (action === "completed-before") {
-          // Recovery may already see the durable result in the parent transcript.
           continueChild?.();
         } else {
           assert(continueChild);
@@ -731,7 +719,6 @@ it
             );
             await writeFile(instance.state.path("policy-unavailable"), "one transient outage");
             finishChild!();
-            // Completion admission waits behind this turn; release it before injecting failure.
             assert(yieldRequester);
             yieldRequester();
             await vi.waitFor(
@@ -746,8 +733,6 @@ it
           }
         }
         if (action === "policy-unavailable") {
-          // The outage refuses the wake. The child's end state is delivered as
-          // model-visible requester history, once, with no retried wake turn.
           await vi.waitFor(
             () => {
               const agentDir = instance.state.agentDir("main");

@@ -2,7 +2,6 @@ import type { SessionsPatchManyResult } from "../../../packages/gateway-protocol
 import type { SessionPatchTargetIdentity } from "./session-unread-ack.js";
 import type { MutationOutcome } from "./sessions-patch-types.js";
 
-/** A batch returns one receipt per original target, never its internal entry or private writer state. */
 export function projectSessionPatchManyResult(
   targets: readonly SessionPatchTargetIdentity[],
   outcomes: readonly MutationOutcome[],

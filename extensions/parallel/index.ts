@@ -27,8 +27,6 @@ export default definePluginEntry({
       ],
     });
     api.registerDecisionProvider(buildParallelDecisionProvider());
-    // Free hosted Search MCP (keyless, opt-in) and the paid v1 REST API
-    // (requires PARALLEL_API_KEY) are registered as two distinct providers.
     api.registerWebSearchProvider(createParallelFreeWebSearchProvider());
     api.registerWebSearchProvider(createParallelWebSearchProvider());
   },

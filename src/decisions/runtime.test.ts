@@ -176,7 +176,6 @@ describe("registered decision capability", () => {
         api.runtime.decisions.evaluate(batch, { ...spoofed, agentId: "specialist" }),
       ).rejects.toThrow(`not allowlisted for completions for plugin "${consumerId}"`);
       expect(evaluate).not.toHaveBeenCalled();
-      // Provider configuration is not consumer authorization either.
       await expectOk(sdk(host));
     },
   );
@@ -801,8 +800,6 @@ it.each([false, true])(
     const disposal = instance.dispose();
     release.resolve();
     try {
-      // Another admitted call can postpone host.stop(), but cannot keep this
-      // retiring instance's completed provider result current.
       await expectUnavailable(pending, "retiring");
     } finally {
       siblingRelease.resolve();

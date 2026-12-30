@@ -11,18 +11,34 @@ extension OpenClawChatSQLiteTranscriptCache {
         messages: [OpenClawChatMessage],
         canonicalMessageIdempotencyKeys: Set<String>) async
     {
+        await self.storeCanonicalTranscript(
+            sessionKey: sessionKey,
+            agentID: agentID,
+            messages: messages,
+            canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys,
+            confirmedOlderIDs: [])
+    }
+
+    func storeCanonicalTranscript(
+        sessionKey: String,
+        agentID: String?,
+        messages: [OpenClawChatMessage],
+        canonicalMessageIdempotencyKeys: Set<String>,
+        confirmedOlderIDs: Set<UUID>) async
+    {
         self.observeCanonicalMessageIdempotencyKeys(canonicalMessageIdempotencyKeys)
         // Every local user echo uses the `<runId>:user` convention. Requiring
         // explicit gateway proof also rejects a canceled echo captured by an
         // overlapping history reconciliation before its state row was deleted.
-        let canonicalOnly = messages.filter { message in
-            guard message.role.lowercased() == "user",
-                  let key = message.idempotencyKey,
-                  key.hasSuffix(":user")
+        guard !self.isRetired else { return }
+        let canonicalOnly = Array(messages.reversed().lazy.filter { message in
+            if confirmedOlderIDs.contains(message.id) { return true }
+            guard let key = message.idempotencyKey,
+                  key.hasSuffix(":user"),
+                  message.role.lowercased() == "user"
             else { return true }
             return canonicalMessageIdempotencyKeys.contains(key)
-        }
-        guard !self.isRetired else { return }
+        }.prefix(Self.maxCachedMessagesPerSession).reversed())
         let normalizedAgentID = Self.normalizedAgentID(agentID)
         let gatewayID = self.gatewayID
         do {
@@ -55,14 +71,14 @@ extension OpenClawChatSQLiteTranscriptCache {
         let gatewayID = self.gatewayID
         do {
             try await self.databases.cacheQueue.write { db in
-                let rows = try Row.fetchAll(
-                    db, sql: Self.transcriptRowsSQL, arguments: [gatewayID, sessionKey, normalizedAgentID])
-                let decoder = JSONDecoder()
+                let scope = [gatewayID, sessionKey, normalizedAgentID]
+                let partition = scope.map { Data($0.utf8) }
+                let rows = try Row.fetchAll(db, sql: Self.transcriptRowsSQL, arguments: StatementArguments(scope))
+                let decoder = self.databases.cacheDecoder
                 var cached = rows.compactMap { row -> TranscriptRecord? in
                     let payload: Data = row["payload_json"]
-                    guard let stored = try? decoder.decode(OpenClawChatMessage.self, from: payload) else {
-                        return nil
-                    }
+                    guard let stored = try? self.databases.decodedTranscriptMessages.message(
+                        rowID: row["rowid"], partition: partition, json: payload, decoder: decoder) else { return nil }
                     return TranscriptRecord(
                         timestamp: stored.timestamp,
                         idempotencyKey: stored.idempotencyKey,
@@ -71,7 +87,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                 let incoming = try Self.encodedTranscriptRecord(
                     Self.cacheableMessage(message),
                     encoder: Self.makeCacheEncoder())
-                var rollingInsertion: Int?
+                var insertion: Int?
                 if let index = cached.firstIndex(where: {
                     $0.idempotencyKey?.trimmingCharacters(in: .whitespacesAndNewlines) ==
                         canonicalMessageIdempotencyKey
@@ -81,8 +97,12 @@ extension OpenClawChatSQLiteTranscriptCache {
                     let index = message.timestamp.flatMap { timestamp in
                         cached.firstIndex { ($0.timestamp ?? .greatestFiniteMagnitude) > timestamp }
                     } ?? cached.endIndex
-                    if cached.count == rows.count, cached.count == Self.maxCachedMessagesPerSession, index > 0 {
-                        rollingInsertion = index - 1
+                    if !cached.isEmpty, cached.count == rows.count {
+                        if cached.count < Self.maxCachedMessagesPerSession {
+                            insertion = index
+                        } else if cached.count == Self.maxCachedMessagesPerSession, index > 0 {
+                            insertion = index - 1
+                        }
                     }
                     cached.insert(incoming, at: index)
                 }
@@ -93,7 +113,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                     agentID: normalizedAgentID,
                     messages: Array(cached.suffix(Self.maxCachedMessagesPerSession)),
                     existingRows: rows,
-                    rollingInsertion: rollingInsertion)
+                    insertion: insertion)
             }
         } catch {
             cacheLogger.error("gateway transcript cache merge failed: \(error.localizedDescription, privacy: .public)")
@@ -106,6 +126,14 @@ extension OpenClawChatSQLiteTranscriptCache {
         let timestamp: Double?
         let idempotencyKey: String?
         let json: Data
+
+        func insert(_ db: Database, scope: StatementArguments, position: Int64) throws {
+            try db.execute(sql: """
+            INSERT INTO cached_messages(
+                gateway_id, session_key, agent_id, position, timestamp_ms, idempotency_key, payload_json
+            ) VALUES (?, ?, ?, ?, ?, ?, CAST(? AS TEXT))
+            """, arguments: scope + [position, self.timestamp, self.idempotencyKey, self.json])
+        }
 
         func update(_ db: Database, rowID: Int64, position: Int64) throws {
             try db.execute(sql: """
@@ -141,7 +169,7 @@ extension OpenClawChatSQLiteTranscriptCache {
         agentID: String,
         messages bounded: [TranscriptRecord],
         existingRows: [Row]? = nil,
-        rollingInsertion: Int? = nil) throws
+        insertion: Int? = nil) throws
     {
         let scope: StatementArguments = [gatewayID, sessionKey, agentID]
         guard !bounded.isEmpty else {
@@ -161,19 +189,25 @@ extension OpenClawChatSQLiteTranscriptCache {
         """, arguments: [gatewayID, sessionKey, agentID, Date().timeIntervalSince1970, gatewayID])
 
         let positions: [Int64] = previous.map { $0["position"] }
-        if let index = rollingInsertion {
-            let lower = positions[index]
+        let rollingInsertion = previous.count == bounded.count ? insertion : nil
+        if let index = insertion {
+            let slot = rollingInsertion == nil ? index : index + 1
             let position: Int64?
             if index == 0 {
-                position = positions[0]
-            } else if index + 1 == positions.count {
-                position = lower + self.positionStep
+                position = slot == 0 ? positions[0] - self.positionStep : positions[0]
+            } else if slot == positions.count {
+                position = positions[slot - 1] + self.positionStep
             } else {
-                let gap = positions[index + 1] - lower
+                let lower = positions[slot - 1]
+                let gap = positions[slot] - lower
                 position = gap > 1 ? lower + gap / 2 : nil
             }
             if let position {
-                try bounded[index].update(db, rowID: previous[0]["rowid"], position: position)
+                if rollingInsertion == nil {
+                    try bounded[index].insert(db, scope: scope, position: position)
+                } else {
+                    try bounded[index].update(db, rowID: previous[0]["rowid"], position: position)
+                }
                 return
             }
         }
@@ -184,11 +218,20 @@ extension OpenClawChatSQLiteTranscriptCache {
         if let index = rollingInsertion {
             // Older caches can have consecutive sort keys. Rewrite the shorter side of the insertion.
             shift = previous.count - index < index + 1 ? 1 : 0
-        } else if previous.count == self.maxCachedMessagesPerSession, previous.count == bounded.count,
-                  let first = payloads.firstIndex(of: bounded[0].json), first > 0,
-                  zip(payloads[first...], bounded).allSatisfy({ $0 == $1.json })
-        {
-            shift = first
+        } else if previous.count == self.maxCachedMessagesPerSession, previous.count == bounded.count {
+            let last = payloads.count - 1
+            let offset = payloads.firstIndex(of: bounded[0].json) ??
+                bounded.lastIndex(where: { $0.json == payloads[last] }).map { last - $0 }
+            if let offset, offset > 0 {
+                func retainedBytes(shifting by: Int) -> Int {
+                    zip(payloads.dropFirst(by), bounded).reduce(0) { total, pair in
+                        total + (pair.0 == pair.1.json ? pair.0.count : 0)
+                    }
+                }
+                if retainedBytes(shifting: offset) > retainedBytes(shifting: 0) {
+                    shift = offset
+                }
+            }
         }
         for (index, message) in bounded.enumerated() {
             let offset = index + shift
@@ -202,19 +245,7 @@ extension OpenClawChatSQLiteTranscriptCache {
             } else {
                 let position = (positions.last ?? -self.positionStep) + Int64(index - positions.count + 1) * self
                     .positionStep
-                try db.execute(sql: """
-                INSERT INTO cached_messages(
-                    gateway_id, session_key, agent_id, position, timestamp_ms, idempotency_key, payload_json
-                ) VALUES (?, ?, ?, ?, ?, ?, CAST(? AS TEXT))
-                """, arguments: [
-                    gatewayID,
-                    sessionKey,
-                    agentID,
-                    position,
-                    message.timestamp,
-                    message.idempotencyKey,
-                    message.json,
-                ])
+                try message.insert(db, scope: scope, position: position)
             }
         }
         if previous.count > bounded.count {

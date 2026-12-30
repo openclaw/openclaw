@@ -22,7 +22,6 @@ import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispa
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 
-/** Real registered runs share a child session but retain independent completion sources. */
 export async function createRegisteredCompletionPair(context: GatewayRequestContext) {
   const id = randomUUID();
   async function createSession(kind: "requester" | "child", spawnedBy?: string) {
@@ -104,7 +103,6 @@ export async function createRegisteredCompletionPair(context: GatewayRequestCont
       if (entry?.execution.status === "terminal") {
         run.terminal.resolve();
       }
-      // A durable retry settles this attempt while retaining the delivery obligation.
       if (
         typeof entry?.cleanupCompletedAt === "number" ||
         (entry?.cleanupHandled === false && entry.delivery?.nextAttemptAt !== undefined) ||
@@ -166,7 +164,6 @@ export async function createRegisteredCompletionPair(context: GatewayRequestCont
         "Child dispatch settled before entering its controlled model",
       );
     } finally {
-      // The admitted execution and registered completion retain their own source custody.
       runs[index].source.release();
     }
   };

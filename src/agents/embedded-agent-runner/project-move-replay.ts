@@ -9,7 +9,6 @@ import {
 
 const moveNotice = buildSessionToolHandoffNotice(PROJECT_MOVE_HANDOFF_NAME);
 
-/** Fold a host-confirmed move in the provider view after the continuation input is present. */
 export function projectCompletedProjectMoves(messages: AgentMessage[]): AgentMessage[] {
   const changes = new Map<number, AgentMessage | undefined>();
   for (const [index, message] of messages.entries()) {
@@ -33,7 +32,6 @@ export function projectCompletedProjectMoves(messages: AgentMessage[]): AgentMes
     if (receipt?.role !== "toolResult" || receipt.isError || changes.has(receiptIndex)) {
       continue;
     }
-    // The original call can have sibling results on either side of its receipt.
     let assistantIndex = receiptIndex - 1;
     while (messages[assistantIndex]?.role === "toolResult") {
       assistantIndex--;
@@ -81,7 +79,6 @@ export function projectCompletedProjectMoves(messages: AgentMessage[]): AgentMes
         changes.has(index) ? (changes.get(index) ?? []) : message,
       );
 }
-/** Describe the retired move tool in the model's history without teaching a text tool-call syntax. */
 export function describePastProjectMoves(messages: AgentMessage[]): AgentMessage[] {
   let projected: AgentMessage[] | undefined;
   let assistantIndex = -1;
@@ -93,7 +90,6 @@ export function describePastProjectMoves(messages: AgentMessage[]): AgentMessage
       message.content.length === 1 &&
       message.content[0]?.type === "text"
     ) {
-      // Parallel results belong to the preceding assistant, even if another tool finished first.
       const assistant = (projected ?? messages)[assistantIndex];
       if (assistant?.role === "assistant") {
         const call = assistant.content.find(

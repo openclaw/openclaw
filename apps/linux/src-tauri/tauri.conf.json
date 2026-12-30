@@ -139,6 +139,7 @@
         "bundleMediaFramework": true
       },
       "deb": {
+        "desktopTemplate": "linux.desktop.hbs",
         "depends": [
           "gstreamer1.0-libav",
           "gstreamer1.0-plugins-good",

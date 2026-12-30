@@ -5,12 +5,65 @@ import {
   defaultControlUiFeatureMethods,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { readMiddleTruncation } from "../test-helpers/middle-truncation.ts";
 import { configSnapshot } from "./config-composer-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "MCP server settings" });
 const existing = "production_documentation_search_index_for_customer_support_knowledge_base";
 suite.define(() => {
+  it("keeps the end of each MCP server name on one line beside its switch on phones", async () => {
+    await suite.withPage(
+      {
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+      },
+      async ({ page }) => {
+        const names = [existing + "_north", existing + "_south"];
+        const url = "https://docs.example.invalid/mcp";
+        await installMockGateway(page, {
+          methodResponses: {
+            "config.get": configSnapshot(
+              { mcp: { servers: Object.fromEntries(names.map((name) => [name, { url }])) } },
+              "saved",
+            ),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/mcp");
+        const card = page.locator("openclaw-mcp-servers-card");
+        const summaries = names.map((name) =>
+          card.getByRole("button", { name: name + " " + url, exact: true }),
+        );
+        for (const [index, summary] of summaries.entries()) {
+          await summary.waitFor();
+          const label = summary.locator(".mcp-server-row__name > [title]");
+          expect(await label.evaluate(readMiddleTruncation)).toEqual({
+            text: names[index],
+            title: names[index],
+            clipped: true,
+            oneLine: true,
+            ending: ["…e_base_north", "…e_base_south"][index],
+            endingFits: true,
+          });
+          const toggle = card.getByRole("switch", { name: names[index], exact: true });
+          await expect.poll(() => toggle.isEnabled()).toBe(true);
+        }
+        await summaries[0]!.tap();
+        expect(await summaries[0]!.getAttribute("aria-expanded")).toBe("true");
+        expect(await summaries[1]!.getAttribute("aria-expanded")).toBe("false");
+        await summaries[1]!.press("Enter");
+        expect(await summaries[0]!.getAttribute("aria-expanded")).toBe("false");
+        expect(await summaries[1]!.getAttribute("aria-expanded")).toBe("true");
+        const secondDetail = card.locator(
+          "#" + (await summaries[1]!.getAttribute("aria-controls")),
+        );
+        expect(await secondDetail.getByRole("button", { name: "Remove " + names[1] }).count()).toBe(
+          1,
+        );
+      },
+    );
+  });
   it("previews the requested switch without enabling sign-in before the save", async () => {
     await suite.withPage({}, async ({ page }) => {
       const server = { url: "https://docs.example.invalid/mcp", auth: "oauth" };
@@ -146,7 +199,6 @@ suite.define(() => {
               });
             }),
           ).toBe(true);
-          // Retry from the same dialog, without saving a server or dropping the draft.
           await name.fill("_notes");
           await add.tap();
           await expect

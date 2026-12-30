@@ -51,7 +51,6 @@ function resolveTemplateTextLimit(
 
 function truncateTemplateText(text: string, limit: number): string {
   const end = findGraphemeChunkEnd(text, 0, limit, limit, false);
-  // Required text still needs a surrogate-safe prefix when its first grapheme exceeds the cap.
   return end > 0 ? text.slice(0, end) : truncateUtf16Safe(text, limit);
 }
 
@@ -60,8 +59,6 @@ function resolveTemplateAltText(value: string | undefined, fallback: string): st
 }
 
 export function createLocationMessage(location: LineLocation): LocationMessage | TextMessage {
-  // LINE rejects blank labels atomically. Keep the authored text and coordinates,
-  // bounded by the same label cap, when the location cannot render as a pin.
   if (!location.title.trim() || !location.address.trim()) {
     const authored = [location.title, location.address]
       .map((label) => truncateUtf16Safe(label.trim(), LINE_LOCATION_LABEL_LIMIT))
@@ -162,8 +159,6 @@ export function buildTemplateMessageFromPayload(
       });
       const visibleColumns = columns.slice(0, 10);
       const first = visibleColumns[0];
-      // Thumbnail consistency belongs to normalizeLineMessage; only text and
-      // action shape can require a plain-text fallback here.
       if (
         !first ||
         visibleColumns.some(
@@ -188,7 +183,6 @@ export function buildTemplateMessageFromPayload(
             })
             .filter((line) => line !== ""),
         ].join("\n");
-        // An empty carousel contributes nothing; other parts of the reply can still send.
         return text ? { type: "text", text } : null;
       }
       return {

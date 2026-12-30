@@ -240,8 +240,6 @@ it.each([
   };
   const run = async () => {
     if (phase === "after-commit") {
-      // The sidecar scan started by COMMIT finishes after that request's post-flush.
-      // Its next admitted request must own maintenance and any native cleanup failure.
       await reclaim();
       await maintenanceQueued.promise;
     }

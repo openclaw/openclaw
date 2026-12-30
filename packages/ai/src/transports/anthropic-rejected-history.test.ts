@@ -12,7 +12,6 @@ const { guardedFetchMock, registerHooks } = createAnthropicTransportTestHostFixt
 
 registerHooks();
 
-// A request of three messages: the newest one is this request's own input.
 const context: Context = {
   messages: [
     makeUserMessage("look at the screenshot", 0),

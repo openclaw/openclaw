@@ -1,4 +1,3 @@
-/** Verifies hook callbacks receive agent context and scoped plugin metadata. */
 import { describe, expect, it } from "vitest";
 import {
   captureExecRequestOwners,
@@ -126,7 +125,6 @@ describe("exec request owners on agent hook contexts", () => {
       },
       async () => {
         const owners = captureExecRequestOwners({ runId, sessionId: "session-1" }) ?? [];
-        // A run re-entering with its own captured owners (for example a tool callback) continues nothing.
         const reentered = await withExecRequestTurn(
           { identity: { runId, sessionId: "session-2" }, owners },
           async () => identity("user"),
@@ -161,7 +159,6 @@ describe("exec request owners on agent hook contexts", () => {
     });
     expect(Object.isFrozen(fields.execRequestOwners)).toBe(true);
     expect(Object.isFrozen(fields.execRequestOwners?.[0])).toBe(true);
-    // The completion is recorded as a continuation alias; the original run stays the owner.
     expect(a.owners[0]?.turnRunIds.has("run-completion")).toBe(true);
   });
 

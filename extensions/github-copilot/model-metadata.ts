@@ -5,8 +5,6 @@ import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coe
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 type CopilotRuntimeApi = "anthropic-messages" | "openai-completions" | "openai-responses";
-// Provider-owned general-purpose preference. Setup verifies it against the
-// authenticated live catalog instead of assuming every account can use it.
 export const DEFAULT_COPILOT_MODEL = "github-copilot/claude-sonnet-5";
 
 const COPILOT_CHAT_COMPLETIONS_COMPAT: ModelDefinitionConfig["compat"] = {
@@ -23,8 +21,6 @@ const manifestModels = buildManifestModelProviderConfig({
 
 const STATIC_MODEL_OVERRIDES = new Map<string, Partial<ModelDefinitionConfig>>([
   ...manifestModels.map((model) => [model.id, model] as const),
-  // These two non-catalog ids preserve metadata for legacy configured refs and
-  // account discovery responses. They are intentionally not picker entries.
   [
     "claude-opus-4.6-1m",
     {
@@ -81,8 +77,6 @@ export function resolveCopilotModelCompat(
   if (runtimeApi === "openai-completions") {
     return { ...COPILOT_CHAT_COMPLETIONS_COMPAT };
   }
-  // Copilot's Claude 4.5 endpoints reject Anthropic's eager tool extension,
-  // while current Claude 4.6+ endpoints accept it.
   if (runtimeApi === "anthropic-messages" && isCopilotClaude45ModelId(normalized)) {
     return { supportsEagerToolInputStreaming: false };
   }
@@ -101,8 +95,6 @@ export function resolveCopilotThinkingLevelMap(
   const normalizedModelId = normalizeOptionalLowercaseString(modelId) ?? "";
   const runtimeApi = api ?? resolveCopilotTransportApi(normalizedModelId);
   const staticCompat = resolveStaticCopilotModelOverride(normalizedModelId)?.compat;
-  // A declared account catalog is authoritative, including explicit opt-outs;
-  // the manifest only supplies effort metadata when discovery has none.
   const efforts =
     compat?.supportsReasoningEffort === false
       ? []
@@ -115,12 +107,10 @@ export function resolveCopilotThinkingLevelMap(
     runtimeApi !== "anthropic-messages" ||
     supportsClaudeAdaptiveThinking({ id: normalizedModelId, params });
   return {
-    // Keep the public minimal setting usable when this route starts its native ladder at low.
     ...(runtimeApi === "openai-responses" && !supported.has("minimal") && supported.has("low")
       ? { minimal: "low" }
       : {}),
     xhigh: supportsEffort && supported.has("xhigh") ? "xhigh" : null,
-    // Chat Completions currently translates max to xhigh rather than preserving it.
     max:
       supportsEffort && runtimeApi !== "openai-completions" && supported.has("max") ? "max" : null,
   };

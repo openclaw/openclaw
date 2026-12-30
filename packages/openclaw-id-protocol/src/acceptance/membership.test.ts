@@ -1,4 +1,3 @@
-// Spec section 11 acceptance tests 3, 4, 8, 9, 11 and 12 (Gateway membership authority side).
 import { describe, expect, it } from "vitest";
 import { registerInvite, submitRedemption, submitStatement } from "../authority/apply.js";
 import {
@@ -179,7 +178,6 @@ describe(acceptanceTitle(9), () => {
   it("keeps the pinned root: rotations, other epochs and other roots are refused", async () => {
     const world = await buildWorld();
     const rootA = await worldKey("root-a");
-    // RootRotation is not a statement type, whoever signs it.
     const rotation = await signStatement(
       "MembershipChange",
       {
@@ -195,7 +193,6 @@ describe(acceptanceTitle(9), () => {
       ok: false,
       code: "malformed",
     });
-    // root_epoch is the constant 1: anything else is malformed, even signed by R.
     const otherEpoch = await signStatement(
       "OwnerDeviceCert",
       { ...certBody(world.device1), root_epoch: 2 },
@@ -208,7 +205,6 @@ describe(acceptanceTitle(9), () => {
         { channel: "local_operator", now: WORLD_NOW },
       ),
     ).resolves.toMatchObject({ ok: false, code: "malformed" });
-    // Another root is just another key: it is not R and not an owner device.
     const recert = await signStatement("OwnerDeviceCert", certBody(world.device1), rootA.signer);
     await expect(
       submitStatement(
@@ -217,7 +213,6 @@ describe(acceptanceTitle(9), () => {
         { channel: "local_operator", now: WORLD_NOW },
       ),
     ).resolves.toMatchObject({ ok: false, code: "not_an_owner" });
-    // A client pinned to R refuses a binding from any other root.
     const binding = await signStatement(
       "ServerBinding",
       { ...world.binding.body, binding_seq: 2 },
@@ -348,7 +343,6 @@ describe(acceptanceTitle(11), () => {
     });
     const denied = await submitStatement(pending.state, deny, tunnel);
     expect(denied.state.invites[FIXTURE_INVITE_ID]?.status).toBe("consumed");
-    // A denial bumps seq like any change, so the published snapshot must follow it.
     expect(denied.ok && denied.events).toContainEqual({ type: "publish_snapshot" });
     expect(await admitted(denied.state, world.invitee.peer)).toBe(false);
   });

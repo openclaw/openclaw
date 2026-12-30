@@ -9,7 +9,10 @@ import {
   jsonPathValue,
   jsonType,
 } from "../../infra/database-engine/json-values.js";
-import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQueryTakeFirstSync,
+  iterateSqliteQuerySync,
+} from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-activity.js";
@@ -34,7 +37,9 @@ import type {
 import { selectTranscriptMaintenanceSuffix } from "./session-transcript-maintenance-suffix.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import {
+  readIndexedCustomBranchSequences,
   readTranscriptReportEvent,
+  readTranscriptReportEvents,
   readTranscriptReportNavigation,
 } from "./session-transcript-report-read.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
@@ -91,14 +96,52 @@ export function readSessionTranscriptMaintenance(
         }
         const incremental = events !== undefined;
         if (!events) {
-          const navigation = readTranscriptReportNavigation(
+          const indexedSequences = readIndexedCustomBranchSequences(
             database,
             target.sessionId,
+            request.leafEntryId,
+            customType,
             fence?.beforeRawSeq,
           );
-          events = navigation.readCustomBranch(request.leafEntryId, customType, (seq) =>
-            readTranscriptReportEvent(database, target.sessionId, seq),
-          );
+          if (indexedSequences !== undefined) {
+            const indexedEvents = readTranscriptReportEvents(
+              database,
+              target.sessionId,
+              indexedSequences,
+            );
+            events =
+              request.operation === "code-mode-store"
+                ? indexedEvents
+                : (function* () {
+                    for (const event of indexedEvents) {
+                      if (event.type === "custom" && event.customType === customType) {
+                        yield event;
+                      }
+                    }
+                  })();
+          } else {
+            const candidates = new Set<number>();
+            const readNavigation = () =>
+              readTranscriptReportNavigation(database, target.sessionId, fence?.beforeRawSeq, {
+                type: customType,
+                candidates,
+              });
+            if (request.operation === "code-mode-store" && !isPostgresSqlConnection(database.db)) {
+              const sequences = readNavigation().customBranchSequences(
+                request.leafEntryId,
+                candidates,
+              );
+              if (sequences) {
+                events = readTranscriptReportEvents(database, target.sessionId, sequences);
+              }
+            } else {
+              events = readNavigation().readCustomBranch(request.leafEntryId, customType, (seq) =>
+                candidates.has(seq)
+                  ? readTranscriptReportEvent(database, target.sessionId, seq)
+                  : undefined,
+              );
+            }
+          }
         }
         return {
           kind: "transcript-maintenance" as const,
@@ -149,8 +192,6 @@ export function readSessionTranscriptMaintenance(
         if (!first || !last || first.seq > last.seq) {
           throw new Error("Accepted nested tool activity is no longer available");
         }
-        // These exact accepted entries attest this attempt's own tool evidence,
-        // including rows after its user admission and before a compaction boundary.
         const rows = iterateSqliteQuerySync(
           database.db,
           getSessionKysely(database.db)
@@ -171,8 +212,6 @@ export function readSessionTranscriptMaintenance(
                   .selectFrom(members)
                   .select((member) => member.fn.countAll<number>().as("count"))
                   .where("member.key", "in", ["type", "message"]);
-                // Stored model facts are safe only for an unambiguous message envelope.
-                // Retain legacy/exceptional bodies and malformed activity for caller validation.
                 return eb
                   .case()
                   .when(
@@ -228,6 +267,13 @@ export function readSessionTranscriptMaintenance(
           : {
               kind: "transcript-maintenance",
               version: readTranscriptContextVersionInTransaction(database, target.sessionId),
+              rewrittenAt: executeSqliteQueryTakeFirstSync(
+                database.db,
+                getSessionKysely(database.db)
+                  .selectFrom("transcript_rewrite_watermarks")
+                  .select("updated_at")
+                  .where("session_id", "=", target.sessionId),
+              )?.updated_at,
               lifecycleRevision: readSessionEntryIdentity(database, target.sessionKey)
                 ?.lifecycleRevision,
               appendParentId: resolveTranscriptMessageAppendParent(database, target.sessionId, {}),

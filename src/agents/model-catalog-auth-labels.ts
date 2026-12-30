@@ -40,7 +40,6 @@ type ModelCatalogAuthLabel =
       apiKeyOnly: boolean;
     };
 
-/** Reuses time-dependent ordering against captured facts without reopening auth sources. */
 export function formatModelCatalogAuthLabel(
   label: ModelCatalogAuthLabel,
   context: {
@@ -130,7 +129,6 @@ function captureFallbackLabel(
   env: NodeJS.ProcessEnv,
   workspaceDir?: string,
 ): string {
-  // Auth profiles win over environment/config keys because they encode provider order.
   const envKey = resolveEnvApiKey(provider, env, { config: cfg, workspaceDir });
   if (envKey) {
     const isOAuthEnv =
@@ -162,14 +160,12 @@ type LabelCaptureParams = {
   providers: Iterable<string>;
 };
 
-/** The full-catalog worker already owns the display path alongside its credential rows. */
 export function prepareModelCatalogAuthLabels(
   params: LabelCaptureParams & { authStorePath: string },
 ): ModelCatalogAuthLabels {
   return captureModelCatalogAuthLabels(params, (capture) => capture(params.authStorePath));
 }
 
-/** A profile source is needed only when the captured generation can display a profile. */
 export function captureModelCatalogAuthLabels<T>(
   params: LabelCaptureParams,
   withProfileSource: (capture: (path: string) => ModelCatalogAuthLabels) => T,

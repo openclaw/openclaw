@@ -13,12 +13,12 @@ import { resumeSubagentRun, settleRequesterAfterSessionSpawns } from "./subagent
 import { hasRequesterTurnYielded, hasRequesterTurn } from "./subagent-requester-turn-custody.js";
 import { hasSubagentRunEnded } from "./subagent-run-liveness.js";
 
-/** An inline terminal result consumes the same durable obligation as a late completion. */
 export async function acknowledgeSubagentResultForRequesterTurn(params: {
   runId: string;
   requesterSessionKey: string;
   requesterAgentId: string;
   requesterTurnRunId: string;
+  assertCurrent?: () => void;
 }): Promise<void> {
   const instance = getGatewayToolCallerIdentity()?.operationalRunInstance;
   const accepted = await mutateSubagentRuns(
@@ -52,19 +52,16 @@ export async function acknowledgeSubagentResultForRequesterTurn(params: {
         postimages: new Map([[entry.runId, next]]),
       };
     },
-    { runs: subagentRuns },
+    { runs: subagentRuns, assertCurrent: params.assertCurrent },
   );
   if (instance) {
     retireAcceptedSessionSpawnCompletionForRun(instance, accepted.receipt);
   }
-  // A run that ended under the live inline claim deferred its cleanup to this owner;
-  // later endings reach cleanup through their own lifecycle once the claim is released.
   if (accepted.ended) {
     resumeSubagentRun(params.runId);
   }
 }
 
-/** Account for committed claims; only retired requesters hand their cohort back to settlement. */
 export async function reconcileRequesterTurnClaimForRun(params: {
   runId: string;
   requesterSessionKey: string;
@@ -84,7 +81,6 @@ export async function reconcileRequesterTurnClaimForRun(params: {
   if (!acceptedEntry) {
     return false;
   }
-  // Acceptance remains a fact when only this tool loses custody after commit.
   mergeAcceptedSessionSpawnsForRun(params.requesterRunInstance, [
     {
       runId: acceptedEntry.taskRunId ?? acceptedEntry.runId,
@@ -103,7 +99,6 @@ export async function reconcileRequesterTurnClaimForRun(params: {
       if (!current.includes(acceptedEntry)) {
         return false;
       }
-      // The transfer owns row retirement; retain source custody independently of those rows.
       return await subagentRuns.runWithCompletionBatchAuthority(current, () => {
         const settle = () =>
           settleRequesterAfterSessionSpawns({

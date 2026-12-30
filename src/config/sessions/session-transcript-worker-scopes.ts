@@ -1,5 +1,7 @@
 import { exchangeSqliteDatabaseAdmission } from "../../infra/sqlite-database-admission-context.js";
 import {
+  currentSqliteOperationTiming,
+  type PostgresOperationTrace,
   withSqliteReaderOwner,
   type SqliteOperationHoldContext,
 } from "../../infra/sqlite-reader-lifecycle.js";
@@ -21,7 +23,6 @@ import type {
   SessionTranscriptWorkerSuccess,
 } from "./session-transcript-worker.types.js";
 
-// Multiple endpoints can share this isolate; the limit applies to retained, unused readers.
 const MAX_RETAINED_HISTORY_DATABASES = 64;
 const log = createSubsystemLogger("sqlite/transaction");
 type HistoryScope = {
@@ -32,7 +33,6 @@ type HistoryScope = {
 const historyDatabaseScopes = new Map<string, HistoryScope>();
 
 function closeIdleHistoryScope(key: string, retained: HistoryScope): boolean {
-  // A task may still be waiting to acquire its connection, or its claim may outlive the task.
   if (retained.activeTasks > 0) {
     return false;
   }
@@ -48,13 +48,13 @@ export async function withHistoryDatabase<T>(
   holdContext?: SqliteOperationHoldContext,
   readCustody?: readonly SessionStoreReadCustody[],
   creation?: { witness: AgentCreationClaimWitness; assertCurrent: () => void },
+  postgres?: PostgresOperationTrace,
 ): Promise<SessionTranscriptWorkerSuccess<T>> {
   if (
     creation &&
     prepareAgentDeletionJournalStatus(creation.witness.statePath, creation.witness.agentId)() ===
       undefined
   ) {
-    // A warm reader may know the state generation before this row fact was published.
     creation.assertCurrent();
     exchangeSqliteDatabaseAdmission(creation.witness.statePath);
     creation.assertCurrent();
@@ -64,7 +64,6 @@ export async function withHistoryDatabase<T>(
   if (!retained) {
     const { OpenClawAgentDatabaseReadOnlyScope } =
       await import("../../state/openclaw-agent-db-readonly-scope.js");
-    // Publish one slot before running either task: a cold sibling may have won during import.
     retained = historyDatabaseScopes.get(key);
     if (!retained) {
       retained = { database, scope: new OpenClawAgentDatabaseReadOnlyScope(), activeTasks: 0 };
@@ -79,6 +78,12 @@ export async function withHistoryDatabase<T>(
       value = await withSqliteReaderOwner(
         { operation: `sessions.${operationLabel}`, ownerKind: "worker" },
         () => {
+          if (postgres) {
+            const timing = currentSqliteOperationTiming();
+            if (timing) {
+              timing.transactions.postgres = postgres;
+            }
+          }
           const read = () =>
             scope.run(
               {
@@ -122,7 +127,6 @@ export async function withHistoryDatabase<T>(
     }
     return { ok: true, value };
   } catch (error) {
-    // The parent joins worker retirement on failure, including a failed native close.
     try {
       closeIdleHistoryScope(key, retained);
     } catch (cleanupError) {
@@ -132,7 +136,6 @@ export async function withHistoryDatabase<T>(
   }
 }
 
-/** Release the idle readers shared by this endpoint and its hosted siblings. */
 export function closeIdleHistoryDatabaseScopes(): void {
   for (const [identity, retained] of historyDatabaseScopes) {
     closeIdleHistoryScope(identity, retained);

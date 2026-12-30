@@ -1,4 +1,3 @@
-// Reads process memory budgets with controller ownership and usage evidence.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,8 +9,6 @@ const PROC_SELF_CGROUP_PATH = "/proc/self/cgroup";
 const PROC_SELF_LIMITS_PATH = "/proc/self/limits";
 const PROC_SELF_MOUNTINFO_PATH = "/proc/self/mountinfo";
 const PROC_SELF_STATUS_PATH = "/proc/self/status";
-// The v2 high limit throttles reclaim, so a heap sized above it can stall the build instead of
-// OOM-ing. Cgroup v1's soft limit is only advisory and must not reject an otherwise viable build.
 const CGROUP_V2_MEMORY_LIMIT_FILES = ["memory.max", "memory.high"];
 const CGROUP_V1_MEMORY_LIMIT_FILES = ["memory.limit_in_bytes"];
 const PROC_MEMINFO_PATH = "/proc/meminfo";
@@ -96,26 +93,17 @@ function readProcessResidentMemoryBytes(params: MemoryLimitParams) {
   }
 }
 
-// Controller mount points are host layout, not constants: v1 controllers may be co-mounted at
-// the cgroup root instead of a per-controller directory. Read them where the kernel records
-// them so a slice budget is never missed because a path was assumed.
 function resolveCgroupMountPoints(params: MemoryLimitParams = {}) {
   const fsImpl = params.fs ?? fs;
   let rawMountinfo = "";
   try {
     rawMountinfo = fsImpl.readFileSync(PROC_SELF_MOUNTINFO_PATH, "utf8");
-  } catch {
-    // Unreadable off Linux; the documented defaults still apply.
-  }
+  } catch {}
 
-  // One hierarchy can be visible through several mounts, and only some of them expose a subtree
-  // containing this process, so every view is kept as a candidate rather than the last one seen.
   const unified: CgroupMount[] = [];
   const v1Memory: CgroupMount[] = [];
   for (const line of rawMountinfo.split("\n")) {
-    // mountinfo separates its variable optional fields from the fstype with a lone "-".
     const [fields, describe] = line.split(" - ");
-    // mountinfo fields 4 and 5 are the mount root and mount point.
     const mountFields = (fields ?? "").split(" ");
     const rawRoot = mountFields[3];
     const rawMountPoint = mountFields[4];
@@ -123,8 +111,6 @@ function resolveCgroupMountPoints(params: MemoryLimitParams = {}) {
     if (!rawMountPoint || !rawRoot) {
       continue;
     }
-    // The kernel escapes space, tab, newline, and backslash in these two fields, so
-    // matching them verbatim would miss any cgroup path containing one of them.
     const root = decodeMountInfoPath(rawRoot);
     const mountPoint = decodeMountInfoPath(rawMountPoint);
     if (fsType === "cgroup2") {
@@ -145,10 +131,6 @@ function resolveCgroupMountPoints(params: MemoryLimitParams = {}) {
   };
 }
 
-// mountinfo field 4 is the subtree a cgroupfs mount exposes, so /proc/self/cgroup records are
-// relative to it: under a container mount the visible leaf is the mount point itself, not the
-// host-absolute path. A record outside that subtree is not reachable through this mount, and
-// probing the mount root instead would size the build from an unrelated cgroup's limit.
 function relativeCgroupPath(mountRoot: string, cgroupPath: string) {
   if (cgroupPath.split("/").includes("..")) {
     return null;
@@ -158,16 +140,11 @@ function relativeCgroupPath(mountRoot: string, cgroupPath: string) {
   }
   const mountRootSegments = mountRoot.split("/").filter(Boolean);
   if (mountRootSegments.length > 0 && mountRootSegments.every((segment) => segment === "..")) {
-    // The visible root is an ancestor, but the process's hidden child name cannot be
-    // reconstructed. Treat it as unresolved instead of mistaking the parent for the leaf.
     return null;
   }
   if (mountRootSegments.includes("..")) {
     return null;
   }
-  // A namespace-root record proves nothing about a mount rooted elsewhere: the kernel
-  // contract does not make "/" plus an arbitrary subtree a match, so adopting that pair
-  // could cap the heap from an unrelated cgroup. Fail closed to host sizing instead.
   if (cgroupPath === "/") {
     return null;
   }
@@ -177,17 +154,19 @@ function relativeCgroupPath(mountRoot: string, cgroupPath: string) {
   return cgroupPath.startsWith(`${mountRoot}/`) ? cgroupPath.slice(mountRoot.length) : null;
 }
 
-// Raw diagnostics share the budget owner's hierarchy mapping. Memory peaks are
-// absolute; callers must not add ancestor usage to the leaf or reset counters.
 export function readProcessCgroupV2Snapshot(
   params: MemoryLimitParams = {},
-  options: { includeMemoryDetails?: boolean } = {},
+  options: { includeMemoryDetails?: boolean; requireFullHierarchy?: boolean } = {},
 ) {
   if ((params.platform ?? process.platform) !== "linux") {
     return null;
   }
   const resolved = resolveCgroupMemoryLimitPaths(params);
-  if (!resolved.sawObservedV2Mapping || resolved.sawUnresolvedCgroupLimit) {
+  if (
+    !resolved.sawObservedV2Mapping ||
+    resolved.sawUnresolvedCgroupLimit ||
+    (options.requireFullHierarchy && !resolved.sawObservedFullV2Hierarchy)
+  ) {
     return null;
   }
   const directories = new Set(
@@ -220,10 +199,6 @@ export function readProcessCgroupV2Snapshot(
   }));
 }
 
-// A systemd slice budget lives on the process's own cgroup, never on a hierarchy root, so
-// probing only the root misses every limit outside a namespaced container. Legacy and hybrid
-// hosts publish that same budget through the v1 memory controller instead of the `0::` record,
-// so both hierarchies are walked leaf-to-root; depth 0 is the root probe.
 function resolveCgroupMemoryLimitPaths(params: MemoryLimitParams = {}) {
   const fsImpl = params.fs ?? fs;
   let rawCgroup = "";
@@ -288,6 +263,7 @@ function resolveCgroupMemoryLimitPaths(params: MemoryLimitParams = {}) {
   const mounts = resolveCgroupMountPoints(params);
   let sawMemoryRecord = false;
   let sawObservedV2Mapping = false;
+  let sawObservedFullV2Hierarchy = false;
   let sawObservedV2Root = false;
   let sawUnreadableV1HierarchyMetadata = false;
   let sawV1MemoryRecord = false;
@@ -305,6 +281,10 @@ function resolveCgroupMemoryLimitPaths(params: MemoryLimitParams = {}) {
         cgroupPath === "/" && mounts.unified.some((mount) => mount.observed && mount.root === "/");
       const resolved = addHierarchy(mounts.unified, CGROUP_V2_MEMORY_LIMIT_FILES, cgroupPath);
       sawObservedV2Mapping ||= resolved.addedObservedPath;
+      sawObservedFullV2Hierarchy ||=
+        resolved.addedObservedPath &&
+        cgroupPath.startsWith("/") &&
+        mounts.unified.some((mount) => mount.observed && mount.root === "/");
       sawUnresolvedCgroupLimit ||= !resolved.added;
     } else if (controllers.split(",").includes("memory")) {
       sawMemoryRecord = true;
@@ -319,8 +299,6 @@ function resolveCgroupMemoryLimitPaths(params: MemoryLimitParams = {}) {
       sawUnresolvedCgroupLimit ||= !resolved.added;
     }
   }
-  // Only probe the mounts blind when this process has no memory cgroup record at all; a record
-  // that no mount can represent means the limit is unreadable here, not that the root applies.
   if (!sawMemoryRecord) {
     for (const mount of mounts.unified) {
       addHierarchy([mount], CGROUP_V2_MEMORY_LIMIT_FILES, mount.root);
@@ -334,6 +312,7 @@ function resolveCgroupMemoryLimitPaths(params: MemoryLimitParams = {}) {
     cgroupRecordReadFailed,
     sawMemoryRecord,
     sawObservedV2Mapping,
+    sawObservedFullV2Hierarchy,
     sawObservedUnconstrainedV2Root: sawObservedV2Root && !sawV1MemoryRecord,
     sawUnresolvedCgroupLimit,
     sawUnreadableV1HierarchyMetadata,
@@ -365,8 +344,6 @@ function readCgroupMemoryLimitBytes(params: MemoryLimitParams = {}) {
         sawV1MemoryRecord: false,
       }
     : resolveCgroupMemoryLimitPaths(params);
-  // libuv folds cgroup v1's advisory soft limit into constrainedMemory(). Preserve its separate
-  // process rlimit candidate while the owner walk reads only authoritative cgroup hard limits.
   const rlimitMemoryBytes = readProcessRlimitMemoryBytes(params);
   const constrainedMemoryBytes =
     resolvedPaths.sawV1MemoryRecord ||
@@ -375,7 +352,6 @@ function readCgroupMemoryLimitBytes(params: MemoryLimitParams = {}) {
       ? 0
       : (params.constrainedMemoryBytes ??
         (params.fs === undefined ? process.constrainedMemory() : 0));
-  // An ancestor may bound the leaf, so the tightest limit in the chain wins.
   let tightestLimitBytes =
     Number.isFinite(constrainedMemoryBytes) && constrainedMemoryBytes > 0
       ? Math.trunc(constrainedMemoryBytes)
@@ -386,8 +362,6 @@ function readCgroupMemoryLimitBytes(params: MemoryLimitParams = {}) {
   ) {
     tightestLimitBytes = rlimitMemoryBytes;
   }
-  // Keep the effective ceiling separate from the remaining child budget below.
-  // Workload tiers must not mistake competing usage for a smaller host class.
   let capacityBytes = tightestLimitBytes;
   const processResidentMemoryBytes = readProcessResidentMemoryBytes(params);
   let readControllerLimit = false;
@@ -400,8 +374,6 @@ function readCgroupMemoryLimitBytes(params: MemoryLimitParams = {}) {
       const rawLimit = fsImpl.readFileSync(limitPath, "utf8");
       const trimmedLimit = rawLimit.trim();
       readControllerLimit ||= trimmedLimit === "max" || /^\d+$/u.test(trimmedLimit);
-      // A controller cannot be bound to v1 and v2 simultaneously. Reading the v1 hard-limit
-      // file therefore resolves memory ownership even when its value is the unlimited sentinel.
       if (path.basename(limitPath) === "memory.limit_in_bytes" && /^\d+$/u.test(trimmedLimit)) {
         readV1HardLimit = true;
       }
@@ -429,11 +401,7 @@ function readCgroupMemoryLimitBytes(params: MemoryLimitParams = {}) {
                 fsImpl.readFileSync(path.join(cgroupDir, "memory.stat"), "utf8"),
                 isV1,
               ) ?? 0;
-          } catch {
-            // Missing stats make all charged usage non-reclaimable for admission.
-          }
-          // Total controller usage includes kernel and unreclaimable file charges. Credit only
-          // inactive file pages and this wrapper's resident set before sizing its child.
+          } catch {}
           const competingBytes = Math.max(
             0,
             usageBytes -
@@ -443,7 +411,6 @@ function readCgroupMemoryLimitBytes(params: MemoryLimitParams = {}) {
           availableBytes = Math.max(0, limitBytes - competingBytes);
         }
       } catch {
-        // Keep the serial heap cap, but an unobserved shared budget cannot admit overlap.
         usageKnown = false;
       }
       if (tightestLimitBytes === null || availableBytes < tightestLimitBytes) {
@@ -566,7 +533,6 @@ export function readProcessMemoryCapacity(params: MemoryLimitParams) {
   return { ...cgroupMemory, capacityBytes, limitBytes, availableBytes: hostAvailableBytes };
 }
 
-/** Verify actual kernel containment, rather than accepting an environment or manager claim. */
 export function hasLinuxMemoryContainment(
   maxBytes: number,
   params: MemoryLimitParams = {},

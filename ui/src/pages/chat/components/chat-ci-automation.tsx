@@ -4,6 +4,7 @@ import type { CronJob } from "../../../api/types.ts";
 import { Checkbox } from "../../../components/solid/checkbox.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuControls } from "../../../components/solid/menu.tsx";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { Switch } from "../../../components/solid/switch.tsx";
 import { registerChatCiEnglish } from "../../../i18n/locales/en-chat-ci.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -21,6 +22,7 @@ export type ChatCiAutomationProps = {
   jobs?: CiAutomationJobs;
   schedulerEnabled?: boolean;
   loading: boolean;
+  reading?: boolean;
   saving: boolean;
   error: string | null;
   errorContent?: Element;
@@ -86,6 +88,7 @@ export function ChatCiAutomationView(props: ChatCiAutomationProps) {
       <fieldset
         class="chat-ci__automation-options"
         aria-label={t("chat.pullRequests.automationLabel")}
+        aria-busy={props.reading ? "true" : undefined}
         disabled={props.disabled}
       >
         <For each={OPTIONS}>
@@ -106,13 +109,20 @@ export function ChatCiAutomationView(props: ChatCiAutomationProps) {
                             props.onChange(entry[0], event.currentTarget.checked)
                           }
                         />
-                        <span class="chat-ci__automation-label">{t(entry[1])}</span>
+                        <span
+                          class={["chat-ci__automation-label", { "text-shimmer": props.reading }]}
+                        >
+                          {t(entry[1])}
+                          <ShimmerLight active={props.reading} text={t(entry[1])} />
+                        </span>
                       </label>
                     }
                   >
                     <label class="chat-ci__automation-option chat-ci__automation-option--menu">
                       <Icon name={MENU_OPTIONS[entry[0]].icon} />
-                      <span class="chat-ci__automation-label">
+                      <span
+                        class={["chat-ci__automation-label", { "text-shimmer": props.reading }]}
+                      >
                         {t(
                           entry[0] === "autoArchive"
                             ? "chat.pullRequests.automationAutoArchiveSession"
@@ -121,6 +131,16 @@ export function ChatCiAutomationView(props: ChatCiAutomationProps) {
                         <span class="chat-ci__automation-description">
                           {t(MENU_OPTIONS[entry[0]].descriptionKey)}
                         </span>
+                        <ShimmerLight active={props.reading}>
+                          {t(
+                            entry[0] === "autoArchive"
+                              ? "chat.pullRequests.automationAutoArchiveSession"
+                              : entry[1],
+                          )}
+                          <span class="chat-ci__automation-description">
+                            {t(MENU_OPTIONS[entry[0]].descriptionKey)}
+                          </span>
+                        </ShimmerLight>
                       </span>
                       <Switch
                         inputRef={binding.ref}
@@ -147,6 +167,11 @@ export function ChatCiAutomationView(props: ChatCiAutomationProps) {
         <p class="chat-ci__automation-warning" role="status">
           {t("chat.pullRequests.automationSchedulerDisabled")}
         </p>
+      </Show>
+      <Show when={props.reading}>
+        <span class="sr-only" role="status">
+          {t("common.loading")}
+        </span>
       </Show>
       <Show when={props.disabledReason}>
         {(reason) => (

@@ -27,7 +27,6 @@ export async function readHttp(url: string, options: RequestOptions = {}) {
   };
 }
 
-/** Real HTTP with one owner for listener, port claim, and teardown. */
 export async function startControlUiFixture(
   options: NonNullable<Parameters<typeof handleControlUiHttpRequest>[2]>,
 ) {

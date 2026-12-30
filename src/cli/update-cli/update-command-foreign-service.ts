@@ -3,11 +3,6 @@ import type { GatewayServiceCommandConfig } from "../../daemon/service-types.js"
 import { GIT_RELEASE_LAUNCHER } from "../../infra/git-release-paths.js";
 import { formatCliCommand } from "../command-format.js";
 
-/**
- * Why update and repair leave a service they do not own untouched. A Git release-mode
- * service starts the release launcher; until its release can be tied to this checkout,
- * the service is reported as unverified, not as another installation's.
- */
 export function formatForeignServiceSkip(
   command: Pick<GatewayServiceCommandConfig, "programArguments"> | null | undefined,
   env: NodeJS.ProcessEnv,

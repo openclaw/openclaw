@@ -1,8 +1,3 @@
-/**
- * Arcee provider catalog builders. Direct Arcee uses native ids; OpenRouter
- * catalogs expose only currently served models under OpenRouter's `arcee-ai/*`
- * namespace.
- */
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { buildArceeModelDefinition, ARCEE_BASE_URL, ARCEE_MODEL_CATALOG } from "./models.js";
 
@@ -18,7 +13,6 @@ export function normalizeArceeOpenRouterBaseUrl(baseUrl: string | undefined): st
   return undefined;
 }
 
-/** Convert a bare or legacy Arcee model id to OpenRouter's `arcee-ai/*` id. */
 export function toArceeOpenRouterModelId(modelId: string): string {
   const normalized = modelId.trim();
   if (!normalized || normalized.startsWith("arcee-ai/")) {

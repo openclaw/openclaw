@@ -28,7 +28,6 @@ suite.define(() => {
             agentRuntime: { id: "openclaw", source: "model" as const },
           },
         ];
-        // Synthetic status metadata, not a live signed-in Claude account.
         await installMockGateway(page, {
           agentModel: "anthropic/claude-sonnet-4-5",
           models,

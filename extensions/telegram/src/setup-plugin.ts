@@ -5,6 +5,7 @@ import type { ResolvedTelegramAccount } from "./accounts.js";
 import { telegramConfigAdapter } from "./config-adapter.js";
 import { TelegramChannelConfigSchema } from "./config-schema.js";
 import { collectRuntimeConfigAssignments, secretTargetRegistryEntries } from "./secret-contract.js";
+import { telegramSecurityAdapter } from "./security.js";
 
 const TELEGRAM_CHANNEL = "telegram" as const;
 
@@ -41,8 +42,6 @@ export function createTelegramSetupPluginBase(params: {
       noopPrefixes: [
         "messages.inbound",
         "messages.ackReactionScope",
-        // These settings are captured at ingress/turn admission. Transport and
-        // native command registration keep the channel-wide restart fallback.
         ...[
           "dmPolicy",
           "allowFrom",
@@ -61,7 +60,6 @@ export function createTelegramSetupPluginBase(params: {
         typeof env?.TELEGRAM_BOT_TOKEN === "string" && env.TELEGRAM_BOT_TOKEN.trim().length > 0,
       isConfigured: (account, cfg) => {
         const inspected = inspectTelegramAccount({ cfg, accountId: account.accountId });
-        // Configured-unavailable credentials remain visible but cannot start the runtime.
         return inspected.configured && Boolean(inspected.token.trim());
       },
       unconfiguredReason: (account, cfg) => {
@@ -85,6 +83,7 @@ export function createTelegramSetupPluginBase(params: {
         };
       },
     },
+    security: telegramSecurityAdapter,
     secrets: {
       secretTargetRegistryEntries,
       collectRuntimeConfigAssignments,

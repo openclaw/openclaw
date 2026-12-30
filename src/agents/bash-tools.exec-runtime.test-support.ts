@@ -135,7 +135,6 @@ export function runtimeManagedRun(input: SpawnInput, stdout = ""): ManagedRun {
   };
 }
 
-// Register under the caller's describe so the original approval fixtures and cleanup own these cases.
 export function registerGatewayApprovalEventCases({
   configurePlanBackedCommand,
   runGatewayAllowlist,
@@ -251,7 +250,13 @@ export function registerGatewayApprovalEventCases({
     }
 
     expect(events).toEqual([
-      { phase: "waiting-approval", approvalId: approvalRouteFixture.id, toolCallId: "tool-inline" },
+      {
+        phase: "waiting-approval",
+        approvalId: approvalRouteFixture.id,
+        toolCallId: "tool-inline",
+        command: "pwd",
+        host: "gateway",
+      },
       {
         phase: "approval-resolved",
         approvalId: approvalRouteFixture.id,

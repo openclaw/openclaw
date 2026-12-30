@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { For, onSettled, Show } from "solid-js";
+import { createMemo, For, onSettled, Show } from "solid-js";
 import { SettingsRow, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -30,10 +30,16 @@ export function ChannelAccounts() {
       state.dispose();
     };
   });
+  const accounts = createMemo(() => view.read().accounts);
+  const channelCounts = createMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { channelId } of accounts()) {
+      counts.set(channelId, (counts.get(channelId) ?? 0) + 1);
+    }
+    return counts;
+  });
   const accountTitle = (label: string, channelId: string, accountId: string) =>
-    view.read().accounts.filter((account) => account.channelId === channelId).length > 1
-      ? `${label} · ${accountId}`
-      : label;
+    (channelCounts().get(channelId) ?? 0) > 1 ? `${label} · ${accountId}` : label;
   return (
     <>
       <SettingsRow
@@ -41,14 +47,14 @@ export function ChannelAccounts() {
         title={t("profilePage.channelAccounts.title")}
         description={t("profilePage.channelAccounts.description")}
         control={
-          <Show when={!view.read().loading && view.read().accounts.length === 0}>
+          <Show when={!view.read().loading && accounts().length === 0}>
             <SettingsStatus kind="muted" label={t("profilePage.channelAccounts.none")} />
           </Show>
         }
       />
-      <Show when={view.read().accounts.length > 0}>
+      <Show when={accounts().length > 0}>
         <div class="settings-subrows">
-          <For each={view.read().accounts} keyed={channelAccountKey}>
+          <For each={accounts()} keyed={channelAccountKey}>
             {(account) => {
               const key = () => channelAccountKey(account());
               const pending = () =>

@@ -3,7 +3,6 @@ import { withChannelReadAuthority } from "../../shared/channel-read-authority.js
 import type { EmbeddedRunAttemptBase } from "../embedded-agent-runner/run/types.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 
-/** Capture policy before plugin invocation; the supplied reader only provides workspace bytes. */
 export function bindHarnessReplyMedia(params: {
   attempt: Partial<EmbeddedRunAttemptBase>;
   config?: OpenClawConfig;
@@ -21,9 +20,7 @@ export function bindHarnessReplyMedia(params: {
     sessionKey: attempt.sandboxSessionKey ?? attempt.sessionKey ?? attempt.sessionId,
     messageProvider: attempt.messageChannel ?? attempt.messageProvider,
     accountId: attempt.agentAccountId,
-    groupId: attempt.groupId ?? undefined,
-    groupChannel: attempt.groupChannel ?? undefined,
-    groupSpace: attempt.groupSpace ?? undefined,
+    requesterOrigin: attempt.requesterOrigin,
     requesterSenderId: attempt.senderId ?? undefined,
     requesterSenderName: attempt.senderName ?? undefined,
     requesterSenderUsername: attempt.senderUsername ?? undefined,

@@ -7,7 +7,13 @@ import { probeTreeClone } from "@openclaw/fs-safe/copy";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
-import { registerNodeSqliteDisposeCallback } from "./kysely-sync-cache-state.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import {
+  assertNodeSqliteDisposalAllowed,
+  disposeNodeSqliteDependents,
+  registerNodeSqliteDisposeCallback,
+  registerNodeSqliteDisposeGuard,
+} from "./kysely-sync-cache-state.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import {
@@ -18,8 +24,15 @@ import {
 } from "./sqlite-maintenance-fixture.test-support.js";
 import { sqliteMaintenanceEntrypoints } from "./sqlite-maintenance-runtime.test-support.js";
 import { admitSqliteSchema } from "./sqlite-schema-facts.js";
-import { detectSqliteWalSplitBrain } from "./sqlite-wal-split-brain.js";
-import { registerSqliteWalWorkerMaintenance } from "./sqlite-wal-write-admission.js";
+import {
+  detectSqliteWalSplitBrain,
+  detectSqliteWalSplitBrainSync,
+} from "./sqlite-wal-split-brain.js";
+import {
+  createSqliteWalMaintenanceScheduler,
+  registerDeferredSqliteWalWriteAdmission,
+  registerSqliteWalWorkerMaintenance,
+} from "./sqlite-wal-write-admission.js";
 import {
   configureSqliteConnectionPragmas,
   configureSqlitePreSchemaPragmas,
@@ -37,6 +50,29 @@ function configure(
   options: Parameters<typeof configureSqliteWalMaintenance>[1] = {},
 ) {
   return configureSqliteWalMaintenance(db, { checkpointIntervalMs: 0, ...options });
+}
+
+function observeScheduledCheckpoint(writer: DatabaseSync) {
+  const read = vi.spyOn(fs, "readdirSync");
+  const prepare = vi.spyOn(writer, "prepare");
+  return {
+    read,
+    expectPass(sync: boolean) {
+      const probes = read.mock.calls.flatMap(([name], index) =>
+        name === "/proc/self/fd" ? [read.mock.invocationCallOrder[index]] : [],
+      );
+      const checkpoints = prepare.mock.calls.flatMap(([sql], index) =>
+        sql === "PRAGMA wal_checkpoint(PASSIVE);" ? [prepare.mock.invocationCallOrder[index]] : [],
+      );
+      expect(checkpoints).toHaveLength(1);
+      expect(probes).toHaveLength(sync ? 1 : 0);
+      if (sync) {
+        expect(probes[0]).toBeLessThan(expectDefined(checkpoints[0], "scheduled checkpoint"));
+      }
+      read.mockClear();
+      prepare.mockClear();
+    },
+  };
 }
 
 function createMockDb(checkpointResult = { busy: 0, log: 0, checkpointed: 0 }): DatabaseSync {
@@ -76,7 +112,6 @@ function mockMountCommand(output: string): void {
     throw new Error("no proc mountinfo");
   });
   vi.spyOn(childProcess, "execFileSync").mockReturnValue(Buffer.from(output));
-  // Mount fixtures describe non-APFS volumes even when the temp directory is on APFS.
   vi.mocked(probeTreeClone).mockReturnValue(undefined);
 }
 
@@ -193,7 +228,6 @@ describe("sqlite WAL maintenance", () => {
 
     const sizeLimit = Number(db.prepare("PRAGMA journal_size_limit;").get()?.journal_size_limit);
     expect(sizeLimit).toBe(64 * 1024 * 1024);
-    // A sparse extension models a retained high-water WAL without writing a 65 MiB fixture.
     fs.truncateSync(walPath, sizeLimit + 1024 * 1024);
 
     db.prepare("INSERT INTO payload (value) VALUES (?)").run("after-checkpoint");
@@ -220,14 +254,18 @@ describe("sqlite WAL maintenance", () => {
     );
   });
 
-  it("uses rollback journaling for cross-VM mounts", () => {
-    const fsType = "fuse.virtiofs";
+  it.each([
+    ["fuse.virtiofs", "host0 rw"],
+    ["fakeowner", "/run/host_mark/Users rw,fakeowner"],
+    ["fuse.grpcfuse", "grpcfuse rw"],
+    ["fuse.osxfs", "osxfs rw"],
+  ])("uses rollback journaling for cross-VM %s mounts", (fsType, source) => {
     const tempDir = tempDirs.make("openclaw-sqlite-virtiofs-");
     const db = createMockDb();
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     vi.spyOn(fs, "statfsSync").mockReturnValue(statfsFixture(0));
     vi.spyOn(fs, "readFileSync").mockReturnValue(
-      `42 12 0:41 / ${tempDir} rw,relatime - ${fsType} host0 rw\n`,
+      `42 12 0:41 / ${tempDir} rw,nosuid,nodev,relatime - ${fsType} ${source}\n`,
     );
 
     configure(db, { databasePath: path.join(tempDir, "openclaw.sqlite") });
@@ -315,7 +353,6 @@ describe("sqlite WAL maintenance", () => {
           maintenance = configureSqliteWalMaintenance(db, { checkpointIntervalMs: 5 });
           expect(requestScope.getStore()).toBe(request);
           expect(sessionScope.getStore()).toBe(session);
-          // The native resource must be detached at allocation, not only when its callback runs.
           expect(timerContexts).toEqual([[undefined, undefined]]);
           await vi.advanceTimersByTimeAsync(5);
           expect(await periodic.promise).toEqual([undefined, undefined]);
@@ -338,6 +375,31 @@ describe("sqlite WAL maintenance", () => {
       sessionScope.disable();
     }
   });
+
+  it.runIf(process.platform === "linux")(
+    "keeps standalone sidecar inspections on the full interval only",
+    async () => {
+      const clock = sqliteSchedulerClock();
+      const databasePath = resources.file();
+      const writer = resources.open(databasePath);
+      const maintenance = configureSqliteWalMaintenance(writer, {
+        databasePath,
+        checkpointIntervalMs: 60_000,
+      });
+      try {
+        writer.exec("CREATE TABLE events(value TEXT)");
+        const scans = vi.spyOn(directoryFs, "readdir").mockResolvedValue([]);
+        await clock.advanceBy(10_000);
+        expect(scans).not.toHaveBeenCalled();
+        await clock.advanceBy(50_000);
+        expect(scans).toHaveBeenCalledOnce();
+        expect(scans).toHaveBeenCalledWith("/proc/self/fd");
+      } finally {
+        await maintenance.stop();
+        maintenance.close();
+      }
+    },
+  );
 
   it.each([false, true])(
     "joins a delayed sidecar scan without blocking host work (retire: %s)",
@@ -375,16 +437,25 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
-  it.each([false, true])(
-    "holds checkpoint ticks and explicit maintenance behind sidecar inspection (tracked: %s)",
-    async (tracked) => {
+  it.each([
+    { tracked: false, invalidated: false },
+    { tracked: false, invalidated: true },
+    { tracked: true, invalidated: false },
+    { tracked: true, invalidated: true },
+  ])(
+    "reports reclamation exclusion and recovery (tracked: $tracked, invalidated: $invalidated)",
+    async ({ tracked, invalidated }) => {
       const clock = sqliteSchedulerClock();
       const databasePath = resources.file();
       const db = resources.open(databasePath, {}, tracked);
       vi.spyOn(process, "platform", "get").mockReturnValue("linux");
       vi.spyOn(fs, "statfsSync").mockReturnValue(statfsFixture(0));
+      configureSqlitePreSchemaPragmas(db);
       const maintenance = resources.maintain(db, { databasePath, checkpointIntervalMs: 60_000 });
-      db.exec("CREATE TABLE entries (value TEXT);");
+      db.exec(`CREATE TABLE entries (value TEXT);
+        INSERT INTO entries VALUES (zeroblob(4194304));
+        DELETE FROM entries;`);
+      const reclaim = () => maintenance.reclaimFreePages({ maxPages: 5 });
       await clock.advanceBy(50_000);
       db.prepare("INSERT INTO entries VALUES ('pending');").run();
       const prepare = vi.spyOn(db, "prepare");
@@ -413,20 +484,44 @@ describe("sqlite WAL maintenance", () => {
         await inspecting.promise;
         expect(prepare).not.toHaveBeenCalled();
         expect(maintenance.checkpoint()).toBe(false);
-        expect(() => maintenance.reclaimFreePages()).toThrow("owner is unavailable");
-        expect(maintenance.close()).toBe(false);
+        expect
+          .soft(reclaim)
+          .toThrow(
+            "SQLite page reclamation is paused while WAL sidecars are being inspected; retry after inspection finishes.",
+          );
+        if (invalidated) {
+          expect(maintenance.close()).toBe(false);
+        }
+        expect(() => assertNodeSqliteDisposalAllowed(db)).toThrow(
+          "SQLite WAL inspection is pending",
+        );
+        expect(() => disposeNodeSqliteDependents(db)).toThrow("SQLite WAL inspection is pending");
         expect(() => db.close()).toThrow("SQLite WAL inspection is pending");
         expect(db.isOpen).toBe(true);
         expect(disposeDependent).not.toHaveBeenCalled();
         close.mockClear();
         expect(prepare).not.toHaveBeenCalled();
       } finally {
-        inspected.resolve({ dev: 10n, ino: 21n } as fs.BigIntStats);
+        inspected.resolve({ dev: 10n, ino: invalidated ? 21n : 20n } as fs.BigIntStats);
         await running;
       }
-      expect(kill).toHaveBeenCalledWith(process.pid, "SIGKILL");
-      expect(prepare).not.toHaveBeenCalled();
       expect(close).not.toHaveBeenCalled();
+      if (invalidated) {
+        expect(kill).toHaveBeenCalledWith(process.pid, "SIGKILL");
+        expect
+          .soft(reclaim)
+          .toThrow(
+            "SQLite page reclamation is blocked by a sidecar mismatch; a new database connection is required.",
+          );
+        expect(prepare).not.toHaveBeenCalled();
+      } else {
+        expect(kill).not.toHaveBeenCalled();
+        const freePages = () => Number(db.prepare("PRAGMA freelist_count").get()?.freelist_count);
+        const before = freePages();
+        expect(reclaim()).toMatchObject({ checkpointCompleted: true, vacuumPasses: 1 });
+        expect(before - freePages()).toBeGreaterThan(0);
+        expect(before - freePages()).toBeLessThanOrEqual(5);
+      }
     },
   );
 
@@ -515,6 +610,356 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
+  it("treats a missing procfs as no observation during synchronous checks", () => {
+    const databasePath = resources.file();
+    vi.spyOn(fs, "readdirSync").mockImplementationOnce(() => {
+      throw Object.assign(new Error("missing procfs"), { code: "ENOENT" });
+    });
+    expect(detectSqliteWalSplitBrainSync(databasePath)).toBeUndefined();
+  });
+
+  it.runIf(process.platform === "linux")(
+    "rechecks sidecars before a continuation after yielding between batches",
+    async () => {
+      const databasePath = resources.file();
+      const wal = `${databasePath}-wal`;
+      const fd = fs.openSync(wal, "wx");
+      try {
+        const passes: number[] = [];
+        const { maintain: run } = createSqliteWalMaintenanceScheduler(
+          resources.open(),
+          ({ maxPages }) => {
+            passes.push(maxPages);
+            if (passes.length === 1) {
+              queueMicrotask(() => fs.unlinkSync(wal));
+            }
+            return { reclaimedPages: 1 };
+          },
+          (maxPages) => ({ maxPages, checkpointMode: "PASSIVE" }),
+          () => {},
+          (error) => {
+            throw error;
+          },
+          async () => {
+            if (await detectSqliteWalSplitBrain(databasePath)) {
+              throw new Error("sidecar removed");
+            }
+            return true;
+          },
+          () => {},
+        );
+        await expect(run(2)).rejects.toThrow("sidecar removed");
+        expect(passes).toEqual([2]);
+      } finally {
+        fs.closeSync(fd);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux").each(["scheduled", "synchronous"])(
+    "finds a later mismatch after a denied %s descriptor lookup",
+    async (mode) => {
+      const databasePath = resources.file();
+      const sidecarPath = `${databasePath}-shm`;
+      const fd = fs.openSync(sidecarPath, "wx");
+      try {
+        const descriptors = ["0", String(fd)];
+        const denied = Object.assign(new Error("unreadable descriptor"), { code: "EACCES" });
+        const scan = async () => {
+          if (mode === "scheduled") {
+            vi.spyOn(directoryFs, "readdir").mockResolvedValueOnce(descriptors);
+            vi.spyOn(fs.promises, "readlink").mockRejectedValueOnce(denied);
+            return detectSqliteWalSplitBrain(databasePath);
+          }
+          const syncFs: { readdirSync(pathname: fs.PathLike): string[] } = fs;
+          vi.spyOn(syncFs, "readdirSync").mockReturnValueOnce(descriptors);
+          vi.spyOn(fs, "readlinkSync").mockImplementationOnce(() => {
+            throw denied;
+          });
+          return detectSqliteWalSplitBrainSync(databasePath);
+        };
+        await expect(scan()).rejects.toBe(denied);
+        fs.unlinkSync(sidecarPath);
+        await expect(scan()).resolves.toMatchObject({
+          databasePath,
+          sidecarPath,
+          descriptorInode: fs.fstatSync(fd, { bigint: true }).ino.toString(),
+        });
+      } finally {
+        fs.closeSync(fd);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux").each(["scheduled", "synchronous"])(
+    "retains evidence of an unlink when the %s target lookup is denied",
+    async (mode) => {
+      const databasePath = resources.file();
+      const sidecarPath = `${databasePath}-wal`;
+      const fd = fs.openSync(sidecarPath, "wx");
+      try {
+        fs.unlinkSync(sidecarPath);
+        fs.writeFileSync(sidecarPath, "replacement");
+        const stale = fs.fstatSync(fd, { bigint: true });
+        const replacement = fs.statSync(sidecarPath, { bigint: true });
+        const detect =
+          mode === "scheduled" ? detectSqliteWalSplitBrain : detectSqliteWalSplitBrainSync;
+        const denied = Object.assign(new Error("access denied"), {
+          code: "EACCES",
+          path: sidecarPath,
+        });
+        const stat = fs.statSync;
+        const probe =
+          mode === "scheduled"
+            ? vi.spyOn(fs.promises, "stat").mockRejectedValueOnce(denied)
+            : vi.spyOn(fs, "statSync").mockImplementation((file, options) => {
+                if (file === sidecarPath) {
+                  throw denied;
+                }
+                return stat(file, options);
+              });
+        const event = await detect(databasePath);
+        probe.mockRestore();
+        expect(event).toEqual({
+          event: "sqlite_wal_sidecar_identity_mismatch",
+          databasePath,
+          sidecarPath,
+          descriptorDevice: stale.dev.toString(),
+          descriptorInode: stale.ino.toString(),
+        });
+        expect(await detect(databasePath)).toMatchObject({
+          targetDevice: replacement.dev.toString(),
+          targetInode: replacement.ino.toString(),
+        });
+      } finally {
+        fs.closeSync(fd);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux").each(["healthy", "denied"])(
+    "holds native close through a deferred scan with a %s lease-time probe",
+    async (probe) => {
+      const clock = sqliteSchedulerClock();
+      const { writer, maintenance } = resources.wal({ checkpointIntervalMs: 100 });
+      writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
+      const flush = registerDeferredSqliteWalWriteAdmission(writer);
+      const inspection = createDeferredCore<string[]>();
+      const read = vi.spyOn(directoryFs, "readdir").mockReturnValueOnce(inspection.promise);
+      const running = clock.advanceBy(100);
+      const admitted = vi.fn();
+      const prepare = vi.spyOn(writer, "prepare");
+      const checkpoints = () =>
+        prepare.mock.calls.filter(([sql]) => sql.startsWith("PRAGMA wal_checkpoint("));
+      const check = vi.spyOn(fs, "readdirSync");
+      try {
+        expect(read).toHaveBeenCalledWith("/proc/self/fd");
+        if (probe === "denied") {
+          check.mockImplementationOnce(() => {
+            throw Object.assign(new Error("descriptor lookup failed"), { code: "EMFILE" });
+          });
+        }
+        expect(() => writer.close()).toThrow("SQLite WAL inspection is pending");
+        expect(check).not.toHaveBeenCalledWith("/proc/self/fd");
+        expect(writer.isOpen).toBe(true);
+        flush(admitted);
+        expect(admitted).toHaveBeenCalledOnce();
+        expect(check).toHaveBeenCalledWith("/proc/self/fd");
+        expect(checkpoints()).toHaveLength(probe === "healthy" ? 1 : 0);
+        if (probe === "healthy") {
+          expect(maintenance.close()).toBe(false);
+        }
+      } finally {
+        inspection.resolve([]);
+        await running;
+      }
+      if (probe === "denied") {
+        check.mockClear();
+        expect(checkpoints()).toHaveLength(0);
+        flush(admitted);
+        expect(admitted).toHaveBeenCalledTimes(2);
+        expect(check).toHaveBeenCalledWith("/proc/self/fd");
+        expect(checkpoints()).toHaveLength(1);
+        flush(admitted);
+        expect(admitted).toHaveBeenCalledTimes(2);
+        expect(checkpoints()).toHaveLength(1);
+      }
+      writer.close();
+      expect(writer.isOpen).toBe(false);
+    },
+  );
+
+  it.runIf(process.platform === "linux").each(["wal", "shm"])(
+    "checks live descriptors when the original -%s pathname is restored",
+    async (suffix) => {
+      const databasePath = resources.file();
+      const sidecarPath = `${databasePath}-${suffix}`;
+      const original = fs.openSync(sidecarPath, "wx");
+      try {
+        expect(await detectSqliteWalSplitBrain(databasePath)).toBeUndefined();
+        expect(detectSqliteWalSplitBrainSync(databasePath)).toBeUndefined();
+        fs.renameSync(sidecarPath, `${sidecarPath}.original`);
+        const stale = fs.openSync(sidecarPath, "wx");
+        try {
+          fs.renameSync(`${sidecarPath}.original`, sidecarPath);
+          expect(detectSqliteWalSplitBrainSync(databasePath)).toMatchObject({
+            databasePath,
+            sidecarPath,
+            descriptorInode: fs.fstatSync(stale, { bigint: true }).ino.toString(),
+          });
+        } finally {
+          fs.closeSync(stale);
+        }
+        expect(detectSqliteWalSplitBrainSync(databasePath)).toBeUndefined();
+      } finally {
+        fs.closeSync(original);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux").each([true, false])(
+    "scans only at checkpoint and native close during retirement (delegated: %s)",
+    async (delegated) => {
+      const { writer, maintenance } = resources.wal();
+      writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
+      if (delegated) {
+        registerSqliteWalWorkerMaintenance(writer, async () => undefined);
+      }
+      await maintenance.stop();
+      const read = vi.spyOn(fs, "readdirSync");
+      const scans = () => read.mock.calls.filter(([dir]) => dir === "/proc/self/fd");
+      const guard = vi.fn();
+      registerNodeSqliteDisposeGuard(writer, guard);
+      assertNodeSqliteDisposalAllowed(writer);
+      disposeNodeSqliteDependents(writer);
+      expect(guard.mock.calls).toEqual([["preflight"], ["preflight"]]);
+      expect.soft(scans()).toHaveLength(0);
+      expect(maintenance.close()).toBe(!delegated);
+      expect.soft(scans()).toHaveLength(delegated ? 0 : 1);
+      writer.close();
+      expect(guard).toHaveBeenLastCalledWith("native");
+      expect(scans()).toHaveLength(delegated ? 1 : 2);
+    },
+  );
+
+  it.runIf(process.platform === "linux").each(["retire", "dispose"])(
+    "lets %s close a removed database without touching one created later at its path",
+    (method) => {
+      const { writer, maintenance, databasePath } = resources.wal();
+      writer.exec("CREATE TABLE events (value TEXT); INSERT INTO events VALUES ('removed');");
+      const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+      vi.spyOn(process, "abort").mockImplementation(() => {
+        throw new Error("process abort intercepted");
+      });
+      const family = [databasePath, `${databasePath}-wal`, `${databasePath}-shm`];
+      for (const file of family) {
+        fs.unlinkSync(file);
+      }
+      const snapshot = () => family.map((file) => fs.readFileSync(file).toString("base64"));
+      let created: string[] | undefined;
+      registerNodeSqliteDisposeGuard(writer, (phase) => {
+        if (phase === "native") {
+          const later = resources.open(databasePath);
+          later.exec(
+            "PRAGMA journal_mode=WAL; CREATE TABLE events (value TEXT); INSERT INTO events VALUES ('later');",
+          );
+          created = snapshot();
+        }
+      });
+
+      if (method === "retire") {
+        expect(maintenance.close()).toBe(false);
+        writer.close();
+      } else {
+        writer[Symbol.dispose]();
+      }
+
+      expect(kill).not.toHaveBeenCalled();
+      expect(writer.isOpen).toBe(false);
+      expect(created).toBeDefined();
+      expect(snapshot()).toEqual(created);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "stops before native close when a removed database returns without its sidecars",
+    () => {
+      const { writer, maintenance, databasePath } = resources.wal();
+      writer.exec("CREATE TABLE events (value TEXT); INSERT INTO events VALUES ('stale');");
+      const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+      vi.spyOn(process, "abort").mockImplementation(() => {
+        throw new Error("process abort intercepted");
+      });
+      fs.renameSync(databasePath, `${databasePath}.moved`);
+      fs.unlinkSync(`${databasePath}-wal`);
+      fs.unlinkSync(`${databasePath}-shm`);
+
+      expect(maintenance.close()).toBe(false);
+      expect(kill).not.toHaveBeenCalled();
+      fs.renameSync(`${databasePath}.moved`, databasePath);
+
+      expect(() => writer.close()).toThrow("process abort intercepted");
+      expect(kill).toHaveBeenCalledWith(process.pid, "SIGKILL");
+      expect(writer.isOpen).toBe(true);
+    },
+  );
+
+  it.runIf(process.platform === "linux").each([
+    { tracked: true, method: "retire" },
+    { tracked: false, method: "dispose" },
+  ])("allows healthy $method during a short sidecar scan", async ({ tracked, method }) => {
+    const clock = sqliteSchedulerClock();
+    const { writer, maintenance } = resources.wal({ checkpointIntervalMs: 60_000 }, {}, tracked);
+    writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
+    const prepare = vi.spyOn(writer, "prepare");
+    const inspection = createDeferredCore<string[]>();
+    const read = vi.spyOn(directoryFs, "readdir").mockReturnValueOnce(inspection.promise);
+    const check = vi.spyOn(fs, "readdirSync");
+    const disposed = vi.fn();
+    const guard = vi.fn();
+    registerNodeSqliteDisposeGuard(writer, guard);
+    registerNodeSqliteDisposeCallback(writer, disposed);
+
+    const running = clock.advanceBy(10_000);
+    try {
+      expect(read).toHaveBeenCalledWith("/proc/self/fd");
+      if (method === "retire") {
+        expect(maintenance.close()).toBe(true);
+        writer.close();
+      } else {
+        writer[Symbol.dispose]();
+      }
+      expect(check).toHaveBeenCalledWith("/proc/self/fd");
+      expect(writer.isOpen).toBe(false);
+      expect(guard.mock.calls).toEqual([["native"]]);
+      expect(disposed).toHaveBeenCalledOnce();
+      prepare.mockClear();
+    } finally {
+      inspection.resolve([]);
+      await running;
+    }
+    expect(prepare).not.toHaveBeenCalled();
+    expect(clock.armedAtMs).toBeNull();
+  });
+
+  it.runIf(process.platform === "linux")(
+    "keeps descriptor enumeration asynchronous on short and full maintenance ticks",
+    async () => {
+      const clock = sqliteSchedulerClock();
+      const { writer } = resources.wal({ checkpointIntervalMs: 15_000 });
+      const prepare = vi.spyOn(writer, "prepare");
+      const scan = vi.spyOn(fs, "readdirSync");
+      const inspect = vi.spyOn(fs.promises, "readdir");
+      await clock.advanceBy(10_000);
+      expect(inspect).toHaveBeenCalledWith("/proc/self/fd");
+      await clock.advanceBy(5_000);
+      expect(
+        prepare.mock.calls.filter(([sql]) => sql === "PRAGMA wal_checkpoint(PASSIVE);"),
+      ).toHaveLength(2);
+      expect(scan).not.toHaveBeenCalledWith("/proc/self/fd");
+    },
+  );
+
   it.each(["closed", "reused"] as const)(
     "discards a stale mismatch when its descriptor was %s during target inspection",
     async (retirement) => {
@@ -547,14 +992,61 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
-  it.runIf(process.platform === "linux").each(["main", "worker", "agent", "shared"] as const)(
-    "preserves the replacement WAL family across fatal containment and reopen from a %s owner",
-    async (thread) => {
+  it.runIf(process.platform === "linux").each(["checkpoint", "cleanup"])(
+    "guards the temporary state connection used for lease release before %s",
+    (action) => {
+      const databasePath = resources.file();
+      const marker = `${databasePath}.writeback`;
+      const child = childProcess.spawnSync(
+        process.execPath,
+        [
+          ...resolveRuntimeWorkerArgv(
+            resolveRuntimeWorkerUrl(sqliteMaintenanceEntrypoints.walReplacement),
+          ),
+          "startup",
+          databasePath,
+          marker,
+          action,
+        ],
+        { encoding: "utf8", timeout: 15_000 },
+      );
+      expect(child.error).toBeUndefined();
+      expect(child.signal, child.stderr).toBe("SIGKILL");
+      expect(child.stderr).toContain("sqlite_wal_sidecar_identity_mismatch");
+      expect(fs.existsSync(marker)).toBe(false);
+      const seed = fs.readFileSync(`${databasePath}.seed`);
+      expect(fs.readFileSync(databasePath).equals(seed)).toBe(true);
+    },
+    20_000,
+  );
+
+  it.runIf(process.platform === "linux").each([
+    ["main", "tick", "open"],
+    ["worker", "tick", "open"],
+    ["agent", "tick", "open"],
+    ["agent", "deferred", "open"],
+    ["agent", "deferred-flush", "open"],
+    ["shared", "tick", "open"],
+    ["agent", "close", "open"],
+    ["shared", "close", "open"],
+    ["shared", "checkpoint", "open"],
+    ["shared", "dispose", "open"],
+    ["agent", "close", "exited"],
+    ["shared", "close", "exited"],
+    ["heartbeat", "close", "exited"],
+    ["shared", "checkpoint", "exited"],
+    ["shared", "dispose", "exited"],
+  ] as const)(
+    "preserves the replacement WAL family through containment and reopen for %s on %s (peer %s)",
+    async (thread, action, peer) => {
       const tempDir = tempDirs.make("openclaw-sqlite-wal-replacement-");
-      const databasePath = path.join(tempDir, "state.sqlite");
+      const databasePath =
+        thread === "heartbeat"
+          ? resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: tempDir })
+          : path.join(tempDir, "state.sqlite");
       const staleCloseMarker = path.join(tempDir, "stale-close-marker");
       const { DatabaseSync } = requireNodeSqlite();
-      const registered = thread === "agent" || thread === "shared";
+      const registered = thread === "agent" || thread === "shared" || thread === "heartbeat";
       if (!registered) {
         const seed = new DatabaseSync(databasePath);
         seed.exec(
@@ -579,6 +1071,7 @@ describe("sqlite WAL maintenance", () => {
             childRole,
             databasePath,
             staleCloseMarker,
+            action,
           ],
           {
             env: { ...process.env, OPENCLAW_TEST_CONSOLE: "1" },
@@ -603,7 +1096,7 @@ describe("sqlite WAL maintenance", () => {
         });
         childStderr.on("data", (chunk) => (stderr += chunk));
         child.on("message", (message) => {
-          if (message === "survived-tick") {
+          if (message === "survived") {
             survived.resolve();
           }
         });
@@ -622,7 +1115,8 @@ describe("sqlite WAL maintenance", () => {
         const originalIdentity = fs.statSync(databasePath, { bigint: true });
         fs.unlinkSync(`${databasePath}-wal`);
         fs.unlinkSync(`${databasePath}-shm`);
-        if (registered) {
+        // Exercise shutdown before the first scan with the original main database still in place.
+        if (registered && action === "tick") {
           fs.unlinkSync(databasePath);
           fs.copyFileSync(`${databasePath}.seed`, databasePath);
           const replacementIdentity = fs.statSync(databasePath, { bigint: true });
@@ -633,6 +1127,18 @@ describe("sqlite WAL maintenance", () => {
         }
         current = spawnRole("current", "current-ready");
         await current.ready;
+        if (peer === "exited") {
+          // A surviving peer can prevent SQLite's last-close checkpoint. Leave
+          // its committed WAL in place with no peer lock protecting the family.
+          expect(current.child.kill("SIGKILL")).toBe(true);
+          expect(await current.closed).toEqual({ code: null, signal: "SIGKILL" });
+          current = undefined;
+        }
+        const snapshot = () =>
+          [databasePath, `${databasePath}-wal`, `${databasePath}-shm`].map((file) =>
+            fs.readFileSync(file),
+          );
+        const before = snapshot();
 
         let containmentWatchdogFired = false;
         const timeout = setTimeout(() => {
@@ -642,12 +1148,12 @@ describe("sqlite WAL maintenance", () => {
         let childResult: Awaited<typeof stale.closed>;
         try {
           if (registered) {
-            stale.child.send("tick");
+            stale.child.send(action);
           }
           childResult = await Promise.race([
             stale.closed,
             stale.survived.then(() => {
-              throw new Error("Published WAL timer returned before fatal containment");
+              throw new Error(`WAL ${action} returned before fatal containment`);
             }),
           ]);
         } finally {
@@ -656,7 +1162,15 @@ describe("sqlite WAL maintenance", () => {
 
         expect(childResult, stale.stderr()).toEqual({ code: null, signal: "SIGKILL" });
         expect(containmentWatchdogFired).toBe(false);
-        expect(fs.existsSync(staleCloseMarker)).toBe(false);
+        if (action === "deferred-flush") {
+          expect(fs.readFileSync(`${staleCloseMarker}.admission`, "utf8")).toBe("entered");
+        }
+        if (fs.existsSync(staleCloseMarker)) {
+          throw new Error(`Stale connection reached ${fs.readFileSync(staleCloseMarker, "utf8")}`);
+        }
+        for (const [index, file] of snapshot().entries()) {
+          expect(file.equals(expectDefined(before[index], "original SQLite file"))).toBe(true);
+        }
         const fatalEvents = stale
           .stderr()
           .split("\n")
@@ -672,7 +1186,7 @@ describe("sqlite WAL maintenance", () => {
           databaseLabel:
             thread === "agent"
               ? "openclaw-agent:main"
-              : thread === "shared"
+              : registered
                 ? "openclaw-state"
                 : "replacement-family-test",
           pid: stale.child.pid,
@@ -682,9 +1196,6 @@ describe("sqlite WAL maintenance", () => {
         expect([`${databasePath}-wal`, `${databasePath}-shm`]).toContain(
           fatalEvents[0].sidecarPath,
         );
-
-        current.child.kill("SIGKILL");
-        await current.closed;
       } finally {
         if (stale.child.exitCode === null && stale.child.signalCode === null) {
           stale.child.kill("SIGKILL");
@@ -714,32 +1225,91 @@ describe("sqlite WAL maintenance", () => {
     30_000,
   );
 
-  it.runIf(process.platform === "linux")(
-    "disables split-brain detection after a restricted procfs scan error",
-    async () => {
-      vi.useFakeTimers();
-      const { writer, databasePath } = resources.wal({ checkpointIntervalMs: 100 });
-      const prepare = vi.spyOn(writer, "prepare");
+  it.runIf(process.platform === "linux").each(["EMFILE", "EACCES", "EPERM"])(
+    "keeps scheduled and explicit checks active after a synchronous %s",
+    async (code) => {
+      const clock = sqliteSchedulerClock();
+      const { writer, maintenance } = resources.wal({ checkpointIntervalMs: 100 });
+      writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
+      const scheduled = vi.spyOn(directoryFs, "readdir");
+      const explicit = vi.spyOn(fs, "readdirSync").mockImplementationOnce(() => {
+        throw Object.assign(new Error("descriptor lookup failed"), { code });
+      });
+
+      expect(maintenance.checkpoint()).toBe(true);
+      await clock.advanceBy(100);
+      expect(scheduled).toHaveBeenCalledWith("/proc/self/fd");
+      explicit.mockClear();
+      expect(maintenance.checkpoint()).toBe(true);
+      expect(explicit).toHaveBeenCalledWith("/proc/self/fd");
+    },
+  );
+
+  it.runIf(process.platform === "linux").each([
+    { operation: "readlink", code: "EPERM", initialMs: 10_000, nextMs: 5_000 },
+    { operation: "stat", code: "EACCES", initialMs: 100, nextMs: 100 },
+  ] as const)(
+    "keeps scheduled and close checks after a denied $operation",
+    async ({ operation, code, initialMs, nextMs }) => {
+      const clock = sqliteSchedulerClock();
+      const { writer, maintenance } = resources.wal({
+        checkpointIntervalMs: operation === "readlink" ? 15_000 : initialMs,
+      });
+      writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
+      const scheduled = observeScheduledCheckpoint(writer);
+      const scans = vi.spyOn(directoryFs, "readdir");
+      const deny = async (pathname: fs.PathLike): Promise<never> => {
+        throw Object.assign(new Error("access denied"), { code, path: pathname });
+      };
+      const probe =
+        operation === "readlink"
+          ? vi.spyOn(fs.promises, "readlink").mockImplementationOnce(deny)
+          : vi.spyOn(fs.promises, "stat").mockImplementationOnce(deny);
+
+      await clock.advanceBy(initialMs);
+      expect(probe).toHaveBeenCalled();
+      scheduled.expectPass(true);
+      scans.mockClear();
+      writer.exec("INSERT INTO events VALUES ('next')");
+      await clock.advanceBy(nextMs);
+      expect(scans).toHaveBeenCalledWith("/proc/self/fd");
+      scheduled.expectPass(false);
+      expect(maintenance.close()).toBe(true);
+      expect(scheduled.read).toHaveBeenCalledWith("/proc/self/fd");
+    },
+  );
+
+  it.runIf(process.platform === "linux").each(["EACCES", "EPERM", "ENOENT"])(
+    "rechecks synchronously before scheduled writeback after procfs %s",
+    async (code) => {
+      const clock = sqliteSchedulerClock();
+      const { writer, maintenance } = resources.wal({ checkpointIntervalMs: 100 });
+      const scheduled = observeScheduledCheckpoint(writer);
       const readdir = vi.spyOn(fs.promises, "readdir").mockImplementationOnce(async () => {
-        const error = new Error("restricted procfs");
-        (error as NodeJS.ErrnoException).code = "EACCES";
-        throw error;
+        throw Object.assign(new Error("restricted procfs"), {
+          code,
+          path: "/proc/self/fd",
+        });
       });
       writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
 
-      await vi.advanceTimersByTimeAsync(100);
+      await clock.advanceBy(100);
       expect(readdir).toHaveBeenCalledTimes(1);
+      scheduled.expectPass(true);
       expect(() => writer.prepare("INSERT INTO events VALUES (?)").run("still-open")).not.toThrow();
 
-      fs.unlinkSync(`${databasePath}-wal`);
-      fs.unlinkSync(`${databasePath}-shm`);
-      await vi.advanceTimersByTimeAsync(100);
+      await clock.advanceBy(100);
 
-      expect(readdir).toHaveBeenCalledTimes(1);
-      expect(
-        prepare.mock.calls.filter(([sql]) => sql === "PRAGMA wal_checkpoint(PASSIVE);"),
-      ).toHaveLength(2);
+      expect(readdir).toHaveBeenCalledTimes(code === "ENOENT" ? 2 : 1);
+      scheduled.expectPass(code !== "ENOENT");
       expect(writer.isOpen).toBe(true);
+
+      const synchronous = scheduled.read;
+      expect(maintenance.checkpoint()).toBe(true);
+      expect(synchronous).toHaveBeenCalledWith("/proc/self/fd");
+      synchronous.mockClear();
+      expect(maintenance.close()).toBe(true);
+      expect(synchronous).toHaveBeenCalledWith("/proc/self/fd");
     },
   );
 

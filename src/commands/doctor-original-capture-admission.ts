@@ -8,7 +8,6 @@ import type { RuntimeEnv } from "../runtime.js";
 import type { DoctorMaintenanceParams } from "./doctor-maintenance-types.js";
 import type { preserveDoctorOriginalState } from "./doctor-original-capture.js";
 
-/** The admitted owner checks deferred schemas before original capture or repair effects. */
 export function createDoctorOriginalCaptureHook(
   params: Pick<
     Parameters<typeof preserveDoctorOriginalState>[0],
@@ -40,9 +39,6 @@ export function createDoctorOriginalCaptureHook(
         if (resolveUpdateRehearsalRoot(process.env) !== params.rehearsalRoot) {
           throw new Error("Disposable Doctor namespace changed before maintenance admission.");
         }
-        // Namespace flags selected read-only deferral, never writer authority.
-        // Reject uncovered agent paths under the actual owner before capture
-        // or prepareRepair can relocate state or admit live authority reads.
         const guarded = await guardUpdateDoctorSchemaUpgrade({
           runtime: params.runtime,
           json: params.json,
@@ -54,7 +50,6 @@ export function createDoctorOriginalCaptureHook(
             "Deferred schema rehearsal cannot authorize repair of agents outside this disposable namespace.",
           );
         }
-        // Canary state is disposable; external plugin data is deferred by its resource owner.
         return;
       } catch (cause) {
         throw new DoctorMaintenanceRefusalError(
@@ -68,8 +63,6 @@ export function createDoctorOriginalCaptureHook(
       await import("../state/openclaw-state-db-permissions.js");
     signal.throwIfAborted();
     scope.assertOwnerCurrent();
-    // Restore remount-broadened stores only after repair admission, but before
-    // recovery capture reads them. Diagnostic startup must not change modes.
     restorePrivateStateStoreModes(env);
     const { findings, warnings } = await withDoctorProgress(
       formatDoctorProgressPhase("Preserve original state"),

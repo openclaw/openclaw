@@ -12,7 +12,6 @@ vi.mock("node:fs", async (importOriginal) => {
   const overrides = { chmodSync: vi.fn(actual.chmodSync) };
   return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
-// The external fs-safe package uses the native object outside Vitest's module mock.
 const { default: fsSync, chmodSync: nativeChmodSync } = await vi.importActual<
   typeof import("node:fs") & { default: typeof import("node:fs") }
 >("node:fs");
@@ -83,14 +82,12 @@ it("closes handle and preserves an unowned lock file when writeFile fails after 
   });
   vi.spyOn(fsSync, "closeSync").mockImplementation((fd) => {
     close(fd);
-    // A closed descriptor number can be reused before acquisition rejects.
     if (activeDescriptors.delete(fd)) {
       descriptors.closed += 1;
     }
   });
   vi.spyOn(fsSync, "writeFileSync").mockImplementation((file, data, options) => {
     if (typeof file === "number" && activeDescriptors.has(file)) {
-      // A competing writer displaces the stage and publishes an unowned lock.
       fsSync.renameSync(activeDescriptors.get(file)!, `${lockPath}.opened`);
       write(lockPath, "partial", "utf8");
       foreignIdentity = fsSync.lstatSync(lockPath, { bigint: true });

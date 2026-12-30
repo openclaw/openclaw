@@ -1,4 +1,3 @@
-// Applies configure model selections to an existing model allowlist.
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import {
   LEGACY_MODEL_POLICY_ALLOW_CONFIG_PATH,
@@ -20,11 +19,6 @@ export function normalizeModelKeys(values: string[]): string[] {
   return [...new Set(Array.from(values, normalizeAgentModelRefForConfig).filter(Boolean))];
 }
 
-/**
- * Initial picker selections. Re-running configure starts from the saved allowlist,
- * including wildcard matches, so earlier picks stay selected; fallback-only
- * selection starts from the primary and its fallbacks.
- */
 export function createPickerSeeds(params: {
   config: OpenClawConfig;
   agentId?: string;
@@ -48,7 +42,6 @@ export function createPickerSeeds(params: {
   const allowedBySavedPolicy = (key: string) => {
     const slash = key.indexOf("/");
     const ref = { provider: key.slice(0, slash), model: key.slice(slash + 1) };
-    // `allows` needs catalog rows for exact refs; the policy's own key set does not.
     return Boolean(
       policy &&
       !policy.allowAny &&
@@ -67,7 +60,6 @@ export function createPickerSeeds(params: {
         ...(fallbackOnly ? [params.primary, ...params.fallbacks] : params.initialSeeds),
         ...scope.filter(allowedBySavedPolicy),
       ]).filter((key) => scope.includes(key)),
-    // Without a catalog the text prompt edits the saved list itself, wildcards included.
     text: (configuredKeys) => {
       const unrestricted =
         configuredKeys.length > 0
@@ -86,13 +78,6 @@ export function createPickerSeeds(params: {
   };
 }
 
-/**
- * Applies a configure-picker selection to the default model allowlist.
- * Configure never creates an allowlist: without one, models of providers with
- * auth already show. With one, the scoped provider's refs are replaced by the
- * selection as exact refs. An existing `<provider>/*` stays when every offered model
- * of that provider stays selected; configure never adds a wildcard on its own.
- */
 export function applyModelAllowlist(
   cfg: OpenClawConfig,
   models: string[],
@@ -146,8 +131,6 @@ export function applyModelAllowlist(
     }
   }
   if (nextAllow.length === 0 && policy.configPath !== LEGACY_MODEL_POLICY_ALLOW_CONFIG_PATH) {
-    // An empty allowlist is no restriction. A legacy map instead needs the explicit
-    // empty policy, or the map would keep restricting.
     const { modelPolicy: _removed, ...rest } = defaults ?? {};
     return { ...cfg, agents: { ...cfg.agents, defaults: rest } };
   }

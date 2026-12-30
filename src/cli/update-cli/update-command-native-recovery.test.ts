@@ -6,6 +6,7 @@ import * as gatewayService from "../../daemon/service.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
 import { createUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js";
 import { defaultRuntime } from "../../runtime.js";
+import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import type { UpdateCommandOptions } from "./shared.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
 import { useExecutorFixture } from "./update-command-executor.test-support.js";
@@ -48,7 +49,9 @@ vi.mock("../daemon-cli/restart-health.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon-cli/restart-health.js")>()),
   waitForGatewayHealthyRestart: mocks.health,
 }));
-const fixture = useExecutorFixture("native-recovery-owner-");
+const fixture = useExecutorFixture("native-recovery-owner-", {
+  beforeCleanup: closeOpenClawStateDatabaseAsync,
+});
 const recoverable = { serviceRestartSafe: true as const, version: "1.0.0" };
 function createOwner(stateAtRoot = false) {
   const { root, control } = fixture();

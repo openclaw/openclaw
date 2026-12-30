@@ -16,7 +16,6 @@ import { readChatPendingInputs } from "./chat-pending-inputs.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
-/** Author custody survives membership removal; this never discloses session history or metadata. */
 export const chatPendingInputsOwnHandlers: GatewayRequestHandlers = {
   "chat.pendingInputs.own": defineValidatedGatewayHandler(
     "chat.pendingInputs.own",

@@ -1,4 +1,3 @@
-// Gateway E2E harness starts test gateway processes and HTTP probes.
 import { request as httpRequest } from "node:http";
 import path from "node:path";
 import type { GatewayClient } from "../../src/gateway/client.js";
@@ -201,7 +200,6 @@ export async function waitForNodeStatus(
         },
       );
     } catch (error) {
-      // Only a joined owner can be replaced; preserve cleanup failure even when polling failed too.
       if (!cleanupJoined) {
         throw error;
       }

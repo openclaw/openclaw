@@ -53,18 +53,27 @@ import {
   describeToolResultMediaPlaceholder,
   extractToolResultBlockText,
   extractToolResultText,
+  formatReplayToolCall,
+  formatReplayToolResult,
+  formatReplayToolResults,
 } from "../providers/tool-result-text.js";
 import { STREAM_ERROR_FALLBACK_TEXT } from "../replay-turn-classification.js";
 import { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
+import { resolveAnthropicMessagesUrl } from "./anthropic-endpoint.js";
 import {
   applyAnthropicContextManagementToRequest,
   applyAnthropicRequestCacheControl,
   buildAnthropicSystemBlocks,
   isDirectAnthropicModel,
-  resolveAnthropicCacheOptions,
   resolveAnthropicRequestBetaHeader,
+  resolveAnthropicRequestCache,
 } from "./anthropic-payload-policy.js";
 import { applyAnthropicPayloadHook } from "./anthropic-request-body.js";
+import {
+  pendingSearchUses,
+  restorePausedSearchReplay,
+  restoreSearchReplay,
+} from "./anthropic-search-replay.js";
 import { resolveAnthropicMessagesMaxTokens } from "./anthropic-transport-options.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
 import {
@@ -85,14 +94,51 @@ type AnthropicWireMessage = {
   reasoning_content?: string;
 };
 
+function omitAbandonedSearchUses(
+  messages: AnthropicWireMessage[],
+  from: number,
+  cacheOptOut: Set<number>,
+): void {
+  const pending = pendingSearchUses(messages, from);
+  if (!pending.size) {
+    return;
+  }
+  let write = from;
+  for (let i = from; i < messages.length; i++) {
+    let message = messages[i];
+    if (!message) {
+      continue;
+    }
+    const optedOut = cacheOptOut.delete(i);
+    if (message.role === "assistant" && Array.isArray(message.content)) {
+      const content = message.content.filter(
+        (block) =>
+          block.type !== "server_tool_use" ||
+          block.name !== "web_search" ||
+          pending.get(block.id) !== i,
+      );
+      if (!content.length) {
+        continue;
+      }
+      if (content.length !== message.content.length) {
+        message = { ...message, content };
+      }
+    }
+    messages[write] = message;
+    if (optedOut) {
+      cacheOptOut.add(write);
+    }
+    write++;
+  }
+  messages.length = write;
+}
+
 type AnthropicMessageProjection = {
   key: string;
   followingSources: Context["messages"];
   message: AnthropicWireMessage | undefined;
 };
 
-// Weak source ownership releases projections with history; route and grouped-result
-// variants share the same bounded lifetime as Responses message projections.
 const anthropicMessageProjections = new WeakMap<
   Context["messages"][number],
   AnthropicMessageProjection[]
@@ -165,7 +211,6 @@ async function convertContentBlocks(
   return { content: blocks, deferredImages };
 }
 
-/** Assemble both public Messages routes without changing their replay/default profiles. */
 export async function buildAnthropicRequest(
   model: Model<"anthropic-messages">,
   context: Context,
@@ -188,9 +233,10 @@ export async function buildAnthropicRequest(
       `Anthropic Messages transport requires a positive maxTokens value for ${model.provider}/${model.id}`,
     );
   }
-  const { cacheControl, supportsCacheControlOnTools } = resolveAnthropicCacheOptions(
+  const { cacheControl, supportsCacheControlOnTools } = resolveAnthropicRequestCache(
     model,
-    options?.cacheRetention,
+    options,
+    profile,
   );
   const system = buildAnthropicSystemBlocks(
     context.systemPrompt,
@@ -201,7 +247,8 @@ export async function buildAnthropicRequest(
   );
   let toolProjection: AnthropicToolProjection | undefined;
   let eagerToolInputStreaming = false;
-  if (context.tools) {
+  const supportsTools = model.compat?.supportsTools !== false;
+  if (supportsTools && context.tools) {
     const tools = context.tools;
     eagerToolInputStreaming =
       !managed && (model.compat?.supportsEagerToolInputStreaming ?? model.provider !== "fireworks");
@@ -226,11 +273,8 @@ export async function buildAnthropicRequest(
   const messages: AnthropicWireMessage[] = [];
   const appendMessage = (message: AnthropicWireMessage) => {
     if (message.role === "system" && (!messages.length || messages.at(-1)?.role === "assistant")) {
-      // Replay can exclude a consult's user anchor. Preserve its updates in place
-      // without moving them into the pinned system prompt or dropping instructions.
       messages.push({ role: "user", content: "." });
     }
-    // Interrupted turns can leave a system update last; retain it before the next user turn.
     if (message.role === "user" && messages.at(-1)?.role === "system") {
       messages.push({
         role: "assistant",
@@ -242,9 +286,22 @@ export async function buildAnthropicRequest(
   const inHistorySystemUpdates =
     !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model);
   const imageBudget = createAnthropicInlineImageBudget();
-  const activeToolTurnAssistantIndex = replayThinkingEnabled
-    ? -1
-    : findActiveAnthropicToolTurnAssistantIndex(transformed);
+  const pausedSearches = new Map<number, NonNullable<ReturnType<typeof restoreSearchReplay>>>();
+  if (supportsTools && !replayThinkingEnabled) {
+    for (let i = transformed.length - 1; i >= 0; i--) {
+      const paused = restorePausedSearchReplay(transformed[i], model, options);
+      if (!paused) {
+        break;
+      }
+      pausedSearches.set(i, paused);
+    }
+  }
+  const activeToolTurnAssistantIndex =
+    !supportsTools || replayThinkingEnabled || pausedSearches.size > 0
+      ? -1
+      : findActiveAnthropicToolTurnAssistantIndex(transformed);
+  const activeThinking = (index: number) =>
+    index === activeToolTurnAssistantIndex || pausedSearches.has(index);
   const convertMessage = async (
     msg: Context["messages"][number],
     i: number,
@@ -306,14 +363,20 @@ export async function buildAnthropicRequest(
       const blocks: AnthropicReplayBlock[] = [];
       const reasoningContent: string[] = [];
       let omittedThinking = false;
-      for (const block of msg.content) {
+      const search = pausedSearches.get(i) ?? restoreSearchReplay(msg, model, options);
+      for (const [index, block] of msg.content.entries()) {
+        const before = search?.before.get(index);
+        if (before) {
+          blocks.push(...before);
+        }
+        const cited = search?.text.get(index);
+        if (cited) {
+          blocks.push(cited);
+          continue;
+        }
         if (block.type === "text") {
           const progressUpdateSignature = readAnthropicProgressUpdateSignature(block.textSignature);
-          if (
-            progressUpdateSignature &&
-            (replayThinkingEnabled || i === activeToolTurnAssistantIndex)
-          ) {
-            // Shown as text, but Anthropic expects its signed thinking block back unchanged.
+          if (progressUpdateSignature && (replayThinkingEnabled || activeThinking(i))) {
             blocks.push({
               type: "thinking",
               thinking: block.text,
@@ -330,11 +393,7 @@ export async function buildAnthropicRequest(
         if (block.type === "thinking") {
           const thinkingSignature = block.thinkingSignature?.trim();
           const isReasoningContent = thinkingSignature === "reasoning_content";
-          if (
-            !replayThinkingEnabled &&
-            i !== activeToolTurnAssistantIndex &&
-            (!managed || !isReasoningContent)
-          ) {
+          if (!replayThinkingEnabled && !activeThinking(i) && (!managed || !isReasoningContent)) {
             omittedThinking = true;
             continue;
           }
@@ -369,6 +428,10 @@ export async function buildAnthropicRequest(
           continue;
         }
         if (block.type === "toolCall") {
+          if (!supportsTools) {
+            blocks.push({ type: "text", text: formatReplayToolCall(block) });
+            continue;
+          }
           blocks.push({
             type: "tool_use",
             id: block.id,
@@ -378,6 +441,10 @@ export async function buildAnthropicRequest(
               : (block.arguments ?? {}),
           });
         }
+      }
+      const tail = search?.before.get(msg.content.length);
+      if (tail) {
+        blocks.push(...tail);
       }
       if (blocks.length === 0 && omittedThinking) {
         blocks.push({ type: "text", text: ANTHROPIC_OMITTED_REASONING_TEXT });
@@ -399,7 +466,8 @@ export async function buildAnthropicRequest(
     }
     if (msg.role === "toolResult") {
       const toolResults: ToolResultBlockParam[] = [];
-      const errorImages: Array<TextBlockParam | ImageBlockParam> = [];
+      const textResults: string[] = [];
+      const trailingImages: Array<TextBlockParam | ImageBlockParam> = [];
       for (let j = i; j < end; j++) {
         const nextMsg = transformed.at(j);
         if (nextMsg?.role !== "toolResult") {
@@ -419,15 +487,43 @@ export async function buildAnthropicRequest(
           profile,
           nextMsg.isError,
         );
-        // Anthropic requires text-only error results and all tool results before user images.
-        if (deferredImages?.length) {
-          errorImages.push(
+        if (supportsTools && deferredImages?.length) {
+          trailingImages.push(
             {
               type: "text",
               text: `Images from failed tool call ${nextMsg.toolName} (${toolUseId}):`,
             },
             ...deferredImages,
           );
+        }
+        if (!supportsTools) {
+          const text =
+            typeof content === "string"
+              ? content
+              : content
+                  .filter((block) => block.type === "text")
+                  .map((block) => block.text)
+                  .join("\n");
+          textResults.push(
+            formatReplayToolResult(
+              toolUseId,
+              nextMsg.toolName,
+              nextMsg.isError ? `[tool error] ${text}` : text,
+            ),
+          );
+          const images = nextMsg.isError
+            ? deferredImages
+            : Array.isArray(content)
+              ? content.filter((block) => block.type === "image")
+              : undefined;
+          if (images?.length) {
+            // Text replay flattens parallel results. Keep each image group tied to its record.
+            trailingImages.push(
+              { type: "text", text: `Images from tool result #${textResults.length}:` },
+              ...images,
+            );
+          }
+          continue;
         }
         toolResults.push({
           type: "tool_result",
@@ -436,9 +532,18 @@ export async function buildAnthropicRequest(
           is_error: nextMsg.isError,
         });
       }
+      if (textResults.length) {
+        return {
+          role: "user",
+          content: [
+            { type: "text", text: formatReplayToolResults(textResults) },
+            ...trailingImages,
+          ],
+        };
+      }
       return {
         role: "user",
-        content: errorImages.length ? [...toolResults, ...errorImages] : toolResults,
+        content: trailingImages.length ? [...toolResults, ...trailingImages] : toolResults,
       };
     }
     return undefined;
@@ -456,6 +561,8 @@ export async function buildAnthropicRequest(
     allowEmptySignature,
     replayThinkingEnabled,
     inHistorySystemUpdates,
+    // The same immutable history can be replayed after model capabilities change.
+    supportsTools,
   ]);
   const activeProjectionKey = `${projectionKey}:active`;
   const canReuse = (message: Context["messages"][number]) =>
@@ -463,6 +570,7 @@ export async function buildAnthropicRequest(
     immutable?.isDeeplyFrozenPlainData(message) &&
     (typeof message.content === "string" ||
       !message.content.some((block) => block.type === "image"));
+  let searchTurnStart: number | undefined;
   for (let i = 0; i < transformed.length;) {
     const msg = transformed[i];
     if (!msg) {
@@ -475,13 +583,22 @@ export async function buildAnthropicRequest(
         end++;
       }
     }
-    // Image budgets and prepared suffix IDs are request-scoped; neither enters the projection cache.
     let reusable = !preparedRequestSuffix.has(context) && canReuse(msg);
     for (let j = i + 1; reusable && j < end; j++) {
       const following = transformed[j];
       reusable = following !== undefined && canReuse(following);
     }
-    const key = i === activeToolTurnAssistantIndex ? activeProjectionKey : projectionKey;
+    const baseKey = activeThinking(i) ? activeProjectionKey : projectionKey;
+    const key =
+      msg.role === "assistant" && msg.providerReplay
+        ? JSON.stringify([
+            baseKey,
+            resolveAnthropicMessagesUrl(model.baseUrl),
+            model.wireModelId,
+            options?.sessionId,
+            options?.authProfileId,
+          ])
+        : baseKey;
     let projections = reusable ? anthropicMessageProjections.get(msg) : undefined;
     const projection = projections?.find(
       (entry) =>
@@ -505,11 +622,16 @@ export async function buildAnthropicRequest(
       }
     }
     if (output) {
+      if (msg.role === "user" && output.role === "user" && searchTurnStart !== undefined) {
+        omitAbandonedSearchUses(messages, searchTurnStart, cacheBreakpointOptOutMessageIndexes);
+        searchTurnStart = undefined;
+      } else if (msg.role === "assistant" && msg.providerReplay) {
+        searchTurnStart ??= messages.length;
+      }
       appendMessage(output);
       if (msg.role === "user") {
         if (
           msg.cacheCheckpoint === false ||
-          // A prewarm's trailing item is sent once; the cache entry belongs to the prefix before it.
           (options?.cachePrewarm === true && end >= transformed.length)
         ) {
           cacheBreakpointOptOutMessageIndexes.add(messages.length - 1);
@@ -539,11 +661,9 @@ export async function buildAnthropicRequest(
     MessageCreateParamsStreaming,
     "temperature" | "stop_sequences" | "tools" | "output_config" | "metadata" | "tool_choice"
   > & {
-    // SDK 0.127.0 does not yet include Sonnet 5.5's between_tools setting.
     thinking?: MessageCreateParamsStreaming["thinking"] | { type: "between_tools" };
   } = {};
   const mandatoryAdaptiveThinking = requiresClaudeAdaptiveThinking(model);
-  // Thinking and post-4.6 Claude models reject custom temperature values.
   if (
     options?.temperature !== undefined &&
     !options?.thinkingEnabled &&
@@ -565,13 +685,8 @@ export async function buildAnthropicRequest(
     }));
   }
 
-  // Configure thinking mode: always-on adaptive (Fable 5 and Mythos 5),
-  // adaptive (Opus 4.6+ and Sonnet 4.6),
-  // budget-based (older models), or explicitly disabled.
   if (mandatoryAdaptiveThinking || model.reasoning || supportsClaudeAdaptiveThinking(model)) {
     if (mandatoryAdaptiveThinking || options?.thinkingEnabled) {
-      // Default to "summarized" so Opus 4.7+ and Mythos Preview behave like
-      // older Claude 4 models (whose API default is also "summarized").
       const display: AnthropicThinkingDisplay = options?.thinkingDisplay ?? "summarized";
       if (supportsClaudeAdaptiveThinking(model)) {
         generationParams.thinking = { type: "adaptive", display };
@@ -604,7 +719,7 @@ export async function buildAnthropicRequest(
     }
   }
 
-  if (options?.toolChoice) {
+  if (supportsTools && options?.toolChoice) {
     const normalizedToolChoice = normalizeAnthropicToolChoice(
       resolveClaudeHaiku55ModelIdentity(model) === undefined &&
         (mandatoryAdaptiveThinking ||
@@ -630,7 +745,6 @@ export async function buildAnthropicRequest(
   return { params, toolProjection };
 }
 
-/** Apply caller payload edits before restoring required request contracts and beta headers. */
 export async function prepareAnthropicRequest(
   initialParams: MessageCreateParamsStreaming,
   model: Model<"anthropic-messages">,
@@ -641,6 +755,9 @@ export async function prepareAnthropicRequest(
   applyAnthropicContextManagementToRequest(params, model, options, directApiKeyBetaHeader);
   const hooked = await applyAnthropicPayloadHook(params, model, options);
   params = hooked.params;
+  if (model.compat?.supportsTemperature === false) {
+    delete params.temperature;
+  }
   applyClaudeRequestContract(params, model);
   const betaHeader = resolveAnthropicRequestBetaHeader(params, directApiKeyBetaHeader);
   const headers =

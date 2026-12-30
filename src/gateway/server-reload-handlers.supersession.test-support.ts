@@ -122,7 +122,6 @@ export function registerGatewaySupersededReloadTests({
         }
         expect(refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledOnce();
         expect(reloader.isConfigReloadSettled()).toBe(false);
-        // Reapplying committed bytes must rebuild the deferred model owners.
         next = write(firstConfig, 3);
         await clock.wake();
       }

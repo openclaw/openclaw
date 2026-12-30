@@ -19,8 +19,6 @@ async function resolveDirectPeerId(
 ): Promise<string | null> {
   const inherited = captureFeishuSendAuthority();
   const handoff = params.assertDirectAdapterHandoff;
-  // A cold SDK client can wrap a transport refusal while preparing its token.
-  // Only ordinary lookup failures should fall back to group routing.
   let refusal: { cause: unknown } | undefined;
   const assertCurrent =
     inherited || handoff
@@ -45,8 +43,6 @@ async function resolveDirectPeerId(
       if (resolveFeishuChatType(chat) !== "p2p") {
         return null;
       }
-      // im.chat.get does not expose the p2p counterpart. The member list of a p2p
-      // chat excludes bot members, so its single human member is the counterpart.
       assertCurrent?.();
       const page = await getChatMembers(client, chatId, 2, undefined, "open_id");
       if (page.members.length !== 1) {
@@ -57,7 +53,6 @@ async function resolveDirectPeerId(
       if (refusal) {
         throw refusal.cause;
       }
-      // The SDK may reject before it reaches the next transport assertion.
       captureChannelReadAuthority()?.();
       assertCurrent?.();
       return null;
@@ -74,9 +69,6 @@ export async function resolveFeishuOutboundSessionRoute(params: ChannelOutboundS
   let isGroup = resolveReceiveIdType(rawTarget) === "chat_id";
   let directPeerId: string | null = null;
   if (isGroup && target.startsWith("oc_")) {
-    // Feishu chat ids cover both groups and p2p chats. Inbound DMs are scoped to
-    // the sender's open id while the oc_ id stays the reply address, so outbound
-    // routing has to resolve the same direct peer instead of assuming a group.
     directPeerId = await resolveDirectPeerId(params, target);
     if (directPeerId) {
       isGroup = false;
@@ -89,7 +81,6 @@ export async function resolveFeishuOutboundSessionRoute(params: ChannelOutboundS
         feishuCfg: account.config,
       })
     : undefined;
-  // Sender/topic-scoped inbound sessions cannot be recovered from a bare outbound chat id.
   const recipientSessionExact = isGroup
     ? target.startsWith("oc_") && groupSessionScope === "group"
     : Boolean(directPeerId) || target.startsWith("ou_");
@@ -107,7 +98,6 @@ export async function resolveFeishuOutboundSessionRoute(params: ChannelOutboundS
     },
     chatType: isGroup ? "group" : "direct",
     from: isGroup ? `feishu:group:${target}` : `feishu:${peerId}`,
-    // Keep the p2p chat address for delivery even when the session peer is the sender.
     to: isGroup || directPeerId ? `chat:${target}` : target,
   });
 }

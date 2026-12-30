@@ -26,8 +26,6 @@ export function buildNonSensitiveProbeFailure(
     return undefined;
   }
 
-  // Preserve the actionable Full Disk Access failure while stripping the local
-  // username path before health leaves the gateway.
   const error = record.error
     .trim()
     .replaceAll(/\/Users\/[^/\s]+\/Library\/Messages\/chat\.db/g, "~/Library/Messages/chat.db");

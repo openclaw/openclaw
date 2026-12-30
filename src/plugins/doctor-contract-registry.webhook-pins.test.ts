@@ -439,13 +439,11 @@ it("does not turn an environment-only Teams pin into authored activation on a la
 it("keeps a Teams decision startup recorded after Doctor left it pending", async () => {
   const { configPath, env, update } = await fixture([undefined], { channelId: "msteams" });
   const doctorRecord = { telegram: [], feishu: [], "nextcloud-talk": [] };
-  // A startup without Teams credentials completes Teams in machine state only.
   writeConfigMachineState(
     `webhookListeners:${configPath}`,
     { ...doctorRecord, msteams: [] },
     { env },
   );
   const config: OpenClawConfig = { meta: { migrations: { webhookListeners: doctorRecord } } };
-  // Adding Teams later must not reopen its historical port.
   expectUnchanged(await update(config), config);
 });

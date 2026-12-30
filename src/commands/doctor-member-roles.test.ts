@@ -38,9 +38,7 @@ vi.mock("../process/exec.js", async (importOriginal) => {
   };
 });
 // mock-isolation: the shared sandbox contribution also repairs images; a role requiring a
-// sandbox would otherwise inspect and build the real host's Docker image during this suite.
-// Its pending check inspects the same images, so it is held to "none" here; the image
-// check itself is covered with a synthetic engine in doctor-sandbox.warns-*.test.ts.
+
 const maybeRepairSandboxImages = vi.hoisted(() => vi.fn(async () => [] as string[]));
 const checkSandboxImageRepairPending = vi.hoisted(() => vi.fn(async () => "none" as const));
 vi.mock("./doctor-sandbox.js", async (importOriginal) => ({
@@ -221,7 +219,6 @@ it("never includes corrupt record secrets in membership diagnostics", async ({ s
   const secret = "abcdef0123456789".repeat(4);
   const db = new DatabaseSync(resolveOpenClawStateSqlitePath());
   try {
-    // Deliberately corrupt retained bytes; public writers only accept valid JSON.
     db.prepare(
       "UPDATE plugin_state_entries SET value_json = ? WHERE plugin_id = ? AND namespace = ? AND entry_key = ?",
     ).run(`{"invite":{"proof_key":${secret}"}}`, "core:openclaw-id", "@retained.claw", "invites");
@@ -403,7 +400,6 @@ for (const accepted of [false, true]) {
       expect(await fs.readFile(state.configPath, "utf8")).toBe(original);
       return;
     }
-    // The engine is unavailable here, so the presets were the only work.
     await expect(decideDoctorContributionPending(check, ctx)).resolves.toBe("none");
     expect(await runWriteConfigHealth(ctx, { runPostWriteRepairs: false })).toBe(true);
     const saved = JSON.parse(await fs.readFile(state.configPath, "utf8")) as OpenClawConfig;

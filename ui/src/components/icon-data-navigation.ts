@@ -1,8 +1,5 @@
 import { strokeIconData, type IconData } from "./icon-data-types.ts";
 
-// Navigation section icons: outline at rest, `*Filled` for the current page.
-// Drawn on a 24 grid, stroke 2, round caps and joins. `users` reuses the
-// existing Lucide outline. Mask ids are scoped per rendered instance by Icon.
 export const navigationIconData = {
   usersFilled: strokeIconData([
     [
@@ -407,7 +404,6 @@ export const navigationIconData = {
   ]),
 } as const satisfies Record<string, IconData>;
 
-/** Navigation icons swap to these filled forms while their page is current. */
 export const navigationFilledIconNames = {
   access: "accessFilled",
   atSign: "atSignFilled",

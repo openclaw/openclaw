@@ -21,7 +21,6 @@ vi.mock("./send.js", () => ({
   replyMessageLine: vi.fn(),
 }));
 
-// Signed HTTP admission/error mapping lives in monitor.lifecycle.test.ts.
 it.each([
   ["group", "none"],
   ["user", "none"],

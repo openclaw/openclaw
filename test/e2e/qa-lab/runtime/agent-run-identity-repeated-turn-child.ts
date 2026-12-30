@@ -1,4 +1,3 @@
-// Runs two real public-ingress turns in one session so QA can inspect their executions.
 import { channel } from "node:diagnostics_channel";
 import { pathToFileURL } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -17,7 +16,6 @@ async function main() {
   if (!sessionId) {
     throw new Error("session id is required");
   }
-  // This standalone ingress fixture owns the config bootstrap normally done by the Gateway.
   await captureRuntimeConfigAsyncReader()();
   const scheduler = new GatewayScheduler();
   const recorder = createAuditEventRecorder({ scheduler, getConfig: getRuntimeConfig });

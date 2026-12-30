@@ -305,8 +305,6 @@ it("keeps a delayed worker mutation postimage after native content-preserving pu
             receipt.facts.kind === "session-manager-authority"
           ) {
             interposed = true;
-            // The real worker has committed; delay only host delivery while the native owner
-            // publishes the same unchanged-content fact used by cold materialization/reconcile.
             writeTransaction(
               (current) => {
                 publishUnchangedSessionTranscriptAuthority(current, scope.sessionKey);
@@ -394,7 +392,6 @@ it.each(["append", "replace"] as const)(
           if (firstWrite === "append") {
             expect(appendTranscriptEventInTransaction(current, target, first)).not.toBe(false);
           } else {
-            // Replace the seed, but leave a complete index for the same ordinary tail append.
             replaceSqliteTranscriptEventsInTransaction(current, target, [first], {
               rebuildProjectionSynchronously: true,
             });
@@ -409,7 +406,6 @@ it.each(["append", "replace"] as const)(
           });
           const tail = entry("tail", first.id);
           expect(appendTranscriptEventInTransaction(current, target, tail)).not.toBe(false);
-          // The worker captures the transferable receipt before the commit clears staged state.
           return readStagedSessionTranscriptAuthority(current);
         },
         { agentId: scope.agentId, path: database.path, env: state.env },

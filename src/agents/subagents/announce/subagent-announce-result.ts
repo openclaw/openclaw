@@ -10,7 +10,10 @@ import {
 import { prepareTerminalAssistantReply } from "../../assistant-terminal-reply.js";
 import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
-import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
+import {
+  readJoinedSubagentReplyText,
+  resolveSubagentCompletionResultText,
+} from "../completion/subagent-completion-result.js";
 import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
 import {
   SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
@@ -46,7 +49,6 @@ export class SubagentAnnouncePreparationConflictError extends Error {
   override name = "SubagentAnnouncePreparationConflictError";
 }
 
-/** Read the final assistant message from the transcript identity owned by this run. */
 export async function readSubagentRunAnnounceResultUsing(
   observed: SubagentRunRecord,
   deps: SubagentAnnounceResultDeps,
@@ -57,7 +59,6 @@ export async function readSubagentRunAnnounceResultUsing(
       "The completed child run's owner changed before announcement.",
     );
   }
-  // Terminal result metadata is best-effort; replacement executions still lose ownership.
   const isCurrent = () => {
     const current = deps.readSubagentRun(child.runId);
     return (
@@ -68,12 +69,15 @@ export async function readSubagentRunAnnounceResultUsing(
   };
   const terminalReply = child.completion?.terminalReply;
   const capturedResult = resolveSubagentCompletionResultText(child);
+  const joinedResult = readJoinedSubagentReplyText(child.completion);
   if (
     !capturedResult ||
+    joinedResult ||
     terminalReply?.disposition !== "visible" ||
     child.execution.outcome?.status !== "ok"
   ) {
-    return { text: capturedResult, isCurrent };
+    const unverified = capturedResult && (!terminalReply || joinedResult);
+    return { text: capturedResult, ...(unverified ? { turnTainted: true } : {}), isCurrent };
   }
   if (!resolveSubagentChildAgentId(child)) {
     return { text: capturedResult, isCurrent };
@@ -94,10 +98,6 @@ export async function readSubagentRunAnnounceResultUsing(
   return { text: answer.text, turnTainted: answer.turnTainted, isCurrent };
 }
 
-/**
- * Read the complete visible final answer this exact run recorded, including an archived
- * transcript after delete-mode cleanup. The bounded lifecycle preview is not consulted.
- */
 export async function readSubagentRunFinalAnswerUsing(
   child: SubagentRunRecord,
   deps: SubagentFinalAnswerDeps,
@@ -131,14 +131,11 @@ export async function readSubagentRunFinalAnswerUsing(
         : undefined;
     let event: unknown = found?.event;
     if (!event && !isIncognitoSessionKey(sessionKey)) {
-      // Delete commits the canonical archive before its derived file is published.
       event = (await deps.findSessionTranscriptArchiveEventReadOnly({ ...scope, sessionId }, runId))
         ?.event;
     }
     assertCurrent?.();
     const message = isRecord(event) ? asOptionalObjectRecord(event.message) : undefined;
-    // Explicit delivery records already own their display text, including literal NO_REPLY.
-    // Parent review keeps media references as data rather than extracting channel attachments.
     const answer =
       message?.display === true || readTerminalSourceReplyDeliveryMirror(message)
         ? extractStoredAssistantText(message)
@@ -158,7 +155,6 @@ export async function readSubagentRunFinalAnswerUsing(
       ? {
           text: answer,
           ...(metadata?.turnTainted === true ? { turnTainted: true as const } : {}),
-          // An ordinary stop can be a checkpoint or a CLI diagnostic, not the run's final.
           completedAt:
             message?.stopReason === "stop" && metadata?.runTerminal === true
               ? asFiniteNumber(message.timestamp)
@@ -195,6 +191,7 @@ export type ChildCompletionRow = Pick<
   "childSessionKey" | "task" | "taskName" | "label" | "createdAt" | "endedReason"
 > & {
   announceResult?: string;
+  leftoverCommands?: string;
   turnTainted?: true;
   execution: Pick<SubagentRunRecord["execution"], "endedAt" | "outcome" | "transcriptTarget">;
   completion?: Partial<
@@ -215,8 +212,6 @@ export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
     if (aEnded !== bEnded) {
       return aEnded - bEnded;
     }
-    // Parallel children commonly share millisecond timestamps; their stable
-    // session identity keeps parent-visible findings and prompt bytes ordered.
     return a.childSessionKey < b.childSessionKey
       ? -1
       : a.childSessionKey > b.childSessionKey
@@ -247,7 +242,6 @@ export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
       child.childSessionKey.trim() ||
       `child ${index + 1}`;
     const displayIndex: number = sections.length + 1;
-    // Requesters may quote results verbatim, so keep the child's characters.
     const result = {
       label: "Child result",
       text: resultText?.trim() || "(no output)",
@@ -277,6 +271,9 @@ export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
           truncationMarker: "…",
         }),
         `status: ${truncateUtf16WithEllipsis(outcome, MAX_CHILD_COMPLETION_FIELD_CHARS)}`,
+        ...(child.leftoverCommands
+          ? [wrapPromptDataBlock({ label: "Commands left behind", text: child.leftoverCommands })]
+          : []),
       ].join("\n"),
     });
   }
@@ -293,7 +290,6 @@ export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
   );
   let included = sections.length;
   let summary = "";
-  // Keep a stable prefix at the result-head floor, reserving the actual overflow line.
   for (const omitted of sections.toReversed()) {
     if (minimumChars + (summary ? summary.length + 2 : 0) <= available) {
       break;
@@ -312,7 +308,6 @@ export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
   }
   let remaining = available - minimumChars - (summary ? summary.length + 2 : 0);
   const visible = sections.slice(0, included);
-  // Allocate small outstanding answers first, then share the rest above each child's floor.
   const bySize = visible.toSorted(
     (a, b) => a.resultBlock.length - a.minimumChars - (b.resultBlock.length - b.minimumChars),
   );

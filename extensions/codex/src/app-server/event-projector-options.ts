@@ -11,7 +11,6 @@ export type CodexAsyncDeliverySettlement = "settled" | "retry";
 
 export type CodexAppServerEventProjectorOptions = {
   agentHookContext?: Parameters<typeof runAgentHarnessBeforeCompactionHook>[0]["ctx"];
-  /** The running Codex and its update owner, for model-version failures. */
   codexRuntime?: CodexRuntimeUpdateFacts;
   initialContextTokens?: number;
   nativePostToolUseRelayEnabled?: boolean;

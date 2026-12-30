@@ -17,7 +17,6 @@ import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context
 import type { OpenClawStateWorkerOperations } from "./openclaw-state-worker-contract.js";
 import type { Store } from "./openclaw-state-worker-store.types.js";
 
-/** A live alias cannot authorize a worker still bound to a vanished opening path. */
 export function assertOpenClawStateWorkerActorPath(
   actor: ReturnType<typeof getSqliteWorkerActorIdentity>,
 ): void {
@@ -82,7 +81,6 @@ export function assertOpenClawStateWorkerSchemaContext(context: OpenClawStateWor
   }
 }
 
-/** Native opening retains its physical admission, not an individual command's authority. */
 export function captureOpenClawStateWorkerOpeningGuard(context: OpenClawStateWorkerContext) {
   const databaseAdmission = context.admission;
   const identity = databaseAdmission.identity;

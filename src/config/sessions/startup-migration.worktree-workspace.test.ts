@@ -173,7 +173,6 @@ it("backfills each logical owner's workspace in a shared SQLite store", async ()
     },
     session: { store: storePath },
   };
-  // Stage persisted legacy rows without a runtime write pruning the previous old row.
   for (const agent of agents) {
     await fs.mkdir(agent.workspace, { recursive: true });
     replaceSessionEntrySync(
@@ -211,7 +210,6 @@ async function createRegisteredProjectMigrationFixture() {
   const otherRepoRoot = path.join(root, "other-project");
   const otherSpawnedCwd = path.join(worktreeRoot, "packages", "other");
   await mkdir(otherRepoRoot, otherSpawnedCwd);
-  // Persisted legacy setup: public project registration separately validates Git.
   ensureProjectRegistrySchema({ env });
   const [project, otherProject] = runOpenClawStateWriteTransaction(
     ({ db }) => {

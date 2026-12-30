@@ -6,7 +6,6 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sleepWithAbort } from "@openclaw/retry";
 
-/** Warming retries share one bounded wait and the owning connection's cancellation. */
 export async function requestTalkCatalog<T>(
   request: (options: GatewayProtocolRequestOptions) => Promise<T>,
   connectionSignal: AbortSignal,

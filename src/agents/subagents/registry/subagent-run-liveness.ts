@@ -1,4 +1,8 @@
-import { hasLiveAgentRunContext } from "../../../infra/agent-run-registry.js";
+import {
+  getAgentRunContext,
+  getAgentRunLifecycleGeneration,
+  hasLiveAgentRunContext,
+} from "../../../infra/agent-run-registry.js";
 import { ownsSwarmRunReservation } from "../swarm/swarm-scheduler.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -19,7 +23,6 @@ type SubagentRunLivenessRecord = Pick<
   execution: Pick<SubagentRunRecord["execution"], "startedAt" | "endedAt">;
 };
 
-/** Routing metadata alone does not own an execution. */
 export function isSubagentRunLive(
   entry:
     | (SubagentRunIdentity & { execution: Pick<SubagentRunRecord["execution"], "endedAt"> })
@@ -38,7 +41,18 @@ export function isSubagentRunLive(
   );
 }
 
-/** Queued admission belongs to the exact current registration and scheduler reservation. */
+export function isSubagentRunAwaitingStart(entry: SubagentRunRecord): boolean {
+  const context = getAgentRunContext(entry.runId);
+  return Boolean(
+    context &&
+    context.lifecycleGeneration === getAgentRunLifecycleGeneration() &&
+    context.lifecycleStartedAt === undefined &&
+    !entry.collect &&
+    !hasSubagentKill(entry) &&
+    typeof entry.execution.endedAt !== "number",
+  );
+}
+
 export function isSubagentRunQueued(entry: SubagentRunIdentity | null | undefined): boolean {
   const current = entry ? subagentRuns.get(entry.runId) : undefined;
   return Boolean(
@@ -73,7 +87,6 @@ export function isYieldedSubagentRun(entry: SubagentRunRecord): boolean {
   );
 }
 
-/** A finished result a requester can receive; a yielded pause owns a continuation instead. */
 export function isRequesterSettleMemberReady(entry: SubagentRunRecord): boolean {
   return (
     entry.execution.status !== "running" &&
@@ -82,12 +95,10 @@ export function isRequesterSettleMemberReady(entry: SubagentRunRecord): boolean 
   );
 }
 
-/** Last instant covered by registration grace, independent of live execution custody. */
 export function getSubagentRunStaleAt(entry: SubagentRunLivenessRecord): number {
   if (hasSubagentRunEnded(entry)) {
     return Infinity;
   }
-  // Creation bounds stale admission, but must not become a displayed execution start.
   const startedAt = getSubagentSessionStartedAt(entry) ?? entry.createdAt;
   if (
     typeof startedAt !== "number" ||
@@ -108,9 +119,6 @@ function isStaleUnendedSubagentRun(entry: SubagentRunLivenessRecord, now = Date.
   return now > getSubagentRunStaleAt(entry);
 }
 
-/** Admission/display retention includes current owners and a bounded registration grace.
- * This is not an executor-liveness assertion; use isSubagentRunLive for that.
- */
 export function isRetainedUnendedSubagentRun(
   entry: SubagentRunLivenessRecord & { runId: string },
   now = Date.now(),

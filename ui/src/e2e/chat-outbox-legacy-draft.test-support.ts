@@ -9,7 +9,6 @@ type LegacyDraft = {
   attachment: { content: string; fileName: string; sizeBytes?: number };
 };
 
-// Seed the old physical schema before app boot; the tests exercise its upgrade through the UI.
 export async function seedLegacyComposerDraft(page: Page, draft: LegacyDraft): Promise<number> {
   return page.evaluate(async ({ attachment, revision, ...fields }) => {
     const request = indexedDB.open("openclaw-control-ui", 1);

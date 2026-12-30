@@ -1,6 +1,6 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
@@ -17,11 +17,18 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { createWorkerSessionPlacementStore } from "../../gateway/worker-environments/placement-store.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import {
+  createAgentDatabaseDeletionRefusal,
+  createAgentDatabaseHeldRefusal,
+  createAgentDatabaseInspectionRefusal,
+  recordAgentDatabaseAdmissions,
+} from "../../state/agent-database-admission.js";
+import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createManagedWorktreeOwnerPolicy } from "./owner-protection.js";
 import { IDLE_GC_MS } from "./retention.js";
 import { ManagedWorktreeService } from "./service.js";
@@ -244,6 +251,69 @@ it("classifies a large census off thread and allows archived cleanup until a pla
 });
 
 const initializeRepository = useManagedWorktreeTestRepository();
+it("keeps worktrees of missing chats only while an agent database is unavailable", async () => {
+  const stateDir = tempDirs.make("worktree-owner-refused-database-");
+  readOwners.mockImplementation(readOwnersInWorker);
+  await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+    const repoRoot = await initializeRepository(stateDir);
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const create = (name: string, ownerId = `agent:main:${name}`) =>
+      materializeManagedWorktreeFixture({
+        env,
+        stateDir,
+        repoRoot,
+        name,
+        ownerKind: "session",
+        ownerId,
+        now: Date.now(),
+      });
+    const service = new ManagedWorktreeService({ env, getConfig: () => ({}) });
+    const refused = createAgentDatabaseInspectionRefusal({
+      agentId: "former",
+      paths: [`${stateDir}/agents/writer/agent/openclaw-agent.sqlite`],
+      reason: "Owner differs",
+    });
+    try {
+      const missing = await create("missing");
+      const archived = await create("archived");
+      const incognito = await create("private", "agent:main:dashboard:incognito-missing");
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: "agent:main:archived" },
+        { sessionId: "archived", updatedAt: 1, archivedAt: 1 },
+      );
+      recordAgentDatabaseAdmissions([refused]);
+      const { removed } = await service.gc(createManagedWorktreeOwnerPolicy({}));
+      expect(removed.toSorted()).toEqual([archived.id, incognito.id].toSorted());
+      recordAgentDatabaseAdmissions([
+        createAgentDatabaseDeletionRefusal(refused),
+        createAgentDatabaseHeldRefusal("held", refused.paths),
+      ]);
+      expect((await service.gc(createManagedWorktreeOwnerPolicy({}))).removed).toEqual([
+        missing.id,
+      ]);
+    } finally {
+      recordAgentDatabaseAdmissions([]);
+      await cleanupSessionStateForTest({ stateDir });
+    }
+  });
+});
+
+it("rechecks refused databases before removing a prepared worktree", async () => {
+  ownerEntry();
+  await policy.prepareOwners([cleanupRecord]);
+  await mutateOwner(async () => {
+    expectState("retired");
+    recordAgentDatabaseAdmissions([
+      createAgentDatabaseInspectionRefusal({ agentId: "former", paths: ["/former"], reason: "x" }),
+    ]);
+    try {
+      expectState("active");
+    } finally {
+      recordAgentDatabaseAdmissions([]);
+    }
+  });
+});
+
 it.each([
   ["recent interaction", 2 * 3_600_000, false, false, false],
   ["expired interaction", IDLE_GC_MS + 3_600_001, false, false, true],
@@ -338,23 +408,19 @@ it("cancels queued cleanup before the preceding session mutation finishes", asyn
   const sessionId = "queued-cleanup-session";
   ownerEntry({ sessionId, updatedAt: 1, archivedAt: 1 });
   const cfg = { session: { store: "/worktree-cleanup-policy/sessions.json" } };
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const blocker = lifecycle.runSessionMutation({
     policy: "wait",
     scope: resolveSessionStorePathCore(cfg.session.store, { agentId: "main" }),
     identities: [key, sessionId],
-    run: async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    run: gate.wait,
   });
   const remove = vi.fn(async () => {});
   const abort = new AbortController();
   const reason = new Error("worktree maintenance stopped");
   let pending: Promise<void> | undefined;
   try {
-    await withinTest(entered.promise, signal);
+    await withinTest(gate.entered, signal);
     pending = createManagedWorktreeOwnerPolicy(cfg).withOwnerCleanup(
       cleanupRecord,
       (withOwnerMutation) => withOwnerMutation(remove),
@@ -364,7 +430,7 @@ it("cancels queued cleanup before the preceding session mutation finishes", asyn
     await expect(withinTest(pending, signal)).rejects.toBe(reason);
     expect(remove).not.toHaveBeenCalled();
   } finally {
-    release.resolve();
+    gate.release();
     await Promise.allSettled([blocker, pending]);
   }
 });

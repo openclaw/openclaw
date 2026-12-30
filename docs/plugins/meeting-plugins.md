@@ -8,7 +8,7 @@ read_when:
 title: "Meeting plugins"
 ---
 
-OpenClaw has separate plugins for Google Meet, Microsoft Teams meetings, Slack huddles, and Zoom. All four can join through Chrome, use the same participation modes, and run Chrome either on the Gateway host or on a paired node. Their platform URLs, accounts, installation model, and extra capabilities differ.
+OpenClaw has separate plugins for Google Meet, Microsoft Teams meetings, Slack huddles, and Zoom. All four can join through Chrome, on the Gateway host or on a paired node, and use the same participation modes.
 
 These plugins participate in meetings. They are separate from messaging channels such as the [Microsoft Teams channel](/channels/msteams) and [Slack channel](/channels/slack), and from the [Voice call plugin](/plugins/voice-call).
 
@@ -30,30 +30,19 @@ audio. The plugin does not start huddles or answer incoming rings.
 
 ## Enable bundled meeting plugins
 
-Google Meet, Microsoft Teams meetings, and Zoom meetings are off by default when
-bundled in a source checkout or custom distribution and left unconfigured. The
-root npm package does not include these three plugins; installing them separately
-keeps the existing install-and-enable behavior.
+Google Meet, Microsoft Teams meetings, and Zoom meetings are off by default in a
+source checkout or custom distribution that bundles them. The npm package does not
+include them; [install them](#install-or-disable-plugins) instead.
 
-To enable a bundled copy, use the installed plugin’s enable control on the
-**Plugins** page, or run:
+To enable a bundled copy, use the **Plugins** page, or run:
 
 ```bash
 openclaw plugins enable google-meet teams-meetings zoom-meetings
 ```
 
-Enable only the entries you need. The equivalent configuration is
-`plugins.entries.<id>.enabled: true`. Existing explicit enable/disable decisions
-keep their current activation behavior. Gateway startup still auto-enables
-material meeting configuration. Standalone `openclaw agent --local` does not run
-that Gateway startup phase; enable its meeting entries explicitly, even when
-they already have configuration. Externally discovered copies retain their
-existing activation rules; this is a bundled-default change, not a new universal
-explicit-enablement requirement.
-
-After an upgrade, users who relied only on bundled default enablement need to
-enable the relevant entries. The default does not rewrite saved configuration or
-delete transcript data.
+Enable only the entries you need. The Gateway also enables a meeting plugin at
+startup when you have configured it. `openclaw agent --local` does not, so enable
+the entry explicitly there.
 
 ## Choose a mode
 
@@ -65,47 +54,29 @@ The four plugins share the same modes:
 | `bidi`       | A realtime voice model listens and replies directly, with OpenClaw agent delegation when supported.   | Chrome talk-back requires a supported virtual-audio backend. |
 | `transcribe` | Joins observe-only and exposes a bounded live-caption transcript when the platform provides captions. | No virtual-audio bridge.                                     |
 
-Use `transcribe` when the agent only needs meeting text. Use `agent` for normal OpenClaw reasoning and tools. Use `bidi` when low-latency direct voice is more important than routing each turn through the regular agent.
+Use `transcribe` when the agent only needs meeting text. Use `agent` for normal OpenClaw reasoning and tools. Use `bidi` when fast, direct voice matters more than routing each turn through the regular agent. `bidi` supports GPT-Live.
 
-Google Meet, Teams, Slack huddles, and Zoom use one shared meeting audio engine. In `bidi`
-mode they support GPT-Live through the same provider selection, native agent
-delegation, and interruption policy used by Discord and Talk. GPT-Live owns
-interruptions; participant audio stays open while the model speaks.
+If a warning says that audio cleanup did not complete, check Chrome and the audio
+bridge on the host that runs Chrome before retrying. If leaving fails, run `leave`
+again.
 
-In `bidi` mode, recoverable provider diagnostics are logged without stopping the audio bridge. Providers that support reconnecting own that recovery. Terminal provider closure, exhausted recovery, failed initial setup, and local audio-transport failures still stop the bridge; leaving the meeting also stops it.
+### Meeting notes
 
-Realtime replies can buffer ahead of playback within bounded limits, so healthy long replies are not cut off just because the provider sends audio faster than it plays. Interruption still clears queued audio immediately, and sustained playback stalls trigger output recovery.
+In all three modes, browser joins save completed captions and meeting notes. Notes
+update about every five minutes while people speak, using the meeting agent's
+utility model. Leaving the meeting writes the final summary. Use
+[`openclaw transcripts`](/cli/transcripts) to list, inspect, or export them. No
+audio or video is recorded.
 
-Stopping a meeting requests cancellation of any active agent consult. In `agent` mode, OpenClaw finishes active output and turn events before closing the session, then ignores late speech synthesis and audio delivery results.
-
-Leaving also waits for audio startup already admitted by that session and stops the resulting runtime before reporting completion. If a join fails after attaching a runtime and cleanup cannot finish, status keeps the ended session visible so `leave` can retry. A replacement for the same meeting waits for pending audio startup or stop work and can reject if audio cleanup still fails; other meetings remain independent. Browser leave results remain separate: a settled browser-only leave failure remains retryable without permanently blocking another join.
-
-If a warning says cleanup after realtime startup failure or a node audio bridge
-stop did not complete, check Chrome and the audio bridge on the host that runs
-Chrome before retrying. The original startup error remains the join failure; the
-warning does not confirm that the audio bridge has stopped.
-
-The bounded live transcript remains available only in `transcribe` mode. In all
-three modes, browser joins also persist completed caption rows and meeting notes
-to the shared state database. Notes update about every five minutes when new
-speech is saved, using the meeting agent's utility model with primary-model and
-heuristic fallbacks. Leaving the meeting finalizes visible captions and writes
-the final summary; use [`openclaw transcripts`](/cli/transcripts)
-to list, inspect, or export it. This durable notes path does not change the live
-agent-consult transcript or create an audio/video recording.
-
-Automatic notes are on by default. Set `transcripts.enabled: false` to disable
-durable notes globally. An explicitly selected `transcribe` session retains its
-bounded live-caption tail without writing durable rows. Caption availability
-still depends on the meeting platform, account, language, and host policy.
+Automatic notes are on by default. Set `transcripts.enabled: false` to turn them
+off. A `transcribe` session then still shows its live captions. Caption
+availability depends on the meeting platform, account, language, and host policy.
 
 ## Configure Teams or Zoom
 
-The Teams and Zoom plugins share the same configuration shape for their common
-meeting runtime. Slack huddles uses these settings too, except that its Slack
-account supplies the display name. Add an entry only when you need to override a default. This
-example selects the normal agent path, changes the guest display name, and runs
-Chrome on a paired node:
+Teams, Zoom, and Slack huddles share these settings, except that the Slack account
+supplies the display name. Add an entry only to override a default. This
+example changes the guest display name and runs Chrome on a paired node:
 
 ```json5
 {
@@ -147,8 +118,7 @@ For GPT-Live with Cove, set `defaultMode: "bidi"`,
 `openclaw models auth login --provider openai` on the Gateway host. The
 [Google Meet configuration example](/plugins/google-meet/config#gpt-live-with-cove)
 uses the same fields; substitute `teams-meetings`, `slack-huddles`, or `zoom-meetings` for the
-plugin entry. Unpinned configurations keep their provider's default model.
-`agent` mode continues to use regular OpenClaw TTS.
+plugin entry.
 
 ## Prepare Chrome and audio
 
@@ -170,7 +140,7 @@ system_profiler SPAudioDataType | grep -i BlackHole
 command -v sox
 ```
 
-On a Linux desktop with PipeWire-Pulse, install the PulseAudio command-line tools. OpenClaw creates and reuses an `OpenClaw Meeting Audio` null sink and matching source in the desktop user's audio session:
+On a Linux desktop with PipeWire-Pulse, install the PulseAudio command-line tools. OpenClaw creates an `OpenClaw Meeting Audio` device in the desktop user's audio session:
 
 ```bash
 # Debian/Ubuntu
@@ -180,28 +150,16 @@ pactl info
 command -v pactl pacat parec
 ```
 
-Run the Gateway or paired node as the same desktop user that runs Chrome. A root service or headless service without that user's `XDG_RUNTIME_DIR` cannot access the PipeWire-Pulse socket and fails setup with an actionable error.
+Run the Gateway or paired node as the same desktop user that runs Chrome. A root or headless service cannot access that user's audio, and setup fails.
 
 The Gateway host still owns the OpenClaw agent and model credentials when Chrome runs on a paired node. Configure a realtime transcription provider and OpenClaw TTS for `agent` mode, or a realtime voice provider for `bidi` mode. The platform guides contain the provider and audio-command options.
 
-Chrome sessions without an explicit `chrome.audioInputCommand` capture participant audio directly from browser
-playback and keep that playback off the virtual microphone. The native output
-command injects assistant speech into the microphone; the native input command
-verifies that injection. Isolated participant input remains open during both
-realtime speech and TTS. A capture failure stops the bridge with an error;
-mixed loopback audio is not used as a fallback for Live.
-
-Explicit input commands retain their existing provider-input behavior on both
-local and paired-node Chrome, including custom capture, filters, and mixers.
-They keep the existing echo protection. To select GPT-Live, remove the input
-override and use managed isolated capture; Live rejects a custom command path
-whose isolation cannot be verified instead of silently replacing it.
+GPT-Live does not work with a custom `chrome.audioInputCommand`. Remove that setting to use it.
 
 ## Install or disable plugins
 
-Install the meeting plugins you need. Google Meet, Teams, and Zoom are enabled
-by default after installation. Slack huddles requires explicit enablement after
-setting up its dedicated user account:
+Google Meet, Teams, and Zoom are enabled after installation. Enable Slack huddles
+yourself after you set up its dedicated user account:
 
 ```bash
 openclaw plugins install @openclaw/google-meet
@@ -215,12 +173,9 @@ Disable any meeting plugin you do not use:
 
 ```bash
 openclaw plugins disable google-meet
-openclaw plugins disable teams-meetings
-openclaw plugins disable slack-huddles
-openclaw plugins disable zoom-meetings
 ```
 
-These changes apply to a running Gateway automatically. If it is offline, start it before joining. Check the application result, then run the platform setup check below; see [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+These changes apply to a running Gateway automatically.
 
 ## Verify and join
 
@@ -231,12 +186,9 @@ These changes apply to a running Gateway automatically. If it is offline, start 
 | Slack huddles   | `openclaw slackhuddles setup`  | `openclaw slackhuddles join 'channel:C0123ABCD'`                              |
 | Zoom            | `openclaw zoommeetings setup`  | `openclaw zoommeetings join 'https://zoom.us/j/1234567890'`                   |
 
-Treat any failed setup check as a blocker for that transport and mode. For an observe-only smoke test, select `transcribe` mode and confirm that status reports an in-call session before expecting caption text.
+Fix any failed setup check before you join. For a first test, select `transcribe` mode and confirm that status reports an in-call session.
 
-For talk-back smoke tests, verified speech requires more than bytes accepted by the playback command. The shared command-pair bridge correlates a bounded waveform fingerprint from the current output generation with audio returning on the selected virtual microphone capture path; Google Meet, Teams, Slack huddles, and Zoom do not report `speechOutputVerified: true` when only the output-byte counter advances or unrelated participant audio is present.
-
-That verifies local microphone injection. Use a controlled second participant
-to prove remote audibility and interruption during an actual meeting.
+For `agent` or `bidi`, `speechOutputVerified: true` in the status means OpenClaw heard its own speech on the virtual microphone. To confirm that others can hear it, join with a second participant.
 
 ## Handle platform policy prompts
 
@@ -253,9 +205,11 @@ Only join meetings where the operator is authorized to add an agent. Tell partic
 
 ## Discord voice chat
 
-[Discord voice channels](/channels/discord/voice-channels#voice-channels) provide native, audio-only realtime conversation without browser meeting automation. OpenClaw can join a voice channel, listen, route turns through an OpenClaw agent or realtime voice model, and speak replies. It does not send or receive camera video or screen sharing, even when people use video in the same Discord channel, so Discord voice is a related live-conversation surface rather than a browser meeting plugin.
+[Discord voice channels](/channels/discord/voice-channels#voice-channels) offer audio-only conversation without a browser. OpenClaw can join a voice channel, listen, and speak replies. It does not send or receive camera video or screen sharing.
 
-## Platform guides
+<a id="platform-guides" />
+
+## Related
 
 - [Google Meet plugin](/plugins/google-meet)
 - [Microsoft Teams meetings plugin](/plugins/teams-meetings)

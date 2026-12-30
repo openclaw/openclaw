@@ -29,11 +29,6 @@ export function estimatePromptTokensForMemoryFlush(prompt?: string): number | un
 
 export function shouldRunPreflightCompaction(params: {
   entry?: Pick<SessionEntry, "totalTokens" | "totalTokensFresh" | "totalTokensVersion">;
-  /**
-   * Optional projected token count override for pre-run compaction gating.
-   * When provided, this value is treated as a fresh estimate and used instead
-   * of any cached SessionEntry total.
-   */
   tokenCount?: number;
   threshold: number;
 }): boolean {
@@ -46,12 +41,4 @@ export function shouldRunPreflightCompaction(params: {
       ? resolveFreshSessionTotalTokens(params.entry)
       : Math.floor(projectedTokens);
   return totalTokens !== undefined && params.threshold > 0 && totalTokens >= params.threshold;
-}
-
-/** One flush per compaction cycle, regardless of token or transcript-size trigger. */
-export function hasAlreadyFlushedForCurrentCompaction(
-  entry: Pick<SessionEntry, "compactionCount" | "memoryFlush">,
-): boolean {
-  const compactionCount = entry.compactionCount ?? 0;
-  return entry.memoryFlush?.compactionCount === compactionCount;
 }
