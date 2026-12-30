@@ -51,6 +51,17 @@ it("reads release metadata through npm so configured mirrors and credentials app
   );
 });
 
+it("says what to do when the registry cannot be reached", async () => {
+  npmView.mockResolvedValue({
+    code: 1,
+    stdout: JSON.stringify({ error: { code: "ECONNREFUSED", summary: "connect refused" } }),
+    stderr: "",
+  });
+  await expect(resolveTarget({ kind: "package", channel: "stable" })).rejects.toThrow(
+    /nothing was changed\. Fix the problem below, then run the update again\.\n.*connect refused/s,
+  );
+});
+
 it("reads release metadata with the selected npm and Node", async () => {
   viewReturns("2026.12.5");
   const npm = { command: path.join("/opt/npm/bin", "npm"), node: "/opt/node24/bin/node" };

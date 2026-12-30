@@ -11,6 +11,7 @@ import {
 import { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
 import { isExecutableFile } from "./executable-path.js";
 import { cancelUnreadResponseBody } from "./http-body.js";
+import { withInstallWorkspace } from "./install-source-utils.js";
 import { tryReadJson } from "./json-files.js";
 import { type NodeNpm, resolveNodeNpm } from "./node-npm.js";
 import { resolveNpmCommand } from "./npm-command.js";
@@ -69,7 +70,7 @@ export function createNpmMetadataCommandRunner(
     return undefined;
   }
   const baseEnv = withNodeRuntimePath(process.env, npm?.node ?? process.execPath);
-  return async (argv, options) => {
+  return withEmptyNpmCache(async (argv, options) => {
     const command = [...(npm ? [npm.command] : resolveNpmCommand([])), ...argv.slice(1)];
     const result = await runCommandWithTimeout(command, {
       ...options,
@@ -80,7 +81,23 @@ export function createNpmMetadataCommandRunner(
       throw new DOMException("request timed out", "TimeoutError");
     }
     return result;
-  };
+  });
+}
+
+function withEmptyNpmCache(runCommand: NpmMetadataCommandRunner): NpmMetadataCommandRunner {
+  return (argv, options) =>
+    withInstallWorkspace("openclaw-update-check-", (cache) =>
+      runCommand(argv, {
+        ...options,
+        env: {
+          ...options.env,
+          npm_config_cache: cache,
+          NPM_CONFIG_CACHE: cache,
+          npm_config_logs_dir: cache,
+          NPM_CONFIG_LOGS_DIR: cache,
+        },
+      }),
+    );
 }
 
 function parseNpmPackageTargetMetadata(
@@ -234,7 +251,7 @@ export async function fetchNpmPackageTargetStatus(params: {
         ...(unpackedSize ? { unpackedSize } : {}),
       };
     }
-    const runCommand = params.runCommand ?? runCommandWithTimeout;
+    const runCommand = params.runCommand ?? withEmptyNpmCache(runCommandWithTimeout);
     const spec = params.spec?.trim() || `openclaw@${params.target.trim() || "latest"}`;
     const res = await runCommand(
       [

@@ -10,7 +10,6 @@ import { isMissingPathError } from "./errno.js";
 import { createGitCommandError, executeGitCommand } from "./git-exec.js";
 import { withGitFetchQuarantine } from "./git-object-store-transport.js";
 import { readInstallOwner, type InstallOwner } from "./install-owner.js";
-import { withInstallWorkspace } from "./install-source-utils.js";
 import { parseNpmErrorCode } from "./npm-error.js";
 import { isExactRegistryVersion } from "./npm-registry-spec.js";
 import { readPackageName } from "./package-json.js";
@@ -580,18 +579,7 @@ async function prepareNpmTagLookup(
   const runNpm = chosen ? undefined : createNpmMetadataCommandRunner();
   if (runNpm) {
     const runCommand: typeof runNpm = (argv, runOptions) =>
-      withInstallWorkspace("openclaw-update-check-", (cache) =>
-        runNpm([...argv, "--fetch-retries=0"], {
-          ...runOptions,
-          env: {
-            ...runOptions.env,
-            npm_config_cache: cache,
-            NPM_CONFIG_CACHE: cache,
-            npm_config_logs_dir: cache,
-            NPM_CONFIG_LOGS_DIR: cache,
-          },
-        }),
-      );
+      runNpm([...argv, "--fetch-retries=0"], runOptions);
     const timeoutMs = options.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
     const startedAt = performance.now();
     const answer = await runCommand(["npm", "config", "get", "registry", "--global"], {
@@ -615,6 +603,15 @@ async function prepareNpmTagLookup(
     }
     return { tag, version: res.version, error: res.error, metadata: res };
   };
+}
+
+export function toLookupError(selected: Pick<NpmTagStatus, "error" | "metadata">): Error {
+  const { error = "No release is available for this channel.", metadata } = selected;
+  return new Error(
+    selected.error && !metadata?.versionMissing
+      ? `Could not look up the release to install, so nothing was changed. Fix the problem below, then run the update again.\n${error}`
+      : error,
+  );
 }
 
 export async function fetchNpmTagVersion(
