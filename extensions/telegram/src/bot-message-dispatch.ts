@@ -511,6 +511,14 @@ export const dispatchTelegramMessage = async (
     }
     const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
     const labelSource = RawBody?.trim() || BodyForAgent?.trim();
+    if (
+      topicNameBeforeLabel === "New Thread" &&
+      !media?.length &&
+      labelSource &&
+      /^(?:hey|hi|hello)[.!?]*$/iu.test(labelSource)
+    ) {
+      return;
+    }
     const userMessage = truncateUtf16Safe(
       labelSource || formatMediaPlaceholderText(media ?? []) || Body || "",
       500,
