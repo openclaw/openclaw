@@ -557,23 +557,28 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   } else if (deferredHistoryRejection) {
     throw deferredHistoryRejection;
   }
+  const plainPromptState = { ...promptState };
   const applyResumeStaleBindingContinuityProjection = async (
     binding: NonNullable<typeof mutable.startupBinding>,
     client?: CodexAppServerClient,
   ) => {
-    const newerVisibleMessages = selectCodexStaleBindingDelta(
+    const newer = selectCodexStaleBindingDelta(
       projectCodexModelHistory(historyState.messages, admittedMessage),
       binding,
       { toolResults: preserveToolPayloads },
     );
-    if (newerVisibleMessages.length === 0) {
+    if (newer.length === 0) {
       return false;
     }
     const { signal } = connection.runAbortController;
     const options = { timeoutMs: connection.appServer.requestTimeoutMs, signal };
-    await applyContinuityProjection(
-      await omitCodexAcceptedMessages(newerVisibleMessages, binding.threadId, options, client),
-    );
+    const missed = await omitCodexAcceptedMessages(newer, binding.threadId, options, client);
+    if (missed.length < newer.length || !promptState.noEngineContinuityProjectionApplied) {
+      await applyContinuityProjection(missed);
+    }
+    if (missed.length === 0) {
+      Object.assign(promptState, plainPromptState);
+    }
     return true;
   };
   let staleBindingContinuityForcedFreshStart = false;

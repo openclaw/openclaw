@@ -163,7 +163,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
     state.sandboxExecEnvironment = startupResult.sandboxEnvironment;
     state.releaseSharedClientLease = startupResult.releaseSharedClientLease;
     state.restartContextEngineCodexThread = startupResult.restartContextEngineCodexThread;
-    const thread = state.thread;
+    const { thread, client } = state;
     let pageTarget: Promise<number> | undefined;
     toolState.getToolResultMaxBytes = () =>
       thread.preparedToolResultMaxBytes ??
@@ -235,13 +235,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
         clientId: state.client.getInstanceId(),
       },
     });
-    if (
-      await applyNoContextEngineContinuityProjection(
-        state.thread.lifecycle.action,
-        state.thread,
-        state.client,
-      )
-    ) {
+    if (await applyNoContextEngineContinuityProjection(thread.lifecycle.action, thread, client)) {
       await rebuildCodexTurnPromptTextFromCurrentProjection();
     }
     trajectoryRecorder?.recordEvent("session.started", {

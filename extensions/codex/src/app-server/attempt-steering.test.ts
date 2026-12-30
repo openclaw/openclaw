@@ -57,6 +57,7 @@ const prepareMessage: QueueParams["prepareMessage"] = async (text, options) => (
     role: "user",
     content: [{ type: "text", text }, ...(options.images ?? [])],
     timestamp: 1,
+    ...(await options.userTurnTranscriptRecorder?.resolveMessage?.()),
   },
 });
 
@@ -115,7 +116,7 @@ describe("Codex app-server steering queue", () => {
       const rejectedAcceptance = vi.fn();
       const survivorAcceptance = vi.fn();
       const recorder = (idempotencyKey: string) =>
-        ({ message: {}, getPersistedMessage: () => ({ idempotencyKey }) }) as NonNullable<
+        ({ message: {}, resolveMessage: async () => ({ idempotencyKey }) }) as NonNullable<
           Parameters<Queue["queue"]>[1]
         >["userTurnTranscriptRecorder"];
       const revoked = queue

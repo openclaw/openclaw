@@ -149,15 +149,18 @@ export function selectCodexStaleBindingDelta(
   });
 }
 
+export function codexUserMessageId(message?: AgentMessage) {
+  const key = message?.role === "user" && Reflect.get(message, "idempotencyKey");
+  return key ? JSON.stringify(key) : undefined;
+}
+
 export async function omitCodexAcceptedMessages(
   messages: AgentMessage[],
   threadId: string,
   options: { timeoutMs: number; signal?: AbortSignal },
   client?: Pick<CodexAppServerClient, "request">,
 ) {
-  const readKey = (message: AgentMessage) =>
-    message.role === "user" ? Reflect.get(message, "idempotencyKey") : undefined;
-  if (!client || !messages.some(readKey)) {
+  if (!client || !messages.some(codexUserMessageId)) {
     return messages;
   }
   const list = async (itemsView: "summary" | "full", limit: number) => {
@@ -166,6 +169,8 @@ export async function omitCodexAcceptedMessages(
     return page?.data.flatMap((turn) => turn.items) ?? [];
   };
   const items = (await Promise.all([list("summary", 100), list("full", 5)])).flat();
-  const accepted = new Set(items.flatMap(({ clientId }) => String(clientId).split("\n")));
-  return messages.filter((message) => !accepted.has(JSON.stringify(readKey(message))));
+  const accepted = new Set<string | undefined>(
+    items.flatMap(({ clientId }) => String(clientId).split("\n")),
+  );
+  return messages.filter((message) => !accepted.has(codexUserMessageId(message)));
 }

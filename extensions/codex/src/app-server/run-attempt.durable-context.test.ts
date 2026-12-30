@@ -348,6 +348,83 @@ it.each(["listed", "half listed", "unlisted", "unavailable", "completed"] as con
   },
 );
 
+it("prepares missed history once and adds nothing when Codex already has all of it", async () => {
+  const now = Date.now();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now });
+  const texts = ["MISSED_ONE", "MISSED_TWO"];
+  const send = async (name: string, coveredThrough: number, listed: string[]) => {
+    const { params, target } = await createDurableParams(name);
+    const threadId = "thread-existing";
+    await writeCodexAppServerBinding(params.sessionFile, {
+      threadId,
+      cwd: params.workspaceDir,
+      model: params.modelId,
+      modelProvider: "openai",
+      dynamicToolsFingerprint: "[]",
+      historyCoveredThrough: new Date(coveredThrough).toISOString(),
+      webSearchThreadConfigFingerprint: JSON.stringify({
+        "features.standalone_web_search": false,
+        web_search: "disabled",
+      }),
+    });
+    for (const [index, content] of texts.entries()) {
+      SessionManager.open(target).appendMessage({
+        role: "user" as const,
+        content,
+        timestamp: now - 9_000 + index,
+        idempotencyKey: content,
+      } as Parameters<SessionManager["appendMessage"]>[0]);
+    }
+    const { harness } = createDurableHarness(
+      threadId,
+      true,
+      () => "thread-1",
+      () => ({
+        data: [
+          {
+            id: "turn-before",
+            items: listed.map((key) => ({
+              type: "userMessage",
+              id: key,
+              clientId: JSON.stringify(key),
+            })),
+          },
+        ],
+      }),
+    );
+    const prepared: unknown[] = [];
+    params.prompt = "  Next question.\n";
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      prepareContextMedia: async ({ message }) => {
+        prepared.push("content" in message ? message.content : undefined);
+        return { images: [] };
+      },
+    };
+    const attempt = runCodexAppServerAttempt(params);
+    await attempt.waitForTurnAccepted();
+    const request = harness.requests.find((item) => item.method === "turn/start");
+    await harness.completeTurn({ threadId, turnId: "turn-1" });
+    await attempt;
+    await nativeHookRelayUnregisterQueue.flush();
+    harness.close();
+    return { input: (request?.params as { input?: unknown }).input, prepared };
+  };
+  try {
+    const nothingMissed = await send("nothing-missed", now, []);
+    const allListed = await send("all-listed", now - 10_000, texts);
+    const noneListed = await send("none-listed", now - 10_000, []);
+    expect.soft(allListed.input).toEqual(nothingMissed.input);
+    expect.soft(allListed.prepared.toSorted()).toEqual(texts);
+    expect.soft(noneListed.prepared.toSorted()).toEqual(texts);
+    for (const text of texts) {
+      expect(JSON.stringify(noneListed.input)).toContain(text);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("does not resend an interrupted message that got its id when it was saved", async () => {
   const { params, target } = await createDurableParams("unkeyed-message");
   const threadId = "thread-existing";
