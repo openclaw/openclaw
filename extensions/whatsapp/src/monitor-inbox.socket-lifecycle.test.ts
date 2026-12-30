@@ -254,6 +254,40 @@ describe("web monitor inbox socket lifecycle", () => {
     }
   });
 
+  it("does not block approval typing on a pending same-chat pause", async () => {
+    const { sendTypingWhatsApp } = await import("./send.js");
+    const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}));
+    controllerContexts.set(DEFAULT_ACCOUNT_ID, {
+      getActiveListener: () => listener,
+      getCurrentSock: () => sock,
+    });
+    const pause = Promise.withResolvers<void>();
+    sock.sendPresenceUpdate.mockImplementation(async (kind: string) => {
+      if (kind === "paused") {
+        await pause.promise;
+      }
+    });
+    try {
+      await listener.sendMessage("+1555", "reply");
+      expect(sock.sendPresenceUpdate).toHaveBeenCalledWith("paused", "1555@s.whatsapp.net");
+      const ready = vi.fn();
+      const typing = sendTypingWhatsApp("+1555", { cfg: { channels: { whatsapp: {} } } }).then(
+        ready,
+      );
+      try {
+        await vi.waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+      } finally {
+        pause.resolve();
+        await typing;
+      }
+      expect(sock.sendPresenceUpdate).not.toHaveBeenCalledWith("composing", "1555@s.whatsapp.net");
+    } finally {
+      pause.resolve();
+      controllerContexts.delete(DEFAULT_ACCOUNT_ID);
+      await listener.close();
+    }
+  });
+
   it("clears typing after tool sends and inbound text/media replies", async () => {
     const { listener, sock, inbound } = await primeInboundReplyHandle({
       onMessage: vi.fn(async () => undefined),
@@ -364,7 +398,6 @@ describe("web monitor inbox socket lifecycle", () => {
     await inbound.platform.reply("pong");
     await inbound.platform.sendMedia({ text: "after-reconnect" });
     await inbound.platform.sendComposing();
-    await inbound.platform.sendPaused?.();
     expect(replacementSock.sendPresenceUpdate).toHaveBeenCalledWith("paused", "999@s.whatsapp.net");
 
     expect(replacementSock.sendMessage).toHaveBeenNthCalledWith(

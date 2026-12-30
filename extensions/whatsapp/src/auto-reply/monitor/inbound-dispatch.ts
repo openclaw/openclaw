@@ -83,7 +83,6 @@ type SenderContext = {
 
 type WhatsAppInboundTransportContext = WhatsAppReplyTransportContext & {
   sendComposing: AdmittedWebInboundMessage["platform"]["sendComposing"];
-  sendPaused?: AdmittedWebInboundMessage["platform"]["sendPaused"];
 };
 
 type ReplyDeliveryInfo = { kind: ReplyDispatchKind };
@@ -156,7 +155,6 @@ export function buildWhatsAppInboundTransportContext(
   return {
     ...createWhatsAppReplyTransportContext(msg),
     sendComposing: msg.platform.sendComposing,
-    sendPaused: msg.platform.sendPaused,
   };
 }
 
@@ -617,9 +615,6 @@ export function createWhatsAppReplyPlan(params: {
       return { visibleReplySent: didSendReply || delivered > 0 };
     },
     onReplyStart: params.transport.sendComposing,
-    onCleanup: () => {
-      void params.transport.sendPaused?.().catch(() => {});
-    },
   };
   const delivery: ChannelInboundTurnPlan["delivery"] = {
     observeMessageSent: true,

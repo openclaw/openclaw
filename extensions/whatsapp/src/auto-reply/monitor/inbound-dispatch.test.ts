@@ -5,8 +5,6 @@ import {
   createChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
-import { createTypingController } from "openclaw/plugin-sdk/reply-payload-testing";
-import { createReplyDispatcherWithTyping } from "openclaw/plugin-sdk/reply-runtime";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -715,37 +713,3 @@ describe("WhatsApp main route", () => {
     expect(resolveWhatsAppDmRouteTarget({ msg, normalizeE164: () => null })).toBe("+15550003333");
   });
 });
-
-it.each([false, true])(
-  "honors silent cleanup when the listener can pause: %s",
-  async (supportsPause) => {
-    const sendPaused = vi.fn(async () => {});
-    const sendComposing = vi.fn(async () => {});
-    const { plan, deliverReply } = await fixture({
-      msg: message({ platform: { sendComposing, ...(supportsPause ? { sendPaused } : {}) } }),
-    });
-    const flow = createReplyDispatcherWithTyping({
-      ...plan.dispatcherOptions,
-      deliver: plan.delivery.deliver,
-    });
-    const typing = createTypingController({
-      onReplyStart: flow.replyOptions.onReplyStart,
-      onCleanup: flow.replyOptions.onTypingCleanup,
-    });
-    flow.replyOptions.onTypingController?.(typing);
-    try {
-      await typing.startTypingLoop();
-      expect(sendComposing.mock.calls).toEqual([[]]);
-      flow.markRunComplete();
-      expect(typing.isActive()).toBe(true);
-      flow.dispatcher.markComplete();
-      await flow.dispatcher.waitForIdle();
-      expect(typing.isActive()).toBe(false);
-      expect(sendComposing.mock.calls).toEqual([[]]);
-      expect(sendPaused).toHaveBeenCalledTimes(supportsPause ? 1 : 0);
-      expect(deliverReply).not.toHaveBeenCalled();
-    } finally {
-      typing.cleanup();
-    }
-  },
-);

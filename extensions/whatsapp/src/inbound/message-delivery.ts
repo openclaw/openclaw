@@ -311,13 +311,13 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
 
     recordAcceptedInboundActivity(options.accountId);
     const chatJid = inbound.remoteJid;
-    const sendTypingPresence = async (presence: "composing" | "paused") => {
+    const sendComposing = async () => {
       const currentSock = getCurrentSock();
       if (!currentSock) {
         return;
       }
       try {
-        await socketOperations.sendPresenceUpdate(presence, chatJid);
+        await socketOperations.sendPresenceUpdate("composing", chatJid);
       } catch (err) {
         logWhatsAppVerbose(options.verbose, `Presence update failed: ${String(err)}`);
       }
@@ -419,8 +419,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         selfLid: self.lid ?? undefined,
         selfE164: self.e164 ?? undefined,
         fromMe: Boolean(msg.key?.fromMe),
-        sendComposing: () => sendTypingPresence("composing"),
-        sendPaused: () => sendTypingPresence("paused"),
+        sendComposing,
         reply,
         sendMedia,
       },
