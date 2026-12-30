@@ -40,7 +40,7 @@ function randomNonZeroHex(bytes: number, initial = randomBytes(bytes).toString("
 
 const traceContext = new AsyncContext<DiagnosticTraceContext>(DIAGNOSTIC_TRACE_SCOPE_STATE_KEY);
 const spanParent = new AsyncContext<{
-  caller: DiagnosticTraceContext | undefined;
+  caller: DiagnosticTraceContext;
   parent: DiagnosticTraceContext;
 }>(Symbol.for("openclaw.diagnosticSpanParent"));
 
@@ -237,16 +237,14 @@ export function runWithDiagnosticSpanParent<T>(
   traceFlags: string,
   run: () => T,
 ): T {
-  return spanParent.run(
-    {
-      caller: getActiveDiagnosticTraceContext(),
-      parent: withSpanOrigin(
-        Object.freeze({ ...parent, traceFlags }),
-        isLocalDiagnosticSpan(parent),
-      ),
-    },
-    run,
+  const caller = getActiveDiagnosticTraceContext();
+  const effective = withSpanOrigin(
+    Object.freeze({ ...parent, traceFlags }),
+    isLocalDiagnosticSpan(parent),
   );
+  return caller
+    ? spanParent.run({ caller, parent: effective }, run)
+    : runWithAsyncStore(traceContext, effective, run);
 }
 
 export function runWithDiagnosticTraceContext<T>(

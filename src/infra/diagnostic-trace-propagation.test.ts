@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   createDiagnosticTraceContext,
   createDiagnosticTraceContextFromActiveScope,
+  type DiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
@@ -16,6 +17,31 @@ import {
 } from "./diagnostic-trace-propagation.js";
 
 afterEach(resetDiagnosticTracePropagationForTest);
+
+it.each(["00", "01"])(
+  "keeps standalone observer logs and children on the operation (%s)",
+  async (traceFlags) => {
+    const end = vi.fn();
+    let operation: DiagnosticTraceContext | undefined;
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: (trace) => ({ ...trace, traceFlags }),
+      startSessionObserver(trace) {
+        operation = trace;
+        return end;
+      },
+    });
+    await runWithBackgroundCompletionTrace("session-observer", async () => {
+      expect(getActiveDiagnosticTraceContext()).toEqual({ ...operation, traceFlags });
+      expect(createDiagnosticTraceContextFromActiveScope()).toMatchObject({
+        parentSpanId: operation?.spanId,
+        parentKind: "local",
+        traceFlags,
+      });
+    });
+    expect(getActiveDiagnosticTraceContext()).toBeUndefined();
+    expect(end).toHaveBeenCalledExactlyOnceWith(false);
+  },
+);
 
 it("keeps a dropped operation's child flags separate from caller logs and nested runs", async () => {
   const request = createDiagnosticTraceContext();
