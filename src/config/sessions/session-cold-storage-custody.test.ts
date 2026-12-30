@@ -89,10 +89,10 @@ it.each(["before acceptance", "accepted close", "accepted cancellation"] as cons
                     ...params,
                     onCommitRequest() {
                       commitRequested = true;
-                      params.onCommitRequest();
                       if (phase !== "before acceptance") {
                         Atomics.store(gate, 0, 1);
                       }
+                      params.onCommitRequest();
                     },
                   }
                 : params,
@@ -115,8 +115,8 @@ it.each(["before acceptance", "accepted close", "accepted cancellation"] as cons
         });
         const outcome = pending.catch((error: unknown) => error);
         const reached = async () => {
-          while (Atomics.load(gate, 0) !== 2) {
-            const wait = Atomics.waitAsync(gate, 0, Atomics.load(gate, 0));
+          for (let value = Atomics.load(gate, 0); value < 2; value = Atomics.load(gate, 0)) {
+            const wait = Atomics.waitAsync(gate, 0, value);
             if (wait.async) {
               await wait.value;
             }
