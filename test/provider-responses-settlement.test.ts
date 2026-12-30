@@ -95,6 +95,133 @@ afterEach(() => {
   setDiagnosticsEnabledForProcess(enabled);
 });
 
+function responsesModel() {
+  return makeProviderModelFixture({
+    provider: "synthetic",
+    baseUrl: "https://example.test/v1",
+    id: "test",
+    api: "openai-responses",
+  });
+}
+
+function outputText(text: string) {
+  return { type: "output_text", text, annotations: [] };
+}
+
+function emptyResponse() {
+  return makeAssistantMessageFixture({ content: [], stopReason: "stop", errorMessage: undefined });
+}
+
+function failedResponse(id: string, message: string) {
+  return {
+    type: "response.failed",
+    response: { id, status: "failed", error: { code: "server_error", message } },
+  };
+}
+
+async function observeResponses(
+  runId: string,
+  output?: Parameters<typeof wrapStreamFnTextTransforms>[0]["output"],
+  callId = runId,
+) {
+  const model = responsesModel();
+  const source = createAssistantMessageEventStream();
+  let options: Parameters<StreamFn>[2];
+  const produce: StreamFn = (_model, _context, request) => {
+    options = request;
+    return source;
+  };
+  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+    output ? wrapStreamFnTextTransforms({ streamFn: produce, output }) : produce,
+    callContext(model, runId, callId),
+  );
+  const stream = await invoke(model, { messages: [] });
+  return {
+    model,
+    source,
+    stream,
+    requestObservation: providerRequestObservation.get(options),
+    projectSnapshotText: providerSnapshotText.get(options),
+  };
+}
+
+function observePreview(remove?: string) {
+  return observeResponses("preview", remove ? [{ from: remove, to: "" }] : undefined, "model-call");
+}
+
+async function finishResponses(
+  wire: AsyncIterable<unknown>,
+  {
+    source,
+    model,
+    requestObservation,
+    projectSnapshotText,
+  }: Omit<Awaited<ReturnType<typeof observeResponses>>, "stream">,
+) {
+  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+  const { terminalAt } = await processResponsesStream(wire, message, source, model, {
+    requestObservation,
+    projectSnapshotText,
+  });
+  source.push({ type: "done", reason: "stop", message }, terminalAt);
+  source.end(message);
+}
+
+function liveTiming(first: number, generation: number) {
+  return { first, generation, bound: undefined };
+}
+
+function boundedTiming(bound: number | undefined) {
+  return { first: undefined, generation: undefined, bound };
+}
+
+function copyTextDelta(
+  event: Extract<AssistantMessageEvent, { type: "text_delta" }>,
+  replay: boolean,
+) {
+  const copy = { ...event };
+  copyAssistantEventTimes(event, copy, replay);
+  return copy;
+}
+
+function textDelta(delta: string) {
+  return { type: "text_delta" as const, contentIndex: 0, delta };
+}
+
+function observeText(
+  model: ReturnType<typeof makeCompletionsModel>,
+  runId: string,
+  source: ReturnType<typeof createAssistantMessageEventStream>,
+  output?: Parameters<typeof wrapStreamFnTextTransforms>[0]["output"],
+) {
+  const streamFn = () => source;
+  return wrapStreamFnWithDiagnosticModelCallEvents(
+    output ? wrapStreamFnTextTransforms({ streamFn, output }) : streamFn,
+    callContext(model, runId),
+  )(model, { messages: [] });
+}
+
+async function nextTextDelta(stream: AsyncIterable<AssistantMessageEvent>, missing: string) {
+  const next = await stream[Symbol.asyncIterator]().next();
+  if (next.done || next.value.type !== "text_delta") {
+    throw new Error(missing);
+  }
+  return next.value;
+}
+
+async function collectText(
+  stream: AsyncIterable<AssistantMessageEvent>,
+  type: "text_delta" | "text_end",
+) {
+  const text: string[] = [];
+  for await (const event of stream) {
+    if (event.type === type) {
+      text.push(event.type === "text_delta" ? event.delta : event.content);
+    }
+  }
+  return text;
+}
+
 const shared = [
   { outcome: "retained", raw: "draft", id: "m", bound: 20 },
   { outcome: "replaced same ID", raw: "final", id: "m", bound: 100 },
@@ -795,12 +922,7 @@ it.each([...crossSlotOrders, ...toolSettlement])(
   async ({ seed, live, seedFirst, tied, toolCase }) => {
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
-    const model = makeProviderModelFixture({
-      provider: "synthetic",
-      baseUrl: "https://example.test/v1",
-      id: "test",
-      api: "openai-responses",
-    });
+    const model = responsesModel();
     function item(kind: typeof seed, id: string, value: string) {
       if (kind === "tool") {
         return {
@@ -822,7 +944,7 @@ it.each([...crossSlotOrders, ...toolSettlement])(
         type: "message",
         id,
         role: "assistant",
-        content: value ? [{ type: "output_text", text: value, annotations: [] }] : [],
+        content: value ? [outputText(value)] : [],
       };
     }
     const hidden = item("text", "hidden", "draft");
@@ -1156,8 +1278,8 @@ it.each([...crossSlotOrders, ...toolSettlement])(
           ((toolCase.mode === "preview replaced" ||
             toolCase.mode === "preview replaced after whitespace") &&
             !keepsPreview)
-          ? { first: 60, generation: 40, bound: undefined }
-          : { first: undefined, generation: undefined, bound },
+          ? liveTiming(60, 40)
+          : boundedTiming(bound),
       );
       return;
     }
@@ -1173,11 +1295,7 @@ it.each([...crossSlotOrders, ...toolSettlement])(
       { type: "text", text: "" },
       ...(seedFirst ? [kept, emitted] : [emitted, kept]),
     ]);
-    expect(await exportedTiming()).toEqual(
-      seedFirst
-        ? { bound: 60, first: undefined, generation: undefined }
-        : { bound: undefined, first: 60, generation: 40 },
-    );
+    expect(await exportedTiming()).toEqual(seedFirst ? boundedTiming(60) : liveTiming(60, 40));
   },
 );
 
@@ -1192,9 +1310,9 @@ it.each(
   ].flatMap((mode) => [false, true].map((projected) => ({ mode, projected }))),
 )("Responses rendered part identity: $mode projected=$projected", async ({ mode, projected }) => {
   const clock = producerClock();
-  const { model, source, stream, requestObservation, projectSnapshotText } =
-    await observeInterruptedResponses(projected ? "unused" : undefined);
-  const block = (text: string) => ({ type: "output_text", text, annotations: [] });
+  const response = await observePreview(projected ? "unused" : undefined);
+  const { stream } = response;
+
   const item = { id: "msg", type: "message", role: "assistant" };
   const append = mode.startsWith("append");
   const empty = mode === "empty initial";
@@ -1202,17 +1320,17 @@ it.each(
   const initial = empty
     ? []
     : append
-      ? [block("Hello ")]
+      ? [outputText("Hello ")]
       : echo
-        ? [block("discard"), block("answer")]
-        : [block("answer")];
+        ? [outputText("discard"), outputText("answer")]
+        : [outputText("answer")];
   const final = {
     ...item,
     content: append
-      ? [block("Hello "), block("world")]
+      ? [outputText("Hello "), outputText("world")]
       : echo
-        ? [block("answer")]
-        : [block("answer"), { type: "refusal", refusal: "refused" }],
+        ? [outputText("answer")]
+        : [outputText("answer"), { type: "refusal", refusal: "refused" }],
   };
   async function* wire() {
     clock.mockReturnValue(start + 20);
@@ -1228,7 +1346,7 @@ it.each(
         output_index: 0,
         item_id: "msg",
         content_index: echo ? 1 : 0,
-        part: block(append ? "world" : ""),
+        part: outputText(append ? "world" : ""),
       };
     }
     if (!append) {
@@ -1265,27 +1383,12 @@ it.each(
       response: { id: "resp", status: "completed", output: [final] },
     };
   }
-  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-  const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-    requestObservation,
-    projectSnapshotText,
-  });
-  source.push({ type: "done", reason: "stop", message }, terminalAt);
-  source.end(message);
-  const delivered = [];
-  for await (const event of stream) {
-    if (event.type === "text_end") {
-      delivered.push(event.content);
-    }
-  }
+  await finishResponses(wire(), response);
+  const delivered = await collectText(stream, "text_end");
   const expected = append ? "Hello world" : echo ? "answer" : "answerrefused";
   expect(delivered).toEqual([expected]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-  expect(await exportedTiming()).toEqual({
-    bound: empty ? 40 : 20,
-    first: undefined,
-    generation: undefined,
-  });
+  expect(await exportedTiming()).toEqual(boundedTiming(empty ? 40 : 20));
 });
 
 it.each(
@@ -1294,9 +1397,9 @@ it.each(
   ),
 )("Responses repeated index: $mode projected=$projected", async ({ mode, projected }) => {
   const clock = producerClock();
-  const { model, source, stream, requestObservation, projectSnapshotText } =
-    await observeInterruptedResponses(projected ? "unused" : undefined);
-  const block = (text: string) => ({ type: "output_text", text, annotations: [] });
+  const response = await observePreview(projected ? "unused" : undefined);
+  const { stream } = response;
+
   const item = { id: "msg", type: "message", role: "assistant" };
   const echo = mode.startsWith("echo");
   const copy = mode === "live copy";
@@ -1308,13 +1411,13 @@ it.each(
       : crossed
         ? ["header", "status ready", "footer"]
         : ["go now"];
-  const final = { ...item, content: texts.map(block) };
+  const final = { ...item, content: texts.map(outputText) };
   const add = (index: number, text: string) => ({
     type: "response.content_part.added",
     item_id: "msg",
     output_index: 0,
     content_index: index,
-    part: block(text),
+    part: outputText(text),
   });
   const done = (text: string) => ({
     type: "response.output_text.done",
@@ -1330,7 +1433,11 @@ it.each(
       output_index: 0,
       item: {
         ...item,
-        content: echo ? [block(mode === "echo" ? "Hello" : "Hel")] : copy ? [block("")] : [],
+        content: echo
+          ? [outputText(mode === "echo" ? "Hello" : "Hel")]
+          : copy
+            ? [outputText("")]
+            : [],
       },
     };
     if (!echo) {
@@ -1371,19 +1478,8 @@ it.each(
       response: { id: "resp", status: "completed", output: [final] },
     };
   }
-  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-  const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-    requestObservation,
-    projectSnapshotText,
-  });
-  source.push({ type: "done", reason: "stop", message }, terminalAt);
-  source.end(message);
-  const rendered = [];
-  for await (const event of stream) {
-    if (event.type === "text_end") {
-      rendered.push(event.content);
-    }
-  }
+  await finishResponses(wire(), response);
+  const rendered = await collectText(stream, "text_end");
   expect(rendered).toEqual([texts.join("")]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: texts.join("") }]);
   expect(await exportedTiming()).toEqual({
@@ -1420,9 +1516,9 @@ it.each(
     id: "r",
     summary: [{ type: "summary_text", text: "considering" }],
   };
-  const { model, source, stream, requestObservation, projectSnapshotText } =
-    await observeInterruptedResponses(hideDraft ? "Draft" : projected ? "unused" : undefined);
-  const block = (text: string) => ({ type: "output_text", text, annotations: [] });
+  const response = await observePreview(hideDraft ? "Draft" : projected ? "unused" : undefined);
+  const { stream, requestObservation } = response;
+
   const item = { id: "msg", type: "message", role: "assistant" };
   const suffix = mode.startsWith("suffix");
   const compacted = mode.startsWith("suffix compacted");
@@ -1433,10 +1529,14 @@ it.each(
   const final = {
     ...item,
     content: split
-      ? [...(mode === "split leading empty" ? [block("")] : []), block("Hello "), block("world")]
+      ? [
+          ...(mode === "split leading empty" ? [outputText("")] : []),
+          outputText("Hello "),
+          outputText("world"),
+        ]
       : suffix
-        ? [block(live + ending), ...(compacted ? [block("footer")] : [])]
-        : [block(repeated ? "result: ready / ready." : "Draft")],
+        ? [outputText(live + ending), ...(compacted ? [outputText("footer")] : [])]
+        : [outputText(repeated ? "result: ready / ready." : "Draft")],
   };
   async function* wire() {
     clock.mockReturnValue(start + 20);
@@ -1446,8 +1546,11 @@ it.each(
       item: {
         ...item,
         content: split
-          ? [block("Hello world"), ...(mode === "split empty" ? [block(""), block("")] : [])]
-          : [block(suffix || repeated ? "ready" : "Draft")],
+          ? [
+              outputText("Hello world"),
+              ...(mode === "split empty" ? [outputText(""), outputText("")] : []),
+            ]
+          : [outputText(suffix || repeated ? "ready" : "Draft")],
       },
     };
     clock.mockReturnValue(start + 40);
@@ -1467,7 +1570,7 @@ it.each(
             output_index: 0,
             item_id: "msg",
             content_index: i + 1,
-            part: block(text),
+            part: outputText(text),
           };
         }
       }
@@ -1502,19 +1605,8 @@ it.each(
       response: { id: "resp", status: "completed", output: reasoning ? [final, thought] : [final] },
     };
   }
-  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-  const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-    requestObservation,
-    projectSnapshotText,
-  });
-  source.push({ type: "done", reason: "stop", message }, terminalAt);
-  source.end(message);
-  const seen = [];
-  for await (const event of stream) {
-    if (event.type === "text_end") {
-      seen.push(event.content);
-    }
-  }
+  await finishResponses(wire(), response);
+  const seen = await collectText(stream, "text_end");
   const expected = split
     ? "Hello world"
     : suffix
@@ -1588,9 +1680,9 @@ it.each(
     const revised = history.startsWith("readded done");
     const unindexed = history.startsWith("unindexed");
     const filled = history.startsWith("filled") || unindexed;
-    const { model, source, stream, requestObservation, projectSnapshotText } =
-      await observeInterruptedResponses(projected ? "Status: " : undefined);
-    const block = (text: string) => ({ type: "output_text", text, annotations: [] });
+    const response = await observePreview(projected ? "Status: " : undefined);
+    const { stream } = response;
+
     const interleaved = history === "interleaved";
     const liveText = "A answer, B answer";
     const repeated = history.startsWith("repeated");
@@ -1601,12 +1693,16 @@ it.each(
       type: "message",
       role: "assistant",
       content: filled
-        ? [block("Status: ready!")]
+        ? [outputText("Status: ready!")]
         : competing
-          ? [block("Status: ready")]
+          ? [outputText("Status: ready")]
           : repeated
-            ? [block("Status: ready / ready."), block("footer")]
-            : [...(interleaved ? [block(liveText)] : []), block("answer"), ...added.map(block)],
+            ? [outputText("Status: ready / ready."), outputText("footer")]
+            : [
+                ...(interleaved ? [outputText(liveText)] : []),
+                outputText("answer"),
+                ...added.map(outputText),
+              ],
     };
     const thought = {
       id: "reason",
@@ -1628,11 +1724,11 @@ it.each(
                   history === "null"
                     ? null
                     : filled
-                      ? [block("ready"), block("")]
+                      ? [outputText("ready"), outputText("")]
                       : populated
-                        ? [block("old answer x"), block("answer"), block("end")]
+                        ? [outputText("old answer x"), outputText("answer"), outputText("end")]
                         : readded
-                          ? [block(cleared || revised ? "draft" : "draft answer")]
+                          ? [outputText(cleared || revised ? "draft" : "draft answer")]
                           : [],
               },
       };
@@ -1645,7 +1741,7 @@ it.each(
           content_index: 2,
           ...(projected
             ? { type: "response.output_text.done", text: sibling }
-            : { type: "response.content_part.done", part: block(sibling) }),
+            : { type: "response.content_part.done", part: outputText(sibling) }),
         };
       }
       if (unindexed) {
@@ -1671,7 +1767,7 @@ it.each(
           item_id: "text",
           content_index: 1,
           output_index: 0,
-          part: block("Status: ready!"),
+          part: outputText("Status: ready!"),
         };
       }
       if (cleared || revised) {
@@ -1691,7 +1787,7 @@ it.each(
           item_id: "text",
           output_index: 0,
           content_index: 0,
-          part: block("answer"),
+          part: outputText("answer"),
         };
       }
       if (cleared || history.includes("confirmed")) {
@@ -1726,7 +1822,7 @@ it.each(
           output_index: 0,
           item_id: "text",
           content_index: index,
-          ...(frame === "output_text.done" ? { text } : { part: block(text) }),
+          ...(frame === "output_text.done" ? { text } : { part: outputText(text) }),
         };
       }
       if (history === "repeated done") {
@@ -1772,13 +1868,7 @@ it.each(
         response: { id: "resp", status: "completed", output: [item, thought] },
       };
     }
-    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-    const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-      requestObservation,
-      projectSnapshotText,
-    });
-    source.push({ type: "done", reason: "stop", message }, terminalAt);
-    source.end(message);
+    await finishResponses(wire(), response);
     const deltas = [];
     const textDeltas: string[] = [];
     for await (const event of stream) {
@@ -1849,7 +1939,7 @@ it.each(
     const source = createAssistantMessageEventStream();
     source.end(message);
     source[Symbol.asyncIterator] = async function* (): AsyncGenerator<AssistantMessageEvent> {
-      yield { type: "text_delta", contentIndex: 0, delta: marker };
+      yield textDelta(marker);
       for (const [index, delta] of [prefix, suffix].entries()) {
         clock.mockReturnValue(start + (index === 0 ? 20 : 40));
         yield {
@@ -1944,7 +2034,7 @@ it.each([
         { type: "thinking", thinking: text },
       ],
     });
-    source.push({ type: "text_delta", contentIndex: 0, delta: marker }, 10);
+    source.push(textDelta(marker), 10);
     for (const [index, delta] of chunks.entries()) {
       source.push(
         { type: "thinking_delta", contentIndex: 1, partial: message, delta },
@@ -1957,7 +2047,7 @@ it.each([
       if (reader === "observed outer") {
         setStreamTimingInterest(outer, true);
       }
-      outer.push({ type: "text_delta", contentIndex: 0, delta: marker }, 10);
+      outer.push(textDelta(marker), 10);
       for await (const event of stream) {
         if (event.type === "thinking_delta") {
           const copy = { ...event, contentIndex: 1, partial: message };
@@ -2044,7 +2134,7 @@ it.each(
       stopReason: "toolUse",
       content: [{ type: "text", text: marker }, tool],
     });
-    source.push({ type: "text_delta", contentIndex: 0, delta: marker });
+    source.push(textDelta(marker));
     const observed = timingEnabled || reader === true || reader === "late";
     const independent = observed && !timingEnabled;
     const layered = delivery === "layered";
@@ -2059,7 +2149,7 @@ it.each(
           () => raw,
           new Set(["read"]),
         )(openRouterModel, { messages: [] });
-        raw.push({ type: "text_delta", contentIndex: 0, delta: marker }, start + 10);
+        raw.push(textDelta(marker), start + 10);
         raw.push(
           { type: "toolcall_delta", contentIndex: 1, partial: message, delta: "  " },
           start + 20,
@@ -2121,35 +2211,6 @@ it.each(
   },
 );
 
-async function observeInterruptedResponses(remove?: string) {
-  const model = makeProviderModelFixture({
-    provider: "synthetic",
-    baseUrl: "https://example.test/v1",
-    id: "test",
-    api: "openai-responses",
-  });
-  const source = createAssistantMessageEventStream();
-  let options: Parameters<StreamFn>[2];
-  const produce: StreamFn = (_model, _context, request) => {
-    options = request;
-    return source;
-  };
-  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-    remove
-      ? wrapStreamFnTextTransforms({ streamFn: produce, output: [{ from: remove, to: "" }] })
-      : produce,
-    callContext(model, "preview", "model-call"),
-  );
-  const stream = await invoke(model, { messages: [] });
-  return {
-    model,
-    source,
-    stream,
-    requestObservation: providerRequestObservation.get(options),
-    projectSnapshotText: providerSnapshotText.get(options),
-  };
-}
-
 it.each(
   ["text", "reasoning", "text part", "reasoning part"].flatMap((seed) =>
     [
@@ -2170,7 +2231,7 @@ it.each(
   ),
 )("interrupted Responses snapshot: $seed / $ending", async ({ seed, ending }) => {
   const clock = producerClock();
-  const { model, source, stream, requestObservation } = await observeInterruptedResponses();
+  const { model, source, stream, requestObservation } = await observePreview();
   const returning = ending.endsWith("return");
   const tied = ending.startsWith("tied");
   const reasoning = seed.startsWith("reasoning");
@@ -2182,7 +2243,7 @@ it.each(
           type: "message",
           id,
           role: "assistant",
-          content: text ? [{ type: "output_text", text, annotations: [] }] : [],
+          content: text ? [outputText(text)] : [],
         };
   const delivered: string[] = [];
   const consume = async () => {
@@ -2254,21 +2315,10 @@ it.each(
     if (ending === "error") {
       yield { type: "error", message: "interrupted" };
     } else if (ending !== "eof") {
-      yield {
-        type: "response.failed",
-        response: {
-          id: "resp",
-          status: "failed",
-          error: { code: "server_error", message: "interrupted" },
-        },
-      };
+      yield failedResponse("resp", "interrupted");
     }
   }
-  const message = makeAssistantMessageFixture({
-    content: [],
-    stopReason: "stop",
-    errorMessage: undefined,
-  });
+  const message = emptyResponse();
   const failure = await processResponsesStream(wire(), message, source, model, {
     requestObservation,
   }).catch((error: unknown) => error);
@@ -2323,7 +2373,7 @@ it.each(
   async ({ ending, projected, admitted, live }) => {
     const controller = new AbortController();
     const clock = producerClock();
-    const { model, source, stream, requestObservation } = await observeInterruptedResponses();
+    const { model, source, stream, requestObservation } = await observePreview();
     if (!requestObservation) {
       throw new Error("missing request observer");
     }
@@ -2340,7 +2390,7 @@ it.each(
           type: "message",
           id: "seed",
           role: "assistant",
-          content: [{ type: "output_text", text: "draft", annotations: [] }],
+          content: [outputText("draft")],
         },
       };
       yield {
@@ -2376,20 +2426,9 @@ it.each(
       if (ending === "disconnect") {
         throw new Error("interrupted");
       }
-      yield {
-        type: "response.failed",
-        response: {
-          id: "resp",
-          status: "failed",
-          error: { code: "server_error", message: "interrupted" },
-        },
-      };
+      yield failedResponse("resp", "interrupted");
     }
-    const message = makeAssistantMessageFixture({
-      content: [],
-      stopReason: "stop",
-      errorMessage: undefined,
-    });
+    const message = emptyResponse();
     const failure = await processResponsesStream(wire(), message, source, model, {
       requestObservation,
       signal: controller.signal,
@@ -2446,7 +2485,7 @@ it.each(
   "Responses reader settlement: $producer / $reader / $tool / projected=$projected / raw=$raw",
   async ({ producer, reader, tool, projected, raw }) => {
     const clock = producerClock();
-    const { model, source, stream, requestObservation } = await observeInterruptedResponses();
+    const { model, source, stream, requestObservation } = await observePreview();
     if (!requestObservation) {
       throw new Error("missing request observer");
     }
@@ -2467,7 +2506,7 @@ it.each(
       type: "message",
       id: "text",
       role: "assistant",
-      content: [{ type: "output_text", text: "visible", annotations: [] }],
+      content: [outputText("visible")],
     };
     const reasoning = { ...pending, summary: raw ? [{ type: "summary_text", text: "kept" }] : [] };
     const closeAfterStart = async () => {
@@ -2511,14 +2550,7 @@ it.each(
       }
       clock.mockReturnValue(start + 100);
       if (producer === "failed") {
-        yield {
-          type: "response.failed",
-          response: {
-            id: "resp",
-            status: "failed",
-            error: { code: "server_error", message: "interrupted" },
-          },
-        };
+        yield failedResponse("resp", "interrupted");
         return;
       }
       const output = [reasoning, ...(deferred ? [call] : []), ...(projected ? [text] : [])];
@@ -2534,11 +2566,7 @@ it.each(
           }
         : { type: "response.completed", response: { id: "resp", status: "completed", output } };
     }
-    const message = makeAssistantMessageFixture({
-      content: [],
-      stopReason: "stop",
-      errorMessage: undefined,
-    });
+    const message = emptyResponse();
     const parsing = processResponsesStream(wire(), message, source, model, {
       requestObservation,
       asyncToolExecution: true,
@@ -2582,7 +2610,7 @@ it.each(
     }
     const bound =
       tool === "admitted" ? 40 : reader === "drain" && projected ? 50 : raw ? 60 : undefined;
-    expect(await exportedTiming()).toEqual({ bound, first: undefined, generation: undefined });
+    expect(await exportedTiming()).toEqual(boundedTiming(bound));
   },
 );
 
@@ -2614,7 +2642,7 @@ it.each(
 )("interrupted argument delivery: $ending / $order", async ({ ending, order }) => {
   let now = start;
   vi.spyOn(Date, "now").mockImplementation(() => now);
-  const { model, source, stream, requestObservation } = await observeInterruptedResponses();
+  const { model, source, stream, requestObservation } = await observePreview();
   const argumentDelta = ending.startsWith("live ");
   const readerReturn = ending.endsWith("return");
   const projected = ending === "projected return";
@@ -2694,7 +2722,7 @@ it.each(
               type: "message",
               id: "live",
               role: "assistant",
-              content: [{ type: "output_text", text: "ready", annotations: [] }],
+              content: [outputText("ready")],
             },
           };
           continue;
@@ -2725,14 +2753,7 @@ it.each(
       return;
     }
     if (failed) {
-      yield {
-        type: "response.failed",
-        response: {
-          id: "resp",
-          status: "failed",
-          error: { code: "server_error", message: "rejected response" },
-        },
-      };
+      yield failedResponse("resp", "rejected response");
       return;
     }
     if (rejected) {
@@ -2756,11 +2777,7 @@ it.each(
     }
     throw new Error("interrupted");
   }
-  const message = makeAssistantMessageFixture({
-    content: [],
-    stopReason: "stop",
-    errorMessage: undefined,
-  });
+  const message = emptyResponse();
   await expect(
     processResponsesStream(wire(), message, source, model, {
       requestObservation,
@@ -3358,7 +3375,7 @@ it.each([
       await writer.write(encoder.encode("data: [DONE]\n\n"));
       await writer.close();
       expect((await stream.result()).stopReason).toBe("toolUse");
-      expect(timing).toEqual({ bound: 60, first: undefined, generation: undefined });
+      expect(timing).toEqual(boundedTiming(60));
       return;
     }
     const result = await stream.result();
@@ -3474,9 +3491,7 @@ it.each(
     expect(delivered).toEqual(schedule === "queued" ? [text] : [...drafts, "Ready", "!"]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text }]);
     expect(await exportedTiming()).toEqual(
-      keep || partial
-        ? { first: undefined, generation: undefined, bound: buffered === 2 && !partial ? 55 : 60 }
-        : { first: 70, generation: 30, bound: undefined },
+      keep || partial ? boundedTiming(buffered === 2 && !partial ? 55 : 60) : liveTiming(70, 30),
     );
   },
 );
@@ -3934,12 +3949,7 @@ it.each([
   if (mode === "bound mutation") {
     emit(before);
   }
-  const seen = [];
-  for await (const event of stream) {
-    if (event.type === "text_delta") {
-      seen.push(event.delta);
-    }
-  }
+  const seen = await collectText(stream, "text_delta");
   expect(seen).toEqual(error || mode === "empty name" ? [] : ["live"]);
   expect(await stream.result()).toBe(message);
   const first = error || mode === "empty name" ? undefined : mode === "restart" ? 60 : 80;
@@ -4459,11 +4469,7 @@ it.each(
       }
     }
     const source = createAssistantMessageEventStream();
-    const output = makeAssistantMessageFixture({
-      content: [],
-      stopReason: "stop",
-      errorMessage: undefined,
-    });
+    const output = emptyResponse();
     const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
       () => source,
       callContext(model, "generate", "model-call"),
@@ -4926,11 +4932,7 @@ it("keeps managed Completions delivery independent of interleaved timing interes
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
   }
   const off = { first: undefined, generation: undefined, bound: undefined };
-  expect(await exportedTimings()).toStrictEqual([
-    off,
-    off,
-    { first: 20, generation: 80, bound: undefined },
-  ]);
+  expect(await exportedTimings()).toStrictEqual([off, off, liveTiming(20, 80)]);
 });
 
 it.each(
@@ -5041,9 +5043,7 @@ it.each(
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
   if (mode.startsWith("traced")) {
     expect(await exportedTiming()).toEqual(
-      mode === "traced omitted" && stacked
-        ? { first: undefined, bound: 90, generation: undefined }
-        : { first: 70, bound: undefined, generation: 30 },
+      mode === "traced omitted" && stacked ? boundedTiming(90) : liveTiming(70, 30),
     );
     expect(count).toBeGreaterThan(0);
   } else {
@@ -5076,7 +5076,7 @@ it.each(
     )(model, { messages: [] });
     if (header !== "none") {
       clock.mockReturnValue(start + 10);
-      const prefix = { type: "text_delta" as const, contentIndex: 0, delta: "header" };
+      const prefix = textDelta("header");
       if (header === "pending") {
         recordAssistantEventSnapshot(prefix, undefined, true, "text", 0);
       }
@@ -5091,23 +5091,17 @@ it.each(
       [40, "fix"],
     ] as const) {
       clock.mockReturnValue(start + ms);
-      source.push(
-        { type: "text_delta", contentIndex: 0, delta },
-        tracked ? { trackTextAppends: true } : undefined,
-      );
+      source.push(textDelta(delta), tracked ? { trackTextAppends: true } : undefined);
     }
-    const event = await unobserved[Symbol.asyncIterator]().next();
-    if (event.done || event.value.type !== "text_delta") {
-      throw new Error("missing queued rewrite");
-    }
+    const event = await nextTextDelta(unobserved, "missing queued rewrite");
     const expected = suffix ? "preview" : "prefix";
-    expect(event.value.delta).toBe(expected);
+    expect(event.delta).toBe(expected);
     if (!tracked || suffix) {
-      expect(event.value).not.toHaveProperty("buffered");
+      expect(event).not.toHaveProperty("buffered");
     }
-    queue.push(event.value);
+    queue.push(event);
     clock.mockReturnValue(start + 100);
-    finishTextAt100(queue, model, (header === "none" ? "" : "header") + expected);
+    finishText(queue, model, (header === "none" ? "" : "header") + expected);
     const received = [];
     for await (const chunk of downstream) {
       if (chunk.type === "text_delta") {
@@ -5120,22 +5114,19 @@ it.each(
     const visible = header === "pending" ? "header" + expected : expected;
     expect(received).toEqual([visible]);
     expect((await downstream.result()).content).toMatchObject([{ type: "text", text: visible }]);
-    expect(await exportedTiming()).toEqual(
-      suffix
-        ? { first: 20, bound: undefined, generation: 80 }
-        : { first: undefined, bound: 40, generation: undefined },
-    );
+    expect(await exportedTiming()).toEqual(suffix ? liveTiming(20, 80) : boundedTiming(40));
   },
 );
 
-function finishTextAt100(
+function finishText(
   stream: ReturnType<typeof createAssistantMessageEventStream>,
   model: Parameters<typeof createAssistantOutput>[0],
   text: string,
+  elapsed = 100,
 ) {
   const output = createAssistantOutput(model);
   output.content = [{ type: "text", text }];
-  finalizeTransportStream({ stream, output, terminalAt: start + 100 });
+  finalizeTransportStream({ stream, output, terminalAt: start + elapsed });
 }
 
 async function collectTextDelivery(stream: AsyncIterable<AssistantMessageEvent>) {
@@ -5183,18 +5174,14 @@ it.each(
       });
     }
     clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, "pre" + "answer".repeat(count));
+    finishText(source, model, "pre" + "answer".repeat(count));
     const received = await collectTextDelivery(stream);
     expect(received).toEqual([["answer".repeat(count), buffered]]);
     expect((await stream.result()).content).toMatchObject([
       { type: "text", text: "answer".repeat(count) },
     ]);
     if (traced) {
-      expect(await exportedTiming()).toEqual(
-        buffered
-          ? { first: undefined, bound: 40, generation: undefined }
-          : { first: 40, bound: undefined, generation: 60 },
-      );
+      expect(await exportedTiming()).toEqual(buffered ? boundedTiming(40) : liveTiming(40, 60));
     } else {
       await exportedTiming(true);
     }
@@ -5263,9 +5250,7 @@ it.each(
   expect(delivered).toEqual([[expected, false]]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
   expect(await exportedTiming()).toEqual(
-    lookahead || retained
-      ? { first: undefined, bound: retained ? 35 : 40, generation: undefined }
-      : { first: 40, bound: undefined, generation: 60 },
+    lookahead || retained ? boundedTiming(retained ? 35 : 40) : liveTiming(40, 60),
   );
 });
 
@@ -5294,7 +5279,7 @@ it.each([
       : () => queue,
     callContext(model, "settled"),
   )(model, { messages: [] });
-  const delta = (value: string) => ({ type: "text_delta" as const, contentIndex: 0, delta: value });
+
   clock.mockReturnValue(start + 20);
   if (blank) {
     queue.push(
@@ -5308,15 +5293,15 @@ it.each([
     );
     clock.mockReturnValue(start + 60);
     if (answer) {
-      queue.push({ ...delta(answer), contentIndex: 1 });
+      queue.push({ ...textDelta(answer), contentIndex: 1 });
     }
   } else if (pending) {
-    const draft = delta("draft");
+    const draft = textDelta("draft");
     recordAssistantEventSnapshot(draft, undefined, true, "text", 0);
     queue.push(draft);
     clock.mockReturnValue(start + 60);
     queue.push(
-      { ...delta(text), buffered: true },
+      { ...textDelta(text), buffered: true },
       {
         trackTextAppends: {
           held: 2,
@@ -5329,22 +5314,19 @@ it.each([
     const source = createAssistantMessageEventStream();
     setStreamTimingInterest(source, false);
     const append = (value: string, held: boolean) =>
-      source.push({ ...delta(value), ...(held ? { buffered: true as const } : {}) });
+      source.push({ ...textDelta(value), ...(held ? { buffered: true as const } : {}) });
     clock.mockReturnValue(start + 10);
     append(" ", !buffered);
     clock.mockReturnValue(start + 20);
     append("\n", buffered);
     clock.mockReturnValue(start + 60);
     append(answer, buffered);
-    const first = await source[Symbol.asyncIterator]().next();
-    if (first.done || first.value.type !== "text_delta") {
-      throw new Error("missing merged answer");
-    }
-    expect(Boolean(first.value.buffered)).toBe(buffered);
-    queue.push(first.value);
+    const first = await nextTextDelta(source, "missing merged answer");
+    expect(Boolean(first.buffered)).toBe(buffered);
+    queue.push(first);
   }
   clock.mockReturnValue(start + 100);
-  finishTextAt100(queue, model, blank ? "header" + answer : text);
+  finishText(queue, model, blank ? "header" + answer : text);
   const delivered = [];
   for await (const event of stream) {
     if (event.type === "text_delta") {
@@ -5375,30 +5357,20 @@ it.each([false, true])(
       streamFn: () => source,
       output: [{ from: "\n\n", to: "<br>" }],
     })(model, { messages: [] });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      () => queue,
-      callContext(model, "newlines"),
-    )(model, { messages: [] });
+    const stream = await observeText(model, "newlines", queue);
     clock.mockReturnValue(start + 10);
-    source.push({ type: "text_delta", contentIndex: 0, delta: split ? "\n" : "\n\n" });
+    source.push(textDelta(split ? "\n" : "\n\n"));
     if (split) {
       clock.mockReturnValue(start + 40);
-      source.push({ type: "text_delta", contentIndex: 0, delta: "\n" });
+      source.push(textDelta("\n"));
     }
-    const next = await inner[Symbol.asyncIterator]().next();
-    if (next.done || next.value.type !== "text_delta") {
-      throw new Error("missing replacement");
-    }
-    queue.push(next.value);
+    const next = await nextTextDelta(inner, "missing replacement");
+    queue.push(next);
     clock.mockReturnValue(start + 100);
-    finishTextAt100(queue, model, "<br>");
+    finishText(queue, model, "<br>");
     expect(await collectTextDelivery(stream)).toEqual([["<br>", false]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: "<br>" }]);
-    expect(await exportedTiming()).toEqual(
-      split
-        ? { first: undefined, bound: 40, generation: undefined }
-        : { first: 10, bound: undefined, generation: 90 },
-    );
+    expect(await exportedTiming()).toEqual(split ? boundedTiming(40) : liveTiming(10, 90));
   },
 );
 
@@ -5423,7 +5395,7 @@ it.each([
   const projected = mode === "snapshot rewrite";
   const retained = mode === "retained suffix" || split;
   const disabled = trimmed && !split;
-  const delta = (text: string) => ({ type: "text_delta" as const, contentIndex: 0, delta: text });
+
   const inner = replay
     ? source
     : await wrapStreamFnTextTransforms({
@@ -5443,23 +5415,20 @@ it.each([
   if (disabled) {
     setStreamTimingInterest(source, false);
   }
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    () => queue,
-    callContext(model, "ranges"),
-  )(model, { messages: [] });
+  const stream = await observeText(model, "ranges", queue);
   clock.mockReturnValue(start + 20);
   if (replay) {
-    queue.push(delta("  "));
-    source.push(delta("answer"), { trackTextAppends: true });
+    queue.push(textDelta("  "));
+    source.push(textDelta("answer"), { trackTextAppends: true });
     clock.mockReturnValue(start + 60);
-    source.push(delta(mode === "visible snapshot" ? "!" : " "), {
+    source.push(textDelta(mode === "visible snapshot" ? "!" : " "), {
       trackTextAppends: true,
       snapshotAt: start + 10,
     });
   } else if (trimmed) {
     const release = split ? "   OK" : "  MARK";
     source.push(
-      { ...delta(release), buffered: true },
+      { ...textDelta(release), buffered: true },
       {
         trackTextAppends: {
           held: 2,
@@ -5470,27 +5439,22 @@ it.each([
       },
     );
     clock.mockReturnValue(start + 60);
-    source.push(delta("answer"));
+    source.push(textDelta("answer"));
   } else {
     if (mode === "empty prefix") {
-      source.push(delta(""));
+      source.push(textDelta(""));
     }
-    source.push(delta("header"), projected ? { snapshotAt: start + 10 } : undefined);
-    source.push(delta(projected ? "\n" : ""));
+    source.push(textDelta("header"), projected ? { snapshotAt: start + 10 } : undefined);
+    source.push(textDelta(projected ? "\n" : ""));
   }
-  const next = await inner[Symbol.asyncIterator]().next();
-  if (next.done || next.value.type !== "text_delta") {
-    throw new Error("missing inner text");
-  }
+  const next = await nextTextDelta(inner, "missing inner text");
   if (trimmed) {
-    expect.soft(Boolean(next.value.buffered)).toBe(retained);
+    expect.soft(Boolean(next.buffered)).toBe(retained);
   }
-  const copy = { ...next.value };
-  copyAssistantEventTimes(next.value, copy, replay);
-  queue.push(copy);
+  queue.push(copyTextDelta(next, replay));
   if (!replay && !trimmed) {
     clock.mockReturnValue(start + 60);
-    queue.push(delta("answer"));
+    queue.push(textDelta("answer"));
   }
   const text =
     "  " +
@@ -5498,18 +5462,14 @@ it.each([
     "answer" +
     (replay ? (mode === "visible snapshot" ? "!" : " ") : "");
   clock.mockReturnValue(start + 100);
-  finishTextAt100(queue, model, text);
+  finishText(queue, model, text);
   expect.soft(await collectTextDelivery(stream)).toEqual([[text, replay || retained]]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text }]);
   if (!disabled) {
     expect(await exportedTiming()).toEqual(
       replay || split
-        ? {
-            first: undefined,
-            bound: split ? 20 : mode === "visible snapshot" ? 10 : 60,
-            generation: undefined,
-          }
-        : { first: 60, bound: undefined, generation: 40 },
+        ? boundedTiming(split ? 20 : mode === "visible snapshot" ? 10 : 60)
+        : liveTiming(60, 40),
     );
   }
 });
@@ -5520,10 +5480,7 @@ it.each([false, true])(
     const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      () => source,
-      callContext(model, "release"),
-    )(model, { messages: [] });
+    const stream = await observeText(model, "release", source);
     const delivered = waiting ? collectTextDelivery(stream) : undefined;
     if (waiting) {
       await nextTurn();
@@ -5534,10 +5491,10 @@ it.each([false, true])(
       { trackTextAppends: { held: 2, length: 8 }, snapshotAt: start + 20 },
     );
     clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, "  answer");
+    finishText(source, model, "  answer");
     expect.soft(await (delivered ?? collectTextDelivery(stream))).toEqual([["  answer", false]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: "  answer" }]);
-    expect(await exportedTiming()).toEqual({ first: 60, bound: undefined, generation: 40 });
+    expect(await exportedTiming()).toEqual(liveTiming(60, 40));
   },
 );
 
@@ -5567,7 +5524,7 @@ it.each(
     const iterator = stream[Symbol.asyncIterator]();
     const immediate = schedule === "immediate";
     if (schedule === "empty first") {
-      source.push({ type: "text_delta", contentIndex: 0, delta: "" });
+      source.push(textDelta(""));
     }
     const head = rewritten ? "header" : "  ";
     for (const [ms, delta, held] of [
@@ -5581,7 +5538,7 @@ it.each(
       );
       if (schedule === "snapshot" && ms === 20) {
         clock.mockReturnValue(start + 40);
-        source.push({ type: "text_delta", contentIndex: 0, delta: "\t" });
+        source.push(textDelta("\t"));
       }
       if (immediate && ms === 20) {
         expect((await iterator.next()).value).toMatchObject({ delta: head });
@@ -5589,7 +5546,7 @@ it.each(
     }
     const suffix = schedule === "snapshot" ? "\tanswer" : "answer";
     clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, head + suffix);
+    finishText(source, model, head + suffix);
     const next = await iterator.next();
     if (next.done || next.value.type !== "text_delta") {
       throw new Error("missing answer");
@@ -5598,11 +5555,7 @@ it.each(
     expect.soft(Boolean(next.value.buffered)).toBe(answer);
     while (!(await iterator.next()).done) {}
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: "  " + suffix }]);
-    expect(await exportedTiming()).toEqual(
-      answer
-        ? { first: undefined, bound: 60, generation: undefined }
-        : { first: 60, bound: undefined, generation: 40 },
-    );
+    expect(await exportedTiming()).toEqual(answer ? boundedTiming(60) : liveTiming(60, 40));
   },
 );
 
@@ -5678,11 +5631,11 @@ it.each(
     }
     if (later) {
       clock.mockReturnValue(start + 80);
-      source.push({ type: "text_delta", contentIndex: 0, delta: "later" });
+      source.push(textDelta("later"));
       expect((await iterator.next()).value).toMatchObject({ delta: "later" });
     }
     clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, "headeranswer" + (later ? "later" : ""));
+    finishText(source, model, "headeranswer" + (later ? "later" : ""));
     while (!(await iterator.next()).done) {}
     expect((await stream.result()).content).toMatchObject([
       { type: "text", text: expected + (later ? "later" : "") },
@@ -5802,13 +5755,8 @@ it.each([
   }
   if (forward || replay) {
     const inner = forward ? await transform(model, { messages: [] }) : source;
-    const next = await inner[Symbol.asyncIterator]().next();
-    if (next.done || next.value.type !== "text_delta") {
-      throw new Error("missing forward");
-    }
-    const copy = { ...next.value };
-    copyAssistantEventTimes(next.value, copy, replay);
-    queue.push(copy);
+    const next = await nextTextDelta(inner, "missing forward");
+    queue.push(copyTextDelta(next, replay));
   }
   clock.mockReturnValue(start + 100);
   const message = createAssistantOutput(model);
@@ -5898,7 +5846,7 @@ it.each(
     for (const [index, delta] of chunks.entries()) {
       const stamp = 20 + index * 20;
       clock.mockReturnValue(start + stamp);
-      const event = { type: "text_delta" as const, contentIndex: 0, delta };
+      const event = textDelta(delta);
       const selected = ["head", "middle", "tail"][index] === owner;
       recordAssistantEventSnapshot(
         event,
@@ -5912,16 +5860,11 @@ it.each(
     }
     const inner =
       mode === "intact" || after ? source : await projecting(source)(model, { messages: [] });
-    const chunk = await inner[Symbol.asyncIterator]().next();
-    if (chunk.done || chunk.value.type !== "text_delta") {
-      throw new Error("missing combined event");
-    }
-    const copy = { ...chunk.value };
-    copyAssistantEventTimes(chunk.value, copy, !pending);
-    queue.push(copy);
+    const chunk = await nextTextDelta(inner, "missing combined event");
+    queue.push(copyTextDelta(chunk, !pending));
     if (fresh) {
       clock.mockReturnValue(start + 80);
-      queue.push({ type: "text_delta", contentIndex: 0, delta: "!" });
+      queue.push(textDelta("!"));
     }
     clock.mockReturnValue(start + 100);
     const message = createAssistantOutput(model);
@@ -5961,7 +5904,7 @@ it.each(
               ? 35
               : 55
           : 60;
-    expect(await exportedTiming()).toEqual({ first: undefined, bound, generation: undefined });
+    expect(await exportedTiming()).toEqual(boundedTiming(bound));
   },
 );
 
@@ -5999,33 +5942,24 @@ it.each(
       replay ? transform(queue) : () => queue,
       callContext(model, "transfer"),
     )(model, { messages: [] });
-    const delta = (value: string) => ({
-      type: "text_delta" as const,
-      contentIndex: 0,
-      delta: value,
-    });
+
     clock.mockReturnValue(start + 20);
-    const head = delta("header");
+    const head = textDelta("header");
     if (pending) {
       recordAssistantEventSnapshot(head, undefined, true, "text", 0);
     }
     source.push(head);
     clock.mockReturnValue(start + 40);
     source.push(
-      delta("answer"),
+      textDelta("answer"),
       replay ? { trackTextAppends: true, snapshotAt: start + 35 } : undefined,
     );
     const inner = replay ? source : await transform(source)(model, { messages: [] });
-    const chunk = await inner[Symbol.asyncIterator]().next();
-    if (chunk.done || chunk.value.type !== "text_delta") {
-      throw new Error("missing source");
-    }
-    const copy = { ...chunk.value };
-    copyAssistantEventTimes(chunk.value, copy, replay);
-    queue.push(copy);
+    const chunk = await nextTextDelta(inner, "missing source");
+    queue.push(copyTextDelta(chunk, replay));
     if (fresh) {
       clock.mockReturnValue(start + 80);
-      queue.push(delta("!"));
+      queue.push(textDelta("!"));
     }
     const expected =
       (removeHead ? "" : "header") + (removeAnswer ? "" : "answer") + (fresh ? "!" : "");
@@ -6037,12 +5971,7 @@ it.each(
     message.content = settled ? [{ type: "text", text: settled }] : [];
     clock.mockReturnValue(start + 100);
     finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
-    const delivered = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        delivered.push(event.delta);
-      }
-    }
+    const delivered = await collectText(stream, "text_delta");
     expect(delivered).toEqual([expected]);
     expect((await stream.result()).content).toMatchObject(message.content);
     const liveHead = !removeHead && !pending;
@@ -6080,26 +6009,20 @@ it.each(
   const source = createAssistantMessageEventStream();
   const queue = createAssistantMessageEventStream();
   const model = makeCompletionsModel();
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnTextTransforms({
-      streamFn: () => queue,
-      output: [
-        {
-          from:
-            rewrite === "keep"
-              ? "absent"
-              : rewrite === "drop first"
-                ? "header"
-                : rewrite === "drop last"
-                  ? "answer"
-                  : "headeranswer",
-          to: "",
-        },
-        ...(rewrite === "placeholder" ? [{ from: /^$/u, to: "placeholder" }] : []),
-      ],
-    }),
-    callContext(model, "pending"),
-  )(model, { messages: [] });
+  const stream = await observeText(model, "pending", queue, [
+    {
+      from:
+        rewrite === "keep"
+          ? "absent"
+          : rewrite === "drop first"
+            ? "header"
+            : rewrite === "drop last"
+              ? "answer"
+              : "headeranswer",
+      to: "",
+    },
+    ...(rewrite === "placeholder" ? [{ from: /^$/u, to: "placeholder" }] : []),
+  ]);
   for (const [delta, ms, buffered] of [
     ["header", 20, !held],
     ["answer", 60, held],
@@ -6120,13 +6043,8 @@ it.each(
     );
     source.push(event);
   }
-  const combined = await source[Symbol.asyncIterator]().next();
-  if (combined.done || combined.value.type !== "text_delta") {
-    throw new Error("missing pending text");
-  }
-  const copy = { ...combined.value };
-  copyAssistantEventTimes(combined.value, copy, replay);
-  queue.push(copy);
+  const combined = await nextTextDelta(source, "missing pending text");
+  queue.push(copyTextDelta(combined, replay));
   clock.mockReturnValue(start + 100);
   const output = createAssistantOutput(model);
   output.content = [];
@@ -6153,16 +6071,15 @@ it.each(
     rewrite === "erase" ? [] : [[expected, replay || (rewrite === "drop first" ? held : !held)]],
   );
   expect((await stream.result()).content).toEqual([]);
-  expect(await exportedTiming()).toEqual({
-    first: undefined,
-    generation: undefined,
-    bound:
+  expect(await exportedTiming()).toEqual(
+    boundedTiming(
       !failed || rewrite === "erase"
         ? undefined
         : rewrite === "drop last" || rewrite === "placeholder"
           ? 60
           : 45,
-  });
+    ),
+  );
 });
 
 it.each(
@@ -6200,22 +6117,17 @@ it.each(
       undefined,
       tracked,
     );
-    const first = { ...header };
-    copyAssistantEventTimes(header, first, replay);
-    source.push(first);
+    source.push(copyTextDelta(header, replay));
     clock.mockReturnValue(start + 40);
-    source.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
+    source.push(textDelta("answer"));
     if (!replay) {
       clock.mockReturnValue(start + 60);
-      source.push({ type: "text_delta", contentIndex: 0, delta: "!" });
+      source.push(textDelta("!"));
     }
     if (replay) {
       const inner = await transform(model, { messages: [] });
-      const event = await inner[Symbol.asyncIterator]().next();
-      if (event.done || event.value.type !== "text_delta") {
-        throw new Error("missing forwarded text");
-      }
-      queue.push(event.value);
+      const event = await nextTextDelta(inner, "missing forwarded text");
+      queue.push(event);
     }
     const expected = (remove ? "" : "H:") + "answer" + (replay ? "" : "!");
     const output = createAssistantOutput(model);
@@ -6455,10 +6367,7 @@ it.each(
     const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({ streamFn: () => source, output: rules }),
-      callContext(model, "alignment"),
-    )(model, { messages: [] });
+    const stream = await observeText(model, "alignment", source, rules);
     for (const [index, delta] of [...chunks, tail].entries()) {
       clock.mockReturnValue(start + 20 * (index + 1));
       source.push(
@@ -6474,15 +6383,11 @@ it.each(
       );
     }
     clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, chunks.join("") + tail);
+    finishText(source, model, chunks.join("") + tail);
     const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([[expected, false]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    expect(await exportedTiming()).toEqual(
-      exact
-        ? { first: 40, bound: undefined, generation: 60 }
-        : { first: undefined, bound: 60, generation: undefined },
-    );
+    expect(await exportedTiming()).toEqual(exact ? liveTiming(40, 60) : boundedTiming(60));
   },
 );
 
@@ -6530,16 +6435,14 @@ it.each(
       });
     }
     clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, "Hanswer");
+    finishText(source, model, "Hanswer");
     const seen = await collectTextDelivery(stream);
     const expected = strip ? (to === "$2$1$2" ? "Hanswer" : "H") : "answer!";
     expect(seen).toEqual([[expected, strip ? !held : held]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     if (traced) {
       expect(await exportedTiming()).toEqual(
-        held || strip
-          ? { first: undefined, bound: 40, generation: undefined }
-          : { first: 40, bound: undefined, generation: 60 },
+        held || strip ? boundedTiming(40) : liveTiming(40, 60),
       );
     }
   },
@@ -6557,24 +6460,16 @@ it.each(
     const replay = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      () => queue,
-      callContext(model, "forwarded"),
-    )(model, { messages: [] });
+    const stream = await observeText(model, "forwarded", queue);
     clock.mockReturnValue(start + 20);
-    source.push({ type: "text_delta", contentIndex: 0, delta: "header" });
+    source.push(textDelta("header"));
     clock.mockReturnValue(start + 40);
-    source.push(
-      { type: "text_delta", contentIndex: 0, delta: "answer" },
-      { snapshotAt: start + 35, ...(provisional ? { provisional: true } : {}) },
-    );
-    const chunk = await source[Symbol.asyncIterator]().next();
-    if (chunk.done || chunk.value.type !== "text_delta") {
-      throw new Error("missing replay");
-    }
-    const copy = { ...chunk.value };
-    copyAssistantEventTimes(chunk.value, copy, true);
-    replay.push(copy);
+    source.push(textDelta("answer"), {
+      snapshotAt: start + 35,
+      ...(provisional ? { provisional: true } : {}),
+    });
+    const chunk = await nextTextDelta(source, "missing replay");
+    replay.push(copyTextDelta(chunk, true));
     const from =
       rewrite === "absent" ? /^unused/u : rewrite === "remove header" ? /^header/u : /answer$/u;
     const inner = await wrapStreamFnTextTransforms({
@@ -6595,15 +6490,13 @@ it.each(
     clock.mockReturnValue(start + 100);
     const expected =
       rewrite === "absent" ? "headeranswer" : rewrite === "remove header" ? "answer" : "header";
-    finishTextAt100(queue, model, expected);
+    finishText(queue, model, expected);
     const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([[expected, true]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    expect(await exportedTiming()).toEqual({
-      first: undefined,
-      bound: !provisional && rewrite !== "remove answer" ? 35 : 40,
-      generation: undefined,
-    });
+    expect(await exportedTiming()).toEqual(
+      boundedTiming(!provisional && rewrite !== "remove answer" ? 35 : 40),
+    );
   },
 );
 
@@ -6734,13 +6627,8 @@ it.each(
         );
       }
       if (source !== queue) {
-        const item = await source[Symbol.asyncIterator]().next();
-        if (item.done || item.value.type !== "text_delta") {
-          throw new Error("missing replay source");
-        }
-        const replay = { ...item.value };
-        copyAssistantEventTimes(item.value, replay, true);
-        queue.push(replay);
+        const item = await nextTextDelta(source, "missing replay source");
+        queue.push(copyTextDelta(item, true));
       }
       clock.mockReturnValue(start + 60);
       queue.push(
@@ -6753,7 +6641,7 @@ it.each(
         { trackTextAppends: true },
       );
       clock.mockReturnValue(start + 100);
-      finishTextAt100(queue, model, head + body + "!");
+      finishText(queue, model, head + body + "!");
       const seen = [];
       for await (const event of stream) {
         if (event.type === "text_delta") {
@@ -6825,48 +6713,29 @@ it.each(
       [40, ";"],
     ] as const) {
       clock.mockReturnValue(start + ms);
-      (replay ? original : source).push(
-        { type: "text_delta", contentIndex: 0, delta },
-        { trackTextAppends: true },
-      );
+      (replay ? original : source).push(textDelta(delta), { trackTextAppends: true });
     }
     if (replay) {
-      const chunk = await original[Symbol.asyncIterator]().next();
-      if (chunk.done || chunk.value.type !== "text_delta") {
-        throw new Error("missing source");
-      }
-      const copy = { ...chunk.value };
-      copyAssistantEventTimes(chunk.value, copy, true);
-      source.push(copy);
+      const chunk = await nextTextDelta(original, "missing source");
+      source.push(copyTextDelta(chunk, true));
     }
     const fresh = replay ? 80 : 60;
     clock.mockReturnValue(start + fresh);
-    source.push({ type: "text_delta", contentIndex: 0, delta: "!" }, { trackTextAppends: true });
+    source.push(textDelta("!"), { trackTextAppends: true });
     if (split) {
       const transformed = await inner(model, { messages: [] });
-      const part = await transformed[Symbol.asyncIterator]().next();
-      if (part.done || part.value.type !== "text_delta") {
-        throw new Error("missing transformed prefix");
-      }
-      expect(part.value.delta).toBe(head + ":!");
-      queue.push(part.value);
+      const part = await nextTextDelta(transformed, "missing transformed prefix");
+      expect(part.delta).toBe(head + ":!");
+      queue.push(part);
     }
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: head + (split ? ":!" : ";!") }];
-    finalizeTransportStream({
-      stream: split ? queue : source,
-      output: message,
-      terminalAt: start + 100,
-    });
+    finishText(split ? queue : source, model, head + (split ? ":!" : ";!"));
     const seen = await collectTextDelivery(stream);
     const expected = replay ? ":!" : "H!";
     expect(seen).toEqual([[expected, replay]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     expect(await exportedTiming()).toEqual(
-      late || replay
-        ? { first: undefined, bound: late ? fresh : 40, generation: undefined }
-        : { first: 40, bound: undefined, generation: 60 },
+      late || replay ? boundedTiming(late ? fresh : 40) : liveTiming(40, 60),
     );
   },
 );
@@ -6881,10 +6750,7 @@ it.each(
   const queue = createAssistantMessageEventStream();
   const model = makeCompletionsModel();
   const select = keep === "none" ? /^debug:/u : keep === "first" ? /^#/u : /^#A/u;
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnTextTransforms({ streamFn: () => queue, output: [{ from: select, to: "" }] }),
-    callContext(model, "partial"),
-  )(model, { messages: [] });
+  const stream = await observeText(model, "partial", queue, [{ from: select, to: "" }]);
   const chunks =
     keep === "none"
       ? ([
@@ -6898,7 +6764,7 @@ it.each(
         ] as const);
   for (const [ms, delta] of chunks) {
     clock.mockReturnValue(start + ms);
-    const part = { type: "text_delta" as const, contentIndex: 0, delta };
+    const part = textDelta(delta);
     recordAssistantEventSnapshot(
       part,
       ms === 20 ? start + 15 : ms === 10 ? start + 5 : undefined,
@@ -6928,20 +6794,14 @@ it.each(
   }
   const text = keep === "none" ? "headeranswer" : "#AA";
   expect(chunk.value.delta).toBe(text);
-  const replay = { ...chunk.value };
-  copyAssistantEventTimes(chunk.value, replay, true);
-  queue.push(replay);
+  queue.push(copyTextDelta(chunk.value, true));
   clock.mockReturnValue(start + 100);
-  finishTextAt100(queue, model, text);
+  finishText(queue, model, text);
   const seen = await collectTextDelivery(stream);
   const expected = keep === "none" ? text : keep === "first" ? "AA" : "A";
   expect(seen).toEqual([[expected, true]]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-  expect(await exportedTiming()).toEqual({
-    first: undefined,
-    bound: keep === "second" ? 40 : 15,
-    generation: undefined,
-  });
+  expect(await exportedTiming()).toEqual(boundedTiming(keep === "second" ? 40 : 15));
 });
 
 it.each(
@@ -6965,20 +6825,19 @@ it.each(
     const copy = { from: lookbehind ? /(?<=(H))A:/u : atEnd ? /^H(AB)/u : /^H(A):/u, to: "$&$1" };
     const remove = { from: prefix + "HA" + separator, to: "" };
     const last = decorate ? [{ from: /^[AH]B?!/u, to: "$&?" }] : [];
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: () => (split ? queue : source),
-        output: split ? [remove, ...last] : [copy, remove, ...last],
-      }),
-      callContext(model, "complete"),
-    )(model, { messages: [] });
+    const stream = await observeText(
+      model,
+      "complete",
+      split ? queue : source,
+      split ? [remove, ...last] : [copy, remove, ...last],
+    );
     for (const [ms, delta] of [
       [20, "HA"],
       [40, separator],
       [60, "!"],
     ] as const) {
       clock.mockReturnValue(start + ms);
-      source.push({ type: "text_delta", contentIndex: 0, delta }, { trackTextAppends: true });
+      source.push(textDelta(delta), { trackTextAppends: true });
     }
     const copied = lookbehind ? "H!" : atEnd ? "AB!" : "A!";
     const expected = copied + (decorate ? "?" : "");
@@ -6987,29 +6846,20 @@ it.each(
         model,
         { messages: [] },
       );
-      const chunk = await inner[Symbol.asyncIterator]().next();
-      if (chunk.done || chunk.value.type !== "text_delta") {
-        throw new Error("missing source");
-      }
-      expect(chunk.value.delta).toBe("HA" + separator + copied);
+      const chunk = await nextTextDelta(inner, "missing source");
+      expect(chunk.delta).toBe("HA" + separator + copied);
       if (prefix) {
         clock.mockReturnValue(start + 70);
-        queue.push({ type: "text_delta", contentIndex: 0, delta: prefix });
+        queue.push(textDelta(prefix));
       }
-      queue.push(chunk.value);
+      queue.push(chunk);
     }
     clock.mockReturnValue(start + 100);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: prefix + "HA" + separator + (split ? copied : "!") }];
-    finalizeTransportStream({
-      stream: split ? queue : source,
-      output: message,
-      terminalAt: start + 100,
-    });
+    finishText(split ? queue : source, model, prefix + "HA" + separator + (split ? copied : "!"));
     const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([[expected, false]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    expect(await exportedTiming()).toEqual({ first: 40, bound: undefined, generation: 60 });
+    expect(await exportedTiming()).toEqual(liveTiming(40, 60));
   },
 );
 
@@ -7041,21 +6891,13 @@ it.each(["disabled", "endpoint"])(
       },
     );
     const stream = await invoke(model, { messages: [] });
-    source.push(
-      { type: "text_delta", contentIndex: 0, delta: "header" },
-      { snapshotAt: Date.now() },
-    );
-    source.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
+    source.push(textDelta("header"), { snapshotAt: Date.now() });
+    source.push(textDelta("answer"));
     const message = createAssistantOutput(model);
     message.content = [{ type: "text", text: "headeranswer" }];
     finalizeTransportStream({ stream: source, output: message, terminalAt: Date.now() });
     const scans = vi.spyOn(RegExp.prototype, Symbol.matchAll);
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push(event.delta);
-      }
-    }
+    const seen = await collectText(stream, "text_delta");
     const work = scans.mock.contexts.filter(
       (pattern) => pattern instanceof RegExp && pattern.source === from.source,
     ).length;
@@ -7074,23 +6916,18 @@ it.each(["late middle", "ordered", "replayed", "retained"])(
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
     const replay = mode === "replayed" || mode === "retained";
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: () => queue,
-        output: replay
-          ? [
-              { from: mode === "retained" ? /^unused/u : /^H(?!A:).*$/u, to: "" },
-              { from: /(A):/u, to: "$1" },
-            ]
-          : [{ from: /^H(A)B:/u, to: "$1" }],
-      }),
-      callContext(model, "dependency"),
-    )(model, { messages: [] });
-    const delta = (value: string) => ({
-      type: "text_delta" as const,
-      contentIndex: 0,
-      delta: value,
-    });
+    const stream = await observeText(
+      model,
+      "dependency",
+      queue,
+      replay
+        ? [
+            { from: mode === "retained" ? /^unused/u : /^H(?!A:).*$/u, to: "" },
+            { from: /(A):/u, to: "$1" },
+          ]
+        : [{ from: /^H(A)B:/u, to: "$1" }],
+    );
+
     if (replay) {
       for (const [ms, value] of [
         [20, "H"],
@@ -7098,47 +6935,36 @@ it.each(["late middle", "ordered", "replayed", "retained"])(
         [60, ":"],
       ] as const) {
         clock.mockReturnValue(start + ms);
-        original.push(delta(value), {
+        original.push(textDelta(value), {
           trackTextAppends: true,
           ...(ms !== 60 ? { snapshotAt: start + ms - 5 } : {}),
           ...(ms === 20 ? { provisional: true as const } : {}),
         });
       }
-      const part = await original[Symbol.asyncIterator]().next();
-      if (part.done || part.value.type !== "text_delta") {
-        throw new Error("missing replay");
-      }
-      const copy = { ...part.value };
-      copyAssistantEventTimes(part.value, copy, true);
-      queue.push(copy);
+      const part = await nextTextDelta(original, "missing replay");
+      queue.push(copyTextDelta(part, true));
     } else {
       clock.mockReturnValue(start + 20);
-      queue.push(delta("HA"), { trackTextAppends: true });
-      const delimiter = delta(":");
+      queue.push(textDelta("HA"), { trackTextAppends: true });
+      const delimiter = textDelta(":");
       clock.mockReturnValue(start + 40);
       recordAssistantEventSnapshot(delimiter, undefined, false, undefined, undefined, true);
       clock.mockReturnValue(start + (mode === "ordered" ? 30 : 80));
-      queue.push(delta("B"), { trackTextAppends: true });
+      queue.push(textDelta("B"), { trackTextAppends: true });
       queue.push(delimiter);
       clock.mockReturnValue(start + 100);
-      queue.push(delta("!"), { trackTextAppends: true });
+      queue.push(textDelta("!"), { trackTextAppends: true });
     }
     clock.mockReturnValue(start + 120);
-    const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: replay ? "HA:" : "HAB:!" }];
-    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 120 });
+    finishText(queue, model, replay ? "HA:" : "HAB:!", 120);
     const seen = await collectTextDelivery(stream);
     const expected = replay ? "HA" : "A!";
     expect(seen).toEqual([[expected, replay]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     expect(await exportedTiming()).toEqual(
       mode === "ordered"
-        ? { first: 40, generation: 80, bound: undefined }
-        : {
-            first: undefined,
-            generation: undefined,
-            bound: mode === "retained" ? 35 : replay ? 60 : 100,
-          },
+        ? liveTiming(40, 80)
+        : boundedTiming(mode === "retained" ? 35 : replay ? 60 : 100),
     );
   },
 );
@@ -7155,25 +6981,19 @@ it.each(["unstamped", "provisional", "confirmed"])(
         output: [{ from, to: "[$1]" }],
       })(model, { messages: [] });
       for (let i = 0; i < size; i++) {
-        source.push(
-          { type: "text_delta", contentIndex: 0, delta: "a" },
-          {
-            trackTextAppends: true,
-            ...(stamp === "unstamped" ? {} : { snapshotAt: 1_800_000_000_000 + i }),
-            ...(stamp === "provisional" ? { provisional: true as const } : {}),
-          },
-        );
+        source.push(textDelta("a"), {
+          trackTextAppends: true,
+          ...(stamp === "unstamped" ? {} : { snapshotAt: 1_800_000_000_000 + i }),
+          ...(stamp === "provisional" ? { provisional: true as const } : {}),
+        });
       }
       const message = createAssistantOutput(model);
       message.content = [{ type: "text", text: "a".repeat(size) }];
       finalizeTransportStream({ stream: source, output: message, terminalAt: Date.now() });
       const scans = vi.spyOn(RegExp.prototype, Symbol.matchAll);
-      const chunk = await stream[Symbol.asyncIterator]().next();
-      if (chunk.done || chunk.value.type !== "text_delta") {
-        throw new Error("missing transformed queue");
-      }
-      const replay = { ...chunk.value };
-      copyAssistantEventTimes(chunk.value, replay, true);
+      const chunk = await nextTextDelta(stream, "missing transformed queue");
+      const replay = { ...chunk };
+      copyAssistantEventTimes(chunk, replay, true);
       expect(replay.buffered).toBe(true);
       const timing = getAssistantEventTimes(replay);
       expect(timing?.snapshotAt).toBe(stamp === "unstamped" ? undefined : 1_800_000_000_000);
@@ -7182,7 +7002,7 @@ it.each(["unstamped", "provisional", "confirmed"])(
       ).length;
       scans.mockRestore();
       const expected = "[" + "a".repeat(size) + "]";
-      expect(chunk.value).toMatchObject({ type: "text_delta", delta: expected });
+      expect(chunk).toMatchObject({ type: "text_delta", delta: expected });
       expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
       return runs;
     };
@@ -7237,26 +7057,19 @@ it.each(["remove first", "mixed", "replay confirmed", "replay invalid"])(
       streamFn: () => source,
       output: [replay ? { from: /^(A)B(?=!)/u, to: "$1X" } : { from: /^unused/u, to: "" }],
     })(model, { messages: [] });
-    const chunk = await inner[Symbol.asyncIterator]().next();
-    if (chunk.done || chunk.value.type !== "text_delta") {
-      throw new Error("missing source");
-    }
+    const chunk = await nextTextDelta(inner, "missing source");
     const text = replay ? "AX!" : "headeranswer";
-    expect(chunk.value.delta).toBe(text);
-    const copy = { ...chunk.value };
-    copyAssistantEventTimes(chunk.value, copy, replay);
-    queue.push(copy);
+    expect(chunk.delta).toBe(text);
+    queue.push(copyTextDelta(chunk, replay));
     clock.mockReturnValue(start + 100);
-    finishTextAt100(queue, model, text);
+    finishText(queue, model, text);
     const seen = await collectTextDelivery(stream);
     const expected = replay ? "shownX!" : remove ? "answer" : text;
     expect(seen).toEqual([[expected, !remove]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    expect(await exportedTiming()).toEqual({
-      first: undefined,
-      bound: remove ? 35 : mode === "replay invalid" ? 40 : 15,
-      generation: undefined,
-    });
+    expect(await exportedTiming()).toEqual(
+      boundedTiming(remove ? 35 : mode === "replay invalid" ? 40 : 15),
+    );
   },
 );
 
@@ -7300,7 +7113,7 @@ it.each([false, true].flatMap((forward) => [false, true].map((extra) => ({ forwa
     expect((await inner.result()).content).toMatchObject([{ type: "text", text: "answer!" }]);
     if (extra) {
       clock.mockReturnValue(start + 80);
-      queue.push({ type: "text_delta", contentIndex: 0, delta: "?" });
+      queue.push(textDelta("?"));
     }
     const work = scans.mock.contexts.filter(
       (item) => item instanceof RegExp && item.source === pattern.source,
@@ -7323,7 +7136,7 @@ it.each([false, true].flatMap((forward) => [false, true].map((extra) => ({ forwa
     expect(seen).toEqual([[expected, false]]);
     expect((await stream.result()).content).toMatchObject(message.content);
     if (forward) {
-      expect(await exportedTiming()).toEqual({ first: 40, bound: undefined, generation: 60 });
+      expect(await exportedTiming()).toEqual(liveTiming(40, 60));
     }
   },
 );
@@ -7344,51 +7157,46 @@ it.each(
   const clock = producerClock();
   const queue = createAssistantMessageEventStream();
   const model = makeCompletionsModel();
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnTextTransforms({
-      streamFn: () => queue,
-      output: behind
+  const stream = await observeText(
+    model,
+    "prefix",
+    queue,
+    behind
+      ? [
+          { from: /(?<=(H))(A):/u, to: "$1$2X" },
+          { from: /H|A(?!X):?/gu, to: "" },
+        ]
+      : generated
         ? [
-            { from: /(?<=(H))(A):/u, to: "$1$2X" },
-            { from: /H|A(?!X):?/gu, to: "" },
+            { from: /^(H)A/u, to: "$1X" },
+            { from: "H", to: "" },
           ]
-        : generated
+        : inherited
           ? [
-              { from: /^(H)A/u, to: "$1X" },
-              { from: "H", to: "" },
+              { from: /^H(A)/u, to: "$1$1" },
+              { from: /^AA(B)/u, to: "$1:" },
             ]
-          : inherited
+          : lookahead
             ? [
-                { from: /^H(A)/u, to: "$1$1" },
-                { from: /^AA(B)/u, to: "$1:" },
+                { from: /^H(?=(A))/u, to: "$1" },
+                { from: /^A$/u, to: "" },
               ]
-            : lookahead
+            : direct
               ? [
-                  { from: /^H(?=(A))/u, to: "$1" },
-                  { from: /^A$/u, to: "" },
+                  { from: /^H(A)/u, to: "$1:" },
+                  { from: /^[HA]$/u, to: "" },
                 ]
-              : direct
-                ? [
-                    { from: /^H(A)/u, to: "$1:" },
-                    { from: /^[HA]$/u, to: "" },
-                  ]
-                : [{ from: /^H(A):/u, to: "$1" }],
-    }),
-    callContext(model, "prefix"),
-  )(model, { messages: [] });
-  const delta = (value: string) => ({
-    type: "text_delta" as const,
-    contentIndex: 0,
-    delta: value,
-  });
-  const a = delta("A");
-  const colon = delta(inherited ? "B" : ":");
-  const h = delta("H");
+              : [{ from: /^H(A):/u, to: "$1" }],
+  );
+
+  const a = textDelta("A");
+  const colon = textDelta(inherited ? "B" : ":");
+  const h = textDelta("H");
   for (const [ms, event] of [
     [late ? 80 : 10, h],
     [20, a],
     [40, colon],
-    [100, delta("!")],
+    [100, textDelta("!")],
   ] as const) {
     if (direct && event === colon) {
       continue;
@@ -7398,9 +7206,7 @@ it.each(
     queue.push(event);
   }
   clock.mockReturnValue(start + 120);
-  const message = createAssistantOutput(model);
-  message.content = [{ type: "text", text: inherited ? "HAB!" : direct ? "HA!" : "HA:!" }];
-  finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 120 });
+  finishText(queue, model, inherited ? "HAB!" : direct ? "HA!" : "HA:!", 120);
   const seen = await collectTextDelivery(stream);
   const expected = behind
     ? "AX!"
@@ -7417,7 +7223,7 @@ it.each(
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
   expect(await exportedTiming()).toEqual(
     late
-      ? { first: undefined, bound: 100, generation: undefined }
+      ? boundedTiming(100)
       : { first: direct ? 20 : 40, bound: undefined, generation: direct ? 100 : 80 },
   );
 });
@@ -7442,7 +7248,7 @@ it.each([false, true])("shared sticky output rules: stacked=%s", async (stacked)
     [40, "b"],
   ] as const) {
     clock.mockReturnValue(start + ms);
-    source.push({ type: "text_delta", contentIndex: 0, delta }, { trackTextAppends: true });
+    source.push(textDelta(delta), { trackTextAppends: true });
   }
   clock.mockReturnValue(start + 100);
   const message = createAssistantOutput(model);
@@ -7451,7 +7257,7 @@ it.each([false, true])("shared sticky output rules: stacked=%s", async (stacked)
   const seen = await collectTextDelivery(stream);
   expect(seen).toEqual([["XY", false]]);
   expect((await stream.result()).content).toEqual([]);
-  expect(await exportedTiming()).toEqual({ first: 20, bound: undefined, generation: 80 });
+  expect(await exportedTiming()).toEqual(liveTiming(20, 80));
 });
 
 it.each([
@@ -7500,7 +7306,7 @@ it.each([
     [40, body],
   ] as const) {
     clock.mockReturnValue(start + ms);
-    const event = { type: "text_delta" as const, contentIndex: 0, delta };
+    const event = textDelta(delta);
     recordAssistantEventSnapshot(
       event,
       undefined,
@@ -7512,17 +7318,13 @@ it.each([
     source.push(event);
   }
   clock.mockReturnValue(start + 100);
-  finishTextAt100(source, model, pending ? body : head + body);
+  finishText(source, model, pending ? body : head + body);
   const seen = await collectTextDelivery(stream);
   expect(seen).toEqual([[pending || empty ? head + body : body, false]]);
   expect((await stream.result()).content).toMatchObject([
     { type: "text", text: empty ? head + body : body },
   ]);
-  expect(await exportedTiming()).toEqual(
-    empty
-      ? { first: undefined, bound: 40, generation: undefined }
-      : { first: 40, bound: undefined, generation: 60 },
-  );
+  expect(await exportedTiming()).toEqual(empty ? boundedTiming(40) : liveTiming(40, 60));
 });
 
 it.each([false, true])(
@@ -7531,13 +7333,9 @@ it.each([false, true])(
     const clock = producerClock();
     const model = makeCompletionsModel();
     const source = createAssistantMessageEventStream();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: () => source,
-        output: [{ from: lookahead ? /Label(?=:)/u : /Label/u, to: "Reply" }],
-      }),
-      callContext(model, "after-draft"),
-    )(model, { messages: [] });
+    const stream = await observeText(model, "after-draft", source, [
+      { from: lookahead ? /Label(?=:)/u : /Label/u, to: "Reply" },
+    ]);
     for (const [ms, delta] of [
       [10, "draft"],
       [20, " "],
@@ -7545,7 +7343,7 @@ it.each([false, true])(
       [60, ":"],
     ] as const) {
       clock.mockReturnValue(start + ms);
-      const event = { type: "text_delta" as const, contentIndex: 0, delta };
+      const event = textDelta(delta);
       recordAssistantEventSnapshot(
         event,
         undefined,
@@ -7557,14 +7355,10 @@ it.each([false, true])(
       source.push(event);
     }
     clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, " Label:");
+    finishText(source, model, " Label:");
     expect(await collectTextDelivery(stream)).toEqual([["draft Reply:", false]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: " Reply:" }]);
-    expect(await exportedTiming()).toEqual(
-      lookahead
-        ? { first: undefined, bound: 60, generation: undefined }
-        : { first: 40, bound: undefined, generation: 60 },
-    );
+    expect(await exportedTiming()).toEqual(lookahead ? boundedTiming(60) : liveTiming(40, 60));
   },
 );
 
@@ -7574,16 +7368,13 @@ it("pending whole-capture checks scale with input length", async () => {
     const original = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     for (let i = 0; i < count; i++) {
-      const event = { type: "text_delta" as const, contentIndex: 0, delta: "x" };
+      const event = textDelta("x");
       recordAssistantEventSnapshot(event, undefined, false, "text", undefined, true);
       original.push(event);
     }
-    const chunk = await original[Symbol.asyncIterator]().next();
-    if (chunk.done || chunk.value.type !== "text_delta") {
-      throw new Error("missing pending input");
-    }
+    const chunk = await nextTextDelta(original, "missing pending input");
     let reads = 0;
-    for (let part = getAssistantEventTimes(chunk.value)?.textAppends; part; part = part.previous) {
+    for (let part = getAssistantEventTimes(chunk)?.textAppends; part; part = part.previous) {
       const pending = part.pendingOutput;
       Object.defineProperty(part, "pendingOutput", {
         configurable: true,
@@ -7593,7 +7384,7 @@ it("pending whole-capture checks scale with input length", async () => {
         },
       });
     }
-    queue.push(chunk.value);
+    queue.push(chunk);
     const stream = await wrapStreamFnTextTransforms({
       streamFn: () => queue,
       output: [{ from: /^(.+)$/u, to: "[$1]" }],
@@ -7622,10 +7413,7 @@ it.each(["lookbehind", "repeat", "replay"])("forwarded source requirements: %s",
           { from: /(?<=H)(A)/u, to: "$1:" },
           { from: /^H|^A$/gu, to: "" },
         ];
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnTextTransforms({ streamFn: () => queue, output: rules }),
-    callContext(model, "origin"),
-  )(model, { messages: [] });
+  const stream = await observeText(model, "origin", queue, rules);
   const chunks = repeated
     ? ([
         [20, "tag"],
@@ -7660,20 +7448,13 @@ it.each(["lookbehind", "repeat", "replay"])("forwarded source requirements: %s",
     (replay ? source : queue).push(part);
   }
   if (replay) {
-    const chunk = await source[Symbol.asyncIterator]().next();
-    if (chunk.done || chunk.value.type !== "text_delta") {
-      throw new Error("missing replay");
-    }
-    const copy = { ...chunk.value };
-    copyAssistantEventTimes(chunk.value, copy, true);
-    queue.push(copy);
+    const chunk = await nextTextDelta(source, "missing replay");
+    queue.push(copyTextDelta(chunk, true));
     clock.mockReturnValue(start + 80);
-    queue.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
+    queue.push(textDelta("answer"));
   }
   clock.mockReturnValue(start + 120);
-  const message = createAssistantOutput(model);
-  message.content = [{ type: "text", text: repeated ? "tagtag" : replay ? "headeranswer" : "HA!" }];
-  finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 120 });
+  finishText(queue, model, repeated ? "tagtag" : replay ? "headeranswer" : "HA!", 120);
   const seen = await collectTextDelivery(stream);
   const expected = repeated ? "tag" : replay ? "answer" : "A:!";
   expect(seen).toEqual([[expected, false]]);
@@ -7681,7 +7462,7 @@ it.each(["lookbehind", "repeat", "replay"])("forwarded source requirements: %s",
   expect(await exportedTiming()).toEqual(
     repeated || replay
       ? { first: replay ? 80 : 40, bound: undefined, generation: replay ? 40 : 80 }
-      : { first: undefined, bound: 100, generation: undefined },
+      : boundedTiming(100),
   );
 });
 
@@ -7690,44 +7471,31 @@ it.each([false, true])("complete replay of copied owner: needs fresh=%s", async 
   const source = createAssistantMessageEventStream();
   const queue = createAssistantMessageEventStream();
   const model = makeCompletionsModel();
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnTextTransforms({
-      streamFn: () => queue,
-      output: [{ from: fresh ? /^A(?=AB)/u : /^A/u, to: "" }],
-    }),
-    callContext(model, "duplicate"),
-  )(model, { messages: [] });
+  const stream = await observeText(model, "duplicate", queue, [
+    { from: fresh ? /^A(?=AB)/u : /^A/u, to: "" },
+  ]);
   for (const [ms, delta] of [
     [20, "A"],
     [40, "!"],
   ] as const) {
     clock.mockReturnValue(start + ms);
-    source.push({ type: "text_delta", contentIndex: 0, delta }, { trackTextAppends: true });
+    source.push(textDelta(delta), { trackTextAppends: true });
   }
   const inner = await wrapStreamFnTextTransforms({
     streamFn: () => source,
     output: [{ from: /^(A)!/u, to: "$1$1" }],
   })(model, { messages: [] });
-  const chunk = await inner[Symbol.asyncIterator]().next();
-  if (chunk.done || chunk.value.type !== "text_delta") {
-    throw new Error("missing replay");
-  }
-  expect(chunk.value.delta).toBe("AA");
-  const copy = { ...chunk.value };
-  copyAssistantEventTimes(chunk.value, copy, true);
-  queue.push(copy);
+  const chunk = await nextTextDelta(inner, "missing replay");
+  expect(chunk.delta).toBe("AA");
+  queue.push(copyTextDelta(chunk, true));
   clock.mockReturnValue(start + 80);
-  queue.push({ type: "text_delta", contentIndex: 0, delta: "B" });
+  queue.push(textDelta("B"));
   clock.mockReturnValue(start + 100);
-  finishTextAt100(queue, model, "AAB");
+  finishText(queue, model, "AAB");
   const seen = await collectTextDelivery(stream);
   expect(seen).toEqual([["AB", true]]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: "AB" }]);
-  expect(await exportedTiming()).toEqual({
-    first: undefined,
-    bound: fresh ? 80 : 40,
-    generation: undefined,
-  });
+  expect(await exportedTiming()).toEqual(boundedTiming(fresh ? 80 : 40));
 });
 
 it.each(
@@ -7884,16 +7652,14 @@ it.each(
       });
     }
     clock.mockReturnValue(start + 100);
-    finishTextAt100(source, model, head + body);
+    finishText(source, model, head + body);
     const seen = await collectTextDelivery(stream);
     const buffered = tail ? held : !held;
     expect(seen).toEqual([[expected, buffered]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     const at = tail ? 40 : 20;
     expect(await exportedTiming()).toEqual(
-      buffered
-        ? { first: undefined, bound: at, generation: undefined }
-        : { first: at, bound: undefined, generation: 100 - at },
+      buffered ? boundedTiming(at) : { first: at, bound: undefined, generation: 100 - at },
     );
   },
 );
@@ -7912,37 +7678,25 @@ it.each([false, true].flatMap((lookahead) => [false, true].map((fresh) => ({ loo
       : fresh
         ? /^H(answer);(?=!)/u
         : /^H(answer);/u;
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({ streamFn: () => queue, output: [{ from, to: "$1" }] }),
-      callContext(model, "delimiter"),
-    )(model, { messages: [] });
+    const stream = await observeText(model, "delimiter", queue, [{ from, to: "$1" }]);
     for (const [ms, delta] of [
       [20, "Hanswer"],
       [40, ";"],
     ] as const) {
       clock.mockReturnValue(start + ms);
-      source.push({ type: "text_delta", contentIndex: 0, delta }, { trackTextAppends: true });
+      source.push(textDelta(delta), { trackTextAppends: true });
     }
-    const chunk = await source[Symbol.asyncIterator]().next();
-    if (chunk.done || chunk.value.type !== "text_delta") {
-      throw new Error("missing replay");
-    }
-    const copy = { ...chunk.value };
-    copyAssistantEventTimes(chunk.value, copy, true);
-    queue.push(copy);
+    const chunk = await nextTextDelta(source, "missing replay");
+    queue.push(copyTextDelta(chunk, true));
     clock.mockReturnValue(start + 80);
-    queue.push({ type: "text_delta", contentIndex: 0, delta: "!" });
+    queue.push(textDelta("!"));
     clock.mockReturnValue(start + 100);
-    finishTextAt100(queue, model, "Hanswer;!");
+    finishText(queue, model, "Hanswer;!");
     const seen = await collectTextDelivery(stream);
     const expected = lookahead ? "answer;!" : "answer!";
     expect(seen).toEqual([[expected, true]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    expect(await exportedTiming()).toEqual({
-      first: undefined,
-      bound: fresh ? 80 : 40,
-      generation: undefined,
-    });
+    expect(await exportedTiming()).toEqual(boundedTiming(fresh ? 80 : 40));
   },
 );
 
@@ -7953,16 +7707,9 @@ it.each([false, true])(
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({ streamFn: () => queue, output: [{ from: /^.*\//u, to: "" }] }),
-      callContext(model, "basename"),
-    )(model, { messages: [] });
-    const delta = (value: string) => ({
-      type: "text_delta" as const,
-      contentIndex: 0,
-      delta: value,
-    });
-    const directory = delta("dir/");
+    const stream = await observeText(model, "basename", queue, [{ from: /^.*\//u, to: "" }]);
+
+    const directory = textDelta("dir/");
     recordAssistantEventSnapshot(
       directory,
       undefined,
@@ -7973,22 +7720,19 @@ it.each([false, true])(
     );
     queue.push(directory);
     clock.mockReturnValue(start + 20);
-    source.push(delta("src"));
+    source.push(textDelta("src"));
     clock.mockReturnValue(start + 40);
-    source.push(delta("/src"));
-    const part = await source[Symbol.asyncIterator]().next();
-    if (part.done || part.value.type !== "text_delta") {
-      throw new Error("missing path");
-    }
-    queue.push(part.value);
+    source.push(textDelta("/src"));
+    const part = await nextTextDelta(source, "missing path");
+    queue.push(part);
     clock.mockReturnValue(start + 60);
-    queue.push(delta(".ts"));
+    queue.push(textDelta(".ts"));
     clock.mockReturnValue(start + 100);
-    finishTextAt100(queue, model, "dir/src/src.ts");
+    finishText(queue, model, "dir/src/src.ts");
     const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([["src.ts", false]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: "src.ts" }]);
-    expect(await exportedTiming()).toEqual({ first: 40, bound: undefined, generation: 60 });
+    expect(await exportedTiming()).toEqual(liveTiming(40, 60));
   },
 );
 
@@ -7999,13 +7743,7 @@ it.each(["H", "a longer header"])(
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: () => queue,
-        output: [{ from: replacement, to: "" }],
-      }),
-      callContext(model, "forward"),
-    )(model, { messages: [] });
+    const stream = await observeText(model, "forward", queue, [{ from: replacement, to: "" }]);
     clock.mockReturnValue(start + 20);
     for (const delta of ["", "header"]) {
       source.push({ type: "text_delta", contentIndex: 0, delta, buffered: true });
@@ -8014,23 +7752,17 @@ it.each(["H", "a longer header"])(
       streamFn: () => source,
       output: [{ from: /header/u, to: replacement }],
     })(model, { messages: [] });
-    const forwarded = await inner[Symbol.asyncIterator]().next();
-    if (forwarded.done || forwarded.value.type !== "text_delta") {
-      throw new Error("missing header");
-    }
-    expect([forwarded.value.delta, forwarded.value.buffered]).toEqual([replacement, true]);
-    queue.push(forwarded.value);
+    const forwarded = await nextTextDelta(inner, "missing header");
+    expect([forwarded.delta, forwarded.buffered]).toEqual([replacement, true]);
+    queue.push(forwarded);
     clock.mockReturnValue(start + 80);
-    queue.push(
-      { type: "text_delta", contentIndex: 0, delta: "answer" },
-      { trackTextAppends: true },
-    );
+    queue.push(textDelta("answer"), { trackTextAppends: true });
     clock.mockReturnValue(start + 100);
-    finishTextAt100(queue, model, replacement + "answer");
+    finishText(queue, model, replacement + "answer");
     const seen = await collectTextDelivery(stream);
     expect(seen).toEqual([["answer", false]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: "answer" }]);
-    expect(await exportedTiming()).toEqual({ first: 80, bound: undefined, generation: 20 });
+    expect(await exportedTiming()).toEqual(liveTiming(80, 20));
   },
 );
 
@@ -8066,26 +7798,25 @@ it.each(
         ? ":"
         : "";
   const after = decoration === "trailing dollar" ? "$" : decoration === "before" ? "" : ":";
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: literal
-        ? [
-            { from: /^#(?=#tag!)/u, to: "" },
-            { from: /#tag$/u, to: "?" },
-          ]
-        : nextCharacter
-          ? [{ from: /^#( *)(?=[^ ])/u, to: "$1" }]
-          : [
-              {
-                from: dependent ? /^(H)(?=answer!)/u : /^(H)/u,
-                to: (before === "$" ? "$$" : before) + "$1" + after,
-              },
-              { from: before + "H" + after, to: "" },
-            ],
-    }),
-    callContext(model, "capture"),
-  )(model, { messages: [] });
+  const stream = await observeText(
+    model,
+    "capture",
+    source,
+    literal
+      ? [
+          { from: /^#(?=#tag!)/u, to: "" },
+          { from: /#tag$/u, to: "?" },
+        ]
+      : nextCharacter
+        ? [{ from: /^#( *)(?=[^ ])/u, to: "$1" }]
+        : [
+            {
+              from: dependent ? /^(H)(?=answer!)/u : /^(H)/u,
+              to: (before === "$" ? "$$" : before) + "$1" + after,
+            },
+            { from: before + "H" + after, to: "" },
+          ],
+  );
   for (const [ms, delta] of [
     [20, header],
     [40, body],
@@ -8105,20 +7836,11 @@ it.each(
     );
   }
   clock.mockReturnValue(start + 100);
-  finishTextAt100(source, model, header + body + "!");
-  const seen = [];
-  for await (const event of stream) {
-    if (event.type === "text_delta") {
-      seen.push(event.delta);
-    }
-  }
+  finishText(source, model, header + body + "!");
+  const seen = await collectText(stream, "text_delta");
   expect(seen).toEqual([body + "!"]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: body + "!" }]);
-  expect(await exportedTiming()).toEqual(
-    dependent
-      ? { first: undefined, bound: 60, generation: undefined }
-      : { first: 40, bound: undefined, generation: 60 },
-  );
+  expect(await exportedTiming()).toEqual(dependent ? boundedTiming(60) : liveTiming(40, 60));
 });
 
 it.each([false, true])(
@@ -8128,33 +7850,21 @@ it.each([false, true])(
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      () => queue,
-      callContext(model, "reverse"),
-    )(model, { messages: [] });
-    const delta = (value: string) => ({
-      type: "text_delta" as const,
-      contentIndex: 0,
-      delta: value,
-    });
+    const stream = await observeText(model, "reverse", queue);
+
     clock.mockReturnValue(start + 20);
-    const tail = delta("tail");
+    const tail = textDelta("tail");
     recordAssistantEventSnapshot(tail, undefined);
     clock.mockReturnValue(start + 80);
-    source.push(delta("answer"));
-    const delayed = { ...tail };
-    copyAssistantEventTimes(tail, delayed, replay);
-    source.push(delayed);
+    source.push(textDelta("answer"));
+    source.push(copyTextDelta(tail, replay));
     const transform = await wrapStreamFnTextTransforms({
       streamFn: () => source,
       output: [{ from: "tail", to: "" }],
     })(model, { messages: [] });
-    const next = await transform[Symbol.asyncIterator]().next();
-    if (next.done || next.value.type !== "text_delta") {
-      throw new Error("missing text");
-    }
-    expect(next.value.delta).toBe("answer");
-    queue.push(next.value);
+    const next = await nextTextDelta(transform, "missing text");
+    expect(next.delta).toBe("answer");
+    queue.push(next);
     clock.mockReturnValue(start + 100);
     const message = createAssistantOutput(model);
     message.content = [{ type: "text", text: "answer" }];
@@ -8162,7 +7872,7 @@ it.each([false, true])(
     const delivered = await collectTextDelivery(stream);
     expect(delivered).toEqual([["answer", false]]);
     expect((await stream.result()).content).toMatchObject(message.content);
-    expect(await exportedTiming()).toEqual({ bound: undefined, first: 80, generation: 20 });
+    expect(await exportedTiming()).toEqual(liveTiming(80, 20));
   },
 );
 
@@ -8199,11 +7909,8 @@ it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as con
     const expected = snapshot ? "answer" : "answer!";
     if (snapshot) {
       const inner = await transform(model, { messages: [] });
-      const first = await inner[Symbol.asyncIterator]().next();
-      if (first.done || first.value.type !== "text_delta") {
-        throw new Error("missing queued delta");
-      }
-      queue.push(first.value);
+      const first = await nextTextDelta(inner, "missing queued delta");
+      queue.push(first);
     }
     const message = createAssistantOutput(model);
     message.content = [{ type: "text", text: snapshot ? expected : "_" + expected }];
@@ -8217,9 +7924,7 @@ it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as con
     expect(seen).toEqual([[expected, buffered]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     expect(await exportedTiming()).toEqual(
-      snapshot || buffered
-        ? { bound: snapshot ? 70 : 40, first: undefined, generation: undefined }
-        : { bound: undefined, first: 40, generation: 60 },
+      snapshot || buffered ? boundedTiming(snapshot ? 70 : 40) : liveTiming(40, 60),
     );
   },
 );
@@ -8523,13 +8228,10 @@ it.each([
     const model = makeCompletionsModel();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: () => queue,
-        output: [{ from: "DRAFT", to: "" }, outer],
-      }),
-      callContext(model, "projection"),
-    )(model, { messages: [] });
+    const stream = await observeText(model, "projection", queue, [
+      { from: "DRAFT", to: "" },
+      outer,
+    ]);
     const base = wrapStreamFnTextTransforms({
       streamFn: () => source,
       output: second ? [inner, second] : [inner],
@@ -8537,35 +8239,35 @@ it.each([
     const wrapped = await (
       middle ? wrapStreamFnTextTransforms({ streamFn: base, output: [middle] }) : base
     )(model, { messages: [] });
-    const delta = (text: string) => ({ type: "text_delta" as const, contentIndex: 0, delta: text });
+
     if (requeue) {
       clock.mockReturnValue(start + 10);
-      queue.push(delta("DRAFT"), requeue === "plain" ? undefined : { trackTextAppends: true });
+      queue.push(textDelta("DRAFT"), requeue === "plain" ? undefined : { trackTextAppends: true });
     }
     if (draft) {
       clock.mockReturnValue(start + 10);
-      source.push(delta("DRAFT"));
+      source.push(textDelta("DRAFT"));
     }
     if (leading) {
       clock.mockReturnValue(start + 20);
-      source.push(buffered ? { ...delta(leading), buffered: true } : delta(leading));
+      source.push(buffered ? { ...textDelta(leading), buffered: true } : textDelta(leading));
     }
     if (plain) {
       clock.mockReturnValue(start + 20);
-      source.push(delta(plain[0]!));
+      source.push(textDelta(plain[0]!));
       clock.mockReturnValue(start + 40);
-      source.push(delta(plain[1]!));
+      source.push(textDelta(plain[1]!));
     } else if (ordinary) {
       clock.mockReturnValue(start + 20);
-      source.push(delta("prefix"), { trackTextAppends: true });
+      source.push(textDelta("prefix"), { trackTextAppends: true });
       clock.mockReturnValue(start + 40);
-      source.push(delta("answer"), { trackTextAppends: true });
+      source.push(textDelta("answer"), { trackTextAppends: true });
     } else if (buffered) {
       clock.mockReturnValue(start + 30);
-      source.push(delta("ok"), { trackTextAppends: true });
+      source.push(textDelta("ok"), { trackTextAppends: true });
     } else {
       clock.mockReturnValue(start + 70);
-      const release = { ...delta("<this>"), buffered: true as const };
+      const release = { ...textDelta("<this>"), buffered: true as const };
       recordAssistantEventSnapshot(release, undefined, false, undefined, undefined, {
         held: 1,
         length: 6,
@@ -8574,29 +8276,21 @@ it.each([
     }
     if (!releaseOnly && !noMiddleChunk) {
       clock.mockReturnValue(start + 80);
-      source.push(delta("ok"), { trackTextAppends: true });
+      source.push(textDelta("ok"), { trackTextAppends: true });
     }
     if (!releaseOnly) {
       clock.mockReturnValue(start + 90);
-      source.push(delta("!"), { trackTextAppends: true });
+      source.push(textDelta("!"), { trackTextAppends: true });
     }
-    const event = await wrapped[Symbol.asyncIterator]().next();
-    if (event.done || event.value.type !== "text_delta") {
-      throw new Error("missing transformed release");
-    }
-    queue.push(event.value);
+    const event = await nextTextDelta(wrapped, "missing transformed release");
+    queue.push(event);
     if (tail) {
       clock.mockReturnValue(start + 90);
-      queue.push(delta("!"), { trackTextAppends: true });
+      queue.push(textDelta("!"), { trackTextAppends: true });
     }
     clock.mockReturnValue(start + 100);
-    finishTextAt100(queue, model, event.value.delta + (tail ? "!" : ""));
-    const received = [];
-    for await (const value of stream) {
-      if (value.type === "text_delta") {
-        received.push(value.delta);
-      }
-    }
+    finishText(queue, model, event.delta + (tail ? "!" : ""));
+    const received = await collectText(stream, "text_delta");
     expect(received).toEqual([expected]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     expect(await exportedTiming()).toEqual({
@@ -9199,10 +8893,10 @@ it.each(
       );
     }
   } else {
-    source.push(
-      { type: "text_delta", contentIndex: 0, delta: "answer" },
-      { snapshotAt: start + 60, ...(mode === "provisional" ? { provisional: true as const } : {}) },
-    );
+    source.push(textDelta("answer"), {
+      snapshotAt: start + 60,
+      ...(mode === "provisional" ? { provisional: true as const } : {}),
+    });
   }
   clock.mockReturnValue(start + 100);
   source.push({ type: "done", reason, message });
@@ -9401,7 +9095,7 @@ it.each(
   };
   const reader = schedule === "immediate" ? drain() : undefined;
   clock.mockReturnValue(start + 20);
-  source.push({ type: "text_delta", contentIndex: 0, delta: marker });
+  source.push(textDelta(marker));
   for (const [i, delta] of pieces.entries()) {
     clock.mockReturnValue(start + 60 + i * 10);
     if (endOnly) {
@@ -9423,7 +9117,7 @@ it.each(
   clock.mockReturnValue(start + (tied ? 60 : 100));
   if (replay) {
     source.push(
-      { type: "text_delta", contentIndex: 0, delta: " is ordinary prose" },
+      textDelta(" is ordinary prose"),
       ordinal || competing
         ? { snapshotAt: start + (ordinal ? 60 : 50) }
         : mode === "replay snapshot"
@@ -9596,7 +9290,7 @@ it.each([
     content: [{ type: "text", text: marker }, tool],
   });
   clock.mockReturnValue(start + 20);
-  source.push({ type: "text_delta", contentIndex: 0, delta: marker });
+  source.push(textDelta(marker));
   clock.mockReturnValue(start + 40);
   const before = { ...tool, id: "before" };
   const original = makeAssistantMessageFixture({
@@ -9691,11 +9385,7 @@ it.each([
   }
   expect((await stream.result()).content).toEqual([tool]);
   expect(await exportedTiming(disabled)).toEqual(
-    disabled
-      ? undefined
-      : projected || unbound
-        ? { first: undefined, bound: 100, generation: undefined }
-        : { first: 60, bound: undefined, generation: 40 },
+    disabled ? undefined : projected || unbound ? boundedTiming(100) : liveTiming(60, 40),
   );
 });
 
@@ -9857,7 +9547,7 @@ it.each(
       type: "message",
       id: "m",
       role: "assistant",
-      content: [{ type: "output_text", text: "visible", annotations: [] }],
+      content: [outputText("visible")],
     };
     const prior: ToolCall = {
       type: "toolCall",
@@ -9900,7 +9590,7 @@ it.each(
           output_index: 1,
           item: {
             ...answer,
-            content: textSeed ? [{ type: "output_text", text: "vis", annotations: [] }] : [],
+            content: textSeed ? [outputText("vis")] : [],
           },
         };
         if (textSeed) {
@@ -9964,14 +9654,7 @@ it.each(
         return;
       }
       if (ending === "failed") {
-        yield {
-          type: "response.failed",
-          response: {
-            id: "response",
-            status: "failed",
-            error: { code: "server_error", message: "rejected response" },
-          },
-        };
+        yield failedResponse("response", "rejected response");
         return;
       }
       if (ending === "missing identity") {
@@ -10012,11 +9695,7 @@ it.each(
       };
     }
     const source = createAssistantMessageEventStream();
-    const message = makeAssistantMessageFixture({
-      content: [],
-      stopReason: "stop",
-      errorMessage: undefined,
-    });
+    const message = emptyResponse();
     const base: StreamFn = async (_model, _ctx, options) => {
       if (alias) {
         const payload = {
@@ -10133,11 +9812,7 @@ it.each(
         ["call|t", { q: "ready" }],
       ]);
       expect(committed[0]?.content).toEqual([prior]);
-      expect(await exportedTiming()).toEqual({
-        first: undefined,
-        bound: 65,
-        generation: undefined,
-      });
+      expect(await exportedTiming()).toEqual(boundedTiming(65));
       return;
     }
     if (undelivered || failedDelivery) {
@@ -10172,19 +9847,11 @@ it.each(
       ...(incomplete ? [{ type: "toolCall", id: "cut|cut" }] : []),
     ]);
     if (eof) {
-      expect(await exportedTiming()).toEqual({
-        first: undefined,
-        generation: undefined,
-        bound: seeded ? 30 : 60,
-      });
+      expect(await exportedTiming()).toEqual(boundedTiming(seeded ? 30 : 60));
       return;
     }
     if (mixed && !asyncTool) {
-      expect(await exportedTiming()).toEqual({
-        first: undefined,
-        generation: undefined,
-        bound: failed ? undefined : 75,
-      });
+      expect(await exportedTiming()).toEqual(boundedTiming(failed ? undefined : 75));
       return;
     }
     const first = asyncTool
@@ -10210,32 +9877,16 @@ it.each(
   "Responses retains only the original seed range on a repeated append: $boundary later=$later suffix=$suffix",
   async ({ boundary, later, suffix }) => {
     const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const model = makeProviderModelFixture({
-      provider: "synthetic",
-      baseUrl: "https://example.test/v1",
-      id: "test",
-      api: "openai-responses",
-    });
-    let options: Parameters<StreamFn>[2];
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: (_model, _context, opts) => {
-          options = opts;
-          return source;
-        },
-        output: [
-          { from: /x/g, to: "" },
-          { from: "A", to: "" },
-        ],
-      }),
-      callContext(model, "duplicate"),
-    )(model, { messages: [] });
+    const response = await observeResponses("duplicate", [
+      { from: /x/g, to: "" },
+      { from: "A", to: "" },
+    ]);
+    const { stream } = response;
     const item = (text: string) => ({
       id: "m",
       type: "message",
       role: "assistant",
-      content: [{ type: "output_text", text, annotations: [] }],
+      content: [outputText(text)],
     });
     async function* wire() {
       clock.mockReturnValue(start + 20);
@@ -10279,22 +9930,11 @@ it.each(
         response: { id: "resp", status: "completed", output: [completed] },
       };
     }
-    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-    const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-      requestObservation: providerRequestObservation.get(options),
-      projectSnapshotText: providerSnapshotText.get(options),
-    });
-    source.push({ type: "done", reason: "stop", message }, terminalAt);
-    source.end(message);
-    const delivered = [];
-    for await (const ev of stream) {
-      if (ev.type === "text_delta") {
-        delivered.push(ev.delta);
-      }
-    }
+    await finishResponses(wire(), response);
+    const delivered = await collectText(stream, "text_delta");
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: "A" + suffix }]);
     expect(delivered.join("")).toBe(boundary === "item" || later ? "" : "A" + suffix);
-    expect(await exportedTiming()).toEqual({ first: undefined, bound: 100, generation: undefined });
+    expect(await exportedTiming()).toEqual(boundedTiming(100));
   },
 );
 
@@ -11202,30 +10842,13 @@ it.each(
   async ({ example, boundary, part }) => {
     const { seed, delta, raw, from, visible, bound, prefix, later, trailing, revision } = example;
     const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const model = makeProviderModelFixture({
-      provider: "synthetic",
-      baseUrl: "https://example.test/v1",
-      id: "test",
-      api: "openai-responses",
-    });
-    let options: Parameters<StreamFn>[2];
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: (_m, _c, opts) => {
-          options = opts;
-          return source;
-        },
-        output: [{ from, to: "" }],
-      }),
-      callContext(model, "displaced"),
-    )(model, { messages: [] });
-    const block = (text: string) => ({ type: "output_text", text, annotations: [] });
+    const response = await observeResponses("displaced", [{ from, to: "" }]);
+    const { stream } = response;
     const item = (text: string | string[]) => ({
       id: "m",
       type: "message",
       role: "assistant",
-      content: Array.isArray(text) ? text.map(block) : text ? [block(text)] : [],
+      content: Array.isArray(text) ? text.map(outputText) : text ? [outputText(text)] : [],
     });
     async function* wire() {
       clock.mockReturnValue(start + 20);
@@ -11253,7 +10876,7 @@ it.each(
           output_index: 0,
           item_id: "m",
           content_index: prefix || example.reversed || example.competing ? 1 : 0,
-          part: block(seed),
+          part: outputText(seed),
         };
         if (example.reversed) {
           clock.mockReturnValue(start + 80);
@@ -11262,7 +10885,7 @@ it.each(
             output_index: 0,
             item_id: "m",
             content_index: 0,
-            part: block("header"),
+            part: outputText("header"),
           };
         }
       }
@@ -11273,7 +10896,7 @@ it.each(
           output_index: 0,
           item_id: "m",
           content_index: 0,
-          part: block(""),
+          part: outputText(""),
         };
       }
       const thought = {
@@ -11294,7 +10917,7 @@ it.each(
           output_index: 0,
           item_id: "m",
           content_index: 1,
-          part: block(example.interleaved),
+          part: outputText(example.interleaved),
         };
       }
       if (delta) {
@@ -11316,7 +10939,7 @@ it.each(
           content_index: example.revisionIndex ?? 0,
           ...(revision === "output_text"
             ? { type: "response.output_text.done", text }
-            : { type: "response.content_part.done", part: block(text) }),
+            : { type: "response.content_part.done", part: outputText(text) }),
         };
       }
       if (example.competing) {
@@ -11339,7 +10962,7 @@ it.each(
           output_index: 0,
           item_id: "m",
           content_index: (prefix ? 2 : 1) + i,
-          part: example.refusal ? { type: "refusal", refusal: sibling } : block(sibling),
+          part: example.refusal ? { type: "refusal", refusal: sibling } : outputText(sibling),
         };
       }
       clock.mockReturnValue(start + 100);
@@ -11362,19 +10985,8 @@ it.each(
         },
       };
     }
-    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-    const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-      requestObservation: providerRequestObservation.get(options),
-      projectSnapshotText: providerSnapshotText.get(options),
-    });
-    source.push({ type: "done", reason: "stop", message }, terminalAt);
-    source.end(message);
-    const seen = [];
-    for await (const event of stream) {
-      if (event.type === "text_delta") {
-        seen.push(event.delta);
-      }
-    }
+    await finishResponses(wire(), response);
+    const seen = await collectText(stream, "text_delta");
     const terminalReplay =
       boundary === "response" && (!delta || (typeof raw === "string" && raw.startsWith(delta)));
     expect(seen.join("")).toBe(example.delivered ?? (terminalReplay ? visible : delta));
@@ -11614,12 +11226,7 @@ it.each(replaySchedules)(
   async ({ schedule, prefix, boundary, replay }) => {
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
-    const model = makeProviderModelFixture({
-      provider: "synthetic",
-      baseUrl: "https://example.test/v1",
-      id: "test",
-      api: "openai-responses",
-    });
+    const model = responsesModel();
     const source = createAssistantMessageEventStream();
     let options: Parameters<StreamFn>[2];
     const produce: StreamFn = (_model, _context, request) => {
@@ -11714,7 +11321,7 @@ it.each(replaySchedules)(
       type: "message",
       role: "assistant",
       id,
-      content: value ? [{ type: "output_text", text: value, annotations: [] }] : [],
+      content: value ? [outputText(value)] : [],
     });
     const prior = item("prior", "DRAFTy");
     const index = replay ? 1 : 0;
@@ -11776,13 +11383,12 @@ it.each(replaySchedules)(
         response: { id: "resp", status: "completed", output: replay ? [prior, final] : [final] },
       };
     }
-    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-    const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
+    await finishResponses(wire(), {
+      source,
+      model,
       requestObservation: providerRequestObservation.get(options),
       projectSnapshotText: providerSnapshotText.get(options),
     });
-    source.push({ type: "done", reason: "stop", message }, terminalAt);
-    source.end(message);
     while (await readThroughDelta()) {}
     if (live) {
       expect(seen.join("")).toEqual(live.expected);
@@ -11794,11 +11400,7 @@ it.each(replaySchedules)(
         { type: "text", text: live.expected },
       ]);
       expect(await exportedTiming()).toEqual(
-        deletedFirst
-          ? { first: 70, generation: 30, bound: undefined }
-          : live.exact
-            ? { first: 60, generation: 40, bound: undefined }
-            : { first: undefined, generation: undefined, bound: 70 },
+        deletedFirst ? liveTiming(70, 30) : live.exact ? liveTiming(60, 40) : boundedTiming(70),
       );
       return;
     }
@@ -11820,30 +11422,22 @@ it.each(replaySchedules)(
     if (context) {
       expect(timing).toEqual(
         leading || prefix === "context standalone" || prefix === "context sticky"
-          ? { bound: undefined, first: 60, generation: 40 }
+          ? liveTiming(60, 40)
           : prefix === "context lookbehind"
-            ? { bound: undefined, first: 70, generation: 30 }
-            : { bound: 70, first: undefined, generation: undefined },
+            ? liveTiming(70, 30)
+            : boundedTiming(70),
       );
       return;
     }
     if (hiddenLive) {
-      expect(timing).toEqual({ bound: undefined, first: 70, generation: 30 });
+      expect(timing).toEqual(liveTiming(70, 30));
       return;
     }
     if (combined !== undefined) {
-      expect(timing).toEqual({
-        bound: combined ? 60 : undefined,
-        first: undefined,
-        generation: undefined,
-      });
+      expect(timing).toEqual(boundedTiming(combined ? 60 : undefined));
       return;
     }
-    expect(timing).toEqual(
-      prefix === "retained"
-        ? { bound: 50, first: undefined, generation: undefined }
-        : { bound: undefined, first: 60, generation: 40 },
-    );
+    expect(timing).toEqual(prefix === "retained" ? boundedTiming(50) : liveTiming(60, 40));
   },
 );
 
@@ -11890,19 +11484,14 @@ it.each(matrix)(
     const text = kind === "text";
     const partDone = seed !== "output_item.added";
     const itemDone = boundary === "output_item.done";
-    const model = makeProviderModelFixture({
-      provider: "synthetic",
-      baseUrl: "https://example.test/v1",
-      id: "test",
-      api: "openai-responses",
-    });
+    const model = responsesModel();
     const item = (id: string, value: string) =>
       text
         ? {
             type: "message",
             role: "assistant",
             id,
-            content: value ? [{ type: "output_text", text: value, annotations: [] }] : [],
+            content: value ? [outputText(value)] : [],
           }
         : { type: "reasoning", id, summary: value ? [{ type: "summary_text", text: value }] : [] };
     const final = citation
@@ -11925,7 +11514,7 @@ it.each(matrix)(
             id: finalId,
             content: refusal
               ? [{ type: "refusal", refusal: raw }]
-              : parts?.map((value) => ({ type: "output_text", text: value, annotations: [] })),
+              : parts?.map((value) => outputText(value)),
           }
         : item(finalId, raw);
     async function* wire() {
@@ -11967,11 +11556,7 @@ it.each(matrix)(
         item: initialParts
           ? {
               ...item("m", ""),
-              content: initialParts.map((value) => ({
-                type: "output_text",
-                text: value,
-                annotations: [],
-              })),
+              content: initialParts.map((value) => outputText(value)),
             }
           : item("m", partDone ? "" : initial),
       };
@@ -12004,7 +11589,7 @@ it.each(matrix)(
           item_id: "m",
           output_index: 0,
           content_index: 1,
-          part: { type: "output_text", text: "answer", annotations: [] },
+          part: outputText("answer"),
         };
       }
       if (preview) {
