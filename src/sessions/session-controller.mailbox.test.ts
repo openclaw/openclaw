@@ -154,25 +154,30 @@ function revocableAuthority(message: string, beforeThrow?: () => void) {
 }
 
 describe("controller mailbox scheduling", () => {
-  it("announces an identified input waiting for a direct mailbox claim", async () => {
-    const first = await claimSessionControllerTask(reserveSource(), () => {});
-    const input = reserveSource();
-    const run = source("waiting for the current turn");
-    const id = "35a52649-a3b3-4774-ae31-3ae323b57dcd";
-    input.inputEchoId = id;
-    bindSessionControllerSource(input, run);
-    const queued = vi.fn();
-    using _ = { [Symbol.dispose]: onSessionLifecycleEvent(queued) };
-    const next = claimSessionControllerInput(run);
-    expect.soft(input.phase).toBe("waiting");
-    expect
-      .soft(queued)
-      .toHaveBeenCalledWith(
-        expect.objectContaining({ sessionKey: key, reason: "agent.input.queued", inputIds: [id] }),
-      );
-    await releaseClaim(first);
-    await releaseClaim(await next);
-  });
+  it.each([true, false])(
+    "announces a waiting direct mailbox claim (tagged: %s)",
+    async (tagged) => {
+      const first = await claimSessionControllerTask(reserveSource(), () => {});
+      const input = reserveSource();
+      const run = source("waiting for the current turn");
+      const id = "35a52649-a3b3-4774-ae31-3ae323b57dcd";
+      input.custody.rpcAccepted = true;
+      input.inputEchoId = tagged ? id : undefined;
+      bindSessionControllerSource(input, run);
+      const notices: unknown[] = [];
+      const stop = onSessionLifecycleEvent((event) => {
+        if (event.reason === "agent.input.queued") {
+          notices.push([event.sessionKey, event.inputIds]);
+        }
+      });
+      using _ = { [Symbol.dispose]: stop };
+      const next = claimSessionControllerInput(run);
+      expect.soft(input.phase).toBe("waiting");
+      expect.soft(notices).toEqual([[key, tagged ? [id] : undefined]]);
+      await releaseClaim(first);
+      await releaseClaim(await next);
+    },
+  );
 
   it("publishes runnable turns through settlement, not unbound injections", async () => {
     const run = source("steer");

@@ -244,7 +244,7 @@ export function claimSessionControllerInput(
   logSessionControllerSourceClaim(input, "waiting");
   publishSessionControllerTurn(input);
   input.mailbox.wake();
-  if (input.inputEchoId && !input.custody.enqueued) {
+  if (input.custody.rpcAccepted && !input.custody.enqueued) {
     notifySessionControllerInputQueued(input);
   }
   return pending.promise;

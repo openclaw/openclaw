@@ -96,6 +96,7 @@ it.each([
   "replacement",
   "missing row",
   "missing projection",
+  "store alias",
   "other Gateway",
   "other store",
   "other session",
@@ -114,6 +115,12 @@ it.each([
           storePath,
           store: change === "missing row" ? {} : { [sessionKey]: entry },
         });
+  const alias = "/synthetic/alias.sqlite";
+  if (rows && change === "store alias") {
+    vi.spyOn(rows, "physicalPaths").mockImplementation((path) => [
+      path === alias ? storePath : path,
+    ]);
+  }
   params.getSessionRowProjection = () => rows;
   params.sessionEventSubscribers.subscribe("viewer");
   const subscriptions = startGatewayEventSubscriptions(params);
@@ -126,7 +133,12 @@ it.each([
         sessionKey,
         agentId: "main",
         sessionId,
-        storePath: foreign && change === "other store" ? "/synthetic/other.sqlite" : storePath,
+        storePath:
+          foreign && change === "other store"
+            ? "/synthetic/other.sqlite"
+            : change === "store alias"
+              ? alias
+              : storePath,
       },
     );
     bindGatewayContextResolver(
@@ -157,12 +169,13 @@ it.each([
   }
   const notices = vi.mocked(params.broadcastToConnIds).mock.calls.map(([, payload]) => payload);
   expect(notices[0]).not.toHaveProperty("inputOwner");
-  if (change === "missing projection") {
-    expect(notices).toMatchObject([{ reason: "agent.input.queued", inputIdsIncomplete: true }]);
-    expect(notices[0]).not.toHaveProperty("inputIds");
-  } else {
-    expect(notices).toMatchObject([{ reason: "agent.input.queued", inputIds: [current] }]);
+  if (change === "missing projection" || change === "missing row") {
+    expect(notices[0]).toMatchObject({ reason: "agent.input.queued", inputIdsIncomplete: true });
+    expect(notices.shift()).not.toHaveProperty("inputIds");
   }
+  expect(notices).toMatchObject(
+    rows ? [{ reason: "agent.input.queued", inputIds: [current] }] : [],
+  );
 });
 
 it("coalesces background process changes without invalidating session rows and stops on disposal", async () => {

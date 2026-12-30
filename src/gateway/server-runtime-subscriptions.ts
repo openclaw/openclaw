@@ -781,21 +781,25 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
         return;
       }
       const captured = incognito ? incognito.record : query && projection?.capture(query);
-      if (
-        owner &&
-        captured &&
-        (owner.storePath !== captured.storeTarget.storePath ||
-          owner.sessionId !== captured.entry?.sessionId)
-      ) {
-        return;
+      if (owner && captured) {
+        const path = captured.storeTarget.storePath;
+        const sameStore =
+          owner.storePath === path ||
+          (owner.storePath &&
+            projection &&
+            projection
+              .physicalPaths(owner.storePath, agentId)
+              .some((candidate) => projection.physicalPaths(path, agentId).includes(candidate)));
+        if (!sameStore || owner.sessionId !== captured.entry?.sessionId) {
+          return;
+        }
       }
       if (!captured) {
-        delivery = { ...event, inputIds: undefined };
-      }
-      if (!incognito) {
+        delivery = { ...event, inputIds: undefined, inputIdsIncomplete: true };
+      } else if (!incognito) {
         isDeliveryCurrent = () =>
           projection === params.getSessionRowProjection?.() &&
-          (!query || projection?.capture(query)?.generation === captured?.generation);
+          (!query || projection?.capture(query)?.generation === captured.generation);
       }
     }
     const dispatch = runWithoutSessionActorStorage(() =>

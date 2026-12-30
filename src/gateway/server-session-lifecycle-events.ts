@@ -92,6 +92,10 @@ export function createLifecycleEventBroadcastHandler(params: {
           : broadcastOptions,
       );
     };
+    if (emittedEvent.reason === "agent.input.queued" && emittedEvent.inputIdsIncomplete) {
+      broadcastInvalidation(true);
+      return;
+    }
     if (
       emittedEvent.reason === "delete" ||
       emittedEvent.reason === "run-settled" ||
