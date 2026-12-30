@@ -7,7 +7,9 @@ import type { Model } from "../../llm/types.js";
 import { normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import { fingerprintResolvedProviderAuth } from "../execution-auth-binding.js";
 import { supportsModelTools } from "../model-tool-support.js";
+import type { ServedAccount } from "../prompt-cache-keep-warm-candidates.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
@@ -208,12 +210,28 @@ export type SessionForkRequest = {
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
-  onlyAccount?: { authProfileId?: string };
+  onlyAccount?: ServedAccount;
   /** Appended to the refusal a fork model reads when it calls a tool outside its allowlist. */
   toolRefusalNote?: string;
   /** Allowed tools the fork may run but the parent request need not list for replay. */
   optionalTools?: readonly string[];
 };
+
+export function readAttemptAccount(attempt: {
+  runtimePlan?: { auth: { forwardedAuthProfileId?: string } };
+  resolvedApiKey?: string;
+}): ServedAccount {
+  const authProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
+  if (authProfileId) {
+    return { authProfileId };
+  }
+  const keyHash = fingerprintResolvedProviderAuth({
+    apiKey: attempt.resolvedApiKey,
+    mode: "api-key",
+    source: "attempt",
+  });
+  return keyHash ? { keyHash } : {};
+}
 
 /** Invalidate saved instructions and wire replay together before the fork builds its tools. */
 export function selectCompatibleSessionFork(

@@ -42,7 +42,7 @@ import {
 } from "../../tool-usage-recorder.js";
 import { log } from "../logger.js";
 import { remapSkillReferencePaths } from "../sandbox-skills.js";
-import { selectCompatibleSessionFork } from "../session-fork-request.js";
+import { readAttemptAccount, selectCompatibleSessionFork } from "../session-fork-request.js";
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
 import { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
 import { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
@@ -131,9 +131,11 @@ async function runEmbeddedAttemptOwned(
   let params = input;
   if (input.sessionForkRequest) {
     const { onlyAccount } = input.sessionForkRequest;
+    const account = readAttemptAccount(input);
     if (
       onlyAccount &&
-      onlyAccount.authProfileId !== input.runtimePlan?.auth.forwardedAuthProfileId
+      (onlyAccount.authProfileId !== account.authProfileId ||
+        onlyAccount.keyHash !== account.keyHash)
     ) {
       throw new Error("The account that served this session is no longer the one in use.");
     }

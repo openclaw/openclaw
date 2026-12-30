@@ -19,7 +19,9 @@ import {
   isEngineCompactionDeclined,
   claimSwitchSummary,
   endHeldSummaryWait,
+  keepCompactionCancel,
   skipsHeldSummary,
+  takeCompactionCancel,
 } from "../../context-pressure.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
@@ -405,7 +407,10 @@ export function createRequestBoundaryCompaction(params: {
       const checkpoint = params.beforeBoundaryCompaction;
       if (checkpoint && !memoryCheckpointed) {
         memoryCheckpointed = true;
-        const fits = route !== undefined || outgoing.estimatedPromptTokens <= contextTokens;
+        const fits =
+          route !== undefined ||
+          promptTokens + (requiredReplyTokens(window, transport) ?? 0) <=
+            Math.min(contextTokens, window);
         await runCompactionMemoryCheckpoint({
           checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint(route, fits)),
           assertActive,
@@ -459,7 +464,7 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     };
     let heldSummaryTried = false;
-    let vetoed = false;
+    let vetoed = takeCompactionCancel(params.runId);
     const applyHeldSummary = async (
       active: boolean,
       transport?: CompactionTransportBudget,
@@ -628,6 +633,11 @@ export function createRequestBoundaryCompaction(params: {
       model.contextWindow ?? params.contextTokenBudget,
       contextWindow ?? Number.POSITIVE_INFINITY,
     );
+    // Provider usage covers the fixed input, including hosted tools. Only an
+    // estimate from local messages still needs their declaration added here.
+    const unmeasuredInput =
+      outgoing.pressureSource === "provider_context_usage" ? 0 : additionalInputTokens;
+    const promptTokens = outgoing.estimatedPromptTokens + unmeasuredInput;
     // A hook can replace the cap before transmission. Do not reject a possible
     // retry or assume a proxy will clamp the resulting, unverified request.
     const summaryOutputMutable = getGlobalHookRunner()?.hasHooks("before_model_request");
@@ -661,7 +671,7 @@ export function createRequestBoundaryCompaction(params: {
           await takePreparedSummary(
             {
               candidate: { agentId, sessionKey, storePath: summaryOwner.storePath },
-              route: switched.previous,
+              route: { provider: switched.previous.provider, model: switched.previous.model },
               signal: requestOptions.signal ?? new AbortController().signal,
               timeoutMs: params.timeoutMs,
               onProgress: () => {
@@ -672,7 +682,7 @@ export function createRequestBoundaryCompaction(params: {
             },
             {
               authProfileId: switched.previous.authProfileId,
-              previous: true,
+              previous: switched.previous,
               openForUsage: async () => manager,
             },
           );
@@ -688,17 +698,15 @@ export function createRequestBoundaryCompaction(params: {
     // history would pay for all of it again, so the request is rebuilt as a bounded view. A summary
     // that is still valid stays held for a later compaction.
     if (endHeldSummaryWait(params.runId)) {
+      if (vetoed) {
+        keepCompactionCancel(params.runId);
+      }
       log.info(
         `Rebuilding a cold return without its idle summary for ${redactIdentifier(sessionKey)}`,
       );
       params.onCompacted();
       throw new RequestBoundaryCompactedSignal();
     }
-    // Provider usage covers the fixed input, including hosted tools. Only an
-    // estimate from local messages still needs their declaration added here.
-    const unmeasuredInput =
-      outgoing.pressureSource === "provider_context_usage" ? 0 : additionalInputTokens;
-    const promptTokens = outgoing.estimatedPromptTokens + unmeasuredInput;
     const overWindow = promptTokens > window;
     const afterToolResult =
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===

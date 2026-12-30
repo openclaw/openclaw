@@ -112,6 +112,7 @@ import {
   type PromptCacheKeepWarmCandidate as Candidate,
   type PromptCacheIdleCompaction,
   type BackgroundSummary,
+  type ServedAccount,
   type ServedRoute,
 } from "./prompt-cache-keep-warm-candidates.js";
 import type { CompactionResult } from "./runtime/index.js";
@@ -185,14 +186,8 @@ type CompactingRequest = {
   authProfileId: string | undefined;
   /** Receives the usage of each reply to a summary request that this compaction started. */
   onUsage: (usage: HistoryUsage) => void;
-  previous?: true;
+  previous?: ServedRoute;
 };
-
-const readPreviousRoute = (compacting: CompactingRequest | undefined): ServedRoute | undefined =>
-  compacting?.previous && {
-    ...compacting.route,
-    ...(compacting.authProfileId ? { authProfileId: compacting.authProfileId } : {}),
-  };
 
 const sameRoute = (left: Route, right: Route) =>
   left.provider === right.provider && left.model === right.model;
@@ -897,7 +892,7 @@ async function summarizeIdleSession(params: {
   /** The session's transcript binding, under which the summary request rebuilds its view. */
   target: SessionTranscriptTargetBinding;
   model: { provider: string; model: string; authProfileId?: string };
-  onlyModelAccount?: boolean;
+  onlyAccount?: ServedAccount;
   requester: SessionForkRequester;
   workspaceDir: string;
   compaction: NonNullable<Series["compaction"]>;
@@ -1009,7 +1004,7 @@ async function summarizeIdleSession(params: {
           requester: params.requester,
           timeoutMs: compactionDeadlineAt(resolveCompactionTimeoutMs(cfg)) - Date.now(),
           cachedReply: true,
-          onlyModelAccount: params.onlyModelAccount,
+          onlyAccount: params.onlyAccount,
           sourceTarget: params.target,
           abortSignal: AbortSignal.any([requestSignal, stall.signal]),
           assertCallerCurrent: guard.assertCallerCurrent,
@@ -1644,7 +1639,7 @@ async function writeEarlySummary(
     return false;
   }
   const observed: Parameters<typeof readPlan>[5] = {};
-  const previous = readPreviousRoute(compacting);
+  const previous = compacting?.previous;
   const plan = await readPlan(
     cfg,
     candidate,
@@ -1690,7 +1685,7 @@ async function writeEarlySummary(
     source,
     target,
     model,
-    onlyModelAccount: previous !== undefined,
+    onlyAccount: previous,
     requester,
     workspaceDir,
     compaction: compaction!,
@@ -1812,7 +1807,7 @@ export async function startEarlySummary(
   }
   const compactionCount = session.entry.compactionCount ?? 0;
   const model =
-    readPreviousRoute(compacting) ??
+    compacting?.previous ??
     resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry: session.entry }).model;
   if (
     !model ||
