@@ -6,7 +6,8 @@ const { existsSyncMock } = vi.hoisted(() => ({
   existsSyncMock: vi.fn(),
 }));
 
-vi.mock("node:fs", () => ({
+vi.mock("node:fs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs")>()),
   existsSync: existsSyncMock,
 }));
 
