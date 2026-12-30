@@ -244,6 +244,7 @@ export async function add(
         mutation.options.declaredAlert = prepareDeclaredFailureAlert(state, previousJob, nextJob);
       },
       validateJob: opts?.validateJob,
+      checkDeclarationMatch: opts?.checkDeclarationMatch,
       onPlanRejected: opts?.onPlanRejected,
       async commit(plan, mutationSnapshot) {
         if (!plan.job) {

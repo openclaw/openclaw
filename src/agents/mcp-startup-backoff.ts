@@ -16,6 +16,7 @@ import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { McpOAuthDiagnosticError } from "./mcp-oauth-identity.js";
 import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 
+type LaunchHint = (error: unknown, diagnostic: string) => string | undefined;
 type RateLimitKeys = { catalog: string; initialize: string };
 type AuthorizationFailure = "required" | "scopeRefused";
 
@@ -26,6 +27,7 @@ type StartupState = {
   message: string;
   promptMessage?: string;
   scopeLimitError?: McpOAuthScopeLimitError;
+  launchHint?: string;
   pending?: Promise<void>;
   authorization?: AuthorizationObservation & { error: Error; kind: AuthorizationFailure };
 };
@@ -81,6 +83,7 @@ export class McpStartupBackoffError extends Error {
   readonly promptMessage?: string;
   readonly scopeLimitError?: McpOAuthScopeLimitError;
   readonly scopeRefusalIsCurrent?: () => boolean;
+  readonly launchHint?: string;
 
   constructor(
     state: StartupState,
@@ -105,7 +108,12 @@ export class McpStartupBackoffError extends Error {
     );
     this.retryAfterMs = retryAfterMs;
     this.authorizationRequired = authorizationRequired;
-    this.promptMessage = state.promptMessage;
+    this.launchHint = state.launchHint;
+    this.promptMessage =
+      state.promptMessage ??
+      (state.launchHint
+        ? `You can retry after ${retryHint} or reload MCP after repairs. ${state.launchHint}`
+        : undefined);
     this.scopeLimitError = state.scopeLimitError;
     this.scopeRefusalIsCurrent =
       state.authorization?.kind === "scopeRefused" ? state.authorization.isCurrent : undefined;
@@ -160,6 +168,7 @@ async function connectWithMcpStartupBackoff(
   recoveryRetryMs: number,
   authorizationKey: string,
   rateLimitKeys: RateLimitKeys,
+  launchHint?: LaunchHint,
 ): Promise<void> {
   const { redactMcpDiagnosticError } = await (errorModule ??= import("./mcp-error.js"));
   while (startups.get(key)?.pending) {
@@ -244,6 +253,17 @@ async function connectWithMcpStartupBackoff(
     state.message = redactMcpDiagnosticError(error);
     const causes = collectErrorGraphCandidates(error, readErrorCauses);
     const oauthError = causes.find((candidate) => candidate instanceof McpOAuthDiagnosticError);
+    const hint =
+      launchHint &&
+      !state.authorization &&
+      !oauthError &&
+      !causes.some((candidate) => candidate instanceof McpOAuthScopeLimitError)
+        ? launchHint(error, state.message)
+        : undefined;
+    state.launchHint = hint ? redactMcpDiagnosticError(hint) : undefined;
+    if (state.launchHint) {
+      state.message = `${state.message}. ${state.launchHint}`;
+    }
     state.promptMessage =
       oauthError instanceof McpOAuthDiagnosticError ? oauthError.promptMessage : undefined;
     state.scopeLimitError = causes.find(
@@ -379,7 +399,7 @@ export function createMcpStartupBackoff(params: {
         authorizationKey,
         rateLimitKeys,
       ),
-    connect: (connect: () => Promise<void>) =>
+    connect: (connect: () => Promise<void>, launchHint?: LaunchHint) =>
       connectWithMcpStartupBackoff(
         key,
         params.signal,
@@ -387,6 +407,7 @@ export function createMcpStartupBackoff(params: {
         params.recoveryRetryMs,
         authorizationKey,
         rateLimitKeys,
+        launchHint,
       ),
     async recordCatalogFailure(error: unknown): Promise<McpStartupBackoffError | undefined> {
       const { SdkHttpError } = await import("@modelcontextprotocol/client");

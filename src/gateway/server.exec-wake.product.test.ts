@@ -16,7 +16,7 @@ import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
-type Reply = "answer" | "fail" | "hold";
+type Reply = "answer" | "fail" | "hold" | "yield";
 
 const beforeTurnStart = vi.hoisted(() => ({ run: undefined as (() => Promise<void>) | undefined }));
 vi.mock("../auto-reply/reply/session-event-target.js", async (load) => {
@@ -96,6 +96,9 @@ async function withBackgroundCommands(
     /** How often each result appears in one model request. */
     seen: (body: string | undefined) => number[];
     ask: (message: string) => Promise<string>;
+    /** Puts a message in the queue without waiting for its answer. */
+    queue: (message: string) => Promise<unknown>;
+    asked: (message: string) => boolean;
     /** Sends a message and returns once the held model has received it. */
     keepBusy: (message: string) => Promise<void>;
     stop: () => Promise<unknown>;
@@ -163,6 +166,11 @@ async function withBackgroundCommands(
         if (reply === "hold") {
           return undefined;
         }
+        if (reply === "yield") {
+          reply = "answer";
+          writeToolCall(response, "sessions_yield", {});
+          return undefined;
+        }
         const next = (body.match(/"function_call_output"/g) ?? []).length + 1;
         if (!started && next <= commandCount) {
           writeToolCall(response, "exec", {
@@ -219,6 +227,14 @@ async function withBackgroundCommands(
           wakes: () => requests.filter((body) => seen(body).some((count) => count > 0)),
           seen,
           ask,
+          queue: (message) =>
+            fixture.client.request("chat.send", {
+              sessionKey,
+              message,
+              queueMode: "followup",
+              idempotencyKey: randomUUID(),
+            }),
+          asked: (message) => requests.some((body) => body.includes(message)),
           keepBusy: async (message) => {
             reply = "hold";
             await fixture.client.request("chat.send", {
@@ -329,6 +345,24 @@ it.skipIf(process.platform === "win32")(
       await eventually(() => expect(chat.wakes().length).toBeGreaterThan(failed));
       expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
       expect(await chat.waiting()).toBe(0);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "sends a queued message once the agent has answered, even if its server keeps running",
+  { timeout: 300_000 },
+  () =>
+    withBackgroundCommands("exec-wake-server", 2, async (chat) => {
+      chat.provider("yield");
+      await chat.queue("Wait for the build.");
+      await eventually(() => expect(chat.asked("Wait for the build.")).toBe(true));
+      await chat.queue("Then write the notes.");
+      await quiet(3_000);
+      expect(chat.asked("Then write the notes.")).toBe(false);
+      chat.finish(1);
+      await eventually(() => expect(chat.asked("Then write the notes.")).toBe(true), 30_000);
+      expect(chat.seen(chat.wakes()[0])).toEqual([1, 0]);
+      expect(chat.wakes()[0]).not.toContain("Then write the notes.");
     }),
 );
 

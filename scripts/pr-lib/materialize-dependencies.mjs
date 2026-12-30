@@ -885,6 +885,7 @@ async function materializeDependencies() {
           "entities",
           "execa",
           "hosted-git-info",
+          "iconv-lite",
           "import-meta-resolve",
           "ipaddr.js",
           "jiti",
