@@ -304,6 +304,10 @@ type SettledToolCall = {
   metadata?: EmbeddedRunAttemptResult["toolMetas"][number];
 };
 
+function toolOccurrenceKey(id: string, name: string): string {
+  return JSON.stringify([id, name]);
+}
+
 function readSettledToolCalls(
   message: EmbeddedRunAttemptResult["currentAttemptAssistant"] | null | undefined,
 ): SettledToolCall[] {
@@ -448,7 +452,7 @@ export function resolveSettledToolBatchEvidence(
   const pending = createToolCallOccurrenceQueue<SettledToolCall>();
   for (const call of requestedToolCalls) {
     if (call.id && call.name) {
-      pending.add(call.id, call);
+      pending.add(toolOccurrenceKey(call.id, call.name), call);
     }
   }
   for (let i = assistantIndex + 1; pending.size > 0 && i < snapshot.length; i++) {
@@ -461,8 +465,8 @@ export function resolveSettledToolBatchEvidence(
       break;
     }
     if (message.role === "toolResult" && !isSyntheticMissingToolResult(message)) {
-      const call = pending.claim(message.toolCallId);
-      if (call && call.name === message.toolName) {
+      const call = pending.claim(toolOccurrenceKey(message.toolCallId, message.toolName));
+      if (call) {
         call.result = message;
       }
     }
@@ -470,7 +474,7 @@ export function resolveSettledToolBatchEvidence(
   pending.clear();
   for (const call of requestedToolCalls.toReversed()) {
     if (call.result) {
-      pending.add(call.result.toolCallId, call);
+      pending.add(toolOccurrenceKey(call.result.toolCallId, call.result.toolName), call);
     }
   }
   for (let i = attempt.toolMetas.length - 1; pending.size > 0 && i >= 0; i--) {
@@ -478,8 +482,8 @@ export function resolveSettledToolBatchEvidence(
     if (!metadata?.toolCallId) {
       continue;
     }
-    const call = pending.claim(metadata.toolCallId);
-    if (call && call.name === metadata.toolName) {
+    const call = pending.claim(toolOccurrenceKey(metadata.toolCallId, metadata.toolName));
+    if (call) {
       call.metadata = metadata;
     }
   }

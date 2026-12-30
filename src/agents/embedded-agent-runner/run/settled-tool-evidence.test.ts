@@ -304,6 +304,32 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps a late read from consuming a same-ID result or terminal flag (terminal=%s)",
+    (terminate) => {
+      const name = terminate ? "ask_user" : "write";
+      const read = textAssistant(undefined, {
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "shared", name: "read", arguments: {}, async: true }],
+      });
+      const current = toolAssistant(["shared", name]);
+      const late = makeTextToolResult("shared", "read", "Read", false, 2);
+      const result = makeTextToolResult("shared", name, "Done", false, 2);
+      const attempt = makeAttempt({
+        lastAssistant: current,
+        messagesSnapshot: [read, current, ...(terminate ? [result, late] : [late, result])],
+        itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+        toolMetas: [
+          { toolCallId: "shared", toolName: name, terminate },
+          { toolCallId: "shared", toolName: "read" },
+        ],
+      });
+      expect(continuation(attempt)).toEqual(
+        terminate ? null : { instruction: CONTINUATION, disableTools: true },
+      );
+    },
+  );
+
   it.each([
     ["missing", []],
     ["wrong name", [makeTextToolResult("shared", "read", "", false, 2)]],
