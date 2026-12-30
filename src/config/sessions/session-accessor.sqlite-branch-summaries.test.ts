@@ -24,20 +24,14 @@ import {
   branchSummary as branch,
   expectBranchList,
 } from "./session-accessor.sqlite-branch-fixtures.test-support.js";
-import { advanceSessionBranchScan } from "./session-accessor.sqlite-branches.js";
 import {
   readSessionBranchSnapshot,
   readSessionBranchSummariesInWorker,
 } from "./session-accessor.sqlite-branches.worker.js";
 import { recordSessionParticipant } from "./session-accessor.sqlite-participants.native.js";
-import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
-import { getSessionKysely, resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
-import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
-import { readSessionTranscriptHotWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
-import { replaceTranscriptSuffixEventsSync } from "./session-accessor.sqlite-transcript-write.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { replaceTranscriptEventsSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import type { SessionBranchSummary } from "./session-accessor.types.js";
-import type { SessionBranchSummarySnapshot } from "./session-history-read.types.js";
 import { createTranscriptEventInserter, prepareTranscriptPayload } from "./transcript-payload.js";
 
 const tempDirs = createTempDirTracker();
@@ -253,13 +247,10 @@ function branchSnapshot(
   appendSafe: boolean,
 ) {
   const database = openOpenClawAgentDatabase(scope);
-  const previous = readSessionBranchSnapshot(database, { ...scope, paged: true });
+  const previous = readSessionBranchSnapshot(database, scope);
   assert(previous.status === "ok");
   expect(previous.appendSafe).toBe(appendSafe);
-  return {
-    database,
-    read: () => readSessionBranchSnapshot(database, { ...scope, previous, paged: true }),
-  };
+  return { database, read: () => readSessionBranchSnapshot(database, { ...scope, previous }) };
 }
 
 it("extends a selected ancestor while retaining its inactive descendants and headline", async () => {
@@ -296,20 +287,6 @@ it("rescans when an append resolves an older opaque forward reference", async ()
   ]);
 });
 
-const trackHeadlineReads = (database: ReturnType<typeof openOpenClawAgentDatabase>) =>
-  trackSqliteStatementExecutions(
-    requireNativeSqliteDatabase(database.db),
-    ["headlines", "unbounded"],
-    (sqlText) =>
-      sqlText.includes('from "transcript_events"') &&
-      sqlText.includes('as "event_json"') &&
-      sqlText.includes('"seq" = ?')
-        ? "headlines"
-        : sqlText.includes('order by "seq" desc') && !sqlText.includes(" limit ")
-          ? "unbounded"
-          : null,
-  );
-
 it("reads only the newest usable appended headline while retaining cached history", async () => {
   const scope = await seedCanonicalBranchEvents([message("root", null, "original headline")]);
   const { database, read } = branchSnapshot(scope, true);
@@ -324,7 +301,16 @@ it("reads only the newest usable appended headline while retaining cached histor
     await append(scope, eventId, parentId, content, role, 1_000, phase);
     parentId = eventId;
   }
-  const tracked = trackHeadlineReads(database);
+  const tracked = trackSqliteStatementExecutions(
+    requireNativeSqliteDatabase(database.db),
+    ["headlines"],
+    (sqlText) =>
+      sqlText.includes('from "transcript_events"') &&
+      sqlText.includes('as "event_json"') &&
+      sqlText.includes('"seq" = ?')
+        ? "headlines"
+        : null,
+  );
   using _ = { [Symbol.dispose]: tracked.restore };
   expect(read()).toMatchObject({
     status: "ok",
@@ -334,125 +320,6 @@ it("reads only the newest usable appended headline while retaining cached histor
   expect(tracked.counts.headlines).toBe(3);
   expect(tracked.textBytes.headlines).toBeLessThan(1_000);
 });
-
-it.each([
-  ["finds the newest headline of a long append first", 5_000, "new headline", [0, 1]],
-  ["searches a long append without a headline in bounded parts", 5_001, undefined, [0, 5_000, 1]],
-])("%s", async (_name, blank, headline, expectedReads) => {
-  const scope = await seedCanonicalBranchEvents([message("root", null, "root headline")]);
-  const { database, read } = branchSnapshot(scope, true);
-  const listed = read();
-  assert(listed.status === "ok");
-  const id = (index: number) => (index < 0 ? "root" : `event-${index}`);
-  const events = Array.from({ length: blank }, (_unused, index) =>
-    message(id(index), id(index - 1), "hidden", { role: "assistant", phase: "commentary" }),
-  );
-  if (headline) {
-    events.push(message(id(blank), id(blank - 1), headline));
-  }
-  runSqliteImmediateTransactionSync(database.db, () => {
-    appendTranscriptEventsInTransaction(database, resolveSqliteTranscriptScope(scope), events);
-  });
-  const tracked = trackHeadlineReads(database);
-  using _ = { [Symbol.dispose]: tracked.restore };
-  let previous: SessionBranchSummarySnapshot = listed;
-  for (const [part, reads] of expectedReads.entries()) {
-    const before = tracked.counts.headlines;
-    const result = readSessionBranchSnapshot(database, { ...scope, previous, paged: true });
-    expect(tracked.counts.headlines - before).toBe(reads);
-    expect(tracked.counts.unbounded).toBe(0);
-    const last = part === expectedReads.length - 1;
-    assert(result.status === (last ? "ok" : "partial"));
-    if (!last) {
-      const next = advanceSessionBranchScan(database.path, scope.sessionKey, previous, result);
-      expect(next).toMatchObject({ maxSeq: result.maxSeq, headlineSearch: result.headlineSearch });
-      expect(
-        advanceSessionBranchScan(database.path, scope.sessionKey, listed, {
-          ...result,
-          headlineSearch: { after: listed.maxSeq ?? 0 },
-        }),
-      ).toMatchObject({ headlineSearch: result.headlineSearch });
-      previous = next;
-    } else {
-      expect(result.branches).toMatchObject([
-        { headline: headline ?? "root headline", messageCount: 5_002, active: true },
-      ]);
-    }
-  }
-});
-
-it.each(["unchanged", "extended", "rewritten", "truncated"] as const)(
-  "looks up the headlines of a first scan in bounded parts (chat %s)",
-  async (chat) => {
-    const events = [
-      message("root", null, "root headline"),
-      ...Array.from({ length: 2_500 }, (_unused, index) =>
-        message(`event-${index}`, index ? `event-${index - 1}` : "root", "hidden", {
-          role: "assistant",
-          phase: "commentary",
-        }),
-      ),
-      chat === "truncated"
-        ? message("last", "event-2499", "hidden", { role: "assistant", phase: "commentary" })
-        : message("last", "root", "last headline"),
-    ];
-    const scope = await seedCanonicalBranchEvents(events);
-    const database = openOpenClawAgentDatabase(scope);
-    const tracked = trackHeadlineReads(database);
-    using _ = { [Symbol.dispose]: tracked.restore };
-    let parts = 0;
-    const read = (previous?: SessionBranchSummarySnapshot) => {
-      parts++;
-      const before = tracked.counts.headlines;
-      const result = readSessionBranchSnapshot(database, { ...scope, previous, paged: true });
-      expect(tracked.counts.headlines - before).toBeLessThanOrEqual(1_000);
-      return result;
-    };
-    const first = read();
-    assert(first.status === "partial");
-    const advance = (
-      current: SessionBranchSummarySnapshot | undefined,
-      next: SessionBranchSummarySnapshot,
-    ) => advanceSessionBranchScan(database.path, scope.sessionKey, current, next);
-    let previous: SessionBranchSummarySnapshot =
-      chat === "truncated" ? advance(undefined, first) : first;
-    if (chat === "truncated") {
-      const stored = loadTranscriptEventsSync(scope);
-      expect(replaceTranscriptSuffixEventsSync(scope, stored, stored.slice(0, -1))).toBe(true);
-    } else if (chat === "extended") {
-      await append(scope, "next", "last", "hidden", "assistant", 1_000, "commentary");
-    } else if (chat === "rewritten") {
-      replaceTranscriptEventsSync(scope, [
-        { type: "session", id: scope.sessionId, version: 3 },
-        ...events.slice(0, -1),
-        message("last", "root", "rewritten headline"),
-      ]);
-      const { generation } = readSessionTranscriptHotWatermark(database, scope.sessionId);
-      previous = { ...first, generation };
-    }
-    let result = read(previous);
-    for (let tries = 0; result.status === "partial" && tries < 8; tries++) {
-      previous = advance(previous, result);
-      result = read(previous);
-    }
-    expect(result.status).toBe("ok");
-    expect(parts).toBeLessThanOrEqual(chat === "truncated" ? 5 : 3);
-    expect(result).toEqual(readSessionBranchSnapshot(database, scope));
-    expect(result).toMatchObject({
-      appendSafe: true,
-      branches:
-        chat === "truncated"
-          ? [{ headline: "root headline", active: true }]
-          : [
-              {
-                headline: chat === "rewritten" ? "rewritten headline" : "last headline",
-                active: true,
-              },
-              { headline: "root headline" },
-            ],
-    });
-  },
-);
 
 it("rescans an unindexed legacy prefix after an append reuses one of its IDs", async () => {
   const scope = await seedStoredBranchEvents([message("legacy", null, "legacy headline")]);

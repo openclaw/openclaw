@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
@@ -11,7 +10,6 @@ import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoin
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import {
   readSqliteDatabaseScopedWriteTokenForPath,
-  readSqliteDatabaseWriteTokenForPath,
   sqliteSessionIdWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
@@ -43,10 +41,9 @@ import {
   expectBranchList,
 } from "./session-accessor.sqlite-branch-fixtures.test-support.js";
 import {
-  advanceSessionBranchScan,
-  cacheSessionBranchSummaries,
   invalidateSessionBranchCache,
   readCachedSessionBranchSummaries,
+  readSessionBranchScan,
   type SessionBranchSummaryReadRequest,
 } from "./session-accessor.sqlite-branches.js";
 import { readSessionBranchSummariesInWorker } from "./session-accessor.sqlite-branches.worker.js";
@@ -55,8 +52,6 @@ import {
   sessionKey,
   useSessionMessageCutFixtures,
 } from "./session-accessor.sqlite-message-cut.test-support.js";
-import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
-import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { rewriteTranscriptEventRowsExact } from "./session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
@@ -67,7 +62,6 @@ import {
   historicalId,
   maintenanceConfig,
 } from "./session-cold-storage.test-support.js";
-import type { SessionBranchSummarySnapshot } from "./session-history-read.types.js";
 import * as transcriptIndex from "./session-transcript-index.js";
 import type { TranscriptProjectionRebuildOperations } from "./session-transcript-projection-publication.worker.js";
 import {
@@ -89,7 +83,7 @@ const { tempDirs, createSession, createSiblingSession } = useSessionMessageCutFi
 afterEach(() => vi.restoreAllMocks());
 
 function expectActiveBranch(
-  result: BranchResult,
+  result: Awaited<ReturnType<typeof listSessionBranches>>,
   leafEntryId: string,
   headline: string,
   messageCount?: number,
@@ -101,11 +95,7 @@ function expectActiveBranch(
   });
 }
 
-type BranchResult =
-  | Awaited<ReturnType<typeof listSessionBranches>>
-  | ReturnType<typeof readSessionBranchSummariesInWorker>;
-
-function requireBranches(result: BranchResult) {
+function requireBranches(result: Awaited<ReturnType<typeof listSessionBranches>>) {
   assert(result.status === "ok", "expected branch list result");
   return result.branches;
 }
@@ -128,6 +118,89 @@ async function seedWideBranchSession(
 }
 
 describe("SQLite session branches", () => {
+  it.each(["unchanged", "extended", "rewritten", "copied"] as const)(
+    "finishes a long branch list from where a timed-out request stopped (chat %s)",
+    async (chat) => {
+      const { scope } = await createSession();
+      const events = (text: string, fork: number) => [
+        { type: "session", id: scope.sessionId, version: 3 },
+        ...Array.from({ length: 11_000 }, (_, index) =>
+          branchMessage(
+            `event-${index}`,
+            index === 0 ? null : `event-${index === 5_500 ? fork : index - 1}`,
+            `${text} ${index}`,
+          ),
+        ),
+      ];
+      await replaceTranscriptEvents(scope, events("text", 4_000));
+      const databasePath = openOpenClawAgentDatabase(scope).path;
+      const { pool } = sessionStoreLane;
+      const runDatabaseRead = pool.runDatabaseRead.bind(pool);
+      const controller = new AbortController();
+      const kept: Array<number | null | undefined> = [];
+      const dispatches = vi.spyOn(pool, "runDatabaseRead");
+      dispatches.mockImplementation((prepare, options) =>
+        runDatabaseRead(() => {
+          const input = prepare();
+          if (input.kind === "branch-summaries") {
+            kept.push(input.request.scan?.maxSeq);
+            if (kept.length === 3) {
+              setImmediate(() => controller.abort());
+            }
+          }
+          return input;
+        }, options),
+      );
+      await expect(listSessionBranches({ ...scope, signal: controller.signal })).resolves.toEqual({
+        status: "failed",
+      });
+      expect(kept).toEqual([undefined, 4_999, 9_999]);
+
+      if (chat === "extended") {
+        await appendTranscriptMessage(scope, {
+          eventId: "event-new",
+          parentId: "event-10999",
+          message: { role: "user", content: "text new" },
+        });
+      } else if (chat === "rewritten") {
+        await replaceTranscriptEvents(scope, events("other", 3_000));
+      } else if (chat === "copied") {
+        await closeOpenClawAgentDatabaseByPathAsync(databasePath, agentId);
+        fs.copyFileSync(databasePath, `${databasePath}.copy`);
+        fs.renameSync(`${databasePath}.copy`, databasePath);
+      }
+      const { signal } = new AbortController();
+      const listed = requireBranches(await listSessionBranches({ ...scope, signal }));
+      expect(listed).toMatchObject(
+        {
+          unchanged: [summary("event-10999", "text 10999", 9_501, true)],
+          copied: [summary("event-10999", "text 10999", 9_501, true)],
+          extended: [summary("event-new", "text new", 9_502, true)],
+          rewritten: [summary("event-10999", "other 10999", 8_501, true)],
+        }[chat].concat(
+          summary("event-5499", `${chat === "rewritten" ? "other" : "text"} 5499`, 5_500),
+        ),
+      );
+      expect(kept.slice(3)).toEqual(
+        chat === "unchanged" || chat === "extended" ? [9_999] : [9_999, 4_999, 9_999],
+      );
+      expect(readSessionBranchScan(databasePath, scope.sessionKey)).toBeUndefined();
+
+      await appendTranscriptMessage(scope, {
+        eventId: "event-side",
+        parentId: "event-9",
+        message: { role: "user", content: "side text" },
+      });
+      kept.length = 0;
+      expect(requireBranches(await listSessionBranches({ ...scope, signal }))).toMatchObject([
+        summary("event-side", "side text", 11, true),
+        ...listed.map((branch) => ({ ...branch, active: false })),
+      ]);
+      expect(kept).toEqual([undefined, 4_999, 9_999]);
+    },
+    30_000,
+  );
+
   it.each([false, true])(
     "keeps unrelated branches cached throughout projection rebuilds (worker=%s)",
     async (worker) => {
@@ -541,322 +614,6 @@ describe("SQLite session branches", () => {
     });
     expect(reads).toHaveBeenCalledTimes(2);
     expect(readSessionBranchSummariesInWorker(request)).toEqual(first);
-  });
-
-  it.each(["unchanged", "extended", "rewritten", "copied"] as const)(
-    "finishes a long branch list from where a timed-out request stopped (chat %s)",
-    async (chat) => {
-      const { scope } = await createSession();
-      const events = (text: string, forks: Record<number, number>) => [
-        { type: "session", id: scope.sessionId, version: 3 },
-        ...Array.from({ length: 11_000 }, (_, index) =>
-          branchMessage(
-            `event-${index}`,
-            index === 0 ? null : `event-${forks[index] ?? index - 1}`,
-            `${text} ${index}`,
-          ),
-        ),
-      ];
-      await replaceTranscriptEvents(scope, events("text", { 5_500: 4_000 }));
-      const read = transcriptWorker.runSessionBranchSummaryWorkerRequest;
-      const starts: Array<number | null | undefined> = [];
-      const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
-      reads.mockImplementation((request, requestSignal) => {
-        starts.push(request.previous?.maxSeq);
-        return read(request, requestSignal);
-      });
-      const controller = new AbortController();
-      const { pool } = sessionStoreLane;
-      const runDatabaseRead = pool.runDatabaseRead.bind(pool);
-      const dispatches = vi.spyOn(pool, "runDatabaseRead");
-      dispatches.mockImplementation((prepare, options) =>
-        runDatabaseRead(() => {
-          const input = prepare();
-          if (input.kind === "branch-summaries") {
-            setImmediate(() => controller.abort());
-          }
-          return input;
-        }, options),
-      );
-      await expect(listSessionBranches({ ...scope, signal: controller.signal })).resolves.toEqual({
-        status: "failed",
-      });
-      dispatches.mockRestore();
-      const databasePath = openOpenClawAgentDatabase(scope).path;
-      const stoppedAt = await vi.waitFor(() => {
-        const scanned = readCachedSessionBranchSummaries(databasePath, scope.sessionKey)?.maxSeq;
-        assert(scanned);
-        return scanned;
-      });
-      expect(starts).toHaveLength(1);
-      if (chat === "extended") {
-        await appendTranscriptMessage(scope, {
-          eventId: "event-new",
-          parentId: "event-10999",
-          message: { role: "user", content: "text new" },
-        });
-      } else if (chat === "rewritten") {
-        await replaceTranscriptEvents(scope, events("other", { 100: 50, 5_500: 4_000 }));
-      } else if (chat === "copied") {
-        await closeOpenClawAgentDatabaseByPathAsync(databasePath, agentId);
-        fs.copyFileSync(databasePath, `${databasePath}.copy`);
-        fs.renameSync(`${databasePath}.copy`, databasePath);
-      }
-      starts.length = 0;
-      const retry = new AbortController();
-      const active = {
-        unchanged: summary("event-10999", "text 10999", 9_501, true),
-        copied: summary("event-10999", "text 10999", 9_501, true),
-        extended: summary("event-new", "text new", 9_502, true),
-        rewritten: summary("event-10999", "other 10999", 9_452, true),
-      }[chat];
-      const listed = requireBranches(await listSessionBranches({ ...scope, signal: retry.signal }));
-      expect(listed).toMatchObject([
-        { ...active },
-        ...(chat === "rewritten"
-          ? [summary("event-5499", "other 5499", 5_451), summary("event-99", "other 99", 100)]
-          : [summary("event-5499", "text 5499", 5_500)]),
-      ]);
-      expect(starts[0]).toBe(stoppedAt);
-      reads.mockRestore();
-    },
-  );
-
-  it("finishes a wide branch list from where a request stopped in the last step", async () => {
-    const { env, scope } = await createSession();
-    const other = await createSiblingSession({
-      env,
-      sessionId: "other",
-      sessionKey: "agent:main:other",
-      headline: "short chat",
-    });
-    await seedWideBranchSession(scope, 1_024);
-    const controller = new AbortController();
-    const { pool } = sessionStoreLane;
-    const runDatabaseRead = pool.runDatabaseRead.bind(pool);
-    const dispatches = vi.spyOn(pool, "runDatabaseRead");
-    dispatches.mockImplementation((prepare, options) =>
-      runDatabaseRead(() => {
-        setImmediate(() => controller.abort());
-        return prepare();
-      }, options),
-    );
-    await expect(listSessionBranches({ ...scope, signal: controller.signal })).resolves.toEqual({
-      status: "failed",
-    });
-    dispatches.mockRestore();
-    const { signal } = new AbortController();
-    expect(requireBranches(await listSessionBranches({ ...other, signal }))).toHaveLength(1);
-    const databasePath = openOpenClawAgentDatabase(scope).path;
-    await vi.waitFor(() =>
-      assert(readCachedSessionBranchSummaries(databasePath, scope.sessionKey)?.scan),
-    );
-    const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
-    const listed = requireBranches(await listSessionBranches({ ...scope, signal }));
-    expect(listed).toEqual(requireBranches(await listSessionBranches(scope)));
-    expect(listed).toHaveLength(4_801);
-    expect(listed.every(({ headline }) => headline)).toBe(true);
-    expect(reads).toHaveBeenCalledTimes(6);
-  }, 30_000);
-
-  it("keeps a finished list that is too large for the cache when its request has ended", async () => {
-    const { scope } = await createSession();
-    await seedWideBranchSession(scope, 1_024);
-    const controller = new AbortController();
-    const { pool } = sessionStoreLane;
-    const runDatabaseRead = pool.runDatabaseRead.bind(pool);
-    const dispatches = vi.spyOn(pool, "runDatabaseRead");
-    const read = transcriptWorker.runSessionBranchSummaryWorkerRequest;
-    const starts: Array<number | null | undefined> = [];
-    const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
-    reads.mockImplementation((request, requestSignal) => {
-      const { previous } = request;
-      starts.push(previous?.maxSeq);
-      if (previous?.scan && !previous.headlineRows?.length) {
-        dispatches.mockImplementationOnce((prepare, options) =>
-          runDatabaseRead(() => {
-            setImmediate(() => controller.abort());
-            return prepare();
-          }, options),
-        );
-      }
-      return read(request, requestSignal);
-    });
-    await expect(listSessionBranches({ ...scope, signal: controller.signal })).resolves.toEqual({
-      status: "failed",
-    });
-    const lastSeq = 4_801;
-    const databasePath = openOpenClawAgentDatabase(scope).path;
-    await vi.waitFor(() =>
-      expect(readCachedSessionBranchSummaries(databasePath, scope.sessionKey)?.maxSeq).toBe(
-        lastSeq,
-      ),
-    );
-    const list = async () =>
-      requireBranches(await listSessionBranches({ ...scope, signal: AbortSignal.timeout(30_000) }));
-    starts.length = 0;
-    const listed = await list();
-    expect(starts).toEqual([lastSeq]);
-    expect(listed).toEqual(requireBranches(await listSessionBranches(scope)));
-
-    await appendTranscriptMessage(scope, {
-      eventId: "event-new",
-      parentId: "root",
-      message: { role: "user", content: "text new" },
-    });
-    starts.length = 0;
-    expect(await list()).toEqual([
-      expect.objectContaining(summary("event-new", "text new", 2, true)),
-      ...listed.slice(1),
-    ]);
-    expect(starts).toEqual([lastSeq]);
-    starts.length = 0;
-    expect(await list()).toHaveLength(listed.length);
-    expect(starts).toEqual([lastSeq + 1]);
-  }, 30_000);
-
-  it("drops a branch read whose request ends before the worker receives it", async () => {
-    const { scope } = await createSession();
-    const controller = new AbortController();
-    const { pool } = sessionStoreLane;
-    const runDatabaseRead = pool.runDatabaseRead.bind(pool);
-    const dispatches = vi.spyOn(pool, "runDatabaseRead");
-    dispatches.mockImplementation((prepare, options) =>
-      runDatabaseRead(() => {
-        const input = prepare();
-        if (input.kind === "branch-summaries") {
-          controller.abort();
-        }
-        return input;
-      }, options),
-    );
-    await expect(listSessionBranches({ ...scope, signal: controller.signal })).resolves.toEqual({
-      status: "failed",
-    });
-    await expect(dispatches.mock.results.at(-1)?.value).rejects.toBeInstanceOf(
-      WorkerTaskQueueAbortError,
-    );
-  });
-
-  it.each([
-    ["scan", { scan: [new Uint8Array(1)] }],
-    ["append", { scan: undefined }],
-  ])("keeps newer %s progress when a complete list is older or too large", async (_, kept) => {
-    const { scope } = await createSession();
-    const databasePath = openOpenClawAgentDatabase(scope).path;
-    const writeToken = readSqliteDatabaseWriteTokenForPath(databasePath);
-    const chat = {
-      generation: "generation",
-      source: { sessionId: scope.sessionId, databaseIdentity: "database" },
-      branches: [],
-    };
-    const progress = { ...chat, ...kept, maxSeq: 85_000 };
-    advanceSessionBranchScan(databasePath, scope.sessionKey, undefined, progress);
-    const cachedSeq = (maxSeq: number, headline = "") => {
-      const branches = [{ ...summary("leaf", headline, 1), headline }];
-      const list = { ...chat, branches, maxSeq };
-      cacheSessionBranchSummaries(databasePath, scope.sessionKey, writeToken, list);
-      return readCachedSessionBranchSummaries(databasePath, scope.sessionKey)?.maxSeq;
-    };
-    expect(cachedSeq(80_000)).toBe(85_000);
-    cacheSessionBranchSummaries(databasePath, scope.sessionKey, writeToken, {
-      ...chat,
-      generation: "before-rewrite",
-      maxSeq: 90_000,
-    });
-    expect(readCachedSessionBranchSummaries(databasePath, scope.sessionKey)).toMatchObject({
-      generation: "generation",
-      maxSeq: 85_000,
-    });
-    expect(cachedSeq(90_000, "x".repeat(9 * 1024 * 1024))).toBe(85_000);
-    expect(cachedSeq(90_000)).toBe(90_000);
-  });
-
-  it.each([
-    ["a complete list", undefined, "generation"],
-    ["the scan of a rewritten chat", [new Uint8Array(1)], "old"],
-  ])("goes on with a scan too large to keep after %s", async (_, keptScan, generation) => {
-    const { scope } = await createSession();
-    const databasePath = openOpenClawAgentDatabase(scope).path;
-    const writeToken = readSqliteDatabaseWriteTokenForPath(databasePath);
-    const chat = {
-      generation: "generation",
-      source: { sessionId: scope.sessionId, databaseIdentity: "database" },
-      branches: [],
-    };
-    const listed = { ...chat, generation, scan: keptScan, maxSeq: 80_000 };
-    if (keptScan) {
-      advanceSessionBranchScan(databasePath, scope.sessionKey, undefined, listed);
-    } else {
-      cacheSessionBranchSummaries(databasePath, scope.sessionKey, writeToken, listed);
-    }
-    const scan = [new Uint8Array(9 * 1024 * 1024)];
-    const advance = (previous: SessionBranchSummarySnapshot, maxSeq: number) =>
-      advanceSessionBranchScan(databasePath, scope.sessionKey, previous, { ...chat, scan, maxSeq });
-    const first = advance(listed, 4_999);
-    expect(first).toMatchObject({ scan, maxSeq: 4_999 });
-    expect(advance(first, 9_999)).toMatchObject({ scan, maxSeq: 9_999 });
-  });
-
-  it("refreshes a long listed chat in parts after a side branch was added", async () => {
-    const { scope } = await createSession();
-    await replaceTranscriptEvents(scope, [
-      { type: "session", id: scope.sessionId, version: 3 },
-      ...Array.from({ length: 11_000 }, (_, index) =>
-        branchMessage(`event-${index}`, index === 0 ? null : `event-${index - 1}`, `text ${index}`),
-      ),
-    ]);
-    const list = async () =>
-      requireBranches(await listSessionBranches({ ...scope, signal: AbortSignal.timeout(30_000) }));
-    expect(await list()).toMatchObject([summary("event-10999", "text 10999", 11_000, true)]);
-    await appendTranscriptMessage(scope, {
-      eventId: "event-side",
-      parentId: "event-9",
-      message: { role: "user", content: "side text" },
-    });
-    const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
-    expect(await list()).toMatchObject([
-      summary("event-side", "side text", 11, true),
-      summary("event-10999", "text 10999", 11_000),
-    ]);
-    expect(reads).toHaveBeenCalledTimes(3);
-  });
-
-  it("reads many new messages of a listed chat in parts", async () => {
-    const { scope } = await createSession();
-    const messages = (from: number, to: number) =>
-      Array.from({ length: to - from }, (_, index) =>
-        branchMessage(
-          `event-${from + index}`,
-          from + index === 0 ? null : `event-${from + index - 1}`,
-          `text ${from + index}`,
-        ),
-      );
-    await replaceTranscriptEvents(scope, [
-      { type: "session", id: scope.sessionId, version: 3 },
-      ...messages(0, 10),
-    ]);
-    const list = async () =>
-      requireBranches(await listSessionBranches({ ...scope, signal: AbortSignal.timeout(30_000) }));
-    expect(await list()).toMatchObject([summary("event-9", "text 9", 10, true)]);
-    const append = (events: ReturnType<typeof messages>) => {
-      const database = openOpenClawAgentDatabase(scope);
-      runSqliteImmediateTransactionSync(database.db, () => {
-        appendTranscriptEventsInTransaction(database, resolveSqliteTranscriptScope(scope), events);
-      });
-    };
-    append(messages(10, 11_010));
-    const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
-    expect(await list()).toMatchObject([summary("event-11009", "text 11009", 11_010, true)]);
-    expect(reads).toHaveBeenCalledTimes(3);
-
-    append([...messages(11_010, 17_010), branchMessage("event-side", "event-9", "side text")]);
-    reads.mockClear();
-    expect(await list()).toMatchObject([
-      summary("event-side", "side text", 11, true),
-      summary("event-17009", "text 17009", 17_010),
-    ]);
-    expect(reads).toHaveBeenCalledTimes(5);
   });
 
   it("recomputes summaries after physical database replacement with identical watermarks", async () => {

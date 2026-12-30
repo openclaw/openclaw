@@ -149,3 +149,38 @@ it("releases the listener when a background revision outgrows the budget", async
   expect(state.listeners.size).toBe(0);
   expect(state.stopped).toHaveBeenCalledOnce();
 });
+
+it("keeps scan progress until its finished list is stored", async () => {
+  const cache = await import("./session-accessor.sqlite-branches.js");
+  const progress = (maxSeq: number, generation = "generation", bytes = 1) => ({
+    generation,
+    maxSeq,
+    source: { sessionId: "key", databaseIdentity: "database" },
+    parts: ["p".repeat(bytes)],
+  });
+  const kept = () => cache.readSessionBranchScan(databasePath, "key");
+  const advance = (previous: ReturnType<typeof kept>, scan: NonNullable<ReturnType<typeof kept>>) =>
+    cache.advanceSessionBranchScan(databasePath, "key", previous, scan);
+
+  const first = advance(undefined, progress(0));
+  const second = advance(first, progress(1));
+  expect(advance(first, progress(0))).toEqual(second);
+  expect(advance(undefined, progress(9, "before-rewrite"))).toEqual(second);
+  const oversized = progress(2, "generation", 9 * 1024 * 1024);
+  expect(advance(second, oversized)).toBe(oversized);
+  expect(kept()).toEqual(second);
+
+  const list = (headline: string) =>
+    cache.cacheSessionBranchSummaries(databasePath, "key", "write", snapshot("key", headline));
+  list("x".repeat(4 * 1024 * 1024));
+  expect(kept()).toEqual(second);
+  for (const listener of state.listeners) {
+    listener({ storePath: databasePath, sessionKey: "key", scope: "transcript" });
+  }
+  expect(kept()).toEqual({ ...second, generation: "next" });
+  const rewritten = advance(kept(), progress(0, "generation"));
+  expect(kept()).toEqual(rewritten);
+  list("answer");
+  expect(kept()).toBeUndefined();
+  expect(cache.readCachedSessionBranchSummaries(databasePath, "key")).toBeDefined();
+});

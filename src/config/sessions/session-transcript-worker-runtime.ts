@@ -1,4 +1,3 @@
-import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import {
   getSqliteDatabaseAdmissionIdentityForPath,
   hasSqliteDatabaseSchemaAdmissionForPath,
@@ -94,18 +93,11 @@ export function runSessionBranchSummaryWorkerRequest(
   signal?: AbortSignal,
 ) {
   const { database, ...read } = request;
-  const queued = new AbortController();
-  const cancelQueued = () =>
-    queued.abort(
-      new WorkerTaskQueueAbortError("branch list request ended", { cause: signal?.reason }),
-    );
-  signal?.throwIfAborted();
-  signal?.addEventListener("abort", cancelQueued, { once: true });
   return withSessionHistoryWorkerDatabase(
     database,
-    (owner) => owner.readBranchSummaries({ request: read }, queued.signal),
+    (owner) => owner.readBranchSummaries({ request: read }, signal),
     sessionStoreLane,
-  ).finally(() => signal?.removeEventListener("abort", cancelQueued));
+  );
 }
 
 export async function prewarmSessionHistoryWorker(

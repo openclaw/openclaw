@@ -1,4 +1,3 @@
-import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { readSqliteDatabaseWriteTokenForPath } from "../../infra/sqlite-database-admission.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -7,16 +6,17 @@ import {
   cacheSessionBranchSummaries,
   cloneSessionBranchSummaries,
   readCachedSessionBranchSummaries,
+  readSessionBranchScan,
   type SessionBranchSummaryReadResult,
 } from "./session-accessor.sqlite-branches.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope-helpers.js";
 import { prepareSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import type { SessionBranchListParams, SessionBranchListResult } from "./session-accessor.types.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
-import type { SessionBranchSummarySnapshot } from "./session-history-read.types.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 
+const BRANCH_SCAN_PART_ROWS = 5_000;
 const pendingBranchReads = new Map<string, Promise<SessionBranchSummaryReadResult>>();
 
 export async function listSessionBranches(
@@ -70,21 +70,25 @@ export async function listSessionBranches(
     const load = async () => {
       const { runSessionBranchSummaryWorkerRequest } =
         await import("./session-transcript-worker-runtime.js");
-      let previous: SessionBranchSummarySnapshot | undefined = cached;
+      let scan = readSessionBranchScan(database.path, sourceKey);
+      let previous: typeof cached = cached;
       const read = async () => {
         for (;;) {
-          params.signal?.throwIfAborted();
           const result = await runSessionBranchSummaryWorkerRequest(
-            { database, sessionKey: sourceKey, previous, paged: Boolean(params.signal) },
+            {
+              database,
+              sessionKey: sourceKey,
+              previous,
+              scan,
+              ...(params.signal ? { maxRows: BRANCH_SCAN_PART_ROWS } : {}),
+            },
             params.signal,
           );
-          if (result.status === "ok") {
-            cacheSessionBranchSummaries(database.path, sourceKey, writeToken, result, previous);
-          }
           if (result.status !== "partial") {
             return result;
           }
-          previous = advanceSessionBranchScan(database.path, sourceKey, previous, result);
+          scan = advanceSessionBranchScan(database.path, sourceKey, scan, result.scan);
+          previous = undefined;
         }
       };
       try {
@@ -105,11 +109,12 @@ export async function listSessionBranches(
       }
     };
     const snapshot = await (params.signal
-      ? racePromiseWithAbortSignal(load(), params.signal)
+      ? load()
       : getOrCreatePromise(pendingBranchReads, key, load, { evictOnSettled: true }));
     if (snapshot.status !== "ok") {
       return snapshot;
     }
+    cacheSessionBranchSummaries(database.path, sourceKey, writeToken, snapshot);
     return { status: "ok", branches: cloneSessionBranchSummaries(snapshot.branches) };
   } catch {
     return { status: "failed" };

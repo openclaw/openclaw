@@ -288,7 +288,8 @@ async function prepareHistoryRead(
           result: readSessionBranchSnapshot(retainedDatabase, {
             sessionKey: request.request.sessionKey,
             previous: request.request.previous,
-            paged: request.request.paged,
+            scan: request.request.scan,
+            maxRows: request.request.maxRows,
           }),
         });
       }

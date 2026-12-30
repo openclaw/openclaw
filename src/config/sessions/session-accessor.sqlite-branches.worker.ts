@@ -1,33 +1,19 @@
-import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
-import { estimateRetainedDataSize } from "../../infra/retained-data-size.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
 import { withScopedOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-scope.js";
 import { readSessionBranchSummaries } from "./session-accessor.sqlite-branch-summaries.js";
-import {
-  SESSION_BRANCH_CACHE_MAX_BYTES,
-  type SessionBranchSummaryReadRequest,
-  type SessionBranchSummaryWorkerResult,
+import type {
+  SessionBranchSummaryReadRequest,
+  SessionBranchSummaryWorkerResult,
 } from "./session-accessor.sqlite-branches.js";
 import { readSessionEntryIdentity } from "./session-accessor.sqlite-entry-read.js";
 import { readSessionTranscriptHotWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
-import type { SessionBranchSummary } from "./session-accessor.types.js";
-
-function packLargeBranches(branches: readonly SessionBranchSummary[]): Uint8Array | undefined {
-  const size = estimateRetainedDataSize([branches]);
-  return size.truncated || size.approximateBytes > SESSION_BRANCH_CACHE_MAX_BYTES
-    ? new Uint8Array(zstdCompressSync(JSON.stringify(branches)))
-    : undefined;
-}
-
-function unpackBranches(packed: Uint8Array): SessionBranchSummary[] {
-  return JSON.parse(zstdDecompressSync(packed).toString("utf8"));
-}
+import type { SessionBranchSummarySnapshot } from "./session-history-read.types.js";
 
 export function readSessionBranchSnapshot(
   database: OpenClawAgentReadOnlyDatabase,
-  request: Pick<SessionBranchSummaryReadRequest, "sessionKey" | "previous" | "paged">,
+  request: Omit<SessionBranchSummaryReadRequest, "database">,
 ): SessionBranchSummaryWorkerResult {
   return runSqliteReadSnapshotSync<SessionBranchSummaryWorkerResult>(
     database.db,
@@ -40,39 +26,39 @@ export function readSessionBranchSnapshot(
       const watermark = readSessionTranscriptHotWatermark(database, entry.sessionId, {
         requireHot: true,
       });
-      const previous = request.previous;
-      const current =
-        previous?.source?.sessionId === entry.sessionId &&
-        previous.source.databaseIdentity === databaseIdentity &&
-        previous.generation === watermark.generation &&
-        previous.maxSeq !== null &&
+      const source = { sessionId: entry.sessionId, databaseIdentity };
+      const currentPrefix = <T extends Omit<SessionBranchSummarySnapshot, "branches">>(
+        prefix: T | undefined,
+      ) =>
+        prefix?.source?.sessionId === source.sessionId &&
+        prefix.source.databaseIdentity === databaseIdentity &&
+        prefix.generation === watermark.generation &&
+        prefix.maxSeq !== null &&
         watermark.maxSeq !== null &&
-        (previous.scan ? previous.maxSeq < watermark.maxSeq : previous.maxSeq <= watermark.maxSeq)
-          ? previous
+        prefix.maxSeq <= watermark.maxSeq
+          ? prefix
           : undefined;
-      const cached = current?.packedBranches
-        ? { ...current, branches: unpackBranches(current.packedBranches) }
-        : current;
+      const cached = currentPrefix(request.previous);
       const summaries =
-        cached?.maxSeq === watermark.maxSeq && !cached.scan && !cached.headlineSearch
+        cached?.maxSeq === watermark.maxSeq
           ? cached
-          : readSessionBranchSummaries(
-              database,
-              entry.sessionId,
-              cached,
-              request.paged ? watermark.maxSeq : undefined,
-            );
-      const progress = "progress" in summaries ? summaries.progress : undefined;
-      const packedBranches =
-        !request.paged || summaries === cached ? undefined : packLargeBranches(summaries.branches);
+          : readSessionBranchSummaries(database, entry.sessionId, cached, {
+              previous: currentPrefix(request.scan),
+              maxRows: request.maxRows,
+              lastSeq: watermark.maxSeq,
+            });
+      if ("parts" in summaries) {
+        return {
+          status: "partial",
+          scan: { source, generation: watermark.generation, ...summaries },
+        };
+      }
       return {
-        status: progress ? "partial" : "ok",
-        source: { sessionId: entry.sessionId, databaseIdentity },
+        status: "ok",
+        source,
         ...watermark,
         appendSafe: summaries.appendSafe,
-        branches: progress && packedBranches ? [] : summaries.branches,
-        ...(packedBranches ? { packedBranches } : {}),
-        ...progress,
+        branches: summaries.branches,
       };
     },
     { operationLabel: "session branch summaries read" },
