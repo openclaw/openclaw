@@ -1859,13 +1859,6 @@
           ).length;
         }
 
-        function loadedAssets() {
-          var entries = window.performance.getEntriesByType?.("resource") ?? [];
-          return entries.filter(
-            (entry) => entry.initiatorType === "script" || entry.initiatorType === "link",
-          ).length;
-        }
-
         function armFallbackTimer() {
           window.clearTimeout(timer);
           var count = loadedAssets();
