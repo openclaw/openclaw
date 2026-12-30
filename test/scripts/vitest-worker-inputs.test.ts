@@ -35,6 +35,23 @@ const compilerCacheEnv = {
   NAPI_RS_FORCE_WASI: "",
 };
 
+function runCompilerProbe(
+  lifetime: ReturnType<typeof createFixtureLifetime>,
+  root: string,
+  signal: AbortSignal,
+  probe: string,
+  env: NodeJS.ProcessEnv = { ...process.env, ...compilerCacheEnv },
+) {
+  return lifetime.track(
+    runNodeScript(probe, env, undefined, {
+      cwd: root,
+      signal,
+      maxBuffer: 2 * 1024 * 1024,
+      requireProcessTreeExit: process.platform !== "win32",
+    }),
+  );
+}
+
 function prepareCompilerFixture(directory: string, extraEntries: string[] = []) {
   const root = path.join(directory, "project");
   const sourceRoot = process.cwd();
@@ -46,6 +63,7 @@ function prepareCompilerFixture(directory: string, extraEntries: string[] = []) 
       includeDynamicImports: true,
     },
   );
+  const directories = new Set<string>();
   for (const name of new Set([
     ...inputs,
     ...vitestWorkerRuntimeAssets,
@@ -62,7 +80,11 @@ function prepareCompilerFixture(directory: string, extraEntries: string[] = []) 
     "src/infra/database-engine/port-command.entry.worker.ts",
   ])) {
     const target = path.join(root, name);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const parent = path.dirname(target);
+    if (!directories.has(parent)) {
+      fs.mkdirSync(parent, { recursive: true });
+      directories.add(parent);
+    }
     fs.copyFileSync(path.join(sourceRoot, name), target);
   }
   fs.symlinkSync(
@@ -168,14 +190,7 @@ try {
 } finally {await owner.dispose();}`,
     );
     const execute = async () => {
-      const result = await lifetime.track(
-        runNodeScript(probe, { ...process.env, ...compilerCacheEnv }, undefined, {
-          cwd: root,
-          signal,
-          maxBuffer: 2 * 1024 * 1024,
-          requireProcessTreeExit: process.platform !== "win32",
-        }),
-      );
+      const result = await runCompilerProbe(lifetime, root, signal, probe);
       expect(result.error, result.stderr).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
       const [observed, manifest] = result.stdout
@@ -309,15 +324,7 @@ finally {process.disconnect();}`)}], {stdio:['ignore','ignore','inherit','ipc']}
   }
 } finally {await owner.dispose();}`,
     );
-    const execute = () =>
-      lifetime.track(
-        runNodeScript(probe, { ...process.env, ...compilerCacheEnv }, undefined, {
-          cwd: root,
-          signal,
-          maxBuffer: 2 * 1024 * 1024,
-          requireProcessTreeExit: process.platform !== "win32",
-        }),
-      );
+    const execute = () => runCompilerProbe(lifetime, root, signal, probe);
     const edited = await execute();
     const next = await execute();
     expect(next.stdout.trim(), next.stderr).toBe("after");
@@ -457,36 +464,16 @@ try {
     const observationDirectory = path.join(root, ".artifacts/observations");
     fs.mkdirSync(observationDirectory, { recursive: true });
     const execute = async () => {
-      const result = await lifetime.track(
-        runNodeScript(
-          probe,
-          {
-            ...env,
-            CI: "1",
-            GITHUB_ACTIONS: "",
-            GITHUB_REPOSITORY: "example/project",
-            OPENCLAW_VITEST_WORKER_CACHE: "1",
-            OPENCLAW_VITEST_COMPILER_TRACE_DIR: "",
-            OPENCLAW_VITEST_OBSERVATION_DIR: observationDirectory,
-            OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY: "",
-            OPENCLAW_VITEST_OBSERVATION_AUDIT_CONFIG: "",
-            OPENCLAW_VITEST_INCLUDE_FILE: "",
-            OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE: "",
-            NODE_OPTIONS: "",
-            NODE_PATH: "",
-            NAPI_RS_NATIVE_LIBRARY_PATH: "",
-            NAPI_RS_WASI_FLAVOR: "",
-            NAPI_RS_FORCE_WASI: "",
-          },
-          undefined,
-          {
-            cwd: root,
-            signal,
-            maxBuffer: 2 * 1024 * 1024,
-            requireProcessTreeExit: process.platform !== "win32",
-          },
-        ),
-      );
+      const result = await runCompilerProbe(lifetime, root, signal, probe, {
+        ...env,
+        ...compilerCacheEnv,
+        GITHUB_REPOSITORY: "example/project",
+        OPENCLAW_VITEST_OBSERVATION_DIR: observationDirectory,
+        OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY: "",
+        OPENCLAW_VITEST_OBSERVATION_AUDIT_CONFIG: "",
+        OPENCLAW_VITEST_INCLUDE_FILE: "",
+        OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE: "",
+      });
       expect(result.status, result.stderr).toBe(0);
       const observed: {
         code: number;
