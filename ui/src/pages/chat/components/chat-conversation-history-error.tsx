@@ -1,8 +1,13 @@
 import { Icon } from "../../../components/solid/icon.tsx";
+import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import "../../../styles/chat/conversation-notices.css";
 
-export function ChatConversationHistoryError(props: { message: string; onRetry: () => void }) {
+export function ChatConversationHistoryError(props: {
+  message: string;
+  onRetry: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
+  bindRetry: (button: HTMLButtonElement) => () => void;
+}) {
   return (
     <div class="chat-history-error__stage" title={props.message} aria-description={props.message}>
       <svg class="chat-history-error__art" viewBox="0 0 112 88" fill="none" aria-hidden="true">
@@ -36,7 +41,12 @@ export function ChatConversationHistoryError(props: { message: string; onRetry: 
       </svg>
       <h2>{t("chat.historyUnavailableTitle")}</h2>
       <p>{props.message || t("chat.historyUnavailableBody")}</p>
-      <button class="btn chat-history-error__retry" type="button" onClick={() => props.onRetry()}>
+      <button
+        class="btn chat-history-error__retry"
+        type="button"
+        ref={[elementRef(props.bindRetry)]}
+        onClick={(event) => props.onRetry(event)}
+      >
         <Icon name="refresh" />
         {t("common.retry")}
       </button>

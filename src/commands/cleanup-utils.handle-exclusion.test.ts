@@ -90,7 +90,6 @@ it.skipIf(process.platform === "win32")(
   async ({ signal }) => {
     const { stateDir, configPath, databasePath, remove: removeState } = cleanupFixture();
     fs.mkdirSync(path.dirname(databasePath));
-    // A shipped native client does not know the new process-owner sidecar.
     const { child, closed, receive } = startPeer(
       `
       import { DatabaseSync } from "node:sqlite";
@@ -134,7 +133,6 @@ it.skipIf(process.platform === "win32")(
       await expect(attemptWrite()).resolves.toEqual({ committed: false, errcode: 5 });
       removal.resume();
       await expect(deleting).resolves.toBe(true);
-      // Apple's SQLite VFS reports an unlinked vnode; bundled SQLite reports a moved database.
       const removedFileCode = process.versions.bun && process.platform === "darwin" ? 6922 : 1032;
       await expect(attemptWrite()).resolves.toEqual({ committed: false, errcode: removedFileCode });
       expect(fs.existsSync(stateDir)).toBe(false);
@@ -202,7 +200,6 @@ it("drains the local cache and excludes reopening throughout awaited removal", a
     .spyOn(fsPromises, "readdir")
     .mockImplementation(async (directory, settings) => {
       const entries = await readdir(directory, settings);
-      // Directory enumeration may reach the database before the config file.
       return String(directory) === stateDir
         ? entries.toSorted(
             (left, right) =>

@@ -139,7 +139,6 @@ export function resolveMatrixAccountConfig(params: {
     accountConfig?.rooms,
     Boolean(accountConfig && Object.hasOwn(accountConfig, "rooms")),
   );
-  // Room maps need custom scoping, so keep the generic merge for all other fields.
   const { groups: _ignoredGroups, rooms: _ignoredRooms, ...rest } = merged;
   return {
     ...rest,

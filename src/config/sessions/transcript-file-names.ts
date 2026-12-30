@@ -1,6 +1,5 @@
 export const SESSION_ARCHIVE_ZSTD_SUFFIX = ".zst";
 
-/** Strips the optional zstd suffix so archive name parsers see one shape. */
 function stripSessionArchiveCompressionSuffix(fileName: string): string {
   return fileName.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)
     ? fileName.slice(0, -SESSION_ARCHIVE_ZSTD_SUFFIX.length)
@@ -19,8 +18,6 @@ export function readSessionArchiveTimestamp(
   fileName: string,
   reason: SessionArchiveReason,
 ): string | undefined {
-  // Compressed archives carry a trailing .zst; strip it so every classifier
-  // sees one canonical `<id>.jsonl.<reason>.<timestamp>[.<generation>]` shape.
   const marker = `.${reason}.`;
   const normalized = stripSessionArchiveCompressionSuffix(fileName);
   const index = normalized.lastIndexOf(marker);
@@ -42,7 +39,6 @@ export function isTrajectoryRuntimeArtifactName(fileName: string): boolean {
   return fileName.endsWith(".trajectory.jsonl");
 }
 
-/** Returns true for primary session transcript files that represent live session history. */
 export function isPrimarySessionTranscriptFileName(fileName: string): boolean {
   return (
     fileName.endsWith(".jsonl") &&

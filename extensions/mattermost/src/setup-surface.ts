@@ -17,7 +17,6 @@ import { applyMattermostSetupConfigPatch } from "./setup-core.js";
 const t = createSetupTranslator();
 
 const channel = "mattermost" as const;
-export { mattermostSetupAdapter } from "./setup-core.js";
 
 export const mattermostSetupWizard: ChannelSetupWizard = {
   channel,
@@ -41,7 +40,7 @@ export const mattermostSetupWizard: ChannelSetupWizard = {
       t("wizard.mattermost.helpCreateBot"),
       t("wizard.mattermost.helpBaseUrl"),
       t("wizard.mattermost.helpBotMember"),
-      t("wizard.channels.docs", { link: formatDocsLink("/mattermost", "mattermost") }),
+      t("wizard.channels.docs", { link: formatDocsLink("/channels/mattermost", "mattermost") }),
     ],
     shouldShow: ({ cfg, accountId }) =>
       !isMattermostConfigured(inspectMattermostAccount({ cfg, accountId })),

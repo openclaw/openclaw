@@ -1,4 +1,3 @@
-// Cron service regression fixtures build reusable scheduled job states.
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -6,6 +5,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
 import { clearSessionStoreCacheForTest } from "../../../src/config/sessions/store-writer-state.js";
 import { stop } from "../../../src/cron/service/ops-lifecycle.js";
+import { resetCronProviderBackoff } from "../../../src/cron/service/provider-backoff.js";
 import {
   createCronServiceState,
   type CronServiceDeps,
@@ -88,6 +88,7 @@ export function setupCronRegressionFixtures(options?: { prefix?: string; baseTim
     useRealTime();
     await waitForCommandQueueIdle(250);
     resetCommandQueueStateForTest();
+    resetCronProviderBackoff();
     clearSessionStoreCacheForTest();
     resetAgentEventsForTest();
   });

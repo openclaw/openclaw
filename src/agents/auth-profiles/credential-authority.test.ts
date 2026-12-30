@@ -33,6 +33,7 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import * as credentialAuthorityOwner from "../../state/user-model-account-authority.js";
 import {
   authProfileCredentialPublication,
   beginAuthProfileCredentialBatch,
@@ -111,8 +112,8 @@ function expectCredential(current: Fixture, key: string) {
   expect([current.readPersisted(), current.read()]).toEqual([credential(key), credential(key)]);
 }
 
-function expectDenied(authority: Fixture["authority"], message = "authority is unavailable") {
-  expect(() => authority.readCurrentCredential()).toThrow(message);
+function expectDenied(authority: Fixture["authority"]) {
+  expect(() => authority.readCurrentCredential()).toThrow("authority is unavailable");
 }
 
 function withCommit(current: Fixture, observe: () => void, operation: () => void) {
@@ -257,7 +258,6 @@ function observePhysicalCommit(db: DatabaseSync, assert: () => void) {
 
 function failAfterNativeWrite(db: DatabaseSync, assertDenied: () => void) {
   const prepare = db.prepare.bind(db);
-  // Discard cached statements before simulating a write that loses its acknowledgement.
   db.setAuthorizer(() => constants.SQLITE_OK);
   const fault = vi.spyOn(db, "prepare").mockImplementation((sql) => {
     const statement = prepare(sql);
@@ -595,7 +595,6 @@ describe.each(["shared-state", "agent"] as const)("%s released SDK credential wr
       const save = () =>
         current.inSdk(() =>
           runOuterTransaction(() => {
-            // This observer predates the save; committed facts must still precede every observer.
             deferSqlitePostCommitPublication(current.database.db, () => {
               observed = current.read();
             });
@@ -673,6 +672,66 @@ describe.each(["shared-state", "agent"] as const)("%s released SDK credential wr
 });
 
 describe("prepared persisted credential readers", () => {
+  it.each(["committed", "unknown"] as const)(
+    "waits for an in-flight catalog publication before preparing credentials (%s)",
+    async (outcome) => {
+      const current = fixture("shared-state");
+      useReaderEnvironment(current);
+      const batch = beginAuthProfileCredentialBatch(current.context);
+      const attempted = Promise.withResolvers<void>();
+      const capture = credentialAuthorityOwner.captureAuthProfileCredentialAuthority;
+      const observer = vi
+        .spyOn(credentialAuthorityOwner, "captureAuthProfileCredentialAuthority")
+        .mockImplementation((...args) => {
+          const authority = capture(...args);
+          return {
+            ...authority,
+            readCurrentCredential() {
+              try {
+                return authority.readCurrentCredential();
+              } finally {
+                attempted.resolve();
+              }
+            },
+          };
+        });
+      let settled = false;
+      const preparing = current.prepareRead().then(
+        (read) => {
+          settled = true;
+          return { read };
+        },
+        (error: unknown) => {
+          settled = true;
+          return { error };
+        },
+      );
+      try {
+        await attempted.promise;
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(settled).toBe(false);
+        current.write("published");
+        batch.finish(outcome === "committed");
+        const result = await preparing;
+        if (outcome === "committed") {
+          expect("read" in result && result.read?.()).toEqual(credential("published"));
+          current.remove();
+          expect("read" in result && result.read?.()).toBeUndefined();
+        } else {
+          expect("error" in result && result.error).toMatchObject({
+            message: "Auth profile credential authority is unavailable; retry after owner recovery",
+          });
+        }
+      } finally {
+        batch.finish(true);
+        observer.mockRestore();
+        await preparing;
+      }
+    },
+  );
+
   it.each(["main-agent", "empty-child", "populated-child", "scoped-child"] as const)(
     "retains scoped credential dependencies through the %s lifecycle",
     async (source) => {
@@ -721,6 +780,13 @@ describe("prepared persisted credential readers", () => {
       expect(read?.()).toEqual(credential("local-new"));
       writeLocal();
       expect(read?.()).toEqual(isMain ? undefined : credential("original"));
+      const findPersisted = () =>
+        nativeRuntime.findPersistedAuthProfileCredentialAsync({ agentDir, profileId });
+      expect(
+        await (scoped
+          ? withAuthProfileStoreAgentDir(agentDir, shared.env.OPENCLAW_STATE_DIR, findPersisted)
+          : findPersisted()),
+      ).toEqual(isMain ? undefined : credential("original"));
       shared.write("shared-new");
       expect(read?.()).toEqual(credential("shared-new"));
       shared.remove();
@@ -808,7 +874,6 @@ it.each(["commit", "rollback"])(
     const connection = createSqlPublicationTestConnection(db);
     const next = store("worker-anchored");
     const writeInDatabase = machineStateWrites.writeConfigMachineStateInDatabase;
-    // Exercise the real writer on SQLite while the worker receives a distinct engine handle.
     const writer = vi
       .spyOn(machineStateWrites, "writeConfigMachineStateInDatabase")
       .mockImplementation((_db, key, value) => writeInDatabase(database.db, key, value));

@@ -1,3 +1,5 @@
+/// <reference lib="es2024.collection" />
+import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AgentsListResult } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
@@ -12,6 +14,13 @@ type WorkboardAgentFilterOption = {
   label: string;
   description?: string;
 };
+
+export function workboardAgentsList(
+  agents: Pick<ControlUiHost["agents"], "defaultId" | "rows">,
+): WorkboardAgentsList | null {
+  const defaultId = agents.defaultId;
+  return defaultId === null ? null : { defaultId, agents: [...agents.rows] };
+}
 
 export function agentDisplayName(agent: WorkboardAgentRow | undefined, fallback: string): string {
   return agent?.name ?? agent?.identity?.name ?? agent?.id ?? fallback;
@@ -85,11 +94,23 @@ function defaultAgentFilterLabel(configuredAgents: readonly WorkboardConfiguredA
   return configuredAgents.find((agent) => agent.isDefault)?.label ?? t("workboard.defaultAgent");
 }
 
+export function buildAgentScopeOptions(agents: readonly WorkboardAgentRow[]) {
+  return buildAssignableAgentPickerOptions({ agents: [...agents], defaultId: "" }, "").filter(
+    (option) => option.value,
+  );
+}
+
 export function buildAgentFilterOptions(
   agentsList: WorkboardAgentsList | null,
   cards: readonly WorkboardCard[],
 ) {
   const configuredAgents = buildConfiguredAgentOptions(agentsList);
+  const labels = new Map(
+    buildAgentScopeOptions(agentsList?.agents ?? []).map(({ value, label }) => [value, label]),
+  );
+  for (const agent of configuredAgents) {
+    agent.label = labels.get(agent.id) ?? agent.label;
+  }
   const configuredIds = new Set(configuredAgents.map((agent) => agent.id));
   const cardAgentIds = [
     ...new Set(
@@ -139,7 +160,14 @@ export function buildAssignableAgentPickerOptions(
   const hasCurrent = currentId
     ? configuredAgents.some((agent) => agent.id === currentId) || currentIsSystem
     : true;
-  return [
+  const agentsById = new Map<string, WorkboardAgentRow>();
+  for (const agent of agentsList?.agents ?? []) {
+    const id = agent.id;
+    if (!agentsById.has(id)) {
+      agentsById.set(id, agent);
+    }
+  }
+  const options = [
     {
       id: "",
       label: t("workboard.agentFilterUnassigned", {
@@ -154,10 +182,17 @@ export function buildAssignableAgentPickerOptions(
     })),
     ...(hasCurrent
       ? []
-      : [{ id: currentId, label: t("workboard.agentCurrentUnconfigured", { agent: currentId }) }]),
+      : [
+          {
+            id: currentId,
+            label: agentsList
+              ? t("workboard.agentCurrentUnconfigured", { agent: currentId })
+              : currentId,
+          },
+        ]),
   ].map((option) => {
     const effectiveId = option.id || defaultAgentId;
-    const agent = agentsList?.agents.find((entry) => entry.id === effectiveId);
+    const agent = agentsById.get(effectiveId);
     return {
       value: option.id,
       label: agentDisplayName(agent, option.id ? option.label : defaultAgentId || option.label),
@@ -166,6 +201,25 @@ export function buildAssignableAgentPickerOptions(
       icon: effectiveId ? undefined : ("bot" as const),
     };
   });
+  const byName = Map.groupBy(options, (option) => option.label);
+  const ambiguous = new Set<string>();
+  for (const [name, choices] of byName) {
+    if (choices.filter((choice) => choice.value).length > 1) {
+      ambiguous.add(name);
+    }
+  }
+  for (const name of ambiguous) {
+    for (const choice of byName.get(name) ?? []) {
+      const id = choice.value || defaultAgentId;
+      if (id && name !== id) {
+        choice.label = `${name} (${id})`;
+        if (byName.has(choice.label)) {
+          ambiguous.add(choice.label);
+        }
+      }
+    }
+  }
+  return options;
 }
 
 export function normalizeActiveAgentFilter(

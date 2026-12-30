@@ -42,6 +42,7 @@ it.each([
         await handleDirectiveOnly({
           cfg,
           ...scope,
+          runtimePolicySessionKey: scope.sessionKey,
           storePath,
           sessionEntry,
           sessionStore: { [scope.sessionKey]: sessionEntry },

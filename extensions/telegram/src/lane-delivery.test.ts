@@ -77,6 +77,33 @@ describe("createLaneTextDeliverer", () => {
     expectFinal(harness, result, HELLO_FINAL);
   });
 
+  it.each([
+    { name: "nothing arrived", landed: false, pages: [], released: 1 },
+    { name: "the first send may have landed", landed: true, pages: [], released: 0 },
+    {
+      name: "an earlier page is visible",
+      landed: false,
+      pages: [{ messageId: 7, text: "Page one" }],
+      released: 0,
+    },
+  ])("returns custody of an unsent final only when $name", async ({ landed, pages, released }) => {
+    const answer = createTestDraftStream();
+    const harness = createHarness({ answerStream: answer });
+    answer.sendMayHaveLanded.mockReturnValue(landed);
+    harness.lanes.answer.retainedPromptContextPages = pages;
+    const onPlatformSendRejected = vi.fn(async () => {
+      expect(harness.sendPayload).not.toHaveBeenCalled();
+    });
+
+    await deliver(harness, HELLO_FINAL, {
+      onPlatformSendDispatch: vi.fn(async () => undefined),
+      onPlatformSendRejected,
+    });
+
+    expect(onPlatformSendRejected).toHaveBeenCalledTimes(released);
+    expect(harness.sendPayload).toHaveBeenCalledTimes(landed ? 0 : 1);
+  });
+
   it("keeps throwing late media failures without a concrete preview receipt", async () => {
     const answer = createTestDraftStream();
     const harness = streamedHarness(answer);
@@ -88,7 +115,7 @@ describe("createLaneTextDeliverer", () => {
     await expect(deliver(harness, "photo", { payload })).rejects.toBe(mediaError);
   });
 
-  it("keeps text on late voice media so blocked voice sends can fall back", async () => {
+  it("sends late voice media as a chosen file, not as speech", async () => {
     const harness = streamedHarness();
     const voice = { mediaUrl: "https://example.com/note.ogg", audioAsVoice: true };
     expectPreviewFinalized(
@@ -96,7 +123,7 @@ describe("createLaneTextDeliverer", () => {
         payload: { ...voice, text: "stale voice fallback" },
       }),
     );
-    expectSentPayload(harness, { ...voice, spokenText: "resolved voice fallback" }, true);
+    expectSentPayload(harness, voice, true);
   });
 
   it("keeps inline buttons on the streamed text instead of late media", async () => {
@@ -174,7 +201,6 @@ describe("createLaneTextDeliverer", () => {
         await options?.promptContextSequence?.finish();
         return { visibleReplySent: true };
       });
-      // Flood waits belong to the account limiter; this bare API only counts attempts.
       expect((await deliverProjectedFinalAnswer(harness, fullAnswer)).kind).toBe("sent");
       expect(attempts).toEqual(["1234567890", renderedSuffix, renderedSuffix, renderedSuffix]);
       for (const [partIndex, page] of [
@@ -197,20 +223,19 @@ describe("createLaneTextDeliverer", () => {
     }
   });
 
-  it("retains the streamed message when stop may have landed without a message id", async () => {
-    const answer = createTestDraftStream();
-    answer.sendMayHaveLanded.mockReturnValue(true);
+  it.each([
+    [HELLO_FINAL, "preview-retained", 0],
+    ["Hello", "sent", 1],
+  ] as const)("after a lost first send of %j the final is %s", async (preview, kind, sends) => {
+    const api = { sendMessage: vi.fn().mockRejectedValue(new Error("socket hang up")) };
+    const answer = createTelegramDraftStream({ api: api as never, chatId: "123", throttleMs: 250 });
+    answer.update(preview);
+    await answer.flush();
     const harness = createHarness({ answerStream: answer });
 
-    expect(await deliver(harness, HELLO_FINAL)).toMatchObject({
-      kind: "preview-retained",
-      deliveryResult: {
-        visibleReplySent: false,
-        suppression: { reason: "adapter_returned_no_identity" },
-      },
-    });
-    expect(answer.update).toHaveBeenCalledWith(HELLO_FINAL);
-    expect(harness.sendPayload).not.toHaveBeenCalled();
+    expect((await deliver(harness, HELLO_FINAL)).kind).toBe(kind);
+    expect(harness.sendPayload).toHaveBeenCalledTimes(sends);
+    expect(api.sendMessage).toHaveBeenCalledOnce();
   });
 
   it("waits for a concrete streamed tool message before attaching buttons", async () => {
@@ -227,6 +252,7 @@ describe("createLaneTextDeliverer", () => {
     expect(harness.editStreamMessage).toHaveBeenCalledWith(
       expect.objectContaining({ messageId: 999, buttons }),
     );
+    expect(answer.markButtonsReplaced).toHaveBeenCalledOnce();
     expect(harness.sendPayload).not.toHaveBeenCalled();
   });
 });

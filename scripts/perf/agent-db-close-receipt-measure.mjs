@@ -1,15 +1,3 @@
-/**
- * Real native agent open/close cycles with 10k sessions and 40 peer lease claims.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-db-close-receipt-measure.mjs
- *   --source <saved-openclaw-agent-db-lease.ts> --mode timing|allocation --iterations 2000
- *
- * --source replaces only the lease owner at load time; all other code is the checkout.
- * Run base/candidate in AB/BA order. Acceptance: unchanged native open/close counts,
- * rows, and final seal; fewer duplicate receipts and lower CPU or allocation.
- * Timing is untraced; allocation includes objects collected by minor/major GC.
- * This measures the close owner, not Gateway throughput or production close frequency.
- * Synthetic state and logs stay under .local and are removed after each run.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -20,6 +8,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -69,8 +58,6 @@ const {
 const { claimOpenClawAgentDatabaseLease, releaseOpenClawAgentDatabaseLease } =
   await import("../../src/state/openclaw-agent-db-lease.ts");
 const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.ts");
-const { readSqliteDatabaseCleanClose } =
-  await import("../../src/infra/sqlite-database-admission.ts");
 const { writeSessionEntry } =
   await import("../../src/config/sessions/session-accessor.sqlite-entry-store.ts");
 assert(ownerLoaded, "Source replacement must load the requested lease owner");
@@ -104,12 +91,7 @@ try {
   await nextTurn();
   globalThis.gc();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const before = process.memoryUsage();
   const hostLoad = loadavg();
@@ -125,24 +107,23 @@ try {
   let allocatedBytes;
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node) =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    allocatedBytes = sum(profile.head);
+    allocatedBytes = sumSampledHeapBytes(profile.head);
     inspector.disconnect();
   }
-  // Empty log flushes need not yield; let both arms settle deferred native disposal.
   await nextTurn();
   globalThis.gc();
   const retainedAfter = process.memoryUsage();
   const logs = fs.readFileSync(logFile).subarray(initialLogBytes).toString();
   const reopened = openOpenClawAgentDatabase(options);
   assert.equal(reopened.db.prepare("SELECT count(*) AS n FROM session_nodes").get().n, 10_000);
-  assert.equal(readSqliteDatabaseCleanClose(reopened.path), false);
   for (const lease of peerLeases.splice(0)) {
     releaseOpenClawAgentDatabaseLease(lease, { env }, "read-only");
   }
   closeOpenClawAgentDatabaseByPath(reopened.path);
-  assert.equal(readSqliteDatabaseCleanClose(reopened.path), true);
+  assert.equal(
+    fs.existsSync(`${reopened.path}-wal`) ? fs.statSync(`${reopened.path}-wal`).size : 0,
+    0,
+  );
   console.log(
     JSON.stringify({
       source: values.source,

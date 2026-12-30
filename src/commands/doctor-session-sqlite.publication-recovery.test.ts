@@ -65,7 +65,6 @@ it("preserves shared database bytes without creating a WAL when custom restore r
     totals: { removedFiles: 2 },
   });
   closeOpenClawStateDatabaseForTest();
-  // A new CLI process has neither a live connection nor a warm registry memo.
   invalidateRegisteredAgentDatabasesMemo({ env: store.env });
   const shared = resolveOpenClawStateSqlitePath(store.env);
   const readArtifacts = () =>
@@ -156,8 +155,8 @@ it.each([false, true])(
   async (failed) => {
     const store = createLegacyStore({
       transcriptLines: [
-        '{"type":"session","sessionId":"session-1"}',
-        '{"type":"message","message":{"role":"user","content":"shared legacy message"}}',
+        '{"type":"session","version":3,"id":"session-1","sessionId":"session-1"}',
+        '{"type":"message","id":"message-1","parentId":null,"message":{"role":"user","content":"shared legacy message"}}',
       ],
     });
     const legacyStore = JSON.parse(fs.readFileSync(store.storePath, "utf-8")) as Record<
@@ -168,11 +167,11 @@ it.each([false, true])(
     fs.writeFileSync(store.storePath, JSON.stringify(legacyStore), { mode: 0o600 });
 
     const original = fs.readFileSync(store.transcriptPath);
-    const snapshot = readers.readOnlySqliteValidationSnapshot;
+    const snapshot = readers.readSessionImportValidationSnapshot;
     using spy = vi
-      .spyOn(readers, "readOnlySqliteValidationSnapshot")
-      .mockImplementation((target) => {
-        const result = snapshot(target);
+      .spyOn(readers, "readSessionImportValidationSnapshot")
+      .mockImplementation((target, env) => {
+        const result = snapshot(target, env);
         if (failed && result.ok && result.snapshot.sessionIdsBySessionKey.has("agent:main:alias")) {
           const keys = new Map(result.snapshot.sessionIdsBySessionKey);
           keys.delete("agent:main:alias");
@@ -212,6 +211,22 @@ it.each([false, true])(
     }
   },
 );
+
+it("keeps version 1 originals because the import assigns new message IDs", async () => {
+  const store = createLegacyStore({
+    transcriptLines: [
+      '{"type":"session","sessionId":"session-1"}',
+      '{"type":"message","message":{"role":"user","content":"legacy message"}}',
+    ],
+  });
+  expect((await importLegacyStore(store)).targets[0]?.issues).toEqual([]);
+  const cleanup = await cleanupRecovery(store);
+  expect(cleanup.totals.removedFiles).toBe(0);
+  containsObjects(cleanup.artifacts, {
+    outcome: "protected",
+    reason: "chats-not-in-database",
+  });
+});
 
 it("leaves legacy transcript symlinks in place instead of archiving them", async () => {
   const store = createLegacyStore();

@@ -1,4 +1,3 @@
-// Deepinfra tests cover video generation provider plugin behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   getProviderHttpMocks,
@@ -68,6 +67,7 @@ describe("deepinfra video generation provider", () => {
         Response.json({
           id: "videos_abc",
           status: "succeeded",
+          error: "ignored success error",
           model: "Pixverse/Pixverse-T2V",
           data: [{ url: "/generated/video.mp4" }],
         }),
@@ -168,6 +168,7 @@ describe("deepinfra video generation provider", () => {
     mockSubmit({
       id: "videos_fast",
       status: "succeeded",
+      error: "ignored success error",
       data: [{ url: "/generated/fast.mp4" }],
     });
 
@@ -264,7 +265,6 @@ describe("deepinfra video generation provider", () => {
           models: {
             providers: {
               deepinfra: {
-                // Assemble the fixture URL at runtime to avoid scanner false positives.
                 baseUrl: ["https://user", "password@gw.example.com/v1/inference?token=secret"].join(
                   ":",
                 ),
@@ -280,8 +280,6 @@ describe("deepinfra video generation provider", () => {
 
     expect(error?.message).toMatch(/retired native \/v1\/inference surface/u);
     expect(error?.message).toContain("openclaw doctor --fix");
-    // Fail-closed means no submit request and no configured-URL echo (it may
-    // carry credentials).
     expect(postJsonRequestMock).not.toHaveBeenCalled();
     expect(error?.message).not.toMatch(/password|secret|gw\.example\.com/u);
   });
@@ -433,11 +431,18 @@ describe("deepinfra video generation provider", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it("throws the job error when the video generation fails", async () => {
-    mockSubmit({ id: "videos_fail", status: "queued" });
-    fetchWithTimeoutMock.mockResolvedValueOnce(
-      Response.json({ id: "videos_fail", status: "failed", error: "model overloaded" }),
-    );
+  it.each<["submission" | "poll", string | undefined, string, string]>([
+    ["poll", "videos_fail", "model overloaded", "model overloaded"],
+    ["submission", "videos_fail", "  model overloaded  ", "model overloaded"],
+    ["poll", "videos_fail", " ", "DeepInfra video generation failed"],
+    ["submission", "videos_fail", " ", "DeepInfra video generation failed"],
+    ["submission", undefined, "failed", "DeepInfra video generation response missing job id"],
+  ])("throws the %s job error with id %s", async (phase, id, error, expected) => {
+    const failed = { id, status: "failed", error };
+    const release = mockSubmit(phase === "submission" ? failed : { id, status: "queued" });
+    if (phase === "poll") {
+      fetchWithTimeoutMock.mockResolvedValueOnce(Response.json(failed));
+    }
 
     const provider = buildDeepInfraVideoGenerationProvider();
     await expect(
@@ -447,7 +452,8 @@ describe("deepinfra video generation provider", () => {
         prompt: "A failing video",
         cfg: {},
       }),
-    ).rejects.toThrow("model overloaded");
+    ).rejects.toThrow(expected);
+    expect(release).toHaveBeenCalledOnce();
   });
 
   it("reports malformed submit JSON as a provider error", async () => {

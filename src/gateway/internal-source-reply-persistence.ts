@@ -97,15 +97,13 @@ async function completePersistedInternalSourceReply(params: {
             entry.lifecycleRevision !== (expected.expectedLifecycleRevision ?? undefined)) ||
           (expected.expectedWriterRunId !== undefined &&
             entry.activeWriterRunId !== expected.expectedWriterRunId) ||
-          !["exact", "ancestor"].includes(facts.activePathRelation ?? "")
+          facts.onActivePath !== true
         ) {
           throw new Error("Internal source reply no longer owns the active transcript");
         }
       },
     );
   };
-  // Replay also refreshes history when an earlier owned drain suppressed publication.
-  // Preserve the original bytes and run provenance; never restage a retry.
   const options: Parameters<typeof persistSessionTranscriptTurn>[1] = {
     config: params.cfg,
     ...expected,
@@ -141,7 +139,6 @@ function attachSourceReplyMedia(
   acceptCompletion: (complete: () => Promise<void>) => void,
   assertCurrent?: () => Promise<void>,
 ): void {
-  // Catalog cards are display content, not media custody; only media is promoted after commit.
   const message = result.message;
   const blocks = readAssistantDisplayContent(message).filter(
     (block) => block.type !== "text" && block.type !== "clawhub",
@@ -156,7 +153,6 @@ function attachSourceReplyMedia(
   }
 }
 
-/** Persist the private WebChat source reply before its successful tool result becomes visible. */
 export async function persistInternalSourceReply(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -184,7 +180,6 @@ export async function persistInternalSourceReply(params: {
       return;
     }
     const media = prepareOutgoingMediaFromReplyPayload(params.payload);
-    // Prepared media is transient until commit so maintenance cannot reap it as missing history.
     const mediaBlocks = await createManagedOutgoingMediaBlocks({
       sessionKey: params.sessionKey,
       agentId: params.agentId,
@@ -230,7 +225,6 @@ export async function persistInternalSourceReply(params: {
           : {}),
         config: params.cfg,
         onMessageCommitted: (result, acceptCompletion) => {
-          // Publication can fail after commit; cleanup must never delete owned media.
           committed = result.appended;
           attachSourceReplyMedia(result, acceptCompletion);
         },

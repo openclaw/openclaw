@@ -11,7 +11,6 @@ import { projectWorkerSessionTurnClaim } from "./worker-environments/placement-r
 import { readWorkerPlacementsInDatabase } from "./worker-environments/placement-row-codec.js";
 import { listPendingWorkerWorkspaceResultsInDatabase } from "./worker-environments/placement-workspace-result.js";
 
-/** Selection shares the destination transaction with deferral, including pending-result custody. */
 export function selectGitHubPublicationDeferralsInDatabase(
   db: EngineConnection,
   kind: "shared" | "repository",
@@ -41,7 +40,7 @@ export function selectGitHubPublicationDeferralsInDatabase(
         throw new Error("Missing-snapshot deferral requires a shared GitHub publication.");
       }
       return listGitHubPublicationsForClaimInDatabase(db, selection.claim, { pendingOnly: true })
-        .filter((row) => !row.source_head_commit || !row.source_index_tree || !row.workspace_tree)
+        .filter((row) => !row.source_head_commit || !row.workspace_tree)
         .map((row) => row.request_id);
     }
     return (

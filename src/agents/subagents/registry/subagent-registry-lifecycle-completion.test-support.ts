@@ -2,7 +2,7 @@ import { expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { getActiveGatewayRootWorkCount } from "../../../process/gateway-work-admission.js";
 import { maybeWakeRequesterAfterAllChildrenSettled as runRequesterSettleWake } from "../announce/subagent-announce.requester-settle-wake.js";
 import type {
-  blockSubagentCompletionDelivery,
+  settleSubagentCompletionInHistory,
   mutateRequesterCompletionBatch,
 } from "../completion/subagent-completion-admission.store.js";
 import type { SubagentCompletionMutationResult } from "../completion/subagent-completion-mutation.types.js";
@@ -10,6 +10,7 @@ import {
   clearSubagentPendingDelivery,
   completeRequesterSettleWakeState,
   transitionRequesterSettleWakeState,
+  recordRequesterDelivery,
 } from "./subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
@@ -30,6 +31,7 @@ import {
   countPendingDescendantRuns,
   getLatestLiveSubagentRunByChildSessionKey,
 } from "./subagent-registry-read.js";
+import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import { bindSubagentRunRecord, rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 import { holdLiveRequesterTurns } from "./subagent-requester-turn-liveness.test-support.js";
@@ -68,25 +70,19 @@ function policyReceipt(
   };
 }
 
-function blockedPolicyDraft(
-  entry: SubagentRunRecord,
-  params: Parameters<typeof blockSubagentCompletionDelivery>[0],
-) {
-  entry.delivery ??= { status: "pending" };
-  entry.delivery.lastError = params.reason;
-  entry.delivery.deliveredAt = undefined;
-  entry.delivery.announcedAt = undefined;
-  if (params.suspendedReason) {
-    entry.delivery.status = "suspended";
-    entry.delivery.suspendedReason = params.suspendedReason;
-    entry.delivery.suspendedAt = Date.now();
-    entry.cleanupHandled = false;
-    entry.requesterSettleWake ??= { status: "pending", attemptCount: 0 };
-  } else {
-    entry.delivery.status = "failed";
-    entry.delivery.disposition = params.disposition ?? entry.delivery.disposition;
-    entry.suppressCompletionDelivery = true;
-  }
+function historySettledPolicyDraft(entry: SubagentRunRecord) {
+  const deliveredAt = Date.now();
+  entry.delivery = {
+    ...entry.delivery,
+    status: "delivered",
+    disposition: "delivered",
+    deliveredAt,
+    announcedAt: deliveredAt,
+    lastDropReason: undefined,
+    queueId: undefined,
+  };
+  clearSubagentPendingDelivery(entry);
+  entry.wakeOnDescendantSettle = undefined;
 }
 
 function createRequesterSettleWakeMutationFixture(
@@ -103,6 +99,9 @@ function createRequesterSettleWakeMutationFixture(
     return mutatePolicyBatch(owners, params, (next) => {
       if (operation.kind === "transition") {
         transitionRequesterSettleWakeState(next, operation.state);
+        if (operation.requesterDelivery) {
+          recordRequesterDelivery(next, operation.requesterDelivery);
+        }
         return next;
       }
       return completeRequesterSettleWakeState(next) ? null : next;
@@ -168,12 +167,11 @@ export async function mockRegistryRequesterWakeMutation() {
   };
 }
 
-export function mockBlockedCompletionDeliveryOwner(completionDeliveryMocks: {
-  blockSubagentCompletionDelivery: Mock<typeof blockSubagentCompletionDelivery>;
+export function mockHistoryCompletionSettlementOwner(completionDeliveryMocks: {
+  settleSubagentCompletionInHistory: Mock<typeof settleSubagentCompletionInHistory>;
   mutateRequesterCompletionBatch: Mock<typeof mutateRequesterCompletionBatch>;
   ownersByEntry: CompletionPolicyOwners;
 }): void {
-  // Policy fixtures use the real row owner; native worker suites own committed receipts.
   const mutateWake = createRequesterSettleWakeMutationFixture(
     completionDeliveryMocks.ownersByEntry,
   );
@@ -182,44 +180,38 @@ export function mockBlockedCompletionDeliveryOwner(completionDeliveryMocks: {
       return mutateWake(params);
     }
     const { outcome } = params.operation;
-    return mutatePolicyBatch(completionDeliveryMocks.ownersByEntry, params, (next, current) => {
+    return mutatePolicyBatch(completionDeliveryMocks.ownersByEntry, params, (next) => {
       if (
         next.pauseReason !== "sessions_yield" &&
         next.expectsCompletionMessage &&
-        ["pending", "in_progress"].includes(next.delivery?.status ?? "pending")
+        ["pending", "in_progress", "failed", "suspended"].includes(
+          next.delivery?.status ?? "pending",
+        )
       ) {
-        if (outcome.delivered) {
-          const deliveredAt = outcome.deliveredAt ?? Date.now();
-          next.delivery = {
-            ...next.delivery,
-            status: "delivered",
-            disposition: "delivered",
-            deliveredAt,
-            announcedAt: deliveredAt,
-          };
-          clearSubagentPendingDelivery(next);
-        } else {
-          blockedPolicyDraft(next, {
-            subagent: current,
-            reason: outcome.error ?? outcome.reason ?? "requester settle wake failed",
-            disposition: outcome.disposition,
-          });
+        historySettledPolicyDraft(next);
+        if (outcome.delivered && outcome.deliveredAt !== undefined) {
+          next.delivery!.deliveredAt = outcome.deliveredAt;
+          next.delivery!.announcedAt = outcome.deliveredAt;
         }
       }
       return completeRequesterSettleWakeState(next) ? null : next;
     });
   });
-  completionDeliveryMocks.blockSubagentCompletionDelivery.mockImplementation(async (params) => {
+  completionDeliveryMocks.settleSubagentCompletionInHistory.mockImplementation(async (params) => {
     const owner = policyOwner(completionDeliveryMocks.ownersByEntry, [params.subagent]);
     return mutateSubagentRuns(
       [params.subagent.runId],
       (rows) => {
         const current = rows.get(params.subagent.runId);
-        if (!current || !isSameSubagentRunOwner(current, params.subagent)) {
+        if (
+          !current ||
+          !isSameSubagentRunOwner(current, params.subagent) ||
+          current.delivery?.status === "delivered"
+        ) {
           return { value: false };
         }
         const next = structuredClone(current);
-        blockedPolicyDraft(next, params);
+        historySettledPolicyDraft(next);
         return { value: true, postimages: new Map([[next.runId, next]]) };
       },
       { runs: owner.runs, context: params.context, assertCurrent: params.assertCurrent },
@@ -230,11 +222,10 @@ export function mockBlockedCompletionDeliveryOwner(completionDeliveryMocks: {
 export function registerPrivateCompletionSettlementTests({
   createRunEntry,
   createLifecycleController,
-  waitForLifecycleState,
   completionDeliveryMocks,
-}: LifecycleTestDrivers & {
+}: Omit<LifecycleTestDrivers, "waitForLifecycleState"> & {
   completionDeliveryMocks: {
-    blockSubagentCompletionDelivery: Mock<typeof blockSubagentCompletionDelivery>;
+    settleSubagentCompletionInHistory: Mock<typeof settleSubagentCompletionInHistory>;
   };
 }): void {
   it.each([false, true])(
@@ -262,11 +253,9 @@ export function registerPrivateCompletionSettlementTests({
         async (params) => {
           if (params.signal?.aborted) {
             await params.onDeliveryResult?.({ delivered: false, path: "none" });
-            return "retryable";
+            return "undelivered";
           }
-          return params.isCompletionOwnedByRequesterYield?.()
-            ? "intentional_non_delivery"
-            : "delivered";
+          return params.isCompletionOwnedByRequesterYield?.() ? "session_queued" : "delivered";
         },
       );
       const runs = new Map([
@@ -295,6 +284,7 @@ export function registerPrivateCompletionSettlementTests({
         if (requesterYielded) {
           await controller.markRequesterTurnYielded(requester);
         }
+        const join = observeRootWork();
         requesterTurn.end("run-requester");
         expect(
           await controller.settleRequesterTurnAfterSessionSpawns({
@@ -307,9 +297,8 @@ export function registerPrivateCompletionSettlementTests({
             })),
           }),
         ).toBe(true);
-        await waitForLifecycleState(() =>
-          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),
-        );
+        await join();
+        expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
         const settled = readLifecycleRun(entry);
         expectUndefinedFields(settled, ["requesterTurnRunId"]);
         expect(settled.delivery?.status).toBe(requesterYielded ? "pending" : "delivered");
@@ -318,7 +307,7 @@ export function registerPrivateCompletionSettlementTests({
           requesterYielded ? true : undefined,
         );
         expect(readLifecycleRun(sibling).execution.endedAt).toBeUndefined();
-        expect(completionDeliveryMocks.blockSubagentCompletionDelivery).not.toHaveBeenCalled();
+        expect(completionDeliveryMocks.settleSubagentCompletionInHistory).not.toHaveBeenCalled();
       } finally {
         requesterTurn.restore();
         controller.clearRuntimeState();
@@ -520,7 +509,6 @@ export function registerRequesterSettleRetirementTests({
           await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
           expect(subagentRuns.has(intermediate.runId)).toBe(true);
           expect(readLifecycleRun(ancestor).cleanupCompletedAt).toBeUndefined();
-          // Nothing retries a failed retirement; the next settlement event re-arms it.
           failRetirement = false;
           const retained = subagentRuns.get(intermediate.runId)!;
           controller.resumeRequesterSettleWake(retained.runId, retained);

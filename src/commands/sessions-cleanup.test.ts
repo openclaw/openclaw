@@ -4,6 +4,7 @@ import { stripAnsi, visibleWidth } from "../../packages/terminal-core/src/ansi.j
 import { GatewayCredentialsRequiredError } from "../gateway/call.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { gatewayTransportError } from "./agents.delete.test-helpers.js";
 import { sessionsCleanupLargeLabelsEntrypoint } from "./sessions-cleanup-runtime.test-support.js";
 import { cleanupSummary } from "./sessions-cleanup-summary.test-support.js";
@@ -59,6 +60,7 @@ function gatewayCleanupResult(
       beforeCount: 3,
       afterCount: 1,
       pruned: 2,
+      unreferencedArtifacts: artifactStats(),
       ...overrides,
     }).summary,
     applied: true,
@@ -235,42 +237,39 @@ describe("sessionsCleanupCommand", () => {
     },
   );
 
-  it("renders rejected Gateway partial details and exits nonzero", async () => {
-    const details = {
-      allAgents: true,
-      mode: "enforce",
-      dryRun: false,
-      stores: [
-        {
-          ...gatewayCleanupResult("/gateway/main/openclaw-agent.sqlite", {
-            beforeCount: 1,
-            afterCount: 0,
-            missing: 1,
-            pruned: 0,
-            unreferencedArtifacts: {
-              scannedFiles: 0,
-              removedFiles: 0,
-              freedBytes: 0,
-              olderThanMs: 0,
-            },
+  it.each([true, false])(
+    "reports a Gateway failure without retrying locally (earlier store=%s)",
+    async (earlierStore) => {
+      const storePath = "/gateway/work/openclaw-agent.sqlite";
+      const details = {
+        allAgents: true,
+        mode: "enforce",
+        dryRun: false,
+        stores: earlierStore ? [gatewayCleanupResult("/gateway/main/openclaw-agent.sqlite")] : [],
+        partialError: {
+          failingAgentId: "work",
+          failingStorePath: storePath,
+          message: "Session cleanup failed for agent 'work': injected failure",
+          lifecycleCommitted: !earlierStore,
+          ...(!earlierStore && {
+            summary: cleanupSummary({
+              agentId: "work",
+              storePath,
+              mode: "enforce",
+              dryRun: false,
+              beforeCount: 5,
+              afterCount: 5,
+            }),
           }),
-          appliedCount: 0,
         },
-      ],
-      partialError: {
-        failingAgentId: "work",
-        failingStorePath: "/gateway/work/openclaw-agent.sqlite",
-        message: "Session cleanup failed for agent 'work': injected failure",
-        lifecycleCommitted: false,
-      },
-    };
-    mocks.callGateway.mockRejectedValue(Object.assign(new Error("request failed"), { details }));
-    await cleanup({ allAgents: true, enforce: true, json: true });
-
-    expect(JSON.parse(logs[0] ?? "{}")).toEqual(details);
-    expect(process.exitCode).toBe(1);
-    expect(mocks.runLocalSessionsCleanup).not.toHaveBeenCalled();
-  });
+      };
+      mocks.callGateway.mockRejectedValue(Object.assign(new Error("request failed"), { details }));
+      await cleanup({ allAgents: earlierStore, enforce: true, json: true });
+      expect(JSON.parse(logs[0] ?? "{}")).toEqual(details);
+      expect(process.exitCode).toBe(1);
+      expect(mocks.runLocalSessionsCleanup).not.toHaveBeenCalled();
+    },
+  );
 
   it("preserves a Gateway-owned store path in human output", async () => {
     const remoteStorePath = "C:\\Users\\gateway\\.openclaw\\openclaw-agent.sqlite";
@@ -278,6 +277,26 @@ describe("sessionsCleanupCommand", () => {
     await cleanup({ enforce: true });
 
     expectLogsToInclude(logs, `Session store: ${remoteStorePath}`);
+  });
+
+  it("shows the store agent's default model for a global cleanup row", async () => {
+    mocks.loadConfig.mockReturnValue({
+      agents: {
+        ownership: "explicit",
+        defaults: { model: "openai/gpt-4o" },
+        entries: { main: {}, work: { model: "openai/gpt-4o-mini" } },
+      },
+    });
+    mockPreviews(
+      cleanupPreview(
+        { agentId: "work" },
+        { beforeStore: { global: { sessionId: "example", updatedAt: 1 } } },
+      ),
+    );
+
+    await cleanup({ agent: "work", dryRun: true });
+
+    expectLogsToInclude(logs, "gpt-4o-mini");
   });
 
   it("renders a dry-run action table with keep/archive/prune actions", async () => {
@@ -333,7 +352,6 @@ describe("sessionsCleanupCommand", () => {
   });
 
   it("finishes a large distinct-label preview with the normal CLI process stack", () => {
-    // A worker's larger stack can hide the argument limit in label-width spreads.
     const result = spawnSync(
       process.execPath,
       [
@@ -405,6 +423,17 @@ describe("sessionsCleanupCommand", () => {
     expectLogsToInclude(logs, "Total: 3 kept, 4 pruned");
   });
 
+  it.each([true, false])("groups a single --all-agents store (dryRun=%s)", async (dryRun) => {
+    mockPreviews(cleanupPreview({}));
+    mocks.callGateway.mockResolvedValue(gatewayCleanupResult("/gateway/main.sqlite"));
+    await cleanup({ json: true, dryRun, allAgents: true });
+
+    const { stores, allAgents, ...summary } = JSON.parse(logs[0] ?? "{}");
+    expect(allAgents).toBe(true);
+    expect(summary).toMatchObject({ agentId: "main", dryRun });
+    expect(stores).toEqual([summary]);
+  });
+
   it("returns grouped JSON for --all-agents dry-runs", async () => {
     const targets = ["main", "work"].map((agentId) => ({
       agentId,
@@ -432,5 +461,19 @@ describe("sessionsCleanupCommand", () => {
         },
       ],
     });
+  });
+
+  it("keeps the canonical abort outcome instead of falling back to local cleanup", async () => {
+    const scope = new AsyncWorkScope();
+    const reason = new Error("sessions cleanup interrupted");
+    mocks.callGateway.mockImplementation(async () => {
+      scope.beginClose(reason);
+      throw gatewayTransportError("closed");
+    });
+
+    await expect(scope.run(() => cleanup({}))).rejects.toBe(reason);
+    expect(mocks.runLocalSessionsCleanup).not.toHaveBeenCalled();
+    expect(logs).toEqual([]);
+    await scope.drain();
   });
 });

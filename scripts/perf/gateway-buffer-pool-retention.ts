@@ -1,5 +1,3 @@
-// Run on each revision with node --import ./scripts/tsx.mjs.
-// Sparse publications interleave disposable allocations; holders stay live through reporting.
 import assert from "node:assert/strict";
 import {
   registerSerializedJsonArray,

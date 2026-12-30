@@ -1,4 +1,3 @@
-// Bundled into the standalone browser script; keep its module closure self-contained.
 export function runStandaloneMcpAppHost(config: {
   protocolVersion: string;
   viewPath: string;
@@ -159,7 +158,6 @@ export function runStandaloneMcpAppHost(config: {
     const body = (await response.json().catch(() => undefined)) as
       | { ok?: boolean; result?: unknown; error?: string }
       | undefined;
-    // Body decoding may reject on cancellation; a retired response cannot close the live App.
     signal.throwIfAborted();
     if (response.status === 401) {
       fail("MCP App ticket was rejected");
@@ -225,8 +223,6 @@ export function runStandaloneMcpAppHost(config: {
       }
       return;
     }
-    // MCP IDs are unique per requestor. A duplicate reply would settle the
-    // original caller; opposite-direction teardown responses are not requests.
     if (typeof message.method === "string" && message.id !== undefined && pending.has(message.id)) {
       return;
     }
@@ -237,6 +233,20 @@ export function runStandaloneMcpAppHost(config: {
           csp: payload.csp,
         });
       }
+      return;
+    }
+    if (message.method === "ui/notifications/sandbox-inner-navigated") {
+      // The proxy revoked its relay because the inner frame navigated away
+      // from the App document. Cancel pending operations and refuse further
+      // ones; the replacement document must not exercise this view's ticket.
+      initialized = false;
+      initializeAccepted = false;
+      retireOperations();
+      fail(
+        asStandaloneRecord(message.params)?.reason === "overload"
+          ? "MCP App relay was overloaded; relaunch the view to continue"
+          : "MCP App navigated away from its document; relaunch the view to continue",
+      );
       return;
     }
     if (message.method === "ping" && message.id !== undefined) {
@@ -298,7 +308,6 @@ export function runStandaloneMcpAppHost(config: {
       return;
     }
     if (message.method === "ui/notifications/initialized") {
-      // A view cannot unlock server operations by skipping the validated handshake.
       if (!initializeAccepted) {
         return;
       }
@@ -337,8 +346,6 @@ export function runStandaloneMcpAppHost(config: {
       if (phase !== "active") {
         return;
       }
-      // App.onteardown may await existing work or save through another tool call.
-      // Its acknowledgment or the bounded grace deadline closes request authority.
       phase = "tearing-down";
       const id = ++requestId;
       teardownId = id;
@@ -373,8 +380,6 @@ export function runStandaloneMcpAppHost(config: {
     const id = message.id;
     const controller = new AbortController();
     pending.set(id, controller);
-    // The App owns its request lifetime, not a single upstream RPC's budget.
-    // Retired completions must neither reply nor remove a newer map entry.
     void request(message.method, message.params ?? {}, controller.signal)
       .then((result) => {
         if (pending.get(id) === controller) {
@@ -405,8 +410,6 @@ export function runStandaloneMcpAppHost(config: {
   });
   browser.addEventListener("pageshow", (event) => {
     if (event.persisted && phase === "suspended") {
-      // Teardown may have disposed App state. Revalidate through a fresh document,
-      // never revive the old heap or replay its interrupted operations.
       removeFrame();
       browser.location.reload();
     }

@@ -128,6 +128,9 @@ it("backup create refuses unreadable discovery state even without workspaces", a
       `Cannot read shared state for discovery: ${state.statePath("state/openclaw.sqlite")}.`,
     );
     expect(failure.error.message).toContain("file is not a database");
+    expect(failure.error.message).not.toContain(
+      "Retry after the current state operation completes.",
+    );
     await expect(fs.stat(state.path("backup.tar.gz"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 });
@@ -264,7 +267,6 @@ it("excludes only registered templates while preserving checkout edits and neste
       expect(plan.resources.isIncluded(path.join(agentDir, "durable.txt"))).toBe(true);
       expect(plan.resources.isIncluded(path.join(credentials, "auth.json"))).toBe(true);
     });
-    // Default remains a full backup; the flag changes only the template owner.
     const full = await runBackupCli(state, true, env);
     expect(full.code, full.stderr).toBe(0);
     expect(

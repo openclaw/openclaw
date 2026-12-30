@@ -8,7 +8,6 @@ export function bindSqliteWorkerBackend(
     ...context,
     admit(stage, restriction) {
       if (stage === "commit") {
-        // Exit inside the real transaction after transcript and accounting writes, before COMMIT.
         process.exit(92);
       }
       context.admit(stage, restriction);

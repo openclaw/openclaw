@@ -1,4 +1,3 @@
-// MCP code-mode probe server fixture shared by local and Docker E2E scripts.
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";

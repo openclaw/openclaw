@@ -5,10 +5,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "./boundary-path.js";
+import { getFileLockProcessStartTime, isPidDefinitelyDead } from "../shared/pid-alive.js";
 import { hasErrnoCode } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import { runBestEffortCleanup } from "./non-fatal-cleanup.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "./path-existence.js";
 import { isPathInside } from "./path-guards.js";
 
 const log = createSubsystemLogger("infra:temp-artifacts");
@@ -17,7 +18,6 @@ const retainedRuntimes = resolveGlobalSingleton(
   () => new Set<string>(),
 );
 
-/** Registration lasts through worker settlement, including failed update reporting. */
 export function registerRetainedUpdateRuntime(directory: string): () => void {
   retainedRuntimes.add(directory);
   return () => void retainedRuntimes.delete(directory);
@@ -27,13 +27,10 @@ export function reportRetainedUpdateRuntime(directory: string, reason: string): 
   const message = `Runtime retained at ${directory}: ${reason}`;
   try {
     log.warn(message);
-  } catch {
-    // The caller still records the warning.
-  }
+  } catch {}
   return message;
 }
 
-/** Placement and discovery share the climb outside the enclosing module owner. */
 export function resolveRetainedUpdateRuntimeParents(
   packageRoot: string,
   mutationRoots: readonly string[] = [],
@@ -57,6 +54,49 @@ export function resolveRetainedUpdateRuntimeParents(
   return parents;
 }
 
+const retainedRuntimeOwnerFile = "owner.json";
+
+async function readPidNamespace(): Promise<string | null> {
+  return process.platform === "linux"
+    ? await fs.readlink("/proc/self/ns/pid").catch(() => null)
+    : null;
+}
+
+export async function recordRetainedUpdateRuntimeOwner(directory: string): Promise<void> {
+  await fs.writeFile(
+    path.join(directory, retainedRuntimeOwnerFile),
+    JSON.stringify({
+      name: "openclaw",
+      pid: process.pid,
+      startTime: getFileLockProcessStartTime(process.pid),
+      pidNamespace: await readPidNamespace(),
+    }),
+    { mode: 0o600, flag: "wx" },
+  );
+}
+
+async function readRetainedRuntimeOwner(directory: string) {
+  const file = path.join(directory, retainedRuntimeOwnerFile);
+  if ((await fs.realpath(file).catch(() => undefined)) !== file) {
+    return undefined;
+  }
+  const value: unknown = JSON.parse(await fs.readFile(file, "utf8"));
+  if (
+    !isRecord(value) ||
+    value.name !== "openclaw" ||
+    typeof value.pid !== "number" ||
+    !Number.isSafeInteger(value.pid) ||
+    value.pid <= 0
+  ) {
+    return undefined;
+  }
+  return {
+    pid: value.pid,
+    startTime: typeof value.startTime === "number" ? value.startTime : null,
+    pidNamespace: typeof value.pidNamespace === "string" ? value.pidNamespace : null,
+  };
+}
+
 async function isRetainedRuntimeMarker(marker: string): Promise<boolean> {
   if ((await fs.realpath(marker).catch(() => undefined)) !== marker) {
     return false;
@@ -65,15 +105,56 @@ async function isRetainedRuntimeMarker(marker: string): Promise<boolean> {
   return isRecord(value) && value.name === "openclaw";
 }
 
+function projectRetainedSource(directory: string, source: string): string {
+  const base = path.parse(source).root;
+  return path.join(
+    directory,
+    "tree",
+    Buffer.from(base).toString("hex"),
+    path.relative(base, source),
+  );
+}
+
+const retainedFileList = "retained-files.json";
+const shippedRuntimeEntries = new Set([retainedFileList, "tree", "update-native-gate.mjs"]);
+
+async function recognizesShippedRuntime(directory: string): Promise<boolean> {
+  const entries = await fs.readdir(directory, { withFileTypes: true });
+  if (
+    entries.length !== shippedRuntimeEntries.size ||
+    !entries.every(
+      (entry) =>
+        shippedRuntimeEntries.has(entry.name) &&
+        (entry.name === "tree" ? entry.isDirectory() : entry.isFile()),
+    )
+  ) {
+    return false;
+  }
+  const handle = await fs.open(path.join(directory, retainedFileList), "r");
+  let head: string;
+  try {
+    const buffer = Buffer.alloc(64 * 1024);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    head = buffer.toString("utf8", 0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+  const first = /^\[("(?:[^"\\]|\\.)*")/u.exec(head)?.[1];
+  const manifest: unknown = first ? JSON.parse(first) : undefined;
+  return (
+    typeof manifest === "string" &&
+    path.isAbsolute(manifest) &&
+    path.normalize(manifest) === manifest &&
+    path.basename(manifest) === "package.json" &&
+    (await isRetainedRuntimeMarker(projectRetainedSource(directory, manifest)))
+  );
+}
+
 async function recognizesRetainedRuntime(directory: string, packageRoot: string): Promise<boolean> {
-  const base = path.parse(packageRoot).root;
-  const tree = path.join(directory, "tree", Buffer.from(base).toString("hex"));
-  const projectedRoot = path.join(tree, path.relative(base, packageRoot));
+  const projectedRoot = projectRetainedSource(directory, packageRoot);
   if (await isRetainedRuntimeMarker(path.join(projectedRoot, "package.json"))) {
     return true;
   }
-  // Shipped projections encode the old source path, not the currently installed
-  // pnpm version. Search only sibling package versions in that same projected store.
   const modules = path.dirname(projectedRoot);
   const version = path.dirname(modules);
   const store = path.dirname(version);
@@ -88,7 +169,6 @@ async function recognizesRetainedRuntime(directory: string, packageRoot: string)
   }
   let inspected = 0;
   for await (const entry of await fs.opendir(store)) {
-    // A normal dependency store can contain well over a thousand entries.
     if (++inspected > 4096) {
       throw new Error(
         "retained pnpm version inventory exceeds the bounded lookup; inspect it before manual cleanup",
@@ -107,17 +187,15 @@ async function recognizesRetainedRuntime(directory: string, packageRoot: string)
   return false;
 }
 
-/** Marked updater projections are disposable; live owners and maintenance fence reclamation. */
 export async function maintainRetainedUpdateRuntimes(params: {
   packageRoots: readonly string[];
   temporaryDirectories?: readonly string[];
   repair: boolean;
   assertCurrent: () => void;
-  assertResourcesSettled?: () => void;
+  assertResourcesSettled?: (directory: string) => void;
+  onRecognized?: (directory: string) => void;
 }): Promise<string[]> {
   const messages: string[] = [];
-  // Native spelling matches the projection, registration, and marker realpaths
-  // even when callers pass a Windows 8.3 or differently cased spelling.
   const packages = params.packageRoots.map(resolveIdentityPathViaExistingAncestorSync);
   const roots = new Set(
     [
@@ -141,16 +219,21 @@ export async function maintainRetainedUpdateRuntimes(params: {
           if (retainedRuntimes.has(directory)) {
             throw new Error("the creating update still owns this runtime");
           }
-          let marked = false;
-          for (const packageRoot of packages) {
+          const owner = await readRetainedRuntimeOwner(directory);
+          let marked = owner !== undefined;
+          for (const packageRoot of marked ? [] : packages) {
             if (await recognizesRetainedRuntime(directory, packageRoot)) {
               marked = true;
               break;
             }
           }
+          marked ||= await recognizesShippedRuntime(directory);
           if (!marked) {
-            throw new Error("no recognized runtime marker; inspect it before manual cleanup");
+            throw new Error(
+              "it does not match a runtime an OpenClaw updater created, so it is kept",
+            );
           }
+          params.onRecognized?.(directory);
           if (!params.repair) {
             messages.push(
               `Runtime retained at ${directory}: run \`openclaw doctor --fix\` after its workers stop`,
@@ -168,7 +251,22 @@ export async function maintainRetainedUpdateRuntimes(params: {
             throw new Error("directory identity or custody changed");
           }
           params.assertCurrent();
-          const census = inspectOtherOpenClawProcesses(directory);
+          let creatorExited = false;
+          if (owner && owner.pidNamespace === (await readPidNamespace())) {
+            const startTime = getFileLockProcessStartTime(owner.pid);
+            const dead = isPidDefinitelyDead(owner.pid);
+            if (
+              owner.pid !== process.pid &&
+              !dead &&
+              startTime !== null &&
+              startTime === owner.startTime
+            ) {
+              throw new Error(`the creating update (PID ${owner.pid}) is still running`);
+            }
+            creatorExited =
+              owner.pid === process.pid || dead || (startTime !== null && owner.startTime !== null);
+          }
+          const census = inspectOtherOpenClawProcesses(directory, { creatorExited });
           if ("error" in census) {
             throw new Error(census.error);
           }
@@ -182,7 +280,7 @@ export async function maintainRetainedUpdateRuntimes(params: {
               `other OpenClaw processes are still running (PIDs: ${census.pids.join(", ")}); let these holders finish, then rerun openclaw doctor --fix`,
             );
           }
-          params.assertResourcesSettled?.();
+          params.assertResourcesSettled?.(directory);
           params.assertCurrent();
           let failure: string | undefined;
           await removeTemporaryArtifacts(directory, "Updater runtime", (error) => {
@@ -208,8 +306,6 @@ export async function maintainRetainedUpdateRuntimes(params: {
   return messages;
 }
 
-// Only disposable filesystem artifacts are advisory. Call after resource release;
-// failed deletion must preserve the primary result, including cancellation/timeouts.
 export function removeTemporaryArtifacts(
   directory: string,
   owner: string,

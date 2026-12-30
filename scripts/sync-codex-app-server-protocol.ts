@@ -1,4 +1,3 @@
-// Sync Codex App Server Protocol script supports OpenClaw repository automation.
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -42,7 +41,6 @@ async function main(): Promise<void> {
     await source.cleanup();
   }
 
-  // Import after writing the mirror so generation reads the refreshed JSON modules.
   const { generateCodexValidators } = await import("./generate-codex-validators.mts");
   await generateCodexValidators();
 

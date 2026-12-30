@@ -11,7 +11,7 @@ vi.mock("../logging/subsystem.js", async () => {
     ...actual,
     createSubsystemLogger: (subsystem: string) => {
       const logger = actual.createSubsystemLogger(subsystem);
-      return subsystem === "gateway/placement-session-evidence"
+      return ["gateway/placement-session-evidence", "state/agent-database"].includes(subsystem)
         ? { ...logger, warn: evidenceWarnSpy }
         : logger;
     },
@@ -23,6 +23,18 @@ import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/con
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import { readSessionIdentityEvidenceInDatabase as readEvidence } from "../config/sessions/session-accessor.sqlite-entry-availability.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { recordCronRun } from "../cron/store/run-history.js";
+import {
+  claimCronRunReceiptForTest,
+  finishCronRunReceiptAsync,
+  makeCronReceiptJob,
+} from "../cron/store/run-receipt-store.test-support.js";
+import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
+import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import {
+  createAgentDatabaseInspectionRefusal,
+  recordAgentDatabaseAdmissions,
+} from "../state/agent-database-admission.js";
 import * as registryListing from "../state/openclaw-agent-db-registry-listing.js";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -34,7 +46,9 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { createWorkerPlacementSessionEvidenceResolver as createResolver } from "./server-worker-placement-session-evidence.js";
 import * as sessionStoreKey from "./session-store-key.js";
@@ -166,7 +180,6 @@ describe("worker placement session evidence", () => {
         await writeSession(identity);
       }
       const database = openOpenClawAgentDatabase({ agentId: "main" });
-      // Retain an admitted reader so an uncertified row does not block unrelated evidence.
       expect(readEvidence(database, identities.slice(0, 2)).map((row) => row.status)).toEqual([
         "current",
         "current",
@@ -228,6 +241,183 @@ describe("worker placement session evidence", () => {
         await expect(resolvePlacementEvidence(placement)).resolves.toBe("current");
       }),
   );
+
+  it("retires a cron run placement only when cron history names its session and its work is settled", () =>
+    withEvidenceState(async (stateDir) => {
+      setRuntimeConfigSnapshot({});
+      let now = 0;
+      const placements = createWorkerSessionPlacementStore({
+        database: openOpenClawStateDatabase(),
+        now: () => now,
+      });
+      const cronStorePath = path.join(stateDir, "cron", "jobs.json");
+      const claim = {
+        owner: { kind: "local" },
+        claimId: "live-claim",
+        runId: "live-run",
+      } as const;
+      const recordRun = (name: string, sessionKey?: string) =>
+        recordCronRun({
+          storeKey: cronStorePath,
+          jobId: `job-${name}`,
+          runId: `cron:job-${name}:100:${sessionKey ?? "script"}`,
+          agentId: "main",
+          startedAt: 100,
+          endedAt: 200,
+          status: "ok",
+          detail: { storeKey: cronStorePath },
+          ...(sessionKey ? { sessionKey } : {}),
+        });
+      const cronRun = async (
+        name: string,
+        history: "own" | "open" | "timeout" | "script" | "sibling" | "none",
+        createdAtMs = 150,
+      ) => {
+        const jobSessionKey = `agent:main:cron:job-${name}`;
+        const run = {
+          agentId: "main",
+          sessionId: `session-${name}`,
+          sessionKey: `${jobSessionKey}:run:${name === "foreign" ? "other" : `session-${name}`}`,
+        };
+        const receipt =
+          history === "none"
+            ? undefined
+            : claimCronRunReceiptForTest(cronStorePath, makeCronReceiptJob(`job-${name}`), 100);
+        if (receipt && history !== "open") {
+          if (history !== "timeout") {
+            await finishCronRunReceiptAsync({ handle: receipt, status: "ok", finishedAtMs: 200 });
+          }
+          await recordRun(
+            name,
+            history === "own" || history === "timeout"
+              ? run.sessionKey
+              : history === "sibling"
+                ? `${jobSessionKey}:run:session-another-run`
+                : undefined,
+          );
+        }
+        now = createdAtMs;
+        if (name === "claimed") {
+          await placements.claimTurn({ ...run, ...claim });
+        }
+        await placements.startDispatch(run);
+        if (name === "unsettled") {
+          openOpenClawStateDatabase()
+            .db.prepare(
+              "INSERT INTO worker_workspace_pending_results (session_id, environment_id, owner_epoch, placement_generation, claim_id, run_id, gateway_instance_id, created_at_ms) VALUES (?, 'environment', 1, 1, 'claim', 'run', 'gateway', 1)",
+            )
+            .run(run.sessionId);
+        }
+        await writeSession({ ...run, sessionKey: jobSessionKey });
+        if (name === "running") {
+          await writeSession(run);
+        }
+        return { ...run, receipt };
+      };
+      const runs = [
+        await cronRun("finished", "own", 200),
+        await cronRun("open", "open", 100),
+        await cronRun("timeout", "timeout"),
+        await cronRun("claimed", "own"),
+        await cronRun("unsettled", "own"),
+        await cronRun("running", "own"),
+        await cronRun("webhook", "none"),
+        await cronRun("script", "script"),
+        await cronRun("sibling", "sibling"),
+        await cronRun("before", "own", 99),
+        await cronRun("after", "own", 201),
+        await cronRun("foreign", "own"),
+      ];
+      const moved = { agentId: "main", sessionId: "moved", sessionKey: "agent:main:before-move" };
+      await writeSession({ ...moved, sessionKey: "agent:main:after-move" });
+      const names = runs.map((run) => run.sessionId.slice("session-".length));
+      const resolveAll = async (store?: typeof placements) => {
+        const resolve = await createResolver([...runs, moved], undefined, store);
+        const evidence = await Promise.all([...runs, moved].map(resolve));
+        return Object.fromEntries(
+          [...names, "moved"].map((name, index) => [name, evidence[index]]),
+        );
+      };
+      const all = (evidence: string) =>
+        Object.fromEntries([...names, "moved"].map((name) => [name, evidence]));
+
+      await expect(resolveAll()).resolves.toEqual(all("current"));
+      await expect(resolveAll(placements)).resolves.toEqual({
+        ...all("current"),
+        finished: "absent",
+        open: "unknown",
+        timeout: "unknown",
+        claimed: "unknown",
+        unsettled: "unknown",
+      });
+
+      const retirement = createPlacementSessionRetirement({
+        placements,
+        environments: { get: () => undefined },
+        forceDestroyEnvironment: vi.fn(),
+        createSessionEvidenceResolver: (subjects, signal) =>
+          createResolver(subjects, signal, placements),
+        reportChanges: (operation) => operation(),
+        warn: vi.fn(),
+      });
+      const retired = () =>
+        runs.flatMap((run, index) => (placements.get(run.sessionId) ? [] : [names[index]]));
+      await retirement.reconcile();
+      expect(retired()).toEqual(["finished"]);
+
+      for (const run of runs.slice(1, 3)) {
+        await finishCronRunReceiptAsync({ handle: run.receipt!, status: "ok", finishedAtMs: 200 });
+      }
+      await recordRun("open", runs[1]!.sessionKey);
+      await retirement.reconcile();
+      expect(retired()).toEqual(["finished", "open", "timeout"]);
+
+      await placements.releaseTurn({
+        ...claim,
+        sessionId: runs[3]!.sessionId,
+        placementGeneration: placements.get(runs[3]!.sessionId)!.turnClaim!.generation,
+      });
+      await retirement.reconcile();
+      expect(retired()).toEqual(["finished", "open", "timeout", "claimed"]);
+      expect(evidenceWarnSpy).not.toHaveBeenCalled();
+
+      openOpenClawStateDatabase().db.exec(
+        "ALTER TABLE task_runs RENAME COLUMN child_session_key TO unreadable_session_key",
+      );
+      await expect(resolveAll(placements)).resolves.toEqual({
+        ...all("unknown"),
+        running: "current",
+        foreign: "current",
+        moved: "current",
+      });
+      expect(evidenceWarnSpy).toHaveBeenCalledOnce();
+    }));
+
+  it("does not call a missing chat deleted while an agent database is unavailable", () =>
+    withEvidenceState(async () => {
+      setRuntimeConfigSnapshot({});
+      const present = localPlacement("present", "agent:main:present");
+      const missing = localPlacement("missing", "agent:main:missing");
+      const incognito = localPlacement("incognito", "agent:main:dashboard:incognito-missing");
+      await writeSession(present);
+      const read = async () => {
+        const resolve = await createResolver([present, missing, incognito]);
+        return Promise.all([present, missing, incognito].map(resolve));
+      };
+      recordAgentDatabaseAdmissions([
+        createAgentDatabaseInspectionRefusal({
+          agentId: "former",
+          paths: ["/former"],
+          reason: "Owner differs",
+        }),
+      ]);
+      expect(await read()).toEqual(["current", "unknown", "absent"]);
+      expect(await read()).toEqual(["current", "unknown", "absent"]);
+      expect(evidenceWarnSpy).toHaveBeenCalledOnce();
+      expect(evidenceWarnSpy).toHaveBeenCalledWith(expect.stringContaining("agent former"));
+      recordAgentDatabaseAdmissions([]);
+      expect(await read()).toEqual(["current", "absent", "absent"]);
+    }));
 
   it("preserves placement evidence when the registry is unreadable", () =>
     withEvidenceState(async (stateDir) => {
@@ -315,49 +505,68 @@ describe("worker placement session evidence", () => {
   it.each(["cold", "warm"] as const)(
     "resolves a %s multi-agent disk batch without caller-thread SQLite",
     (mode) =>
-      withEvidenceState(async () => {
-        setRuntimeConfigSnapshot({});
-        const placements = Array.from({ length: 20 }, (_, index) => {
-          const agentId = index % 2 === 0 ? "main" : "ops";
-          const sessionId = `session-${index}`;
-          const sessionKey = `agent:${agentId}:placement-${index}`;
-          return localPlacement(sessionId, sessionKey, agentId);
+      withEvidenceState(async (stateDir) => {
+        const gateway = acquireGatewayStateOwner({
+          databasePath: resolveOpenClawStateSqlitePath(),
+          payload: {
+            pid: process.pid,
+            createdAt: new Date().toISOString(),
+            configPath: path.join(stateDir, "openclaw.json"),
+            role: "gateway",
+            processNamespace: readGatewayLockProcessNamespace(),
+          },
         });
-        for (const placement of placements) {
-          await writeSession(placement);
-        }
-        // Drain fixture maintenance before independently admitting warm readers.
-        await closeOpenClawAgentDatabasesAsync();
-        if (mode === "warm") {
-          const databases = new Map(
-            ["main", "ops"].map((agentId) => [agentId, openOpenClawAgentDatabase({ agentId })]),
-          );
-          expect(
-            sessionAccessor
-              .readSessionIdentityEvidenceBatch(
-                placements.map((placement) => ({
-                  ...placement,
-                  storePath: databases.get(placement.agentId)!.path,
-                })),
-              )
-              .map((row) => row.status),
-          ).toEqual(placements.map(() => "current"));
-        }
-
-        registryListing.invalidateRegisteredAgentDatabasesMemo({ env: process.env });
-        const resolveOwner = vi.spyOn(sessionStoreKey, "resolveSessionStoreAgentId");
-        const observation = observeMainThreadSql();
         try {
-          observation.calibrate();
-          const resolve = await createResolver(placements);
-          await expect(Promise.all(placements.map(resolve))).resolves.toEqual(
-            placements.map(() => "current"),
-          );
-          observation.expectIdle();
-          expect(resolveOwner).not.toHaveBeenCalled();
+          setRuntimeConfigSnapshot({});
+          const placements = Array.from({ length: 20 }, (_, index) => {
+            const agentId = index % 2 === 0 ? "main" : "ops";
+            const sessionId = `session-${index}`;
+            const sessionKey = `agent:${agentId}:placement-${index}`;
+            return localPlacement(sessionId, sessionKey, agentId);
+          });
+          for (const placement of placements) {
+            await writeSession(placement);
+          }
+          await closeOpenClawAgentDatabasesAsync();
+          if (mode === "warm") {
+            const databases = new Map(
+              ["main", "ops"].map((agentId) => [agentId, openOpenClawAgentDatabase({ agentId })]),
+            );
+            expect(
+              sessionAccessor
+                .readSessionIdentityEvidenceBatch(
+                  placements.map((placement) => ({
+                    ...placement,
+                    storePath: databases.get(placement.agentId)!.path,
+                  })),
+                )
+                .map((row) => row.status),
+            ).toEqual(placements.map(() => "current"));
+          }
+
+          registryListing.invalidateRegisteredAgentDatabasesMemo({ env: process.env });
+          const resolveOwner = vi.spyOn(sessionStoreKey, "resolveSessionStoreAgentId");
+          const observation = observeMainThreadSql();
+          try {
+            observation.calibrate();
+            using filesystem = observeMainThreadFs();
+            const resolve = await createResolver(placements);
+            await expect(Promise.all(placements.map(resolve))).resolves.toEqual(
+              placements.map(() => "current"),
+            );
+            observation.expectIdle();
+            expect(filesystem.calls()).toEqual({});
+            expect(resolveOwner).not.toHaveBeenCalled();
+          } finally {
+            resolveOwner.mockRestore();
+            observation.restore();
+          }
         } finally {
-          resolveOwner.mockRestore();
-          observation.restore();
+          try {
+            await closeOpenClawAgentDatabasesAsync();
+          } finally {
+            gateway.release();
+          }
         }
       }),
   );

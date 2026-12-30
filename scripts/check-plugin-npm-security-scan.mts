@@ -1,11 +1,3 @@
-// Full Release Validation runs this from the admitted publisher tooling P, in
-// the candidate checkout, while its plugin npm preflight child packs with the
-// candidate's own tooling. Plugin NPM Release repacks with P and scans with P's
-// inventory, so a P-only bundler, lockfile, or inventory change would otherwise
-// fail only at publish. Packs use P's packer (--tooling-root) on this checkout.
-// Only packages with reviewed findings are packed: their reviewed hashes, paths,
-// and counts are what toolchain drift breaks. Accepted gap: a package with no
-// reviewed finding that gains one only under P still fails at publish.
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -19,7 +11,6 @@ import {
 
 type PlannedPackage = { packageDir: string; packageName: string; version: string };
 
-// Same per-command ceiling as the pretag pack check.
 const PACK_TIMEOUT_MS = 10 * 60_000;
 
 async function packAndScan(toolingRoot: string, outputRoot: string, plugin: PlannedPackage) {
@@ -69,7 +60,6 @@ export async function scanWithPublisherTooling(toolingRoot: string, plan: Planne
           );
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          // The scanner already prefixes its findings with the package name.
           failures.push(
             message.startsWith(plugin.packageName) ? message : `${plugin.packageName}: ${message}`,
           );

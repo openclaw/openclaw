@@ -132,6 +132,7 @@ export function createWorkerProjectPreparation(params: {
   prepareRepositoryGitPack?: (input: {
     temporaryRoot: string;
     signal: AbortSignal;
+    retainedCommit?: string;
   }) => Promise<string>;
   requireCurrent: () => void;
   signal?: AbortSignal;
@@ -148,7 +149,6 @@ export function createWorkerProjectPreparation(params: {
     throw new Error("Prepared project setup requires operator.admin authorization");
   }
   const abort = new AbortController();
-  // Stop must reach active Git/transport work, not only the next owner check.
   const signal = params.signal ? AbortSignal.any([abort.signal, params.signal]) : abort.signal;
   const seedKey = workerProjectSeedKey(params.project);
   const label =
@@ -157,8 +157,7 @@ export function createWorkerProjectPreparation(params: {
       : params.project.label;
   let active: Promise<PreparationResult> | undefined;
   let preparedWorkspace: PreparationResult["preparedWorkspace"];
-  // The serialized pre-enrollment producer invalidates completion before mutation.
-  // Reuse verification only within this operation; replay starts with a fresh scan.
+  let mergedSetup: unknown;
   let verifiedRetained: PreparedProjectVerification | null | undefined;
   const phaseDurationsMs: Record<string, number> = {};
   const collectPhases = (value: unknown) => {
@@ -229,13 +228,36 @@ export function createWorkerProjectPreparation(params: {
   };
   const scriptInput = {
     ...sourceInput,
+    projectKey: params.project.key,
     ...(preparationInput ? { preparation: preparationInput } : {}),
   };
   const prepareSeed: ProjectPreparation["prepare"] = async (transport) => {
     requireCurrent();
-    const inspection: unknown = JSON.parse(
-      await transport.runScript(createProjectSeedScript(scriptInput), signal),
-    );
+    const runSeed = async (
+      input: Parameters<typeof createProjectSeedScript>[0],
+    ): Promise<unknown> => {
+      requireCurrent();
+      return JSON.parse(
+        await (preparationInput && (input.pack || input.repository)
+          ? transport.runScriptWithBudget!(
+              (timeoutMs, setupEnv) =>
+                createProjectSeedScript({
+                  ...input,
+                  preparation: { ...preparationInput, timeoutMs, setupEnv },
+                }),
+              signal,
+            )
+          : transport.runScript(createProjectSeedScript(input), signal)),
+      );
+    };
+    const publicRepository =
+      "source" in params.project && !params.prepareRepositoryGitPack
+        ? { url: params.project.source.url }
+        : undefined;
+    const inspection = await runSeed({
+      ...scriptInput,
+      ...(publicRepository ? { repository: publicRepository } : {}),
+    });
     requireCurrent();
     if (!isRecord(inspection) || typeof inspection.ready !== "boolean") {
       throw new Error("Project preparation returned invalid seed status");
@@ -263,13 +285,11 @@ export function createWorkerProjectPreparation(params: {
       }
     }
     if (inspection.ready) {
+      mergedSetup = inspection.preparedWorkspace;
       return {
         seedKey,
-        cacheHit: true,
+        cacheHit: inspection.cacheHit !== false,
         recipePreparation: readRecipePreparation(),
-        ...(inspection.preparedWorkspace !== undefined
-          ? { preparedWorkspace: readPreparedWorkspace(inspection.preparedWorkspace) }
-          : {}),
       };
     }
     const directory = inspection.directory;
@@ -290,83 +310,49 @@ export function createWorkerProjectPreparation(params: {
     );
     try {
       requireCurrent();
-      let transfer: Pick<Parameters<typeof createProjectSeedScript>[0], "pack" | "repository">;
-      if ("source" in params.project && !params.prepareRepositoryGitPack) {
-        // Public source fetches need no credential transfer or remote secret lifetime.
-        transfer = { repository: { directory, url: params.project.source.url } };
-      } else {
-        const repository = "source" in params.project ? params.project.source : undefined;
-        const pack =
-          "root" in params.project
-            ? await prepareWorkerWorkspaceGitPack({
-                root: params.project.root,
-                baseCommit: params.project.baseCommit,
-                ...(typeof retainedCommit === "string" ? { retainedCommit } : {}),
-                temporaryRoot,
-                signal,
-              })
-            : await params.prepareRepositoryGitPack!({ temporaryRoot, signal });
-        requireCurrent();
-        const bytes = (await fsp.stat(pack)).size;
-        if (bytes > MAX_WORKSPACE_INVENTORY_TOTAL_BYTES) {
-          throw new Error("Project Git pack exceeds the workspace byte limit");
-        }
-        let sha256: string;
-        {
-          await using handle = await fsp.open(pack, "r");
-          ({ digest: sha256 } = await sha256File(handle, { signal }));
-        }
-        requireCurrent();
-        await transport.upload(pack, path.posix.join(directory, "base.pack"), signal);
-        requireCurrent();
-        transfer = {
-          pack: {
-            directory,
-            bytes,
-            sha256,
-            ...(repository
-              ? { repositoryUrl: repository.url }
-              : typeof retainedCommit === "string"
-                ? { retainedCommit }
-                : {}),
-          },
-        };
+      const repository = "source" in params.project ? params.project.source : undefined;
+      const pack =
+        "root" in params.project
+          ? await prepareWorkerWorkspaceGitPack({
+              root: params.project.root,
+              baseCommit: params.project.baseCommit,
+              ...(typeof retainedCommit === "string" ? { retainedCommit } : {}),
+              temporaryRoot,
+              signal,
+            })
+          : await params.prepareRepositoryGitPack!({ temporaryRoot, signal, retainedCommit });
+      requireCurrent();
+      const bytes = (await fsp.stat(pack)).size;
+      if (bytes > MAX_WORKSPACE_INVENTORY_TOTAL_BYTES) {
+        throw new Error("Project Git pack exceeds the workspace byte limit");
       }
-      const installed: unknown = JSON.parse(
-        await transport.runScript(
-          createProjectSeedScript({
-            ...scriptInput,
-            ...transfer,
-            verifiedRetained,
-          }),
-          signal,
-        ),
-      );
+      let sha256: string;
+      {
+        await using handle = await fsp.open(pack, "r");
+        ({ digest: sha256 } = await sha256File(handle, { signal }));
+      }
+      requireCurrent();
+      await transport.upload(pack, path.posix.join(directory, "base.pack"), signal);
+      requireCurrent();
+      const packInput = {
+        directory,
+        bytes,
+        sha256,
+        ...(repository ? { repositoryUrl: repository.url } : {}),
+        ...(retainedCommit ? { retainedCommit } : {}),
+      };
+      const installed = await runSeed({
+        ...scriptInput,
+        pack: packInput,
+        verifiedRetained,
+      });
       requireCurrent();
       if (!isRecord(installed) || installed.ready !== true) {
         throw new Error("Project checkout was not verified before capture");
       }
       collectPhases(installed.phaseDurationsMs);
-      return {
-        seedKey,
-        cacheHit: false,
-        recipePreparation: readRecipePreparation(),
-        ...(installed.preparedWorkspace !== undefined
-          ? {
-              preparedWorkspace: readPreparedWorkspace(installed.preparedWorkspace),
-              captureRequired: true,
-              ...(isRecord(installed.preparedWorkspace) &&
-              installed.preparedWorkspace.recipePreparation
-                ? {
-                    recipePreparation: {
-                      ...RecipePreparation.parse(installed.preparedWorkspace.recipePreparation),
-                      phaseDurationsMs,
-                    },
-                  }
-                : {}),
-            }
-          : {}),
-      };
+      mergedSetup = installed.preparedWorkspace;
+      return { seedKey, cacheHit: false, recipePreparation: readRecipePreparation() };
     } finally {
       await fsp.rm(temporaryRoot, { recursive: true, force: true });
     }
@@ -377,7 +363,6 @@ export function createWorkerProjectPreparation(params: {
       if (!params.revalidateRepositorySource) {
         throw new Error("Repository project preparation has no current source authority");
       }
-      // Retained content does not establish current repository visibility or access.
       await params.revalidateRepositorySource(signal);
       requireCurrent();
     }
@@ -391,32 +376,28 @@ export function createWorkerProjectPreparation(params: {
       requireCurrent();
       return result;
     }
-    if (result.preparedWorkspace) {
-      await transport.recordRecipePreparation?.(result.recipePreparation!);
-      requireCurrent();
-      preparedWorkspace = result.preparedWorkspace;
-      return result;
-    }
-    // Seed transfer can outlive its caller. Repository code starts only under
-    // the current provisioning owner, and never runs in a later session's HOME.
-    const prepared: unknown = JSON.parse(
-      await transport.runScriptWithBudget!(
-        (timeoutMs, setupEnv) =>
-          createProjectSetupScript({
-            ...sourceInput,
-            ...preparationInput,
-            timeoutMs,
-            setupEnv,
-            verifiedRetained,
-          }),
-        signal,
-      ),
-    );
+    const prepared: unknown =
+      mergedSetup ??
+      JSON.parse(
+        await transport.runScriptWithBudget!(
+          (timeoutMs, setupEnv) =>
+            createProjectSetupScript({
+              ...sourceInput,
+              ...preparationInput,
+              timeoutMs,
+              setupEnv,
+              verifiedRetained,
+            }),
+          signal,
+        ),
+      );
     requireCurrent();
     if (!isRecord(prepared)) {
       throw new Error("Prepared project returned invalid setup status");
     }
-    const recipePreparation = readRecipePreparation(prepared.recipePreparation);
+    const recipePreparation = mergedSetup
+      ? { ...RecipePreparation.parse(prepared.recipePreparation), phaseDurationsMs }
+      : readRecipePreparation(prepared.recipePreparation);
     await transport.recordRecipePreparation?.(recipePreparation);
     requireCurrent();
     if (typeof prepared.setupFailure === "string") {
@@ -431,7 +412,9 @@ export function createWorkerProjectPreparation(params: {
       recipePreparation,
       ...(typeof prepared.captureSkipped === "string"
         ? { captureSkipped: prepared.captureSkipped }
-        : { captureRequired: true as const }),
+        : result.cacheHit && verifiedRetained?.baseCommit === params.project.baseCommit
+          ? {}
+          : { captureRequired: true as const }),
     };
   };
   return {
@@ -462,6 +445,9 @@ export function createWorkerProjectPreparation(params: {
                 ),
               );
               requireCurrent();
+              if (inspected === null) {
+                return false;
+              }
               if (!isRecord(inspected) || inspected.baseCommit !== params.project.baseCommit) {
                 throw new Error("Enrolled project has no matching completed workspace");
               }
@@ -470,6 +456,7 @@ export function createWorkerProjectPreparation(params: {
                 readRecipePreparation(inspected.recipePreparation),
               );
               requireCurrent();
+              return true;
             },
           }
         : {}),
@@ -489,10 +476,8 @@ export function projectReplayIdentity(project: unknown): unknown {
   if (!isRecord(project)) {
     return project;
   }
-  // Display metadata can change without changing the admitted preparation.
   const identity = { ...project };
   delete identity.label;
-  // Local keys bind shared Git storage; a checkout path is only its transport location.
   if (!Object.hasOwn(identity, "source")) {
     delete identity.root;
   }

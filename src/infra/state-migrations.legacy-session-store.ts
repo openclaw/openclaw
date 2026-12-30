@@ -1,4 +1,3 @@
-// Doctor-only reader and writer for retired sessions.json stores.
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -7,7 +6,10 @@ import {
   migrateLegacySessionEntryState,
   normalizePersistedSessionEntryShape,
 } from "../commands/doctor/shared/session-entry-shape.js";
-import { hasLegacySessionProviderState } from "../config/sessions/session-entry-state-format.js";
+import {
+  hasLegacySessionProviderState,
+  isCanonicalSessionDeliveryState,
+} from "../config/sessions/session-entry-state-format.js";
 import {
   ensureSessionStorePromptBlobsForPersistence,
   hydrateSessionStoreSkillPromptRefs,
@@ -30,7 +32,6 @@ import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { migrateLegacySessionCreator } from "../state/creator-namespace-migration.js";
 import {
   deliveryContextFromChannelRoute,
-  isCanonicalSessionDeliveryState,
   isInternalRouteContext,
   mergeDeliveryContext,
   mergeExternalDeliveryContextOverInternalRoute,
@@ -297,7 +298,6 @@ function hasExternalTarget(context?: DeliveryContext): boolean {
   return Boolean(context?.channel && !isInternalRouteContext(context) && context.to);
 }
 
-/** Canonicalizes file-era delivery fields before doctor imports a row into SQLite. */
 export function normalizeLegacySessionEntryDelivery(entry: SessionEntry): SessionEntry;
 export function normalizeLegacySessionEntryDelivery(
   entry: Record<string, unknown>,

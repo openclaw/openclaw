@@ -1,11 +1,3 @@
-// Disposable Linux btrfs proof. Bundle src/infra/fs-safe-copy.worker.ts, then run:
-// Bundle src/agents/worktrees/filesystem-native.ts as the owner, preserving native packages;
-// keep src/state/openclaw-{agent,state}-schema.sql beside that owner bundle.
-// node scripts/perf/template-retirement-measure.mts --root /mnt/disposable --child /path/worker.mjs --owner /path/owner.mjs --dependencies /path/node_modules
-// Repeat separately with --allocation. --profile captures a diagnostic pair, excluded from timing.
-// Acceptance: 62,000 files / 1,100,004,000 bytes, two A/A controls + five interleaved pairs;
-// >90% less main-isolate JS allocation, lower total CPU/wall, and no >20% timing regression.
-// Child allocations/CPU and explicit btrfs deletion settlement are reported separately.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";

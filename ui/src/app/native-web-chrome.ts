@@ -13,14 +13,20 @@ type NativeWebChromeWindow = Window & {
   __OPENCLAW_NATIVE_HISTORY__?: NativeHistoryState;
 };
 
-// Hosts listen from document start so they can enable the shared chrome before
-// application state reads their flag or the first shell renders.
 if (typeof window !== "undefined") {
   window.dispatchEvent(new Event("openclaw:native-window-chrome-available"));
 }
 
 export function isNativeWebChromeHost(): boolean {
   return (window as NativeWebChromeWindow)["__OPENCLAW_NATIVE_WEB_CHROME__"] === true;
+}
+
+export function isNativeMacWebChromeHost(): boolean {
+  return (
+    isNativeWebChromeHost() &&
+    document.documentElement.classList.contains("openclaw-native-macos") &&
+    !isNativeEmbedHost()
+  );
 }
 
 export function nativeEmbedHost(): {
@@ -41,8 +47,6 @@ export function nativeEmbedHost(): {
     : null;
 }
 
-// Startup consumes native authentication metadata. Retain only its host provenance,
-// never credentials, for WebViews that do not opt into embedded chrome.
 let nativeControlHost = false;
 
 export function setNativeControlHost(value: boolean): void {
@@ -57,8 +61,6 @@ export function isNativeMobileHost(): boolean {
   if (embed) {
     return embed.platform === "ios" || embed.platform === "android";
   }
-  // iPad can request a desktop user agent. A mobile browser alone is not a
-  // native host, and a narrow desktop window must keep desktop behavior.
   return (
     nativeControlHost &&
     (/Android|iPhone|iPad|iPod/u.test(navigator.userAgent) ||

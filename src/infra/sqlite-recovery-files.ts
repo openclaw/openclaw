@@ -1,4 +1,3 @@
-/** Offline SQLite recovery preserves journals before moving the main pathname. */
 import fs from "node:fs";
 import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
 
@@ -13,8 +12,6 @@ export function moveSqliteFilesAside(
   const moves = planSqliteRecoveryMoves(recoveryFiles.existing);
   const completed: typeof moves = [];
   try {
-    // Preserve every journal before removing the main pathname. Recovery is
-    // offline; rollback restores the set after a caught rename failure.
     for (const move of moves.toSorted((left, right) => {
       if (left.sourcePath === sqlitePath) {
         return 1;

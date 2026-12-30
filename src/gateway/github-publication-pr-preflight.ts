@@ -8,7 +8,6 @@ type PullRequest = Pick<
   "host" | "number" | "author" | "state" | "base" | "head"
 >;
 
-/** Recheck eligibility and return the observed PR for the caller's remaining effect preconditions. */
 export async function assertExistingPullRequestWriteAccess(params: {
   pullRequest: PullRequest;
   identity: PreparedGitHubPublicationIdentity;

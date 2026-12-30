@@ -28,6 +28,7 @@ import {
 } from "./chat-pane.test-support.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
+import { ComposerLibrarySession } from "./composer-library-session.ts";
 
 describe("chat pane approval replay subscriptions", () => {
   it("preserves live approval transitions received while session replay is awaiting publication", async () => {
@@ -192,7 +193,7 @@ it("projects composer capability changes and catches up a parked pane on reveal"
   );
   fixture.mount("main");
   await pane.updateComplete;
-  const create = vi.fn(() => new ChatComposerCapabilityHost());
+  const create = vi.fn(() => new ChatComposerCapabilityHost(ComposerLibrarySession));
   const capabilities = runtime.ensureComposerCapabilities(create);
   await pane.updateComplete;
   expect(runtime.ensureComposerCapabilities(create)).toBe(capabilities);

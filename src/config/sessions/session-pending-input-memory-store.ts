@@ -6,10 +6,10 @@ import { readSessionActorStorageResult } from "./session-actor-storage-result.js
 import type {
   PendingInputCustodyGrant,
   PendingInputMutation,
+  PendingInputMutationGuard,
   PendingInputRead,
 } from "./session-pending-input-operations.types.js";
 
-/** Handle-local drainage; pending input and completion state stay in the actor. */
 export function prepareMemoryPendingInputStore(
   binding: SessionActorStorageBinding,
   assertCurrent: () => void,
@@ -64,6 +64,7 @@ export function prepareMemoryPendingInputStore(
   return {
     sessionActor: binding,
     assertCurrent: assertOpen,
+    assertReadCurrent: assertOpen,
     withAdmission<T>(operation: () => Promise<T>, _reentrant: boolean): Promise<T> {
       assertOpen();
       return operation();
@@ -103,7 +104,7 @@ export function prepareMemoryPendingInputStore(
     },
     mutate(
       input: PendingInputMutation,
-      guard: (stage: "transaction" | "commit", facts?: PendingInputCustodyGrant) => void,
+      guard: PendingInputMutationGuard,
       publish?: (
         facts: PendingInputCustodyGrant | undefined,
         assertSourceCurrent: () => void,
@@ -127,7 +128,7 @@ export function prepareMemoryPendingInputStore(
                 ) {
                   // SAFETY: The memory pending owner publishes its typed custody grant under this kind.
                   committedFacts = publication as PendingInputCustodyGrant;
-                  guard(stage, committedFacts);
+                  guard(stage, committedFacts, assertOpen);
                 }
               },
             },

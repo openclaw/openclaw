@@ -12,10 +12,15 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import { getPluginModuleLoaderStats } from "../plugins/plugin-module-loader-cache.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 import { getPluginRegistryVersion } from "../plugins/runtime-state.js";
-import { getGatewayContextLifetime } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  getGatewayContextLifetime,
+  withPluginRuntimeGatewayContextResolver,
+} from "../plugins/runtime/gateway-request-scope.js";
 import type { PluginServiceCronHost } from "../plugins/service-cron.js";
 import type { PluginServicesHandle } from "../plugins/services.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { broadcastPluginRegistryChanged } from "./events.js";
+import type { PreparedReadinessChecker } from "./health/types.js";
 import type { GatewayBroadcastFn, GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
 import type { GatewayControlUiRootLifecycle } from "./server-control-ui-root.js";
 import type { GatewayClient, GatewayContextResolver } from "./server-methods/shared-types.js";
@@ -35,11 +40,9 @@ import { startGatewaySidecars } from "./server-startup-sidecars.js";
 import { measureStartup, type GatewayStartupTrace } from "./server-startup-trace.js";
 import { scheduleTranscriptsSidecar } from "./server-startup-transcripts.js";
 import { createDeferredGatewayUpdateCheck } from "./server-startup-update-check.js";
-import type { ReadinessChecker } from "./server/readiness.js";
 import { beginMacOSSystemCaWarmupOnce } from "./system-ca-warmup.js";
 type Awaitable<T> = T | Promise<T>;
 
-/** Start work that depends on the HTTP server being attached and visible. */
 export async function startGatewayPostAttachRuntime(params: {
   scheduler: GatewayScheduler;
   minimalTestGateway: boolean;
@@ -75,7 +78,7 @@ export async function startGatewayPostAttachRuntime(params: {
     error: (msg: string) => void;
   };
   logChannels: { info: (msg: string) => void; error: (msg: string) => void };
-  unlockStartupMethods: () => void;
+  unlockStartupMethods: () => Awaitable<void>;
   loadStartupPlugins?: () => Awaitable<{
     pluginRegistry: PluginRegistry;
     gatewayMethods: string[];
@@ -98,7 +101,7 @@ export async function startGatewayPostAttachRuntime(params: {
   trackStartupWork: <T>(run: (signal: AbortSignal) => Promise<T>) => Promise<T>;
   startWorkerEnvironmentRuntime?: () => Awaitable<GatewayPostReadySidecarHandle | null>;
   onSidecarsReady?: () => void;
-  getReadiness: ReadinessChecker;
+  getReadiness: PreparedReadinessChecker;
   isClosing?: () => boolean;
   startupTrace?: GatewayStartupTrace;
   sidecarStartup?: GatewaySidecarStartupMode;
@@ -106,14 +109,12 @@ export async function startGatewayPostAttachRuntime(params: {
   activeWorkInspectors?: Partial<GatewayActiveWorkInspectors>;
 }) {
   const restartSentinelContext = captureDeliveryQueueStateContext();
-  // The CLI's hidden capability flag supplies this typed internal handoff.
-  // Rehearsal loads plugins without resuming copied jobs, services, or notices.
   const candidateCanary = params.updateCanary === true;
   let durableRuntime: typeof import("../agents/bash-process-durable.js") | undefined;
   let durableStartup: Promise<void> | undefined;
   let durableStopped = false;
   const startDurableProcesses =
-    !params.minimalTestGateway && !candidateCanary && process.platform === "linux"
+    !params.minimalTestGateway && !candidateCanary
       ? (signal: AbortSignal) => {
           durableStartup ??= (async () => {
             const assertCurrent = () => {
@@ -125,8 +126,23 @@ export async function startGatewayPostAttachRuntime(params: {
             assertCurrent();
             durableRuntime = await import("../agents/bash-process-durable.js");
             assertCurrent();
-            await durableRuntime.initializeDurableProcesses({ assertCurrent });
-          })();
+            const runtime = durableRuntime;
+            await withPluginRuntimeGatewayContextResolver(
+              params.resolveGatewayContext,
+              () =>
+                runtime.initializeDurableProcesses({
+                  observationSignal: signal,
+                  crashWindows: params.resolveGatewayContext()?.restartResumeWindows,
+                }),
+              { inheritRequestScope: false },
+            );
+          })().catch(async (error: unknown) => {
+            (await import("../agents/bash-process-control.js")).failRestoringServices(
+              error,
+              signal.aborted || durableStopped || params.isClosing?.() === true,
+            );
+            throw error;
+          });
           return durableStartup;
         }
       : undefined;
@@ -136,7 +152,11 @@ export async function startGatewayPostAttachRuntime(params: {
       stop: async () => {
         durableStopped = true;
         await durableStartup?.catch(() => {});
-        await durableRuntime?.disposeDurableProcesses();
+        if (durableRuntime) {
+          await durableRuntime.disposeDurableProcesses();
+        } else {
+          (await import("../agents/bash-process-control.js")).resetRestoredServices();
+        }
       },
     });
   }
@@ -153,14 +173,10 @@ export async function startGatewayPostAttachRuntime(params: {
         })
       : undefined;
   if (controlUiAssetsSidecar) {
-    // Publish before the first await: slow CA/plugin startup must not strand
-    // the dashboard or hide its running builder from Gateway shutdown.
     params.onGatewayLifetimeSidecars(controlUiAssetsSidecar);
   }
 
   if (!params.minimalTestGateway) {
-    // The HTTP server is already attached, so keep health probes responsive while the worker
-    // resolves Node's effective default CA set before any plugin or worker provider can use TLS.
     await measureStartup(params.startupTrace, "post-attach.system-ca", () =>
       beginMacOSSystemCaWarmupOnce({ log: params.log }),
     );
@@ -172,12 +188,10 @@ export async function startGatewayPostAttachRuntime(params: {
       return;
     }
     params.onStartupPluginsLoading?.();
-    // Capture retirement before starting work that can finish after shutdown begins.
     const { disposePluginRegistryInstances } = await import("../plugins/runtime.js");
     const loaded = await measureStartup(params.startupTrace, "plugins.runtime-post-bind", () =>
       params.loadStartupPlugins!(),
     );
-    // Shutdown owns attached registries; this startup producer retires discarded results.
     const disposeUnattached = async () => {
       const current = params.getCurrentPluginRegistry?.() ?? pluginRegistry;
       if (loaded.pluginRegistry !== current) {
@@ -208,11 +222,7 @@ export async function startGatewayPostAttachRuntime(params: {
       return await disposeUnattached();
     }
     pluginRegistry = loaded.pluginRegistry;
-    params.broadcast?.(
-      "plugins.changed",
-      { generation: getPluginRegistryVersion(pluginRegistry) },
-      { dropIfSlow: true },
-    );
+    broadcastPluginRegistryChanged(params.broadcast, getPluginRegistryVersion(pluginRegistry));
     params.startupTrace?.detail("plugins.runtime-post-bind", [
       [
         "loadedPluginCount",
@@ -223,7 +233,6 @@ export async function startGatewayPostAttachRuntime(params: {
   };
   let startupLogPromise: Promise<void> | undefined;
   const startupLogSettled = createDeferredCore();
-  // Tailscale and sidecar work can delay the public readiness handle past log failure.
   void startupLogSettled.promise.catch(() => {});
   const assignStartupLogOwner = (owner: Promise<void>) => {
     if (params.sidecarStartup !== "defer") {
@@ -235,7 +244,6 @@ export async function startGatewayPostAttachRuntime(params: {
     if (startupLogPromise) {
       return startupLogPromise;
     }
-    // Sidecar failure can settle public readiness before this producer finishes.
     startupLogPromise = params.trackStartupWork(() =>
       measureStartup(params.startupTrace, "post-attach.log", async () =>
         (await import("./server-startup-log.js")).logGatewayStartup({
@@ -272,7 +280,6 @@ export async function startGatewayPostAttachRuntime(params: {
     isClosing: params.isClosing,
     activeWorkInspectors: params.activeWorkInspectors,
   });
-  // Startup failure can precede publication of the post-attach return handle.
   params.onGatewayLifetimeSidecars(updateCheck);
 
   const startSidecars = () =>
@@ -296,7 +303,6 @@ export async function startGatewayPostAttachRuntime(params: {
           const startupLog = startStartupLog();
           if (candidateCanary) {
             await startupLog;
-            // Retain attributed plugin failures in the published registry for health reporting.
             if (
               pluginRegistry.diagnostics.some(
                 (diagnostic) => diagnostic.level === "error" && !diagnostic.pluginId,
@@ -304,9 +310,12 @@ export async function startGatewayPostAttachRuntime(params: {
             ) {
               throw new Error("Candidate plugin registry reported an unattributed error");
             }
-            params.unlockStartupMethods();
+            await params.unlockStartupMethods();
+            if (params.isClosing?.()) {
+              return pluginRegistry;
+            }
             params.onSidecarsReady?.();
-            logGatewayReady(params, "candidate gateway ready; autonomous sidecars suppressed");
+            await logGatewayReady(params, true);
             return pluginRegistry;
           }
           const internalHookSelection = await resolveInternalHookSelection(
@@ -334,6 +343,7 @@ export async function startGatewayPostAttachRuntime(params: {
               return await measureStartup(params.startupTrace, "sidecars.total", () =>
                 startGatewaySidecars({
                   scheduler: params.scheduler,
+                  startupStartedAt: params.startupStartedAt,
                   restartSentinelContext,
                   cfg: params.gatewayPluginConfigAtStart,
                   getModelRuntimeConfig: params.getConfig,
@@ -414,9 +424,10 @@ export async function startGatewayPostAttachRuntime(params: {
           );
           params.onGatewayLifetimeSidecars(...newGatewayLifetimeSidecars);
           params.log.info(formatGatewayStartupOutcomes(startupOutcomes.snapshot()));
-          logGatewaySidecarsReady({
+          await logGatewaySidecarsReady({
             log: params.log,
             getReadiness: params.getReadiness,
+            isClosing: params.isClosing,
             startupTrace: params.startupTrace,
             loadedPluginCount: pluginRegistry.plugins.filter((plugin) => plugin.status === "loaded")
               .length,
@@ -427,51 +438,58 @@ export async function startGatewayPostAttachRuntime(params: {
           });
           return pluginRegistry;
         });
-  // Track original startup producers and their post-ready continuation so close
-  // retains dependency loads and hooks even when readiness has already settled.
   const sidecarsPromise = params.trackStartupWork(startSidecars);
   void params
     .trackStartupWork(async (signal) => {
-      const sidecarRegistry = await sidecarsPromise;
-      if (params.minimalTestGateway || candidateCanary) {
-        return;
+      try {
+        const sidecarRegistry = await sidecarsPromise;
+        if (params.minimalTestGateway || candidateCanary) {
+          return;
+        }
+        if (signal.aborted || params.isClosing?.()) {
+          return;
+        }
+        params.onSidecarsReady?.();
+        await runGatewayStartupObservers({
+          registry: sidecarRegistry,
+          signal,
+          resolveGatewayContext: params.resolveGatewayContext,
+          startDurableProcesses: startDurableProcesses
+            ? () => startDurableProcesses(signal)
+            : undefined,
+          loadSubagentRegistryActivation: async () =>
+            (await import("../agents/subagents/registry/subagent-registry.js"))
+              .activateSubagentRegistry,
+          port: params.port,
+          config: params.gatewayPluginConfigAtStart,
+          workspaceDir: params.defaultWorkspaceDir,
+          getCron: () =>
+            (params.getCronService?.() ?? params.deps.cron) as
+              | PluginHookGatewayCronService
+              | undefined,
+          isClosing: params.isClosing,
+          unlockStartupMethods: () => {
+            params.onChannelsStarted?.();
+            return params.unlockStartupMethods();
+          },
+          startupTrace: params.startupTrace,
+          log: params.log,
+          logHooks: params.logHooks,
+          createHookRunner: async (...args) =>
+            (await import("../plugins/hooks.js")).createHookRunner(...args),
+          refreshLatestUpdateRestartSentinel: async () =>
+            (await import("./server-update-sentinel.js")).prepareLatestUpdateRestartSentinel(
+              restartSentinelContext.workerContext.environment,
+            ),
+        });
+      } finally {
+        if (startDurableProcesses && !durableStartup && !durableStopped) {
+          (await import("../agents/bash-process-control.js")).failRestoringServices(
+            new Error("Background commands were not restored when the Gateway started."),
+            signal.aborted || params.isClosing?.() === true,
+          );
+        }
       }
-      if (signal.aborted || params.isClosing?.()) {
-        return;
-      }
-      params.onSidecarsReady?.();
-      await runGatewayStartupObservers({
-        registry: sidecarRegistry,
-        signal,
-        resolveGatewayContext: params.resolveGatewayContext,
-        startDurableProcesses: startDurableProcesses
-          ? () => startDurableProcesses(signal)
-          : undefined,
-        loadSubagentRegistryActivation: async () =>
-          (await import("../agents/subagents/registry/subagent-registry.js"))
-            .activateSubagentRegistry,
-        port: params.port,
-        config: params.gatewayPluginConfigAtStart,
-        workspaceDir: params.defaultWorkspaceDir,
-        getCron: () =>
-          (params.getCronService?.() ?? params.deps.cron) as
-            | PluginHookGatewayCronService
-            | undefined,
-        isClosing: params.isClosing,
-        unlockStartupMethods: () => {
-          params.onChannelsStarted?.();
-          params.unlockStartupMethods();
-        },
-        startupTrace: params.startupTrace,
-        log: params.log,
-        logHooks: params.logHooks,
-        createHookRunner: async (...args) =>
-          (await import("../plugins/hooks.js")).createHookRunner(...args),
-        refreshLatestUpdateRestartSentinel: async () =>
-          (await import("./server-update-sentinel.js")).prepareLatestUpdateRestartSentinel(
-            restartSentinelContext.workerContext.environment,
-          ),
-      });
     })
     .catch((err: unknown) => {
       params.log.warn(`gateway sidecars failed to start: ${String(err)}`);
@@ -487,8 +505,6 @@ export async function startGatewayPostAttachRuntime(params: {
     params.sidecarStartup === "defer"
       ? Promise.all([sidecarsPromise, startupLogSettled.promise]).then(() => undefined)
       : Promise.resolve();
-  // Direct callers may ignore this handle; only the managed run loop observes it.
-  // Pre-handle so an ignored deferred sidecar failure never becomes an unhandled rejection.
   void startupSettled.catch(() => {});
 
   return {

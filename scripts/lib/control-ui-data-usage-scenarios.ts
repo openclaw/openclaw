@@ -20,7 +20,6 @@ const modelCount = 96;
 const query = "Data usage 11999";
 const dayMs = 86_400_000;
 
-/** The Gateway owns population filtering and paging; the browser receives at most 50 rows. */
 function createDataUsagePopulation(now = Date.now()): SessionUsageEntry[] {
   const end = Date.parse(new Date(now).toISOString().slice(0, 10));
   return Array.from({ length: sessionCount }, (_, index) => {
@@ -132,7 +131,7 @@ async function ready(page: Page) {
   await page.locator(".usage-page .session-bar-row").first().waitFor();
   await page.waitForFunction(() => {
     const refresh = document.querySelector<HTMLButtonElement>(
-      '.usage-page button[aria-label="Refresh"]',
+      ".usage-view-options button.refresh-button",
     );
     if (refresh) {
       return !refresh.disabled;
@@ -145,45 +144,65 @@ async function ready(page: Page) {
 }
 
 async function openFilters(page: Page) {
-  if (await page.locator(".usage-query-input").isVisible()) {
-    return false;
+  const menu = await page.locator(".usage-filter-menu__trigger").isVisible();
+  const inline = !menu && (await page.locator(".usage-query-input").isVisible());
+  const trigger = page.locator(
+    menu ? ".usage-filter-menu__trigger" : '[aria-controls="usage-filter-sheet"]',
+  );
+  if (!inline) {
+    await trigger.click();
   }
-  await page.locator(".usage-filter-sheet__trigger").click();
-  await page.locator(".usage-query-input").waitFor();
-  return true;
-}
-
-async function closeFilters(page: Page, opened: boolean) {
-  if (opened) {
-    await page.locator("#usage-filter-sheet .oc-sheet__close").click();
-    await page.locator("#usage-filter-sheet").waitFor({ state: "hidden" });
-  }
+  const input = page.locator(menu ? ".usage-filter-menu__query input" : ".usage-query-input");
+  await input.waitFor();
+  return {
+    input,
+    count: page.locator(menu ? ".usage-applied-row__count" : ".usage-query-count"),
+    async selectModel(value: string) {
+      const model = menu
+        ? page.getByRole("menuitem", { name: "Model", exact: true })
+        : page.locator('[id="usage-filter-model:trigger"]');
+      await model.click();
+      await page.getByRole("menuitemcheckbox", { name: value, exact: true }).click();
+      if (!menu) {
+        await model.click();
+      }
+    },
+    async close() {
+      if (menu) {
+        await trigger.click();
+      } else if (!inline) {
+        await page.locator("#usage-filter-sheet .oc-sheet__close").click();
+        await page.locator("#usage-filter-sheet").waitFor({ state: "hidden" });
+      }
+    },
+  };
 }
 
 async function months(page: Page) {
   await ready(page);
-  const opened = await openFilters(page);
+  const filters = (await page.locator(".usage-date-input").first().isVisible())
+    ? undefined
+    : await openFilters(page);
   const now = Date.now();
   const start = new Date(now - (dayCount - 1) * dayMs).toISOString().slice(0, 10);
   const end = new Date(now).toISOString().slice(0, 10);
-  const startInput = page.getByLabel("Start date", { exact: true });
-  const endInput = page.getByLabel("End date", { exact: true });
-  // The fixture uses UTC days; the page's default end date uses the browser's local day.
+  const startInput = page.locator(".usage-date-input").nth(0);
+  const endInput = page.locator(".usage-date-input").nth(1);
   await endInput.fill(end);
   await endInput.press("Tab");
   await startInput.fill(start);
   await startInput.press("Tab");
-  await closeFilters(page, opened);
-  await page
-    .locator(".sessions-card-count")
-    .filter({ hasText: /12[,.]?000/ })
-    .waitFor();
+  await filters?.close();
+  const formattedSessionCount = await page.evaluate(
+    (count) => count.toLocaleString(),
+    sessionCount,
+  );
+  await page.locator(".sessions-card-count").filter({ hasText: formattedSessionCount }).waitFor();
 }
 
 const fixture = {
   dataPage: "usage",
   fixtureOverrides: createDataUsageFixture,
-  // Per scenario state is installed by the runner, keeping all query work outside Chromium.
   createRequestHandlers: () => ({ "sessions.usage": createDataUsageHandler() }),
 };
 
@@ -227,16 +246,12 @@ const usageScenarios: readonly InteractionScenario[] = [
     expected: "The model filter selects one of 96 models and shows its 125 matching sessions.",
     prepare: months,
     run: async (page, gateway) => {
-      const opened = await openFilters(page);
+      const filters = await openFilters(page);
       const after = (await gateway.getRequests("sessions.usage")).length;
-      await page.locator('[id="usage-filter-model:trigger"]').click();
-      await page
-        .locator('[id="usage-filter-model:content"] [data-value="option:data-model-0"]')
-        .click();
+      await filters.selectModel("data-model-0");
       await gateway.waitForRequest("sessions.usage", { after });
-      await page.locator('[id="usage-filter-model:trigger"]').click();
-      await closeFilters(page, opened);
-      await page.locator(".usage-query-count").getByText(/125/).waitFor();
+      await filters.close();
+      await filters.count.getByText(/^125(?:\s|$)/).waitFor();
       return { models: modelCount, matchingSessions: sessionCount / modelCount };
     },
   },
@@ -247,12 +262,12 @@ const usageScenarios: readonly InteractionScenario[] = [
     expected: "Applying a query returns the one matching session from 12,000 rows.",
     prepare: months,
     run: async (page, gateway) => {
-      const opened = await openFilters(page);
+      const filters = await openFilters(page);
       const after = (await gateway.getRequests("sessions.usage", { query })).length;
-      await page.locator(".usage-query-input").fill(query);
-      await page.locator(".usage-query-input").press("Enter");
+      await filters.input.fill(query);
+      await filters.input.press("Enter");
       await gateway.waitForRequest("sessions.usage", { after, match: { query } });
-      await closeFilters(page, opened);
+      await filters.close();
       await page.locator(".session-bar-title").getByText(query, { exact: true }).waitFor();
       return { populationSessions: sessionCount, matchingSessions: 1 };
     },
@@ -267,7 +282,7 @@ const usageScenarios: readonly InteractionScenario[] = [
     run: async (page, gateway) => {
       const firstTitle = await page.locator(".session-bar-title").first().textContent();
       const after = (await gateway.getRequests("sessions.usage", { sort: "recent" })).length;
-      await page.locator(".sessions-sort select").selectOption("recent");
+      await page.locator(".sessions-sort select").press("r");
       await gateway.waitForRequest("sessions.usage", { after, match: { sort: "recent" } });
       await page.waitForFunction(
         (previous) => document.querySelector(".session-bar-title")?.textContent !== previous,
@@ -285,15 +300,12 @@ const usageScenarios: readonly InteractionScenario[] = [
     prepare: months,
     run: async (page, gateway) => {
       const after = (await gateway.getRequests("sessions.usage")).length;
-      const refresh = page.locator(".usage-page").getByRole("button", {
-        name: "Refresh",
-        exact: true,
-      });
+      const refresh = page.locator(".usage-view-options button.refresh-button");
       if (await refresh.isVisible()) {
         await refresh.click();
       } else {
         await page.locator(".usage-phone-actions__trigger").click();
-        await page.getByRole("menuitem", { name: "Refresh", exact: true }).click();
+        await page.locator('[id="usage-phone-actions:content"] [data-value="refresh"]').click();
       }
       await gateway.waitForRequest("sessions.usage", { after });
       await ready(page);
@@ -328,7 +340,6 @@ function usageRoundTripScenario(
       return {
         "sessions.usage": roundTripMs
           ? async (params: unknown) => {
-              // Delay this RPC response, not assets, status reads, or browser timers.
               await new Promise<void>((resolve) => {
                 setTimeout(resolve, roundTripMs);
               });
