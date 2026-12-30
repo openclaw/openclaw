@@ -290,6 +290,57 @@ describe("detached skill-creator CLI", () => {
     expect(fs.readdirSync(cwd).filter((name) => name.startsWith(".skill-"))).toEqual([]);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "publishes through a dangling link with a symlinked parent",
+    async () => {
+      const { cwd, run } = fixture();
+      const actual = path.join(cwd, "actual");
+      fs.mkdirSync(path.join(actual, "child"), { recursive: true });
+      fs.symlinkSync(path.join(actual, "child"), path.join(cwd, "through"), "dir");
+      fs.symlinkSync("through/../result.skill", path.join(cwd, "my-skill.skill"));
+      const unrelated = path.join(cwd, "result.skill");
+      fs.writeFileSync(unrelated, "keep this file");
+      const result = run("package");
+      expect(result.status, result.stderr).toBe(0);
+      expect(fs.readFileSync(unrelated, "utf8")).toBe("keep this file");
+      const archive = fs.readFileSync(path.join(actual, "result.skill"));
+      expect(fs.readFileSync(path.join(cwd, "my-skill.skill"))).toEqual(archive);
+      expect(Object.keys((await JSZip.loadAsync(archive)).files)).toContain("my-skill/SKILL.md");
+    },
+  );
+
+  it("cleans staging if a validated input handle cannot be read", () => {
+    const { cwd, source, run } = fixture();
+    const target = path.join(cwd, "my-skill.skill");
+    expect(run("package").status).toBe(0);
+    const previous = fs.readFileSync(target);
+    fs.writeFileSync(path.join(source, "z-resource"), "resource");
+    const preload = path.join(cwd, "write-only-handle.mjs");
+    fs.writeFileSync(
+      preload,
+      [
+        'import fs from "node:fs/promises";',
+        'import { syncBuiltinESMExports } from "node:module";',
+        "const open = fs.open;",
+        'fs.open = (file, flags, ...args) => open(file, file.endsWith("z-resource") ? "a" : flags, ...args);',
+        "syncBuiltinESMExports();",
+      ].join("\n"),
+    );
+    const result = spawnSync(
+      node,
+      ["--import", preload, path.join(installed, "scripts/skill-creator.mjs"), "package", source],
+      {
+        cwd,
+        encoding: "utf8",
+        timeout: 30_000,
+      },
+    );
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("EBADF");
+    expect(fs.readFileSync(target)).toEqual(previous);
+    expect(fs.readdirSync(cwd).filter((name) => name.startsWith(".skill-"))).toEqual([]);
+  });
+
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "preserves an existing archive when a later file cannot be read",
     () => {

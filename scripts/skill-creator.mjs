@@ -13,7 +13,7 @@ import {
   rm,
 } from "node:fs/promises";
 import path from "node:path";
-import { Writable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { ZipWriter } from "@zip.js/zip.js/lib/zip-core-writer.js";
 import { isMap, parseDocument } from "yaml";
@@ -248,7 +248,18 @@ async function outputTarget(file) {
   }
   const info = await lstatIfPresent(file);
   if (info?.isSymbolicLink()) {
-    return outputTarget(path.resolve(path.dirname(file), await readlink(file)));
+    const link = await readlink(file);
+    const { root } = path.parse(link);
+    const parts = link.slice(root.length).split(process.platform === "win32" ? /[\\/]+/ : /\/+/);
+    const name = parts.pop();
+    let parent = root || path.dirname(file);
+    // Bun normalizes ".." before realpath. Resolve each physical directory
+    // first so a dangling archive link never redirects publication to a neighbor.
+    for (const part of parts) {
+      parent = await realpath(path.join(parent, part));
+      if (!(await lstat(parent)).isDirectory()) throw new Error("Not a directory: " + parent);
+    }
+    return outputTarget(path.join(parent, name));
   }
   return path.join(await realpath(path.dirname(file)), path.basename(file));
 }
@@ -321,7 +332,9 @@ async function writeArchive(root, staging, target, archive) {
         if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino) {
           throw new Error("Skill file changed during packaging: " + entry.file);
         }
-        await zip.add(entry.name, input.readableWebStream(), {
+        // A read error must release the stream's reference before finally closes the handle.
+        const stream = Readable.toWeb(input.createReadStream({ autoClose: false }));
+        await zip.add(entry.name, stream, {
           uncompressedSize: info.size,
           lastModDate: archiveDate(info.mtime),
           externalFileAttributes: ((info.mode & 0xffff) << 16) >>> 0,
