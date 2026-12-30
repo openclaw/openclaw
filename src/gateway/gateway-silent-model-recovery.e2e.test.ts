@@ -960,7 +960,11 @@ it.each(["none", "answers"] as const)(
       backup,
       droppedConnections: { message: BRACKETED_RESET, status: 401, count: 100 },
     });
-    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY]);
+    expect(outcome.models).toEqual([
+      REFUSING_PRIMARY,
+      REFUSING_PRIMARY,
+      ...(backup === "answers" ? [BACKUP] : []),
+    ]);
     expect(outcome.effects).toEqual(["ran"]);
   },
 );
