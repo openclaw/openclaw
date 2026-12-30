@@ -465,6 +465,7 @@ it.each([
   { runtime: "claude-cli", login: "missing", allowed: false },
   { runtime: "claude-cli", login: "stored", allowed: false },
   { runtime: "openclaw", login: "native", allowed: false },
+  { runtime: "openclaw", login: "collision", allowed: false },
 ] as const)(
   "requires a prepared native account for the Claude CLI pin ($runtime, $login)",
   async ({ runtime, login, allowed }) => {
@@ -490,14 +491,18 @@ it.each([
         plugins: [{ id: "anthropic", providers: ["anthropic"], cliBackends: ["claude-cli"] }],
       }),
     });
+    const profileId = "anthropic:claude-cli";
+    const key = { type: "api_key" as const, provider: "anthropic", key: "test" };
     bindPreparedModelRuntimeAuth(owner, {
       store: {
         version: 1,
-        profiles: { "anthropic:manual": { type: "api_key", provider: "anthropic", key: "test" } },
+        profiles: {
+          "anthropic:manual": key,
+          ...(login === "collision" ? { [profileId]: key } : {}),
+        },
       },
     });
     published.owner = owner;
-    const profileId = "anthropic:claude-cli";
     const choice = await preparePublishedModelRuntimeChoice({
       cfg,
       agentId: "main",
@@ -511,14 +516,9 @@ it.each([
       },
       requiredAuthProfileId: profileId,
     });
-    if (allowed) {
-      expect(choice.kind).toBe("ready");
-      if (choice.kind === "ready") {
-        expect(choice.validate()).toBeUndefined();
-        current = false;
-        expect(choice.validate()).toBeTruthy();
-      }
-    } else if (choice.kind === "ready") {
+    expect(choice.kind === "ready" && choice.validate() === undefined).toBe(allowed);
+    if (choice.kind === "ready" && allowed) {
+      current = false;
       expect(choice.validate()).toBeTruthy();
     }
   },

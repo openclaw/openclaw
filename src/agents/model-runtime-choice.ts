@@ -513,13 +513,13 @@ export async function preparePublishedModelRuntimeChoice(params: {
     if (!required) {
       return true;
     }
-    if (evaluation.selectedProfileId !== undefined) {
+    const native = resolveBundledCliBackendForNativeProfile(required);
+    if (!native) {
       return evaluation.selectedProfileId === required;
     }
-    const native = resolveBundledCliBackendForNativeProfile(required);
-    const mode = native && owner.authModes?.[native];
+    const mode = owner.authModes?.[native];
     return (
-      native !== undefined &&
+      (evaluation.selectedProfileId === undefined || evaluation.selectedProfileId === required) &&
       runtimeId === native &&
       evaluation.runtimeAuth?.id === native &&
       evaluation.availability === true &&

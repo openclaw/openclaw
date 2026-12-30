@@ -874,7 +874,10 @@ describe("/model chat UX", () => {
         directiveOnly,
         cfg: {
           agents: {
-            defaults: { models: { "anthropic/*": { agentRuntime: { id: "claude-cli" } } } },
+            defaults: {
+              model: { primary: "anthropic/claude-opus-4-6" },
+              models: { "anthropic/*": { agentRuntime: { id: "claude-cli" } } },
+            },
           },
         },
         profiles: { "anthropic:manual": { type: "api_key", provider: "anthropic", key: "test" } },
@@ -883,7 +886,7 @@ describe("/model chat UX", () => {
           authProfileOverrideSource: "user",
         }),
       });
-      expect(preparePublishedModelRuntimeChoice).toHaveBeenCalledWith(
+      expect(preparePublishedModelRuntimeChoice).toHaveBeenLastCalledWith(
         expect.objectContaining({ requiredAuthProfileId: "anthropic:claude-cli" }),
       );
       expect(sessionEntry.authProfileOverride).toBe("anthropic:claude-cli");
