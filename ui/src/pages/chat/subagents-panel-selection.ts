@@ -128,6 +128,15 @@ export class SubagentsPanelSelection {
     for (const placement of snapshot.rows) {
       this.placements.set(placement.session.key, placement);
     }
+    if (
+      this.target &&
+      this.globalParentAgentId &&
+      snapshot.hasCompleteRoster &&
+      !this.placements.has(this.target.key)
+    ) {
+      this.clearSelection();
+      return;
+    }
     this.checkInspectedMembership();
     this.dismissAbsent();
   }
@@ -151,11 +160,15 @@ export class SubagentsPanelSelection {
     ) {
       return false;
     }
+    this.clearSelection();
+    return true;
+  }
+
+  private clearSelection(): void {
     this.target = null;
     this.missingInspection = undefined;
     this.unwatch?.();
     this.unwatch = undefined;
-    return true;
   }
 
   refresh(): void {
@@ -173,18 +186,24 @@ export class SubagentsPanelSelection {
     const coversAgent = (agent: string, changed: unknown) =>
       typeof changed !== "string" || normalizeAgentId(changed) === normalizeAgentId(agent);
     const envelope = !info && asOptionalRecord(payload);
+    const globalParent = this.globalParentAgentId;
     const affected =
-      (envelope && check.targets.some((target) => coversAgent(target.agentId, envelope.agentId))) ||
+      (envelope &&
+        ((globalParent && coversAgent(globalParent, envelope.agentId)) ||
+          check.targets.some((target) => coversAgent(target.agentId, envelope.agentId)))) ||
       sessionChangedSnapshots(payload, "skip-refs").some((snapshot) => {
         const changed = snapshot === payload ? info : readSessionChangedEvent(snapshot);
         return (
           changed &&
           !changed.isAncestorReference &&
-          check.targets.some(
-            (target) =>
-              areUiSessionKeysEquivalent(target.key, changed.key) &&
-              coversAgent(target.agentId, changed.agentId),
-          )
+          ((globalParent &&
+            changed.key === "global" &&
+            coversAgent(globalParent, changed.agentId)) ||
+            check.targets.some(
+              (target) =>
+                areUiSessionKeysEquivalent(target.key, changed.key) &&
+                coversAgent(target.agentId, changed.agentId),
+            ))
         );
       });
     if (!affected) {

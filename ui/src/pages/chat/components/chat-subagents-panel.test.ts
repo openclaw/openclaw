@@ -1295,6 +1295,69 @@ it.each(["research", "worker"])(
   },
 );
 
+it.each(["complete roster", "parent event"])(
+  "drops a verified off-page global helper on exclusion by a %s",
+  async (change) => {
+    const helper = {
+      ...waitingChild("delegated"),
+      spawnedBy: "global",
+      childOwnerSessionKeys: ["global"],
+      lifecycleRevision: "first",
+    };
+    const visible = {
+      ...waitingChild("visible"),
+      label: "Visible helper",
+      spawnedBy: "global",
+      childOwnerSessionKeys: ["global"],
+    };
+    let complete = false;
+    const recovery = vi.fn(() => ({
+      status: "available",
+      actions: ["resume"],
+      target: recoveryTarget,
+    }));
+    const f = mountRows(() => [helper], false, {
+      list: ({ subagentView, search }) =>
+        search === helper.key
+          ? page(complete ? [] : [helper])
+          : subagentView === "working"
+            ? page(
+                [visible],
+                complete ? { totalCount: 1 } : { hasMore: true, nextOffset: 1, totalCount: 2 },
+              )
+            : page([]),
+      describe: (key) => ({ session: key === helper.key ? helper : null }),
+      recovery,
+    });
+    f.panel.sessionKey = "global";
+    f.panel.agentId = "research";
+    f.panel.showRequest = () => helper.key;
+    await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Resume"));
+    complete = true;
+    if (change === "parent event") {
+      f.connection.publishEvent("sessions.changed", {
+        sessionKey: "global",
+        agentId: "research",
+        reason: "patch",
+        ts: Date.now(),
+      });
+    } else
+      for (const subagentView of ["working", "finished"] as const) {
+        await f.sessions.refreshList({
+          ...childSessionListQuery("global", subagentView === "finished" ? 10 : 100),
+          subagentView,
+          subagentRequesterAgentId: "research",
+          force: true,
+        });
+      }
+    await waitForSolid(() => {
+      expect(f.find(recoveryButtons)).toBeNull();
+      expect(f.find(openSelector(false))?.textContent).toContain(visible.label);
+    });
+    expect(recovery).toHaveBeenCalledTimes(1);
+  },
+);
+
 it("does not use unverified ancestry for an off-page recovery", async () => {
   const coordinator = child("coordinator");
   const helper = { ...waitingChild("reviewer"), childOwnerSessionKeys: [coordinator.key] };

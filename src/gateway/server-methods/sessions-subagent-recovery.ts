@@ -176,14 +176,12 @@ async function recover(
     action === "inspect" && !input.operation && !input.target
       ? pendingAdoptedRecovery(run, input.lastRunId)
       : undefined;
-  const checking = requestedCheck ?? (!run.recovery ? pending : undefined);
-  if (
-    !target ||
-    (!checking &&
-      (!run.recovery ||
-        (!isRecoverablePause(run) && !undispatched) ||
-        (input.target && !isDeepStrictEqual(input.target, target))))
-  ) {
+  const eligible =
+    run.recovery &&
+    (isRecoverablePause(run) || undispatched) &&
+    (!input.target || isDeepStrictEqual(input.target, target));
+  const checking = requestedCheck ?? (!eligible ? pending : undefined);
+  if (!target || (!checking && !eligible)) {
     return refused;
   }
   const source = run.requesterOperatorSource;
@@ -213,10 +211,8 @@ async function recover(
     { key: parentKey, agentId: parentAgentId },
   ] as const;
   let dispatching: string | undefined;
-  const select = (
-    read: SessionRowReadView,
-    previous?: { parent: MaterializedRow; child: MaterializedRow },
-  ) => {
+  type RecoveryRows = { parent: MaterializedRow; child: MaterializedRow };
+  const select = (read: SessionRowReadView, previous?: RecoveryRows) => {
     request.assertCurrent();
     operator.authority.signal?.throwIfAborted();
     options.sessionMutationAuthorization?.assertCurrent();
@@ -238,9 +234,9 @@ async function recover(
     ) {
       return undefined;
     }
-    if (checking) {
-      return { child, parent };
-    }
+    return { child, parent };
+  };
+  const matchesTarget = ({ child, parent }: RecoveryRows, previous?: RecoveryRows) => {
     const identities = [key, sessionId];
     if (
       (!dispatching &&
@@ -277,9 +273,9 @@ async function recover(
           child.entry.providerOverride !== previous.child.entry.providerOverride ||
           child.entry.agentRuntimeOverride !== previous.child.entry.agentRuntimeOverride))
     ) {
-      return undefined;
+      return false;
     }
-    return { child, parent };
+    return true;
   };
   const rows = await withReadySessionRows(
     projection,
@@ -294,8 +290,14 @@ async function recover(
       ? reconcileRecovery(run, checking.target, checking.operation)
       : { status: "unconfirmed", actions: [] };
   }
-  if (!run.recovery) {
-    return refused;
+  const noOffer = () => {
+    if (!pending || selectRun() !== run || !select(projection, rows)) {
+      return refused;
+    }
+    return reconcileRecovery(run, pending.target, pending.operation);
+  };
+  if (!run.recovery || !matchesTarget(rows)) {
+    return noOffer();
   }
   if (run.recovery === "resuming" || run.recovery === "retrying") {
     const attempt = run.recoveryAttempt;
@@ -309,7 +311,7 @@ async function recover(
       (action !== "inspect" && action !== attempt.action) ||
       selectRun() !== run
     ) {
-      return refused;
+      return noOffer();
     }
     return reconcileRecovery(run, target, attempt.action);
   }
@@ -319,7 +321,7 @@ async function recover(
       context,
     ).workerSessionPlacementService?.prepareRuntimeRefresh?.(sessionId);
   if (!placement) {
-    return refused;
+    return noOffer();
   }
   admissions.defer(placement.release);
   const owner = placement.placement;
@@ -338,10 +340,11 @@ async function recover(
         !matchesSessionTranscriptRef(owner, key, sessionId) ||
         owner.agentId !== agentId))
   ) {
-    return refused;
+    return noOffer();
   }
   const assertBound = () => {
-    if (!select(projection, rows)) {
+    const current = select(projection, rows);
+    if (!current || !matchesTarget(current, rows)) {
       throw new RecoveryTargetChangedError("The child or parent session changed.");
     }
     try {
@@ -372,14 +375,14 @@ async function recover(
       modelId: model.model,
     }) !== OPENCLAW_AGENT_RUNTIME_ID
   ) {
-    return refused;
+    return noOffer();
   }
   const scope = { agentId, sessionKey: key, sessionId, storePath: child.storeTarget.storePath };
   const failedTask = undispatched
     ? await readUnreadSubagentTask(scope, run.runId, "failed")
     : undefined;
   if (undispatched && !failedTask) {
-    return refused;
+    return noOffer();
   }
   const checkpoint = undispatched
     ? { acknowledgment: undefined }
@@ -392,11 +395,11 @@ async function recover(
         ),
       );
   if (!checkpoint) {
-    return refused;
+    return noOffer();
   }
   const actions = checkpointActions(run, checkpoint.acknowledgment);
   if ((!settling && !actions.length) || (action !== "inspect" && !actions.includes(action))) {
-    return refused;
+    return noOffer();
   }
   const admit = (row: MaterializedRow) =>
     prepareSessionSystemTurnAuthority({
@@ -459,7 +462,7 @@ async function recover(
       };
     }
     if (!currentRecoveryPause(run, run.recovery)) {
-      return refused;
+      return noOffer();
     }
     const resume = bindParentSubagentResume({
       cfg,

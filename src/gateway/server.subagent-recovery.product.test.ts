@@ -97,6 +97,7 @@ it.each([
   "revoked-resume",
   "changed-model",
   "changed-placement",
+  "second-pause",
   "revoked-retry",
   "global-same",
   "global-cross",
@@ -148,7 +149,7 @@ it.each([
         } else {
           const selected = asOptionalRecord(JSON.parse(raw))?.model;
           childModels.push(selected);
-          if (childModels.length === 1 && !retry) {
+          if (!retry && (childModels.length === 1 || scenario === "second-pause")) {
             writeToolCall(response, "sessions_yield", {
               waitFor: "message",
               acknowledgment: "Release plan reviewed.",
@@ -728,6 +729,46 @@ it.each([
           ).resolves.toMatchObject({ status: "stale" });
           expect(childModels).toEqual(["checklist"]);
         }
+        return;
+      }
+      if (scenario === "second-pause") {
+        vi.spyOn(recoveryControl, "confirmRecoveryAdmission").mockResolvedValueOnce(false);
+        const method = "sessions.subagentRecovery";
+        const pending = { operation: action, target: recovery.target };
+        const status = { ...pending, status: "unconfirmed", actions: [] };
+        await expect(gateway.client.request(method, recovery)).resolves.toEqual(status);
+        const next = expectDefined(
+          [...subagentRuns.values()].find((row) => row.taskRunId === runId),
+          "adopted run",
+        );
+        await waitForRun(next.runId);
+        await expect.poll(() => subagentRuns.get(next.runId)?.recovery).toBe("checkpoint");
+        const inspect = { ...input, action: "inspect", lastRunId: next.runId };
+        const target = recoveryControl.recoveryTarget(next);
+        await expect(gateway.client.request(method, inspect)).resolves.toEqual({
+          status: "available",
+          actions: ["resume", "takeover"],
+          target,
+          pending,
+        });
+        await updateSessionEntry(scope, () => ({
+          model: "replacement",
+          modelProvider: session?.modelProvider,
+        }));
+        await expect(gateway.client.request(method, inspect)).resolves.toEqual(status);
+        await updateSessionEntry(scope, () => ({
+          model: session?.model,
+          modelProvider: session?.modelProvider,
+        }));
+        await expect(
+          gateway.client.request(method, { ...input, action: "takeover", target }),
+        ).resolves.toMatchObject({ status: "accepted" });
+        await expect(gateway.client.request(method, inspect)).resolves.toEqual(status);
+        await expect(
+          gateway.client.request(method, { ...inspect, sessionId: "another-incarnation" }),
+        ).resolves.toEqual({ status: "inspect-only", actions: [] });
+        expect(childModels).toEqual(["checklist", "checklist"]);
+        expectReleased();
         return;
       }
       await expect(
