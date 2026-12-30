@@ -21,9 +21,8 @@ import {
 } from "openclaw/plugin-sdk/text-chunking";
 import { isAllowedSlackAngleToken } from "./angle-tokens.js";
 import {
-  hasNestedOrderedList,
-  hasResumedSlackListNumbering,
   isSlackRichTextUrl,
+  needsExplicitSlackListNumbers,
   projectSlackNativeListText,
   renderSlackMarkdownLists,
   renderSlackMarkdownTextBlock,
@@ -536,17 +535,18 @@ export function markdownToSlackStreamBlocks(
     enableTaskLists: true,
     tableMode: "code",
   });
-  if (hasTables || ir.blocks?.length || ir.listItems?.some((item) => item.task)) {
+  if (
+    hasTables ||
+    ir.blocks?.length ||
+    ir.listItems?.some((item) => item.task) ||
+    !needsExplicitSlackListNumbers(ir)
+  ) {
     return undefined;
   }
-  if (hasNestedOrderedList(ir)) {
-    return renderSlackMarkdownTextBlock(
-      prepareSlackMarkdownIR(markdown, options),
-      renderSlackProseMrkdwn,
-    );
-  }
-  const blocks = markdownToSlackMessages(markdown, Number.POSITIVE_INFINITY, options)[0]?.blocks;
-  return blocks && hasResumedSlackListNumbering(blocks) ? blocks : undefined;
+  return (
+    markdownToSlackMessages(markdown, Number.POSITIVE_INFINITY, options)[0]?.blocks ??
+    renderSlackMarkdownTextBlock(prepareSlackMarkdownIR(markdown, options), renderSlackProseMrkdwn)
+  );
 }
 
 export function prepareSlackSendTextChunks(

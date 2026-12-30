@@ -92,10 +92,7 @@ function pushInlineText(
       token = bareLinkElement(tokenText, style);
     } else {
       if (!isAllowedSlackAngleToken(match[0])) {
-        if (match[1]?.includes("<")) {
-          return false;
-        }
-        continue;
+        return false;
       }
       token = slackInlineToken(match[1] ?? "", style);
       if (!token) {
@@ -238,6 +235,7 @@ function renderListItem(
   return elements;
 }
 
+const MAX_PROVEN_LIST_DEPTH = 2;
 const NATIVE_LIST_STYLES = new Set(["bold", "italic", "strikethrough", "underline", "code"]);
 
 function isCodeStyle(style: string): boolean {
@@ -306,20 +304,51 @@ export function projectSlackNativeListText(
   return projection;
 }
 
-export function hasResumedSlackListNumbering(blocks: readonly KnownBlock[]): boolean {
-  const lists = blocks
-    .flatMap((block) => (block.type === "rich_text" ? block.elements : []))
-    .filter((element) => element.type === "rich_text_list");
-  return lists.some(
-    (list, index) =>
-      list.style === "ordered" &&
-      "offset" in list &&
-      (lists[index - 1]?.indent ?? 0) > (list.indent ?? 0),
+type SlackListItem = NonNullable<MarkdownIR["listItems"]>[number] & {
+  listMarker: { start: number; end: number };
+  start: number;
+  end: number;
+};
+
+function resolveSlackListItems(ir: Pick<MarkdownIR, "listItems">): SlackListItem[] {
+  return (ir.listItems ?? [])
+    .filter(
+      (item): item is SlackListItem =>
+        item.listMarker !== undefined && item.start !== undefined && item.end !== undefined,
+    )
+    .toSorted((a, b) => a.start - b.start);
+}
+
+export function needsExplicitSlackListNumbers(ir: Pick<MarkdownIR, "listItems">): boolean {
+  const items = resolveSlackListItems(ir);
+  return items.some(
+    (item, index) =>
+      item.kind === "ordered" &&
+      ((item.depth ?? 0) > 0 ||
+        ((items[index - 1]?.depth ?? 0) > 0 &&
+          items.slice(0, index).some(({ listId }) => listId === item.listId))),
   );
 }
 
-export function hasNestedOrderedList(ir: Pick<MarkdownIR, "listItems">): boolean {
-  return Boolean(ir.listItems?.some((item) => item.kind === "ordered" && (item.depth ?? 0) > 0));
+function hasProvenSlackListShape(ir: MarkdownIR, items: readonly SlackListItem[]): boolean {
+  let ownedEnd = 0;
+  return items.every((item, index) => {
+    const depth = item.depth ?? 0;
+    const nextStart = items[index + 1]?.start ?? ir.text.length;
+    const end = Math.min(item.end, nextStart);
+    const content = ir.text.slice(item.listMarker.end, end).trim();
+    ownedEnd = Math.max(ownedEnd, item.end);
+    return (
+      depth <= MAX_PROVEN_LIST_DEPTH &&
+      (item.kind === "bullet" || (depth === 0 && /^[1-9]/u.test(ir.text.slice(item.start)))) &&
+      content !== "" &&
+      !content.includes("\n") &&
+      !ir.text.slice(end, Math.min(ownedEnd, nextStart)).trim() &&
+      !ir.styles.some(
+        (span) => !NATIVE_LIST_STYLES.has(span.style) && span.start < end && span.end > item.start,
+      )
+    );
+  });
 }
 
 function renderSlackProse(
@@ -350,12 +379,10 @@ export function renderSlackMarkdownLists(
   ir: MarkdownIR,
   renderMrkdwn: SlackProseRenderer,
 ): KnownBlock[] | undefined {
-  if (ir.annotations?.length || hasNestedOrderedList(ir)) {
+  const items = resolveSlackListItems(ir);
+  if (!items.length || ir.annotations?.length || !hasProvenSlackListShape(ir, items)) {
     return undefined;
   }
-  const items = (ir.listItems ?? [])
-    .filter((item) => item.listMarker && item.start !== undefined && item.end !== undefined)
-    .toSorted((a, b) => (a.start ?? 0) - (b.start ?? 0));
   const blocks: KnownBlock[] = [];
   let richText: RichTextBlock | undefined;
   let list: RichTextList | undefined;
@@ -377,21 +404,9 @@ export function renderSlackMarkdownLists(
     return true;
   };
   for (const [index, item] of items.entries()) {
-    const start = item.start ?? 0;
-    const markerEnd = item.listMarker?.end ?? start;
-    const end = Math.min(item.end ?? start, items[index + 1]?.start ?? ir.text.length);
-    if (markerEnd >= end) {
-      return undefined;
-    }
-    const contentEnd = resolveItemContentEnd(ir, markerEnd, end);
-    if (
-      ir.styles.some(
-        (span) =>
-          !NATIVE_LIST_STYLES.has(span.style) && span.start < contentEnd && span.end > start,
-      )
-    ) {
-      return undefined;
-    }
+    const { start } = item;
+    const markerEnd = item.listMarker.end;
+    const end = Math.min(item.end, items[index + 1]?.start ?? ir.text.length);
     if (!appendProse(start)) {
       return undefined;
     }
@@ -400,37 +415,26 @@ export function renderSlackMarkdownLists(
       blocks.push(richText);
     }
     if (!list || listId !== item.listId) {
-      const indent = item.depth ?? 0;
-      let offset = 0;
-      if (item.kind === "ordered") {
-        const number = Number.parseInt(ir.text.slice(item.listMarker?.start, markerEnd), 10);
-        if (!Number.isSafeInteger(number) || number < 1) {
-          return undefined;
-        }
-        offset = number - 1;
-      }
+      const offset =
+        item.kind === "ordered"
+          ? Number.parseInt(ir.text.slice(item.listMarker.start, markerEnd), 10) - 1
+          : 0;
       list = {
         type: "rich_text_list",
         style: item.kind,
-        indent,
+        indent: item.depth ?? 0,
         ...(offset > 0 ? { offset } : {}),
         elements: [],
       };
       listId = item.listId;
       richText.elements.push(list);
     }
-    const elements = renderListItem(ir, markerEnd, contentEnd);
+    const elements = renderListItem(ir, markerEnd, resolveItemContentEnd(ir, markerEnd, end));
     if (!elements) {
       return undefined;
     }
-    list.elements.push({
-      type: "rich_text_section",
-      elements: elements.length ? elements : [{ type: "text", text: " " }],
-    });
+    list.elements.push({ type: "rich_text_section", elements });
     cursor = end;
-  }
-  if (blocks.length === 0) {
-    return undefined;
   }
   if (!appendProse(ir.text.length)) {
     return undefined;

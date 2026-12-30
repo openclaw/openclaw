@@ -609,14 +609,6 @@ describe("Slack Markdown message lists", () => {
     expect(markdownToSlackMessages(markdown, 4000)).toEqual([{ text }]);
   });
 
-  it("shows an angle token the formatted text escapes as literal text", () => {
-    const [message] = markdownToSlackMessages("- &lt;HTTPS://example.com|Docs>", 4000);
-    expect(message?.text).toBe("• &lt;HTTPS://example.com|Docs&gt;");
-    expect(message?.blocks).toEqual([
-      { type: "rich_text", elements: [list("bullet", 0, "<HTTPS://example.com|Docs>")] },
-    ]);
-  });
-
   it("keeps zero-based ordered lists in mrkdwn", () => {
     expect(markdownToSlackMessages("0. Root\n1. Branch", 4000)).toEqual([
       { text: "0. Root\n1. Branch" },
@@ -724,6 +716,76 @@ describe("Slack Markdown message lists", () => {
     ]);
     expect(markdownToSlackStreamBlocks(`# Plan\n\n${markdown}`)).toBeUndefined();
     expect(markdownToSlackStreamBlocks(`${"x".repeat(3000)}\n\n${markdown}`)).toBeUndefined();
+  });
+
+  const readNativeText = (blocks: ReturnType<typeof markdownToSlackStreamBlocks>) =>
+    blocks
+      ?.flatMap((block) => {
+        if (block.type === "section") {
+          return [block.text?.text ?? ""];
+        }
+        return block.type === "rich_text"
+          ? block.elements.flatMap((element) => {
+              if (element.type !== "rich_text_list") {
+                return [];
+              }
+              const first = "offset" in element ? Number(element.offset) + 1 : 1;
+              return element.elements.map((entry, index) => {
+                const marker = element.style === "ordered" ? `${first + index}.` : "•";
+                const text = entry.elements.map((part) => ("text" in part ? part.text : ""));
+                return `${"  ".repeat(element.indent ?? 0)}${marker} ${text.join("")}`;
+              });
+            })
+          : [];
+      })
+      .join("\n");
+
+  it.each([
+    ["numbered steps with bullets", "1. A\n   - s\n2. B", "native", "native"],
+    ["three bullet levels", "- A\n  - s\n    - t\n- B", "native", "markdown"],
+    ["prose around a list", "Intro\n\n- a\n  - b\n\nAfter", "native", "markdown"],
+    ["two lists", "- a\n\nText\n\n1. b\n2. c", "native", "markdown"],
+    ["numbering from 7", "7. a\n8. b", "native", "markdown"],
+    ["blank lines between items", "- a\n\n- b", "native", "markdown"],
+    ["a task list", "- [ ] a\n- [x] b", "native", "markdown"],
+    ["a paragraph after sub-items", "1. P\n   - C\n\n   Then wait.\n2. N", "text", "text"],
+    ["a last paragraph after sub-items", "- P\n  - C\n\n  Then wait.", "text", "markdown"],
+    ["a paragraph inside an item", "- a\n\n  more\n- b", "text", "markdown"],
+    ["a wrapped item", "- a\n  more\n- b", "text", "markdown"],
+    ["wrapped steps with bullets", "1. A\n   more\n   - s\n2. B", "text", "text"],
+    ["numbers under a bullet", "- R\n  1. S\n  2. D", "text", "text"],
+    ["numbers under a number", "1. R\n   1. S\n2. D", "text", "text"],
+    ["numbering from 0 with bullets", "0. A\n   - s\n1. B", "text", "text"],
+    ["an empty step", "1. a\n2.\n3. c", "text", "markdown"],
+    ["an empty parent", "- \n  - x", "text", "markdown"],
+    ["four levels", "- a\n  - b\n    - c\n      - d", "text", "markdown"],
+    ["a link in literal angle text", "- &lt;docs https://example.com&gt;", "text", "markdown"],
+    ["an escaped link", "- &lt;HTTPS://example.com|Docs>", "text", "markdown"],
+    ["a nested escaped mention", "- &lt;a &lt;!here&gt;&gt;", "text", "markdown"],
+    ["HTML in an item", "- a<br>b", "text", "markdown"],
+    ["a URL crossed by a style", "- https://example.org/_s_/m", "text", "markdown"],
+    ["a quoted list", "> - a", "text", "markdown"],
+    ["a quote in an item", "- a\n\n  > q", "text", "markdown"],
+    ["a heading in an item", "- # H", "text", "markdown"],
+    ["a code block in an item", "- a\n\n  ```\n  x\n  ```", "text", "markdown"],
+  ])("shows %s like the text version", (_name, markdown, message, card) => {
+    const [rendered] = markdownToSlackMessages(markdown, 4000);
+    const lines = (text: string | undefined) => text?.replace(/\n+/g, "\n");
+    expect(rendered?.blocks ? "native" : "text").toBe(message);
+    if (rendered?.blocks) {
+      expect(lines(readNativeText(rendered.blocks))).toBe(lines(rendered.text));
+    }
+    const cardBlocks = markdownToSlackStreamBlocks(markdown);
+    expect(
+      !cardBlocks
+        ? "markdown"
+        : cardBlocks.some(({ type }) => type === "rich_text")
+          ? "native"
+          : "text",
+    ).toBe(card);
+    if (cardBlocks) {
+      expect(lines(readNativeText(cardBlocks))).toBe(lines(rendered?.text));
+    }
   });
 
   it.each([

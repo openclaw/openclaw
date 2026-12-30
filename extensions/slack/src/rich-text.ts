@@ -12,6 +12,21 @@ const RICH_TEXT_CONTAINER_TYPES = new Set<unknown>([
   "rich_text_list",
 ]);
 
+function renderSlackNumberedList(
+  list: Record<string, unknown>,
+  items: readonly unknown[],
+  mode: "escaped" | "native-reference",
+): string {
+  const first = typeof list.offset === "number" ? list.offset + 1 : 1;
+  return items
+    .map((item, index) => {
+      const text = renderSlackRichText([item], mode);
+      return text ? `${first + index}. ${text}` : "";
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
 export function renderSlackRichText(
   value: unknown,
   mode: "table" | "escaped" | "native-reference",
@@ -40,6 +55,9 @@ export function renderSlackRichText(
         Array.isArray(element.elements) &&
         (table || RICH_TEXT_CONTAINER_TYPES.has(element.type))
       ) {
+        if (!table && element.type === "rich_text_list" && element.style === "ordered") {
+          return renderSlackNumberedList(element, element.elements, mode);
+        }
         return renderSlackRichText(
           element.elements,
           mode,

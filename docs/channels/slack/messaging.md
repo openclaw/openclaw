@@ -298,7 +298,7 @@ Up to eight files per message are downloaded, in Slack's order. Files beyond tha
 
 ## Native lists
 
-Markdown lists render as [Slack rich text lists](https://docs.slack.dev/reference/block-kit/blocks/rich-text-block/). Lists Slack cannot show exactly, such as quoted or nested numbered ones, stay as formatted text. Final text up to 4,000 bytes ends inside an open native task card; longer text, media, custom blocks, and errors arrive separately.
+Simple Markdown lists render as [Slack rich text lists](https://docs.slack.dev/reference/block-kit/blocks/rich-text-block/). Others, such as nested numbered lists or items with several lines, stay as formatted text. Final text up to 4,000 bytes ends inside an open native task card; longer text, media, custom blocks, and errors arrive separately.
 
 ## Native charts
 

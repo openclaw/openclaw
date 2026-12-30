@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { markdownToSlackMessages } from "../format.js";
 import {
   hasSlackMessageTableBlock,
   resolveSlackBlocksText,
@@ -165,4 +166,15 @@ describe("resolveSlackBlocksText data visualizations", () => {
       }),
     ).toBe(expected);
   });
+});
+
+it("keeps the numbers of a native list when a thread is read back", () => {
+  const [sent] = markdownToSlackMessages(
+    "Runbook https://example.com/releases/rollout\n\n7. Stage\n   - Check\n8. Deploy",
+    4000,
+  );
+  expect(sent?.blocks).toHaveLength(2);
+  const readBack = resolveSlackMessageText({ text: sent?.text, blocks: sent?.blocks });
+  expect(readBack).toContain("7. Stage");
+  expect(readBack).toContain("8. Deploy");
 });
