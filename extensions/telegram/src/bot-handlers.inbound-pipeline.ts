@@ -50,7 +50,7 @@ import {
   TelegramPairingStoreReadError,
 } from "./bot/helpers.js";
 import type { TelegramGetChat } from "./bot/types.js";
-import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
+import { isTelegramDmTopicMessage } from "./dm-topic-adopt.js";
 import {
   resolveTelegramCommandIngressAuthorization,
   resolveTelegramCommandText,
@@ -186,9 +186,7 @@ export function createTelegramInboundPipeline({
         isGroup,
         threadSpec,
         botHasTopicsEnabled:
-          (threadSpec.scope === "dm" &&
-            (normalizedMsg.is_topic_message === true ||
-              isTelegramForumTopicTitleUpdate(normalizedMsg))) ||
+          (threadSpec.scope === "dm" && isTelegramDmTopicMessage(normalizedMsg)) ||
           resolveTelegramBotHasTopicsEnabled(syntheticContext.me),
         senderId,
         runtimeCfg: gate.context.cfg,
