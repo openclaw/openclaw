@@ -9,6 +9,7 @@ import {
   resolveMutableFileOperandSnapshot,
   revalidateApprovedMutableFileOperand,
 } from "../infra/system-run-approval-binding.js";
+import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
@@ -355,7 +356,7 @@ it.skipIf(process.platform === "win32")(
     const cwd = createFixtureDir("pwsh-prefix");
     const prefix = path.join(cwd, "nice");
     const receiver = path.join(cwd, "pwsh");
-    const script = path.join(cwd, "job.ps1");
+    const script = path.join(cwd, "job.ps1 ");
     for (const file of [prefix, receiver, script]) {
       fs.writeFileSync(file, file, { mode: 0o755 });
     }
@@ -376,7 +377,7 @@ it.skipIf(process.platform === "win32")(
       const prepared = await buildSystemRunApprovalPlan({ command, cwd });
       requireSuccess(prepared);
       expect(prepared.plan.argv).toEqual(command);
-      const snapshot = prepared.plan.mutableFileOperand;
+      const snapshot = normalizeSystemRunApprovalPlan(prepared.plan)?.mutableFileOperand;
       expect(snapshot).toMatchObject({
         path: fs.realpathSync(script),
         argvIndex: command.indexOf(script),
@@ -386,6 +387,7 @@ it.skipIf(process.platform === "win32")(
       }
       const current = () =>
         revalidateApprovedMutableFileOperand({ snapshot, argv: prepared.plan.argv, cwd });
+      fs.writeFileSync(script.trimEnd(), "neighbor");
       expect(await current()).toBe(true);
       for (const file of [receiver, script, ...(launchers.includes(prefix) ? [prefix] : [])]) {
         fs.writeFileSync(file, "changed");

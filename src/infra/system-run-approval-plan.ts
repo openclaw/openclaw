@@ -1,8 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { unwrapDispatchWrappersForResolution } from "./dispatch-wrapper-resolution.js";
 import { normalizeExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import type { SystemRunApprovalFileOperand, SystemRunApprovalPlan } from "./exec-approvals.js";
-import { resolvePowerShellFileOperand } from "./shell-inline-command.js";
+import { unwrapArgvForMutableOperand } from "./system-run-mutable-file-operand.js";
 import {
   normalizeNonEmptyString,
   normalizeStringArray,
@@ -25,9 +24,10 @@ function normalizeSystemRunApprovalFileOperand(
     candidate.argvIndex >= 0
       ? candidate.argvIndex
       : null;
-  const filePath = resolvePowerShellFileOperand(unwrapDispatchWrappersForResolution(argv))
-    ? readNonBlankString(candidate.path)
-    : normalizeNonEmptyString(candidate.path);
+  const filePath =
+    unwrapArgvForMutableOperand(argv).powerShell?.kind === "file"
+      ? readNonBlankString(candidate.path)
+      : normalizeNonEmptyString(candidate.path);
   const sha256 = normalizeNonEmptyString(candidate.sha256);
   if (argvIndex === null || !filePath || !sha256) {
     return null;
