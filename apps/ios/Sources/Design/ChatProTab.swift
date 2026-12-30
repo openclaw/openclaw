@@ -639,9 +639,8 @@ struct ChatProTab: View {
                 let read = self.checkoutRead
                 if self.checkoutChanges?.read != read { self.checkoutChanges = nil }
                 guard let read, self.checkoutChanges == nil || !self.checkoutHasActiveRun else { return }
-                let changes = await read.changes(in: self.appModel)
-                guard !Task.isCancelled else { return }
-                self.checkoutChanges = (read, changes)
+                guard let summary = await read.summary(in: self.appModel), !Task.isCancelled else { return }
+                self.checkoutChanges = (read, ChatInfoCheckoutChanges(summary: summary))
             }
             .task(id: self.changesAvailability) {
                 self.changesAvailable = nil
