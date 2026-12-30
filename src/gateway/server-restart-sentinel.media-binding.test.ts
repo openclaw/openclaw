@@ -273,7 +273,15 @@ describe("original requester media handoff", () => {
             expect(await wake(additionalAttachments)).toEqual({ status: "delivered" });
             expect(callGateway).toHaveBeenCalledOnce();
             expect(callGateway.mock.calls[0]?.[0]).toMatchObject({
-              params: { internalEvents: [expect.objectContaining({ status: "ok" })] },
+              params: {
+                internalEvents: [
+                  expect.objectContaining({
+                    status: "ok",
+                    mediaUrls: undefined,
+                    attachments: undefined,
+                  }),
+                ],
+              },
             });
             if (rejected) {
               const request = JSON.stringify(callGateway.mock.calls[0]?.[0]);
