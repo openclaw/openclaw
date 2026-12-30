@@ -18,6 +18,34 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("admits the free space advertised by its refusal", async () => {
+  await withOpenClawTestState({ label: "update-preflight-space" }, async ({ root, env }) => {
+    const params = {
+      runningRoot: root,
+      prefix: root,
+      target: { kind: "package" as const, spec: "openclaw@1", version: "1" },
+      env,
+    };
+    const refusal = await preflight({ ...params, statfs: async () => ({ bavail: 0, bsize: 1 }) });
+    expect(refusal.ok).toBe(false);
+    if (refusal.ok) {
+      throw new Error("Expected a disk-space refusal");
+    }
+    const amount = refusal.message.match(/([\d.]+) GB/);
+    const gigabytes = amount?.[1];
+    expect(gigabytes).toBeDefined();
+    if (!gigabytes) {
+      throw new Error("Expected a free-space amount in GB");
+    }
+    const bytes = Number(gigabytes) * 1_000_000_000;
+    expect(
+      await preflight({ ...params, statfs: async () => ({ bavail: bytes, bsize: 1 }) }),
+    ).toEqual({
+      ok: true,
+    });
+  });
+});
+
 it.each([
   { install: "npm-global/openclaw", nixMode: undefined, managed: false },
   { install: "npm-global/openclaw", nixMode: "1", managed: true },
@@ -117,15 +145,7 @@ it.each<{
   missing?: boolean;
   inaccessible?: boolean;
   windows?: boolean;
-  advice:
-    | "chown"
-    | "openclaw"
-    | "uid 2000"
-    | "sudo"
-    | "permissions"
-    | "readonly"
-    | "generic"
-    | "original";
+  advice: "chown" | "openclaw" | "uid 2000" | "root" | "readonly" | "generic" | "original";
 }>([
   { label: "root-owned home prefix", owner: 0, advice: "chown" },
   { label: "EPERM home prefix", owner: 0, code: "EPERM", advice: "chown" },
@@ -138,12 +158,12 @@ it.each<{
     unknown: true,
     advice: "uid 2000",
   },
-  { label: "root-owned system prefix", owner: 0, outside: true, advice: "sudo" },
-  { label: "root home", owner: 0, home: "root", advice: "sudo" },
-  { label: "prefix equals home", owner: 0, home: "prefix", advice: "sudo" },
-  { label: "missing home", owner: 0, home: "missing", advice: "sudo" },
-  { label: "already-owned prefix", owner: 1000, advice: "permissions" },
-  { label: "root caller", owner: 0, caller: 0, outside: true, advice: "permissions" },
+  { label: "root-owned system prefix", owner: 0, outside: true, advice: "root" },
+  { label: "root home", owner: 0, home: "root", advice: "root" },
+  { label: "prefix equals home", owner: 0, home: "prefix", advice: "root" },
+  { label: "missing home", owner: 0, home: "missing", advice: "root" },
+  { label: "already-owned prefix", owner: 1000, advice: "generic" },
+  { label: "root caller", owner: 0, caller: 0, outside: true, advice: "generic" },
   { label: "root caller with another owner", owner: 2000, caller: 0, advice: "generic" },
   { label: "read-only mount", owner: 0, code: "EROFS", advice: "readonly" },
   { label: "symlinked home and prefix", owner: 0, symlinks: true, advice: "chown" },
@@ -188,8 +208,10 @@ it.each<{
     if (test.unknown) {
       lookup.mockRejectedValue(new Error("no account"));
     } else {
-      lookup.mockResolvedValue("openclaw");
+      lookup.mockResolvedValue(test.owner === 0 ? "root" : "openclaw");
     }
+    const manual =
+      "Retry the same update from the account that runs OpenClaw, or ask an administrator to give domain\\update user write access.";
     const access = fs.access.bind(fs);
     const error = Object.assign(new Error("permission denied"), { code: test.code ?? "EACCES" });
     vi.spyOn(fs, "access").mockImplementation(async (file, mode) => {
@@ -209,10 +231,9 @@ it.each<{
     });
     const messages = {
       chown: `Files in '${resolved}' are not writable by domain\\update user. Fix ownership with: sudo chown -R 'domain\\update user' '${resolved.replaceAll("'", `'"'"'`)}'. Then retry the update.`,
-      openclaw: `'${resolved}' is owned by openclaw; update as that user, or run sudo openclaw update.`,
-      "uid 2000": `'${resolved}' is owned by uid 2000; update as that user, or run sudo openclaw update.`,
-      sudo: `The installation at '${resolved}' is owned by root. Run: sudo openclaw update`,
-      permissions: `'${resolved}' is owned by you but not writable; check its permissions or read-only filesystem.`,
+      openclaw: `'${resolved}' is owned by openclaw. ${manual}`,
+      "uid 2000": `'${resolved}' is owned by uid 2000. ${manual}`,
+      root: `'${resolved}' is owned by root. ${manual}`,
       readonly: `'${resolved}' is on a read-only filesystem.`,
       generic: `'${resolved}' is not writable; check its permissions or read-only filesystem.`,
       original: "permission denied",

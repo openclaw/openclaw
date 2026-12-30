@@ -5,7 +5,6 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
-import { zstdDecompressSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
 import {
@@ -26,7 +25,9 @@ import {
   SQLITE_WORKER_MAX_MESSAGE_BYTES,
 } from "../../infra/sqlite-worker-contract.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { holdForeignWriter } from "../../infra/sqlite-worker-shared-state-admission.test-support.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
+import * as stateDatabase from "../../state/openclaw-state-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -61,6 +62,7 @@ import {
   readLocalWorkspaceProjection,
 } from "./local-workspace-store.test-support.js";
 import type { LocalWorkspaceManifestCheckpoint } from "./local-workspace-store.types.js";
+import { localWorkspaceOperations } from "./local-workspace-store.worker.js";
 import { serializeWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
 const dirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -421,6 +423,43 @@ it("keeps mutation preconditions and receipts small without trimming stored payl
   expect(readProjectionInDatabase(database, worktreeId)).toBeUndefined();
 });
 
+it("checks the workspace lease after retrying a busy BEGIN and rolls back a stale write", async () => {
+  const id = randomUUID();
+  const initial = await withLocalWorkspaceStore({ worktreeId: id, env }, (store) =>
+    store.create(localWorkspaceProjectionFixture(id, root)),
+  );
+  const database = openOpenClawStateDatabase({ env });
+  const blocker = holdForeignWriter(captureOpenClawStateWorkerContext({ env }));
+  const begin = stateDatabase.runOpenClawStateWriteTransaction;
+  const write = vi
+    .spyOn(stateDatabase, "runOpenClawStateWriteTransaction")
+    .mockImplementationOnce((operation, options, transaction) => {
+      try {
+        return begin(operation, options, { ...transaction, busyTimeoutMs: 0 });
+      } finally {
+        blocker.release();
+      }
+    });
+  try {
+    expect(() =>
+      localWorkspaceOperations["localWorkspace.mutate"](
+        {
+          id,
+          mutation: { kind: "update", revision: initial.revision, patch: { created_at_ms: 2 } },
+          leases: [{ scope: "workspace.local-reconciliation", key: id, owner: "former-owner" }],
+          preparationEpoch: undefined,
+        },
+        { open: () => database, stateOptions: () => ({ path: database.path, env }) },
+      ),
+    ).toThrow(expect.objectContaining({ code: "OPENCLAW_STATE_LEASE_LOST" }));
+    expect(write.mock.calls.map((call) => call[2]?.busyTimeoutMs)).toEqual([undefined, 500]);
+  } finally {
+    blocker.close();
+    write.mockRestore();
+  }
+  expect(await readLocalWorkspaceProjection(id, env)).toEqual(initial);
+});
+
 it("preserves the acknowledged row when a stale revision conflicts", async () => {
   const worktreeId = randomUUID();
   let committed: Awaited<ReturnType<typeof readLocalWorkspaceProjection>>;
@@ -501,7 +540,7 @@ it("releases the state reader with captured manifest facts before filesystem dis
     { current: true, live: true },
   );
   assert(result);
-  expect(deserialize(zstdDecompressSync(result.snapshot))).toEqual([
+  expect(deserialize(result.snapshot)).toEqual([
     {
       row: expect.objectContaining({
         revision: 0,

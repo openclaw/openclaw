@@ -1111,6 +1111,194 @@ ${readFileSync(gitShim, "utf8")}
     expect(readFileSync(commonConfig, "utf8")).toBe(beforeConfig);
   });
 
+  it.each(["baseline", "checked-out candidate"])(
+    "sets up a review from %s without repeating entry or replacing same-head artifacts",
+    (start) => {
+      const f = fixture();
+      f.git(f.canonical, "update-ref", "refs/heads/pr-42", f.head);
+      if (start === "checked-out candidate") {
+        f.git(f.worktree, "checkout", "-B", "pr-42", f.head);
+      } else {
+        f.git(f.worktree, "checkout", "--detach", f.main);
+      }
+      const reviewPath = join(f.local, "review.json");
+      const existingReview = readFileSync(reviewPath, "utf8");
+
+      const setup = f.run("review-setup");
+      expect(setup.status, setup.stdout + setup.stderr).toBe(0);
+      expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.head);
+      expect(f.git(f.worktree, "branch", "--show-current")).toBe("");
+      expect(readFileSync(join(f.local, "review-mode.env"), "utf8")).toContain("REVIEW_MODE=pr");
+      expect(readFileSync(reviewPath, "utf8")).toBe(existingReview);
+      expect(existsSync(join(f.local, "review-transition.json"))).toBe(false);
+      expect(f.events().filter((event) => event.kind === "main-fetch")).toHaveLength(1);
+      const commands = f.events().filter((event) => event.kind === "git-runtime");
+      expect(commands.filter((event) => event.args?.includes("fetch"))).toHaveLength(1);
+      const checkouts = commands.filter((event) => event.args?.[0] === "checkout");
+      expect(checkouts).toHaveLength(1);
+      expect(checkouts[0]?.args?.at(-1)).toBe(f.head);
+    },
+  );
+
+  it.each(["canonical", "exported", "linked", "linked-exported"] as const)(
+    "sets up a qualified existing review through the %s wrapper without matching packages",
+    (route) => {
+      const f = fixture();
+      const exported = route === "exported" || route === "linked-exported";
+      const from = route === "linked" || route === "linked-exported" ? f.worktree : f.canonical;
+      rmSync(join(f.canonical, "node_modules"), { recursive: true, force: true });
+      const stalePackage = join(f.canonical, "node_modules/@openclaw/fs-safe/package.json");
+      const staleManifest = '{"name":"@openclaw/fs-safe","version":"0.0.0"}\n';
+      if (exported) {
+        mkdirSync(dirname(stalePackage), { recursive: true });
+        writeFileSync(stalePackage, staleManifest);
+        const wrapper = join(f.canonical, "scripts", "pr");
+        if (route === "linked-exported") {
+          rmSync(wrapper);
+        } else {
+          writeFileSync(wrapper, `${readFileSync(wrapper, "utf8")}\n# Local wrapper drift.\n`);
+          f.git(f.canonical, "add", "scripts/pr");
+          f.git(f.canonical, "commit", "-m", "test: park wrapper off the workflow anchor");
+        }
+      }
+      f.enableReviewTests();
+      const reviewPath = join(f.local, "review.json");
+      const before = readFileSync(reviewPath, "utf8");
+
+      const setup = f.run(["review-setup", "42", "--existing-only"], "bash", from);
+
+      expect(setup.status, setup.stdout + setup.stderr).toBe(0);
+      expect(setup.stderr.includes("running wrapper code materialized")).toBe(exported);
+      if (route === "linked") {
+        expect(setup.stderr).toContain("running the canonical checkout's wrapper");
+      }
+      const firstFileLookup = f
+        .events()
+        .find(
+          (event) =>
+            event.kind === "gh" &&
+            event.args?.includes("repos/fixture/repo/pulls/42/files?per_page=100"),
+        );
+      expect(firstFileLookup?.cwd).toBe(realpathSync(f.canonical));
+      expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.head);
+      expect(readFileSync(reviewPath, "utf8")).toBe(before);
+      expect(f.events().filter((event) => event.kind === "pnpm")).toEqual([]);
+      if (exported) {
+        expect(readFileSync(stalePackage, "utf8")).toBe(staleManifest);
+      } else {
+        expect(existsSync(join(f.canonical, "node_modules"))).toBe(false);
+      }
+      expect(existsSync(join(f.root, "home", ".cache/openclaw/pr-dependencies/v3"))).toBe(false);
+    },
+  );
+
+  it("refuses an older selected workflow before using the caller's existing-only capability", () => {
+    const f = fixture();
+    const legacy = join(f.root, "legacy-wrapper");
+    f.git(f.canonical, "worktree", "add", "--detach", legacy, f.main);
+    const wrapper = join(legacy, "scripts", "pr");
+    writeFileSync(
+      wrapper,
+      readFileSync(wrapper, "utf8").replace("# PR_REVIEW_SETUP_EXISTING_ONLY_V1\n", ""),
+    );
+    f.git(legacy, "add", "scripts/pr");
+    f.git(legacy, "commit", "-m", "test: remove existing-only capability from selected wrapper");
+    const prior = f.git(legacy, "rev-parse", "HEAD");
+    f.git(legacy, "push", "origin", `${prior}:refs/heads/main`);
+    f.git(f.canonical, "update-ref", "refs/remotes/origin/main", prior);
+
+    const setup = f.run(["--dev-wrapper", "review-setup", "42", "--existing-only"]);
+
+    expect(setup.status).toBe(1);
+    expect(setup.stderr).toContain("The selected PR workflow does not support");
+    expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-workflow-bindings")).toBe("");
+    expect(f.events().filter((event) => event.kind === "main-fetch")).toEqual([]);
+  });
+
+  it("refuses existing-only review without provisioning or binding a missing checkout", () => {
+    const f = createMainRefreshFixture(tempDirs.make("openclaw-pr-existing-only-missing-"), {
+      precreateWorktree: false,
+    });
+
+    const setup = f.run(["review-setup", "42", "--existing-only"]);
+
+    expect(setup.status).toBe(1);
+    expect(setup.stderr).toContain(
+      "Existing-only review setup requires a registered PR #42 worktree",
+    );
+    expect(existsSync(f.worktree)).toBe(false);
+    expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-workflow-bindings")).toBe("");
+    expect(f.git(f.canonical, "for-each-ref", "refs/heads/temp/pr-42")).toBe("");
+    expect(f.events().filter((event) => event.kind === "main-fetch")).toEqual([]);
+  });
+
+  it("does not provision when the qualified review worktree moves before checkout", () => {
+    const f = fixture();
+    const before = readFileSync(join(f.local, "review.json"), "utf8");
+    f.configure({ moveReviewWorktreeOnMetadata: true });
+
+    const setup = f.run(["review-setup", "42", "--existing-only"]);
+
+    expect(setup.status).toBe(1);
+    expect(setup.stderr).toContain("could not verify that the PR #42 checkout remained unchanged");
+    expect(existsSync(f.worktree)).toBe(false);
+    expect(readFileSync(join(f.root, "moved-review", ".local", "review.json"), "utf8")).toBe(
+      before,
+    );
+    expect(f.git(f.canonical, "for-each-ref", "refs/heads/temp/pr-42")).toBe("");
+    expect(f.events().filter((event) => event.kind === "main-fetch")).toEqual([]);
+  });
+
+  it("refuses warm review checkout when the locked presence check fails", () => {
+    const f = fixture();
+    const reviewPath = join(f.local, "review.json");
+    const before = readFileSync(reviewPath, "utf8");
+    const probe = join(f.root, "present-probe");
+    f.env.FIXTURE_JQ = execFileSync("which", ["jq"], { encoding: "utf8" }).trim();
+    f.env.FIXTURE_PRESENT_PROBE = probe;
+    writeFileSync(
+      join(f.root, "bin", "jq"),
+      `#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = -e ] && [ "$2" = .present ]; then
+  if [ -f "$FIXTURE_PRESENT_PROBE" ]; then
+    echo refused >> "$FIXTURE_PRESENT_PROBE"
+    exit 2
+  fi
+  echo checked > "$FIXTURE_PRESENT_PROBE"
+fi
+exec "$FIXTURE_JQ" "$@"
+`,
+      { mode: 0o755 },
+    );
+
+    const setup = f.run(["review-setup", "42", "--existing-only"]);
+
+    expect(readFileSync(probe, "utf8")).toBe("checked\nrefused\n");
+    expect(setup.status).toBe(1);
+    expect(setup.stderr).toContain("could not verify that the PR #42 checkout remained unchanged");
+    expect(setup.stdout).not.toContain("Removing exact stale PR worktree");
+    expect(f.events().filter((event) => event.kind === "main-fetch")).toEqual([]);
+    expect(f.git(f.canonical, "for-each-ref", "refs/heads/temp/pr-42")).toBe("");
+    expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.head);
+    expect(readFileSync(reviewPath, "utf8")).toBe(before);
+    expectWorkflowBinding(f, f.main);
+  });
+
+  it("refuses to stamp a candidate that changes during review setup checkout", () => {
+    const f = fixture();
+    const reviewPath = join(f.local, "review.json");
+    const metaPath = join(f.local, "pr-meta.json");
+    const existingReview = readFileSync(reviewPath, "utf8");
+    const existingMetadata = readFileSync(metaPath, "utf8");
+    f.configure({ prHeadDriftsAfterCheckout: true });
+
+    const setup = f.run("review-setup");
+    expect(setup.status).toBe(1);
+    expect(setup.stdout + setup.stderr).toContain("PR head changed while collecting file metadata");
+    expect(readFileSync(reviewPath, "utf8")).toBe(existingReview);
+    expect(readFileSync(metaPath, "utf8")).toBe(existingMetadata);
+  });
+
   it("records the selected baseline and candidate without losing fresh private main checkpoints", () => {
     const f = fixture();
     f.enableReviewTests();
@@ -1646,7 +1834,9 @@ read -r release < "$OPENCLAW_TEST_FETCH_HOLD"
       const result = f.run("merge-verify");
       expect(result.status, result.stdout + result.stderr).toBe(strict ? 1 : 0);
       expect(result.stdout).toContain(
-        strict ? "Merge verify failed: mainline drift" : "WARNING — mainline drift",
+        strict
+          ? "Merge verify failed: mainline drift is relevant to this PR. Integrate the latest origin/main into the PR branch, push it, then review and prepare the new head for PR #42."
+          : "WARNING — mainline drift",
       );
       const events = f.events().slice(before);
       expect(events.filter((e) => e.kind === "fetched").map((e) => e.sha)).toEqual([
@@ -1808,6 +1998,33 @@ printf 'caller-locale=%s\\n' "$LC_ALL"
         : "Mainline files overlapping prepared files (1):",
     );
     expect(result.stdout).toContain(`  - ${source}\n`);
+  });
+
+  it("counts each drift list once and limits each preview to twelve paths", () => {
+    const f = fixture();
+    f.git(f.canonical, "checkout", "--detach", f.movedMain);
+    const paths = Array.from({ length: 13 }, (_, i) => `scripts/drift-${10 + i}.sh`);
+    for (const path of paths) {
+      writeFileSync(join(f.canonical, path), "");
+    }
+    f.git(f.canonical, "add", "--", ...paths);
+    f.git(f.canonical, "commit", "-qm", "test: drift across scripts");
+
+    const result = f.shell(`
+wc() { printf x >>drift-counts; command wc "$@"; }
+mainline_drift_requires_sync ${f.main} ${f.head} HEAD
+`);
+
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout.trimEnd().split("\n")).toEqual([
+      "Mainline files overlapping prepared files (1):",
+      "  - src/subject.ts",
+      "Mainline files touching merge-critical infrastructure (13):",
+      ...paths.slice(0, 12).map((path) => `  - ${path}`),
+      "  ... +1 more",
+      "Mainline drift relevance: relevant input changes found.",
+    ]);
+    expect(readFileSync(join(f.canonical, "drift-counts"))).toHaveLength(3);
   });
 
   it.each([

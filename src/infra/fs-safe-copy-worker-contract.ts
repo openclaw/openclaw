@@ -12,6 +12,7 @@ import type {
 } from "../agents/workspace-filesystem.types.js";
 import type { WorktreeWorkerAuthority } from "../agents/worktrees/types.js";
 import type { BundledPluginRuntimeIdentity } from "../plugins/plugin-runtime-artifact-fingerprint.js";
+import type { SavedOutputResult } from "./saved-output-files.js";
 import type { ScratchTreeResult } from "./scratch-cleanup-tree.js";
 import type { NativeWorkerFailure } from "./worker-native-error.js";
 export type { CloneFileMetadata } from "@openclaw/fs-safe/copy";
@@ -58,6 +59,7 @@ export type FsSafeStoreCommand = (
 export type FsSafeExecCommand = {
   type: "exec-scratch";
   workspaceDir: string;
+  allowMissingWorkspace?: boolean;
   stateDir: string;
   preferredDir: string;
   nativeMode: FsSafeNativeMode;
@@ -177,6 +179,7 @@ export type ProvisionCopyDetails = {
 
 export type FsSafeCopyReply =
   | ScratchTreeResult
+  | SavedOutputResult
   | { type: "captures-reclaimed"; failures: number; firstFailure?: string }
   | WorkspaceFilesystemReply
   | WorkspaceFilesystemReadReply

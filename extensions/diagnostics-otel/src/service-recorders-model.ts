@@ -4,7 +4,10 @@ import type {
   DiagnosticEventMetadata,
   DiagnosticEventPrivateData,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
-import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import {
+  asNonNegativeFiniteNumber,
+  asPositiveFiniteNumber,
+} from "openclaw/plugin-sdk/number-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { redactOtelAttributes } from "./service-attributes.js";
 import type { DiagnosticHandlers } from "./service-events.js";
@@ -26,7 +29,7 @@ export function createModelRecorders(runtime: DiagnosticsRecorderRuntime) {
   function recordModelCallFinished(
     evt: ModelCallLifecycleDiagnosticEvent,
     metadata: DiagnosticEventMetadata,
-    { modelContent }: DiagnosticEventPrivateData,
+    { modelContent, modelServerAddress }: DiagnosticEventPrivateData,
   ) {
     const errorType =
       evt.type === "model.call.error"
@@ -88,6 +91,26 @@ export function createModelRecorders(runtime: DiagnosticsRecorderRuntime) {
     ] as const) {
       assignPositiveNumberAttr(spanAttrs, key, value);
     }
+    if (evt.observationUnit !== "turn") {
+      if (runtime.captureModelServerAddress && metadata.trusted && modelServerAddress) {
+        spanAttrs["server.address"] = modelServerAddress;
+      }
+      for (const [key, value] of [
+        ["openclaw.model_call.time_to_first_token_ms", evt.timeToFirstTokenMs],
+        [
+          "openclaw.model_call.time_to_first_token_upper_bound_ms",
+          evt.timeToFirstTokenUpperBoundMs,
+        ],
+        ["openclaw.model_call.generation_duration_ms", evt.generationDurationMs],
+        ["openclaw.model_call.provider_processing_ms", evt.providerProcessingMs],
+        ["openclaw.model_call.provider_wait_estimate_ms", evt.providerWaitEstimateMs],
+      ] as const) {
+        const ms = asNonNegativeFiniteNumber(value);
+        if (ms !== undefined) {
+          spanAttrs[key] = ms;
+        }
+      }
+    }
     assignModelCallPromptStatsAttrs(spanAttrs, evt);
     assignModelCallUsageAttrs(spanAttrs, evt);
     assignOtelModelContentAttributes(spanAttrs, modelContent, runtime.captureContent);
@@ -99,6 +122,23 @@ export function createModelRecorders(runtime: DiagnosticsRecorderRuntime) {
         endTimeMs: evt.ts,
       });
     runtime.setSpanAttrs(span, spanAttrs);
+    if (metadata.trusted && evt.observationUnit !== "turn" && evt.retryEvents) {
+      for (const event of evt.retryEvents) {
+        if (event.kind === "backoff") {
+          span.addEvent(
+            "openclaw.model.backoff",
+            { "openclaw.backoff.delay_ms": event.delayMs },
+            event.timestamp,
+          );
+        } else {
+          span.addEvent(
+            "openclaw.model.retry",
+            { "http.response.status_code": event.status },
+            event.timestamp,
+          );
+        }
+      }
+    }
     addUpstreamRequestIdSpanEvent(span, evt.upstreamRequestIdHash);
     if (evt.type === "model.call.error") {
       span.setStatus({

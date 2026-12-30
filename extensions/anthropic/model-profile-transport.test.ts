@@ -74,6 +74,8 @@ it.each([
   ["sonnet-5", undefined],
   ["claude-sonnet-5-20261101", undefined],
   ["us.anthropic.claude-opus-5-v1:0", undefined],
+  ["claude-opus-5-6", "medium"],
+  ["claude-sonnet-5-6", "medium"],
   ["claude-opus-5-5", "medium"],
   ["claude-sonnet-5-5", undefined],
   ["claude-haiku-5-5", undefined],

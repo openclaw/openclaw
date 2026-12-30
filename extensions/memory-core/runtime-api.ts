@@ -9,4 +9,4 @@ export {
   type Tone,
 } from "openclaw/plugin-sdk/memory-core-host-status";
 export { hasConfiguredMemorySecretInput } from "openclaw/plugin-sdk/memory-core-host-secret";
-export { configureMemoryCoreState } from "./src/dreaming-state.js";
+export { configureMemoryCoreState } from "./src/memory-core-state.js";

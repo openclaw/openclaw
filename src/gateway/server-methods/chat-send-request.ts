@@ -40,6 +40,7 @@ import {
   readProviderReviewAcknowledgment,
   type ProviderReviewAcknowledgment,
 } from "../../sessions/provider-review.js";
+import { isBangCommandInput } from "../../shared/bash-command-input.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import {
   isBrowserCopilotClient,
@@ -50,7 +51,11 @@ import type { ChatAttachment } from "../chat-attachments.js";
 import { sanitizeChatSendMessageInput } from "../chat-input-sanitize.js";
 import { gatewayInputOriginScopeError } from "../operator-refusal.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
-import { normalizeRpcAttachmentsToChatAttachments } from "./attachment-normalize.js";
+import {
+  hasIncompleteRecording,
+  INCOMPLETE_RECORDING_MESSAGE,
+  normalizeRpcAttachmentsToChatAttachments,
+} from "./attachment-normalize.js";
 import { normalizeChatHumanMentions } from "./chat-human-mentions.js";
 import {
   normalizeExplicitChatSendOrigin,
@@ -345,6 +350,9 @@ export function normalizeChatSendRequest(params: {
   const turnKind =
     !commandInterpretationSuppressed && isBtwRequestText(inboundMessage) ? "btw" : "main";
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(p.attachments);
+  if (hasIncompleteRecording(normalizedAttachments)) {
+    return reject(INCOMPLETE_RECORDING_MESSAGE);
+  }
   const rawMessage = hasGoalOperation || providerReview ? inboundMessage : inboundMessage.trim();
   if (!rawMessage && normalizedAttachments.length === 0) {
     return reject("message or attachment required");
@@ -362,7 +370,7 @@ export function normalizeChatSendRequest(params: {
     !stopCommand &&
     turnKind === "main" &&
     !rawMessage.startsWith("/") &&
-    !rawMessage.startsWith("!");
+    !isBangCommandInput(rawMessage);
   if (p.retryAbortedAttempt && !p.requireIdle) {
     return reject("Retrying a stopped attempt requires idle admission.");
   }
@@ -444,6 +452,7 @@ export function normalizeChatSendRequest(params: {
     supportsTaskSuggestions,
     p: {
       ...p,
+      ...(p.intent && !params.goalContinuation ? { queueMode: "steer" as const } : {}),
       ...(thinking !== undefined ? { thinking } : {}),
       ...(fastMode !== undefined ? { fastMode } : {}),
     },

@@ -118,6 +118,7 @@ export function createControlUiDefaultResponses(scenario: {
   return {
     "sessions.catalog.resolve": null,
     "beam.owned.resolve": null,
+    "cron.listSuspended": { jobs: [] },
     "mcp.authStatus": { servers: [] },
     "approval.history": { items: [] } satisfies ApprovalHistoryResult,
     "exec.approval.grants.list": { grants: [] } satisfies ExecApprovalGrantsListResult,

@@ -24,6 +24,7 @@ import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import {
   getModelRefStatus,
   NO_MODEL_CONFIGURED_MESSAGE,
+  normalizeProviderId,
   resolveAllowedModelRef,
   resolveDefaultModelForAgent,
   type ModelRef,
@@ -47,6 +48,10 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import type { SessionTarget } from "../../sessions/session-controller.target.js";
 import { isSessionStatusModelPatchOrigin } from "../session-model-patch-origin.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
+import {
+  resolveEffectiveSessionModelRef,
+  resolvePatchedSessionModelRef,
+} from "../session-utils-model-selection.js";
 import type { SessionWorkerPlacementContext } from "../worker-environments/session-placement-lifecycle.js";
 import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
 import { prepareSessionWorkerPlacementPatchValidation } from "./sessions-shared.js";
@@ -116,8 +121,10 @@ export function persistSessionPatchModelSelection(params: {
 }
 
 export function refreshSessionPatchQueuedSelection(params: {
+  operatorPolicy?: AdmittedRunOperatorAuthority["modelPolicy"];
   cfg: OpenClawConfig;
   entry: SessionEntry;
+  directClient?: boolean;
   patch: SessionsPatchParams;
   target: SessionTarget;
   agentId: string;
@@ -128,9 +135,9 @@ export function refreshSessionPatchQueuedSelection(params: {
   if (!thinkingChanged && params.patch.cyberAccessProgram === undefined) {
     return;
   }
-  const { cfg, entry, target, agentId } = params;
+  const { cfg, entry, target, agentId, operatorPolicy } = params;
   const { sessionKey } = target;
-  const model = resolveSessionModelRef(cfg, entry, agentId);
+  const model = resolvePatchedSessionModelRef(cfg, entry, agentId, sessionKey, operatorPolicy);
   if (!model) {
     return;
   }
@@ -138,6 +145,7 @@ export function refreshSessionPatchQueuedSelection(params: {
     target,
     ...(modelSelectionChanged
       ? {
+          explicitModelSelection: params.directClient,
           nextProvider: model.provider,
           nextModel: model.model,
           nextRouteResolution: entry.modelOverrideRouteResolution,
@@ -373,7 +381,12 @@ export async function prepareSessionPatchRuntimeSelection(params: {
       params.validateInheritedRuntime)
   ) {
     const previousModel = params.expectedEntry
-      ? resolveSessionModelRef(params.cfg, params.expectedEntry, params.agentId)
+      ? resolveEffectiveSessionModelRef({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          entry: params.expectedEntry,
+          sessionKey: params.placement?.sessionKey ?? params.patch.key,
+        })
       : undefined;
     const requestedProfile =
       typeof params.patch.model === "string"
@@ -404,6 +417,8 @@ export async function prepareSessionPatchRuntimeSelection(params: {
         agentId: params.agentId,
         workspaceDir: params.entry.spawnedWorkspaceDir,
         ...model,
+        previousProvider: previousModel?.provider,
+        previousModel: previousModel?.model,
         catalog: params.catalog ?? [],
         hydrateThinkingCatalog: params.hydrateThinkingCatalog,
         prepareNativeCatalog: params.prepareNativeCatalog,
@@ -415,7 +430,12 @@ export async function prepareSessionPatchRuntimeSelection(params: {
         },
       });
       if (choice.status === "rejected") {
-        return invalid(choice.message);
+        return choice.retryable
+          ? {
+              ok: false,
+              error: errorShape(ErrorCodes.UNAVAILABLE, choice.message, { retryable: true }),
+            }
+          : invalid(choice.message);
       }
       selectedHarness = choice.harness;
       const policyError = resolveAgentHarnessOperatorPolicyError(
@@ -426,6 +446,19 @@ export async function prepareSessionPatchRuntimeSelection(params: {
         return invalid(policyError);
       }
       applyModelRuntimeDirective(params.entry, choice.runtime);
+      if (
+        params.patch.agentRuntime === undefined &&
+        params.patch.nativeRuntimeConsent === undefined &&
+        params.expectedEntry?.agentRuntimeOverrideSource !== "user" &&
+        params.expectedEntry?.nativeRuntimeConsent !== undefined &&
+        params.entry.nativeRuntimeConsent === undefined &&
+        previousModel &&
+        normalizeProviderId(previousModel.provider) === normalizeProviderId(model.provider) &&
+        params.entry.agentRuntimeOverride === params.expectedEntry.agentRuntimeOverride &&
+        params.entry.agentRuntimeOverride === params.expectedEntry.nativeRuntimeConsent
+      ) {
+        params.entry.nativeRuntimeConsent = params.expectedEntry.nativeRuntimeConsent;
+      }
       validateRuntime = choice.validateRuntimeSelection;
       if (
         choice.runtime.kind === "set" &&

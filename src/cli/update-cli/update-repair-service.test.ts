@@ -24,6 +24,7 @@ import { defaultRuntime } from "../../runtime.js";
 import * as registryListing from "../../state/openclaw-agent-db-registry-listing.js";
 import * as databasePreflight from "../../state/openclaw-database-preflight.js";
 import { runRegisteredCli } from "../../test-utils/command-runner.js";
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { VERSION } from "../../version.js";
 import * as probeApi from "../daemon-cli/restart-health-probe.js";
@@ -183,17 +184,15 @@ it.each(["unavailable", "absent"] as const)(
     expect(events).toEqual(["finalized"]);
     expect(service.start).not.toHaveBeenCalled();
     expect(healthApi.waitForGatewayHealthyRestart).not.toHaveBeenCalled();
-    expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: "warning",
-        restart: false,
-        postUpdate: expect.objectContaining({
-          doctor: expect.objectContaining({
-            warnings: [expect.stringContaining("openclaw gateway start")],
-          }),
+    expectPartialCall(defaultRuntime.writeJson, {
+      status: "warning",
+      restart: false,
+      postUpdate: expect.objectContaining({
+        doctor: expect.objectContaining({
+          warnings: [expect.stringContaining("openclaw gateway start")],
         }),
       }),
-    );
+    });
   },
 );
 
@@ -201,13 +200,11 @@ it("finalizes an interrupted managed update, then starts and verifies its stoppe
   const original = seed(true);
   await repair();
   expect(events).toEqual(["finalized", "start", "verified"]);
-  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-    expect.objectContaining({
-      status: "ok",
-      restart: true,
-      verification: expect.objectContaining({ serviceRunning: true, settled: true }),
-    }),
-  );
+  expectPartialCall(defaultRuntime.writeJson, {
+    status: "ok",
+    restart: true,
+    verification: expect.objectContaining({ serviceRunning: true, settled: true }),
+  });
   for (const run of [getUpdateRun(original)!, listUpdateRuns()[0]!]) {
     expect(run.verification).toMatchObject({ serviceRunning: true, settled: true, pid: 4242 });
   }
@@ -293,17 +290,15 @@ it.each([
     );
     return;
   }
-  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-    expect.objectContaining({
-      restart: false,
-      status: "warning",
-      postUpdate: expect.objectContaining({
-        doctor: expect.objectContaining({
-          warnings: [expect.stringContaining("openclaw gateway start")],
-        }),
+  expectPartialCall(defaultRuntime.writeJson, {
+    restart: false,
+    status: "warning",
+    postUpdate: expect.objectContaining({
+      doctor: expect.objectContaining({
+        warnings: [expect.stringContaining("openclaw gateway start")],
       }),
     }),
-  );
+  });
 });
 
 const markedRisk = {

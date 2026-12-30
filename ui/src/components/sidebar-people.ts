@@ -6,7 +6,10 @@ import { profileDirectory } from "../lib/profile-directory.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { showToast } from "../lib/toast.ts";
-import { sidebarPresenceActivityViewers, sidebarPresenceScope } from "./app-sidebar-presence.ts";
+import {
+  sidebarPresenceActivityScope,
+  sidebarPresenceActivityViewers,
+} from "./app-sidebar-presence.ts";
 import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
 import { registerPersonActivityData } from "./person-activity-data.ts";
 import type { SidebarPeopleRuntime } from "./sidebar-people.runtime.ts";
@@ -170,7 +173,7 @@ export function createSidebarPeople(
       activityExpiry.sync();
     },
     syncRendered() {
-      const { online, activityProfileIds } = sidebarPresenceScope(host);
+      const { online, activityProfileIds } = sidebarPresenceActivityScope(host);
       const scope = JSON.stringify([online, ...Array.from(activityProfileIds).toSorted()]);
       if (scope !== activityScope) {
         activityScope = scope;

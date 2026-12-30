@@ -14,7 +14,7 @@ import type {
   MemoryForgetCommandOptions,
   MemorySearchCommandOptions,
 } from "./cli.types.js";
-import { configureMemoryCoreState } from "./dreaming-state.js";
+import { configureMemoryCoreState } from "./memory-core-state.js";
 import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
 import type { MemorySessionBackfillOptions } from "./session-backfill-contract.js";
 

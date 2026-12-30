@@ -94,7 +94,8 @@ export function createSessionMutations(host: SessionMutationsHost) {
     rowPatches,
     identity: (row) => pendingRowIdentity(host.snapshot(), row),
   };
-  const hasPendingRowPatches = () => rowPatches.some((owner) => owner.hasPending());
+  const hasPendingRowPatches = (identity?: string) =>
+    rowPatches.some((owner) => owner.hasPending(identity));
   const applyPendingRow = (
     row: GatewaySessionRow,
     sourceAgentId?: string | null,
@@ -488,6 +489,9 @@ export function createSessionMutations(host: SessionMutationsHost) {
       }
       const snapshot = host.snapshot();
       const identity = pendingRowIdentity(snapshot, row, sourceAgentId);
+      if (!identity || !hasPendingRowPatches(identity)) {
+        return;
+      }
       const current = host.findRow(
         (candidate, agentId) =>
           candidate.sessionId === row.sessionId &&
@@ -545,6 +549,18 @@ export function createSessionMutations(host: SessionMutationsHost) {
     },
     beginArchive: archiveState.beginPending,
     isPreparedWorkSession: (key: string) => preparedWorkSessionKeys.has(key.trim()),
+    /**
+     * Every fact archiveVisibility(), isPreparedWorkSession() and sidebarRootPreview() read
+     * besides the row.
+     */
+    sidebarFacts: () => [
+      ...archiveState.facts(),
+      ...optimisticArchive
+        .current()
+        .map(([identity, next]) => `optimistic\0${identity}\0${String(next.archived)}`),
+      ...[...preparedWorkSessionKeys].map((key) => `prepared\0${key}`),
+      ...(placement.roots?.facts() ?? []),
+    ],
     settlePrepared(result: SessionsListResult | null) {
       for (const row of result?.sessions ?? []) {
         modelOverrides.settleCreated(row);

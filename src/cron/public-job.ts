@@ -3,16 +3,17 @@ import type { CronJob, CronStoredJob } from "./types.js";
 
 export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
-    requiresOperatorSource,
+    openClawIdSuspension: _openClawIdSuspension,
     pluginCommand: _pluginCommand,
-    operatorSource,
     inferenceBinding: _inferenceBinding,
     systemEventAccount: _systemEventAccount,
     ownerTransferPending: _ownerTransferPending,
     useTransferredOwnerAccount: _useTransferredOwnerAccount,
+    scopeLimit: _scopeLimit,
+    accessSource: _accessSource,
+    guestLimit: _guestLimit,
     sourceConversation: _sourceConversation,
     streamSandbox: _streamSandbox,
-    streamOperatorSource: _streamOperatorSource,
     skillLibrarySelections: _skillLibrarySelections,
     createdActor: _createdActor,
     toolsAllowProvenance: _toolsAllowProvenance,
@@ -63,13 +64,6 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
             command: job.pluginCommand.command,
           },
         }
-      : requiresOperatorSource
-        ? {
-            payloadSource: {
-              kind: "scriptCopy" as const,
-              runAsProfileId: operatorSource?.source.snapshot.profileId,
-            },
-          }
-        : {}),
+      : {}),
   };
 }

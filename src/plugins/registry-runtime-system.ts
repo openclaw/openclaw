@@ -1,3 +1,5 @@
+import { hasActivePluginClaimOwner } from "./hook-runner-global.js";
+import type { PluginInstanceHandle } from "./plugin-instance-scope.js";
 import {
   capturePluginLifecycleAuthority,
   isPluginRecordActive,
@@ -10,19 +12,28 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "./runtime/gateway-request-scope.js";
+import {
+  assertInteractionProducer,
+  captureChannelInteractionTargetV1,
+  type ChannelInteractionBindingV1,
+  type ChannelInteractionOwner,
+  matchesInteractionProducer,
+} from "./runtime/runtime-session-events.js";
 import type { PluginRuntime } from "./runtime/types.js";
 
 export function createPluginSystemRuntime(params: {
   state: PluginRegistryState;
   record: PluginRecord;
+  interactionOwner: (ChannelInteractionOwner & { instance: PluginInstanceHandle }) | undefined;
   system: PluginRuntime["system"];
   currentRegistry: () => PluginRegistry;
   assertRuntimeCurrent: () => void;
   runWithPluginScope: <T>(run: () => T) => T;
-}): PluginRuntime["system"] {
+}): PluginRuntime["system"] & Partial<ChannelInteractionBindingV1> {
   const {
     state: { registry, registryParams },
     record,
+    interactionOwner,
     system,
     currentRegistry,
     assertRuntimeCurrent,
@@ -69,9 +80,33 @@ export function createPluginSystemRuntime(params: {
       ),
     );
   };
+  const interaction: ChannelInteractionBindingV1 | undefined = interactionOwner
+    ? {
+        canReportChannelInteractionRefusalV1: ({ bindingPluginId }) => {
+          const caller = getPluginRuntimeGatewayRequestScope();
+          return route(() => {
+            assertInteractionProducer(getPluginRuntimeGatewayRequestScope(), interactionOwner);
+            if (caller?.pluginId && !matchesInteractionProducer(caller, interactionOwner)) {
+              return false;
+            }
+            return !bindingPluginId || !hasActivePluginClaimOwner(bindingPluginId);
+          });
+        },
+        captureChannelInteractionTargetV1: (agentId, sessionKey, source) =>
+          route(() =>
+            captureChannelInteractionTargetV1(interactionOwner, agentId, sessionKey, {
+              context: source.context,
+              bindingPluginId: source.bindingPluginId,
+              reauthorize: interactionOwner.instance.wrap(source.reauthorize),
+            }),
+          ),
+      }
+    : undefined;
   return {
     ...system,
-    captureSessionEventTarget: (...args) => route(() => system.captureSessionEventTarget(...args)),
+    ...interaction,
+    captureSessionEventTarget: (agentId, sessionKey) =>
+      route(() => system.captureSessionEventTarget(agentId, sessionKey)),
     enqueueSessionEvent: (...args) => route(() => system.enqueueSessionEvent(...args)),
     enqueueSystemEvent: (...args) => route(() => system.enqueueSystemEvent(...args)),
     captureSessionGeneration: (...args) => route(() => system.captureSessionGeneration(...args)),

@@ -42,9 +42,12 @@ function isMSTeamsApprovalTransportEnabled(params: {
   return account.enabled && account.configured && account.tokenStatus === "available";
 }
 
+const GRAPH_PATH_PREFIX = /^[^/:]+\/(?=19:)/;
+
 const msTeamsMessagingTargetResolvers = createNativeApprovalMessagingTargetResolvers({
   channel: "msteams",
-  normalizeTo: normalizeMSTeamsMessagingTarget,
+  normalizeTo: (to) =>
+    normalizeMSTeamsMessagingTarget(to.trim().replace(GRAPH_PATH_PREFIX, "conversation:")),
 });
 
 const msTeamsApprovalTargetResolvers = {

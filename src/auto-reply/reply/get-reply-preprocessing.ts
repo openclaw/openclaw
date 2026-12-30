@@ -13,6 +13,7 @@ import { logVerbose } from "../../globals.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
+import type { MediaExecutionContext } from "../../media-understanding/provider-execution.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import {
@@ -47,6 +48,7 @@ export async function applyMediaUnderstandingIfNeeded(params: {
   agentDir?: string;
   workspaceDir?: string;
   activeModel?: ActiveMediaModel;
+  execution?: MediaExecutionContext;
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
   restrictToConfiguredAudio?: boolean;
@@ -82,6 +84,9 @@ export async function applyMediaUnderstandingIfNeeded(params: {
     }
     return result;
   } catch (err) {
+    if (params.execution && isAbortError(err)) {
+      throw err;
+    }
     logVerbose(
       `media understanding failed, proceeding with raw content: ${formatErrorMessage(err)}`,
     );

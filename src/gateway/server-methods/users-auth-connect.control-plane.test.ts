@@ -12,6 +12,7 @@ import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "../openclaw-id/tunnel-principal.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import {
   setupModelAccountConnectTest,
   prepareUserProfileSelectionAuthority,
@@ -80,11 +81,9 @@ describe("users model-account control plane", () => {
       await rpc("users.listModelAccounts", { profileId: "profile-other" }),
     ).toHaveBeenCalledWith(false, undefined, expect.objectContaining({ code: "FORBIDDEN" }));
     expect(listUserModelAccounts).not.toHaveBeenCalled();
-    expect(await rpc("users.listAuthLinks", { profileId: "profile-other" })).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "FORBIDDEN" }),
-    );
+    expectRpcError(await rpc("users.listAuthLinks", { profileId: "profile-other" }), {
+      code: "FORBIDDEN",
+    });
     expect(listUserProfileAuthLinks).not.toHaveBeenCalled();
 
     const admin = createClient("profile-admin", ["operator.admin"]);
@@ -123,11 +122,9 @@ describe("users model-account control plane", () => {
         authProfileId: "personal:profile-other:saved",
       });
 
-      expect(await rpc(method, { ...params, profileId: "profile-other" })).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "FORBIDDEN" }),
-      );
+      expectRpcError(await rpc(method, { ...params, profileId: "profile-other" }), {
+        code: "FORBIDDEN",
+      });
       expect(prepareUserProfileSelectionAuthority).not.toHaveBeenCalled();
       expect(runAuth).not.toHaveBeenCalled();
       expect(writes).toEqual([]);
@@ -322,23 +319,16 @@ describe("users model-account control plane", () => {
   it("keeps failed manual attachments from changing a default or cancelling its sign-in", async () => {
     const flow = await startFlow();
     const params = { profileId: "profile-1", authProfileId: "openai:shared" };
-    expect(await rpc("users.linkAuthProfile", params)).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "FORBIDDEN" }),
-    );
+    expectRpcError(await rpc("users.linkAuthProfile", params), { code: "FORBIDDEN" });
     const admin = createClient("profile-admin", ["operator.admin"]);
-    expect(
+    expectRpcError(
       await rpc("users.linkAuthProfile", { ...params, authProfileId: "missing" }, admin),
-    ).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
+      {
         code: "INVALID_REQUEST",
         message: expect.stringContaining("sign the account in first"),
-      }),
+      },
     );
-    expect(
+    expectRpcError(
       await rpc(
         "users.linkAuthProfile",
         {
@@ -347,13 +337,10 @@ describe("users model-account control plane", () => {
         },
         admin,
       ),
-    ).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
+      {
         code: "INVALID_REQUEST",
         message: expect.stringContaining("your personal account list"),
-      }),
+      },
     );
     expect(setUserProfileAuthLink).not.toHaveBeenCalled();
     expect(await status(flow)).toMatchObject({ status: "pending" });
@@ -382,11 +369,9 @@ describe("users model-account control plane", () => {
         self.invalidated = true;
       }
       release.resolve([]);
-      expect(await reading).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: kind === "changed links" ? "UNAVAILABLE" : "FORBIDDEN" }),
-      );
+      expectRpcError(await reading, {
+        code: kind === "changed links" ? "UNAVAILABLE" : "FORBIDDEN",
+      });
     },
   );
 });

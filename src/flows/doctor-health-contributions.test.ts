@@ -14,6 +14,7 @@ import {
 } from "./doctor-health-contribution.js";
 import {
   resolveDoctorContributionHealthChecks,
+  runDoctorAfterRestartContributions,
   runDoctorHealthContributions,
 } from "./doctor-health-contributions.js";
 import {
@@ -197,7 +198,6 @@ const mocks = vi.hoisted(() => ({
       typeof value === "object" && value !== null && !Array.isArray(value),
   ),
   shortenHomePath: vi.fn((p: string) => p),
-  formatCliCommand: vi.fn((cmd: string) => cmd),
   findInstalledSystemdGatewayScope: vi.fn<
     (typeof import("../daemon/systemd.js"))["findInstalledSystemdGatewayScope"]
   >(async () => ({
@@ -379,9 +379,11 @@ vi.mock("../commands/doctor-memory-recall.js", async (importOriginal) => ({
   maybeRepairMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
 }));
 
+// mock-isolation: Contribution fixtures own memory health results; isolate memory provider probes proved by their owner suite.
 vi.mock("../commands/doctor-memory-search.js", () => ({
   noteMemorySearchHealth: mocks.noteMemorySearchHealth,
   collectMemorySearchHealthFindings: mocks.collectMemorySearchHealthFindings,
+  usesWorkspaceMemorySystem: () => true,
 }));
 
 vi.mock("../commands/doctor-web-fetch-proxy.js", () => ({
@@ -603,10 +605,6 @@ vi.mock("../utils.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../cli/command-format.js", () => ({
-  formatCliCommand: mocks.formatCliCommand,
-}));
-
 function requireDoctorContribution(id: string) {
   const contribution = resolveDoctorHealthContributions().find((entry) => entry.id === id);
   if (!contribution) {
@@ -726,6 +724,50 @@ function setRegisteredHealthChecks(
 }
 
 describe("doctor health contributions", () => {
+  it("holds configured path checks until restart and omits them during updates", async () => {
+    const contribution = requireDoctorContribution("doctor:agent-configured-paths");
+    using run = vi.spyOn(contribution, "run");
+    const stopped = createDoctorContext({
+      env: {},
+      shouldRepair: true,
+      gatewayMaintenanceActive: true,
+      afterRestartContributions: [],
+    });
+    await runDoctorHealthContributionList(stopped, [contribution]);
+    expect(run).not.toHaveBeenCalled();
+    await runDoctorAfterRestartContributions(stopped);
+    expect(run).toHaveBeenCalledOnce();
+
+    const update = createDoctorContext({ env: { OPENCLAW_UPDATE_IN_PROGRESS: "1" } });
+    await runDoctorHealthContributionList(update, [contribution]);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("shows missing configured paths in plain Doctor and registers the lint check", async () => {
+    const contribution = requireDoctorContribution("doctor:agent-configured-paths");
+    expect(contribution.healthCheckIds).toContain("core/doctor/agent-configured-paths");
+    const check = await requireDoctorHealthCheck("core/doctor/agent-configured-paths");
+    expect(check.id).toBe("core/doctor/agent-configured-paths");
+
+    const state = await createOpenClawTestState({ layout: "home" });
+    await using resources = new AsyncDisposableStack();
+    resources.defer(state.cleanup);
+    const workspace = state.path("old-home", "workspace");
+    const agentDir = state.path("old-home", "agents", "main", "agent");
+    const ctx = createDoctorContext({
+      cfg: { agents: { defaults: { workspace }, entries: { main: { workspace, agentDir } } } },
+    });
+    const repair =
+      await vi.importActual<typeof import("./doctor-repair-flow.js")>("./doctor-repair-flow.js");
+    mocks.runDoctorHealthRepairs.mockImplementationOnce(repair.runDoctorHealthRepairs);
+    await contribution.run(ctx);
+    showDoctorHealthSummary(ctx);
+    expect(ctx.runtime.log).toHaveBeenCalledWith("  Location: agents.defaults.workspace");
+    expect(ctx.runtime.log).toHaveBeenCalledWith("  Location: agents.entries.main.workspace");
+    expect(ctx.runtime.log).toHaveBeenCalledWith("  Location: agents.entries.main.agentDir");
+    expect(fs.existsSync(state.path("old-home"))).toBe(false);
+  });
+
   async function withProcessPlatform<T>(
     platform: NodeJS.Platform,
     run: () => Promise<T>,
@@ -1410,7 +1452,7 @@ describe("doctor health contributions", () => {
     });
     const ctx = createDoctorLintFixture(
       { plugins: { entries: { codex: { enabled: true } } } },
-      { allowExecSecretRefs: true },
+      { allowExecSecretRefs: true, env: { OPENCLAW_PROFILE: "default" } },
     );
 
     await expect(
@@ -1421,6 +1463,7 @@ describe("doctor health contributions", () => {
       findings: [expect.objectContaining({ checkId: "core/doctor/workspace-status" })],
     });
     expect(mocks.collectWorkspaceStatusHealthFindings).toHaveBeenCalledWith(ctx.cfg, {
+      env: ctx.env,
       pluginVersionReadiness: {
         status: "resolved",
         report: {
@@ -1448,6 +1491,7 @@ describe("doctor health contributions", () => {
         json: true,
       },
       probe: true,
+      probeForPluginVersionOnly: true,
       requireRpc: false,
       deep: false,
       allowExecSecretRefs: true,
@@ -1472,8 +1516,10 @@ describe("doctor health contributions", () => {
         vi.stubEnv("KUBERNETES_SERVICE_HOST", "10.96.0.1");
         vi.stubEnv("KUBERNETES_SERVICE_PORT", "443");
       }
-      await contribution.run(createDoctorContext({ cfg, options: { nonInteractive: true } }));
+      const env = { OPENCLAW_PROFILE: "work" };
+      await contribution.run(createDoctorContext({ cfg, env, options: { nonInteractive: true } }));
       expect(mocks.collectWorkspaceStatusHealthFindings).toHaveBeenCalledWith(cfg, {
+        env,
         pluginVersionReadiness: undefined,
       });
       if (mode !== "status-failed") {
@@ -1481,12 +1527,14 @@ describe("doctor health contributions", () => {
       }
       if (mode === "kubernetes") {
         const check = contribution.healthChecks[0] as HealthCheck;
-        await runDoctorLintChecks(createDoctorLintFixture(cfg), {
+        mocks.collectWorkspaceStatusHealthFindings.mockClear();
+        await runDoctorLintChecks(createDoctorLintFixture(cfg, { env }), {
           checks: [check],
           onlyIds: ["core/doctor/workspace-status"],
         });
         expect(mocks.gatherDaemonStatus).not.toHaveBeenCalled();
         expect(mocks.collectWorkspaceStatusHealthFindings).toHaveBeenCalledWith(cfg, {
+          env,
           pluginVersionReadiness: undefined,
         });
       }
@@ -1537,10 +1585,11 @@ describe("doctor health contributions", () => {
   });
 
   it.each([
+    ["tools", "tools-md-migration", mocks.collectToolsMdMigrationFindings],
     ["cadence", "heartbeat-cadence-migration", mocks.collectHeartbeatCadenceMigrationFindings],
     ["task", "heartbeat-task-cron-migration", mocks.collectHeartbeatTaskMigrationFindings],
   ] as const)(
-    "forwards the health-check environment to heartbeat %s detection",
+    "forwards the health-check environment to %s migration detection",
     async (kind, id, collect) => {
       const check = await requireDoctorHealthCheck(`core/doctor/${id}`);
       const cfg = { agents: { defaults: { heartbeat: { every: "15m" } } } };

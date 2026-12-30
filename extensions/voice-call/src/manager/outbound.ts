@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
-import { readCallToolPolicyCeilingSessionKey } from "../call-tool-policy-ceiling.js";
+import {
+  readCallOwnerCeiling,
+  readCallToolPolicyCeilingSessionKey,
+} from "../call-tool-policy-ceiling.js";
 import {
   resolveVoiceCallEffectiveConfig,
   resolveVoiceCallNumberRouteKeyForCall,
@@ -157,6 +160,10 @@ export async function initiateCall(
         : {}),
       ...(requesterSessionKey ? { requesterSessionKey } : {}),
       ...(originRequesterSessionKey ? { originRequesterSessionKey } : {}),
+      ...(opts.senderIsOwner === false ||
+      (placingCall && readCallOwnerCeiling(placingCall) === false)
+        ? { senderIsOwner: false }
+        : {}),
       ...(opts.sessionCreation ? { sessionCreation: opts.sessionCreation } : {}),
       ...(brief ? { brief } : {}),
       ...(brief?.maxDurationSeconds
@@ -167,6 +174,17 @@ export async function initiateCall(
 
   ctx.pendingCallAdmissions.add(callId);
   try {
+    const hasOpening = Boolean(initialMessage?.trim());
+    if (
+      mode === "conversation" &&
+      ctx.getRealtimeConversationUnavailableReason &&
+      (hasOpening || ctx.config.realtime?.consultPolicy === "always")
+    ) {
+      const error = await ctx.getRealtimeConversationUnavailableReason(agentId, hasOpening);
+      if (error) {
+        return { callId: "", success: false, error };
+      }
+    }
     await ctx.mutationQueue.enqueue("state", async () => {
       await persistCallRecord(ctx.storePath, callRecord, ctx.stateRuntime);
       ctx.activeCalls.set(callId, callRecord);
@@ -306,7 +324,7 @@ export async function speak(
 
     const numberRouteKey = resolveVoiceCallNumberRouteKeyForCall(call);
     const callConfig = resolveVoiceCallEffectiveConfig(ctx.config, numberRouteKey).config;
-    await provider.playTts({
+    const playback = await provider.playTts({
       callId,
       providerCallId: call.providerCallId ?? providerCallId,
       text,
@@ -316,7 +334,21 @@ export async function speak(
       ...(options?.turnToken ? { turnToken: options.turnToken } : {}),
     });
 
-    if (!(await updateCall(ctx, call, (next) => addTranscriptEntry(next, "bot", text)))) {
+    const interrupted = playback && playback.interrupted;
+    if (interrupted && options?.isCurrent) {
+      return { success: false, error: "Speech playback interrupted" };
+    }
+    if (
+      !(await updateCall(ctx, call, (next) => {
+        if (interrupted) {
+          if (next.state === "speaking") {
+            transitionState(next, "listening");
+          }
+        } else {
+          addTranscriptEntry(next, "bot", text);
+        }
+      }))
+    ) {
       return { success: false, error: "Call has ended" };
     }
 

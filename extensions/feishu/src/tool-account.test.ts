@@ -23,7 +23,7 @@ describe("resolveFeishuToolAccount", () => {
     },
   };
 
-  function resolveAccount(overrides: Partial<Parameters<typeof resolveFeishuToolAccount>[0]> = {}) {
+  function resolveAccount(overrides: Partial<Parameters<typeof resolveFeishuToolAccount>[0]>) {
     return resolveFeishuToolAccount({ cfg, requiredTool, ...overrides });
   }
   const config = (overrides: Partial<FeishuConfig>) => ({
