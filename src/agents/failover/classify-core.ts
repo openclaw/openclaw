@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { matchesContextOverflowMessage } from "../../../packages/ai/src/utils/overflow.js";
 import { inspectTlsCertificateError } from "../../infra/tls-certificate-errors.js";
+import type { ProviderFailoverErrorContext } from "../../plugins/provider-transport.types.js";
 import {
   extractLeadingHttpStatus,
   isGenericProviderInternalError,
@@ -56,7 +57,6 @@ import {
   matchesFormatErrorPattern,
   resolveExecutionApprovalFailureMessage,
 } from "./message-patterns.js";
-import type { classifyProviderPluginError } from "./provider-patterns.js";
 import type {
   FailoverClassification,
   FailoverReason,
@@ -64,7 +64,7 @@ import type {
   ProviderFailoverReason,
 } from "./signal.js";
 type ProviderErrorClassifier = (
-  context: Omit<Parameters<typeof classifyProviderPluginError>[0], "providerPlugin">,
+  context: ProviderFailoverErrorContext,
 ) => ProviderFailoverReason | null;
 
 const HTML_BODY_RE = /^\s*(?:<!doctype\s+html\b|<html\b)/i;
@@ -272,15 +272,17 @@ export function classifyFailoverSignalCore(
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
   const requestBodyTooLarge =
     signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus);
-  const messageClassification = signal.message
-    ? classifyFailoverClassificationFromMessage(
-        signal.message,
-        signal.provider,
-        signal.errorType,
-        inferredStatus,
-        requestBodyTooLarge,
-      )
-    : null;
+  const messageClassification = signal.messageVerdict
+    ? signal.messageVerdict.classification
+    : signal.message
+      ? classifyFailoverClassificationFromMessage(
+          signal.message,
+          signal.provider,
+          signal.errorType,
+          inferredStatus,
+          requestBodyTooLarge,
+        )
+      : null;
   const detailClassification = classifyFailoverDetailCandidates(
     signal.details,
     signal.provider,

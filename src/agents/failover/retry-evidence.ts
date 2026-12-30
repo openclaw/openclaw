@@ -37,7 +37,7 @@ const RETRYABLE_HTTP_STATUS_CODES = new Set([429, 500, 502, 503, 504, 524]);
 const RATE_LIMIT_RETRY_CONTEXT_RE =
   /rate.?limit|too many (?:concurrent )?requests|resource[_ -]?exhausted|daily (?:request|usage) limit|requests? per day|tokens? per day|quota[_ -]?exceeded/i;
 const TRANSIENT_RETRY_EVIDENCE_RE =
-  /overloaded|rate.?limit|too many (?:concurrent )?requests|service.?unavailable|server.?error|internal.?error|provider.?returned.?error|network.?error|connection.?error|connection.?refused|connection.?lost|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|socket connection was closed|timed? out|timeout|terminated|websocket.?closed|websocket.?error|ended without|http2 request did not get a response|retry delay|you can retry your request|try your request again|please retry your request|resource[_ -]?exhausted/i;
+  /overloaded|rate.?limit|too many (?:concurrent )?requests|service.?unavailable|server.?error|internal.?error|provider.?returned.?error|network.?error|connection.?error|connection.?refused|connection.?reset|connection.?lost|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|socket connection was closed|timed? out|timeout|terminated|websocket.?closed|websocket.?error|ended without|http2 request did not get a response|retry delay|you can retry your request|try your request again|please retry your request|resource[_ -]?exhausted/i;
 const LONG_WINDOW_RATE_LIMIT_RE =
   /\b(?:daily|weekly|monthly|tokens per day|requests per day|per[- ](?:day|week|month)|usage limits?|subscription|insufficient[_ -]?quota|current quota|quota[_ -]?exceeded|(?:go|free)usagelimiterror|available balance|out of budget)\b/i;
 const SHORT_RATE_LIMIT_UNIT_RE =
@@ -70,7 +70,7 @@ function resolveRetrySignalStatus(signal: Pick<FailoverSignal, "message" | "stat
 }
 
 function hasTransientRetryEvidence(
-  signal: Pick<FailoverSignal, "code" | "message" | "status" | "details">,
+  signal: Pick<FailoverSignal, "code" | "message" | "status" | "details" | "messageVerdict">,
 ): boolean {
   const status = resolveRetrySignalStatus(signal);
   const wrappedStatus =
@@ -80,6 +80,7 @@ function hasTransientRetryEvidence(
       undefined,
     );
   return (
+    signal.messageVerdict !== undefined ||
     (status !== undefined && RETRYABLE_HTTP_STATUS_CODES.has(status)) ||
     (wrappedStatus !== undefined && isRetryableProviderHttpStatus(wrappedStatus)) ||
     INCOMPLETE_ASSISTANT_STREAM_RE.test(signal.message ?? "") ||
@@ -259,7 +260,10 @@ export function classifyRateLimitWindow(
 
 export function shouldRetryFailoverSignal(params: {
   classification: FailoverClassification | null;
-  signal: Pick<FailoverSignal, "code" | "message" | "status" | "details" | "errorType">;
+  signal: Pick<
+    FailoverSignal,
+    "code" | "message" | "status" | "details" | "errorType" | "messageVerdict"
+  >;
 }): boolean {
   const reason =
     params.classification?.kind === "reason" ? params.classification.reason : undefined;
