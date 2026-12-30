@@ -32,6 +32,7 @@ import {
 import {
   getActiveTranscriptKysely,
   withBorrowedProjectionSnapshot,
+  selectActiveTranscriptEventRows,
   selectActiveTranscriptIdentityRows,
   selectActiveTranscriptMetadataRows,
   type ActiveTranscriptDatabase,
@@ -848,29 +849,19 @@ export function createSessionTranscriptActiveContextReader(
     // so the caller cannot see from the view that another turn started after the save.
     const newerUserAfterSaved =
       saved !== undefined &&
-      Array.from(
-        iterateSqliteQuerySync(
-          projection.database.db,
-          selectActiveTranscriptIdentityRows(projection.database)
-            .innerJoin("transcript_events as event", (join) =>
-              join
-                .onRef("event.session_id", "=", "identity.session_id")
-                .onRef("event.seq", "=", "identity.seq"),
-            )
-            .select(
-              transcriptEventModelNavigationSql(projection.database.db, "event").as(
-                "navigation_json",
-              ),
-            )
-            .where("identity.session_id", "=", projection.resolved.sessionId)
-            .where("identity.event_type", "=", "message")
-            .where("active.active_position", ">", saved.active_position),
-        ),
-      ).some(
-        (row) =>
-          asOptionalRecord(asOptionalRecord(JSON.parse(row.navigation_json))?.message)?.role ===
-          "user",
-      );
+      executeSqliteQueryTakeFirstSync(
+        projection.database.db,
+        selectActiveTranscriptEventRows(projection.database, "metadata")
+          .select("active.active_position")
+          .where("active.session_id", "=", projection.resolved.sessionId)
+          .where("active.active_position", ">", saved.active_position)
+          .where(
+            transcriptPredicateSql(projection.database.db, "message_role", "event"),
+            "=",
+            "user",
+          )
+          .limit(1),
+      ) !== undefined;
     const firstKeptRanges = readBoundedRetentionRanges(
       projection,
       rows,
