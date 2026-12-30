@@ -559,18 +559,25 @@ export function buildGatewayCronService(params: {
         "deliverySuppressionReason" in completion
           ? completion.deliverySuppressionReason
           : undefined;
+      const outputTruncated =
+        result.diagnostics?.entries?.some((entry) => entry.truncated === true) === true;
+      const clippedPreviewSuppressed =
+        outputTruncated &&
+        result.hasFinalOutput === true &&
+        (silent || !result.summary?.trim()) &&
+        completion.deliveryAttempted === false &&
+        (suppressionReason === "silent" || suppressionReason === "empty");
       const normalizedResultSummary = normalizeCronCompletionText(result.result?.summary);
       const hasCommandOutput =
         result.hasFinalOutput !== undefined
           ? result.hasFinalOutput
-          : !silent &&
-            suppressionReason === undefined &&
-            normalizeCronCompletionText(result.summary) !== undefined;
+          : normalizeCronCompletionText(result.summary) !== undefined;
       const hasFinalOutput =
         result.status === "ok" &&
+        (!silent || (outputTruncated && result.hasFinalOutput === true)) &&
+        (suppressionReason === undefined || clippedPreviewSuppressed) &&
         result.result?.outcome !== "no_change" &&
-        (hasCommandOutput ||
-          (!silent && suppressionReason === undefined && normalizedResultSummary !== undefined));
+        (hasCommandOutput || normalizedResultSummary !== undefined);
       return { ...result, ...completion, hasFinalOutput };
     },
     sendCronWebhook: async ({ job, event, abortSignal, onDeliveryState, assertCurrent }) => {

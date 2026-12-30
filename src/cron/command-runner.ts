@@ -693,22 +693,33 @@ export async function runCronCommandJob(params: {
       status === "ok" ? prepareAgentRunTerminalReply({ rawText: rawOutput }) : undefined;
     const summary =
       prepared && prepared.text !== rawOutput ? prepared.text || undefined : rawSummary;
-    const stdoutHasOutput = result.stdoutTruncatedBytes
-      ? (outputClassifier.hasMeaningfulOutput("stdout") ?? hasMeaningfulStreamOutput(result.stdout))
-      : hasMeaningfulStreamOutput(result.stdout);
-    const stderrHasOutput = result.stderrTruncatedBytes
-      ? (outputClassifier.hasMeaningfulOutput("stderr") ?? hasMeaningfulStreamOutput(result.stderr))
-      : hasMeaningfulStreamOutput(result.stderr);
+    const classifiedStdout = result.stdoutTruncatedBytes
+      ? outputClassifier.hasMeaningfulOutput("stdout")
+      : undefined;
+    const classifiedStderr = result.stderrTruncatedBytes
+      ? outputClassifier.hasMeaningfulOutput("stderr")
+      : undefined;
+    const stdoutHasOutput =
+      classifiedStdout !== undefined
+        ? classifiedStdout
+        : hasMeaningfulStreamOutput(result.stdout) ||
+          (Boolean(result.stdoutTruncatedBytes) &&
+            (result.preservedStdoutLines?.some((line) => hasMeaningfulStreamOutput(line)) ??
+              false));
+    const stderrHasOutput =
+      classifiedStderr !== undefined
+        ? classifiedStderr
+        : hasMeaningfulStreamOutput(result.stderr) ||
+          (Boolean(result.stderrTruncatedBytes) &&
+            (result.preservedStderrLines?.some((line) => hasMeaningfulStreamOutput(line)) ??
+              false));
     const hasFinalOutput =
       status === "ok" &&
       !silent &&
       (Boolean(result.stdoutTruncatedBytes) ||
         Boolean(result.stderrTruncatedBytes) ||
         prepared?.terminalReply.disposition !== "silent") &&
-      (stdoutHasOutput ||
-        stderrHasOutput ||
-        (result.preservedStdoutLines?.some((line) => hasMeaningfulStreamOutput(line)) ?? false) ||
-        (result.preservedStderrLines?.some((line) => hasMeaningfulStreamOutput(line)) ?? false));
+      (stdoutHasOutput || stderrHasOutput);
     const error = ok
       ? cleanupFailure?.message
       : commandErrorMessage({

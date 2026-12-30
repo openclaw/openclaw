@@ -704,6 +704,35 @@ it.each([
     expectedTruncated: true,
   },
   {
+    label:
+      "clipped forward reference link with login URL preserves diagnostic while staying silent",
+    script:
+      'process.stdout.write("[HEARTBEAT_OK][auth]\\n\\n[auth]:\\n  https://example.test/login\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "]:\n  https://example.test/login",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label:
+      "clipped forward reference link with trailing spaces preserves action diagnostic while staying silent",
+    script:
+      'process.stdout.write("[HEARTBEAT_OK][auth]\\n\\n[auth]:\\n  https://example.test/login\\n" + " ".repeat(64));',
+    outputMaxBytes: 32,
+    expectedSummary: "action-required output preserved:\nhttps://example.test/login",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label: "streamed over-256KiB forward reference link with login URL stays silent",
+    script:
+      'process.stdout.write("[HEARTBEAT_OK][auth]\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n[auth]:\\n  https://example.test/login\\n" + " ".repeat(64));',
+    outputMaxBytes: 32,
+    expectedSummary: "action-required output preserved:\nhttps://example.test/login",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
     label: "clipped action-critical stdout line followed by whitespace stays eligible",
     script:
       'process.stdout.write("Visit https://example.com/device and enter code ABCD-EFGH\\n" + " ".repeat(128));',
