@@ -2002,6 +2002,17 @@ describe("talk realtime gateway relay", () => {
         expect(fixture.sendUserMessage).toHaveBeenCalledTimes(suppression ? 1 : 0);
       },
     );
+
+    it("does not start a turn on a closed relay when a detached run fails", async () => {
+      const fixture = await createSteered("native");
+      fixture.followUp();
+      await fixture.finishSpeaking();
+      await stopRelay(relayTarget(fixture.session));
+      fixture.broadcastToConnIds.mockClear();
+      emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "error" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fixture.broadcastToConnIds).not.toHaveBeenCalled();
+    });
   });
 
   it.each([

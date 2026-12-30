@@ -146,7 +146,7 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     }
     if (signal.aborted) {
       settleFollowUps({ status: "cancelled" });
-    } else if (failed) {
+    } else if (failed && relaySessions.get(session.id) === session) {
       ensureRelayTurn(session);
       settleFollowUps(
         buildRealtimeVoiceAgentCancelProviderResult(
