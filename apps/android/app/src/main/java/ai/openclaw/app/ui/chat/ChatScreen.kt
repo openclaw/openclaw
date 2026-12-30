@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.DesktopCommandPresentation
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.GatewayApprovalKind
+import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.MainViewModel
@@ -17,6 +18,7 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatDiffStat
 import ai.openclaw.app.chat.ChatFastMode
+import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
@@ -268,6 +270,7 @@ import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -375,6 +378,7 @@ internal fun ChatScreen(
   allowDesktopHandoffPresentation: Boolean = true,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
+  offlineNotice: ChatOfflineNoticeKind,
 ) {
   var liveCameraTarget by remember { mutableStateOf<SelectedTalkTarget?>(null) }
   var talkStarting by remember { mutableStateOf(false) }
@@ -405,6 +409,7 @@ internal fun ChatScreen(
   val sourcePreviewConfig by viewModel.gatewaySourcePreviewConfig.collectAsState()
   val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
   val historyLoading by viewModel.chatHistoryLoading.collectAsState()
+  val historyAccess by viewModel.chatHistoryAccess.collectAsState()
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
@@ -1120,7 +1125,9 @@ internal fun ChatScreen(
       },
     transcriptAnchor = transcriptAnchor,
     historyLoading = historyLoading,
+    historyAccess = historyAccess,
     historyPaging = historyPaging,
+    onRefresh = refreshChat,
     onLoadHistoryPage = { older ->
       if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(older)
     },
@@ -1136,6 +1143,7 @@ internal fun ChatScreen(
     refreshingReplies = refreshingReplies,
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
+    showRecovery = offlineNotice == ChatOfflineNoticeKind.Panel,
     outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings },
     recoveryOutboxItems =
       outboxItemsForRecovery(
@@ -1231,8 +1239,7 @@ internal fun ChatScreen(
       fastModeEnabled = fastModeEnabled,
       selectedModelLabel = selectedModelLabel,
       modelPickerEnabled = gatewayConnectionDisplay.isConnected && canWriteSessionSettings,
-      healthOk = healthOk,
-      gatewayOffline = gatewayOffline,
+      offlineNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice,
       offlineStatus = offlineStatus,
       activeRunCount = selectedActiveRun.count,
       shareStaging = shareStaging,
@@ -1279,6 +1286,7 @@ internal fun ChatScreen(
               composerState.isMediaAcquisitionActive(mediaAuthorizationId)
             ) {
               voiceNoteCommitCheckpoint.begin(ownerSnapshot, mediaAuthorizationId, mediaAuthorizationId)
+              detailsExpanded = false
             } else {
               voiceNoteRecorder.cancel()
             }
@@ -1614,6 +1622,44 @@ internal fun ChatScreen(
   }
 }
 
+internal enum class ChatOfflineNoticeKind { None, Reconnecting, Panel }
+
+private const val CHAT_RECONNECT_HINT_MS = 3_000L
+private const val CHAT_RECOVERY_PANEL_MS = 30_000L
+
+internal fun resolveChatOfflineNotice(
+  display: GatewayConnectionDisplay,
+  offlineMs: Long?,
+): ChatOfflineNoticeKind =
+  when {
+    display.isConnected -> ChatOfflineNoticeKind.None
+    offlineMs == null || display.statusText == "Offline" -> ChatOfflineNoticeKind.Panel
+    display.problem?.run { pauseReconnect || isPairingRequired } == true -> ChatOfflineNoticeKind.Panel
+    offlineMs >= CHAT_RECOVERY_PANEL_MS -> ChatOfflineNoticeKind.Panel
+    offlineMs >= CHAT_RECONNECT_HINT_MS -> ChatOfflineNoticeKind.Reconnecting
+    else -> ChatOfflineNoticeKind.None
+  }
+
+@Composable
+internal fun rememberChatOfflineNotice(display: GatewayConnectionDisplay): ChatOfflineNoticeKind {
+  var wasConnected by rememberSaveable { mutableStateOf(display.isConnected) }
+  if (display.isConnected || display.statusText == "Offline") {
+    SideEffect { wasConnected = display.isConnected }
+    return resolveChatOfflineNotice(display, null)
+  }
+  if (!wasConnected) return ChatOfflineNoticeKind.Panel
+
+  val droppedAt = rememberSaveable { SystemClock.elapsedRealtime() }
+  var elapsed by remember { mutableStateOf(SystemClock.elapsedRealtime() - droppedAt) }
+  LaunchedEffect(droppedAt) {
+    for (threshold in listOf(CHAT_RECONNECT_HINT_MS, CHAT_RECOVERY_PANEL_MS)) {
+      delay(threshold - (SystemClock.elapsedRealtime() - droppedAt))
+      elapsed = SystemClock.elapsedRealtime() - droppedAt
+    }
+  }
+  return resolveChatOfflineNotice(display, elapsed)
+}
+
 @Composable
 private fun rememberChatPicker(
   viewModel: MainViewModel,
@@ -1898,7 +1944,9 @@ private fun ChatMessageList(
   onReact: ((String, String, Boolean) -> Unit)?,
   transcriptAnchor: ChatTranscriptAnchorState?,
   historyLoading: Boolean,
+  historyAccess: ChatHistoryAccess,
   historyPaging: ChatHistoryPaging,
+  onRefresh: () -> Unit,
   onLoadHistoryPage: (Boolean) -> Unit,
   localSendAdmission: String?,
   activeRunCount: Int,
@@ -1912,6 +1960,7 @@ private fun ChatMessageList(
   refreshingReplies: List<ChatController.ReplyRefresh>,
   healthOk: Boolean,
   gatewayOffline: Boolean,
+  showRecovery: Boolean,
   outboxItems: List<ChatOutboxItem>,
   recoveryOutboxItems: List<ChatOutboxItem>,
   onRetryOutbox: (String) -> Unit,
@@ -1950,6 +1999,7 @@ private fun ChatMessageList(
       anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, refreshingReplies)
     }
   val streamingAssistantText = reply?.text
+  val subagentRunning = session?.hasActiveSubagentRun == true
   val indicatorVisible = activeRunCount > 0
   val workingRunTracker = remember(sessionKey) { ChatWorkingRunTracker(sessionKey) }
   val workingRun =
@@ -1974,7 +2024,7 @@ private fun ChatMessageList(
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
   ) { mutableStateOf(emptySet()) }
   val timeline =
-    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -1985,7 +2035,8 @@ private fun ChatMessageList(
           questions = questions,
           expandedWorkKeys = expandedWorkKeys,
           activeRunId = activeRunId,
-        ).withTurnRecap(turnRecap)
+          subagentRunning = subagentRunning && !gatewayOffline && healthOk,
+        ).withTurnRecap(turnRecap.takeUnless { subagentRunning })
     }
   val readerScroll =
     rememberChatReaderScrollController(
@@ -1994,7 +2045,8 @@ private fun ChatMessageList(
       timeline = timeline,
       historyLoading = historyLoading,
       localSendAdmission = localSendAdmission,
-      itemIndexOffset = if (historyPaging.hasNewer) 1 else 0,
+      historyPaging = historyPaging,
+      onLoadOlderHistory = { if (!gatewayOffline) onLoadHistoryPage(true) },
     )
   DisposableEffect(sessionKey, turnRecapResolver) {
     onDispose { turnRecapResolver.abandonActiveWatch(sessionKey) }
@@ -2066,6 +2118,7 @@ private fun ChatMessageList(
                           content = visibleContent(item.message).filter { it.toolActivity == null },
                           timestampMs = item.message.timestampMs,
                           metadata = chatMessageMetadata(item.message),
+                          interrupted = item.message.interrupted,
                           reactions = messageReactions[item.message.entryId].orEmpty(),
                           reactionViewerId = reactionViewerId,
                           onReact = onReact,
@@ -2198,6 +2251,15 @@ private fun ChatMessageList(
                       )
                     }
 
+                    ChatTimelineItem.SubagentWait -> {
+                      Text(
+                        text = nativeString("Waiting for subagents"),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                        style = ClawTheme.type.caption,
+                        color = ClawTheme.colors.textMuted,
+                      )
+                    }
+
                     ChatTimelineItem.Thinking -> {
                       val run = workingRun
                       if (run != null && !waitingForApproval) {
@@ -2221,13 +2283,12 @@ private fun ChatMessageList(
             }
 
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
-              if (showChatLoadingPlaceholder(historyLoading = historyLoading, healthOk = healthOk, gatewayOffline = gatewayOffline)) {
-                ClawLoadingState(title = nativeString("Loading thread"), modifier = Modifier.align(Alignment.Center))
-              } else {
-                EmptyChatHint(
-                  healthOk = healthOk,
-                  gatewayOffline = gatewayOffline,
+              val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline)
+              if (empty != EmptyChatState.GatewayOffline || showRecovery) {
+                EmptyChatBody(
+                  state = empty,
                   onStarterPrompt = onStarterPrompt,
+                  onRefresh = onRefresh,
                   modifier = Modifier.align(Alignment.Center),
                 )
               }
@@ -2311,24 +2372,55 @@ internal class ChatWorkingRunTracker(
   }
 }
 
-internal fun showChatLoadingPlaceholder(
+internal enum class EmptyChatState { Loading, Ready, HistoryUnavailable, GatewayOffline, NotReady }
+
+internal fun emptyChatState(
   historyLoading: Boolean,
+  historyAccess: ChatHistoryAccess,
   healthOk: Boolean,
   gatewayOffline: Boolean,
-): Boolean = historyLoading && !healthOk && !gatewayOffline
+): EmptyChatState =
+  when {
+    healthOk && historyAccess == ChatHistoryAccess.Loaded -> EmptyChatState.Ready
+    gatewayOffline -> EmptyChatState.GatewayOffline
+    historyLoading -> EmptyChatState.Loading
+    healthOk || historyAccess == ChatHistoryAccess.Refused -> EmptyChatState.HistoryUnavailable
+    else -> EmptyChatState.NotReady
+  }
 
 @Composable
-private fun EmptyChatHint(
-  healthOk: Boolean,
-  gatewayOffline: Boolean,
+private fun EmptyChatBody(
+  state: EmptyChatState,
   onStarterPrompt: (String) -> Unit,
+  onRefresh: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val (title, body) =
-    when {
-      healthOk -> nativeString("Ready when you are") to nativeString("Start with a prompt, or use voice.")
-      gatewayOffline -> nativeString("Gateway offline") to nativeString("Use the recovery options below to reconnect.")
-      else -> nativeString("Chat not ready") to nativeString("Use Refresh chat to check Gateway health.")
+    when (state) {
+      EmptyChatState.Loading -> {
+        ClawLoadingState(title = nativeString("Loading thread"), modifier = modifier)
+        return
+      }
+
+      EmptyChatState.HistoryUnavailable -> {
+        Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Text(nativeString("Could not load messages. Try again."), style = ClawTheme.type.body, color = ClawTheme.colors.text)
+          ClawSecondaryButton(text = nativeString("Refresh chat"), onClick = onRefresh)
+        }
+        return
+      }
+
+      EmptyChatState.Ready -> {
+        nativeString("Ready when you are") to nativeString("Start with a prompt, or use voice.")
+      }
+
+      EmptyChatState.GatewayOffline -> {
+        nativeString("Gateway offline") to nativeString("Use the recovery options below to reconnect.")
+      }
+
+      EmptyChatState.NotReady -> {
+        nativeString("Chat not ready") to nativeString("Use Refresh chat to check Gateway health.")
+      }
     }
   Column(
     modifier = modifier.fillMaxWidth().padding(horizontal = 2.dp),
@@ -2348,7 +2440,7 @@ private fun EmptyChatHint(
         textAlign = TextAlign.Center,
       )
     }
-    if (healthOk) {
+    if (state == EmptyChatState.Ready) {
       StarterPromptList(onStarterPrompt = onStarterPrompt)
     }
   }
@@ -2452,6 +2544,7 @@ internal fun ChatBubble(
   loadSourceFavicon: suspend (GatewaySourcePreviewConfig, String) -> GatewayLoadedImage? = { _, _ -> null },
   senderLabel: String? = null,
   metadata: List<Pair<String, String>> = emptyList(),
+  interrupted: Boolean = false,
   reactions: List<ChatReactionSummary> = emptyList(),
   reactionViewerId: String? = null,
   onReact: ((String, String, Boolean) -> Unit)? = null,
@@ -2653,6 +2746,9 @@ internal fun ChatBubble(
         ChatMessageLinkPreview(messageId = messageId, role = normalizedRole, content = attachmentMessage.linkPreviewContent, excludedUrls = sourcePreviews.flatMap { it.aliases }.toSet())
       }
       disclosure()
+      if (interrupted) {
+        Text(text = nativeString("Interrupted"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+      }
       messageSpeech?.let { speech ->
         FullChatSpeechIndicator(
           phase = speech.phase,
@@ -3489,8 +3585,7 @@ private fun ChatComposer(
   fastModeEnabled: Boolean,
   selectedModelLabel: String,
   modelPickerEnabled: Boolean,
-  healthOk: Boolean,
-  gatewayOffline: Boolean,
+  offlineNotice: ChatOfflineNoticeKind,
   offlineStatus: String,
   activeRunCount: Int,
   shareStaging: Boolean,
@@ -3582,7 +3677,9 @@ private fun ChatComposer(
     if (recordVoiceNoteEnabled && (dictationState as? ChatDictationState.Failure)?.reason == ChatDictationFailure.Unavailable) {
       TextButton(onClick = onStartVoiceNote) { Text(voiceNoteRecordLabel()) }
     }
-    if (!healthOk && gatewayOffline) {
+    if (offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
+      Text(nativeString("Reconnecting…"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+    } else if (offlineNotice == ChatOfflineNoticeKind.Panel) {
       ChatOfflineNotice(
         status = offlineStatus,
         onFixConnection = onFixConnection,
@@ -3719,22 +3816,45 @@ private fun ChatComposer(
               Icon(Icons.Default.Add, contentDescription = nativeString("Add attachment"), tint = ClawTheme.colors.textMuted, modifier = Modifier.size(24.dp))
             }
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-              ChatComposerModelPicker(
-                label = selectedModelLabel,
-                enabled = ownerReady && modelPickerEnabled,
-                onClick = onOpenModelPicker,
-                modifier = Modifier.weight(1f, fill = false).widthIn(max = 160.dp),
-              )
-              if (showEffort) {
-                ChatThinkingLevelPicker(
-                  options = thinkingOptions,
-                  selectedId = thinkingLevel,
-                  thinkingSupported = thinkingSupported,
-                  thinkingLevelEnabled = thinkingLevelEnabled,
-                  fastMode = fastMode,
-                  fastModeEnabled = fastModeEnabled,
-                  onOpen = onOpenEffortPicker,
+              if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Panel) {
+                TextButton(
+                  onClick = onOpenDetails,
+                  contentPadding = PaddingValues(horizontal = 4.dp),
+                ) {
+                  Text(
+                    text = nativeString("Gateway offline"),
+                    style = ClawTheme.type.caption,
+                    color = ClawTheme.colors.warning,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              } else if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
+                Text(
+                  text = nativeString("Reconnecting…"),
+                  style = ClawTheme.type.caption,
+                  color = ClawTheme.colors.textMuted,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
                 )
+              } else {
+                ChatComposerModelPicker(
+                  label = selectedModelLabel,
+                  enabled = ownerReady && modelPickerEnabled,
+                  onClick = onOpenModelPicker,
+                  modifier = Modifier.weight(1f, fill = false).widthIn(max = 160.dp),
+                )
+                if (showEffort) {
+                  ChatThinkingLevelPicker(
+                    options = thinkingOptions,
+                    selectedId = thinkingLevel,
+                    thinkingSupported = thinkingSupported,
+                    thinkingLevelEnabled = thinkingLevelEnabled,
+                    fastMode = fastMode,
+                    fastModeEnabled = fastModeEnabled,
+                    onOpen = onOpenEffortPicker,
+                  )
+                }
               }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {

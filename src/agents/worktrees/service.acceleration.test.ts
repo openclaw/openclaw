@@ -841,6 +841,28 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     expect(await fs.readFile(path.join(template.path, "README.md"), "utf8")).toBe("base\n");
   });
 
+  it("uses Git after a pre-copy clone failure on a config-locked branch", async () => {
+    const lock = path.join(repo, ".git", "config.lock");
+    await fs.writeFile(lock, "held\n", { flag: "wx" });
+    vi.mocked(backend.cloneTemplate).mockRejectedValueOnce(new Error("clone unavailable"));
+
+    const created = await service.create({
+      repoRoot: repo,
+      name: "locked-clone",
+      baseRef: "origin/main",
+    });
+    expect(backend.cloneTemplate).toHaveBeenCalledOnce();
+    expect(await git(created.path, "symbolic-ref", "HEAD")).toBe(
+      "refs/heads/openclaw/locked-clone",
+    );
+    expect(await git(created.path, "rev-parse", "HEAD")).toBe(
+      await git(repo, "rev-parse", "origin/main"),
+    );
+    expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("base\n");
+    expect(await readPendingWorktrees(env)).toEqual([]);
+    expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+  });
+
   it("fences revoked creation authority when snapshot and native fallback both fail", async () => {
     const revokeCheckout = captureWorktreeMutationHeartbeat();
     vi.mocked(backend.cloneTemplate).mockRejectedValueOnce(new Error("snapshot unavailable"));

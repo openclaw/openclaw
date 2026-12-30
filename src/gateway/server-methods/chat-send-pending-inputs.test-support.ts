@@ -55,7 +55,7 @@ export function setNativeIosClient(client: GatewayClient) {
   };
 }
 
-export function useBrowserFollowupFixture() {
+export function useBrowserFollowupFixture({ gatewayScope = false } = {}) {
   const temporaryDirs = useAutoCleanupTempDirTracker((cleanup) => {
     afterEach(async () => {
       await disposeSessionReadContexts();
@@ -218,6 +218,9 @@ export function useBrowserFollowupFixture() {
       getRuntimeConfig,
       workerSessionPlacementService: createWorkerSessionPlacementStore(),
     });
+    if (gatewayScope) {
+      context.resolveGatewayContext = () => context;
+    }
     const client: GatewayClient = {
       connId: "browser-custody-client",
       connect: gatewayConnect(["operator.read", "operator.write", "operator.admin"], {
@@ -266,7 +269,11 @@ export function useBrowserFollowupFixture() {
         );
       } else {
         await withPluginRuntimeGatewayRequestScope(
-          { context, isWebchatConnect: request.isWebchatConnect },
+          {
+            context,
+            resolveGatewayContext: context.resolveGatewayContext,
+            isWebchatConnect: request.isWebchatConnect,
+          },
           () => handler(request),
         );
       }

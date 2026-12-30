@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { detectToolCallShapedText } from "../../packages/tool-call-repair/src/index.js";
+import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
 import { bindAgentAssistantSource, readAgentAssistantSource } from "../infra/agent-events.js";
@@ -15,6 +16,7 @@ import {
   type AssistantSnapshotReasoning,
 } from "./embedded-agent-subscribe.assistant-snapshot.js";
 import {
+  readPendingToolMediaReply,
   recordPendingAssistantReplyDirectives,
   resolveManagedStreamMediaUrls,
 } from "./embedded-agent-subscribe.handlers.messages.replies.js";
@@ -47,6 +49,7 @@ import {
   promoteThinkingTagsToBlocks,
 } from "./embedded-agent-utils.js";
 import type { AgentEvent, AgentMessage } from "./runtime/index.js";
+import { getSteeringMessageIdentity } from "./sessions/steering-message-identity.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 
 function isRegisteredToolName(
@@ -88,7 +91,20 @@ export function handleMessageEnd(
   assistantReasoning?: AssistantSnapshotReasoning,
 ): void | Promise<void> {
   const msg = evt.message;
-  if (msg.role === "user" && ctx.state.lastAssistant) {
+  // A queued input can arrive before a retry emits its first assistant message.
+  // Even an empty initial segment owns the sends inherited from the last attempt.
+  if (
+    msg.role === "user" &&
+    (ctx.state.lastAssistant ||
+      (ctx.state.answerSegments.length === 0 && getSteeringMessageIdentity(msg)))
+  ) {
+    // A completion hook may release these blocks after the input changes.
+    // Only the first input can inherit sends from a preceding attempt.
+    if (ctx.state.answerSegments.length === 0) {
+      for (const block of ctx.state.deferredBlockReplies) {
+        setReplyPayloadMetadata(block, { deferredFromFirstInput: true });
+      }
+    }
     ctx.state.answerSegments.push({
       textEnd: ctx.state.assistantTexts.length,
       messageEnd: ctx.state.assistantMessageIndex,
@@ -96,6 +112,10 @@ export function handleMessageEnd(
       lastAssistant: ctx.state.lastAssistant,
       keptAnswer: ctx.state.keptAnswer,
       sourceReplyDeliveryState: ctx.state.sourceReplyDeliveryState,
+      // Later tools share the pending list. A retry must render this answer
+      // with only the choices and delivery flags available before the new input.
+      pendingToolMedia: readPendingToolMediaReply(ctx.state) ?? undefined,
+      followingInputSends: { targets: 0, texts: 0, media: 0, sourceReplies: 0 },
     });
     ctx.state.inputAnswer = undefined;
     ctx.state.keptAnswer = undefined;

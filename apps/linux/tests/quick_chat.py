@@ -17,6 +17,9 @@ from window_chrome import WindowChromeFixture
 FIRST_REPLY = "I found three changes worth highlighting."
 CONTINUED_REPLY = FIRST_REPLY + " The release also improves startup and recovery."
 NEXT_DRAFT = "Keep this next draft."
+COMPACT_HEIGHT = 152
+TEXT_HEIGHT = 520
+WIDGET_HEIGHT = 560
 WIDGET_PATH = "/__openclaw__/canvas/documents/counter/index.html"
 AGENT_BUTTON_ROLES = ("button", "push button", "combo box")
 WIDGET_DOCUMENT = b"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -135,14 +138,9 @@ class QuickChatFixture(GatewayFixture):
         self.checks.append(name)
         print(f"PASS Quick Chat: {name}", flush=True)
 
-    def capture(self, name, *, expanded=None):
+    def capture(self, name):
         if self.artifacts_dir is None:
             return
-        if expanded is not None:
-            self.chrome.until(
-                lambda: (self.chrome.geometry(self.quickchat_window)["height"] >= 300) == expanded,
-                "the native capture geometry",
-            )
         destination = self.artifacts_dir / f"quick-chat-{name}.png"
         attempt = 0
         started = time.monotonic()
@@ -244,16 +242,23 @@ class QuickChatFixture(GatewayFixture):
             point_at(control.get_component_iface().get_extents(Atspi.CoordType.SCREEN))
             self.chrome.command("xdotool", "click", "1")
 
-        def disclosure(expanded):
-            self.chrome.until(
-                lambda: (self.chrome.geometry(self.quickchat_window)["height"] >= 300) == expanded,
-                "expanded reply" if expanded else "collapsed reply",
-            )
-            wait("Collapse reply" if expanded else "Expand reply", ("button", "push button"))
+        def check_size(height):
+            def matches():
+                bounds = self.chrome.geometry(self.quickchat_window)
+                return (bounds["width"], bounds["height"]) == (640, height)
+
+            self.chrome.until(matches, f"a 640x{height} Quick Chat window")
+
+        def disclosure(height):
+            check_size(height)
+            label = "Expand reply" if height == COMPACT_HEIGHT else "Collapse reply"
+            wait(label, ("button", "push button"))
 
         wait("Quick Chat message", ("entry", "text", "text entry"), predicate=lambda node:
-             node.get_state_set().contains(Atspi.StateType.SHOWING))
-        self.capture("collapsed", expanded=False)
+             node.get_state_set().contains(Atspi.StateType.SHOWING)
+             and node.get_state_set().contains(Atspi.StateType.FOCUSED))
+        check_size(COMPACT_HEIGHT)
+        self.capture("collapsed")
         self.chrome.until(
             lambda: int(self.quickchat_window, 16)
             == int(self.chrome.command("xdotool", "getactivewindow")),
@@ -271,7 +276,8 @@ class QuickChatFixture(GatewayFixture):
         first = self.wait_for_send(1)
         self.reply(first, FIRST_REPLY)
         wait(FIRST_REPLY)
-        self.capture("expanded-streaming", expanded=True)
+        disclosure(TEXT_HEIGHT)
+        self.capture("expanded-streaming")
         fill(NEXT_DRAFT)
         send_button = wait("Send message", ("button", "push button"))
         if send_button.get_state_set().contains(Atspi.StateType.SENSITIVE):
@@ -281,13 +287,13 @@ class QuickChatFixture(GatewayFixture):
         if agent_button.get_state_set().contains(Atspi.StateType.SENSITIVE):
             raise RuntimeError("Agent selection remained enabled during an active turn")
         click("Collapse reply")
-        disclosure(False)
+        disclosure(COMPACT_HEIGHT)
         self.reply(first, CONTINUED_REPLY)
         if value() != NEXT_DRAFT:
             raise RuntimeError("Collapsing discarded the next draft")
         self.capture("collapsed-streaming")
         click("Expand reply")
-        disclosure(True)
+        disclosure(TEXT_HEIGHT)
         wait(CONTINUED_REPLY)
         if value() != NEXT_DRAFT or len(self.sends) != 1:
             raise RuntimeError("Reopening changed the draft or sent another message")
@@ -301,15 +307,16 @@ class QuickChatFixture(GatewayFixture):
         click("Send message")
         second = self.wait_for_send(2)
         click("Collapse reply")
-        disclosure(False)
+        disclosure(COMPACT_HEIGHT)
         self.acknowledge(second)
         fill("A draft for Research.")
-        disclosure(False)
+        disclosure(COMPACT_HEIGHT)
         self.capture("late-ack-collapsed")
         self.record("a late send acknowledgement preserves the newer collapse")
         self.reply(second, "The follow-up is ready.", "final")
         click("Choose agent", AGENT_BUTTON_ROLES)
         click("Research", ("radio menu item", "menu item", "button", "push button"))
+        check_size(COMPACT_HEIGHT)
         fill("Please review the changes.")
         click("Send message")
         third = self.wait_for_send(3)
@@ -317,7 +324,8 @@ class QuickChatFixture(GatewayFixture):
             raise RuntimeError("Agent selection did not change the native send target")
         self.reply(third, "Research is reviewing the changes.")
         wait("Research is reviewing the changes.")
-        self.capture("selected-agent", expanded=True)
+        disclosure(TEXT_HEIGHT)
+        self.capture("selected-agent")
         self.reply(third, "Research is reviewing the changes.", "final")
         self.record("agent selection routes the next message to that agent")
 
@@ -325,6 +333,7 @@ class QuickChatFixture(GatewayFixture):
         click("Send message")
         fourth = self.wait_for_send(4)
         self.reply(fourth, "Track the review here.", "final", widget=True)
+        disclosure(WIDGET_HEIGHT)
         wait("Mark item reviewed", ("button", "push button"))
         click("Mark item reviewed")
         wait("Items reviewed: 1")
@@ -336,9 +345,9 @@ class QuickChatFixture(GatewayFixture):
         child_bounds = child.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
 
         self.widget_hit_windows["expanded"] = point_at(child_bounds)
-        self.capture("widget-expanded", expanded=True)
+        self.capture("widget-expanded")
         click("Collapse reply")
-        disclosure(False)
+        disclosure(COMPACT_HEIGHT)
         self.capture("widget-collapsed")
         if self.artifacts_dir is not None:
             self.chrome.command(
@@ -350,7 +359,7 @@ class QuickChatFixture(GatewayFixture):
         if self.widget_hit_windows["collapsed"] == self.widget_hit_windows["expanded"]:
             raise RuntimeError("The collapsed widget remained the native pointer target")
         click("Expand reply")
-        disclosure(True)
+        disclosure(WIDGET_HEIGHT)
         wait("Items reviewed: 1")
         if self.widget_state != {"count": 1, "trusted": True}:
             raise RuntimeError("Collapsing or reopening changed the retained widget counter")
@@ -369,7 +378,7 @@ class QuickChatFixture(GatewayFixture):
         self.record("widget hides on collapse and retains interactive state on reopening")
 
         click("Collapse reply")
-        disclosure(False)
+        disclosure(COMPACT_HEIGHT)
         fill("Summarize the checklist.")
         self.hold_next_ack = True
         click("Send message")

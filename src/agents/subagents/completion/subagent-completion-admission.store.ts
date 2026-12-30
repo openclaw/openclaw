@@ -764,6 +764,10 @@ function assertHistoryDeliveryGeneration(
 
 const historySaves = createKeyedPendingPromiseTracker<unknown>();
 
+export function listPendingSubagentHistorySaveRunIds(): string[] {
+  return [...new Set([...historyWrites.keys(), ...historySaves.keys()])];
+}
+
 export async function waitForSubagentHistorySaves(
   runIds: Iterable<string>,
   onWriteWait?: (write: Promise<unknown>) => void,

@@ -8,6 +8,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { downloadTextFile } from "../../lib/download.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
+import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context-fixtures.ts";
 import { missingReadScopeErrorFixture } from "../../test-helpers/gateway-client.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -98,10 +99,14 @@ function reconnect(context: TestContext, next = context.gateway.snapshot) {
   context.gateway.publish({ ...context.gateway.snapshot, phase: "reconnecting" });
   context.gateway.publish({ ...next, phase: "connected" });
 }
-function captureFrames() {
-  const frames: FrameRequestCallback[] = [];
-  vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => frames.push(callback));
-  return frames;
+function installFrameClock() {
+  const clock = createFrameClock();
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(clock.request);
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation(clock.cancel);
+  return () => {
+    clock.flush(performance.now());
+    flush();
+  };
 }
 async function settle() {
   await Promise.resolve();
@@ -233,7 +238,7 @@ it.each(["reconnect", "source replacement", "client replacement", "detach/reatta
 it.each(["same", "changed"])("resumes %s-boot logs and retries failures", async (boot) => {
   const changed = boot === "changed";
   const pending = deferred<ReturnType<typeof tail>>();
-  const frames = captureFrames();
+  const frame = installFrameClock();
   const request = responding(tail(100, ["before"], "/tmp/gateway.log", true))
     .mockReturnValueOnce(pending.promise)
     .mockResolvedValueOnce(tail(200, ["after"], "/tmp/gateway.log"));
@@ -248,7 +253,7 @@ it.each(["same", "changed"])("resumes %s-boot logs and retries failures", async 
     ...context.gateway.snapshot,
     hello: { server: { bootId: changed ? "replacement-boot" : "original-boot" } },
   } as ApplicationGatewaySnapshot);
-  frames.forEach((frame) => frame(0));
+  frame();
   expect(stream.scrollTop).toBe(0);
   await settle();
   expect(request.mock.calls[1]![1]).toMatchObject({ cursor: changed ? undefined : 100 });
@@ -416,17 +421,28 @@ it.each(logQueries)("filters %s across polls", async (query) => {
 });
 
 it("forces a scroll when auto-follow is re-enabled away from the bottom", async () => {
+  const frame = installFrameClock();
   const { page } = await setup(vi.fn().mockResolvedValue(tail(1, ["one"])));
   const stream = page.query(".log-stream")!;
   Object.defineProperties(stream, { scrollHeight: { value: 500 }, clientHeight: { value: 100 } });
-  const toggle = page.query(".settings-toggle input, input.settings-toggle")!;
+  const distance = () => stream.scrollHeight - stream.clientHeight - stream.scrollTop;
+  const toggle = page.container.querySelector<HTMLInputElement>('input[role="switch"]')!;
+
+  // Settle the initial jump so it cannot stand in for the toggle's own scroll.
+  frame();
+  expect(distance()).toBe(0);
   toggle.click();
   flush();
+  stream.dispatchEvent(new WheelEvent("wheel", { deltaY: -400 }));
   stream.scrollTop = 0;
   stream.dispatchEvent(new Event("scroll"));
+  frame();
+  expect(toggle.checked).toBe(false);
+  expect(distance()).toBe(400);
+
   toggle.click();
   flush();
-  await vi.waitFor(() =>
-    expect(stream.scrollHeight - stream.clientHeight - stream.scrollTop).toBe(0),
-  );
+  frame();
+  expect(toggle.checked).toBe(true);
+  expect(distance()).toBe(0);
 });

@@ -1779,6 +1779,7 @@ function settingsFixture(
   }: { id: string; label: string; schedule: { kind: string; expr: string; tz: string } },
   message: string,
   extra = {},
+  runs?: unknown[],
 ) {
   const displayName = `Scribe · Learn from ${label}`;
   const sessionKey = `s-${id}`;
@@ -1795,6 +1796,7 @@ function settingsFixture(
   const host = fixture({
     sessions: { [displayName]: { key: sessionKey, displayName } },
     jobs: [job],
+    runs,
   });
   host.ui.s.scribe = id;
   const update = (next: string) => [
@@ -1814,6 +1816,33 @@ function settingsFixture(
   ];
   return { ...host, update };
 }
+
+it.each([true, false])(
+  "estimates catch-up only from successful runs (measured: %s)",
+  async (measured) => {
+    const setup = scribeSetup("conversations", "ongoing", { scope: "all", since: "all" }, "UTC");
+    const sample = { durationMs: 60000, usage: { total_tokens: 8000 } };
+    const { render } = settingsFixture(conversations, ongoingPrompt(setup), {}, [
+      {
+        status: "ok",
+        runAtMs: reviewJob.state.lastRunAtMs,
+        summary: "Scribe status: on — 8 learned, 0 skipped, 0 incomplete, 80 remaining",
+        ...(measured ? sample : {}),
+      },
+      {
+        status: "error",
+        ts: reviewJob.state.lastRunAtMs - 60000,
+        summary: "Scribe status: on — 800 learned, 0 skipped, 0 incomplete, 80 remaining",
+        ...sample,
+      },
+    ]);
+    expect((await render()).textContent).toContain(
+      measured
+        ? "80 waiting · 480 chats per active hour · about 10 min of work at this rate · ~80K tokens to catch up"
+        : "80 waiting · Time unknown · Tokens unknown",
+    );
+  },
+);
 
 it("keeps an all-time schedule fixed until its owner chooses automatic catch-up", async () => {
   const setup = scribeSetup("conversations", "ongoing", { scope: "all", since: "all" }, "UTC");

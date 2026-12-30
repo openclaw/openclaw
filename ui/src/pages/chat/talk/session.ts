@@ -432,11 +432,16 @@ export class RealtimeTalkSession {
 
   beginStop(
     sessionKey: string,
+    runId: string | null,
   ): ((stoppedRunId: string | null, result: ChatAbortRequestResult) => void) | undefined {
     if (sessionKey !== this.sessionKey) {
       return undefined;
     }
+    const unmarkConsults = this.closed ? undefined : this.transport?.markConsultsStopped?.(runId);
     return (stoppedRunId, result) => {
+      if (!result.ok || !result.stopped) {
+        unmarkConsults?.();
+      }
       if (
         result.ok &&
         !this.closed &&

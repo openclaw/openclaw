@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { captureExecExitDelivery } from "../auto-reply/reply/exec-exit-delivery.js";
 import type {
   SessionEventOutcome,
   SessionEventTarget,
@@ -31,7 +32,9 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import {
   execRequestAbortSignal,
+  hasUnansweredUserReplyExecRequestOwner,
   readExecRequestOwners,
+  setExecRequestOwnersUnansweredUserReply,
   withExecRequestOwners,
 } from "../infra/exec-request-context.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
@@ -76,6 +79,7 @@ import {
   markProcessAwaitedByYield,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
+  releaseExitWait,
   settleNotifyOnExit,
   tail,
   type ProcessSession,
@@ -96,6 +100,7 @@ export function prepareExecExitNotification(
   subagentSession: boolean,
   sessionsYieldAvailable: boolean,
   runtimePolicySessionKey?: string,
+  replyOnExit = false,
 ): Promise<void> | undefined {
   if (!session.notifyOnExit || !session.sessionKey) {
     return undefined;
@@ -133,6 +138,15 @@ export function prepareExecExitNotification(
       }
       bindGatewayContextResolver(target, gatewayContextResolver);
       session.notifySessionTarget = target;
+      if (replyOnExit) {
+        session.replyOnExit = true;
+      }
+      session.execDelivery = captureExecExitDelivery(
+        target,
+        session.notifyDeliveryContext,
+        replyOnExit,
+        hiddenSubagent || session.mcpTask === true,
+      );
     },
     (error: unknown) => {
       if (!hiddenSubagent) {
@@ -197,7 +211,7 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
       session.stallNotice !== undefined ||
       session.durable ||
       session.exitWakeAfterYield ||
-      session.resumesYieldedRun !== undefined ||
+      session.resumesYieldedRun === false ||
       session.exited ||
       session.exitNotified ||
       !session.notifyOnExit
@@ -231,6 +245,8 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
     lastLine ? `Last output: ${lastLine}` : "No output yet.",
     `Nothing was stopped. Inspect: process poll ${session.id}. Stop: process kill ${session.id}. This notice is sent once per command.`,
   ].join("\n");
+  const owners = notificationOwners(session);
+  let answerOwed = false;
   const id = `exec-stall:${processSessionInstanceId(session)}`;
   try {
     runOutsideAsyncWorkScope(() =>
@@ -243,17 +259,24 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
               sessionKey: eventSessionKey,
               source: "exec" as const,
               contextKey: id,
+              deliver: session.execDelivery ? false : undefined,
               sourceTurnId: id,
               sourceRunId: session.startedByRunId,
               deliveryContext: session.notifyDeliveryContext,
               expectedTarget: target,
             },
-            notificationOwners(session),
+            owners,
           ),
         );
         session.stallNotice = notice;
+        void notice.accepted.then(() => {
+          answerOwed = hasUnansweredUserReplyExecRequestOwner(owners);
+        });
         void notice.settled.then((outcome) => {
           session.stallNotice = null;
+          if (answerOwed && session.resumesYieldedRun) {
+            setExecRequestOwnersUnansweredUserReply(owners, true);
+          }
           if (outcome.status === "failed") {
             logWarn(
               `exec: stall notice ${session.id} was not delivered (${sessionKind(eventSessionKey)} session; ${outcome.error}).`,
@@ -358,9 +381,15 @@ function prepareExecExitWake(
   const header = session.mcpTask
     ? `MCP job ${status === "completed" ? "finished" : "did not return a result"} (${session.id}, ${duration})`
     : `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${duration})`;
-  const recent = session.tail;
-  const present = (text: string) =>
-    text && session.mcpTask ? wrapExternalContent(text, { source: "api" }) : text;
+  const imageLines = new Set(session.mcpTaskImages?.split("\n"));
+  const textLines = session.mcpTaskImages
+    ? session.aggregated.split("\n").filter((line) => !imageLines.has(line))
+    : [];
+  const text = textLines.join("\n").trimEnd();
+  const recent = text ? tail(text) : session.tail;
+  const imageChars = text ? session.aggregated.length - text.length : 0;
+  const present = (value: string) =>
+    value && session.mcpTask ? wrapExternalContent(value, { source: "api" }) : value;
   const output = present(recent.trim());
   let summary = output ? `${header}:\n${output}` : `${header} with no output.`;
   if (!output && session.hasNonWhitespaceOutput) {
@@ -369,7 +398,7 @@ function prepareExecExitWake(
       ? renderExecOutputFile(session.outputFile)
       : renderExecDroppedOutputNote(session).trimEnd() || "Use process log for the full output.";
     summary = [header, earlier, log].filter(Boolean).join("\n");
-  } else if (output && session.totalOutputChars > recent.length) {
+  } else if (output && session.totalOutputChars - imageChars > recent.length) {
     const preview = `${header}, last ${recent.length} of ${session.totalOutputChars} output chars`;
     if (session.outputFile) {
       summary = `${preview}:\n${output}\n${renderExecOutputFile(session.outputFile)}`;
@@ -386,9 +415,12 @@ function prepareExecExitWake(
   return appendExecTimeoutRetryGuidance(summary, session.exitReason);
 }
 
+/** Who asked for a command: from its completion target, or from the tool call when it has none. */
 export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
   return captureOrdinaryOperatorRecoverySource(
-    target && readSessionEventTargetOperatorAuthority(target),
+    target
+      ? readSessionEventTargetOperatorAuthority(target)
+      : getGatewayToolCallerIdentity()?.operatorAuthority,
   );
 }
 
@@ -439,36 +471,29 @@ export async function captureOwedRequesterTarget(
       checked.release();
     },
   };
-  let assertAuthorized = () => {};
-  let target: SessionEventTarget;
+  const authorized = scheduled
+    ? { ...admitted, assertCurrent }
+    : await prepareSessionPrincipalRunAuthority({
+        ...to,
+        profileId: admitted.authority.profileId,
+        preserveRecordedSource: true,
+        retainForRun: true,
+        participationCeiling: admitted.authority.participationCeiling,
+        restored: admitted,
+        context,
+        assertCurrent,
+      });
   try {
-    target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
-      operatorAuthority: admitted.authority,
-      assertCurrent: () => {
-        assertCurrent();
-        assertAuthorized();
-      },
+    const target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
+      operatorAuthority: authorized.authority,
+      assertCurrent: authorized.assertCurrent,
     });
+    bindGatewayContextResolver(target, context.resolveGatewayContext);
+    return { target, release: authorized.release };
   } catch (error) {
-    admitted.release();
+    authorized.release();
     throw error;
   }
-  bindGatewayContextResolver(target, context.resolveGatewayContext);
-  if (scheduled) {
-    return { target, release: admitted.release };
-  }
-  const authorized = await prepareSessionPrincipalRunAuthority({
-    ...to,
-    sessionId: target.sessionId,
-    profileId: admitted.authority.profileId,
-    preserveRecordedSource: true,
-    participationCeiling: admitted.authority.participationCeiling,
-    restored: admitted,
-    context,
-    assertCurrent,
-  });
-  assertAuthorized = authorized.assertCurrent;
-  return { target, release: authorized.release };
 }
 
 const CRON_RETRY_MS = 1_000;
@@ -510,6 +535,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
         source: "exec",
         sourceRunId: owed.originFacts?.sourceRunId,
         mcpTask: owed.originFacts?.mcpTask,
+        execDelivery: owed.originFacts?.execDelivery,
         execResultStored: stored,
         contextKey: owed.id,
         sourceTurnId: owed.id,
@@ -612,6 +638,9 @@ async function notifyOnExit(
           kind: "unavailable",
           reason: "no-source",
         } as const);
+      const launch = session.execDelivery;
+      const execDelivery =
+        launch && session.exitReason === "spawn-error" ? { visibility: launch.visibility } : launch;
       const owed: Owed = {
         id: `exec:${processSessionInstanceId(session)}`,
         to: chatRef({ agentId, storePath: target.storePath, sessionKey: eventSessionKey }),
@@ -620,6 +649,7 @@ async function notifyOnExit(
         originFacts: {
           operatorSource,
           sourceRunId: session.startedByRunId,
+          execDelivery,
           mcpTask: session.mcpTask,
         },
       };
@@ -681,6 +711,7 @@ async function notifyOnExit(
                   return { target: renewSessionEventTargetForHost(target, requester.target) };
                 },
             options: eventOptions,
+            onStartFailed: () => releaseExitWait(session),
           };
           const release = holdRequester(authority);
           session.exitNoticeStored = stored;

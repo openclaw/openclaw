@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
+import { setRuntimeTimeoutDefaults } from "../../packages/normalization-core/src/timeout-defaults.js";
 import { clearExecutablePathCache } from "../infra/executable-path.js";
 import { prepareRuntimePluginsConfig } from "../plugins/config-state.js";
+import type { PreparedConfigSecrets } from "../secrets/runtime-preflight.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
@@ -32,9 +34,17 @@ import {
   prepareRuntimeConfigValueFact,
   type RuntimeConfigValueFact,
 } from "./runtime-snapshot-value-fact.js";
+import type { SshDestination } from "./ssh-machine-credentials.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 
 export type RuntimeConfigSnapshotRefreshOptions = {
+  assertPreflightCurrent?: () => void;
+  verifiedSshDestinations?: ReadonlyMap<string, SshDestination>;
+  prepareSecrets?: <T extends PreparedConfigSecrets>(
+    candidate: OpenClawConfig,
+    prepare: () => Promise<T>,
+    acceptedSource?: OpenClawConfig,
+  ) => Promise<T>;
   includeAuthStoreRefs?: boolean;
   requireImmediateApplication?: boolean;
 };
@@ -252,6 +262,7 @@ function publishRuntimeConfigSnapshot(
     runtimeModelConfigCacheKey = hashModelConfig(config, sourceConfig ?? config);
   }
   runtimeConfigPublication.current = { config, revision: metadata };
+  setRuntimeTimeoutDefaults(config.timeouts);
   runtimeConfigValueFact = configFact;
   runtimeSourceConfigValueFact = sourceFact;
   sessionChanges.emit({ all: true, scope });
@@ -348,6 +359,7 @@ export function resetConfigRuntimeState(options: { preserveConfigEnv?: boolean }
   runtimeConfigSnapshotMetadata = null;
   runtimeModelConfigCacheKey = null;
   runtimeConfigPublication.current = undefined;
+  setRuntimeTimeoutDefaults(undefined);
   runtimeConfigValueFact = null;
   runtimeSourceConfigValueFact = null;
   runtimeConfigAppliedHash = null;

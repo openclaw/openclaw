@@ -6,7 +6,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 
 export const SESSION_SETTINGS_CHANGED_ERROR_REASON = "session-settings-changed";
-export const ADOPTED_SESSION_SETTINGS_MESSAGE =
+const ADOPTED_SESSION_SETTINGS_MESSAGE =
   "This chat already has its own permission settings. Send the message again.";
 export type AdmittedChatSendSessionSettings =
   | Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>

@@ -16,6 +16,7 @@ import {
   detectInlineEvalInSegments,
   segmentsForInspection,
 } from "../infra/command-analysis/risks.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { hasExactCommandDurableExecApproval } from "../infra/exec-approvals-allow-always.js";
 import {
   type ExecApprovalsFile,
@@ -50,17 +51,19 @@ import {
   resolveSystemRunCommandRequest,
 } from "../infra/system-run-command.js";
 import { resolveEligibleNodeFromList } from "../shared/node-resolve.js";
+import { matchesDeniedSshNode } from "../shared/ssh-nodes.js";
 import { resolveNodeAutoApprovalEligibility } from "./bash-tools.exec-host-node-approval-eligibility.js";
 import {
   formatNodeInvokeFailureToolResult,
   invokeNodeSystemRun,
 } from "./bash-tools.exec-host-node-failure.js";
+import { resolveCurrentSshMachine } from "./bash-tools.exec-host-node-policy.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { appendExecTimeoutRetryGuidance, renderExecUpdateText } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
-import type { ExecMachine } from "./bash-tools.exec-ssh.js";
 import { resolveNodeExecTimeouts } from "./exec-tool-timeout.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import type { ExecMachine } from "./ssh-machine-credentials.js";
 import { callGatewayTool } from "./tools/gateway.js";
 import { listNodes, resolveNodeIdFromList } from "./tools/nodes-utils.js";
 
@@ -140,9 +143,19 @@ export async function resolveNodeExecutionTarget(
       "exec host=node needs a reachable Gateway to list paired nodes, and this run cannot reach one. Omit node and host to run the command on the configured exec host (this machine unless that host is node), or tell the user to start the Gateway and pair a node.",
     );
   });
+  const withSshAccess = (message: string) =>
+    [message, params.missingSshAccess].filter(Boolean).join(" ");
   if (nodes.length === 0) {
     throw new Error(
-      "exec host=node requires a paired node (none available). This lasts until the operator pairs a device or sets up SSH access for this agent. Do not retry until a device is available.",
+      `exec host=node requires a paired node (none available). ${params.missingSshAccess ?? "This lasts until the operator pairs a device or sets up SSH access for this agent. Do not retry until a device is available."}`,
+    );
+  }
+  const deniedSshNodes = params.deniedSshNodes ?? [];
+  if (params.boundNode && matchesDeniedSshNode(nodes, deniedSshNodes, params.boundNode)) {
+    throw new Error(
+      withSshAccess(
+        "The default node set for exec is an SSH machine this agent is not allowed to use. Ask an operator to allow it or change the default.",
+      ),
     );
   }
   const resolvedBoundNodeId = params.boundNode
@@ -151,10 +164,15 @@ export async function resolveNodeExecutionTarget(
   let resolvedRequestedNodeId: string | undefined;
   if (params.requestedNode) {
     try {
+      if (matchesDeniedSshNode(nodes, deniedSshNodes, params.requestedNode)) {
+        throw new Error("unknown node");
+      }
       resolvedRequestedNodeId = resolveNodeIdFromList(nodes, params.requestedNode);
     } catch (err) {
       throw new Error(
-        `requested node not found: ${params.requestedNode} (${err instanceof Error ? err.message : String(err)})`,
+        withSshAccess(
+          `requested node not found: ${params.requestedNode} (${formatErrorMessage(err)})${params.missingSshAccess ? "." : ""}`,
+        ),
         { cause: err },
       );
     }
@@ -198,7 +216,9 @@ export async function resolveNodeExecutionTarget(
         );
         return ssh.length
           ? `SSH requires an explicit node. Set node to one of: ${ssh.map((node) => node.nodeId).join(", ")}.`
-          : "exec host=node requires a connected node that supports system.run (none available). This lasts until a node reconnects, so retrying will not help. Run the command on another exec host if the task allows it, or tell the user to start or reconnect the companion app or node host.";
+          : withSshAccess(
+              "exec host=node requires a connected node that supports system.run (none available). This lasts until a node reconnects, so retrying will not help. Run the command on another exec host if the task allows it, or tell the user to start or reconnect the companion app or node host.",
+            );
       },
       multipleEligible: (eligible) =>
         `exec host=node requires a node when multiple executable nodes are connected: ${eligible
@@ -264,7 +284,7 @@ export function buildNodeSystemRunInvoke(params: {
     return async () => {
       const { runSshMachineCommand } = await import("./bash-tools.exec-ssh.js");
       return runSshMachineCommand({
-        machine,
+        machine: resolveCurrentSshMachine({ machine, agentId: request.agentId }),
         argv: prepared.argv,
         timeoutMs: prepared.runTimeoutMs,
         signal: request.signal,

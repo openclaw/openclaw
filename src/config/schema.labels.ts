@@ -20,6 +20,8 @@ import { STORAGE_FIELD_LABELS } from "./zod-schema.storage.js";
 import { TELEMETRY_FIELD_LABELS } from "./zod-schema.telemetry.js";
 
 export const FIELD_LABELS: Record<string, string> = {
+  timeouts: "Operation Timeouts",
+  "timeouts.*": "Timeout (ms)",
   repositoryBranchPrefix: "Repository Branch Prefix",
   ...META_FIELD_LABELS,
   ...BROWSER_FIELD_LABELS,
@@ -99,6 +101,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "diagnostics.otel.flushIntervalMs": "OpenTelemetry Flush Interval (ms)",
   "diagnostics.otel.captureContent": "OpenTelemetry Content Capture",
   "diagnostics.otel.controlUi": "OpenTelemetry Control UI Tracing",
+  "diagnostics.otel.httpTraceparentProxies": "HTTP Trace Context Proxies",
   "diagnostics.otel.postgresTraceComment": "PostgreSQL Trace Comments",
   "diagnostics.cacheTrace.enabled": "Cache Trace Enabled",
   "agents.entries.*.description": "Description",
@@ -483,6 +486,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "mcp.servers.*.connectionTimeoutMs": "MCP Connect Timeout (ms)",
   "mcp.servers.*.supportsParallelToolCalls": "MCP Parallel Tool Calls",
   "mcp.servers.*.supports_parallel_tool_calls": "MCP Parallel Tool Calls",
+  "mcp.traceContextTargets": "MCP Trace Context Targets",
   "mcp.traceparentOrigins": "MCP Trace Propagation Origins",
   "mcp.servers.*.sslVerify": "MCP TLS Verification",
   "mcp.servers.*.ssl_verify": "MCP TLS Verification",
@@ -506,6 +510,7 @@ export const FIELD_LABELS: Record<string, string> = {
   tui: "Terminal UI",
   "tui.footer": "Terminal UI Footer",
   "tools.exec.timeoutSeconds": "Exec Timeout (Seconds)",
+  "tools.exec.allowMachines": "Allowed SSH machines (all agents)",
   "agents.entries.*.tools.exec.allowMachines": "Allowed SSH machines",
   "agents.entries.*.tools.exec.timeoutSeconds": "Agent Exec Timeout (Seconds)",
   ...SESSION_FIELD_LABELS,

@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+import { createOpenAiResponsesTextEvents } from "../../test/helpers/openai-responses-sse.js";
 import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
 import { readBody, writeSse } from "../e2e/lib/mock-openai-http.mjs";
 import { stopChild } from "../lib/gateway-bench-child.ts";
@@ -105,44 +106,15 @@ const mock = createServer((req, res) => {
     mockRequests++;
     await delay(150);
     const text = "Synthetic session-create measurement complete.";
-    const item = {
-      type: "message",
-      id: `msg_${mockRequests}`,
-      role: "assistant",
-      status: "completed",
-      content: [{ type: "output_text", text, annotations: [] }],
-    };
-    writeSse(res, [
-      {
-        type: "response.output_item.added",
-        output_index: 0,
-        item: { ...item, status: "in_progress", content: [] },
-      },
-      {
-        type: "response.output_text.delta",
-        item_id: item.id,
-        output_index: 0,
-        content_index: 0,
-        delta: text,
-      },
-      {
-        type: "response.output_text.done",
-        item_id: item.id,
-        output_index: 0,
-        content_index: 0,
+    writeSse(
+      res,
+      createOpenAiResponsesTextEvents({
         text,
-      },
-      { type: "response.output_item.done", output_index: 0, item },
-      {
-        type: "response.completed",
-        response: {
-          id: `resp_${mockRequests}`,
-          status: "completed",
-          output: [item],
-          usage: { input_tokens: 11, output_tokens: 8, total_tokens: 19 },
-        },
-      },
-    ]);
+        messageId: `msg_${mockRequests}`,
+        responseId: `resp_${mockRequests}`,
+        usage: { input_tokens: 11, output_tokens: 8, total_tokens: 19 },
+      }),
+    );
   })().catch((error: unknown) => {
     res.writeHead(500);
     res.end(String(error));

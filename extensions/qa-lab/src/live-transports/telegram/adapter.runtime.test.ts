@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   leaseHeartbeat: vi.fn(),
   leaseRelease: vi.fn(),
   loadTelegramUserbotSkillRuntime: vi.fn(),
+  messageWriteStatuses: vi.fn<() => string[]>(),
+  pollingCounts: vi.fn(),
   proxyClose: vi.fn(),
   proxyDrainUpdates: vi.fn(),
   readTelegramPrivateProductionDescriptor: vi.fn(),
@@ -213,10 +215,13 @@ beforeEach(() => {
     groupId: credential.groupId,
     driverEnv: { TELEGRAM_USER_DRIVER_STATE_DIR: path.join(stateRoot, "user-driver") },
   });
+  mocks.messageWriteStatuses.mockReturnValue([]);
   mocks.startApiProxy.mockResolvedValue({
     apiRoot: "http://127.0.0.1:3210",
+    pollingCounts: mocks.pollingCounts,
     close: mocks.proxyClose,
     drainUpdates: mocks.proxyDrainUpdates,
+    messageWriteStatuses: mocks.messageWriteStatuses,
   });
   mocks.userbotStart.mockResolvedValue(driver(mocks.userbotSend));
   mocks.proxyDrainUpdates.mockResolvedValue(undefined);
@@ -346,6 +351,66 @@ it("maps, filters, edits, and resets native messages under lease health", async 
   expect(() => readMessages()).toThrow("Telegram userbot is closed.");
 });
 
+it("reports filtered updates and recent message writes on a canary timeout", async () => {
+  const onUpdate = observe();
+  const state = createQaBusState();
+  await using adapter = await createAdapter(state);
+  const transport = createQaStateBackedTransportAdapter(state, adapter);
+  const writes = ["sendMessage:400"];
+  mocks.messageWriteStatuses.mockReturnValue(writes);
+  const polls = {
+    empty: 0,
+    nonempty: 0,
+    updates: 0,
+    http409: 0,
+    rateLimited: 0,
+    other4xx: 0,
+    http5xx: 0,
+    invalid: 0,
+    fetchFailed: 0,
+  };
+  polls.nonempty = 3;
+  polls.updates = 7;
+  mocks.pollingCounts.mockReturnValue(polls);
+  await transport.reset();
+  await onUpdate(nativeMessage({ senderId: 100, text: "private marker" }));
+  await onUpdate(nativeMessage({ senderId: 201, senderUsername: "other-user" }));
+  await onUpdate(nativeMessage({ forumTopicId: 42 }));
+  expect(state.getSnapshot().messages).toEqual([]);
+  expect(adapter.describeTransportState?.()).toContain(
+    "recent Bot API write statuses in proxy log=[none]",
+  );
+  expect(adapter.describeTransportState?.()).toContain(
+    "proxy getUpdates=[empty=0, nonempty=0, updates=0",
+  );
+  mocks.pollingCounts.mockReturnValue({ ...polls, empty: 2, nonempty: 4, updates: 9, http409: 1 });
+  writes.push("sendMessage:unrecorded");
+  const error = await transport
+    .waitForOutbound({ textIncludes: "private marker", timeoutMs: 5 })
+    .catch((caught: unknown) => String(caught));
+  expect(error).toContain("updates=3; filtered=3; matched=0");
+  expect(error).toContain("proxy getUpdates=[empty=2, nonempty=1, updates=2, http409=1");
+  mocks.pollingCounts.mockImplementationOnce(() => {
+    throw new Error("private proxy error");
+  });
+  expect(adapter.describeTransportState?.()).toContain("proxy getUpdates=[unavailable]");
+  expect(error).toContain("own updates=1; other sender updates=1; off-route bot updates=1");
+  expect(error).toContain("recent Bot API write statuses in proxy log=[sendMessage:unrecorded]");
+  expect(error).not.toMatch(/private marker|other-user|100|201|42|400/u);
+  writes.push("sendMessage:200", "editMessageText:429", "sendRichMessage:200", "sendMessage:502");
+  expect(adapter.describeTransportState?.()).toContain(
+    "recent Bot API write statuses in proxy log=[sendMessage:200, editMessageText:429, sendRichMessage:200, sendMessage:502]",
+  );
+  mocks.messageWriteStatuses.mockImplementationOnce(() => {
+    throw new Error("private proxy error");
+  });
+  await transport.reset();
+  expect(adapter.describeTransportState?.()).toContain("updates=0; filtered=0; matched=0");
+  expect(adapter.describeTransportState?.()).toContain(
+    "recent Bot API write statuses in proxy log=[unavailable]",
+  );
+});
+
 it("uses only the primary chat and tester for the release selection on a shared lease", async () => {
   const scenarioIds = resolveTelegramQaScenarioIds({ providerMode: "mock-openai" });
   mocks.acquireQaCredentialLease.mockResolvedValueOnce(lease(identityCredential));
@@ -420,6 +485,10 @@ it("keeps DM, group, forum, and mixed leased participants distinct", async () =>
     await secondUpdate({ ...update, chatId: -100123 });
     await primaryUpdate({ ...update, chatId: -100456, forumTopicId: 42 });
     await primaryUpdate({ ...update, chatId: -100456, forumTopicId: 43 });
+    await secondUpdate({ ...update, senderId: 101 });
+    expect(adapter.describeTransportState?.()).toContain(
+      "own updates=1; other sender updates=0; off-route bot updates=2",
+    );
     const replies = state
       .getSnapshot()
       .messages.filter((message) => message.direction === "outbound");
@@ -476,6 +545,9 @@ it("uses local Telegram.app participants without acquiring a shared credential",
   try {
     expect(mocks.acquireQaCredentialLease).not.toHaveBeenCalled();
     expect(mocks.startApiProxy).not.toHaveBeenCalled();
+    expect(adapter.describeTransportState?.()).toContain(
+      "recent Bot API write statuses in proxy log=[unavailable]",
+    );
     expect(sutConfig(adapter)).toMatchObject({
       allowFrom: ["100", "101"],
       groups: { "-100456": { allowFrom: ["100", "101"] } },

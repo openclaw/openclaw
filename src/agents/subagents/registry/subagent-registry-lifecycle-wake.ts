@@ -224,14 +224,16 @@ export async function retireSubagentObligationsInContext(
         !requesterNotified &&
         wake?.requesterYieldBatch === true &&
         Boolean(wake.batchRunIds?.length);
+      const delivered =
+        hasConsumedRequesterInput(next) ||
+        next.delivery?.status === "delivered" ||
+        next.delivery?.disposition === "delivered";
       const continuationRetired =
         newlyCancelled ||
         (requesterNotified && wake?.requesterYieldBatch === true) ||
         (requesterNotified &&
           !isSubagentDeliveryClosed(current) &&
-          !hasConsumedRequesterInput(next) &&
-          next.delivery?.status !== "delivered" &&
-          next.delivery?.disposition !== "delivered" &&
+          !delivered &&
           Boolean(wake || pendingDelivery));
       if (pendingDelivery) {
         // Stop cancels remaining delivery; history already appended stays recorded.
@@ -241,6 +243,7 @@ export async function retireSubagentObligationsInContext(
       if (
         options.keepUndeliveredResult &&
         continuationRetired &&
+        !delivered &&
         current.cleanup === "delete" &&
         current.endedReason !== SUBAGENT_ENDED_REASON_KILLED
       ) {
@@ -340,7 +343,10 @@ export async function retireSubagentObligationsInContext(
           return;
         }
         clearRequesterSettleWait(context, scope);
-        dropParkedGoal(published.requesterSessionKey);
+        dropParkedGoal(published.requesterSessionKey, {
+          storePath: published.requesterStorePath,
+          agentId: published.requesterAgentId,
+        });
         finalizeRequesterFinalAttachment({
           requesterAgentId: resolveSubagentRequesterAgentId(
             context.options.getRuntimeConfig(),

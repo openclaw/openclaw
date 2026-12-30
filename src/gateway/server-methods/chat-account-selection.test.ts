@@ -42,6 +42,35 @@ describe("resolveChatAccountSelection", () => {
     expect(selection.label).toBe(length === 254 ? `${prefix}🤖` : prefix);
   });
 
+  it.each([
+    [undefined, ["OpenRouter 1", "OpenRouter 2"]],
+    ["Work", ["Work", "OpenRouter"]],
+  ])("tells two OpenRouter sign-ins apart when the first is named %s", (displayName, labels) => {
+    const signIn = (userId: string) => ({
+      type: "api_key" as const,
+      provider: "openrouter",
+      key: "synthetic-key",
+      displayName: `OpenRouter ${userId}`,
+      metadata: { authFlow: "oauth-pkce", userId },
+    });
+    const authStore = {
+      version: 1,
+      profiles: { first: signIn("user_a"), second: signIn("user_b") },
+    };
+    const cfg = {
+      auth: {
+        profiles: { first: { provider: "openrouter", mode: "api_key" as const, displayName } },
+      },
+    };
+    expect(
+      ["first", "second"].map(
+        (authProfileOverride) =>
+          resolveChatAccountSelection({ cfg, authStore, sessionEntry: { authProfileOverride } })
+            .label,
+      ),
+    ).toEqual(labels);
+  });
+
   it("keeps personal owner labels valid at the UTF-16 limit", () => {
     const prefix = "x".repeat(255);
     const selection = resolveChatAccountSelection({

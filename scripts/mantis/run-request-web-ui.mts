@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { prepareUiBundleReader } from "./export-ui-bundle.mts";
 import { assertPodmanProofStorage } from "./telegram-proof-storage.mts";
 
 const [candidate, outputArg, image = "localhost/mantis-request-proof"] = process.argv.slice(2);
@@ -44,9 +45,6 @@ try {
 assertPodmanProofStorage();
 const output = path.resolve(outputArg);
 mkdirSync(path.dirname(output), { recursive: true });
-mkdirSync(output);
-chmodSync(output, 0o777);
-const scratch = mkdtempSync(path.join(path.dirname(output), "request-build-"));
 const name = `mantis-candidate-${randomUUID()}`;
 const observer = `mantis-observer-${randomUUID()}`;
 const restrictions = [
@@ -68,7 +66,19 @@ function container(args: string[], options: { input?: Buffer; timeout?: number }
     ...options,
   });
 }
+const ownedContainers: string[] = [];
+// Evidence can be mounted noexec. The verified proof volume hosts runnable
+// code and its storage teardown also covers interrupted invocations.
+const readerScratch = mkdtempSync(
+  path.join(process.env.MANTIS_PODMAN_ROOT!, "volume", "ui-reader-"),
+);
+let scratch: string | undefined;
 try {
+  const exportUiBundle = prepareUiBundleReader(readerScratch);
+  scratch = mkdtempSync(path.join(path.dirname(output), "request-build-"));
+  mkdirSync(output);
+  chmodSync(output, 0o777);
+  ownedContainers.push(observer, name);
   container([
     "create",
     "--name",
@@ -97,11 +107,7 @@ try {
   const archive = path.join(scratch, "bundle.tar");
   writeFileSync(archive, container(["cp", `${name}:/candidate/dist/control-ui/.`, "-"]));
   const bundle = path.join(scratch, "bundle");
-  execFileSync(
-    "python3",
-    ["-I", "-S", "scripts/mantis/read-request-archive.py", "bundle", archive, bundle],
-    { timeout: 60_000 },
-  );
+  exportUiBundle(archive, bundle);
   chmodSync(scratch, 0o755);
   chmodSync(bundle, 0o755);
   container(
@@ -135,12 +141,18 @@ try {
   );
   JSON.parse(readFileSync(path.join(output, "observer.json"), "utf8"));
 } finally {
-  for (const owned of [observer, name]) {
+  for (const owned of ownedContainers) {
     try {
       container(["rm", "--force", owned]);
     } catch {
       console.error(`Cleanup requires checking owned container ${owned}`);
     }
   }
-  rmSync(scratch, { recursive: true, force: true });
+  try {
+    if (scratch) {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(readerScratch, { recursive: true, force: true });
+  }
 }

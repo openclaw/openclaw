@@ -314,9 +314,11 @@ describe("RealtimeTalkSession", () => {
 
   it("stops its answer only for a Stop that covers this call", async () => {
     const stopAnswer = vi.fn();
+    const unmarkConsults = vi.fn();
+    const markConsultsStopped = vi.fn(() => unmarkConsults);
     vi.mocked(WebRtcSdpRealtimeTalkTransport).mockImplementationOnce(
       function (): RealtimeTalkTransport {
-        return { start: webRtcStart, stop: vi.fn(), stopAnswer };
+        return { start: webRtcStart, stop: vi.fn(), stopAnswer, markConsultsStopped };
       },
     );
     const session = sessionFor(vi.fn(async () => createWebRtcSession()));
@@ -324,15 +326,21 @@ describe("RealtimeTalkSession", () => {
     const { callbacks } = vi.mocked(WebRtcSdpRealtimeTalkTransport).mock.calls[0]![1];
     callbacks.onConsultRun?.({ runId: "voice-run", sessionKey: "main" });
 
-    expect(session.beginStop("other")).toBeUndefined();
-    const settle = session.beginStop("main")!;
-    const stopped = { ok: true as const, refreshHistory: false };
+    expect(session.beginStop("other", null)).toBeUndefined();
+    expect(markConsultsStopped).not.toHaveBeenCalled();
+    const settle = session.beginStop("main", "voice-run")!;
+    expect(markConsultsStopped).toHaveBeenCalledExactlyOnceWith("voice-run");
+    const stopped = { ok: true as const, refreshHistory: false, stopped: true };
+    const nothingStopped = { ok: true as const, refreshHistory: true, stopped: false };
     settle("typed-run", stopped);
-    settle("voice-run", { ok: true, refreshHistory: true });
+    expect(unmarkConsults).not.toHaveBeenCalled();
+    settle("voice-run", nothingStopped);
+    expect(unmarkConsults).toHaveBeenCalledOnce();
     settle(null, { ok: false, error: new Error("Stop failed") });
+    expect(unmarkConsults).toHaveBeenCalledTimes(2);
     expect(stopAnswer).not.toHaveBeenCalled();
     settle("voice-run", stopped);
-    settle(null, { ok: true, refreshHistory: true });
+    settle(null, nothingStopped);
     expect(stopAnswer).toHaveBeenCalledTimes(2);
 
     await session.stop();

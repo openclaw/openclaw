@@ -13,10 +13,10 @@ export function describeExecTool(params?: {
     params?.hasProcessTool === false
       ? ["Run shell and wait for completion."]
       : [
-          "Run shell now; background continuation supported.",
-          "Use awaitResults=true for bounded tests or builds when you need the result.",
-          "Completed calls return output. Use process only when exec reports running with a sessionId.",
-          `Long run: a command still running at yieldMs returns a handle. If only waiting remains, follow the running result: end the turn for an exit wake, call sessions_yield if directed, otherwise collect with process poll. ${EXEC_WAIT_RECIPE} Output while still running does not start another turn. Background commands can outlive the turn; use process kill when no longer needed. This is not a saved, restartable automation.`,
+          "Run shell now.",
+          "For bounded tests or builds use awaitResults=true.",
+          "Use process only for running commands with a sessionId.",
+          `At yieldMs, running commands return a handle. If only waiting remains, follow the running result: end the turn for an exit wake, call sessions_yield if directed, otherwise collect with process poll. ${EXEC_WAIT_RECIPE} Output while still running does not start another turn. Background commands can outlive the turn; use process kill when no longer needed. This is not a saved, restartable automation.`,
         ];
   const base = [
     params?.hasCronTool

@@ -1,7 +1,10 @@
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
-import { waitForSubagentHistorySaves } from "../completion/subagent-completion-admission.store.js";
+import {
+  listPendingSubagentHistorySaveRunIds,
+  waitForSubagentHistorySaves,
+} from "../completion/subagent-completion-admission.store.js";
 import {
   captureSubagentControllerInputWithdrawal,
   cancelClaimedSubagentControllerInputs,
@@ -31,6 +34,20 @@ export function listUndeliveredSubagentResults(mark: SubagentStopMark): Subagent
   return [...subagentRuns.values()].filter(
     (entry) => isUndeliveredSubagentResult(entry) && mark.covers(entry),
   );
+}
+
+function listCoveredHistorySaveRunIds(
+  mark: SubagentStopMark,
+  priorRunIds: Iterable<string>,
+): string[] {
+  const runIds = new Set(priorRunIds);
+  for (const runId of listPendingSubagentHistorySaveRunIds()) {
+    const entry = subagentRuns.get(runId);
+    if (entry && mark.covers(entry)) {
+      runIds.add(runId);
+    }
+  }
+  return [...runIds];
 }
 
 export function holdWaitingSubagentResults(params: {
@@ -89,7 +106,10 @@ export function holdWaitingSubagentResults(params: {
         }
       }
       await waitForSubagentHistorySaves(
-        undelivered.map((entry) => entry.runId),
+        listCoveredHistorySaveRunIds(
+          params.mark,
+          undelivered.map((entry) => entry.runId),
+        ),
         onSaveWait,
       );
       const claimed = listWaiting().filter(hasSubagentControllerInput);

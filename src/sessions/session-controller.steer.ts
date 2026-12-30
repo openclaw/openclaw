@@ -1,5 +1,6 @@
 import type { ChatSteerResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { bindWorkerToolPreparation } from "../agents/harness/host-private-capabilities.js";
+import { MessageInjectionWithdrawnError } from "../auto-reply/reply/message-injection-authority.js";
 import {
   admitFollowupRunLifecycle,
   completeFollowupRunLifecycle,
@@ -22,6 +23,7 @@ import type {
 } from "./session-controller.contracts.js";
 import {
   beginSessionControllerSourceInjection,
+  resolveSessionControllerInjectionSignal,
   notifySessionControllerInputSteering,
   retireSessionControllerInput,
 } from "./session-controller.mailbox-source.js";
@@ -122,11 +124,27 @@ async function beginSessionControllerInputSteer(
   if (!(await injection.admit())) {
     return undefined;
   }
+  // Withdrawal can win between admission and this continuation, before any dispatch.
+  if (params.input.injection?.withdrawal.signal.aborted && !params.input.abortSignal.aborted) {
+    injection.finish(false);
+    return undefined;
+  }
   const queueIdentity = params.options.queueIdentity ?? params.input.instance.id;
   let attempt: ReplyMessageInjectionAttempt;
+  // Only our own withdrawal is a decline. Caller and source errors must still propagate.
+  let withdrawal: MessageInjectionWithdrawnError | undefined;
+  const isWithdrawn = (error: unknown) =>
+    withdrawal !== undefined && error === withdrawal && !params.input.abortSignal.aborted;
   try {
     const assertInputCurrent = () => {
       params.input.abortSignal.throwIfAborted();
+      if (params.input.injection?.withdrawal.signal.aborted) {
+        withdrawal ??= new MessageInjectionWithdrawnError(
+          "Steering was withdrawn",
+          "source_cancelled",
+        );
+        throw withdrawal;
+      }
       params.input.sourceAdapter?.authority?.assertCurrent?.();
       params.options.abortSignal?.throwIfAborted();
     };
@@ -163,9 +181,10 @@ async function beginSessionControllerInputSteer(
       get userTurnTranscriptRecorder() {
         return params.options.userTurnTranscriptRecorder;
       },
-      abortSignal: params.options.abortSignal
-        ? AbortSignal.any([params.input.abortSignal, params.options.abortSignal])
-        : params.input.abortSignal,
+      abortSignal: resolveSessionControllerInjectionSignal(
+        params.input,
+        params.options.abortSignal,
+      ),
       toolAuthorityPreparation: {
         ...prepared,
         authorityKind:
@@ -175,8 +194,22 @@ async function beginSessionControllerInputSteer(
     });
   } catch (error) {
     injection.finish(false);
+    if (isWithdrawn(error)) {
+      return undefined;
+    }
     throw error;
   }
+  // A preparation recheck can also report the withdrawal as a failed attempt.
+  const original = attempt;
+  attempt = {
+    ...original,
+    outcome: original.outcome.then(async (result) => {
+      if (result.status === "failed" && isWithdrawn(result.error) && !(await original.acceptance)) {
+        return { status: "rejected", reason: "injection_unavailable" } as const;
+      }
+      return result;
+    }),
+  };
   const acceptance = attempt.acceptance.then((accepted) => {
     injection.accepted(
       accepted,
@@ -250,6 +283,7 @@ function queuedSteerRejectionReason(
     case "source_reply_delivery_mode_mismatch":
     case "reply_expectation_mismatch":
     case "task_suggestion_delivery_mode_mismatch":
+    case "typed_input_mismatch":
       return "incompatible";
     default:
       return "unavailable";

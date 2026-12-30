@@ -2,7 +2,10 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { SUPPORTED_NODE_VERSIONS } from "../../../node-version.mjs";
-import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
+import {
+  anchorShellNodeExtraCaCerts,
+  resolveNodeStartupTlsEnvironment,
+} from "../../bootstrap/node-startup-env.js";
 import { buildGatewayInstallPlan } from "../../commands/daemon-install-helpers.js";
 import {
   resolveGatewayDaemonRuntime,
@@ -20,6 +23,7 @@ import {
   installDurableServiceCli,
   isDisposableEntrypoint,
 } from "../../daemon/durable-service-entrypoint.js";
+import { assertNotMacAppLoginItem } from "../../daemon/launchd-runtime.js";
 import { OPENCLAW_WRAPPER_ENV_KEY, resolveOpenClawWrapperPath } from "../../daemon/program-args.js";
 import { isNodeRuntime } from "../../daemon/runtime-binary.js";
 import {
@@ -92,6 +96,7 @@ import type { DaemonInstallOptions } from "./types.js";
 export function mergeInstallInvocationEnv(params: {
   env: NodeJS.ProcessEnv;
   existingServiceEnv?: Record<string, string>;
+  shellExtraCaCerts?: string;
 }): NodeJS.ProcessEnv {
   const platform = process.platform;
   const normalizeInstallEnvKey = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
@@ -105,8 +110,9 @@ export function mergeInstallInvocationEnv(params: {
     }
     currentEnv[normalizeInstallEnvKey(key)] = rawValue;
   }
+  const shellEnv = anchorShellNodeExtraCaCerts(currentEnv, params.shellExtraCaCerts);
   if (!params.existingServiceEnv || Object.keys(params.existingServiceEnv).length === 0) {
-    return currentEnv;
+    return shellEnv;
   }
   const preservedServiceEnv: NodeJS.ProcessEnv = {};
   for (const [rawKey, rawValue] of Object.entries(
@@ -150,7 +156,7 @@ export function mergeInstallInvocationEnv(params: {
   }
   return {
     ...preservedServiceEnv,
-    ...currentEnv,
+    ...shellEnv,
   };
 }
 
@@ -217,6 +223,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
   let existingServiceCommand: GatewayServiceCommandConfig | null;
   try {
+    await assertNotMacAppLoginItem(process.env);
     existingServiceCommand = await service.readCommand(process.env, {
       requireEffective: true,
       allowMissingDefinition: true,
@@ -256,6 +263,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   const installEnv = mergeInstallInvocationEnv({
     env: process.env,
     existingServiceEnv,
+    shellExtraCaCerts: opts.shellExtraCaCerts,
   });
   const containerBlock = existingManagedCommand
     ? undefined

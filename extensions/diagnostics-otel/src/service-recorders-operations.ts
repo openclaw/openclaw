@@ -70,6 +70,14 @@ export function recordDatabaseRequest(
   const engine = workerDatabase?.engine ?? (postgres ? "postgres" : "sqlite");
   const system = engine === "postgres" ? "postgresql" : "sqlite";
   attrs["db.system.name"] = system;
+  const store = postgres?.statements[0]?.store;
+  if (
+    engine === "postgres" &&
+    store &&
+    postgres?.statements.every((item) => item.store === store)
+  ) {
+    attrs["openclaw.postgresql.store"] = store;
+  }
   if (postgres?.dropped) {
     attrs["openclaw.postgresql.statements_dropped"] = postgres.dropped;
   }
@@ -88,12 +96,17 @@ export function recordDatabaseRequest(
   request.end(endTimeMs);
   if (postgres && parent) {
     for (const statement of postgres.statements) {
-      const summary = `${statement.operation} ${statement.store}`;
+      const summary = statement.collection
+        ? `${statement.operation} ${statement.collection}`
+        : statement.operation;
       const span = runtime.spanWithDuration(
         summary,
         {
           "db.system.name": "postgresql",
+          "openclaw.postgresql.store": statement.store,
+          ...(statement.namespace ? { "db.namespace": statement.namespace } : {}),
           "db.operation.name": statement.operation,
+          ...(statement.collection ? { "db.collection.name": statement.collection } : {}),
           "db.query.summary": summary,
         },
         undefined,

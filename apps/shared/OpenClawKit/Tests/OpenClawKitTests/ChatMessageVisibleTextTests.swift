@@ -214,6 +214,7 @@ struct ChatMessageVisibleTextTests {
 
         #expect(metadata.transcriptMessageID == "msg-1")
         #expect(metadata.isTruncated)
+        #expect(ChatMessageVisibleText.visibleText(in: metadata) == "short")
         #expect(marker.transcriptMessageID == "msg-2")
         #expect(marker.isTruncated)
         #expect(notice.provenance == OpenClawChatInputProvenance(
@@ -232,9 +233,11 @@ struct ChatMessageVisibleTextTests {
     @Test @MainActor func `transcript metadata survives message coding round trip`() throws {
         let original = try JSONDecoder().decode(
             OpenClawChatMessage.self,
-            from: Data(
-                #"{"role":"assistant","content":"short","timestamp":1,"__openclaw":{"id":"msg-round-trip","runId":"run-round-trip","truncated":true}}"#
-                    .utf8))
+            from: Data(#"""
+            {"role":"assistant","content":[{"type":"text","text":"[chat.history omitted: message too large]"}],
+             "timestamp":1,"__openclaw":{"id":"msg-round-trip","runId":"run-round-trip",
+             "truncated":true,"reason":"oversized"}}
+            """#.utf8))
 
         let adopted = OpenClawChatViewModel.adoptingCanonicalMessage(
             original,
@@ -265,6 +268,12 @@ struct ChatMessageVisibleTextTests {
         #expect(decoded.transcriptMessageID == "msg-round-trip")
         #expect(encodedMetadata?["runId"] as? String == "run-round-trip")
         #expect(decoded.isTruncated)
+        #expect(ChatMessageVisibleText.visibleText(in: decoded) == "This message is too large to display here.")
+        let command = OpenClawChatMessage(
+            role: "assistant",
+            content: [toolCallContent(name: "node_exec")],
+            timestamp: 1)
+        #expect(decoded.expandingPreview(with: command) == nil)
         #expect(decodedSystemRow.provenance == systemRow.provenance)
         #expect(decodedSystemRow.historyMarker == systemRow.historyMarker)
     }
