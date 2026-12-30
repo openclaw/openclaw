@@ -2729,7 +2729,7 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         noted: true,
         reply: "Checking.<think>Retry.</think>",
       },
-      { name: "answers after the denial", after: ["Done."], reply: "Done." },
+      { name: "answers after the denial", after: ["Done."], reply: "Done.", noted: true },
       {
         name: "sends a silent reply with a template suffix",
         after: [{ text: "NO_REPLY{% endraw %}", messageId: "after" }],
@@ -2764,25 +2764,39 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         name: "acknowledges a heartbeat",
         after: ["HEARTBEAT_OK"],
         noted: true,
+        reply: "HEARTBEAT_OK",
       },
-      { name: "acknowledges a heartbeat in parts", after: ["HEART", "BEAT_OK"], noted: true },
-      { name: "acknowledges a heartbeat in bold", after: ["**HEARTBEAT_OK**"], noted: true },
+      {
+        name: "acknowledges a heartbeat in parts",
+        after: ["HEART", "BEAT_OK"],
+        noted: true,
+        reply: "HEARTBEAT_OK",
+      },
+      {
+        name: "acknowledges a heartbeat in bold",
+        after: ["**HEARTBEAT_OK**"],
+        noted: true,
+        reply: "**HEARTBEAT_OK**",
+      },
       {
         name: "acknowledges a bold heartbeat in parts",
         after: ["**HEART", "BEAT_OK**"],
         noted: true,
+        reply: "**HEARTBEAT_OK**",
       },
       {
         name: "answers by repeating its opening words",
         before: "All clear. I'll double-check.",
         after: ["All clear."],
         reply: "All clear.",
+        noted: true,
       },
-      { name: "answers and calls a tool", after: ["Done.", ""], reply: "Done." },
+      { name: "answers and calls a tool", after: ["Done.", ""], reply: "Done.", noted: true },
       {
         name: "acknowledges a heartbeat twice",
         after: ["HEARTBEAT_OK\nHEARTBEAT_OK"],
         noted: true,
+        reply: "HEARTBEAT_OK\nHEARTBEAT_OK",
       },
       {
         name: "acknowledges a heartbeat in the same reply",
@@ -2795,11 +2809,13 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         name: "answers, calls a tool and only thinks",
         after: ["Done.", "", "<think>Review.</think>"],
         reply: "Done.",
+        noted: true,
       },
       {
         name: "answers, then thinks between two tools",
         after: ["Done.", "", "<think>Review.</think>", "", "<think>Again.</think>"],
         reply: "Done.",
+        noted: true,
       },
       { name: "replies by message tool", after: [], sent: true },
       { name: "only uses the message tool", before: "", after: [], sent: true, reply: "" },
@@ -2823,6 +2839,20 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         before: "",
         after: ["<final>NO_REPLY</final>"],
         fails: true,
+      },
+      {
+        name: "acknowledges a heartbeat in HTML",
+        after: ["<b>HEARTBEAT_OK</b>"],
+        noted: true,
+        reply: "<b>HEARTBEAT_OK</b>",
+      },
+      {
+        name: "completes a silent line across the denial and then answers",
+        open: "NO_RE",
+        after: [{ text: "PLY\nDone.", messageId: "split" }],
+        noTool: true,
+        noted: true,
+        reply: "Checking.\n\nDone.",
       },
     ])("when the agent $name", async (row) => {
       const before = row.before ?? "Checking.";
@@ -2895,7 +2925,7 @@ describe("runAcpHarnessAttempt native permission requests", () => {
       const reply = row.reply ?? before;
       expect(result.assistantTexts).toEqual(reply ? [reply] : []);
       expect(Boolean(result.permissionDenial)).toBe(row.noted === true);
-      if (row.noted) {
+      if (row.noted && reply === before) {
         expect(
           onAgentEvent.mock.calls.filter(([event]) => event.data?.kind === "preamble"),
         ).toEqual([]);
