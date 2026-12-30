@@ -638,13 +638,14 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   setMediaTimestamp(_ts: number): void {}
 
   handleBargeIn(options?: RealtimeVoiceBargeInOptions): void {
+    if (options?.audioPlaybackActive !== true && options?.force !== true) {
+      return;
+    }
+    this.pendingCalls.closeToRepeats();
     if (!supportsClientContentInterrupt(this.model)) {
       return;
     }
     if (!this.session || !this.connected || !this.sessionConfigured) {
-      return;
-    }
-    if (options?.audioPlaybackActive !== true && options?.force !== true) {
       return;
     }
     try {

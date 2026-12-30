@@ -78,7 +78,10 @@ async function connectBridge(model = "gemini-3.8-live") {
     stillWorking: (callId: string) => void bridge.submitToolResult(callId, STILL_WORKING),
     cancelByHost: (callId: string) =>
       void bridge.submitToolResult(callId, buildRealtimeVoiceAgentCancelProviderResult()),
+    progress: (callId: string, text: string) =>
+      void bridge.submitToolResult(callId, { result: text }, { willContinue: true }),
     sendUserTurn: (text: string) => bridge.sendUserMessage?.(text),
+    bargeIn: () => bridge.handleBargeIn?.({ audioPlaybackActive: true }),
   };
 }
 type Results = Awaited<ReturnType<typeof connectBridge>>;
@@ -184,6 +187,24 @@ describe("Google Live repeated consult call", () => {
       (results: Results): void => {
         results.working("first");
         vi.advanceTimersByTime(10_001);
+      },
+      ASKED,
+    ],
+    [
+      "the same question long after the working result, even if the host sent progress since",
+      (results: Results): void => {
+        results.working("first");
+        vi.advanceTimersByTime(9_000);
+        results.progress("first", "Checking the tracker.");
+        vi.advanceTimersByTime(2_000);
+      },
+      ASKED,
+    ],
+    [
+      "the same question after the host reported a barge-in",
+      (results: Results): void => {
+        results.working("first");
+        results.bargeIn();
       },
       ASKED,
     ],
@@ -325,6 +346,17 @@ describe("Google Live repeated consult call", () => {
     callConsult("first", ASKED);
     results.working("first");
     vi.advanceTimersByTime(11_000);
+    callConsult("second", ASKED);
+    results.working("second");
+    callConsult("third", ASKED);
+
+    expect(results.started()).toEqual(["first", "second", "third"]);
+  });
+
+  it("runs a consult of its own when the answer of an older identical consult failed to send", async () => {
+    const results = await connectRepeated();
+    failNextSend();
+    expect(() => results.final("first")).toThrow("socket closed");
     callConsult("second", ASKED);
     results.working("second");
     callConsult("third", ASKED);
@@ -610,6 +642,7 @@ describe("Google Live consult call repeated after its answer", () => {
       "after the person began to speak",
       () => receive({ voiceActivity: { voiceActivityType: VoiceActivityType.ACTIVITY_START } }),
     ],
+    ["after the host reported a barge-in", (results: Results) => results.bargeIn()],
     ["after a user turn was sent", (results: Results) => results.sendUserTurn("Check again.")],
     [
       "after the provider cancelled the answered call",
