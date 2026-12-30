@@ -395,7 +395,7 @@ function redirectedLoginCommand(words: string[]): string[] | SystemRunBindingFai
     let needsAbsolutePath = false;
     let skip = 0;
     for (; skip < options.length; skip++) {
-      const flag = options[skip];
+      const flag = options[skip] ?? "";
       if (flag === "--unset" || /^-i*u$/u.test(flag)) {
         needsAbsolutePath = true;
         skip++;
