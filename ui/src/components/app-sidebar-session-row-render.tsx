@@ -42,6 +42,7 @@ import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
 import "./tooltip.ts";
 import { SidebarSessionSubtitle } from "./solid/session-presentation.tsx";
+import { SessionSourceIcon } from "./solid/session-source-icon.tsx";
 
 const SidebarSessionRename = lazy(() => import("./sidebar-session-rename.tsx"));
 
@@ -239,8 +240,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           "sidebar-recent-session--child": session().isChild,
           "sidebar-recent-session--nest":
             host().sessionOrganizer.parentDropTarget === session().key,
-          "sidebar-recent-session--single-line":
-            team() || (!subtitle() && !session().channelPresentation),
+          "sidebar-recent-session--single-line": team() || !subtitle(),
           "sidebar-session--archived": session().archived,
           "sidebar-recent-session--active": highlighted(),
           "sidebar-recent-session--selected": host().selectedSessionKeys.has(session().key),
@@ -320,6 +320,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
             <Show when={session().titlePending && !rename()}>
               <span class="sidebar-recent-session__title-skeleton" aria-hidden="true" />
             </Show>
+            <SessionSourceIcon sessionKey={session().key} channel={session().channelPresentation} />
             <Show when={rename()} fallback={marqueeLabel()}>
               {(target) => (
                 <Loading>
@@ -342,18 +343,6 @@ function renderRecentSessionRow(params: RecentSessionParams) {
             </Show>
           </span>
           <span class="sidebar-recent-session__details">
-            <Show when={session().channelPresentation}>
-              {(channel) => (
-                <span class="sidebar-recent-session__channel">
-                  <span class="sr-only">
-                    {t("sessionHovercard.linkedChannel", {
-                      channel: channel().channelLabel,
-                    })}
-                  </span>
-                  <span aria-hidden="true">{channel().channelLabel}</span>
-                </span>
-              )}
-            </Show>
             {team() ? undefined : (
               <SidebarSessionSubtitle
                 subtitle={subtitle()}

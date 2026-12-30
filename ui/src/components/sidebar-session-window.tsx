@@ -36,7 +36,7 @@ export function createSidebarSessionWindow(
   ): { height: number; signature: GeometrySignature } => {
     const preview =
       host().sessionsShowPreview &&
-      Boolean(row.snapshotSubtitle?.subtitle || row.lastMessagePreview || row.channelPresentation);
+      Boolean(row.snapshotSubtitle?.subtitle || row.lastMessagePreview);
     const ownHeight = Math.max(preview ? 44 : 32, rowFloor());
     if (!host().isSessionChildrenExpanded(row)) {
       return { height: ownHeight, signature: [preview] };

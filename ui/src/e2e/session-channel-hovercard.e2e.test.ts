@@ -6,6 +6,7 @@ import {
   createChatFlowE2eSuite,
   installMockGateway,
 } from "./chat-flow.test-support.ts";
+import { seedChatSettings } from "./chat-layout-fixtures.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 const now = Date.now();
@@ -15,7 +16,7 @@ type Session = ReturnType<typeof sessionRow>;
 const rowFor = (page: Page, key: string) =>
   page.locator(`.sidebar-recent-session[data-session-key="${key}"]`);
 const channelVisible = (row: ReturnType<typeof rowFor>, name: string) =>
-  row.locator(".sidebar-recent-session__channel").getByText(name, { exact: true }).isVisible();
+  row.getByRole("img", { name: `Linked to ${name}`, exact: true }).isVisible();
 const pageOptions = {
   colorScheme: "dark" as const,
   hasTouch: false,
@@ -36,8 +37,15 @@ async function withSessions(
     page: Page;
     gateway: Awaited<ReturnType<typeof installMockGateway>>;
   }) => Promise<void>,
+  showPreview?: boolean,
 ) {
   await suite.withPage(pageOptions, async ({ page }) => {
+    if (showPreview !== undefined) {
+      await seedChatSettings(page, suite.server.baseUrl, { navWidth: 300 });
+      await page.addInitScript((enabled) => {
+        localStorage.setItem("openclaw:sidebar:sessions:show-preview", String(enabled));
+      }, showPreview);
+    }
     await page.addInitScript(() => {
       localStorage.setItem("openclaw:sidebar:sessions:collapsed-sections", "[]");
     });
@@ -53,6 +61,53 @@ async function withSessions(
 }
 
 suite.define(() => {
+  it.each([false, true])(
+    "keeps source icons, titles and hover actions separate at 300px (previews: %s)",
+    async (preview) => {
+      const web = sessionRow("agent:main:dashboard:desk", "Planning desk", now);
+      const linked = sessionRow(
+        "agent:main:telegram:direct:123",
+        "Workshop plans and conference schedule for next week",
+        now - 1,
+        {
+          channel: "telegram",
+          icon: "🔥",
+          lastMessagePreview: "The schedule is ready.",
+        },
+      );
+      await withSessions(
+        [web, linked],
+        async ({ page, gateway }) => {
+          await gateway.waitForRequest("sessions.list");
+          const row = rowFor(page, linked.key);
+          await row.hover();
+          const source = row.getByRole("img", { name: "Linked to Telegram" });
+          await source.waitFor({ state: "visible" });
+          const name = ".sidebar-recent-session__name";
+          const title = await row.locator(name).evaluate((el) => {
+            const { left, right } = el.getBoundingClientRect();
+            return { left, right };
+          });
+          const actions = row.locator(".session-row-actions");
+          expect(await actions.isVisible()).toBe(true);
+          expect(await row.getByText("The schedule is ready.").isVisible()).toBe(preview);
+          expect(await source.evaluate((el) => el.getBoundingClientRect().right)).toBeLessThan(
+            title.left,
+          );
+          expect(title.left).toBe(
+            await rowFor(page, web.key)
+              .locator(name)
+              .evaluate((el) => el.getBoundingClientRect().left),
+          );
+          expect(title.right).toBeLessThanOrEqual(
+            await actions.evaluate((el) => el.getBoundingClientRect().left),
+          );
+        },
+        preview,
+      );
+    },
+  );
+
   it("distinguishes same-title channel sessions and keeps session contributors separate from chat identity", async () => {
     const groupKey = "agent:main:whatsapp:group:120363000001@g.us";
     const group = sessionRow(groupKey, "Weekend plans", now - 1, {
@@ -156,7 +211,8 @@ suite.define(() => {
     await withSessions([main, dashboard], async ({ page }) => {
       const row = rowFor(page, dashboard.key);
       await row.waitFor({ state: "visible" });
-      expect(await row.locator(".sidebar-recent-session__channel").count()).toBe(0);
+      expect(await row.getByRole("img", { name: "Web", exact: true }).isVisible()).toBe(true);
+      expect(await channelVisible(row, "WhatsApp")).toBe(false);
       await row.hover();
       const card = page.locator(".session-progress-hovercard");
       await card.waitFor({ state: "visible" });

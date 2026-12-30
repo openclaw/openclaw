@@ -7,11 +7,16 @@ import "../test-helpers/load-styles.ts";
 
 setupSidebarTest();
 
-it("preserves measured two-line row heights when layout invalidation does not resize rows", async () => {
+it("keeps linked rows compact until previews appear and preserves measured two-line heights on layout invalidation", async () => {
   const keys = Array.from({ length: 8 }, (_, i) => `agent:main:telegram:group:sample:topic:${i}`);
   const sessions = createSessionsHarness("main", keys);
   sessions.sessions.state.result!.sessions.forEach((row, i) => {
-    Object.assign(row, { label: `Channel conversation ${i}`, channel: "telegram", kind: "group" });
+    Object.assign(row, {
+      label: `Channel conversation ${i}`,
+      channel: "telegram",
+      kind: "group",
+      lastMessagePreview: `Message ${i}`,
+    });
   });
   const { sidebar } = await mountSidebar(
     createGateway(createTestGatewayClient(async () => ({}))),
@@ -37,8 +42,17 @@ it("preserves measured two-line row heights when layout invalidation does not re
     }
   };
   await waitForSolid(() => {
-    expect(sidebar.querySelectorAll(".sidebar-recent-session__channel").length).toBeGreaterThan(1);
+    expect(
+      sidebar.querySelectorAll('.session-source-icon[aria-label="Linked to Telegram"]'),
+    ).toHaveLength(keys.length);
     separated();
+    expect(rows().every((row) => row.getBoundingClientRect().height === 32)).toBe(true);
+  });
+  sidebar.sessionsShowPreview = true;
+  await waitForSolid(() => {
+    expect(sidebar.querySelectorAll(".sidebar-recent-session__subtitle")).toHaveLength(keys.length);
+    separated();
+    expect(rows().every((row) => row.getBoundingClientRect().height === 44)).toBe(true);
   });
   await new Promise<void>((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
