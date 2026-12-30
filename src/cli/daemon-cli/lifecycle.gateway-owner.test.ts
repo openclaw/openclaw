@@ -256,6 +256,7 @@ it.each(["running", "stopped"] as const)(
   "waits for a starting service without an owner before restarting it (%s)",
   async (status) => {
     service.readRuntime.mockResolvedValue({ status, pid: owner.pid });
+    service.restart.mockResolvedValue({ outcome: "scheduled" });
     mocks.readOwner.mockReturnValue(undefined);
     mocks.waitForGatewayHealthyListener.mockClear();
 
