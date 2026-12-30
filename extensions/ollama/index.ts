@@ -897,6 +897,7 @@ export default definePluginEntry({
               opts: {
                 customBaseUrl: ctx.opts.customBaseUrl as string | undefined,
                 customModelId: ctx.opts.customModelId as string | undefined,
+                ...(ctx.opts.reset === true ? { reset: true } : {}),
               },
               runtime: ctx.runtime,
             });

@@ -63,6 +63,7 @@ const OLLAMA_HOSTED_BASE_URL_MESSAGE =
 type OllamaSetupOptions = {
   customBaseUrl?: string;
   customModelId?: string;
+  reset?: boolean;
 };
 
 type OllamaInteractiveMode = "cloud-local" | "local-only";
@@ -575,27 +576,16 @@ export async function validateOllamaNonInteractive(
         firstModel && resolveOllamaFallbackRejection(ctx.config, baseUrl, firstModel),
       );
     }
-    const { model } = await prepareOllamaNonInteractiveConfig(
+    await prepareOllamaNonInteractiveConfig(
       {
         nextConfig: ctx.config,
         baseConfig: ctx.baseConfig,
-        opts: { customBaseUrl: configuredBaseUrl },
+        opts: { customBaseUrl: configuredBaseUrl, reset: true },
         runtime: ctx.runtime,
         agentDir: ctx.agentDir,
       },
       { listedModels: discovery.models, models, discoveredModelsByName },
     );
-    const rejection = resolveOllamaFallbackRejection(ctx.config, baseUrl, model, true);
-    if (rejection) {
-      throw new Error(
-        [
-          `${rejection}.`,
-          "Choose another installed chat model with --custom-model-id before resetting.",
-          "Learn more: https://docs.openclaw.ai/providers/ollama/setup",
-        ].join("\n"),
-      );
-    }
-    ctx.opts.customModelId = `ollama/${model.name}`;
   }
   return true;
 }
@@ -642,6 +632,7 @@ async function prepareOllamaNonInteractiveConfig(
     ).models;
 
   const explicitModel = normalizeOllamaModelName(params.opts.customModelId);
+  const preparingReset = params.opts.reset === true && !explicitModel;
   const { models, requestedCloudAuth: cloudAuth } = resetDiscovery
     ? { models: resetDiscovery.models, requestedCloudAuth: undefined }
     : await resolveNonInteractiveOllamaModels(baseUrl, explicitModel, listedModels);
@@ -687,11 +678,11 @@ async function prepareOllamaNonInteractiveConfig(
     return model;
   };
 
+  const fallbackConfig =
+    params.nextConfig.agents?.ownership === "explicit" && params.baseConfig
+      ? { ...params.nextConfig, agents: params.baseConfig.agents }
+      : params.nextConfig;
   const selectFallback = async () => {
-    const fallbackConfig =
-      params.nextConfig.agents?.ownership === "explicit" && params.baseConfig
-        ? { ...params.nextConfig, agents: params.baseConfig.agents }
-        : params.nextConfig;
     const fallbackModels = explicitModel
       ? await filterSignedOutOllamaCloudModels(baseUrl, models)
       : models;
@@ -707,7 +698,7 @@ async function prepareOllamaNonInteractiveConfig(
         fallbackConfig,
         baseUrl,
         await inspectAvailableModel(availableName),
-        Boolean(resetDiscovery),
+        preparingReset,
       );
       if (rejection) {
         fallbackRejection ??= rejection;
@@ -719,7 +710,7 @@ async function prepareOllamaNonInteractiveConfig(
     return { fallbackModelId, fallbackRejection };
   };
   const resetFallback =
-    resetDiscovery && !availableDefaultModelId ? await selectFallback() : undefined;
+    preparingReset && !availableDefaultModelId ? await selectFallback() : undefined;
   let pulledRequestedModel = false;
   let defaultModelId =
     availableDefaultModelId ?? resetFallback?.fallbackModelId ?? requestedDefaultModelId;
@@ -767,6 +758,18 @@ async function prepareOllamaNonInteractiveConfig(
 
   const model = await inspectAvailableModel(defaultModelId);
   requireOllamaChatModel(model);
+  if (preparingReset) {
+    const rejection = resolveOllamaFallbackRejection(fallbackConfig, baseUrl, model, true);
+    if (rejection) {
+      throw new Error(
+        [
+          `${rejection}.`,
+          "Choose another installed chat model with --custom-model-id before resetting.",
+          "Learn more: https://docs.openclaw.ai/providers/ollama/setup",
+        ].join("\n"),
+      );
+    }
+  }
 
   const config = applyOllamaNonInteractiveConfig(
     params.nextConfig,

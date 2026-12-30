@@ -1207,7 +1207,7 @@ describe("Ollama non-interactive onboarding", () => {
       error: /could not check gemma4/,
     },
   ])(
-    "validates and carries the automatic reset model with $name",
+    "validates and saves the automatic reset model with $name",
     async ({
       installed = "plain-chat",
       context,
@@ -1253,7 +1253,7 @@ describe("Ollama non-interactive onboarding", () => {
         return response;
       });
       const originalConfig = structuredClone(nextConfig);
-      const opts: { customModelId?: string } = {};
+      const opts = { reset: true };
       const result = validateOllamaNonInteractive({
         authChoice: "ollama",
         config: nextConfig,
@@ -1264,10 +1264,10 @@ describe("Ollama non-interactive onboarding", () => {
       });
       if (error) {
         await expect(result).rejects.toThrow(error);
-        expect(opts).toEqual({});
+        expect(opts).toEqual({ reset: true });
       } else {
         await expect(result).resolves.toBe(true);
-        expect(opts.customModelId).toBe(`ollama/${selected}`);
+        expect(opts).toEqual({ reset: true });
         const config = await configure(opts);
         expect(config.agents?.defaults?.model).toEqual({ primary: `ollama/${saved}` });
         expect(

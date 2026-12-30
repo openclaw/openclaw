@@ -207,7 +207,7 @@ export async function ensureWorkspaceAndSessions(
   return { bootstrapPending: ws.bootstrapPending === true };
 }
 
-async function assertFullResetPreservesOnboardingLock(workspaceDir: string): Promise<void> {
+export async function assertFullResetPreservesOnboardingLock(workspaceDir: string): Promise<void> {
   const [workspacePath, migrationDir] = await Promise.all([
     canonicalPathFromExistingAncestor(path.resolve(workspaceDir)),
     canonicalPathFromExistingAncestor(path.join(resolveStateDir(), "migration")),

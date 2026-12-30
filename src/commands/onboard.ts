@@ -27,10 +27,14 @@ import { resolveLegacyOnboardAuthChoice } from "./auth-choice-legacy.js";
 import { formatAuthChoiceChoicesForCli } from "./auth-choice-options.js";
 import { GENERIC_PROVIDER_AUTH_CHOICES } from "./auth-choice-options.static.js";
 import { resolveOnboardingSetupTarget } from "./onboard-agent-target.js";
-import { DEFAULT_WORKSPACE, handleReset } from "./onboard-helpers.js";
+import {
+  assertFullResetPreservesOnboardingLock,
+  DEFAULT_WORKSPACE,
+  handleReset,
+} from "./onboard-helpers.js";
 import { hasInteractiveOnboardingTty } from "./onboard-interactive-runner.js";
 import { inferAuthChoiceFromFlags } from "./onboard-non-interactive/local/auth-choice-inference.js";
-import { applyNonInteractiveGatewayConfig } from "./onboard-non-interactive/local/gateway-config.js";
+import { resolveNonInteractiveGatewayOptions } from "./onboard-non-interactive/local/gateway-config.js";
 import {
   rejectOnboardingOption as rejectOption,
   validateOnboardingChoiceOptions,
@@ -162,9 +166,11 @@ async function validateResetAuthChoice(params: {
   resetScope: ResetScope;
 }): Promise<boolean> {
   const reject = (message: string) => rejectOption(params.opts, params.runtime, message);
+  if (params.opts.mode === "remote") {
+    return true;
+  }
   const inferredAuthChoice =
     params.opts.authChoice !== undefined ||
-    params.opts.mode === "remote" ||
     (!params.opts.nonInteractive && !wantsClassicInteractiveSetup(params.opts))
       ? undefined
       : inferAuthChoiceFromFlags(params.opts, {
@@ -672,15 +678,18 @@ export async function setupWizardCommand(
           : DEFAULT_WORKSPACE,
       );
 
+      if (resetScope === "full") {
+        await assertFullResetPreservesOnboardingLock(workspaceDir);
+      }
       if (
         normalizedOpts.nonInteractive &&
         (normalizedOpts.mode ?? "local") !== "remote" &&
-        !(await applyNonInteractiveGatewayConfig({
+        !resolveNonInteractiveGatewayOptions({
           nextConfig: setupBaseConfig,
           opts: normalizedOpts,
           runtime,
           defaultPort: resolveGatewayPort(setupBaseConfig),
-        }))
+        })
       ) {
         return;
       }

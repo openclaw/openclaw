@@ -5,6 +5,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as providerAuthChoices from "../plugins/provider-auth-choices.js";
 import type { ProviderAuthMethod, ProviderPlugin } from "../plugins/types.js";
+import { withTempDir } from "../test-utils/temp-dir.js";
 import { resolveUserPath } from "../utils.js";
 import * as nonInteractiveApiKeys from "./onboard-non-interactive/api-keys.js";
 import {
@@ -83,7 +84,8 @@ vi.mock("./onboard-interactive-runner.js", () => ({
   hasInteractiveOnboardingTty: mocks.hasInteractiveOnboardingTty,
 }));
 
-vi.mock("../config/config.js", () => ({
+vi.mock("../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/config.js")>()),
   readConfigFileSnapshot: mocks.readConfigFileSnapshot,
   resolveGatewayPort: () => 18_789,
 }));
@@ -682,7 +684,7 @@ describe("setupWizardCommand", () => {
           if (failedPreparation) {
             throw preparationError;
           }
-          ctx.opts.customModelId = "ollama/ollama/plain-chat:latest";
+          expect(ctx.opts.reset).toBe(true);
           return true;
         },
       );
@@ -740,9 +742,118 @@ describe("setupWizardCommand", () => {
       expect(validateNonInteractive).toHaveBeenCalledBefore(mocks.handleReset);
       expect(mocks.handleReset).toHaveBeenCalledBefore(mocks.runNonInteractiveSetup);
       expect(mocks.runNonInteractiveSetup).toHaveBeenCalledWith(
-        expect.objectContaining({ customModelId: "ollama/ollama/plain-chat:latest" }),
+        expect.objectContaining({ reset: true, authChoice: "ollama" }),
         runtime,
       );
+    },
+  );
+
+  it("keeps a referenced Gateway token unchanged when provider preparation rejects reset", async () => {
+    const { randomUUID } = await import("node:crypto");
+    const fs = await import("node:fs/promises");
+    const { readSecretStoreValue, writeSecretStoreEntry } =
+      await import("../secrets/store/secret-store.js");
+    const { closeOpenClawStateDatabaseAsync } = await import("../state/openclaw-state-db-cache.js");
+    await withTempDir("onboard-token-preservation-", async (stateDir) => {
+      await closeOpenClawStateDatabaseAsync();
+      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+      vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "");
+      const configPath = path.join(stateDir, "openclaw.json");
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+      const token = randomUUID();
+      const entry = { scope: { kind: "team" as const }, name: "OPENCLAW_GATEWAY_TOKEN" };
+      const ref = { source: "store" as const, provider: "default", id: entry.name };
+      const config: OpenClawConfig = { gateway: { auth: { mode: "token", token: ref } } };
+      const original = JSON.stringify(config);
+      const rejection = new Error("provider preparation rejected");
+      mocks.resolvePluginProviders.mockReturnValueOnce([
+        {
+          id: "ollama",
+          label: "Ollama",
+          auth: [
+            {
+              id: "local",
+              label: "Local",
+              kind: "custom",
+              run: vi.fn(async () => ({ profiles: [] })),
+              runNonInteractive: vi.fn(async () => ({})),
+              validateNonInteractive: vi.fn(async () => {
+                throw rejection;
+              }),
+            },
+          ],
+        },
+      ]);
+      mocks.readConfigFileSnapshot.mockResolvedValue({ exists: true, valid: true, config });
+      try {
+        await fs.writeFile(configPath, original);
+        await writeSecretStoreEntry({ ...entry, value: token, kind: "secret", updatedBy: "test" });
+        await expect(
+          setupWizardCommand(
+            {
+              reset: true,
+              resetScope: "config",
+              nonInteractive: true,
+              acceptRisk: true,
+              authChoice: "ollama",
+              secretInputMode: "ref",
+              gatewayToken: randomUUID(),
+            },
+            makeRuntime(),
+          ),
+        ).rejects.toBe(rejection);
+        const stored = await readSecretStoreValue(entry);
+        expect(stored.ok && stored.value === token).toBe(true);
+        expect(await fs.readFile(configPath, "utf8")).toBe(original);
+        expect(config.gateway?.auth?.token).toEqual(ref);
+        expect(mocks.handleReset).not.toHaveBeenCalled();
+        expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
+      } finally {
+        await closeOpenClawStateDatabaseAsync();
+      }
+    });
+  });
+
+  it.each(["remote", "full-overlap"] as const)(
+    "does not prepare a provider for %s reset",
+    async (scenario) => {
+      await withTempDir("onboard-reset-eligibility-", async (stateDir) => {
+        vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+        const workspace = path.join(stateDir, "migration");
+        mocks.readConfigFileSnapshot.mockResolvedValue({
+          exists: true,
+          valid: true,
+          config: { agents: { defaults: { workspace } } },
+        });
+        const setup = setupWizardCommand(
+          {
+            reset: true,
+            nonInteractive: true,
+            acceptRisk: true,
+            authChoice: "ollama",
+            ...(scenario === "remote"
+              ? {
+                  mode: "remote" as const,
+                  remoteUrl: "ws://127.0.0.1:18789",
+                  resetScope: "config" as const,
+                }
+              : { resetScope: "full" as const }),
+          },
+          makeRuntime(),
+        );
+        if (scenario === "remote") {
+          await setup;
+          expect(mocks.handleReset).toHaveBeenCalledOnce();
+          expect(mocks.runNonInteractiveSetup).toHaveBeenCalledOnce();
+        } else {
+          await expect(setup).rejects.toThrow(
+            "Full reset workspace overlaps the active onboarding lock directory",
+          );
+          expect(mocks.handleReset).not.toHaveBeenCalled();
+          expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
+        }
+        expect(mocks.resolvePluginProviders).not.toHaveBeenCalled();
+      });
     },
   );
 

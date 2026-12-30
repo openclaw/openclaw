@@ -578,6 +578,45 @@ describe("ollama plugin", () => {
     },
   );
 
+  it("keeps signed-out Cloud rows filtered after automatic reset preparation", async () => {
+    const actual =
+      await vi.importActual<typeof import("./src/setup.runtime.js")>("./src/setup.runtime.js");
+    nonInteractiveMock.mockImplementation(actual.configureOllamaNonInteractive);
+    mockInstalledModels({ "gpt-oss:120b-cloud": true, "llama3.2:3b": true });
+    const requests: string[] = [];
+    guardedFetchMock.mockImplementation(async ({ url }: { url: string }) => {
+      const pathname = new URL(url).pathname;
+      requests.push(pathname);
+      if (pathname === "/api/me") {
+        return {
+          response: Response.json({ signin_url: "https://ollama.com/signin" }, { status: 401 }),
+          release: vi.fn(async () => {}),
+        };
+      }
+      if (pathname === "/api/show") {
+        return {
+          response: Response.json({
+            capabilities: ["completion", "tools"],
+            model_info: { "llama.context_length": 32_768 },
+          }),
+          release: vi.fn(async () => {}),
+        };
+      }
+      throw new Error("Unexpected Ollama request: " + pathname);
+    });
+    const ctx = resetContext({ reset: true, customBaseUrl: localBaseUrl });
+    const auth = registerProvider().auth[0];
+    await expect(auth.validateNonInteractive(ctx)).resolves.toBe(true);
+    expect(ctx.opts.customModelId).toBeUndefined();
+    const result: OpenClawConfig = await auth.runNonInteractive({
+      ...ctx,
+      toApiKeyCredential: () => null,
+    });
+    expect(result.agents?.defaults?.model).toEqual({ primary: "ollama/llama3.2:3b" });
+    expect(result.models?.providers?.ollama?.models.map(({ id }) => id)).toEqual(["llama3.2:3b"]);
+    expect(requests).not.toContain("/api/pull");
+  });
+
   it("keeps the agent tool but does not advertise node inference when disabled locally", () => {
     const registerNodeHostCommand = vi.fn();
     const registerTool = vi.fn();

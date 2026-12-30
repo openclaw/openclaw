@@ -3394,7 +3394,6 @@
 ["src/commands/onboard-skills.test.ts","../skills/discovery/status.js","916d2720f3304de6c6dc946a9fb008f428407797b2b2a540605da00a067ecd08",1]
 ["src/commands/onboard-skills.test.ts","../skills/lifecycle/install.js","6ded22581db9404c1927dba9c42ffcbb8c3863412a66158d1df2c1ef0cb44c51",1]
 ["src/commands/onboard-skills.test.ts","./onboard-helpers.js","8851213288ef617e7bb975d813f213bf54686fe8fff047c9135599fcbc338a7c",1]
-["src/commands/onboard.test.ts","../config/config.js","db8ec9ec39b449d8bcdcf791f91b867b7557961a3320aecd27a2de64bbb8bf58",1]
 ["src/commands/onboard.test.ts","../plugins/provider-auth-choice.runtime.js","dd009d5e135e10f53deb58e601abf690998e7a2a8a0473606a75b94b93014b7d",1]
 ["src/commands/onboard.test.ts","../wizard/setup.migration-snapshot.js","6a7f3d1f2523674cab28722939c7ffe0d7a504c07e67e391e0425ee34dc0696a",1]
 ["src/commands/onboard.test.ts","./onboard-interactive-runner.js","37e459104339b1d415f95f7e96a664dc0aac8e7a673d71b2cf948cc5e02d52df",1]
