@@ -73,6 +73,7 @@ it
     const unconsumedAnnounce = preparingAnnounce || queuedPrivateAnnounce;
     const privateContinuation = kind.includes("private-");
     const spawnedRequester = kind === "spawned-private-announcing";
+    const verifyRecoveryCount = checkSettleRecovery || spawnedRequester;
     const busyRequester = kind === "busy-requester";
     const retryingRequester = kind === "retrying-requester";
     let rootKey = "agent:main:dashboard:restart-hub";
@@ -386,6 +387,7 @@ it
         NODE_ENV: undefined,
         OPENCLAW_NO_RESPAWN: "1",
         OPENCLAW_GATEWAY_RESTART_TRACE: "1",
+        OPENCLAW_GATEWAY_STARTUP_TRACE: undefined,
       },
     });
     if (holdCompletionPreparation) {
@@ -928,7 +930,7 @@ it
           },
           { timeout: 30_000 },
         );
-        if (checkSettleRecovery || spawnedRequester) {
+        if (verifyRecoveryCount) {
           expect(rootRecoveryRequests).toBe(revoked ? 0 : 1);
         }
         if (refusesInterruptedAnnounce && !revoked) {
@@ -950,8 +952,40 @@ it
         await instance.stopGateway();
         await client.stopAndWait();
         client = undefined;
+        if (verifyRecoveryCount) {
+          instance.env.OPENCLAW_GATEWAY_STARTUP_TRACE = "1";
+        }
         await instance.startGateway();
         client = await connect(revoked ? observer : requester);
+        if (verifyRecoveryCount) {
+          phase = "second startup finishes restart recovery admission";
+          // Startup methods unlock before admission. Only the final boot has tracing
+          // enabled, so an earlier reply or sentinel cannot satisfy this wait.
+          const recovery = await vi.waitFor(
+            () => {
+              const logs = instance.logs();
+              const start = logs.lastIndexOf("startup trace: post-attach.subagent-registry ");
+              expect(start).toBeGreaterThanOrEqual(0);
+              const boot = logs.slice(start);
+              expect(boot).toContain("startup trace: post-attach.update-sentinel ");
+              return boot;
+            },
+            { timeout: 30_000 },
+          );
+          expect(recovery).toContain("startup trace: post-attach.restart-discovery ");
+          const outcomes = [
+            ...recovery.matchAll(/startup restart resume outcome: (\{[^\n]*\})/gu),
+          ].map((match) => JSON.parse(match[1]!));
+          expect(outcomes).not.toContainEqual(
+            expect.objectContaining({ sessionKey: rootKey, outcome: "resumed" }),
+          );
+          expect(outcomes).not.toContainEqual(
+            expect.objectContaining({
+              sessionKey: rootKey,
+              reason: expect.stringMatching(/^(waiting-for-access|resume-incomplete)$/u),
+            }),
+          );
+        }
         const after = await client.request<{ messages: unknown[] }>("chat.history", {
           sessionKey: rootKey,
         });
@@ -979,7 +1013,7 @@ it
           expect(rootReceivedRecovery).toBe(false);
         }
         expect(readCapturedInputs()).toHaveLength(1);
-        if (checkSettleRecovery || spawnedRequester) {
+        if (verifyRecoveryCount) {
           expect(rootRecoveryRequests).toBe(revoked ? 0 : 1);
         }
         if (kind === "captured" || kind === "stale-settle-requester") {
@@ -995,5 +1029,15 @@ it
       reservation.releaseListener,
       reservation.claim.release,
     );
+    if (verifyRecoveryCount) {
+      // The trace and warnings can use separate streams. Check for failed scans
+      // across all boots after cleanup has drained both streams.
+      const logs = instance.logs();
+      expect(logs).not.toContain("Restart resume discovery failed");
+      expect(logs).not.toContain(
+        "Agent main restart recovery could not read its sessions after retries",
+      );
+      expect(logs).not.toContain("Skipped queued input recovery for agent main");
+    }
   },
 );
