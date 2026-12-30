@@ -112,20 +112,7 @@ export function createCodexAuthProfileSelection({
     if (attached) {
       return { authProfileId: attached, keepAuthProfile: true };
     }
-    try {
-      return {
-        authProfileId: await resolveCodexBoundAuthProfileId(params),
-        keepAuthProfile: false,
-      };
-    } catch (error) {
-      if (!isQuotaReserveError(error)) {
-        throw error;
-      }
-      return {
-        authProfileId: await resolveCodexAppServerAuthProfileIdForAgent(params),
-        keepAuthProfile: true,
-      };
-    }
+    return {authProfileId:await resolveCodexAppServerAuthProfileIdForAgent(params),keepAuthProfile:true};
   }
 
   async function withCodexAppServerAuthProfileIdAtEffect<T>(

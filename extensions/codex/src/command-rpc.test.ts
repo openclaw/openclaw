@@ -266,7 +266,7 @@ describe("Codex command RPC helpers", () => {
       },
       order: { openai: [reserved, "openai:next"] },
     });
-    await writeSession({ authProfileOverride: reserved, authProfileOverrideSource: "auto" });
+    await writeSession({ authProfileOverride: "openai:next", authProfileOverrideSource: "auto" });
     const onResponse = vi.fn();
 
     await resume({ authProfileId: reserved, onResponse });

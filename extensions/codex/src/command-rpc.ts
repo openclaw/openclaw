@@ -168,9 +168,9 @@ export async function prepareCodexControlSessionAuth(
     if (!model) {
       throw new Error("This session has no model. Choose a model before using Codex commands.");
     }
-    const attachedProfileId = entry?.authProfileOverride ?? options.authProfileId;
+    const attachedProfileId = options.authProfileId ?? entry?.authProfileOverride;
     const { authProfileId, keepAuthProfile } =
-      entry?.authProfileOverride && entry.authProfileOverrideSource !== "auto"
+      !options.authProfileId && entry?.authProfileOverride && entry.authProfileOverrideSource !== "auto"
         ? { authProfileId: attachedProfileId, keepAuthProfile: false }
         : await resolveCodexControlAuthProfile({
             authProfileId: attachedProfileId,
