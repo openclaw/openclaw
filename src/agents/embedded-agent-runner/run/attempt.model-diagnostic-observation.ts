@@ -872,7 +872,9 @@ export function createModelObserver(params: {
           ? {
               generationDurationMs: Math.max(
                 0,
-                (state.lastStreamActivityAtMs ?? startedAt) - startedAt - first,
+                (request.completionEndAt ?? state.lastStreamActivityAtMs ?? startedAt) -
+                  startedAt -
+                  first,
               ),
             }
           : {}),

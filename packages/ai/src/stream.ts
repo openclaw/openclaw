@@ -12,6 +12,7 @@ import type {
 import {
   bindAssistantMessageEventStream,
   getEventStreamCompletion,
+  getStreamEndTime,
 } from "@openclaw/llm-core/event-stream";
 import { createApiRegistry, type ApiRegistry } from "./api-registry.js";
 import {
@@ -209,13 +210,26 @@ function createRuntime(registry: ApiRegistry, transportHost?: Partial<AiTranspor
     options?: SimpleStreamOptions,
   ): Promise<AssistantMessage> {
     const response = streamSimple(model, context, options);
-    const observe = providerRequestObservation.get(options)?.onCompletionChunk;
-    if (observe && getEventStreamCompletion(response)) {
-      for await (const chunk of response) {
-        observe(chunk);
-      }
+    const observation = providerRequestObservation.get(options);
+    const completion = observation?.onCompletionChunk && getEventStreamCompletion(response);
+    if (!completion) {
+      return response.result();
     }
-    return response.result();
+    let ended = false;
+    void completion.then(
+      () => {
+        ended = true;
+      },
+      () => undefined,
+    );
+    const result = await response.result();
+    if (ended && observation?.onCompletionChunk) {
+      for await (const chunk of response) {
+        observation.onCompletionChunk(chunk);
+      }
+      observation.completionEndAt = getStreamEndTime(response);
+    }
+    return result;
   }
 
   function cleanupSessionResources(sessionId?: string): void {

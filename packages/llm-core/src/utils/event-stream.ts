@@ -30,7 +30,7 @@ const streamStateKey = Symbol.for("openclaw.llmCore.streamTiming");
 function createStreamState(readTimingContext?: StreamTimingContext) {
   return {
     eventStreamCompletions: new WeakMap<object, Promise<unknown>>(),
-    streamInterest: new WeakMap<object, { enabled?: boolean }>(),
+    streamInterest: new WeakMap<object, { enabled?: boolean; endedAt?: number }>(),
     assistantEventTimes: new WeakMap<object, StoredTiming | undefined>(),
     readTimingContext,
     arrivalOrder: 0,
@@ -56,6 +56,10 @@ function streamTimingState(stream: object) {
 
 export function setStreamTimingInterest(stream: object, enabled: boolean) {
   streamTimingState(stream).enabled ||= enabled;
+}
+
+export function getStreamEndTime(stream: object) {
+  return streamInterest.get(stream)?.endedAt;
 }
 
 export function getStreamTimingInterest(stream: object) {
@@ -1261,6 +1265,9 @@ export class AssistantMessageEventStream
   }
 
   override end(result?: AssistantMessage): void {
+    if (!this.done && result && getStreamTimingInterest(this) === true) {
+      streamTimingState(this).endedAt = Date.now();
+    }
     this.clearThinkingAppends(result);
     super.end(result);
   }
