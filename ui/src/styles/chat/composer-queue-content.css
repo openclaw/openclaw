@@ -163,10 +163,6 @@
   }
 }
 
-.chat-queue__item--steered {
-  --chat-queue-row-surface: var(--chat-queue-surface);
-}
-
 .chat-queue__item--editing {
   --chat-queue-row-surface: color-mix(in srgb, var(--text-strong) 4%, var(--chat-queue-surface));
 }
