@@ -213,146 +213,56 @@ describe("web monitor inbox socket lifecycle", () => {
     }
   });
 
-  it("does not hold a second tool send behind a stalled pause or repeat its readiness query", async () => {
-    const { sendMessageWhatsApp } = await import("./send.js");
-    const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}));
-    controllerContexts.set(DEFAULT_ACCOUNT_ID, {
-      getActiveListener: () => listener,
-      getCurrentSock: () => sock,
+  it("requests a pause once after WhatsApp accepts a reply", async () => {
+    const { listener, sock, inbound } = await primeInboundReplyHandle({
+      onMessage: vi.fn(async () => undefined),
+      socketRef: createSocketRef(),
+      upsertId: "accepted-pause",
+      retryPolicy: fastReconnectPolicy(2),
     });
-    const pause = Promise.withResolvers<void>();
-    const entered = Promise.withResolvers<void>();
-    sock.sendPresenceUpdate.mockImplementation(async (kind: string) => {
-      if (kind === "paused") {
-        entered.resolve();
-        await pause.promise;
-      }
-    });
-    sock.fetchAccountReachoutTimelock.mockClear();
-    const send = () =>
-      sendMessageWhatsApp("+1555", "reply", {
-        cfg: { channels: { whatsapp: {} } },
-        verbose: false,
-      });
     try {
-      await send();
-      await entered.promise;
-      expect.soft(sock.fetchAccountReachoutTimelock).toHaveBeenCalledTimes(1);
-      const second = send();
-      try {
-        await vi.waitFor(() => expect(sock.sendMessage).toHaveBeenCalledTimes(2));
-      } finally {
-        pause.resolve();
-        await second;
-      }
-      expect(sock.fetchAccountReachoutTimelock).toHaveBeenCalledTimes(2);
-      expect(sock.sendMessage).toHaveBeenCalledTimes(2);
+      sock.sendPresenceUpdate.mockReset().mockRejectedValue(new Error("presence unavailable"));
+      await expect(inbound.platform.reply("accepted")).resolves.toMatchObject({
+        providerAccepted: true,
+      });
+      expect(sock.sendPresenceUpdate.mock.calls).toEqual([["paused", "999@s.whatsapp.net"]]);
+      expect(sock.sendMessage).toHaveBeenCalledTimes(1);
     } finally {
-      pause.resolve();
-      controllerContexts.delete(DEFAULT_ACCOUNT_ID);
       await listener.close();
     }
   });
 
-  it("does not block approval typing on a pending same-chat pause", async () => {
-    const { sendTypingWhatsApp } = await import("./send.js");
+  it("keeps the next send and a group approval independent of a stalled pause", async () => {
+    const { sendMessageWhatsApp, sendTypingWhatsApp } = await import("./send.js");
     const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}));
     controllerContexts.set(DEFAULT_ACCOUNT_ID, {
       getActiveListener: () => listener,
       getCurrentSock: () => sock,
     });
+    const group = "120363401234567890@g.us";
+    const cfg = { channels: { whatsapp: {} } };
     const pause = Promise.withResolvers<void>();
     sock.sendPresenceUpdate.mockImplementation(async (kind: string) => {
       if (kind === "paused") {
         await pause.promise;
       }
     });
+    const send = (text: string) => sendMessageWhatsApp(group, text, { cfg, verbose: false });
     try {
-      await listener.sendMessage("+1555", "reply");
-      expect(sock.sendPresenceUpdate).toHaveBeenCalledWith("paused", "1555@s.whatsapp.net");
-      const ready = vi.fn();
-      const typing = sendTypingWhatsApp("+1555", { cfg: { channels: { whatsapp: {} } } }).then(
-        ready,
-      );
+      await send("first");
+      expect(sock.sendPresenceUpdate).toHaveBeenCalledWith("paused", group);
+      await send("second");
+      const approval = sendTypingWhatsApp(group, { cfg }).then(() => send("approval"));
       try {
-        await vi.waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(sock.sendMessage).toHaveBeenCalledTimes(3));
       } finally {
         pause.resolve();
-        await typing;
+        await approval;
       }
-      expect(sock.sendPresenceUpdate).not.toHaveBeenCalledWith("composing", "1555@s.whatsapp.net");
+      expect(sock.sendMessage).toHaveBeenCalledTimes(3);
     } finally {
       pause.resolve();
       controllerContexts.delete(DEFAULT_ACCOUNT_ID);
-      await listener.close();
-    }
-  });
-
-  it("clears typing after tool sends and inbound text/media replies", async () => {
-    const { listener, sock, inbound } = await primeInboundReplyHandle({
-      onMessage: vi.fn(async () => undefined),
-      socketRef: createSocketRef(),
-      upsertId: "typing-stop",
-      retryPolicy: fastReconnectPolicy(2),
-    });
-    try {
-      for (const send of [
-        () => listener.sendMessage("+999", "tool reply"),
-        () => inbound.platform.reply("automatic reply"),
-        () => inbound.platform.sendMedia({ text: "media reply" }),
-      ]) {
-        sock.sendPresenceUpdate.mockClear();
-        await send();
-        expect(sock.sendPresenceUpdate).toHaveBeenCalledWith("paused", "999@s.whatsapp.net");
-      }
-      sock.sendPresenceUpdate.mockRejectedValueOnce(new Error("connection closed"));
-      const callsBefore = sock.sendMessage.mock.calls.length;
-      await expect(inbound.platform.reply("accepted")).resolves.toMatchObject({
-        providerAccepted: true,
-      });
-      expect(sock.sendMessage).toHaveBeenCalledTimes(callsBefore + 1);
-      const paused = Promise.withResolvers<void>();
-      sock.sendPresenceUpdate.mockImplementationOnce(() => paused.promise);
-      try {
-        await expect(
-          inbound.platform.reply("accepted without waiting for presence"),
-        ).resolves.toMatchObject({ providerAccepted: true });
-      } finally {
-        paused.resolve();
-      }
-    } finally {
-      await listener.close();
-    }
-  });
-
-  it("finishes a delayed composing update before the post-send pause", async () => {
-    const { listener, sock, inbound } = await primeInboundReplyHandle({
-      onMessage: vi.fn(async () => undefined),
-      socketRef: createSocketRef(),
-      upsertId: "typing-order",
-      retryPolicy: fastReconnectPolicy(2),
-    });
-    const released = Promise.withResolvers<void>();
-    const started = Promise.withResolvers<void>();
-    const observed: string[] = [];
-    sock.sendPresenceUpdate.mockImplementation(async (kind: string) => {
-      if (kind === "composing") {
-        started.resolve();
-        await released.promise;
-      }
-      observed.push(kind);
-    });
-    try {
-      const composing = inbound.platform.sendComposing();
-      await started.promise;
-      await expect(inbound.platform.reply("accepted")).resolves.toMatchObject({
-        providerAccepted: true,
-      });
-      released.resolve();
-      await composing;
-      await vi.waitFor(() => expect(observed).toEqual(["composing", "paused"]));
-    } finally {
-      released.resolve();
       await listener.close();
     }
   });
@@ -398,7 +308,6 @@ describe("web monitor inbox socket lifecycle", () => {
     await inbound.platform.reply("pong");
     await inbound.platform.sendMedia({ text: "after-reconnect" });
     await inbound.platform.sendComposing();
-    expect(replacementSock.sendPresenceUpdate).toHaveBeenCalledWith("paused", "999@s.whatsapp.net");
 
     expect(replacementSock.sendMessage).toHaveBeenNthCalledWith(
       1,

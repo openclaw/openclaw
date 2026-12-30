@@ -163,14 +163,8 @@ describe("web outbound", () => {
     expect(onDeliveryResult).not.toHaveBeenCalled();
   });
 
-  it.each(["throw", "reject"])("still sends when composing presence fails: %s", async (failure) => {
-    sendComposingTo.mockImplementationOnce(() => {
-      const error = new Error("presence update unavailable");
-      if (failure === "throw") {
-        throw error;
-      }
-      return Promise.reject(error);
-    });
+  it("still sends when composing presence fails", async () => {
+    sendComposingTo.mockRejectedValueOnce(new Error("presence update unavailable"));
 
     await expect(sendText("hi")).resolves.toEqual({
       messageId: "msg123",

@@ -7,7 +7,6 @@ import type {
   WASocket,
 } from "baileys";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
-import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import { isWhatsAppNewsletterJid } from "../normalize-target.js";
 import {
   DEFAULT_RECONNECT_POLICY,
@@ -266,7 +265,6 @@ export function createWhatsAppSocketSender(
     }
   };
 
-  const presence = new Map<string, Promise<void>>();
   const socketOperations: WhatsAppSocketOperationAdapter = {
     sendMessage: sendTrackedMessage,
     sendPresenceUpdate: async (presenceLocal, jid) => {
@@ -274,29 +272,7 @@ export function createWhatsAppSocketSender(
       if (!currentSock) {
         throw new Error(RECONNECT_IN_PROGRESS_ERROR);
       }
-      if (
-        jid &&
-        presenceLocal === "composing" &&
-        presence.has(jid) &&
-        verifiedSendReady?.jid === jid &&
-        verifiedSendReady.sock === currentSock
-      ) {
-        return undefined;
-      }
-
-      const task = async () => {
-        if (
-          jid &&
-          presenceLocal === "composing" &&
-          !(verifiedSendReady?.jid === jid && verifiedSendReady.sock === currentSock)
-        ) {
-          await assertCanSendToJid(jid, currentSock);
-        }
-        return currentSocketOperations(currentSock).sendPresenceUpdate(presenceLocal, jid);
-      };
-      return jid && (presenceLocal === "composing" || presenceLocal === "paused")
-        ? enqueueKeyedTask({ tails: presence, key: jid, task })
-        : task();
+      return await currentSocketOperations(currentSock).sendPresenceUpdate(presenceLocal, jid);
     },
   };
 

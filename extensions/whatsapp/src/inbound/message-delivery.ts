@@ -102,6 +102,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     resolveInboundJid,
     resolveReactionTargetJids,
     rememberBaileysMessage,
+    assertCanSendToJid,
     sendTrackedMessage,
     socketOperations,
   } = socketSession;
@@ -317,6 +318,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         return;
       }
       try {
+        await assertCanSendToJid(chatJid, currentSock);
         await socketOperations.sendPresenceUpdate("composing", chatJid);
       } catch (err) {
         logWhatsAppVerbose(options.verbose, `Presence update failed: ${String(err)}`);
