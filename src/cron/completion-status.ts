@@ -1,35 +1,54 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core";
-import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
+import { markdownToIRWithMeta } from "../../packages/markdown-core/src/ir.js";
 import { stripHeartbeatToken } from "../auto-reply/heartbeat.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
 import { isSilentReplyText } from "../auto-reply/tokens.js";
 
 function extractVisibleMarkdownText(text: string): string {
-  const ir = markdownToIR(text, {
+  const { ir, tables } = markdownToIRWithMeta(text, {
     autolink: false,
     blockquotePrefix: "",
+    enableTaskLists: true,
     headingStyle: "none",
     horizontalRuleText: "",
     linkify: false,
-    tableMode: "bullets",
+    tableMode: "block",
   });
-  const markerRanges = (ir.listItems ?? [])
-    .flatMap((item) => [item.listMarker, item.taskMarker])
-    .filter((range): range is { start: number; end: number } =>
-      Boolean(range && range.end > range.start),
-    )
-    .toSorted((a, b) => a.start - b.start);
-  if (markerRanges.length === 0) {
+  const edits: Array<{ start: number; end: number; replacement: string }> = [
+    ...(ir.listItems ?? [])
+      .flatMap((item) => [item.listMarker, item.taskMarker])
+      .filter((range): range is { start: number; end: number } =>
+        Boolean(range && range.end > range.start),
+      )
+      .map((range) => ({ start: range.start, end: range.end, replacement: "" })),
+    ...tables.flatMap((table) => {
+      const cells = [...table.headers, ...table.rows.flat()]
+        .map((cell) => cell.trim())
+        .filter(Boolean);
+      if (cells.length === 0) {
+        return [];
+      }
+      return [
+        {
+          start: table.placeholderOffset,
+          end: table.placeholderOffset,
+          replacement: `${cells.join("\n")}\n`,
+        },
+      ];
+    }),
+  ].toSorted((a, b) => a.start - b.start || a.end - b.end);
+  if (edits.length === 0) {
     return ir.text.trim();
   }
   let output = "";
   let cursor = 0;
-  for (const range of markerRanges) {
-    if (range.start > cursor) {
-      output += ir.text.slice(cursor, range.start);
+  for (const edit of edits) {
+    if (edit.start > cursor) {
+      output += ir.text.slice(cursor, edit.start);
     }
-    if (range.end > cursor) {
-      cursor = range.end;
+    output += edit.replacement;
+    if (edit.end > cursor) {
+      cursor = edit.end;
     }
   }
   return (output + ir.text.slice(cursor)).trim();

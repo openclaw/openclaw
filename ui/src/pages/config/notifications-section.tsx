@@ -514,23 +514,24 @@ function WebPushSection(props: {
 export function NotificationsSection(props: NotificationsSectionProps) {
   const context = useOptionalApplication();
   const gateway = context ? projectOwner(context.gateway, (owner) => owner.snapshot) : null;
+  const isUnsettledWebPush = (push: NotificationsSectionProps["webPush"]) =>
+    Boolean(
+      !props.nativeNotifications &&
+      push &&
+      push.supported &&
+      push.subscription === "unknown" &&
+      !push.preferences &&
+      !push.error,
+    );
   const awaitingInitialBootstrap = createMemo(() => {
     const push = props.webPush;
-    if (
-      props.nativeNotifications ||
-      !push ||
-      !push.supported ||
-      push.subscription !== "unknown" ||
-      push.preferences ||
-      push.error ||
-      push.read
-    ) {
+    if (!isUnsettledWebPush(push) || push?.read) {
       return false;
     }
     const snapshot = gateway?.read();
     return (
-      snapshot?.phase === "connecting" ||
-      snapshot?.phase === "starting" ||
+      (!snapshot?.offlineStable &&
+        (snapshot?.phase === "connecting" || snapshot?.phase === "starting")) ||
       (snapshot?.phase === "connected" && snapshot.client !== null)
     );
   });
@@ -546,18 +547,28 @@ export function NotificationsSection(props: NotificationsSectionProps) {
         return false;
       }
       if (push.read) {
-        return push.read.then(
-          () => {
+        const activeRead = push.read;
+        const settleIfCurrent = () => {
+          const current = props.webPush;
+          if (
+            props.nativeNotifications ||
+            !current ||
+            !current.supported ||
+            !isUnsettledWebPush(current) ||
+            current.read === activeRead
+          ) {
             webPushSettledOnce = true;
             return false;
-          },
-          () => {
-            webPushSettledOnce = true;
-            return false;
-          },
-        );
+          }
+          return PENDING_INITIAL_WEB_PUSH_READ;
+        };
+        return activeRead.then(settleIfCurrent, settleIfCurrent);
       }
-      if (awaitingInitialBootstrap()) {
+      if (!isUnsettledWebPush(push)) {
+        webPushSettledOnce = true;
+        return false;
+      }
+      if (gateway) {
         return PENDING_INITIAL_WEB_PUSH_READ;
       }
       webPushSettledOnce = true;

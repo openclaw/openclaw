@@ -55,6 +55,19 @@ describe("normalizeCronCompletionText", () => {
     { label: "ordered list-nested fenced report", input: "1. ```\n   Backup complete\n   ```" },
     { label: "four-backtick fenced report", input: "````md\n```nested```\n````" },
     { label: "single-line triple-backtick report", input: "```Backup complete```" },
+    { label: "header-only markdown table", input: "| Backup complete |\n| --- |" },
+    { label: "formatted header-only markdown table", input: "| **Backup complete** |\n| --- |" },
+    {
+      label: "header and body markdown table",
+      input: "| Service | Status |\n| --- | --- |\n| API | OK |",
+    },
+    { label: "blockquoted header-only markdown table", input: "> | Backup complete |\n> | --- |" },
+    { label: "list-nested header-only markdown table", input: "- | Backup complete |\n  | --- |" },
+    { label: "task-list report", input: "- [x] Backup complete" },
+    {
+      label: "heartbeat prefix before header-only table",
+      input: "HEARTBEAT_OK\n\n| Backup complete |\n| --- |",
+    },
     {
       label: "heartbeat prefix before fenced report",
       input: "HEARTBEAT_OK\n\n```\nBackup complete\n```",
@@ -83,6 +96,13 @@ describe("normalizeCronCompletionText", () => {
     { label: "empty list-nested code fence", input: "- ```json\n  ```" },
     { label: "empty ordered list-nested code fence", input: "1. ```json\n   ```" },
     { label: "empty blockquoted list-nested code fence", input: "> - ```json\n>   ```" },
+    { label: "empty header-only markdown table", input: "|   |\n| --- |" },
+    { label: "empty multi-row markdown table", input: "| | |\n| --- | --- |\n| | |" },
+    { label: "empty list-nested markdown table", input: "- |   |\n  | --- |" },
+    { label: "heartbeat-only markdown table", input: "| HEARTBEAT_OK |\n| --- |" },
+    { label: "silent-reply markdown table", input: "| NO_REPLY |\n| --- |" },
+    { label: "empty task list item", input: "- [ ]" },
+    { label: "task-list heartbeat token", input: "- [ ] HEARTBEAT_OK" },
   ])("suppresses silent or empty text for $label", ({ input }) => {
     expect(normalizeCronCompletionText(input)).toBeUndefined();
   });

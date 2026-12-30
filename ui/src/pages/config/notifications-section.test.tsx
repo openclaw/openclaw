@@ -1007,3 +1007,136 @@ it("keeps the same Chat apps owner mounted and preserves an in-flight save when 
     expect(host.querySelector('[role="alert"]')).not.toBeNull();
   });
 });
+
+it("keeps the first-load gate armed when Settings opens offline until reconnection settles the first Web Push read", async () => {
+  let chatPrefsDelivered = false;
+  const request = vi.fn(async (method: string) => {
+    if (method === "channels.status") {
+      return {
+        ts: 1,
+        channelOrder: ["telegram"],
+        channelLabels: { telegram: "Telegram" },
+        channels: {},
+        channelAccounts: { telegram: [{ accountId: "default", allowFrom: [] }] },
+        channelDefaultAccountId: { telegram: "default" },
+      };
+    }
+    if (method === "users.channelIdentity") {
+      return {
+        status: "ready",
+        accounts: [{ accountId: "default", available: true, senderIds: ["42"] }],
+      };
+    }
+    if (method === "users.prefs.get") {
+      chatPrefsDelivered = true;
+      return {
+        status: "ok",
+        entries: {
+          "notifications.channels.v1": {
+            accounts: { '["telegram","default","42"]': { enabled: true } },
+          },
+        },
+      };
+    }
+    return {};
+  });
+  const client = createTestGatewayClient(request);
+  const source = createApplicationGateway({
+    client: null,
+    phase: "offline",
+    offlineStable: true,
+    hello: null,
+    canvasPluginSurfaceUrl: null,
+    assistantAgentId: "main",
+    sessionKey: "main",
+    lastError: "Gateway offline",
+    lastErrorCode: "offline",
+  });
+  const { wrapper: Provider } = createSolidApplicationContextProvider({
+    gateway: source.gateway,
+  } as unknown as ApplicationContext);
+  const [connected, setConnected] = createSignal(false);
+  const [current, setCurrent] = createSignal<WebPushSnapshot>({
+    supported: true,
+    canManage: false,
+    canReadPreferences: false,
+    permission: "granted",
+    subscription: "unknown",
+    loading: false,
+  });
+  const retired = new Promise<void>(() => {});
+  const view = mountSolid(() => (
+    <Provider>
+      <NotificationsSection
+        connected={connected()}
+        presentationRetired={() => retired}
+        webPush={current()}
+      />
+    </Provider>
+  ));
+
+  expect(view.container.querySelector('[id="notifications.pushSubscription"]')).not.toBeNull();
+  expect(view.container.textContent).not.toContain("Chat apps");
+
+  source.publish({
+    ...source.gateway.snapshot,
+    phase: "connecting",
+    offlineStable: true,
+  });
+  flush();
+  expect(view.container.querySelector('[id="notifications.pushSubscription"]')).not.toBeNull();
+  expect(view.container.querySelector(".settings-loading-skeleton")).toBeNull();
+  expect(view.container.textContent).not.toContain("Chat apps");
+
+  const retiredRead = createDeferred();
+  source.publish({
+    ...source.gateway.snapshot,
+    phase: "connected",
+    client,
+    selfUser: { id: "profile-owner" },
+    hello: {
+      server: { connId: "conn-1" },
+      auth: { role: "operator", scopes: ["operator.admin"] },
+    },
+  } as unknown as typeof source.gateway.snapshot);
+  setConnected(true);
+  setCurrent({
+    supported: true,
+    canManage: true,
+    canReadPreferences: true,
+    permission: "granted",
+    subscription: "unknown",
+    loading: false,
+    read: retiredRead.promise,
+  });
+  flush();
+
+  await waitForSolid(() => {
+    expect(chatPrefsDelivered).toBe(true);
+  });
+  expect(view.container.textContent).not.toContain("Chat apps");
+
+  const activeRead = createDeferred();
+  setCurrent({
+    supported: true,
+    canManage: true,
+    canReadPreferences: true,
+    permission: "granted",
+    subscription: "unknown",
+    loading: false,
+    read: activeRead.promise,
+  });
+  retiredRead.resolve();
+  flush();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(view.container.textContent).not.toContain("Chat apps");
+
+  setCurrent({ ...webPush(), read: activeRead.promise });
+  activeRead.resolve();
+  await waitForSolid(() => {
+    expect(view.container.querySelector(".settings-loading-skeleton")).toBeNull();
+    expect(view.container.querySelector(".settings-stack")).not.toBeNull();
+    expect(view.container.textContent).toContain("Telegram · 42");
+  });
+});
