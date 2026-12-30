@@ -79,6 +79,9 @@ import { GatewayConnectionWork } from "./server-connection-work.js";
 
 const MAX_MCP_BODY_BYTES = 1_048_576;
 const MCP_HTTP_KEEPALIVE_MS = 15_000;
+// Antigravity's ACP-supplied MCP connection defaults to a 180s tool deadline.
+// Leave time to load the tool and serialize the collector result.
+const ANTIGRAVITY_MCP_COLLECTOR_BUDGET_MS = 150_000;
 
 function keepMcpResponseAlive(res: ServerResponse, contentType: string, frame: string): () => void {
   const timer = setInterval(() => {
@@ -206,6 +209,10 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
       return;
     }
 
+    const collectorWaitDeadlineMs =
+      auth.boundClientGrant?.context.modelProvider === "acp-antigravity"
+        ? performance.now() + ANTIGRAVITY_MCP_COLLECTOR_BUDGET_MS
+        : undefined;
     const cliCaptureKey = resolveMcpCliCaptureKey(req, auth);
     const cliRequestCaptureHandle = markMcpLoopbackRequestStarted(cliCaptureKey);
     const requestAbort = createHttpRequestAbortSignal(req, res);
@@ -617,6 +624,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                 });
               const callerIdentity = createCallerIdentity(scopedTools.agentId, "execution");
               if (callerIdentity) {
+                callerIdentity.collectorWaitDeadlineMs = collectorWaitDeadlineMs;
                 callerIdentity.assertToolAllowed = (toolName: string) => {
                   if (!servedToolNames.has(normalizeConcreteToolName(toolName))) {
                     throw new Error(

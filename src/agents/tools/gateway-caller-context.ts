@@ -63,6 +63,8 @@ type GatewayToolCallerIdentity = {
   readOnly?: boolean;
   webchatMcpRequester?: WebchatMcpRequester;
   watchdogAttempt?: SessionControllerWatchdogAttempt;
+  /** Monotonic deadline for returning collector results within the caller's transport budget. */
+  collectorWaitDeadlineMs?: number;
   personalToolParticipants?: ReplyTurnParticipants;
   personalToolUser?: string;
   personalToolIdentityScoped?: true;
@@ -503,6 +505,7 @@ export async function withGatewayToolCallerIdentity<T>(
       runtimePolicySessionKey: inheritedValue("runtimePolicySessionKey"),
       userTurnEntryId: inheritedValue("userTurnEntryId"),
       watchdogAttempt: identity.watchdogAttempt ?? inheritedOwner?.watchdogAttempt,
+      collectorWaitDeadlineMs: inheritedValue("collectorWaitDeadlineMs"),
       requesterOrigin: inheritedOwner?.requesterOrigin ?? identity.requesterOrigin,
       sessionEventDelivery:
         inheritedOwner?.sessionEventDelivery === false || identity.sessionEventDelivery === false
