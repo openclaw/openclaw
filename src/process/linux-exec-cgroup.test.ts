@@ -316,6 +316,46 @@ it("keeps a recreated cgroup and retires the other idle leaf in the same watcher
   expect(fixture.files[`${retired}/cgroup.events`]).toBe("populated 0\n");
 });
 
+it.each(["completion", "sweep"])(
+  "keeps a recreated cgroup when an earlier %s was queued before removal",
+  async (source) => {
+    await initializeGatewayExecCgroup("/state");
+    const directory = getAgentExecCgroup("retiring")!;
+    const other = getAgentExecCgroup("other")!;
+    markIdle(directory);
+    markIdle(other);
+    fixture.write.mockClear();
+    vi.spyOn(fs.promises, "rmdir").mockImplementationOnce(async () => {
+      fixture.remove(directory);
+      markIdle(directory);
+      fixture.files[`${directory}/memory.current`] = String(2 * MiB);
+    });
+    const retiring = reclaimAgentExecCgroup(directory);
+    const queued =
+      source === "sweep"
+        ? sweepAgentExecCgroups()
+        : Promise.all([directory, other].map(reclaimAgentExecCgroup));
+    await Promise.all([retiring, queued]);
+
+    expect(fixture.write).not.toHaveBeenCalled();
+    expect(fixture.remove.mock.calls).toEqual([[directory], [other]]);
+    markIdle(directory);
+    await reclaimAgentExecCgroup(directory);
+    expect(fixture.remove.mock.calls).toEqual([[directory], [other], [directory]]);
+  },
+);
+
+it("keeps a queued completion when the previous removal lost a race with a new exec", async () => {
+  await initializeGatewayExecCgroup("/state");
+  const directory = getAgentExecCgroup("busy")!;
+  markIdle(directory);
+  vi.spyOn(fs.promises, "rmdir").mockRejectedValueOnce(
+    Object.assign(new Error("new exec joined"), { code: "EBUSY" }),
+  );
+  await Promise.all([reclaimAgentExecCgroup(directory), reclaimAgentExecCgroup(directory)]);
+  expect(fixture.remove.mock.calls).toEqual([[directory]]);
+});
+
 it("skips a watcher retired while an earlier leaf in its batch is being removed", async () => {
   vi.useFakeTimers();
   await initializeGatewayExecCgroup("/state");

@@ -160,10 +160,33 @@ type CgroupCleanupBatch =
   | { source: "completion" | "sweep"; directories: string[] }
   | { source: "watcher"; watchers: ReadonlyMap<string, fs.FSWatcher> };
 
+const pendingCleanups = new Map<string, Set<CgroupCleanupBatch>>();
+
+function takePendingCleanup(directory: string, batch: CgroupCleanupBatch): boolean {
+  const pending = pendingCleanups.get(directory);
+  if (!pending?.delete(batch)) {
+    return false;
+  }
+  if (pending.size === 0) {
+    pendingCleanups.delete(directory);
+  }
+  return true;
+}
+
 function enqueueCgroupCleanup(batch: CgroupCleanupBatch): Promise<void> {
+  if (batch.source !== "watcher") {
+    for (const directory of batch.directories) {
+      const pending = pendingCleanups.get(directory) ?? new Set<CgroupCleanupBatch>();
+      pending.add(batch);
+      pendingCleanups.set(directory, pending);
+    }
+  }
   execCgroupCleanup = execCgroupCleanup.then(async () => {
     const { source } = batch;
-    const directories = source === "watcher" ? batch.watchers.keys() : batch.directories;
+    const directories =
+      source === "watcher"
+        ? batch.watchers.keys()
+        : batch.directories.filter((directory) => takePendingCleanup(directory, batch));
     const isCurrent = (directory: string) =>
       source !== "watcher" || batch.watchers.get(directory) === sessionWatchers.get(directory);
     let attempted = false;
@@ -247,6 +270,7 @@ function enqueueCgroupCleanup(batch: CgroupCleanupBatch): Promise<void> {
           continue;
         }
         await fs.promises.rmdir(directory);
+        pendingCleanups.delete(directory);
         counts.removed++;
         unwatchSessionCgroup(directory);
       } catch (error) {
