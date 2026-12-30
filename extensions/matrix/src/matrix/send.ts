@@ -1,3 +1,4 @@
+import { MatrixError } from "matrix-js-sdk/lib/matrix.js";
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
@@ -8,6 +9,7 @@ import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtim
 import type { CoreConfig } from "../types.js";
 import {
   createMatrixPlannedEvents,
+  hasMatrixDeliveryPlan,
   loadMatrixDeliveryPlan,
   persistMatrixDeliveryPlan,
   resolveMatrixDurableDeliveryIdentity,
@@ -107,6 +109,23 @@ export async function sendMessageMatrix(
     partIndex: opts.deliveryPartIndex,
     partCount: opts.deliveryPartCount,
   });
+  async function rethrowMatrixRoomPreparationError(error: unknown): Promise<never> {
+    if (
+      !(error instanceof MatrixError) ||
+      error.httpStatus !== 403 ||
+      error.errcode !== "M_FORBIDDEN"
+    ) {
+      throw error;
+    }
+    // A previous attempt may already have reached the homeserver.
+    if (durableIdentity && (await hasMatrixDeliveryPlan(durableIdentity))) {
+      throw error;
+    }
+    throw new PlatformMessageNotDispatchedError(
+      "Matrix homeserver refused the send. Check the bot's room membership and send permissions.",
+      { cause: error, retryable: false },
+    );
+  }
   return await withResolvedMatrixSendClient(
     {
       client: opts.client,
@@ -118,7 +137,9 @@ export async function sendMessageMatrix(
     },
     async (client) => {
       const roomId = await resolveMatrixRoomId(client, to);
-      const wireEventType = await client.prepareRoomForMessageSend(roomId);
+      const wireEventType = await client
+        .prepareRoomForMessageSend(roomId)
+        .catch(rethrowMatrixRoomPreparationError);
       const cfg = requireRuntimeConfig(opts.cfg, "Matrix send") as CoreConfig;
       const threadId = normalizeThreadId(opts.threadId);
       const transactionScopeId = durableIdentity ? await client.getTransactionScopeId() : undefined;
@@ -174,6 +195,7 @@ export async function sendMessageMatrix(
           const uploaded = await uploadMediaWithEncryption(client, roomId, media.buffer, {
             contentType: media.contentType,
             filename: media.fileName,
+            onRoomPreparationError: rethrowMatrixRoomPreparationError,
           });
           const durationMs =
             media.kind === "audio" || media.kind === "video"
@@ -241,7 +263,9 @@ export async function sendMessageMatrix(
       }
 
       if (opts.mediaUrl) {
-        await client.prepareRoomForMessageSend(roomId, plannedEvents[0]?.content);
+        await client
+          .prepareRoomForMessageSend(roomId, plannedEvents[0]?.content)
+          .catch(rethrowMatrixRoomPreparationError);
       }
       const acceptedEvents: MatrixReceiptEvent[] = [];
       const acceptedContents: string[] = [];

@@ -83,6 +83,7 @@ import {
 } from "./delivery-queue-recovery-policy.js";
 import {
   claimDeliveryPlatformSendAttempt,
+  deferDeliveryReconciliation,
   failDelivery,
   failDeliveryAfterPlatformSend,
   failDeliveryBeforePlatformSend,
@@ -635,7 +636,7 @@ async function drainQueuedEntry(
       opts.log.warn(`Delivery entry ${entry.id} ${error}`);
       opts.onFailed?.(entry, error);
       return decision.status === "defer"
-        ? recordRecoveryFailure(owner, error)
+        ? recordRecoveryFailure(owner, error, deferDeliveryReconciliation)
         : settleQueuedFailure({ ...opts, error }, stateContext);
     }
     replay = decision.mode;
