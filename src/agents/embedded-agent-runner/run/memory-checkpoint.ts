@@ -14,8 +14,7 @@ export type MemoryCheckpointContext = {
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   onlyAccount?: ServedAccount;
   reuseChatPrompt?: boolean;
-  fastMode?: ServedRoute["fastMode"];
-  fastModeOverride?: boolean;
+  servedSpeed?: ServedRoute;
   signal?: AbortSignal;
 };
 
@@ -51,12 +50,16 @@ export function buildAttemptMemoryCheckpoint(
   }
   const forwardedAuthProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
   return async (route, reuseChatPrompt) => {
-    const fastMode = route ? route.fastMode : readSpeed?.();
+    const servedSpeed =
+      route ??
+      (readSpeed && {
+        provider: attempt.provider,
+        model: attempt.modelId,
+        fastMode: readSpeed(),
+      });
     return await checkpoint({
       sessionId: attempt.sessionId,
-      ...(route || fastMode !== undefined
-        ? { fastMode, fastModeOverride: fastMode !== undefined }
-        : {}),
+      ...(servedSpeed ? { servedSpeed } : {}),
       ...(reuseChatPrompt ? { reuseChatPrompt } : {}),
       ...(route
         ? {

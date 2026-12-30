@@ -405,15 +405,17 @@ async function readPlan(
   if (model?.provider !== route.provider || model.model !== route.model) {
     return "route changed";
   }
-  const fastMode = resolveFastModeState({
-    cfg,
-    provider: route.provider,
-    model: route.model,
-    agentId: candidate.agentId,
-    sessionEntry: entry,
-    sessionModel: resolveSessionSpeedModelRef(cfg, entry, candidate.agentId),
-  });
-  if (fastMode.requestMode === "auto") {
+  const requestMode = previous
+    ? previous.fastMode
+    : resolveFastModeState({
+        cfg,
+        provider: route.provider,
+        model: route.model,
+        agentId: candidate.agentId,
+        sessionEntry: entry,
+        sessionModel: resolveSessionSpeedModelRef(cfg, entry, candidate.agentId),
+      }).requestMode;
+  if (requestMode === "auto") {
     return "fast mode auto";
   }
   const { resolveModelAsync } = await import("./embedded-agent-runner/model.js");
@@ -456,7 +458,7 @@ async function readPlan(
   const refusal = resolvePromptCachePrewarmRefusal(resolved.model, {
     ...extraParams,
     cacheRetention: retention,
-    fastMode: fastMode.requestMode,
+    fastMode: requestMode,
   });
   if (refusal) {
     return refusal;

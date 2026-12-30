@@ -70,9 +70,9 @@ describe("buildAttemptMemoryCheckpoint", () => {
     await checkpoint?.({ provider: "openai", model: "gpt-5.6", fastMode: "ultrafast" });
     await checkpoint?.({ provider: "openai", model: "gpt-5.6" });
     expect(hook.mock.calls).toMatchObject([
-      [{ model: "gpt-5.6-luna", fastMode: false, fastModeOverride: true }],
-      [{ model: "gpt-5.6", fastMode: "ultrafast", fastModeOverride: true }],
-      [{ model: "gpt-5.6", fastMode: undefined, fastModeOverride: false }],
+      [{ servedSpeed: { provider: "openai", model: "gpt-5.6-luna", fastMode: false } }],
+      [{ servedSpeed: { provider: "openai", model: "gpt-5.6", fastMode: "ultrafast" } }],
+      [{ servedSpeed: { provider: "openai", model: "gpt-5.6" } }],
     ]);
   });
 
