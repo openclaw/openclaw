@@ -20,12 +20,17 @@ export async function deliverPluginCallbackText(params: {
     textMode: params.textMode,
     ...(params.tableMode ? { tableMode: params.tableMode } : {}),
   });
+  const plainText = telegramHtmlToPlainTextFallback(html);
+  if (!plainText.trim()) {
+    await params.sendPlain(plainText);
+    return;
+  }
   await withTelegramPlainFallback({
     kind: "html",
     context: "plugin callback",
-    plainText: telegramHtmlToPlainTextFallback(html),
+    plainText,
     warn: logVerbose,
     sendFormatted: () => params.sendHtml(html),
-    sendPlain: ({ plainText }) => params.sendPlain(plainText),
+    sendPlain: ({ plainText: fallback }) => params.sendPlain(fallback),
   });
 }
