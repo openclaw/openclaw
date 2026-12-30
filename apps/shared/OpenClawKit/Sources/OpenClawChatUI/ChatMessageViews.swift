@@ -706,7 +706,7 @@ struct ChatMessageBubble: View, @MainActor Equatable {
         } else {
             // Replies span the reading column; only the avatar gutter (wide panes) narrows them.
             HStack(alignment: .top, spacing: 8) {
-                if self.showsAssistantAvatar, !self.isRunContent {
+                if self.showsAssistantAvatar, !self.isRunContent, !self.isForwardedRun {
                     ChatAssistantAvatar()
                         .padding(.top, 1)
                 }
@@ -1977,8 +1977,12 @@ struct ChatOutboxStatusLabel: View {
             ("Confirming…", "checkmark.circle", "Sent, waiting for chat history confirmation")
         case let .failed(reason) where reason == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError:
             ("Delivery unknown", "questionmark.circle", "Delivery unconfirmed, touch and hold to retry or delete")
-        case .failed:
-            ("Not sent", "exclamationmark.circle", "Not sent, touch and hold to retry or delete")
+        case let .failed(reason):
+            if let dropped = ChatDroppedInput(error: reason) {
+                (dropped.title, "exclamationmark.circle", dropped.title)
+            } else {
+                ("Not sent", "exclamationmark.circle", "Not sent, touch and hold to retry or delete")
+            }
         }
     }
 }

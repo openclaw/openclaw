@@ -53,14 +53,8 @@ const SENTENCES = {
     "OpenClaw did not start this request. The invitation you joined this session with has ended. Ask the session owner to invite you again.",
   "github-not-linked":
     "OpenClaw did not start this request. Your Gateway profile has no linked GitHub account, so OpenClaw can’t verify that the PR is yours. Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
-  "automation-script-source-required":
-    "OpenClaw did not start this request. This copy needs the permissions of the person who made it. Choose Clone from the menu to run a new copy with your permissions.",
-  "automation-script-sign-in-ended":
-    "OpenClaw did not start this request. The sign-in used to make this copy is no longer valid. Choose Clone from the menu to run a new copy with your permissions.",
   "automation-script-source-unsupported":
     "OpenClaw did not start this request. This script runs outside a chat and cannot use the restricted environment your session requires. Use a conversation automation that supports these restrictions instead.",
-  "automation-gateway-secret-changed":
-    "OpenClaw did not start this request. OpenClaw's sign-in token or password changed, which stops automations approved before then. Its owner needs to sign in with the new one, then turn this automation on again.",
   "automation-channel-settings":
     "OpenClaw did not start this request. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
   "automation-command-admin-only":
@@ -79,8 +73,6 @@ const SENTENCES = {
     "OpenClaw did not start this request. This turn has limited access to automations. If you can normally do this in this chat, ask again when the chat is idle. Otherwise, use the Automations page if you have access.",
   "automation-account-missing":
     "OpenClaw did not start this request. Its pinned inference account no longer exists. Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
-  "automation-channel-and-gateway":
-    'OpenClaw did not start this request. This automation has no recorded creator channel. Chat access alone can\'t renew its original Gateway authorization. To run under the channel account, pause the original on the Automations page. Then recreate it in the original chat with the same tools and toolsAllowMode set to "exact".',
   "automation-owner-unrecorded":
     "OpenClaw did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
   "automation-edit-chat-unrecorded":

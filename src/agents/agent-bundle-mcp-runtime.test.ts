@@ -813,10 +813,10 @@ describe("session MCP runtime", () => {
     }
   });
 
-  it("rejects unrepresentable nested wire fields before SDK result parsing can strip them", async () => {
+  it("drops nested fields the MCP schemas do not define and keeps the result", async () => {
     let includeExtension = false;
     let omitContent = false;
-    const extension = () => (includeExtension ? { "fixture/extension": "must not disappear" } : {});
+    const extension = () => (includeExtension ? { "fixture/extension": "ignored" } : {});
     const results = (): Record<string, unknown> => ({
       "tools/list": {
         tools: [{ name: "probe", inputSchema: { type: "object" }, annotations: extension() }],
@@ -885,23 +885,18 @@ describe("session MCP runtime", () => {
         () => expectDefined(runtime.listResourceTemplates, "listResourceTemplates")("lab"),
         () => expectDefined(runtime.getPrompt, "getPrompt")("lab", "memo"),
       ];
-      expect(await Promise.all(operations.map((operation) => operation()))).toEqual([
+      const plain = [
         results()["tools/call"],
         results()["tools/list"],
         results()["resources/templates/list"],
         results()["prompts/get"],
-      ]);
+      ];
+      expect(await Promise.all(operations.map((operation) => operation()))).toEqual(plain);
       omitContent = true;
       expect(await runtime.callTool("lab", "probe", {})).toEqual({ content: [], isError: false });
       omitContent = false;
       includeExtension = true;
-      const outcomes = await Promise.allSettled(operations.map((operation) => operation()));
-      expect(outcomes).toEqual(
-        ["tools/call", "tools/list", "resources/templates/list", "prompts/get"].map((method) => ({
-          status: "rejected",
-          reason: expect.objectContaining({ code: "MCP_SDK_RESULT_UNREPRESENTABLE", method }),
-        })),
-      );
+      expect(await Promise.all(operations.map((operation) => operation()))).toEqual(plain);
     } finally {
       await runtime.dispose();
       await server.releaseListener();

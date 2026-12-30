@@ -1928,6 +1928,7 @@
     "check:script-erasability": "node --disable-warning=ExperimentalWarning scripts/check-script-erasability.mjs",
     "check:schema-reader-floor": "node --import ./scripts/tsx.mjs scripts/check-schema-reader-floor.mts",
     "check:session-identity-ratchet": "node --import ./scripts/tsx.mjs scripts/check-session-identity-ratchet.mts",
+    "check:source-comments": "node --import ./scripts/tsx.mjs scripts/check-source-comments.mts",
     "check:static-import-sccs": "pnpm check:madge-import-cycles",
     "check:temp-path-guardrails": "node --import ./scripts/tsx.mjs scripts/check-temp-path-guardrails.ts",
     "check:wrapper-shadowing": "node --import ./scripts/tsx.mjs scripts/check-wrapper-shadowing.mts",

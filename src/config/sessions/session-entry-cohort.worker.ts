@@ -1,9 +1,5 @@
 import { hasAgentAuthProfileSourceInDatabase } from "../../agents/auth-profiles/sqlite-json.js";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  sqliteStringSet,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadOperationSync } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
@@ -31,6 +27,7 @@ import type {
 } from "./session-entry-read.types.js";
 import { readSessionTranscriptAnchorFactsInDatabase } from "./session-transcript-anchor-read.kernel.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "./session-transcript-worker.types.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 function readSessionColdTranscripts(
   db: EngineConnection,
@@ -41,7 +38,7 @@ function readSessionColdTranscripts(
   }
   return executeSqliteQuerySync(
     db,
-    getNodeSqliteKysely<DB>(db)
+    getTranscriptKysely<DB>(db)
       .selectFrom("session_transcript_cold_archives")
       .select(sessionColdArchiveMetadataColumns)
       .where("session_id", "in", sqliteStringSet(sessionIds)),

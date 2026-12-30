@@ -3895,6 +3895,52 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
   }, 10_000);
 });
 
+describe("runAcpHarnessAttempt Antigravity individual quota", () => {
+  const warning =
+    "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h5m40s.";
+
+  it.each([
+    { prefix: "", providerNotice: true },
+    { prefix: "Here is the warning you asked me to quote:\n", providerNotice: false },
+  ])(
+    "distinguishes a standalone quota warning from a quoted one ($providerNotice)",
+    async ({ prefix, providerNotice }) => {
+      streamMock.consume.mockImplementation(
+        async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          await params.onPromptStarted?.({ authoritative: true });
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: `${prefix}${warning}\n`,
+          });
+          return { sawOutput: true, terminalStatus: "completed", stopReason: "end_turn" };
+        },
+      );
+      const runtime = makeRuntime();
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      const result = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+      expect(streamMock.consume).toHaveBeenCalledTimes(1);
+      if (providerNotice) {
+        expect(result.terminal).toMatchObject({
+          kind: "failed",
+          source: "prompt",
+          error: {
+            message: "429 Antigravity individual quota reached. Resets in 2h5m40s.",
+            status: 429,
+            code: "RESOURCE_EXHAUSTED",
+            headers: { "retry-after": "7540" },
+          },
+        });
+        expect(result.assistantTexts).toEqual([]);
+        expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+      } else {
+        expect(result.terminal).toEqual({ kind: "ok" });
+        expect(result.assistantTexts[0]).toContain(warning);
+      }
+    },
+  );
+});
+
 describe("runAcpHarnessAttempt Antigravity backend errors", () => {
   async function runBackendErrorTurn(flags: string[]) {
     let outcome:

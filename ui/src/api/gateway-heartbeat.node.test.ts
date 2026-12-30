@@ -541,6 +541,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     ],
     ["sessions.move", { key: "demo", target: { kind: "gateway" } }, undefined],
     ["sessions.reclaim", { key: "demo" }, null],
+    ["environments.adoptSuggestedProfile", { id: "demo" }, null],
     ["sessions.compact", { key: "agent:main:main" }, undefined],
     ["skills.install", { name: "example", installId: "local" }, undefined],
     ["plugins.install", { spec: "example" }, undefined],
