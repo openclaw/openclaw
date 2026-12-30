@@ -180,7 +180,10 @@ describe("createGatewayEventLoopHealthMonitor", () => {
     loggingState.rawConsole = { ...console, warn };
     try {
       const harness = createMonitorHarness({ isIdle: () => true });
-      await harness.samples(500, { degraded: false });
+      await harness.samples(50, { degraded: false, intervalMs: 1_000 });
+      harness.elapseWithoutSampling(9_000);
+      await harness.sample(0);
+      harness.expectHealth({ degraded: false, intervalMs: 9_000, delayMaxMs: 0 });
       harness.elapseWithoutSampling(12_000);
       nativeDelay.max = 20_000_000;
       await harness.samples(1, {
