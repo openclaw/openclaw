@@ -257,14 +257,14 @@ it("prefers an exact account over another channel's default account", async () =
   expect(readPairing("telegram-business", state.env).allowFrom).toEqual({});
 });
 
-it("archives a default-account file that could belong to another channel", async () => {
+it.each<[string, Record<string, string[]>]>([
+  ["configured", { telegram: ["work"], "telegram-business": ["work"] }],
+  ["unconfigured", { "telegram-business": ["work"] }],
+])("archives a default-account file that could belong to a %s channel", async (_, accountIds) => {
   const filename = "telegram-business-default-allowFrom.json";
   const state = await fixture(
     { [filename]: ["paired-user"] },
-    accounts({ telegram: ["work"], "telegram-business": ["work"] }, [
-      "telegram",
-      "telegram-business",
-    ]),
+    accounts(accountIds, Object.keys(accountIds)),
   );
   const result = await runWithLaterRepair(state.migrate);
   expect(result.receipts.map((receipt) => receipt.outcome)).toEqual(["warning", "completed"]);

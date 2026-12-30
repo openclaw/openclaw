@@ -145,7 +145,7 @@ function parseAllowFromFilename(
   const stem = filename.slice(0, -ALLOW_FROM_SUFFIX.length);
   const targets: Array<{ channel: PairingChannel; accountId: string }> = [];
   let hasAccountCollision = false;
-  const removedTargets: Array<{ channel: PairingChannel; accountId: string }> = [];
+  let hasRemovedAccount = false;
   let hasEncodedAccountMatch = false;
   for (const channel of knownChannelIds) {
     if (stem === channel) {
@@ -178,7 +178,7 @@ function parseAllowFromFilename(
     } else if (accountKey === DEFAULT_ACCOUNT_ID && CHANNEL_IDS.includes(channel)) {
       targets.push({ channel: channel as PairingChannel, accountId: DEFAULT_ACCOUNT_ID });
     } else if (accountIds[channel]) {
-      removedTargets.push({ channel: channel as PairingChannel, accountId: accountKey });
+      hasRemovedAccount = true;
     }
   }
   if (hasAccountCollision || targets.length > 1) {
@@ -187,12 +187,18 @@ function parseAllowFromFilename(
   if (targets[0]) {
     return { target: targets[0] };
   }
-  const removed = removedTargets[0];
-  if (!removed || hasEncodedAccountMatch) {
+  if (!hasRemovedAccount || hasEncodedAccountMatch) {
     return { target: null, reason: "unresolved" };
   }
-  return removedTargets.length === 1 && removed.accountId === DEFAULT_ACCOUNT_ID
-    ? { target: { ...removed, inferred: true } }
+  const [channel, otherChannel] = knownChannelIds.filter((id) => stem.startsWith(`${id}-`));
+  return channel && !otherChannel && stem === `${channel}-${DEFAULT_ACCOUNT_ID}`
+    ? {
+        target: {
+          channel: channel as PairingChannel,
+          accountId: DEFAULT_ACCOUNT_ID,
+          inferred: true,
+        },
+      }
     : { target: null, reason: "removed" };
 }
 
