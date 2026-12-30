@@ -603,6 +603,34 @@ describe("GPT-Live browser session lifecycle", () => {
     await expect(reserveOwner("native-owner")).resolves.toHaveProperty("transport", "webrtc");
   });
 
+  it("repeats ChatGPT call instructions once as silent session context", async () => {
+    const socket = new FakeSocket("manual");
+    const { realtime, runAgentConsult } = makeBroker({ socketFactory: () => socket });
+    const reservation = await reserve(realtime, {
+      ...nativeRequest(runAgentConsult, { ownerConnId: "startup-context-owner" }),
+      instructions: "Your name is Orion.",
+    });
+    const { handling } = startOffer(realtime, {
+      token: reservation.clientSecret,
+      body: AUDIO_ONLY_SDP,
+    });
+    await vi.waitFor(() => expect(socket.listenerCount("open")).toBeGreaterThan(0));
+    socket.readyState = 1;
+    socket.emit("open");
+    await handling;
+    emitSideband(socket, { type: "session.started", session: {} });
+    emitSideband(socket, { type: "session.started", session: {} });
+
+    expect(parseSent(socket)).toEqual([
+      {
+        type: "session.context.append",
+        channel: "commentary",
+        content: [{ type: "input_text", text: expect.stringMatching(/^Your name is Orion\./) }],
+      },
+    ]);
+    await realtime.broker.cancelBrowserSession(reservation);
+  });
+
   it("sends the explicit Live 1.1 selector and fences native control callbacks", async () => {
     const socket = new FakeSocket("manual");
     const fetchImpl = vi.fn<typeof fetch>(async () => createCallResponse());

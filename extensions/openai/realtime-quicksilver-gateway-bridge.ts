@@ -47,6 +47,7 @@ import {
   buildOpenAIQuicksilverWebSocketUrl,
   createOpenAIQuicksilverCall,
   createOpenAIQuicksilverRequestIds,
+  resolveOpenAIQuicksilverStartupContext,
   type OpenAIQuicksilverAuth,
   type OpenAIQuicksilverRequestIds,
 } from "./realtime-quicksilver-wire.js";
@@ -293,7 +294,15 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
   ): Promise<void> {
     this.transport = "webrtc";
     this.pendingAudio.append(this.audio.decodeInput(this.pendingRawAudio.take()));
-    this.delegations = this.createDelegationController();
+    const sessionParams = {
+      model: this.config.model,
+      hostControlsInput: Boolean(this.config.handleDelegationInput),
+      instructions: this.config.instructions,
+      voice: this.config.voice,
+    };
+    this.delegations = this.createDelegationController({
+      startupContext: resolveOpenAIQuicksilverStartupContext({ ...sessionParams, auth }),
+    });
     const createPeer =
       this.config.createPeer ??
       (async (callbacks: OpenAIQuicksilverAudioPeerCallbacks, signal: AbortSignal) => {
@@ -338,12 +347,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
           auth,
           requestIds,
           sdp: offerSdp,
-          session: buildOpenAIQuicksilverSession({
-            model: this.config.model,
-            hostControlsInput: Boolean(this.config.handleDelegationInput),
-            instructions: this.config.instructions,
-            voice: this.config.voice,
-          }),
+          session: buildOpenAIQuicksilverSession(sessionParams),
           signal: connectSignal,
           fetchImpl: this.config.fetchImpl,
         },
@@ -451,6 +455,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
 
   private createDelegationController(params?: {
     onSessionStarted?: () => void;
+    startupContext?: string;
   }): OpenAIQuicksilverDelegationController {
     const runAgentConsult = this.config.runAgentConsult;
     if (!runAgentConsult) {
@@ -506,6 +511,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
         },
         runAgentConsult,
         signal: this.abortController.signal,
+        startupContext: params?.startupContext,
       },
       this.runtime.formatErrorMessage,
     );

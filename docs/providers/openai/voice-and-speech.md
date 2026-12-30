@@ -215,6 +215,9 @@ sidebarTitle: "Voice and speech"
     have no working sign-in. `gpt-live-1.1-codex` needs ChatGPT sign-in and does not use a
     key. To sign in, run `openclaw models auth login --provider openai`.
 
+    ChatGPT-subscription calls ignore the instructions sent when the call is created, so
+    OpenClaw repeats them once as silent context when the session starts.
+
     Supported voices are `cove` (default), `arbor`, `breeze`, `ember`, `juniper`,
     `maple`, `sol`, `spruce`, and `vale`.
 

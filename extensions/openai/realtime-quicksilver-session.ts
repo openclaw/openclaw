@@ -35,6 +35,7 @@ import {
   buildOpenAIQuicksilverSession,
   createOpenAIQuicksilverCall,
   createOpenAIQuicksilverRequestIds,
+  resolveOpenAIQuicksilverStartupContext,
   hangupOpenAIRealtimeCall,
   type OpenAIQuicksilverAuth,
   type OpenAIQuicksilverRequestIds,
@@ -553,6 +554,12 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
             : {}),
           runAgentConsult,
           signal: abortController.signal,
+          startupContext: resolveOpenAIQuicksilverStartupContext({
+            auth: offer.auth,
+            model: offer.request.model,
+            hostControlsInput: Boolean(nativeControl?.handleDelegationInput),
+            instructions: offer.request.instructions,
+          }),
         },
         hostContext.formatErrorMessage,
       );
