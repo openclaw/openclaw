@@ -280,8 +280,6 @@ async function flushPendingUsageCostRefresh(
         lost.add(file);
       }
     }
-    // An append may have started in another scope after this reader joined.
-    // Follow only matching writers, before the miss releases the reader's original wait.
     if (lost.size) {
       join(lost, source);
     }
