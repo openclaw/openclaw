@@ -398,18 +398,17 @@ class ChatController internal constructor(
     var list: SessionListSample? = null
   }
 
+  private fun ChatSessionEntry.withGatewayClock(offsetMs: Long?): ChatSessionEntry =
+    if (offsetMs != null && snoozedUntil != null && snoozeClockOffsetMs != offsetMs) {
+      copy(snoozeClockOffsetMs = offsetMs)
+    } else {
+      this
+    }
+
   private class SessionListSample(
     val row: ChatSessionEntry,
     val historyAtRequest: Long,
-    val clockOffsetMs: Long?,
   ) {
-    fun withRosterClock(entry: ChatSessionEntry): ChatSessionEntry =
-      if (clockOffsetMs != null && entry.snoozedUntil != null && entry.snoozeClockOffsetMs != clockOffsetMs) {
-        entry.copy(snoozeClockOffsetMs = clockOffsetMs)
-      } else {
-        entry
-      }
-
     fun acceptsHistory(
       entry: ChatSessionEntry,
       sequence: Long,
@@ -446,10 +445,12 @@ class ChatController internal constructor(
     val settingsSnapshots = mutableMapOf<String, SessionSettingsSnapshot>()
     val historyUpdates = mutableListOf<Pair<Long, ChatSessionEntry>>()
 
-    fun reconcileSelected(sample: SessionListSample): ChatSessionEntry {
+    fun reconcileSelected(sample: SessionListSample): Pair<ChatSessionEntry, ChatSessionEntry> {
       var selected = sample.row
+      var titleSource = sample.row
       for ((sequence, history) in historyUpdates) {
         if (!sample.acceptsHistory(history, sequence)) continue
+        if (history.sessionId != null) titleSource = history
         selected =
           if (sample.replacesSession(selected, history)) {
             history
@@ -463,7 +464,7 @@ class ChatController internal constructor(
             )
           }
       }
-      return sample.withRosterClock(selected)
+      return selected to titleSource
     }
 
     fun observe(snapshot: SessionSettingsSnapshot) {
@@ -5255,8 +5256,8 @@ class ChatController internal constructor(
                     HistoryRunSnapshot(requestSequence, snapshotRunId, history.pendingInputIds)
                 }
                 history.sessionInfo?.takeIf { it.sessionId != null }?.let { info ->
-                  val accepted = if (activeHistoryReads[requestSequence]?.list == null) info else currentSelectedSession()
-                  accepted?.let { rememberSelectedManualTitle(it, sessionKey, requestAgentId) }
+                  val list = activeHistoryReads[requestSequence]?.list
+                  if (list == null || list.acceptsHistory(info, requestSequence)) rememberSelectedManualTitle(info, sessionKey, requestAgentId)
                 }
                 resolvePersistedReplies(history.messages)
                 prunePersistedOptimisticMessages(history.messages)
@@ -5629,10 +5630,11 @@ class ChatController internal constructor(
               val activeSessionKey = _sessionKey.value
               val activeIndex = result.indexOfFirst { it.key == activeSessionKey }
               if (activeIndex >= 0) {
-                val sample = SessionListSample(result[activeIndex], historyAtRequest, parsed.clockOffsetMs)
+                val sample = SessionListSample(result[activeIndex], historyAtRequest)
                 activeHistoryReads.values.forEach { if (it.isCurrent()) it.list = sample }
-                result[activeIndex] = refresh.reconcileSelected(sample)
-                rememberSelectedManualTitle(result[activeIndex], activeSessionKey, requestAgentId)
+                val (selected, titleSource) = refresh.reconcileSelected(sample)
+                result[activeIndex] = selected.withGatewayClock(parsed.clockOffsetMs)
+                rememberSelectedManualTitle(titleSource, activeSessionKey, requestAgentId)
               }
               val page = if (append) mergeSessionRosterPages(_sessions.value, result, rosterNavigationOnlyKey) else result
               // Keep an off-page selection for navigation, not as part of the Gateway-ranked prefix.
@@ -9383,7 +9385,7 @@ class ChatController internal constructor(
     val replace = list != null && current != null && list.replacesSession(current, entry)
     val accepted = if (list == null || current == null || replace) entry else list.fillMissingUsage(current, entry)
     return upsertSessionEntry(
-      list?.withRosterClock(accepted) ?: accepted,
+      accepted.withGatewayClock(gatewayClockSample?.takeIf { it.first == currentCacheScope() }?.second),
       replace = replace,
       preserveExistingContextUsageWithoutTotal = true,
       replaceRunActivity = hasSessionInfo,
