@@ -29,7 +29,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   background?: true;
   maxFiles?: number;
   onMissingTranscripts?: (files: string[]) => void;
-  onUnreadableTranscripts?: (files: string[]) => void;
+  onUnreadableTranscripts?: (files: string[], selectors?: string[]) => void;
   onBusyContinuation?: (sessionFiles: string[] | undefined) => void;
   onRemaining?: (files: UsageCostPendingFile[]) => void;
   forkRecount?: string[];
@@ -83,8 +83,11 @@ export async function refreshCostUsageCacheForAgent(params: {
       if (result.missingTranscripts) {
         params.onMissingTranscripts?.(result.missingTranscripts);
       }
-      if (result.unreadableFiles?.length) {
-        params.onUnreadableTranscripts?.(result.unreadableFiles.map((file) => file.sessionFile));
+      if (result.unreadableFiles?.length || result.unreadableSelectors?.length) {
+        params.onUnreadableTranscripts?.(
+          result.unreadableFiles?.map((file) => file.sessionFile) ?? [],
+          result.unreadableSelectors,
+        );
       }
       for (const { sessionFile, message } of result.unreadableFiles ?? []) {
         if (!reportedUnreadableFiles.has(sessionFile)) {

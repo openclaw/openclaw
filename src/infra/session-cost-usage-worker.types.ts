@@ -163,6 +163,8 @@ export type UsageCostWorkerResult =
       missingTranscripts?: string[];
       disappearedDuringScan?: string[];
       forkRecount?: string[];
+      /** Targeted requests with unreadable history. Only new read failures need backoff. */
+      unreadableSelectors?: string[];
       unreadableFiles?: Array<{ sessionFile: string; message: string }>;
     };
 

@@ -1218,12 +1218,13 @@ async function runQueuedUsageCostRefresh(
               missing.push(...files);
               state.fullRefreshRequested = true;
             },
-            onUnreadableTranscripts: (files) => {
-              rememberUnreadableUsageSources(state, files);
-              // The retry cache can outlive a successful replacement. Report only this batch's
-              // read failures so a later ordinary miss stays provisional.
-              unreadable = new Set(files);
-              missing.push(...files);
+            onUnreadableTranscripts: (files, selectors = files) => {
+              if (files.length) {
+                rememberUnreadableUsageSources(state, files);
+              }
+              // A carried checkpoint still blocks its reader, but only a real read restarts backoff.
+              unreadable = new Set(selectors);
+              missing.push(...selectors);
             },
             onRemaining: (files) => {
               for (const { sessionFile, rollupId } of files) {

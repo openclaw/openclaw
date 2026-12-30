@@ -1349,6 +1349,51 @@ describe("usage archive identity", () => {
     },
   );
 
+  it("reports a damaged archive to the requested alias without extending backoff on reuse", async () => {
+    const { manager, sessionFile: older } = await archiveFixture();
+    const current = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 });
+    await sessionSummary(usageLookup(current));
+    await fs.writeFile(current, "not a zstd frame");
+    const onUnreadableTranscripts = vi.fn();
+    const refresh = () =>
+      refreshCostUsageCacheForAgent({ ...main, sessionFiles: [older], onUnreadableTranscripts });
+    await expect(refresh()).resolves.toBe("refreshed");
+    await expect(refresh()).resolves.toBe("refreshed");
+    expect(onUnreadableTranscripts.mock.calls).toEqual([
+      [[current], [older]],
+      [[], [older]],
+    ]);
+  });
+
+  it("keeps the requested archive alias when a targeted refresh yields", async () => {
+    const rollupBySelector = new Map<string, string>();
+    for (let i = 0; i < 2; i++) {
+      const { manager, sessionFile } = await archiveFixture();
+      const selected = await writeArchive(manager, {
+        reason: "deleted",
+        mtime: archiveTime + 1000,
+      });
+      rollupBySelector.set(
+        sessionFile,
+        expectDefined(await resolveTranscript(selected), "selected archive").filePath,
+      );
+    }
+    const pending: Array<{ sessionFile: string; rollupId: string }> = [];
+    await expect(
+      refreshCostUsageCacheForAgent({
+        ...main,
+        sessionFiles: [...rollupBySelector.keys()],
+        maxFiles: 1,
+        onRemaining: (files) => {
+          pending.push(...files);
+        },
+      }),
+    ).resolves.toBe("refreshed");
+    expect(pending).toHaveLength(1);
+    const item = pending[0]!;
+    expect(rollupBySelector.get(item.sessionFile)).toBe(item.rollupId);
+  });
+
   const count = USAGE_COST_REFRESH_BATCH_SIZE + 12;
   const writeBatchArchive = (index: number) =>
     writeArchive(transcript(17), { mtime: archiveTime + index });

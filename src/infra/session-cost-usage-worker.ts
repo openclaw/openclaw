@@ -100,6 +100,7 @@ import {
 } from "./session-cost-usage-worker-refresh.js";
 import { projectUsageCostSessionsInWorker } from "./session-cost-usage-worker-report.js";
 import type {
+  UsageCostPendingFile,
   UsageCostWorkerDatabase,
   UsageCostWorkerHostEffects,
   UsageCostWorkerInput,
@@ -474,7 +475,7 @@ export async function executeUsageCostWorker(
     ? await resolveUsageCostTranscriptFiles(operation.sessionFiles, access)
     : [];
 
-  const disappearedDuringScan: string[] = [];
+  const disappearedDuringScan = new Set<string>();
   const requestedFiles = selectedFiles.filter((file) => file !== undefined);
   const sources = operation.sessionFiles
     ? []
@@ -802,6 +803,7 @@ export async function executeUsageCostWorker(
     livePaths.add(file.filePath);
   }
   const unreadable = new Map<string, unknown>();
+  const unreadableRollups = new Set<string>();
   const retainedArchiveKeys = new Set<string>();
   const remaining: typeof files = [];
   const tailWrites = new Map<string, { file: (typeof files)[number]; updatedAt: number }>();
@@ -956,20 +958,23 @@ export async function executeUsageCostWorker(
       cp: Parameters<typeof isUsageCostRollupFresh>[0]["checkpoint"],
     ): boolean =>
       isUsageCostRollupFresh({ checkpoint: cp, file }) && sameUsageCostSqliteRewrite(cp, file);
+    const carriedCurrent = isCarriedArchiveCurrent(checkpoint, file);
     const outdated =
       sqliteCheckpoints !== undefined
         ? recount ||
           behindRebuild.has(filePath) ||
           !sqliteFacts ||
-          (!isCarriedArchiveCurrent(checkpoint, file) &&
-            (!sqliteFacts.includesTimedUsage || !isFreshRollup(checkpoint)))
+          (!carriedCurrent && (!sqliteFacts.includesTimedUsage || !isFreshRollup(checkpoint)))
         : rebuild ||
-          (!isCarriedArchiveCurrent(checkpoint, file) &&
+          (!carriedCurrent &&
             (!envelope?.projection ||
               (operation.sessionFiles !== undefined && !envelope.includesTimedUsage) ||
               !isFreshRollup(checkpoint)));
     const backfill = !outdated && row && quarterGaps.has(filePath);
     if ((!outdated || old) && !backfill && !recount) {
+      if (carriedCurrent && operation.sessionFiles) {
+        unreadableRollups.add(filePath);
+      }
       continue;
     }
     if (
@@ -1020,6 +1025,9 @@ export async function executeUsageCostWorker(
           await flush();
         }
         changed = true;
+        if (carriedCurrent && operation.sessionFiles) {
+          unreadableRollups.add(filePath);
+        }
         continue;
       }
       rebuild = true;
@@ -1191,11 +1199,12 @@ export async function executeUsageCostWorker(
         error.path === sourcePath &&
         hasErrnoCode(error, "ENOENT")
       ) {
-        disappearedDuringScan.push(sourcePath);
+        disappearedDuringScan.add(sourcePath);
         retainedArchiveKeys.add(filePath);
         continue;
       }
       if (file.kind === "sqlite" && error instanceof SessionTranscriptColdError) {
+        unreadableRollups.add(filePath);
         unreadable.set(
           file.sourcePath,
           "Its history is not in the database and it has no cold archive record. To recover it, restore the agent database and its cold/ directory from a verified backup.",
@@ -1205,6 +1214,7 @@ export async function executeUsageCostWorker(
       if (file.kind !== "jsonl" || !isSessionArchiveDecodeError(error)) {
         throw error;
       }
+      unreadableRollups.add(filePath);
       unreadable.set(file.sourcePath, error);
       if (!checkedLegacy && archiveIndex && sqliteCheckpoints !== undefined) {
         await readCacheOrEmpty(
@@ -1384,40 +1394,49 @@ export async function executeUsageCostWorker(
   }
   await pruner.flush();
   await settleReadPacing();
-  const refreshResult = {
-    kind: "refresh" as const,
-    changed,
-    ...(disappearedDuringScan.length ? { disappearedDuringScan } : {}),
-    ...(operation.sessionFiles && requestedFiles.length !== operation.sessionFiles.length
-      ? { missingTranscripts: operation.sessionFiles.filter((_, index) => !selectedFiles[index]) }
-      : {}),
-  };
-  const unreadableFiles = unreadable.size
-    ? {
-        unreadableFiles: [...unreadable].map(([sessionFile, error]) => ({
-          sessionFile,
-          message: formatErrorMessage(error),
-        })),
+  // A single rollup can serve several SQLite markers, or a newer archive can
+  // replace the requested one. Settle every selector, but diagnose physical reads only.
+  const missingTranscripts: string[] = [];
+  const unreadableSelectors: string[] = [];
+  const remainingFiles: UsageCostPendingFile[] = [];
+  if (operation.sessionFiles) {
+    for (const [index, sessionFile] of operation.sessionFiles.entries()) {
+      const file = selectedFiles[index];
+      if (
+        !file ||
+        (file.sourcePath !== sessionFile && disappearedDuringScan.has(file.sourcePath))
+      ) {
+        missingTranscripts.push(sessionFile);
+      } else if (remainingPaths.has(file.filePath)) {
+        remainingFiles.push({ sessionFile, rollupId: file.filePath });
+      } else if (unreadableRollups.has(file.filePath)) {
+        unreadableSelectors.push(sessionFile);
       }
-    : {};
-  const pendingForks = forkRecountPending?.length ? { forkRecount: forkRecountPending } : {};
-  if (remaining.length === 0 && deferredSources.length === 0) {
-    return { ...refreshResult, ...unreadableFiles, ...pendingForks };
+    }
+  } else {
+    for (const file of remaining) {
+      remainingFiles.push({ sessionFile: file.sourcePath, rollupId: file.filePath });
+    }
+    for (const [rollupId, source] of deferredSources) {
+      remainingFiles.push({ sessionFile: source.sourcePath, rollupId });
+    }
   }
   return {
-    ...refreshResult,
-    ...unreadableFiles,
-    ...pendingForks,
-    remainingFiles: [
-      ...(operation.sessionFiles
-        ? requestedFiles.filter((file) => remainingPaths.has(file.filePath))
-        : remaining
-      ).map((file) => ({ sessionFile: file.sourcePath, rollupId: file.filePath })),
-      ...deferredSources.map(([rollupId, source]) => ({
-        sessionFile: source.sourcePath,
-        rollupId,
-      })),
-    ],
+    kind: "refresh",
+    changed,
+    ...(disappearedDuringScan.size ? { disappearedDuringScan: [...disappearedDuringScan] } : {}),
+    ...(missingTranscripts.length ? { missingTranscripts } : {}),
+    ...(unreadableSelectors.length ? { unreadableSelectors } : {}),
+    ...(unreadable.size
+      ? {
+          unreadableFiles: [...unreadable].map(([sessionFile, error]) => ({
+            sessionFile,
+            message: formatErrorMessage(error),
+          })),
+        }
+      : {}),
+    ...(forkRecountPending?.length ? { forkRecount: forkRecountPending } : {}),
+    ...(remainingFiles.length ? { remainingFiles } : {}),
   };
 }
 

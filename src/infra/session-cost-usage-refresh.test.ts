@@ -1071,6 +1071,7 @@ it.each([
   "late error",
   "cross scope",
   "unreadable",
+  "carried",
   "both missing",
   "last missing",
   "mixed batch",
@@ -1084,7 +1085,7 @@ it.each([
       const initialWrite = event();
       const late = phase === "late append" || phase === "late error";
       const mixed = phase === "mixed batch";
-      const unreadable = phase === "unreadable";
+      const unreadable = phase === "unreadable" || phase === "carried";
       const archive = path.join(path.dirname(storePath), "archived.jsonl");
       const split =
         late ||
@@ -1105,7 +1106,9 @@ it.each([
           if (phase === "late error") {
             throw new MissingUsageTranscriptsError([original]);
           }
-          if (unreadable) {
+          if (phase === "carried") {
+            params.onUnreadableTranscripts?.([], [original]);
+          } else if (unreadable) {
             params.onUnreadableTranscripts?.([original]);
           } else {
             params.onMissingTranscripts?.([original]);
