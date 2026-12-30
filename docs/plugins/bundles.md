@@ -118,8 +118,8 @@ set `lspServers` to additional file paths or define servers inline as in this ex
 { "lspServers": { "typescript": { "command": "typescript-language-server", "args": ["--stdio"] } } }
 ```
 
-If the same server appears in both places, OpenClaw keeps the entire file entry when
-it has a nonblank `command`. Otherwise, the inline entry supplies the command and any missing settings.
+Across enabled bundles, a file entry with a nonblank `command` takes precedence in full over an inline entry
+with the same name. Otherwise, the inline entry supplies the command and any missing settings.
 
 - Tool allowlists can select bundle LSP tools with `bundle-lsp`, `group:plugins`, or
   matching `lsp_*` names and globs. Each independent restriction must permit the tool.

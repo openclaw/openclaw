@@ -18,18 +18,19 @@ type BundleLspConfig = {
   lspServers: Record<string, Record<string, unknown>>;
 };
 
+type BundleLspLayers = BundleLspConfig & { inline?: BundleLspConfig["lspServers"] };
+
 type BundleLspRuntimeSupport = {
   supportedServerNames: string[];
   unsupportedServerNames: string[];
   diagnostics: string[];
 };
 
-function hasLspCommand(server: Record<string, unknown> | undefined): boolean {
-  return typeof server?.command === "string" && server.command.trim().length > 0;
-}
+const hasLspCommand = (server: Record<string, unknown> | undefined) =>
+  typeof server?.command === "string" && server.command.trim().length > 0;
 
 function loadBundleLspConfig(params: { rootDir: string; bundleFormat: PluginBundleFormat }): {
-  config: BundleLspConfig;
+  config: BundleLspLayers;
   diagnostics: string[];
 } {
   if (params.bundleFormat !== "claude") {
@@ -66,23 +67,20 @@ function loadBundleLspConfig(params: { rootDir: string; bundleFormat: PluginBund
       lspServers: result.ok ? extractBundleServerMap(result.raw, ["lspServers"]) : {},
     }) as BundleLspConfig;
   }
-  const inline = extractBundleServerMap(manifestLoaded.raw.lspServers, []);
-  for (const [name, inlineServer] of Object.entries(inline)) {
-    const existing = merged.lspServers[name];
-    if (hasLspCommand(existing)) {
-      continue;
-    }
-    let next = structuredClone(inlineServer);
-    if (existing) {
-      next = asRecord(applyMergePatch(next, existing));
-      if (!hasLspCommand(next) && hasLspCommand(inlineServer)) {
-        next.command = inlineServer.command;
-      }
-    }
-    merged.lspServers[name] = next;
-  }
+  const raw = structuredClone(manifestLoaded.raw.lspServers);
+  const inline = extractBundleServerMap(applyMergePatch({}, raw), []);
+  return { config: { ...merged, inline }, diagnostics };
+}
 
-  return { config: merged, diagnostics };
+function finalizeBundleLspConfig({ lspServers, inline = {} }: BundleLspLayers): BundleLspConfig {
+  for (const [name, server] of Object.entries(inline)) {
+    const existing = Object.hasOwn(lspServers, name) ? lspServers[name] : undefined;
+    if (!hasLspCommand(existing)) {
+      const next = asRecord(applyMergePatch(server, existing ?? {}));
+      lspServers[name] = hasLspCommand(server) ? { ...next, command: server.command } : next;
+    }
+  }
+  return { lspServers };
 }
 
 export function inspectBundleLspRuntimeSupport(params: {
@@ -93,8 +91,9 @@ export function inspectBundleLspRuntimeSupport(params: {
   const { config, diagnostics } = loadBundleLspConfig(params);
   const supportedServerNames: string[] = [];
   const unsupportedServerNames: string[] = [];
-  for (const [name, server] of Object.entries(config.lspServers)) {
-    (hasLspCommand(server) ? supportedServerNames : unsupportedServerNames).push(name);
+  for (const [name, server] of Object.entries(finalizeBundleLspConfig(config).lspServers)) {
+    const supported = hasLspCommand(server);
+    (supported ? supportedServerNames : unsupportedServerNames).push(name);
   }
   return {
     supportedServerNames,
@@ -108,11 +107,12 @@ export function loadEnabledBundleLspConfig(params: {
   cfg?: OpenClawConfig;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
 }): { config: BundleLspConfig; diagnostics: Array<{ pluginId: string; message: string }> } {
-  return loadEnabledBundleConfig({
+  const loaded = loadEnabledBundleConfig<BundleLspLayers>({
     workspaceDir: params.workspaceDir,
     cfg: params.cfg,
     manifestRegistry: params.manifestRegistry,
     createEmptyConfig: () => ({ lspServers: {} }),
     loadBundleConfig: loadBundleLspConfig,
   });
+  return { config: finalizeBundleLspConfig(loaded.config), diagnostics: loaded.diagnostics };
 }

@@ -1,48 +1,48 @@
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { inspectBundleLspRuntimeSupport, loadEnabledBundleLspConfig } from "./bundle-lsp.js";
-import { writeBundleTextFiles } from "./bundle-mcp.test-support.js";
-import { mkdirSafeDir, usePluginTempDir } from "./test-helpers/fs-fixtures.js";
+import { createEnabledPluginEntries, writeBundleTextFiles } from "./bundle-mcp.test-support.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
-const makeRoot = usePluginTempDir(afterEach, "openclaw-bundle-lsp");
+const root = usePluginTempDir(afterEach, "openclaw-bundle-lsp");
 const manifest = ".claude-plugin/plugin.json";
-const args = ["--stdio"];
-const working = { command: "working", args };
-const defaults = {
-  ".lsp.json": JSON.stringify({ ts: working, incomplete: { args }, blank: { command: " " } }),
-};
+const working = { command: "working" };
+const ts = { command: "other", args: ["--bad"], env: { BAD: "1" } };
+const entries = createEnabledPluginEntries(["demo", "file"]);
 const inspect = (rootDir: string) =>
   inspectBundleLspRuntimeSupport({ pluginId: "demo", rootDir, bundleFormat: "claude" });
+function load(...paths: [string, ...string[]]) {
+  const cfg = { plugins: { load: { paths }, entries } };
+  return loadEnabledBundleLspConfig({ workspaceDir: paths[0], cfg }).config.lspServers;
+}
 
 it.each(["", ","])("keeps file commands and fills gaps (trailing %j)", async (suffix) => {
-  const rootDir = makeRoot();
-  const inline = {
-    ts: { command: "other", args: ["--inline"], env: { EXTRA: "1" } },
-    incomplete: { command: "ts-lsp" },
-    blank: { command: "fallback" },
-    lspServers: { command: "other" },
-    remote: {},
-  };
-  const plugin = `{"name":"demo","lspServers":${JSON.stringify(inline)}${suffix}}`;
-  await writeBundleTextFiles(rootDir, { ...defaults, [manifest]: plugin });
-  const cfg = { plugins: { load: { paths: [rootDir] }, entries: { demo: { enabled: true } } } };
-  const loaded = loadEnabledBundleLspConfig({ workspaceDir: rootDir, cfg });
-  const incomplete = { command: "ts-lsp", args };
-  expect(loaded.config.lspServers).toEqual({ ...inline, ts: working, incomplete });
-  expect(inspect(rootDir)).toEqual({
-    supportedServerNames: ["ts", "incomplete", "blank", "lspServers"],
-    unsupportedServerNames: ["remote"],
-    diagnostics: [],
+  const dir = root();
+  const args = ["--stdio"];
+  const inline = { ts, incomplete: working, blank: working, lspServers: working, remote: {} };
+  const servers = JSON.stringify({ ...inline, prototype: working });
+  await writeBundleTextFiles(dir, {
+    ".lsp.json": JSON.stringify({ ts: working, incomplete: { args }, blank: { command: " " } }),
+    [manifest]: `{"name":"demo","lspServers":${servers}${suffix}}`,
   });
+  expect(load(dir)).toEqual({ ...inline, ts: working, incomplete: { ...working, args } });
+  const supportedServerNames = ["ts", "incomplete", "blank", "lspServers"];
+  const unsupportedServerNames = ["remote"];
+  expect(inspect(dir)).toEqual({ supportedServerNames, unsupportedServerNames, diagnostics: [] });
 });
 
-it("allows an absent Claude manifest but reports a directory in its place", async () => {
-  const rootDir = makeRoot();
-  await writeBundleTextFiles(rootDir, defaults);
-  expect(inspect(rootDir)).toMatchObject({ supportedServerNames: ["ts"], diagnostics: [] });
-  const invalidRoot = makeRoot();
-  await writeBundleTextFiles(invalidRoot, defaults);
-  mkdirSafeDir(path.join(invalidRoot, manifest));
+it("keeps manifestless file servers in either bundle order and rejects invalid manifests", async () => {
+  const file = path.join(root(), "file");
+  const inline = root();
+  const defaults = { ".lsp.json": JSON.stringify({ ts: working }) };
+  await writeBundleTextFiles(file, defaults);
+  const plugin = JSON.stringify({ name: "demo", lspServers: { ts } });
+  await writeBundleTextFiles(inline, { [manifest]: plugin });
+  expect.soft(load(file, inline).ts).toEqual(working);
+  expect.soft(load(inline, file).ts).toEqual(working);
+  expect(inspect(file)).toMatchObject({ supportedServerNames: ["ts"], diagnostics: [] });
+  const invalid = root();
+  await writeBundleTextFiles(invalid, { ...defaults, [path.join(manifest, "child")]: "" });
   const diagnostics = [expect.stringContaining(path.normalize(manifest))];
-  expect(inspect(invalidRoot)).toMatchObject({ supportedServerNames: [], diagnostics });
+  expect(inspect(invalid)).toMatchObject({ supportedServerNames: [], diagnostics });
 });
