@@ -733,11 +733,11 @@ describe("openHarnessToolLoopback", () => {
     state.bundleMcpTools = [mcpTool, deniedMcpTool];
     state.runPolicyDenied = ["demo__denied_tool"];
     const { loopback } = await open(
-      {},
+      { onPause: () => {} },
       {
         sessionId: "sess-1",
         admittedRunContext: state.admittedRunContext,
-        toolsAllow: ["demo__echo_marker", "message"],
+        toolsAllow: ["bundle-mcp", "message"],
         sandboxSessionKey: "agent:ops:telegram:direct:1001",
       },
     );
@@ -746,19 +746,22 @@ describe("openHarnessToolLoopback", () => {
     expect(loopback.targetToolNames).not.toContain("demo__denied_tool");
     expect(state.grantToolsAllow).toContain("demo__echo_marker");
     expect(state.grantToolsAllow).not.toContain("demo__denied_tool");
+    expect(resolveGrant(loopback)?.sessionEventSourcePolicy).toStrictEqual({
+      toolsAllow: { mode: "exact", allow: state.grantToolsAllow },
+    });
     expect(state.projectionBundledTools).toEqual([mcpTool, deniedMcpTool]);
-    expect(state.projectionRuntimeToolsAllow).toEqual(["demo__echo_marker", "message"]);
+    expect(state.projectionRuntimeToolsAllow).toEqual(["bundle-mcp", "message"]);
     expect(resolveGrant(loopback)?.bundledTools).toEqual([mcpTool, deniedMcpTool]);
     expect(state.bundleMcpParams).toMatchObject({
       storeAdmission: (state.admittedRunContext as { operationalRunInstance: object })
         .operationalRunInstance,
-      runtimeToolsAllow: ["demo__echo_marker", "message"],
+      runtimeToolsAllow: ["bundle-mcp", "message"],
       agentId: "main",
     });
     expect(state.nativePolicyOptions).toMatchObject({
       policySessionKey: "agent:ops:telegram:direct:1001",
       policyAgentId: "ops",
-      runtimeToolsAllowPolicy: ["demo__echo_marker", "message"],
+      runtimeToolsAllowPolicy: ["bundle-mcp", "message"],
     });
     expect(state.bundleMcpTaken).toBe(1);
     expect(state.bundleMcpDisposed).toBe(0);
