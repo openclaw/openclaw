@@ -2,7 +2,6 @@ import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Value } from "typebox/value";
 import {
   SKILL_LIBRARY_MAX_BUNDLE_BYTES,
@@ -21,7 +20,6 @@ import {
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { acquireFileLock } from "../../infra/file-lock.js";
-import { root } from "../../infra/fs-safe.js";
 import { removeTemporaryArtifacts } from "../../infra/temp-artifact-cleanup.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -35,12 +33,10 @@ import {
 } from "../discovery/skill-command-provenance.js";
 import { normalizeSkillIndexName } from "../discovery/skill-index.js";
 import {
-  encodeSkillLibraryFile,
   prepareSkillBundle,
   readSkillBundleTree,
   readSkillLibraryManifestTree,
   SkillTreeDirectoryError,
-  validateSkillLibraryPath,
 } from "../library/bundle.js";
 import { skillLibraryRevisionDir } from "../library/paths.js";
 import { readSkillLibrarySelectionManifests } from "../library/selection-read.js";
@@ -48,7 +44,7 @@ import {
   captureSkillLibraryPreparation,
   prepareSkillLibrarySelection,
 } from "../library/selection.js";
-import { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "../lifecycle/clawhub-store.js";
+import { isDirectorySkillInstruction } from "../lifecycle/clawhub-store.js";
 import { loadSingleSkillDirectory } from "../loading/local-loader.js";
 import { createSyntheticSourceInfo, type Skill } from "../loading/skill-contract.js";
 import { readSkillSourceInstall } from "../loading/skill-entry-metadata.js";
@@ -81,11 +77,6 @@ function isMissingDiscoveredSkillRoot(error: unknown): error is SkillTreeDirecto
     path.resolve(error.failedPath) === path.resolve(error.rootPath) &&
     isMissingPathError(error.cause)
   );
-}
-
-export function isDirectorySkillInstruction(filePath: string): boolean {
-  const fileName = path.win32.basename(filePath);
-  return CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((marker) => marker === fileName);
 }
 
 export async function resolveExplicitSkillResource(
@@ -129,62 +120,22 @@ export async function readSkillResourceFiles(
   },
 ): Promise<SkillLibraryFile[] | null> {
   try {
-    if (!isDirectorySkillInstruction(skill.filePath)) {
-      const safeRoot = await fs
-        .opendir(skill.baseDir)
-        .then(async (directory) => {
-          await directory.close();
-          return root(skill.baseDir);
-        })
-        .catch((error: unknown) => {
-          throw new SkillTreeDirectoryError(skill.baseDir, skill.baseDir, error);
-        });
-      const instructionPath = path.resolve(skill.filePath);
-      const relativePath = path.relative(path.resolve(skill.baseDir), instructionPath);
-      if (
-        relativePath !== path.basename(instructionPath) ||
-        !shouldSyncSkillPath(instructionPath)
-      ) {
-        return [];
-      }
-      validateSkillLibraryPath(relativePath);
-      const file = await safeRoot
-        .read(relativePath, {
-          symlinks: "follow-within-root",
-          hardlinks: allowsShippedSkillHardlinks(skill, safeRoot.rootReal) ? "allow" : "reject",
-          maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
-        })
-        .catch((error: unknown) => {
-          if (options.allowMissingRoot && isMissingPathError(error)) {
-            return null;
-          }
-          throw contextualizeSkillResourceError(skill, error);
-        });
-      if (!file) {
-        return null;
-      }
-      const { buffer, stat, realPath } = file;
-      if (path.relative(safeRoot.rootReal, realPath) !== relativePath) {
-        throw new SkillLibraryError(
-          "INVALID_BUNDLE",
-          `Skill tree link target is not an included regular file: root=${JSON.stringify(skill.baseDir)} ` +
-            `path=${JSON.stringify(instructionPath)}.`,
-        );
-      }
-      options.assertFileAccess?.(instructionPath, realPath);
-      return [
-        {
-          path: relativePath,
-          ...encodeSkillLibraryFile(buffer),
-          executable: (stat.mode & 0o111) !== 0,
-        },
-      ];
+    const directory = isDirectorySkillInstruction(skill.filePath);
+    const instructionPath = path.resolve(skill.filePath);
+    const files = await readSkillBundleTree(
+      skill.baseDir,
+      (filePath) =>
+        shouldSyncSkillPath(filePath) && (directory || path.resolve(filePath) === instructionPath),
+      {
+        symlinks: "follow-within-root",
+        allowHardlinks: (rootRealPath) => allowsShippedSkillHardlinks(skill, rootRealPath),
+        assertFileAccess: options.assertFileAccess,
+      },
+    );
+    if (!directory && files.length === 0 && options.allowMissingRoot) {
+      return null;
     }
-    return await readSkillBundleTree(skill.baseDir, shouldSyncSkillPath, {
-      symlinks: "follow-within-root",
-      allowHardlinks: (rootRealPath) => allowsShippedSkillHardlinks(skill, rootRealPath),
-      assertFileAccess: options.assertFileAccess,
-    });
+    return files;
   } catch (error) {
     if (options.allowMissingRoot && isMissingDiscoveredSkillRoot(error)) {
       log.warn("Skipping stale discovered skill during worker resource preparation.", {
@@ -351,8 +302,6 @@ export async function prepareSkillResourceDelivery(
   }
   const deliveredCandidates = [...required, ...discovery];
   const deliverySlots = Math.max(SKILL_RESOURCE_MAX_SKILLS, required.length);
-  const descriptionSchema =
-    SkillResourceDeliverySchema.properties.skills.items.properties.description;
   let manifests: Awaited<ReturnType<typeof readSkillLibrarySelectionManifests>>;
   for (const [index, skill] of deliveredCandidates.entries()) {
     if (skills.length === deliverySlots) {
@@ -461,12 +410,7 @@ export async function prepareSkillResourceDelivery(
           false) ||
         explicitlySelected,
       ...(skill.displayName ? { displayName: skill.displayName } : {}),
-      description: truncateUtf16Safe(
-        skill.description,
-        "maxLength" in descriptionSchema && typeof descriptionSchema.maxLength === "number"
-          ? descriptionSchema.maxLength
-          : skill.description.length,
-      ),
+      description: skill.description,
       revision: bundle.revision,
       files: bundle.files.map(({ path: filePath, bytes, executable }) => {
         const text = isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : undefined;

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "../lifecycle/clawhub-store.js";
+import { isDirectorySkillInstruction } from "../lifecycle/clawhub-store.js";
 import type { Skill } from "../loading/skill-contract.js";
 import { resolveSkillFileHost } from "../skill-file-host.js";
 import type { SkillEntry, SkillSnapshot } from "../types.js";
@@ -32,10 +32,7 @@ function resolveSkillReadRoots(skills: readonly Skill[], previous: readonly Skil
     if (root && path.isAbsolute(root)) {
       const directoryPath = path.resolve(root);
       const fileName =
-        filePath &&
-        !CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((marker) => marker === path.basename(filePath))
-          ? path.basename(filePath)
-          : undefined;
+        filePath && !isDirectorySkillInstruction(filePath) ? path.basename(filePath) : undefined;
       const key = path.resolve(directoryPath, fileName ?? ".");
       if (!roots.has(key)) {
         const identity =

@@ -111,41 +111,6 @@ async function expectFile(base: string, name: string, content: string, mode?: nu
     expect((await fs.stat(file)).mode & 0o777).toBe(mode);
   }
 }
-it("bounds only transport descriptions while preserving discovery instructions", async () => {
-  const description = `${"x".repeat(1023)}😀 transport-only tail`;
-  const instructions = `---\ndescription: ${description}\n---\nComplete instructions stay intact.\n`;
-  const directory = await writeSkill("verbose", instructions);
-  await writeSkill("brief");
-  const snapshot = await loadSnapshot({ skills: { limits: { maxSkillsInPrompt: 0 } } });
-  expect(snapshot.resolvedSkills).toEqual([]);
-  expect(snapshot.discoverySkills?.find((skill) => skill.name === "verbose")?.description).toBe(
-    description,
-  );
-  const before = structuredClone(snapshot);
-  for (const explicit of [false, true]) {
-    const delivery = (await prepare(snapshot, explicit ? [selected("verbose", directory)] : []))!;
-    expect(delivery.skills.find((skill) => skill.name === "verbose")?.description).toBe(
-      "x".repeat(1023),
-    );
-    expect(delivery.skills.find((skill) => skill.name === "brief")?.description).toBe(
-      "Workspace procedure",
-    );
-    const bundle = prepareSkillBundle(
-      delivery.skills.find((skill) => skill.name === "verbose")!.files,
-    );
-    expect(bundle.files.find((file) => file.path === "SKILL.md")?.bytes).toEqual(
-      Buffer.from(instructions),
-    );
-    if (!explicit) {
-      const worker = await materialize(delivery);
-      const target = worker.snapshot.resolvedSkills.find((skill) => skill.name === "verbose")!;
-      expect(await read(target.filePath)).toBe(instructions);
-    }
-  }
-  expect(snapshot).toEqual(before);
-  expect(await read(path.join(directory, "SKILL.md"))).toBe(instructions);
-});
-
 it("keeps an oversized skill catalog usable with whole instructions and a delivery note", async () => {
   let lastSupport = "";
   for (const name of ["alpha", "beta"]) {
@@ -482,7 +447,7 @@ it("omits a removed discovery-only flat instruction without losing its sibling",
   await fs.unlink(missing);
   await expect(prepare(snapshot)).resolves.toMatchObject({ skills: [{ name: "healthy" }] });
   await expect(prepare(snapshot, [{ name: "stale", path: missing }])).rejects.toMatchObject(
-    invalidBundle(/skill="stale".*file not found/s),
+    invalidBundle(/skill="stale".*root=.*agents/s),
   );
 });
 
@@ -648,58 +613,6 @@ it.runIf(process.platform !== "win32")(
       invalidBundle("link target is not an included regular file"),
     );
     expect(moved).toBe(true);
-  },
-);
-
-it.each(["flat.md", "SKILL.md"])(
-  "keeps selected-file delivery separate from the directory traversal budget (%s)",
-  async (fileName) => {
-    const directory = path.join(workspace, "agents");
-    await fs.mkdir(directory);
-    const instructionPath = path.join(directory, fileName);
-    const instructions =
-      "---\nname: guide\ndescription: Selected instruction\n---\nRead → preserve complete bytes.\n";
-    await fs.writeFile(instructionPath, instructions, { mode: 0o700 });
-    await Promise.all(
-      Array.from({ length: 512 }, (_, index) =>
-        fs.writeFile(path.join(directory, `z-unrelated-${index}.txt`), ""),
-      ),
-    );
-    const entries = loadSkillRootRecords({
-      dir: directory,
-      source: "openclaw-extra",
-      markdownFiles: true,
-    });
-    expect(entries.map(({ skill }) => skill.filePath)).toEqual([instructionPath]);
-    releases.push(() => closeSkillsWatchers(true));
-    const snapshot = await buildSkillSnapshot(workspace, {
-      entries,
-      config: { skills: { load: { watch: false }, limits: { maxSkillsInPrompt: 0 } } },
-      watch: false,
-    });
-    expect(snapshot.resolvedSkills).toEqual([]);
-    expect(snapshot.discoverySkills?.map((skill) => skill.filePath)).toEqual([instructionPath]);
-    const before = structuredClone(snapshot);
-    if (fileName === "SKILL.md") {
-      await expect(prepare(snapshot)).rejects.toMatchObject(
-        invalidBundle("Skill tree exceeds traversal limits."),
-      );
-    } else {
-      for (const explicit of [false, true]) {
-        const delivery = (await prepare(
-          snapshot,
-          explicit ? [{ name: "guide", path: instructionPath }] : [],
-        ))!;
-        expect(delivery.skills).toHaveLength(1);
-        expect(delivery.skills[0]!.files.map((file) => file.path)).toEqual(["SKILL.md"]);
-        expect(delivery.skills[0]!.files[0]!.encoding ?? "utf8").toBe("utf8");
-        const bundle = prepareSkillBundle(delivery.skills[0]!.files);
-        expect(bundle.files[0]!.bytes).toEqual(Buffer.from(instructions));
-        expect(bundle.files[0]!.executable).toBe(process.platform !== "win32");
-      }
-    }
-    expect(snapshot).toEqual(before);
-    expect(await read(instructionPath)).toBe(instructions);
   },
 );
 

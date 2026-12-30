@@ -6,7 +6,7 @@ import {
   resolveAgentWorkdirSandboxSkillsRoot,
 } from "../../shared/sandbox-workspace-paths.js";
 import { resolveExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
-import { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "../../skills/lifecycle/clawhub-store.js";
+import { isDirectorySkillInstruction } from "../../skills/lifecycle/clawhub-store.js";
 import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
 import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
 import { clearSkillFileHost } from "../../skills/skill-file-host.js";
@@ -226,12 +226,8 @@ export function remapSkillReferencePaths(
 ): string {
   let result = text;
   const items = paths ?? [];
-  const directoryInstruction = (instructionFile: string) =>
-    CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some(
-      (marker) => marker === path.win32.basename(instructionFile),
-    );
   const rewrite = (source: string, target: string, instructionFile = source) => {
-    const directory = directoryInstruction(instructionFile);
+    const directory = isDirectorySkillInstruction(instructionFile);
     result = result.replaceAll(
       directory ? source.slice(0, -"SKILL.md".length) : source,
       directory ? target.slice(0, -"SKILL.md".length) : target,
@@ -239,7 +235,8 @@ export function remapSkillReferencePaths(
   };
   for (const item of items.toSorted(
     (left, right) =>
-      Number(directoryInstruction(left.skillFile)) - Number(directoryInstruction(right.skillFile)),
+      Number(isDirectorySkillInstruction(left.skillFile)) -
+      Number(isDirectorySkillInstruction(right.skillFile)),
   )) {
     if (item.sourceReadPath) {
       rewrite(item.sourceReadPath, item.readPath, item.skillFile);
@@ -248,7 +245,8 @@ export function remapSkillReferencePaths(
   const physicalItems = [...indexFirstByKey(items, (entry) => entry.skillFile).values()];
   for (const item of physicalItems.toSorted(
     (left, right) =>
-      Number(directoryInstruction(left.skillFile)) - Number(directoryInstruction(right.skillFile)),
+      Number(isDirectorySkillInstruction(left.skillFile)) -
+      Number(isDirectorySkillInstruction(right.skillFile)),
   )) {
     const matches = items.filter((candidate) => candidate.skillFile === item.skillFile);
     const physicalTarget =

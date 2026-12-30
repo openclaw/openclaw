@@ -19,7 +19,6 @@ describe("prepareClaudeCliSkillsPlugin", () => {
     await fs.mkdir(skillDir, { recursive: true });
     await fs.mkdir(pluginTempRoot, { recursive: true });
     await fs.writeFile(skillFile, "# Demo\n", "utf8");
-    await fs.writeFile(path.join(skillDir, "reference.txt"), "Companion bytes.\n", "utf8");
     const skill = createCanonicalFixtureSkill({
       name: "demo",
       description: "Demo skill",
@@ -41,30 +40,6 @@ describe("prepareClaudeCliSkillsPlugin", () => {
     await expect(
       prepareClaudeCliSkillsPlugin({ backendId: "claude-cli", skillsSnapshot }),
     ).rejects.toBe(error);
-    await expect(fs.readdir(pluginTempRoot)).resolves.toEqual([]);
-  });
-
-  it("stages a flat instruction as SKILL.md without its shared siblings", async () => {
-    const source = skillsSnapshot.resolvedSkills![0]!;
-    const filePath = path.join(source.baseDir, "review.md");
-    const instructions = "---\ndescription: Review selected code\n---\nComplete → instructions.\n";
-    await fs.writeFile(filePath, instructions);
-    const flat = { ...source, name: "reviewer", filePath };
-    const prepared = await prepareClaudeCliSkillsPlugin({
-      backendId: "claude-cli",
-      skillsSnapshot: { ...skillsSnapshot, resolvedSkills: [flat] },
-    });
-    try {
-      expect(prepared.args).toEqual(["--plugin-dir", prepared.pluginDir]);
-      const staged = path.join(prepared.pluginDir!, "skills", "reviewer");
-      expect(await fs.readFile(path.join(staged, "SKILL.md"), "utf8")).toBe(instructions);
-      expect(await fs.readdir(staged)).toEqual(["SKILL.md"]);
-      expect(prepared.skillCommands?.get("openclaw-skills:reviewer")).toBe(flat);
-      expect(await fs.readFile(filePath, "utf8")).toBe(instructions);
-      expect(await fs.readFile(source.filePath, "utf8")).toBe("# Demo\n");
-    } finally {
-      await prepared.cleanup();
-    }
     await expect(fs.readdir(pluginTempRoot)).resolves.toEqual([]);
   });
 
@@ -103,9 +78,6 @@ describe("prepareClaudeCliSkillsPlugin", () => {
         );
         expect(prepared.skillCommands?.get("openclaw-skills:remote-demo")).toBe(remote);
         expect(await fs.readFile(path.join(localDir, "SKILL.md"), "utf8")).toBe("# Demo\n");
-        expect(await fs.readFile(path.join(localDir, "reference.txt"), "utf8")).toBe(
-          "Companion bytes.\n",
-        );
         expect((await fs.lstat(localDir)).isSymbolicLink()).toBe(mode === "linked");
       }
     } finally {
