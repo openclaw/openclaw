@@ -334,11 +334,11 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       return false;
     }
     if (
-      (keepVisible && lastRenderedText) ||
       lines.length ||
       resolveStatusText().text ||
       planSteps?.length ||
-      formatChannelProgressDraftDiffStat(resolveDiffStat())
+      formatChannelProgressDraftDiffStat(resolveDiffStat()) ||
+      (keepVisible && lastRenderedText && formatDraftText(lines))
     ) {
       return await publish();
     }

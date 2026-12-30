@@ -331,12 +331,13 @@ it.each(
 );
 
 it.each([
-  { mode: "progress", showWorkStatus: true, retained: true },
-  { mode: "progress", showWorkStatus: false, retained: false },
-  { mode: "partial", showWorkStatus: true, retained: false },
+  { mode: "progress", showWorkStatus: true, label: "Working", retained: true },
+  { mode: "progress", showWorkStatus: true, label: false, retained: false },
+  { mode: "progress", showWorkStatus: false, label: "Working", retained: false },
+  { mode: "partial", showWorkStatus: true, label: "Working", retained: false },
 ] as const)(
   "retracts hidden activity without ending active work (%j)",
-  async ({ mode, showWorkStatus, retained }) => {
+  async ({ mode, showWorkStatus, label, retained }) => {
     let visible = "";
     const progress = createChannelProgressDraftCompositor({
       active: true,
@@ -344,7 +345,7 @@ it.each([
       seed: "source-update",
       preparedItems: true,
       showWorkStatus,
-      entry: { streaming: { progress: { label: "Working", toolProgress: true } } },
+      entry: { streaming: { progress: { label, toolProgress: true } } },
       update: (text) => {
         visible = text;
         return true;
