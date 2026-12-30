@@ -344,6 +344,7 @@ describe("resolvePluginSkillRoots", () => {
     const plugin = makePlugin(f.p, {
       format: "bundle",
       bundleFormat: "claude",
+      bundleCapabilities: ["skills"],
       skills: ["agents"],
     });
     register(plugin);
