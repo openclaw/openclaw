@@ -17,28 +17,62 @@ export function profileUsesVisitorRole(
   );
 }
 
-export function isRestrictedVisitorRole(role: GatewayRole): boolean {
-  return (
-    role.accessPolicyPlugin === "visitor-access" &&
-    (role.sessions.others === "view" || role.sessions.others === "invited") &&
-    role.sandbox === "required" &&
-    role.modelPolicy !== undefined &&
-    (role.agents === "*" || role.agents.length > 0) &&
-    role.scopes.includes("operator.sessions.write") &&
-    role.scopes.every(
-      (scope) => scope === "operator.sessions.read" || scope === "operator.sessions.write",
+function visitorRoleProblems(role: GatewayRole): string[] {
+  const problems: string[] = [];
+  if (role.accessPolicyPlugin !== "visitor-access") {
+    problems.push('Set accessPolicyPlugin to "visitor-access".');
+  }
+  if (role.sessions.others !== "view" && role.sessions.others !== "invited") {
+    problems.push('Set sessions.others to "invited" or "view".');
+  }
+  if (role.sandbox !== "required") {
+    problems.push('Set sandbox to "required".');
+  }
+  if (role.modelPolicy === undefined) {
+    problems.push(
+      "Set modelPolicy explicitly. Use {} for the source agent's primary and fallback models, or configure exclusions before enabling guest access.",
+    );
+  }
+  if (role.agents !== "*" && role.agents.length === 0) {
+    problems.push("Allow at least one agent in the role’s agents list.");
+  }
+  if (!role.scopes.includes("operator.sessions.write")) {
+    problems.push("Add operator.sessions.write to scopes.");
+  }
+  if (
+    role.scopes.some(
+      (scope) => scope !== "operator.sessions.read" && scope !== "operator.sessions.write",
     )
-  );
+  ) {
+    problems.push(
+      "Remove scopes other than operator.sessions.write and optional operator.sessions.read.",
+    );
+  }
+  return problems;
+}
+
+export function isRestrictedVisitorRole(role: GatewayRole): boolean {
+  return visitorRoleProblems(role).length === 0;
 }
 
 export function resolveVisitorRole(config: VisitorRuntimeConfig): string {
   const roles = config.gateway?.roles;
   const name = roles?.default;
-  const role =
-    name && roles && Object.hasOwn(roles.definitions, name) ? roles.definitions[name] : undefined;
-  if (!name || !role || !isRestrictedVisitorRole(role)) {
+  if (!name || !roles) {
     throw new VisitorAccessError(
-      'Visitor Access requires gateway.roles.default to allow isolated own-session work with sessions.others: "invited" or "view", only operator.sessions.write and optional operator.sessions.read scopes, accessPolicyPlugin: "visitor-access", and an explicit modelPolicy. Use modelPolicy: {} for the source agent\'s primary and fallbacks, and configure exclusions before enabling guest access.',
+      "Visitor Access needs a restricted guest role. Assign staff roles before changing the default. Set gateway.roles.default to the guest role name.",
+    );
+  }
+  const role = Object.hasOwn(roles.definitions, name) ? roles.definitions[name] : undefined;
+  if (!role) {
+    throw new VisitorAccessError(
+      "The role named by gateway.roles.default is not defined in gateway.roles.definitions. Define the restricted guest role or correct the default name.",
+    );
+  }
+  const problems = visitorRoleProblems(role);
+  if (problems.length) {
+    throw new VisitorAccessError(
+      `Visitor Access needs these changes to the default role: ${problems.join(" ")}`,
     );
   }
   return name;

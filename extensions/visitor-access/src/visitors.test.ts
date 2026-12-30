@@ -124,20 +124,49 @@ describe("VisitorAccessService", () => {
     },
   );
 
-  it.each<[string, GatewayRoles?, boolean?]>([
-    ["profile lookup fails", undefined, true],
-    ["roles are disabled"],
-    ["default is absent", { definitions: { guest: guestRole } }],
-    ["default is unknown", { ...guestRoles(), default: "missing" }],
-    ["policy is absent", guestRoles({ accessPolicyPlugin: undefined })],
-    ["policy is unrelated", guestRoles({ accessPolicyPlugin: "unrelated-policy" })],
-    ["sandbox is inherited", guestRoles({ sandbox: "inherit" })],
-    ["models are unrestricted", guestRoles({ modelPolicy: undefined })],
-    ["shared sessions are writable", guestRoles({ sessions: { others: "write" } })],
-    ["no agent is allowed", guestRoles({ agents: [] })],
-    ["admin scope is allowed", guestRoles({ scopes: [...guestRole.scopes, "operator.admin"] })],
-    ["own-session work is unavailable", guestRoles({ scopes: [] })],
-  ])("refuses invitations when %s", async (_reason, roles, lookupFails) => {
+  it.each<[string, RegExp, GatewayRoles?, boolean?]>([
+    ["profile lookup fails", /Profile directory unavailable/, undefined, true],
+    ["roles are disabled", /Set gateway\.roles\.default/],
+    ["default is absent", /Set gateway\.roles\.default/, { definitions: { guest: guestRole } }],
+    [
+      "default is unknown",
+      /not defined in gateway\.roles\.definitions/,
+      { ...guestRoles(), default: "missing" },
+    ],
+    [
+      "policy is absent",
+      /Set accessPolicyPlugin to "visitor-access"/,
+      guestRoles({ accessPolicyPlugin: undefined }),
+    ],
+    [
+      "policy is unrelated",
+      /Set accessPolicyPlugin to "visitor-access"/,
+      guestRoles({ accessPolicyPlugin: "unrelated-policy" }),
+    ],
+    ["sandbox is inherited", /Set sandbox to "required"/, guestRoles({ sandbox: "inherit" })],
+    ["models are unrestricted", /Set modelPolicy/, guestRoles({ modelPolicy: undefined })],
+    [
+      "shared sessions are writable",
+      /Set sessions\.others to "invited" or "view"/,
+      guestRoles({ sessions: { others: "write" } }),
+    ],
+    ["no agent is allowed", /Allow at least one agent/, guestRoles({ agents: [] })],
+    [
+      "admin scope is allowed",
+      /Remove scopes/,
+      guestRoles({ scopes: [...guestRole.scopes, "operator.admin"] }),
+    ],
+    [
+      "own-session work is unavailable",
+      /Add operator\.sessions\.write/,
+      guestRoles({ scopes: [] }),
+    ],
+    [
+      "several settings need repair",
+      /Set sandbox to "required"\. Set modelPolicy/,
+      guestRoles({ sandbox: "inherit", modelPolicy: undefined }),
+    ],
+  ])("refuses invitations when %s", async (_reason, expected, roles, lookupFails) => {
     const fixture = visitorFixture(
       lookupFails ? {} : { gatewayConfig: roles ? { gateway: { roles } } : {} },
     );
@@ -145,9 +174,7 @@ describe("VisitorAccessService", () => {
       fixture.gatewayRequest.mockRejectedValueOnce(new Error("Profile directory unavailable"));
     }
 
-    await expect(fixture.invite({ email: EMAIL })).rejects.toThrow(
-      lookupFails ? "Profile directory unavailable" : /requires gateway\.roles\.default/,
-    );
+    await expect(fixture.invite({ email: EMAIL })).rejects.toThrow(expected);
 
     expect(fixture.grants.size).toBe(0);
     expect(fixture.mutations()).toEqual([]);
