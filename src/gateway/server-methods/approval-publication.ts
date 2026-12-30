@@ -93,7 +93,8 @@ export async function publishAppliedApprovalResolution(params: {
         : webPushDelivery.handleResolved(event),
     );
   }
-  if (params.record.kind === "exec" && params.forwarder) {
+  const forwarderOwnsExpiry = params.record.status === "expired";
+  if (params.record.kind === "exec" && params.forwarder && !forwarderOwnsExpiry) {
     await runSideEffect("forwarder", () =>
       params.forwarder!.handleResolved(event as ExecApprovalResolved),
     );
@@ -103,7 +104,11 @@ export async function publishAppliedApprovalResolution(params: {
       params.iosPushDelivery!.handleResolved!(event as ExecApprovalResolved),
     );
   }
-  if (params.record.kind === "plugin" && params.forwarder?.handlePluginApprovalResolved) {
+  if (
+    params.record.kind === "plugin" &&
+    params.forwarder?.handlePluginApprovalResolved &&
+    !forwarderOwnsExpiry
+  ) {
     await runSideEffect("forwarder", () =>
       params.forwarder!.handlePluginApprovalResolved!(event as PluginApprovalResolved),
     );
