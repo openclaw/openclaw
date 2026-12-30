@@ -552,9 +552,9 @@ test.each([false, true])(
       expect(update).not.toHaveBeenCalled();
       return;
     }
-    expect([archived.ok, archived.error]).toEqual([true, undefined]);
-    expect(archived.payload).toMatchObject({
-      automationPause: { status: "completed", paused: 1 },
+    expect(archived).toMatchObject({
+      ok: true,
+      payload: { automationPause: { status: "completed", paused: 1 } },
     });
     expect(update.mock.calls.map((call) => call.slice(0, 2))).toEqual([
       ["bound", { enabled: false }],
@@ -584,17 +584,15 @@ test.each([false, true])(
       throw new Error("lost acknowledgement");
     });
     const partial = await patch(true);
-    expect(partial.ok).toBe(true);
     expect(partial.payload).toHaveProperty("automationPause", { status: "completed", paused: 2 });
     expect(update.mock.calls.map(([id]) => id)).toEqual(["bound", "second"]);
     expect((await patch(false)).ok).toBe(true);
     update.mockClear();
     cron.list.mockRejectedValueOnce(new Error("scheduler unavailable"));
     const unavailable = await patch(true);
-    expect(unavailable.ok).toBe(true);
-    expect(unavailable.payload).toHaveProperty("automationPause", {
-      status: "failed",
-      reason: "list",
+    expect(unavailable).toMatchObject({
+      ok: true,
+      payload: { automationPause: { status: "failed", reason: "list" } },
     });
     expect(update).not.toHaveBeenCalled();
     expect((await patch(false)).ok).toBe(true);

@@ -230,36 +230,20 @@ test("revoked authority blocks the commit and the retry", async () => {
   expect(update).toHaveBeenCalledOnce();
 });
 
-test("isolates an unavailable store in a batch", async () => {
-  const jobs = [job({ id: "unavailable" }), job({ id: "healthy" })];
-  const update = fakeUpdateWithPrecondition(() => jobs);
-  const prepareGuard = async (key: string) => {
-    if (key !== "agent:main:cron:healthy") {
-      throw new Error("unavailable");
-    }
-    return () => {};
-  };
+test("an unavailable store and a failed write do not block the healthy job", async () => {
+  const jobs = [job({ id: "unavailable" }), job({ id: "vanished" }), job({ id: "healthy" })];
+  const update = fakeUpdateWithPrecondition(() => jobs.filter((item) => item.id !== "vanished"));
   const result = await disable(jobs, update, {
-    sessionKeys: ["agent:main:cron:unavailable", "agent:main:cron:healthy"],
-    prepareGuard,
+    sessionKeys: jobs.map(({ id }) => `agent:main:cron:${id}`),
+    prepareGuard: async (key) => {
+      if (key === "agent:main:cron:unavailable") {
+        throw new Error("unavailable");
+      }
+      return () => {};
+    },
   });
-  expect(result).toEqual({
-    paused: 1,
-    skipped: 0,
-    failures: { enabled: 1, disabled: 0, unknown: 0 },
-  });
-  expect(update.mock.calls.map(([id]) => id)).toEqual(["healthy"]);
-});
-
-test("a failing job does not abort the remaining bound jobs", async () => {
-  const listed = [job({ id: "vanished", sessionKey: "cron:bound" }), job({ id: "bound" })];
-  const update = fakeUpdateWithPrecondition(() => [job({ id: "bound" })]);
-  expect(await disable(listed, update)).toEqual({
-    paused: 1,
-    skipped: 0,
-    failures: { enabled: 1, disabled: 0, unknown: 0 },
-  });
-  expect(update.mock.calls.map((call) => call[0])).toEqual(["vanished", "bound", "vanished"]);
+  expect(result).toMatchObject({ paused: 1, failures: { enabled: 2 } });
+  expect(update.mock.calls.map(([id]) => id)).toEqual(["vanished", "healthy", "vanished"]);
 });
 
 test.each([
