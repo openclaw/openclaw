@@ -432,44 +432,52 @@ it("bounds a stalled waitForHealth probe by the remaining overall deadline", asy
   }
 });
 
-it("retries a timed-out health probe while the overall deadline still has time", async () => {
-  const healthy = cancelTrackedFetchResponse(true);
-  let probeSignal: AbortSignal | undefined;
-  const now = vi.spyOn(performance, "now").mockReturnValue(100.25).mockReturnValueOnce(100);
-  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(AbortSignal.abort());
-  const fetchImpl = vi
-    .fn<QaDockerFetchLike>(async () => healthy.response)
-    .mockImplementationOnce(async (_input, init) => {
-      probeSignal = init?.signal ?? undefined;
-      if (!probeSignal) {
-        throw new Error("health probe signal missing");
-      }
-      if (!probeSignal.aborted) {
-        await once(probeSignal, "abort");
-      }
-      now.mockReturnValue(2100.25);
-      throw new Error("health probe aborted");
-    });
-  const sleepImpl = mockAsync();
-
-  try {
-    await dockerRuntime().waitForHealth(healthUrl, {
-      fetchImpl,
-      sleepImpl,
-      timeoutMs: 2_500,
-      pollMs: 1,
-    });
-
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
-    expect(timeout).toHaveBeenNthCalledWith(1, 2_000);
-    expect(probeSignal?.aborted).toBe(true);
-    expect(sleepImpl).toHaveBeenCalledExactlyOnceWith(1);
-    expect(healthy.cancel).toHaveBeenCalledOnce();
-  } finally {
-    timeout.mockRestore();
-    now.mockRestore();
-  }
-});
+it.each([true, false])(
+  "retries a timed-out probe within the readiness budget (honors abort: %s)",
+  async (honorsAbort) => {
+    vi.useFakeTimers();
+    const healthy = cancelTrackedFetchResponse(true);
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(controller.signal);
+    const fetchImpl = vi
+      .fn<QaDockerFetchLike>(async () => healthy.response)
+      .mockImplementationOnce(async (_input, init) => {
+        if (!honorsAbort) {
+          return new Promise<never>(() => {});
+        }
+        const signal = init?.signal;
+        if (!signal) {
+          throw new Error("health probe signal missing");
+        }
+        await once(signal, "abort");
+        throw new Error("health probe aborted");
+      });
+    const sleepImpl = mockAsync();
+    try {
+      const wait = dockerRuntime().waitForHealth(healthUrl, {
+        fetchImpl,
+        sleepImpl,
+        timeoutMs: 2_500,
+        pollMs: 1,
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(fetchImpl.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await expect(wait).resolves.toBeUndefined();
+      expect(timeout).toHaveBeenNthCalledWith(1, 2_000);
+      expect(timeout).toHaveBeenNthCalledWith(2, 500);
+      expect(controller.signal.aborted).toBe(true);
+      expect(sleepImpl).toHaveBeenCalledExactlyOnceWith(1);
+      expect(healthy.cancel).toHaveBeenCalledOnce();
+    } finally {
+      timeout.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("resolves an unpinned QA Docker host port away from an occupied loopback default", async () => {
   const reservation = await occupyLoopbackPort();
