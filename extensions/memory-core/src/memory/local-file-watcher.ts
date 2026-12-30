@@ -25,6 +25,7 @@ const owner = resolveGlobalSingleton(
 
 const RESTART_DELAYS_MS = [500, 2_000, 5_000];
 const FAILURE_WINDOW_MS = 60_000;
+const WATCHER_READY_TIMEOUT_MS = 3_000;
 type WorkerRun = {
   worker: Worker;
   exited: ReturnType<typeof createDeferred<void>>;
@@ -222,7 +223,28 @@ export class LocalMemoryFileWatcher {
       this.transport = transport;
       this.id = transport.add(this);
     })();
-    this.starting = this.attachment.then(() => this.ready.promise);
+    this.starting = this.attachment.then(async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          this.ready.promise,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(() => {
+              log.warn(
+                `memory workspace watcher readiness timed out after ${WATCHER_READY_TIMEOUT_MS}ms; continuing in degraded mode`,
+              );
+              this.options.onUnavailable?.();
+              resolve();
+            }, WATCHER_READY_TIMEOUT_MS);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+      }
+    });
     return this.starting;
   }
 

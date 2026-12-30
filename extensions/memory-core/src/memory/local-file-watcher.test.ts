@@ -204,6 +204,24 @@ it("waits for readiness, publishes facts, and delivers dirty before settled in t
   await close(instance, worker);
 });
 
+it("continues in degraded mode when the worker never acknowledges startup", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const { instance, onUnavailable, onChange } = watcher();
+  const starting = track(instance.start());
+  const worker = activeWorker();
+  await worker.flush({ type: "state", id: 1, facts: readyFacts });
+  expect(starting.settled).toBe(false);
+  await vi.advanceTimersByTimeAsync(3_000);
+  await starting.promise;
+  expect(onUnavailable).toHaveBeenCalledOnce();
+  expect(transport.warn).toHaveBeenCalledWith(expect.stringContaining("readiness timed out"));
+  worker.receive({ type: "started", id: 1, facts: readyFacts });
+  worker.receive({ type: "change", id: 1 });
+  await yieldToEventLoop();
+  expect(onChange).toHaveBeenCalledOnce();
+  await close(instance, worker);
+});
+
 it("drops a queued settled notification when a newer dirty event arrives during indexing", async () => {
   const { instance, worker, onDirty, onChange, indexed } = await indexingWatcher();
   worker.receive({ type: "change", id: 1 });
