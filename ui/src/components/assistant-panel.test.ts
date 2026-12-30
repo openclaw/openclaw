@@ -941,6 +941,20 @@ describe("assistant panel", () => {
     expect(restored.assistantPanelOpen).toBe(true);
   });
 
+  it("leaves a remembered sidebar closed on phone load and rotation without clearing it", async () => {
+    vi.stubGlobal("innerWidth", 393);
+    const key = "openclaw.custodian.panel.v1";
+    const saved = JSON.stringify({ open: true });
+    localStorage.setItem(key, saved);
+    const { panel } = await mountPanel({ custodianSuppressed: false });
+    expect(panel.assistantPanelOpen).toBe(false);
+    vi.stubGlobal("innerWidth", 852);
+    window.dispatchEvent(new Event("resize"));
+    await update(panel, { pageRouteId: "sessions" });
+    expect(panel.assistantPanelOpen).toBe(false);
+    expect(localStorage.getItem(key)).toBe(saved);
+  });
+
   it("restores both built-in sidebars on the right without replacing a plugin dock's saved layout", async () => {
     vi.stubGlobal("innerWidth", 1440);
     localStorage.setItem(
