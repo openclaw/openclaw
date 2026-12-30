@@ -11,6 +11,7 @@ import {
   registerTestEmbeddedRun,
 } from "../agents/embedded-agent-runner/runs.test-support.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../agents/harness/tool-authority.runtime.js";
+import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper.js";
 import { persistAgentSessionMessage } from "../agents/sessions/agent-session-transcript.js";
 import type { AgentSessionEvent } from "../agents/sessions/agent-session-types.js";
@@ -218,6 +219,7 @@ export async function withDelayedSessionToolsSteering(
     commit: () => Promise<void>;
     cancel: () => Promise<void>;
     waitForAccepted: () => Promise<void>;
+    restartAfterDequeue: () => Promise<void>;
     pendingCount: () => number;
     end: () => void;
     abort: () => boolean;
@@ -236,6 +238,7 @@ export async function withDelayedSessionToolsSteering(
     config: cfg,
     runId: "participant-steering-target",
   });
+  const closure = new AbortController();
   const queued: Array<{
     message: PersistedUserTurnMessage;
     recorder: UserTurnTranscriptRecorder;
@@ -305,6 +308,10 @@ export async function withDelayedSessionToolsSteering(
           assertCurrent();
           return true;
         },
+        undefined,
+        undefined,
+        undefined,
+        { closedSignal: closure.signal, withdrawnMail: [] },
       ),
   };
   const cancel = async () => {
@@ -358,6 +365,11 @@ export async function withDelayedSessionToolsSteering(
         await withGatewayToolCallerIdentity(source, () =>
           run({
             waitForAccepted: () => accepted.promise,
+            restartAfterDequeue: async () => {
+              expectDefined(queued.shift(), "Expected an accepted steering message");
+              closure.abort(createAgentRunRestartAbortError());
+              await settled.promise;
+            },
             pendingCount: () => queued.length,
             cancel,
             end: () => {

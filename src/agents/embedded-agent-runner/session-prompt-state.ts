@@ -14,7 +14,10 @@ import {
   sanitizeNodeIdFragment,
   TOOL_NAME_SEPARATOR,
 } from "../agent-bundle-mcp-names.js";
-import { gateAgentToolExecution } from "../agent-tool-availability.js";
+import {
+  gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+} from "../agent-tool-availability.js";
 import {
   copyAgentToolMetadata,
   getAgentToolListingScope,
@@ -29,6 +32,7 @@ import {
   type ToolUsageRankingSnapshot,
 } from "../tool-usage-ranking.js";
 import type { AnyAgentTool } from "../tools/common.js";
+import { isBuiltInMobileUiTool, MOBILE_UI_TOOL_NAME } from "../tools/mobile-ui-tool-name.js";
 import {
   prepareCacheTtlCheckpoint,
   serializeCacheTtlToolResultProjections,
@@ -565,6 +569,7 @@ function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): s
 export function prepareSessionToolSurface(
   params: ToolSurfaceInput & {
     sessionId?: string;
+    mobileUiUnavailable?: boolean;
     sessionToolDenylist?: string[];
     legacyRefusalAliases?: ReadonlySet<string>;
     clientTools?: ClientToolDefinition[];
@@ -623,7 +628,17 @@ export function prepareSessionToolSurface(
       }
     }
   }
-  if (pinned && !legacy && (unverified || params.legacyRefusalAliases?.size || pending?.size)) {
+  const mobileUi = built.get(MOBILE_UI_TOOL_NAME);
+  const appendMobileUi =
+    mobileUi !== undefined &&
+    isBuiltInMobileUiTool(mobileUi) &&
+    isAgentToolExecutionAvailable(mobileUi) &&
+    !pinned?.some(({ name }) => name === mobileUi.name);
+  if (
+    pinned &&
+    !legacy &&
+    (unverified || params.legacyRefusalAliases?.size || pending?.size || appendMobileUi)
+  ) {
     const listed = new Set((recovered ?? pinned).map((tool) => tool.mcpIdentity ?? tool.name));
     for (const [identity, tool] of built) {
       if (listed.has(identity)) {
@@ -645,7 +660,7 @@ export function prepareSessionToolSurface(
           })
         : params.legacyRefusalAliases?.has(tool.name) ||
           (pending?.has(tool.name) && !isUnverifiedMcpName(tool.name));
-      if (returning) {
+      if (returning || (appendMobileUi && tool === mobileUi)) {
         (additions ??= []).push(tool);
       }
     }
@@ -779,7 +794,14 @@ export function prepareSessionToolSurface(
       reservedNodeNames: reservedNodeNames?.length ? reservedNodeNames : undefined,
     };
   }
-  const unresolved = (params.state.pendingToolSurface ?? known)?.unresolvedToolNames;
+  const current = params.state.pendingToolSurface ?? known;
+  const isMobileUiPin = (pin: ToolDefinition) =>
+    pin.name === MOBILE_UI_TOOL_NAME && pin.mcpIdentity == null;
+  if (params.mobileUiUnavailable && current && pinned.some(isMobileUiPin)) {
+    pinned = pinned.filter((pin) => !isMobileUiPin(pin));
+    params.state.pendingToolSurface = { ...current, tools: pinned };
+  }
+  const unresolved = current?.unresolvedToolNames;
   if (unresolved?.length && params.sessionToolDenylist?.length) {
     const allowed = createToolPolicyMatcher({ deny: params.sessionToolDenylist });
     const deniedServer = createMcpServerToolDenyMatcher(params.sessionToolDenylist);

@@ -59,6 +59,7 @@ export type TelegramSendPayloadOptions = {
   promptContextSequence?: TelegramPromptContextProjectionSequence;
   textMode?: "html";
   onPlatformSendDispatch?: () => Promise<void>;
+  onPlatformSendRejected?: () => Promise<void>;
   assertPlatformSendAuthorized?: () => void;
   bindPendingFinalDelivery?: <T extends ReplyPayload>(payload: T) => T;
   onMediaAccepted?: (mediaUrls: readonly string[]) => void;
@@ -128,6 +129,7 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
     allowStream = true,
     promptContextSequence: suppliedPromptContextSequence,
     onPlatformSendDispatch,
+    onPlatformSendRejected,
     assertPlatformSendAuthorized,
     bindPendingFinalDelivery,
     onMediaAccepted,
@@ -306,6 +308,8 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
           lane.lastPartialText = "";
           lane.hasStreamedMessage = false;
           lane.finalized = false;
+        } else if (!lane.retainedPromptContextPages.length) {
+          await onPlatformSendRejected?.();
         }
         return undefined;
       }

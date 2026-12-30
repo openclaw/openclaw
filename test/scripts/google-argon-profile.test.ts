@@ -3,10 +3,7 @@ import { assert, beforeAll, expect, it, vi } from "vitest";
 import { resolveProviderModelInput } from "../../src/agents/embedded-agent-runner/model.inline-provider.js";
 import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
-import {
-  prepareThinkingAttemptFixture,
-  prepareThinkingProfileFixture,
-} from "../../src/agents/model-profile-thinking.test-support.js";
+import { prepareThinkingAttemptFixture } from "../../src/agents/model-profile-thinking.test-support.js";
 import { resolveThinkingSelection } from "../../src/agents/model-thinking-default.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { runProviderStaticCatalog } from "../../src/plugins/provider-discovery.js";
@@ -99,12 +96,29 @@ it("preserves Google's decline, stale candidate and catalog precedence paths", (
   const input = { ...query, cfg: {}, catalog: [model] };
   const medium = { requestedLevel: "medium", level: "medium", supported: true };
   expect(resolveThinkingSelection({ ...input, preparedModelProfile: undefined })).toEqual(medium);
-  const alternate = prepareThinkingProfileFixture({
-    ...route,
-    wireModelId: model.id,
-    level: "high",
+  const cfg: OpenClawConfig = {
+    agents: { defaults: { modelProfile: "openclaw/google-gemini-4-high" } },
+  };
+  const withHighProfile = {
+    ...input,
+    cfg,
+    preparedModelProfile: prepareCandidateModelProfile({
+      ...route,
+      config: cfg,
+      wireModelId: model.id,
+      runtime: "openclaw",
+    }),
+  };
+  expect(resolveThinkingSelection(withHighProfile)).toEqual({
+    ...expectedThinking("high", "high", true),
+    requestedProfileDefault: true,
   });
-  expect(resolveThinkingSelection({ ...input, preparedModelProfile: alternate })).toEqual(medium);
+  expect(
+    resolveThinkingSelection({
+      ...withHighProfile,
+      catalog: [{ ...model, thinkingLevelMap: { ...model.thinkingLevelMap, high: null } }],
+    }),
+  ).toEqual(medium);
   for (const [change, level] of [
     [{ id: "proxy/other-argon" }, "medium"],
     [{ params: { canonicalModelId: "other-model" } }, "medium"],

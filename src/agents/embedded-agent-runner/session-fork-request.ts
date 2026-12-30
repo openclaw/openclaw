@@ -208,6 +208,7 @@ export type SessionForkRequest = {
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
+  onlyAccount?: { authProfileId?: string };
   /** Appended to the refusal a fork model reads when it calls a tool outside its allowlist. */
   toolRefusalNote?: string;
   /** Allowed tools the fork may run but the parent request need not list for replay. */

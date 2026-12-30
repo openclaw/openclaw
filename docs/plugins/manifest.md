@@ -417,17 +417,17 @@ Suggestions work once saved to config. Allocation can still fail.
 
 ### Configuration validation
 
-| Config                                                                                            | Result                                                              |
-| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Required fields missing                                                                           | Error naming every missing field, after defaults are applied        |
-| Unknown `channels.*` key                                                                          | Error, unless a plugin manifest declares the channel                |
-| Unknown channel id that also appears in `plugins.allow`, `plugins.entries`, or `plugins.installs` | Warning                                                             |
-| Unknown channel set to exactly `{ enabled: false }`                                               | Warning. Doctor keeps it unless there is evidence of a stale plugin |
-| Unknown plugin id in `plugins.entries.<id>`, `plugins.allow`, or `plugins.deny`                   | Warning ("stale config entry ignored")                              |
-| Unknown plugin entry set to exactly `{ enabled: false }`                                          | Kept without a warning, as an uninstall marker                      |
-| Unknown plugin id in `plugins.slots.memory`                                                       | Error, except `memory-lancedb`, which warns                         |
-| Installed plugin with a missing or broken manifest or schema                                      | Error, reported by Doctor                                           |
-| Config for a disabled plugin                                                                      | Kept, with a warning in Doctor and logs                             |
+| Config                                                                          | Result                                                              |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Required fields missing                                                         | Error naming every missing field, after defaults are applied        |
+| Unknown `channels.*` key                                                        | Error, unless a plugin manifest declares the channel                |
+| Unknown channel id that also appears in `plugins.allow` or `plugins.entries`    | Warning                                                             |
+| Unknown channel set to exactly `{ enabled: false }`                             | Warning. Doctor keeps it unless there is evidence of a stale plugin |
+| Unknown plugin id in `plugins.entries.<id>`, `plugins.allow`, or `plugins.deny` | Warning ("stale config entry ignored")                              |
+| Unknown plugin entry set to exactly `{ enabled: false }`                        | Kept without a warning, as an uninstall marker                      |
+| Unknown plugin id in `plugins.slots.memory`                                     | Error, except `memory-lancedb`, which warns                         |
+| Installed plugin with a missing or broken manifest or schema                    | Error, reported by Doctor                                           |
+| Config for a disabled plugin                                                    | Kept, with a warning in Doctor and logs                             |
 
 Settings match manifest IDs case-insensitively. In schemas, `uri` requires an absolute URL, formats such as `email` are annotations, and custom registered formats apply only to that plugin.
 
