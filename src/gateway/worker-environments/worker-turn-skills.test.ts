@@ -286,13 +286,16 @@ it.each([
   },
 );
 
-it("rejects a placed child's own skill access after its turn ends", async () => {
+it("keeps a placed child's own skills and computer, and rejects its late access", async () => {
   const child = await createPlacedChild();
   child.allowSettlement();
   const release = createDeferred();
   let late: Promise<SkillSnapshot | undefined> | undefined;
   await child.run(async () => {
     expect(await readTurnSkills(child.skillsSnapshot)).not.toBe(child.skillsSnapshot);
+    expect(
+      resolveSessionPlacementComputer(createOperationalRunInstanceRef("run-child")),
+    ).toBeNull();
     late = release.promise.then(() => readTurnSkills(child.skillsSnapshot));
     late.catch(() => {});
   });
