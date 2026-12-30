@@ -752,6 +752,7 @@ class GatewaySwitchFixture(GatewayFixture):
         cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
         app = restart_for_registration()
         expect_no_handler()
+        withdrawn = generated.read_bytes()
         preferences.unlink()
         cache.unlink()
         system_router = alternate / "system-router.desktop"
@@ -763,15 +764,21 @@ class GatewaySwitchFixture(GatewayFixture):
         shared = f"[MIME Cache]\n{mime}=missing.desktop;\n".encode()
         cache.write_bytes(shared)
         app = restart_for_registration()
-        if generated.read_text() != custom or cache.read_bytes() != shared:
+        if generated.read_bytes() != withdrawn or cache.read_bytes() != shared:
             raise RuntimeError("Restoring a wrapper ahead of a system router changed the user index")
         if self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
             raise RuntimeError("GIO skipped the offline user entry and launched the restored wrapper")
         cache.unlink()
         app = restart_for_registration()
         expect_handler(system_router.name)
-        if generated.read_text() != custom or cache.exists():
+        if generated.read_bytes() != withdrawn or cache.exists():
             raise RuntimeError("Restoring the wrapper displaced a working system router")
+        if shutil.which("update-desktop-database"):
+            self.chrome.command("update-desktop-database", str(applications))
+            expect_handler(system_router.name)
+        for opener in (("xdg-open",), ("gio", "open")):
+            if self.chrome.command(*opener, "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("A desktop database rebuild displaced the system router")
         system_router.unlink()
         system_cache.unlink()
         app = restart_for_registration()

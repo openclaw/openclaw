@@ -893,22 +893,22 @@ pub(crate) fn register_linux(
     let keep = matches!(action, Registration::Keep | Registration::Offer { .. });
     // Generic XDG takes the user's defaults.list before the cache without
     // probing Exec. In mimeapps.list it can skip even a valid quoted path.
-    let offer = appimage.is_some()
-        && match action {
-            Registration::Offer { user_defaults } => {
-                user_defaults
-                    || current
-                        .as_ref()
-                        .and_then(|info| info.commandline())
-                        .is_some_and(|line| {
-                            line.to_str()
-                                .and_then(|s| s.split_ascii_whitespace().next())
-                                .and_then(glib::find_program_in_path)
-                                .is_some()
-                        })
-            }
-            _ => false,
-        };
+    let shared_router = match action {
+        Registration::Offer { user_defaults } => {
+            user_defaults
+                || current
+                    .as_ref()
+                    .and_then(|info| info.commandline())
+                    .is_some_and(|line| {
+                        line.to_str()
+                            .and_then(|s| s.split_ascii_whitespace().next())
+                            .and_then(glib::find_program_in_path)
+                            .is_some()
+                    })
+        }
+        _ => false,
+    };
+    let offer = appimage.is_some() && shared_router;
     let removed = matches!(action, Registration::Removed);
     let recover_xdg = matches!(action, Registration::RecoverXdg);
     if !installed && ((keep && !offer) || removed) {
@@ -952,7 +952,11 @@ pub(crate) fn register_linux(
         let types = declared.as_deref().unwrap_or_default();
         let advertises = types.split(';').any(|value| value == mime);
         let withdraw = removed && advertises;
+        // A later database rebuild can put this declaration ahead of an
+        // implicit router. Keep the marker until both resolvers can safely
+        // discover the launcher again, even across application restarts.
         let restore = !removed
+            && (!keep || shared_router || current_id.as_deref() == Some(generated.as_str()))
             && declared.is_some()
             && entry
                 .value("Desktop Entry", WITHDRAWN)
@@ -1023,13 +1027,8 @@ pub(crate) fn register_linux(
         // cleared a removal. Recheck on each launch: a system router
         // that kept us out of the user cache may have gone away.
         if association && (exec.is_none() || matches!(action, Registration::Selected { .. })) {
-            // An offline user entry does not protect a system router. GIO
-            // would skip it and launch the newly appended wrapper first.
-            let indexed_router = current_id
-                .as_deref()
-                .is_some_and(|id| prior_order.iter().any(|other| other == id));
             let append = !cached
-                && ((restore && indexed_router) || matches!(action, Registration::Repair) || offer);
+                && ((restore && shared_router) || matches!(action, Registration::Repair) || offer);
             if (recover_xdg || append) && (restore || installed_handler(&generated)) {
                 set_position(Some(if recover_xdg { 0 } else { prior_order.len() }))?;
             }
