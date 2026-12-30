@@ -5649,22 +5649,26 @@ class ChatController internal constructor(
               val activeIndex = result.indexOfFirst { it.key == activeSessionKey }
               if (activeIndex >= 0) {
                 val sample = SessionListSample(result[activeIndex], historyAtRequest)
-                activeHistoryReads.values.forEach { if (it.isCurrent()) it.list = sample }
-                val observed = refresh.observedSession?.takeIf { (sequence, info) -> sample.acceptsHistory(info, sequence) }?.second
+                val winner =
+                  refresh.observedSession
+                    ?.takeIf { (sequence, info) -> sample.acceptsHistory(info, sequence) }
+                    ?.let { (sequence, info) -> SessionListSample(info, sequence) }
+                    ?: sample
                 val selected = refresh.reconcileSelected(sample)
                 val accepted =
-                  if (observed != null && sample.replacesSession(selected, observed)) {
-                    observed.copy(ownerAgentId = requestAgentId)
+                  if (sample.replacesSession(selected, winner.row)) {
+                    winner.row.copy(ownerAgentId = requestAgentId)
                   } else {
                     selected
                   }
+                activeHistoryReads.values.forEach { if (it.isCurrent()) it.list = winner }
                 result[activeIndex] = accepted.withGatewayClock(parsed.clockOffsetMs)
                 val window = historyWindow?.takeIf { it.owner.agentId == requestAgentId && it.owner == currentHistoryOwner() }
                 val previousId = window?.history?.sessionId
                 if (!archived && previousId != null && accepted.sessionId != null && previousId != accepted.sessionId) {
                   refreshHistoryForRecovery(reopenWindow = true)
                 }
-                rememberSelectedManualTitle(observed ?: sample.row, activeSessionKey, requestAgentId)
+                rememberSelectedManualTitle(winner.row, activeSessionKey, requestAgentId)
               }
               val page = if (append) mergeSessionRosterPages(_sessions.value, result, rosterNavigationOnlyKey) else result
               // Keep an off-page selection for navigation, not as part of the Gateway-ranked prefix.
