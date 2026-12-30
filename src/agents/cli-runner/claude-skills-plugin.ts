@@ -4,8 +4,13 @@ import path from "node:path";
 import { root } from "@openclaw/fs-safe/root";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
+import { decodeSkillLibraryFile } from "../../skills/library/bundle.js";
 import type { Skill } from "../../skills/loading/skill-contract.js";
 import { ensureWritableSkillDirectories } from "../../skills/loading/skill-directory-modes.js";
+import {
+  isDirectorySkillInstruction,
+  readSkillResourceFiles,
+} from "../../skills/runtime/resources.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { cliBackendLog } from "./log.js";
 
@@ -70,9 +75,27 @@ async function deliverPluginSkill(params: {
   skillsDir: string;
 }): Promise<void> {
   const targetDir = path.join(params.skillsDir, params.prepared.targetDirName);
-  if ("instructions" in params.prepared) {
+  if (
+    "instructions" in params.prepared ||
+    !isDirectorySkillInstruction(params.prepared.skill.filePath)
+  ) {
+    let instructions: string | Buffer;
+    if ("instructions" in params.prepared) {
+      instructions = params.prepared.instructions;
+    } else {
+      const files = await readSkillResourceFiles(params.prepared.skill, {
+        allowMissingRoot: false,
+      });
+      const instruction = files?.find(
+        (file) => file.path === path.basename(params.prepared.skill.filePath),
+      );
+      if (!instruction) {
+        throw new Error("Selected skill instruction is unavailable.");
+      }
+      instructions = decodeSkillLibraryFile(instruction);
+    }
     await fs.mkdir(targetDir, { recursive: true, mode: 0o700 });
-    await fs.writeFile(path.join(targetDir, REMOTE_SKILL_FILE_NAME), params.prepared.instructions, {
+    await fs.writeFile(path.join(targetDir, REMOTE_SKILL_FILE_NAME), instructions, {
       encoding: "utf-8",
       mode: 0o600,
     });
