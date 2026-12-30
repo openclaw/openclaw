@@ -589,6 +589,11 @@ export function verifyBackupManifestEntries(manifest: BackupManifest, entries: S
   if (!entries.has(`${archiveRoot}/manifest.json`)) {
     throw new Error(`Archive is missing manifest entry: ${archiveRoot}/manifest.json`);
   }
+  if (manifest.assets.length === 0) {
+    throw new Error(
+      "Backup manifest lists no assets. Choose another archive or run `openclaw backup create`.",
+    );
+  }
 
   for (const entry of normalizedEntries) {
     if (!isArchivePathWithin(entry, archiveRoot)) {

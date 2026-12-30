@@ -1,4 +1,4 @@
-import type { RouteLocation } from "@openclaw/uirouter";
+import type { RouteLocation, RouterHistory } from "@openclaw/uirouter";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTROL_UI_BASE_PATH_ATTRIBUTE } from "../../../src/gateway/control-ui-contract.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -10,6 +10,7 @@ import {
   startModelSetupFirstRunRedirectAfterLocation,
 } from "../pages/model-setup/first-run.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import * as bootstrapConnection from "./bootstrap-connection.ts";
 import { makeLocation, makeRoutingGateway } from "./bootstrap.test-support.ts";
 import { bootstrapApplication as createApplication } from "./bootstrap.ts";
 import type { ApplicationContext } from "./context.ts";
@@ -409,6 +410,130 @@ describe("bootstrapApplication", () => {
 
     expect(pushState).not.toHaveBeenCalled();
     expect(replaceState).toHaveBeenCalledWith({}, "", "/settings/about");
+  });
+
+  it("preserves prototype-backed history methods in the router delegate", async () => {
+    const prepare = bootstrapConnection.prepareApplicationStartup;
+    let original: RouterHistory | undefined;
+    vi.spyOn(bootstrapConnection, "prepareApplicationStartup").mockImplementation(() => {
+      const initial = prepare();
+      original = initial.history;
+      return { ...initial, history: Object.create(initial.history) as RouterHistory };
+    });
+    let delegated: RouterHistory | undefined;
+    vi.spyOn(applicationRoutes, "startApplicationRouter").mockImplementation(
+      async (_router, history) => {
+        delegated = history;
+      },
+    );
+    const runtime = openAt("/settings/appearance");
+    vi.spyOn(runtime.context.gateway, "start").mockImplementation(() => {});
+    await runtime.start();
+    expect(delegated!.location()).toEqual(original!.location());
+    const listener = vi.fn();
+    const listen = vi.spyOn(original!, "listen");
+    const stop = delegated!.listen(listener);
+    try {
+      expect(listen).toHaveBeenCalledExactlyOnceWith(listener);
+    } finally {
+      stop();
+    }
+  });
+
+  it.each(["valid", "stale", "different target", "no write", "throw"] as const)(
+    "scopes canonical history facts to the delegated write (%s)",
+    async (scenario) => {
+      let delegated: RouterHistory | undefined;
+      vi.spyOn(applicationRoutes, "startApplicationRouter").mockImplementation(
+        async (_router, history) => {
+          delegated = history;
+        },
+      );
+      const runtime = openAt("/settings/appearance");
+      vi.spyOn(runtime.context.gateway, "start").mockImplementation(() => {});
+      await runtime.start();
+      expect(delegated).toBeDefined();
+      const source = makeLocation("/settings/appearance");
+      const target = makeLocation("/settings/about");
+      const atWrite: Array<typeof runtime.context.canonicalHistoryWrite> = [];
+      const originalReplace = window.history.replaceState.bind(window.history);
+      let failWrite = scenario === "throw";
+      vi.spyOn(window.history, "replaceState").mockImplementation((data, unused, url) => {
+        atWrite.push(runtime.context.canonicalHistoryWrite);
+        if (failWrite) {
+          failWrite = false;
+          throw new Error("History write failed");
+        }
+        originalReplace(data, unused, url);
+      });
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.spyOn(runtime.router, "navigate").mockImplementation(async () => {
+        if (scenario !== "no write") {
+          delegated!.replace(scenario === "different target" ? source : target);
+        }
+        expect(runtime.context.canonicalHistoryWrite).toBeUndefined();
+      });
+
+      runtime.context.replace(
+        "about",
+        target,
+        scenario === "stale" ? makeLocation("/stale") : source,
+      );
+
+      expect(runtime.context.canonicalHistoryWrite).toBeUndefined();
+      expect(atWrite).toEqual(
+        scenario === "no write"
+          ? []
+          : scenario === "valid" || scenario === "throw"
+            ? [{ source, destination: target }]
+            : [undefined],
+      );
+      await Promise.resolve();
+      if (scenario === "throw") {
+        expect(logged).toHaveBeenCalledOnce();
+      }
+      atWrite.length = 0;
+      delegated!.replace(target);
+      expect(atWrite).toEqual([undefined]);
+    },
+  );
+
+  it("masks a canonical history fact during a nested ordinary write", async () => {
+    let delegated: RouterHistory | undefined;
+    vi.spyOn(applicationRoutes, "startApplicationRouter").mockImplementation(
+      async (_router, history) => {
+        delegated = history;
+      },
+    );
+    const runtime = openAt("/settings/appearance");
+    vi.spyOn(runtime.context.gateway, "start").mockImplementation(() => {});
+    await runtime.start();
+    const source = makeLocation("/settings/appearance");
+    const target = makeLocation("/settings/about");
+    const facts: Array<typeof runtime.context.canonicalHistoryWrite> = [];
+    let nested = false;
+    vi.spyOn(runtime.router, "navigate").mockImplementation(
+      async (_route, _context, _options, next) => {
+        delegated!.replace(next!);
+      },
+    );
+    vi.spyOn(window.history, "replaceState").mockImplementation(() => {
+      facts.push(runtime.context.canonicalHistoryWrite);
+      if (!nested) {
+        nested = true;
+        runtime.context.replace("about", target);
+        facts.push(runtime.context.canonicalHistoryWrite);
+      }
+    });
+
+    runtime.context.replace("about", target, source);
+
+    expect(facts).toEqual([
+      { source, destination: target },
+      undefined,
+      { source, destination: target },
+    ]);
+    expect(runtime.context.canonicalHistoryWrite).toBeUndefined();
   });
 
   it("consumes an unscoped initial-location abort after stop wins early startup", async () => {

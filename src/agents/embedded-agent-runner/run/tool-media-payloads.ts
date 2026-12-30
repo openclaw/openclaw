@@ -26,24 +26,69 @@ type ToolMediaBatch = {
   toolVoiceMediaUrls?: readonly string[];
   carriedMediaSends?: ReplyPayloadMetadata["carriedMediaSends"];
   toolTrustedLocalMedia?: boolean;
+  toolCreatedMediaUrls?: readonly string[];
 };
 
 type ToolMediaMergeParams = ToolMediaBatch & {
   payloads?: EmbeddedRunPayload[];
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
+  finalAnswerOnly?: boolean;
   allowImplicitToolMedia?: boolean;
 };
+
+function findAnswerWithSelectedMedia(payloads: EmbeddedRunPayload[], toolMediaUrls: string[]) {
+  let index = -1;
+  let selected: string[] = [];
+  for (const [candidate, payload] of payloads.entries()) {
+    if (
+      payload.isReasoning ||
+      payload.isError ||
+      payload.isCommentary ||
+      getReplyPayloadMetadata(payload)?.precedingInputAnswer
+    ) {
+      continue;
+    }
+    index = candidate;
+    const referenced = new Set(
+      normalizeUniqueTrimmedStringList([
+        ...(payload.mediaUrls ?? []),
+        ...(payload.mediaUrl ? [payload.mediaUrl] : []),
+        ...(splitMediaFromOutput(payload.text ?? "", { markdownImageAllowlist: toolMediaUrls })
+          .mediaUrls ?? []),
+      ]),
+    );
+    selected = toolMediaUrls.filter((url) => referenced.has(url));
+    if (selected.length) {
+      break;
+    }
+  }
+  return { index, selected };
+}
 
 function selectToolMedia(params: ToolMediaMergeParams) {
   let mediaUrls = normalizeUniqueTrimmedStringList(params.toolMediaUrls);
   const payloads = params.payloads?.length ? [...params.payloads] : [];
-  const payloadIndex = payloads.findIndex((payload) => !payload.isReasoning && !payload.isError);
+  const answer = params.finalAnswerOnly
+    ? findAnswerWithSelectedMedia(payloads, mediaUrls)
+    : undefined;
+  if (answer) {
+    const automatic = normalizeUniqueTrimmedStringList(params.toolAutoDeliveryMediaUrls);
+    mediaUrls = mediaUrls.filter((url) => answer.selected.includes(url) || automatic.includes(url));
+  }
+  const payloadIndex =
+    answer?.index ?? payloads.findIndex((payload) => !payload.isReasoning && !payload.isError);
   const visiblePayload = payloads[payloadIndex];
   const isSourceReplyTranscriptMirror =
     params.sourceReplyDeliveryMode === "message_tool_only" &&
     visiblePayload &&
     getReplyPayloadMetadata(visiblePayload)?.sourceReplyTranscriptMirror;
-  let explicitlySelected = false;
+  const explicitlySelected = new Set(
+    normalizeUniqueTrimmedStringList([
+      ...(answer?.selected ?? []),
+      ...(visiblePayload?.mediaUrls ?? []),
+      ...(visiblePayload?.mediaUrl ? [visiblePayload.mediaUrl] : []),
+    ]),
+  );
   if (visiblePayload?.text && mediaUrls.length > 0 && !isSourceReplyTranscriptMirror) {
     const selected = splitMediaFromOutput(visiblePayload.text, {
       extractAudioDirectives: false,
@@ -51,9 +96,13 @@ function selectToolMedia(params: ToolMediaMergeParams) {
       markdownImageAllowlist: mediaUrls,
     });
     if (selected.mediaUrls?.length) {
-      explicitlySelected = true;
       const selectedMediaUrls = new Set(selected.mediaUrls);
-      mediaUrls = mediaUrls.filter((url) => selectedMediaUrls.has(url));
+      for (const url of selectedMediaUrls) {
+        explicitlySelected.add(url);
+      }
+      if (!answer) {
+        mediaUrls = mediaUrls.filter((url) => selectedMediaUrls.has(url));
+      }
       payloads[payloadIndex] = copyReplyPayloadMetadata(visiblePayload, {
         ...visiblePayload,
         text: selected.text,
@@ -62,14 +111,14 @@ function selectToolMedia(params: ToolMediaMergeParams) {
   }
   // A paused turn has no final reply to own generic tool output. Explicit
   // selections and artifacts with their own delivery contract still survive.
-  if (params.allowImplicitToolMedia === false && !explicitlySelected) {
+  if (params.allowImplicitToolMedia === false) {
     const owned = new Set(
       normalizeUniqueTrimmedStringList([
         ...(params.hostOwnedToolMediaUrls ?? []),
         ...(params.toolAutoDeliveryMediaUrls ?? []),
       ]),
     );
-    mediaUrls = mediaUrls.filter((url) => owned.has(url));
+    mediaUrls = mediaUrls.filter((url) => explicitlySelected.has(url) || owned.has(url));
   }
   return { payloads, mediaUrls, payloadIndex, isSourceReplyTranscriptMirror };
 }
@@ -94,11 +143,14 @@ function mergeSelectedToolMedia(
   const hostOwnedMediaUrls = normalizeUniqueTrimmedStringList(params.hostOwnedToolMediaUrls).filter(
     (url) => mediaUrlSet.has(url),
   );
+  // Direct and carried batches share this gate: an empty final selection
+  // must not turn a retained voice or trust flag into an attachment.
   if (
     mediaUrls.length === 0 &&
-    autoDeliveryMediaUrls.length === 0 &&
-    (params.allowImplicitToolMedia === false ||
-      (!params.toolAudioAsVoice && !params.toolTrustedLocalMedia))
+    (params.finalAnswerOnly ||
+      (autoDeliveryMediaUrls.length === 0 &&
+        (params.allowImplicitToolMedia === false ||
+          (!params.toolAudioAsVoice && !params.toolTrustedLocalMedia))))
   ) {
     return params.payloads;
   }
@@ -114,6 +166,14 @@ function mergeSelectedToolMedia(
   const markToolMedia = (payload: EmbeddedRunPayload, toolVoice: boolean) => {
     if (toolVoice && params.toolVoiceMediaUrls?.length) {
       setReplyPayloadMetadata(payload, { toolVoiceMediaUrls: params.toolVoiceMediaUrls });
+    }
+    const created = payload.mediaUrls?.filter(
+      (url) =>
+        mediaUrlSet.has(url) &&
+        (params.toolTrustedLocalMedia || params.toolCreatedMediaUrls?.includes(url)),
+    );
+    if (!payload.trustedLocalMedia && created?.length) {
+      setReplyPayloadMetadata(payload, { toolCreatedMediaUrls: created });
     }
     if (params.carriedMediaSends?.length) {
       setReplyPayloadMetadata(payload, { carriedMediaSends: params.carriedMediaSends });
@@ -235,6 +295,7 @@ export function createPendingToolMediaCarry() {
           toolAudioAsVoice: attempt.toolAudioAsVoice,
           toolVoiceMediaUrls: attempt.toolVoiceMediaUrls,
           toolTrustedLocalMedia: attempt.toolTrustedLocalMedia,
+          toolCreatedMediaUrls: attempt.toolCreatedMediaUrls,
         }),
       );
     },
@@ -250,6 +311,10 @@ export function createPendingToolMediaCarry() {
           batch.toolAudioAsVoice ? (batch.toolVoiceMediaUrls ?? batch.toolMediaUrls ?? []) : [],
         ),
         toolTrustedLocalMedia: pending.every((batch) => batch.toolTrustedLocalMedia),
+        toolCreatedMediaUrls: pending.flatMap(
+          (batch) =>
+            (batch.toolTrustedLocalMedia ? batch.toolMediaUrls : batch.toolCreatedMediaUrls) ?? [],
+        ),
         carriedMediaSends: pending.flatMap((batch) => batch.carriedMediaSends ?? []),
       };
     },
@@ -399,6 +464,7 @@ export function createPendingToolMediaCarry() {
             payloads: first ? selected.payloads : undefined,
             sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
             allowImplicitToolMedia: params.allowImplicitToolMedia,
+            finalAnswerOnly: params.finalAnswerOnly,
           },
           {
             ...current,

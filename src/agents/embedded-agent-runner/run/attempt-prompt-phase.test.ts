@@ -52,6 +52,8 @@ import type {
   PromptSubmissionCall,
 } from "./attempt-prompt-phase.test-support.js";
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
+import * as forkContext from "./fork-working-context.js";
+import * as requestBoundary from "./request-boundary-compaction.js";
 
 const { createFixture, mocks } = await vi.hoisted(
   async () => await import("./attempt-prompt-phase.test-support.js"),
@@ -183,6 +185,45 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       expect.objectContaining({ compactBeforeRequest: expect.any(Function) }),
     );
   });
+
+  it.each(["whole", "limited", "forked", "engine"])(
+    "tells request-boundary compaction whether the live chat is complete (%s)",
+    async (kind) => {
+      const { input, promptState } = createFixture({ pendingImageCount: 0 });
+      const runtime = input.prepared.sessionRuntime;
+      runtime.agentSession.compactionEnabled = true;
+      input.attempt.trigger = "user";
+      input.attempt.contextTokenBudget = 32_768;
+      input.attempt.model = testModel;
+      runtime.agentSession.activeSession.agent.state.messages = [
+        { role: "user", content: "Older request", timestamp: 1 },
+        createAssistant(testModel, "Older answer"),
+      ];
+      if (kind === "limited") {
+        input.preparedStreamRuntime.history.windowedHistory = true;
+      }
+      if (kind === "engine") {
+        input.preparedStreamRuntime.history.historyShortened = true;
+      }
+      using bounded = vi.spyOn(forkContext, "boundForkWorkingContext");
+      if (kind === "forked") {
+        input.preparedStreamRuntime.history.explicitChatFork = true;
+        bounded.mockImplementation((messages) => messages.slice(1));
+        const context = mocks.preparePromptContext();
+        mocks.preparePromptContext.mockReturnValue({
+          ...context,
+          projectHistoryForCurrentPrompt: (messages: unknown) => messages,
+        });
+      }
+      using boundary = vi.spyOn(requestBoundary, "createRequestBoundaryCompaction");
+
+      await runEmbeddedAttemptPromptPhase(input, promptState);
+
+      expect(boundary).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ shortenedHistory: kind !== "whole" }),
+      );
+    },
+  );
 
   it.each([
     { enabled: false, trigger: "user", operation: "attempt" },

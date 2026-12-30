@@ -5,8 +5,9 @@ import { captureSessionTarget } from "../sessions/session-controller.lifecycle.j
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createChatRunState } from "./server-chat-state.js";
-import type { ChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
+import * as sessionRead from "./server-methods/chat-aborted-partial.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import { forceKillSession } from "./session-force-kill.js";
 
 export function forceKillTestContext(cfg: OpenClawConfig = {}): GatewayRequestContext {
   const context = {
@@ -29,7 +30,7 @@ export function admittedSessionSnapshot(params: {
   storePath: string;
   agentId?: string;
   cfg?: OpenClawConfig;
-}): ChatAbortSessionSnapshot {
+}): sessionRead.ChatAbortSessionSnapshot {
   return {
     ok: true,
     value: {
@@ -40,6 +41,18 @@ export function admittedSessionSnapshot(params: {
       agentId: params.agentId ?? "main",
     },
   };
+}
+
+export async function forceKillWithSnapshot(params: {
+  context: GatewayRequestContext;
+  sessionKey: string;
+  snapshot: sessionRead.ChatAbortSessionSnapshot;
+}) {
+  const { context, sessionKey, snapshot } = params;
+  using _ = vi
+    .spyOn(sessionRead, "prepareChatAbortSessionSnapshot")
+    .mockResolvedValueOnce(snapshot);
+  return await forceKillSession({ context, sessionKey });
 }
 
 export function startForceKillTestTurn(sessionKey: string, sessionId: string, storePath: string) {

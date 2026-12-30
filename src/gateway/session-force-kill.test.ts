@@ -7,15 +7,11 @@ import {
   retireSessionControllerInput,
 } from "../sessions/session-controller.mailbox.js";
 import * as sessionRead from "./server-methods/chat-aborted-partial.js";
-import {
-  FORCE_KILL_SESSION_READ_TIMEOUT_MS,
-  forceKillAdmittedSession,
-  forceKillSession,
-  SessionForceKillReadError,
-} from "./session-force-kill.js";
+import { forceKillSession, SessionForceKillReadError } from "./session-force-kill.js";
 import {
   admittedSessionSnapshot,
   forceKillTestContext,
+  forceKillWithSnapshot,
   startForceKillTestCommand,
   startForceKillTestTurn,
 } from "./session-force-kill.test-support.js";
@@ -43,25 +39,28 @@ function stuckSession(name: string) {
   return { sessionKey, sessionId, target, operation, snapshot };
 }
 
-function forceKill(session: Pick<ReturnType<typeof stuckSession>, "sessionKey" | "snapshot">) {
-  return forceKillAdmittedSession({
-    context: forceKillTestContext(),
-    sessionKey: session.sessionKey,
-    snapshot: session.snapshot,
-  });
+function forceKill(
+  session: Pick<ReturnType<typeof stuckSession>, "sessionKey" | "snapshot">,
+  context = forceKillTestContext(),
+) {
+  return forceKillWithSnapshot({ context, ...session });
 }
 
 it("force-kill suppresses cancellation and cleanup diagnostics for Incognito", async () => {
   const ordinary = stuckSession("force-kill-visible");
   using kill = vi.spyOn(registry, "killAllControlledSubagentRuns");
   kill.mockRejectedValueOnce(new Error("private task text: save failed"));
-  await forceKill(ordinary).cleanup;
+  await (
+    await forceKill(ordinary)
+  ).cleanup;
   expect(diagnostics).toHaveBeenCalledWith(expect.stringContaining("is incomplete"));
   expect(diagnostics).not.toHaveBeenCalledWith(expect.stringContaining("private task text"));
   diagnostics.mockClear();
 
   const incognito = stuckSession("dashboard:incognito-force-kill");
-  await forceKill(incognito).cleanup;
+  await (
+    await forceKill(incognito)
+  ).cleanup;
 
   expect(incognito.operation.abortSignal.aborted).toBe(true);
   expect(diagnostics).not.toHaveBeenCalled();
@@ -76,14 +75,13 @@ it("ends a turn that never settles and its queued work without waiting", async (
   });
   onTestFinished(() => retireSessionControllerInput(queued));
 
-  const foreign = forceKillAdmittedSession({
-    context: { ...forceKillTestContext(), resolveGatewayContext: () => undefined },
-    sessionKey: session.sessionKey,
-    snapshot: session.snapshot,
+  const foreign = await forceKill(session, {
+    ...forceKillTestContext(),
+    resolveGatewayContext: () => undefined,
   });
   expect(foreign.receipt.found).toBe(false);
 
-  const { receipt, cleanup } = forceKill(session);
+  const { receipt, cleanup } = await forceKill(session);
 
   expect(session.operation.abortSignal.reason).toMatchObject({ gatewayStopReason: "rpc" });
   expect(queued.abortSignal.aborted).toBe(true);
@@ -105,7 +103,7 @@ it("reports a command left after its turn and spares replaced and later commands
   const admitted = startForceKillTestCommand(sessionKey, sessionId);
   const replaced = startForceKillTestCommand(sessionKey, "replaced-session", "replaced-run");
 
-  const { receipt, cleanup } = forceKill({ sessionKey, snapshot });
+  const { receipt, cleanup } = await forceKill({ sessionKey, snapshot });
   const later = startForceKillTestCommand(sessionKey, sessionId, "later-turn");
   await cleanup;
 
@@ -130,7 +128,7 @@ it("acts on the running turn when the session store doesn't answer", async () =>
   const { sessionKey, operation } = stuckSession("force-kill-hung-store");
 
   const killed = forceKillSession({ context: forceKillTestContext(), sessionKey, agentId: "main" });
-  await vi.advanceTimersByTimeAsync(FORCE_KILL_SESSION_READ_TIMEOUT_MS);
+  await vi.advanceTimersByTimeAsync(2_000);
   const { receipt } = await killed;
 
   expect(operation.abortSignal.aborted).toBe(true);
@@ -159,7 +157,7 @@ it("keeps queued messages when the store doesn't answer and nothing is running",
 
   const killed = forceKillSession({ context: forceKillTestContext(), sessionKey, agentId: "main" });
   const rejected = expect(killed).rejects.toBeInstanceOf(SessionForceKillReadError);
-  await vi.advanceTimersByTimeAsync(FORCE_KILL_SESSION_READ_TIMEOUT_MS);
+  await vi.advanceTimersByTimeAsync(2_000);
   await rejected;
 
   expect(queued.abortSignal.aborted).toBe(false);

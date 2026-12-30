@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
 } from "../../test/helpers/fixture-receipts.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { acquireNativeMcpServer, type NativeMcpServerView } from "./native-mcp-runtime.js";
 import { context, createFixtureRuntime, options } from "./native-mcp-runtime.test-support.js";
 
@@ -116,8 +118,21 @@ it.for(["legacy", "modern"] as const)(
   "validates %s results and retains the admitted schema across catalog refresh",
   async (era, { signal }) => {
     await using peer = await fixture(era, signal);
-    const view = await peer.acquire();
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startMcpRequest: (_, request) => (request.method === "tools/call" ? end : undefined),
+      }),
+    );
+    const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+    const view = await runWithDiagnosticTraceContext(trace, peer.acquire);
     await expect(peer.value(view, "oops")).rejects.toThrow(schemaError);
+    expect(end).not.toHaveBeenCalled();
+    await expect(
+      runWithDiagnosticTraceContext(trace, () => peer.value(view, "oops")),
+    ).rejects.toThrow(schemaError);
+    expect(end.mock.calls).toEqual([[{ type: "_OTHER" }]]);
     const pending = peer.value(view, 7, { hold: true });
     void pending.catch(() => {});
     try {

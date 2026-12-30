@@ -24,7 +24,7 @@ const SENTENCES = {
   "owner-only":
     "OpenClaw did not start this request. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it.",
   "session-owner-required":
-    "OpenClaw did not start this request. This request is not from the owner's trusted agent to one of its independent workers. Send to a worker this agent started, with mode followup or steer. Omit the user field.",
+    "OpenClaw did not start this request. The trusted agent cannot act for the Gateway owner on this request. Ask the Gateway owner to start a non-sandboxed turn with the trusted agent. Omit the user field.",
   "channel-unverified":
     "OpenClaw did not start this request. This channel cannot confirm who you are. Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
   "agent-not-in-role":
@@ -79,6 +79,8 @@ const SENTENCES = {
     "OpenClaw did not start this request. This turn has limited access to automations. If you can normally do this in this chat, ask again when the chat is idle. Otherwise, use the Automations page if you have access.",
   "automation-account-missing":
     "OpenClaw did not start this request. Its pinned inference account no longer exists. Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
+  "automation-channel-and-gateway":
+    'OpenClaw did not start this request. This automation has no recorded creator channel. Chat access alone can\'t renew its original Gateway authorization. To run under the channel account, pause the original on the Automations page. Then recreate it in the original chat with the same tools and toolsAllowMode set to "exact".',
   "automation-owner-unrecorded":
     "OpenClaw did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
   "automation-edit-chat-unrecorded":

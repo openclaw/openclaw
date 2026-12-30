@@ -908,7 +908,7 @@ NODE
     expect(result.stdout).not.toContain("install_node returned success");
   });
 
-  it.each([true, false])("selects Git packages for Alpine=%s", (alpine) => {
+  it.each(["alpine", "apt", "none"] as const)("handles Git package selection for %s", (manager) => {
     const tmp = tempDirs.make("openclaw-install-git-native-");
     const bin = join(tmp, "bin");
     const apkLog = join(tmp, "apk-args.txt");
@@ -916,28 +916,30 @@ NODE
     const fakeApk = join(bin, "apk");
     const fakeApt = join(bin, "apt-get");
     writeFileSync(apkLog, "");
-    writeFileSync(
-      fakeApk,
-      [
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        `printf '%s\\n' "$*" >> ${JSON.stringify(apkLog)}`,
-        "",
-      ].join("\n"),
-    );
-    chmodSync(fakeApk, 0o755);
-    if (!alpine) {
+    if (manager !== "none") {
+      writeFileSync(
+        fakeApk,
+        [
+          "#!/usr/bin/env bash",
+          "set -euo pipefail",
+          `printf '%s\\n' "$*" >> ${JSON.stringify(apkLog)}`,
+          "",
+        ].join("\n"),
+      );
+      chmodSync(fakeApk, 0o755);
+    }
+    if (manager === "apt") {
       writeFileSync(fakeApt, "#!/usr/bin/env bash\nexit 0\n");
       chmodSync(fakeApt, 0o755);
     }
 
-    const result = runSuccessfulInstall(`${strictInstaller}
-      PATH=${JSON.stringify(`${bin}:/bin`)}
+    const result = runInstallShell(`${strictInstaller}
+      PATH=${JSON.stringify(manager === "none" ? bin : `${bin}:/bin`)}
       OS=linux
       require_sudo() { :; }
       is_root() { return 0; }
-      is_alpine_linux() { return ${alpine ? 0 : 1}; }
-      if [[ ${alpine} == false ]]; then
+      is_alpine_linux() { return ${manager === "alpine" ? 0 : 1}; }
+      if [[ ${manager === "apt"} == true ]]; then
         apt_get_update() { printf 'apt-update\\n'; }
         apt_get_install() { printf 'apt-install:%s\\n' "$*"; }
       fi
@@ -949,16 +951,22 @@ NODE
       }
       install_git
     `);
-    if (alpine) {
+    expect(result.status, result.stdout + result.stderr).toBe(manager === "none" ? 1 : 0);
+    if (manager === "alpine") {
       expect(result.stdout).toContain("step:Installing Git|apk add --no-cache git");
       expect(result.stdout).toContain("success:Git installed");
       expect(readFileSync(apkLog, "utf8").trim()).toBe("add --no-cache git");
-    } else {
+    } else if (manager === "apt") {
       expect(result.stdout).toContain("step:Updating package index|apt_get_update");
       expect(result.stdout).toContain("apt-update");
       expect(result.stdout).toContain("step:Installing Git|apt_get_install git");
       expect(result.stdout).toContain("apt-install:git");
       expect(readFileSync(apkLog, "utf8")).toBe("");
+    } else {
+      expect(result.stdout).toContain("error:Could not detect package manager for Git");
+      expect(result.stdout).toContain(
+        "Install git with your system package manager, then rerun the installer.",
+      );
     }
   });
 

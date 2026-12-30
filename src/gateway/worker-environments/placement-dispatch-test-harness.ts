@@ -632,7 +632,13 @@ export async function createHarness(
       });
     },
     markEnvironmentNodeDeviceId: (nodeDeviceId: string) => {
-      setEnvironment({ ...attached, providerId: "device", nodeDeviceId, sshEndpoint: null });
+      setEnvironment({
+        ...attached,
+        providerId: "device",
+        nodeDeviceId,
+        sharedHost: true,
+        sshEndpoint: null,
+      });
     },
     markEnvironmentAttachments: (attachedSessionIds: string[]) =>
       setEnvironment({ ...attached, attachedSessionIds }),

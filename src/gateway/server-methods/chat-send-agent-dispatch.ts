@@ -43,6 +43,7 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { getOperationBackendRunIds } from "../../sessions/session-controller.state.js";
+import { isPersonInput } from "../../sessions/session-participant-input.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
@@ -153,9 +154,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   let replyDispatchRun: ReplyDispatchRun | undefined;
   const isRunCurrent = () =>
     !activeRunAbort.controller.signal.aborted && isRpcSourceRegistered(activeRunAbort.entry);
-  const mediaRequester = client?.internal?.agentToolCaller?.workerMessageOwner
-    ? { ...ctx, workerPermissions: { permissionMode: entry?.permissionMode } }
-    : ctx;
+  const mediaRequester = {
+    ...ctx,
+    participationCeiling: admission.operatorAuthority?.participationCeiling,
+    ...(client?.internal?.agentToolCaller?.workerMessageOwner && {
+      workerPermissions: { permissionMode: entry?.permissionMode },
+    }),
+  };
   const replyDispatch = createChatSendReplyDispatch({
     getRuntimeConfig: context.getRuntimeConfig,
     assertWorkCurrent: admission.assertWorkAdmissionCurrent,
@@ -506,7 +511,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               !p.queueMode &&
               input.steer?.timing === "after-tool" &&
               input.policy.mode === "steer" &&
-              hasEarlierWaitingInput(input);
+              hasEarlierWaitingInput(input, isPersonInput(ctx));
             return dispatchInboundMessageWithProjectedDispatcher({
               ctx,
               cfg,

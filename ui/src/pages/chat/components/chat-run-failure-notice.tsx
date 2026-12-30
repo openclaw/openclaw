@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/control-ui.js";
-import { ErrorDetails } from "../../../components/config-error.tsx";
+import { ErrorDetails, LinkedText } from "../../../components/config-error.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { usePresentedTime } from "../../../lib/solid/presentation.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
@@ -85,7 +85,7 @@ export function ChatRunFailureNotice(props: {
           <ErrorDetails error={props.files} label={props.title} action={props.detailsAction} />
           <Show when={props.details}>
             <p class="chat-run-failure__details" dir="auto">
-              {props.details}
+              <LinkedText text={props.details ?? ""} />
             </p>
           </Show>
           <Show when={isCard() && (waiting() || actions().length > 0)}>

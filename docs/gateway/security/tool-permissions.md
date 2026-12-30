@@ -38,7 +38,11 @@ For an agent that handles untrusted content, deny these:
 
 ## Owner authority after network reads
 
-An owner can ask the agent to read a web page and then make a change in the same turn, for example look up a GitHub profile and assign a role. Web content is still [untrusted input](/gateway/security/prompt-injection). It cannot approve actions, and tool policy, scopes, sandbox limits, and approvals still apply.
+An owner can ask the agent to read a web page and then make a change in the same turn, for example look up a GitHub profile and assign a role.
+
+An owner's own [automation](/automation/cron-jobs) also keeps the owner-only tools, such as `nodes`, `portal` and `gateway`, after it reads a web page. This applies when it runs in its own session and the owner's saved sign-in still has admin access at the start of the run. For trusted-proxy and Tailscale sign-ins, `gateway.auth.identityScopes` must grant that access. To keep these tools away from a job, limit its [tool list](/automation/cron-jobs/payloads#param-tools).
+
+Web content is still [untrusted input](/gateway/security/prompt-injection). It cannot approve actions, and tool policy, scopes, sandbox limits, and approvals still apply.
 
 ## Cross-provider messaging
 

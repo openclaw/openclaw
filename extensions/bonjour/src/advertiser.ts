@@ -2,7 +2,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import { format } from "node:util";
-import type { CiaoLogger, CiaoService } from "@homebridge/ciao/native.js";
+import type { CiaoLogger, CiaoService, Responder } from "@homebridge/ciao/native.js";
 import { collectErrorGraphCandidates } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -116,11 +116,36 @@ function resolveSystemMdnsHostname(): string | null {
 }
 
 const MAX_DNS_LABEL_BYTES = 63;
+const MAX_TXT_ENTRY_BYTES = 255;
+
 function truncateToDnsLabel(name: string, fallback = "OpenClaw"): string {
   if (Buffer.byteLength(name) <= MAX_DNS_LABEL_BYTES) {
     return name;
   }
   return truncateUtf8Prefix(name, MAX_DNS_LABEL_BYTES).replace(/-+$/, "").trim() || fallback;
+}
+
+function fitCiaoLabels(name: string, hostname: string) {
+  // Ciao rejects zero and appends the larger conflict counter to both labels.
+  // Keep the digits literal if aligning them would exceed either DNS label.
+  const [, nameBase = name, nameDigits] = /^(.*) \((\d+)\)$/.exec(name) ?? [];
+  const [, hostBase = hostname, hostDigits] = /^(.*)[- ]\((\d+)\)$/.exec(hostname) ?? [];
+  const nameNumber = Number(nameDigits ?? 1);
+  const hostNumber = Number(hostDigits ?? 1);
+  const counter = Math.max(nameNumber, hostNumber);
+  const budget = MAX_DNS_LABEL_BYTES - (counter > 1 ? ` (${counter})`.length : 0);
+  if (
+    nameNumber === 0 ||
+    hostNumber === 0 ||
+    Buffer.byteLength(nameBase) > budget ||
+    Buffer.byteLength(hostBase) > budget
+  ) {
+    return {
+      name: nameDigits ? `${nameBase} [${nameDigits}]` : name,
+      hostname: hostDigits ? `${hostBase}-${hostDigits}` : hostname,
+    };
+  }
+  return { name, hostname };
 }
 
 function serviceSummary(label: string, svc: CiaoService): string {
@@ -193,8 +218,12 @@ export async function startGatewayBonjourAdvertiser(
 
   let cleanupUnhandledRejection: (() => void) | undefined;
   let cleanupUncaughtException: (() => void) | undefined;
+  let responder: Responder | undefined;
 
-  function cleanupProcessHandlers() {
+  async function shutdown() {
+    try {
+      await responder?.shutdown();
+    } catch {}
     cleanupUncaughtException?.();
     cleanupUnhandledRejection?.();
   }
@@ -224,9 +253,12 @@ export async function startGatewayBonjourAdvertiser(
     const hostnameWithoutLocal = hostnameRaw.replace(/\.local$/i, "");
     const dotIndex = hostnameWithoutLocal.indexOf(".");
     const labelEnd = dotIndex === -1 ? hostnameWithoutLocal.length : dotIndex;
-    const hostnameLabel = hostnameWithoutLocal.slice(0, labelEnd).trim() || "openclaw";
-    const hostname = truncateToDnsLabel(hostnameLabel, "openclaw");
-    const instanceName = opts.instanceName?.trim() || `${hostname} (OpenClaw)`;
+    const hostnameLabel = truncateToDnsLabel(
+      hostnameWithoutLocal.slice(0, labelEnd).trim() || "openclaw",
+      "openclaw",
+    );
+    const instanceName = opts.instanceName?.trim() || `${hostnameLabel} (OpenClaw)`;
+    const { name, hostname } = fitCiaoLabels(truncateToDnsLabel(instanceName), hostnameLabel);
     const normalizedInstanceName = instanceName.trim().replace(/\s+/g, " ");
     const displayName =
       normalizedInstanceName.replace(/\s+\(OpenClaw\)\s*$/i, "").trim() || normalizedInstanceName;
@@ -234,8 +266,7 @@ export async function startGatewayBonjourAdvertiser(
     const gatewayTxt: Record<string, string> = {
       role: "gateway",
       gatewayPort: String(opts.gatewayPort),
-      lanHost: `${hostname}.local`,
-      displayName,
+      displayName: truncateUtf8Prefix(displayName, MAX_TXT_ENTRY_BYTES - "displayName=".length),
     };
     if (opts.gatewayTlsEnabled) {
       gatewayTxt.gatewayTls = "1";
@@ -246,19 +277,26 @@ export async function startGatewayBonjourAdvertiser(
     if (opts.gatewayDirectReachable) {
       gatewayTxt.gatewayDirectReachable = "1";
     }
-    if (!opts.minimal && opts.tailnetDns?.trim()) {
-      gatewayTxt.tailnetDns = opts.tailnetDns.trim();
+    if (!opts.minimal) {
+      // RFC 6763 §6.1 caps key=value at 255 bytes. Partial hints can point elsewhere.
+      for (const key of ["tailnetDns", "cliPath"] as const) {
+        const value = opts[key]?.trim();
+        if (!value) {
+          continue;
+        }
+        if (Buffer.byteLength(`${key}=${value}`) > MAX_TXT_ENTRY_BYTES) {
+          logger.warn(`bonjour: omitting ${key}, TXT entry exceeds ${MAX_TXT_ENTRY_BYTES} bytes`);
+          continue;
+        }
+        gatewayTxt[key] = value;
+      }
     }
-    if (!opts.minimal && opts.cliPath?.trim()) {
-      gatewayTxt.cliPath = opts.cliPath.trim();
-    }
-
     gatewayTxt.transport = "gateway";
     if (!opts.minimal) {
       gatewayTxt.sshPort = String(opts.sshPort ?? 22);
     }
 
-    const responder = getResponder({ logger: createCiaoLogger(logger) });
+    responder = getResponder({ logger: createCiaoLogger(logger) });
 
     function handleAdvertiseFailure(
       label: string,
@@ -282,17 +320,24 @@ export async function startGatewayBonjourAdvertiser(
     }
 
     const gateway = responder.createService({
-      name: truncateToDnsLabel(instanceName),
+      name,
       type: "openclaw-gw",
       port: opts.gatewayPort,
       domain: "local",
       hostname,
-      txt: gatewayTxt,
     });
-    gateway.on("name-change", (name) => {
-      logger.warn(`bonjour: gateway name conflict resolved; newName=${JSON.stringify(name)}`);
+
+    // Ciao normalizes spaces and aligns conflict counters before probing.
+    // Its hostname includes the DNS root dot, which the lanHost hint omits.
+    function updateGatewayTxt() {
+      gateway.updateTxt({ ...gatewayTxt, lanHost: gateway.getHostname().replace(/\.$/, "") }, true);
+    }
+    updateGatewayTxt();
+    gateway.on("name-change", (nextName) => {
+      logger.warn(`bonjour: gateway name conflict resolved; newName=${JSON.stringify(nextName)}`);
     });
     gateway.on("hostname-change", (nextHostname) => {
+      updateGatewayTxt();
       logger.warn(
         `bonjour: gateway hostname conflict resolved; newHostname=${JSON.stringify(nextHostname)}`,
       );
@@ -317,16 +362,13 @@ export async function startGatewayBonjourAdvertiser(
           try {
             await gateway.destroy();
           } catch {}
-          try {
-            await responder.shutdown();
-          } catch {}
-          cleanupProcessHandlers();
+          await shutdown();
         })();
         return stopPromise;
       },
     };
   } catch (err) {
-    cleanupProcessHandlers();
+    await shutdown();
     throw err;
   }
 }

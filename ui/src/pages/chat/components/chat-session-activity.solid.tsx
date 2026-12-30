@@ -14,14 +14,13 @@ import "./chat-session-activity.css";
 import "./chat-inter-session.css";
 
 function ChatInterSessionMessages(props: SessionActivityProps) {
+  const peer = () => props.group.recipientSession ?? props.group.senderSession;
   return (
     <div
       class="chat-group user chat-group--peer chat-group--sender-tint chat-group--inter-session"
       style={
-        props.group.senderSession?.sessionKey
-          ? participantPalette
-              .read()
-              ?.style(resolveIdentityHue({ id: props.group.senderSession.sessionKey }))
+        peer()?.sessionKey
+          ? participantPalette.read()?.style(resolveIdentityHue({ id: peer()!.sessionKey! }))
           : undefined
       }
       data-chat-row-key={props.group.key}
@@ -172,7 +171,7 @@ function AutomationSessionActivity(props: SessionActivityProps) {
 export function ChatSessionActivity(props: SessionActivityProps) {
   return (
     <Show
-      when={isInterSessionMessage(props.group.messages[0]?.message)}
+      when={props.group.recipientSession || isInterSessionMessage(props.group.messages[0]?.message)}
       fallback={<AutomationSessionActivity {...props} />}
     >
       <ChatInterSessionMessages {...props} />

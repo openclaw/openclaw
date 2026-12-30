@@ -82,6 +82,14 @@ export function makeZeroUsageSnapshot(): AssistantUsageSnapshot {
   return createZeroUsage();
 }
 
+export function resolveUsageTotalTokens(usage: UsageTokenFields): number {
+  const bucketTotal =
+    (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+  return typeof usage.total === "number" && Number.isFinite(usage.total)
+    ? Math.max(bucketTotal, usage.total)
+    : bucketTotal;
+}
+
 export function hasNonzeroUsage(usage?: NormalizedUsage | null): usage is NormalizedUsage {
   if (!usage || usage.usageReport?.state === "unavailable") {
     return false;

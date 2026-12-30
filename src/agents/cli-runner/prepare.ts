@@ -1623,10 +1623,11 @@ async function prepareCliRunContextWithinReadFence(
           forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
           liveForkRequester: cliHistoryAdmission?.liveForkRequester,
           recoverForkImages:
-            Boolean(forkSource) &&
-            !reusableCliSessionId &&
-            !cliHistoryAdmission?.forkRequesterUserEntryId &&
-            privateContext,
+            (Boolean(forkSource) &&
+              !reusableCliSessionId &&
+              !cliHistoryAdmission?.forkRequesterUserEntryId &&
+              privateContext) ||
+            (freshFork && executionTarget.kind === "process"),
           forkImageInput:
             (preparingFork ||
               (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&

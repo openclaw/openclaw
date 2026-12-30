@@ -251,6 +251,18 @@ describe("plugin tools MCP server", () => {
     expect(result.content).toEqual([{ type: "text", text: '{"answer":42}' }]);
   });
 
+  it("shortens a large thrown error and keeps both ends", async () => {
+    const error = new Error(`FIRST ${"traceback line ".repeat(4_000)}LAST`);
+    const result = await createPluginToolsMcpHandlers([
+      createTool("search", vi.fn().mockRejectedValue(error)),
+    ]).callTool({ name: "search" });
+    const block = result.content[0];
+    const text = block?.type === "text" ? block.text : "";
+
+    expect(text.length).toBeLessThanOrEqual(2_000);
+    expect(text).toMatch(/^Tool error: FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\.\]$/u);
+  });
+
   it.each([false, true])(
     "reports approvals without opening them (pre-wrapped: %s)",
     async (wrapped) => {

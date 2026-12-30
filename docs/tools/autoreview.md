@@ -61,7 +61,7 @@ defaults: `mode`, `base`, `commit`, `model`, `thinking`, `maxPriority`, `passes`
 `sourceContextFiles`. File paths are relative to the sandbox repository.
 
 - **Model:** you must be allowed to use an explicit `model`; otherwise the call fails. If you cannot use the skill's default model, your own default is used. A failed review is not retried with another model.
-- **Time:** `timeoutSeconds` limits each review pass and the whole call. Without it, each pass uses `agents.defaults.timeoutSeconds`. A review started from `/btw` has a ten-minute limit. Stop cancels the review.
+- **Time:** `timeoutSeconds` limits each review pass and the whole call. Host deadlines are capped at 2,147,000 seconds (about 24.9 days); larger values use that ceiling. Without it, each pass uses `agents.defaults.timeoutSeconds`. A review started from `/btw` has a ten-minute limit. Stop cancels the review.
 - **Result:** a report and a status. Findings are a normal result; a failed or incomplete review is an error.
 - **Size:** reports are limited to 8 MiB. Split a larger review. A large report from a direct tool call may need [Code Mode](/tools/code-mode).
 

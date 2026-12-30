@@ -3139,7 +3139,26 @@ describe("runCodexAppServerAttempt", () => {
     );
     expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("thread-existing");
   });
-  it("retries turn/start after a native compact turn finishes", async () => {
+  it.each([
+    [
+      "text",
+      {
+        code: -32603,
+        message: "failed to submit turn input: ActiveTurnNotSteerable { turn_kind: Compact }",
+      },
+    ],
+    [
+      "structured",
+      {
+        message: "cannot steer a compact turn",
+        data: {
+          message: "cannot steer a compact turn",
+          codexErrorInfo: { activeTurnNotSteerable: { turnKind: "compact" } },
+          additionalDetails: null,
+        },
+      },
+    ],
+  ])("retries turn/start after a native compact turn finishes (%s refusal)", async (_, refusal) => {
     const { sessionFile, workspaceDir } = createRunPaths();
     await writeExistingBinding(sessionFile, workspaceDir, { dynamicToolsFingerprint: "[]" });
     let turnStartCalls = 0;
@@ -3156,19 +3175,7 @@ describe("runCodexAppServerAttempt", () => {
               turn: { id: "compact-turn", status: "completed", items: [] },
             });
           });
-          throw new CodexAppServerRpcError(
-            {
-              message: "cannot steer a compact turn",
-              data: {
-                message: "cannot steer a compact turn",
-                codexErrorInfo: {
-                  activeTurnNotSteerable: { turnKind: "compact" },
-                },
-                additionalDetails: null,
-              },
-            },
-            "turn/start",
-          );
+          throw new CodexAppServerRpcError(refusal, "turn/start");
         }
         return turnStartResult("turn-1");
       }

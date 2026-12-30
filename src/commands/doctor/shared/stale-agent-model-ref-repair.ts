@@ -512,6 +512,7 @@ export function repairStaleAgentModelRefs(
       warnings,
     }),
     warnings,
+    env,
   );
   changes.push(...retired.changes);
   return {

@@ -4,6 +4,7 @@ import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ContextEngineSessionTarget } from "../../context-engine/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -20,6 +21,10 @@ import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-set
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import { resolveThinkingRetry } from "../embedded-agent-helpers/thinking.js";
 import { supportsModelTools } from "../model-tool-support.js";
+import {
+  promptCacheKeepWarmCandidateKey,
+  promptCacheKeepWarmState,
+} from "../prompt-cache-keep-warm-candidates.js";
 import { registerProviderStreamForModel } from "../provider-stream.js";
 import { resolveAgentRunSessionTarget } from "../run-session-target.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
@@ -62,6 +67,19 @@ import { readSessionSentTools } from "./session-prompt-state.js";
 import { collectRegisteredToolNames, toSessionToolAllowlist } from "./tool-name-allowlist.js";
 import { prepareEmbeddedThinking } from "./utils.js";
 import { flushPendingToolResultsAfterIdle } from "./wait-for-idle-before-flush.js";
+
+async function takePreparedSummary(
+  params: Parameters<typeof import("../prompt-cache-keep-warm.js").takeCompactionSummary>[0],
+) {
+  try {
+    const { takeCompactionSummary } = await import("../prompt-cache-keep-warm.js");
+    return await runWithoutOwnedSessionTranscriptWrites(() => takeCompactionSummary(params));
+  } catch (error) {
+    params.signal.throwIfAborted();
+    log.warn(`[compaction] no prepared summary: ${formatErrorMessage(error)}`);
+    return undefined;
+  }
+}
 
 export async function executePreparedCompactionSession(runtime: PreparedCompactionRuntime) {
   const {
@@ -124,6 +142,20 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       (() => declarePromptHistoryRewrite({ ...sessionTarget, reason: "compaction" }));
     const assertActive =
       memoryTranscript?.assertActive ?? captureOwnedTranscriptWriteAssertion(sessionTarget);
+    assertActive();
+    const summaryOwner = { ...sessionTarget, agentId: sessionTarget.agentId ?? sessionAgentId };
+    // A custom instruction needs its own summary, and a repeated overflow a smaller one.
+    let prepared =
+      params.customInstructions || memoryTranscript || accountingRecorder?.minimumTail
+        ? undefined
+        : await takePreparedSummary({
+            candidate: summaryOwner,
+            route: { provider, model: modelId },
+            write: trigger === "manual",
+            signal: params.abortSignal ?? new AbortController().signal,
+            timeoutMs: compactionTimeoutMs,
+            onProgress: () => params.compactionTimeoutReset?.(),
+          });
     assertActive();
     const transcriptPolicy = runtimePlan.transcript.resolvePolicy(runtimePlanModelContext);
     const settingsManager = createPreparedEmbeddedAgentSettingsManager({
@@ -291,6 +323,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           compactionTimeoutMs,
           refreshCompactionWatchdogs,
           session?.agent.transport,
+          settingsManager.getProviderRetrySettings().timeoutMs,
         );
         diagnosticOwner = diagnostics.owner;
         streamSession.agent.streamFn = diagnostics.streamFn;
@@ -359,13 +392,15 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           const outcome = await compactWithSafetyTimeout(
             async (_signal, resetTimeout) => {
               resetCompactionTimeout = resetTimeout;
-              if (trigger === "manual") {
+              if (trigger === "manual" && !prepared) {
                 return {
                   status: "completed" as const,
                   result: await activeSession.compact(params.customInstructions),
                 };
               }
-              return activeSession[agentSessionAutomaticCompaction](
+              const precomputed = prepared;
+              prepared = undefined;
+              const work = await activeSession[agentSessionAutomaticCompaction](
                 params.customInstructions,
                 accountingRecorder?.pendingRequestState ??
                   (trigger === "overflow" ? ("unresolved" as const) : undefined),
@@ -375,8 +410,17 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
                   requestFromEntryId: accountingRecorder?.requestFromEntryId,
                   pendingUserEntryId: accountingRecorder?.pendingUserEntryId,
                   ...(accountingRecorder?.minimumTail ? { minimumTail: true } : {}),
+                  ...(precomputed ? { precomputed } : {}),
                 },
               );
+              if (precomputed && work.status === "completed") {
+                const { agentId, sessionKey } = summaryOwner;
+                promptCacheKeepWarmState.held.discard(
+                  promptCacheKeepWarmCandidateKey(agentId, sessionKey),
+                  precomputed,
+                );
+              }
+              return work;
             },
             compactionTimeoutMs,
             {

@@ -95,7 +95,7 @@ export type SessionForceKillResult = {
   cleanup: Promise<void>;
 };
 
-export const FORCE_KILL_SESSION_READ_TIMEOUT_MS = 2_000;
+const FORCE_KILL_SESSION_READ_TIMEOUT_MS = 2_000;
 
 export async function forceKillSession(params: {
   context: GatewayRequestContext;
@@ -198,7 +198,7 @@ function captureLiveSessionSnapshot(params: {
   };
 }
 
-export function forceKillAdmittedSession(params: {
+function forceKillAdmittedSession(params: {
   context: GatewayRequestContext;
   sessionKey: string;
   snapshot: ChatAbortSessionSnapshot;

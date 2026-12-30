@@ -48,7 +48,7 @@ const accountCredentialKeys = ["channelAccessToken", "channelSecret", "tokenFile
 
 export const lineSetupAdapter: ChannelSetupAdapter = {
   singleAccountKeysToMove: accountCredentialKeys,
-  namedAccountPromotionKeys: accountCredentialKeys,
+  namedAccountPromotionKeys: [],
   resolveAccountId: ({ accountId }) => normalizeAccountId(accountId),
   applyAccountName: ({ cfg, accountId, name }) =>
     patchLineAccountConfig({

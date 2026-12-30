@@ -11,6 +11,7 @@ import {
   readlinkSync,
   realpathSync,
   statSync,
+  statfsSync,
   symlinkSync,
   writeSync,
 } from "node:fs";
@@ -18,32 +19,182 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
-// Cache admission and recovery equivalence must select the same immutable inputs.
-// This projection grants no cache reuse: the caller still owns audit/runtime checks.
-export function projectDependencyInputs(rows, audit) {
+export function assertDependencyInstallSpace(directory) {
+  const required = 8n * 1024n ** 3n;
+  let available;
+  try {
+    const { bavail, bsize } = statfsSync(directory, { bigint: true });
+    if (typeof bavail !== "bigint" || typeof bsize !== "bigint" || bavail < 0n || bsize <= 0n) {
+      throw new Error("Invalid filesystem capacity");
+    }
+    available = bavail * bsize;
+  } catch (cause) {
+    throw Object.assign(
+      new Error(
+        `Cannot determine disk space for dependency installation at ${directory}. Check the volume before preparing dependencies.`,
+        { cause },
+      ),
+      { code: "ERR_DEPENDENCY_INSTALL_SPACE" },
+    );
+  }
+  if (available < required) {
+    throw Object.assign(
+      new Error(
+        `Insufficient disk space for dependency installation at ${directory}: ${available} bytes available, ${required} required (4 GiB setup plus 4 GiB reserve). Free space or use a matching installed tooling root.`,
+      ),
+      { code: "ERR_DEPENDENCY_INSTALL_SPACE" },
+    );
+  }
+}
+
+function installManifest(readBlob, oid, field) {
+  const limit = 1024 * 1024;
+  const bytes = readBlob(oid, limit);
+  if (
+    bytes.length > limit ||
+    createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") !== oid
+  ) {
+    return undefined;
+  }
+  const manifest = JSON.parse(bytes.toString("utf8"));
+  if (!bytes.equals(Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`))) {
+    return undefined;
+  }
+  if (field === "testCommands") {
+    for (const [name, command] of Object.entries(manifest.scripts)) {
+      if (/^test(?::|$)/u.test(name)) {
+        if (typeof command !== "string") {
+          return undefined;
+        }
+        manifest.scripts[name] = "";
+      }
+    }
+  } else if (field === "staticAssets") {
+    const assets = manifest.openclaw.build.staticAssets;
+    if (
+      !Array.isArray(assets) ||
+      !assets.every(
+        (entry) =>
+          typeof entry.source === "string" &&
+          typeof entry.output === "string" &&
+          Object.keys(entry).length === 2,
+      )
+    ) {
+      return undefined;
+    }
+    manifest.openclaw.build.staticAssets = [];
+  } else {
+    return undefined;
+  }
+  return JSON.stringify(manifest);
+}
+
+function matchesInstallAudit(inputs, audit, readBlob) {
+  const matches = (rows) =>
+    createHash("sha256").update(rows.join("\0")).digest("hex") === audit.auditSha256;
+  if (matches(inputs)) {
+    return true;
+  }
+  if (!audit.manifestMetadata || !readBlob) {
+    return false;
+  }
+  const changed = [];
+  const original = inputs.map((row) => {
+    const match = /^100644 blob ([a-f0-9]{40})\t((?:.*\/)?package\.json)$/u.exec(row);
+    const pin = match && audit.manifestMetadata[match[2]];
+    if (!pin || pin.blob === match[1] || !/^[a-f0-9]{40}$/u.test(pin.blob)) {
+      return row;
+    }
+    changed.push([match[1], pin]);
+    return `100644 blob ${pin.blob}\t${match[2]}`;
+  });
+  if (!changed.length || !matches(original)) {
+    return false;
+  }
+  try {
+    return changed.every(([oid, pin]) => {
+      const before = installManifest(readBlob, pin.blob, pin.field);
+      return before !== undefined && before === installManifest(readBlob, oid, pin.field);
+    });
+  } catch {
+    return false;
+  }
+}
+
+export function projectDependencyInputs(rows, audit, readBlob) {
   const names = rows.map((row) => row.slice(row.indexOf("\t") + 1));
-  const codeInputs = [...audit.files, ...audit.directories];
-  const directoryPrefixes = audit.directories.map((directory) => `${directory}/`);
-  const inputs = rows.filter((row, index) => {
-    const name = names[index];
+  const directory = (path) => `${path.toLowerCase()}/`;
+  const files = new Set();
+  for (const path of audit.files) {
+    const name = path.toLowerCase();
+    files.add(name);
+    if (name.endsWith(".ts")) {
+      files.add(`${name.slice(0, -3)}.js`);
+    }
+  }
+  const directories = audit.directories.map(directory);
+  const isNativeInput = (relativePath) => {
+    const firstEntry = /^.*?\.(?:ts|mts|mjs|js|json)(?=\/|$)/is.exec(relativePath);
+    return firstEntry !== null && !/\.(?:test|spec)\./.test(firstEntry[0]);
+  };
+  const validators = (audit.validatorDirectories ?? []).map(directory);
+  const codeInputs = [...files, ...directories, ...validators];
+  const generated = (audit.generated ?? []).map(directory);
+  for (const prefix of generated) {
+    for (const slash of prefix.matchAll(/\//gu)) {
+      files.add(prefix.slice(0, slash.index));
+    }
+  }
+  let inputs = rows.filter((row, index) => {
+    const path = names[index];
+    const name = path.toLowerCase();
     return (
-      audit.files.includes(name) ||
+      files.has(name) ||
       name === "pnpm-lock.yaml" ||
       name.startsWith("patches/") ||
+      /(?:^|\/)node_modules(?:\/|$)/.test(name) ||
       /(?:^|\/)(?:package\.json|\.npmrc|\.pnpmfile\.[cm]js|pnpm-workspace\.yaml)$/.test(name) ||
       (name.endsWith("/tsconfig.json") &&
         codeInputs.some((input) => input.startsWith(name.slice(0, -"tsconfig.json".length)))) ||
-      (directoryPrefixes.some((prefix) => name.startsWith(prefix)) &&
-        /\.(?:ts|mts|mjs|js|json)$/.test(name) &&
-        !/\.(?:test|spec)\./.test(name))
+      generated.some((prefix) => name.startsWith(prefix)) ||
+      directories.some(
+        (prefix) => name.startsWith(prefix) && isNativeInput(path.slice(prefix.length)),
+      ) ||
+      (validators.some((prefix) => name.startsWith(prefix)) &&
+        /\.[cm]?[jt]s$/.test(name) &&
+        !/\.test\.[^./]+$/.test(path))
     );
   });
+  let audited = false;
+  if (audit.auditSha256 && !inputs.some((row) => row.startsWith("120000 "))) {
+    const candidate = inputs.filter((row) => {
+      const path = row.slice(row.indexOf("\t") + 1);
+      if (path !== "patches/README.md" && path !== "patches/.gitkeep") {
+        return true;
+      }
+      const name = path.toLowerCase();
+      return (
+        !row.startsWith("100644 blob ") ||
+        files.has(name) ||
+        inputs.some((other) => other !== row && other.toLowerCase().endsWith("\t" + name))
+      );
+    });
+    if (matchesInstallAudit(candidate, audit, readBlob)) {
+      inputs = candidate;
+      audited = true;
+    } else if (candidate.length !== inputs.length) {
+      audited = matchesInstallAudit(inputs, audit, readBlob);
+    }
+  }
+  const present = (path) => {
+    const prefix = `${path}/`;
+    return names.some((name) => name === path || name.startsWith(prefix));
+  };
   return {
     inputs,
-    presence: audit.presence.map((path) =>
-      names.some((name) => name === path || name.startsWith(`${path}/`)),
-    ),
-    hasDist: names.some((name) => name.startsWith("dist/")),
+    audited,
+    presence: audit.presence.map(present),
+    hasDist: names.some((name) => /^dist(?:\/|$)/iu.test(name)),
   };
 }
 

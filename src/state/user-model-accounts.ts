@@ -145,9 +145,16 @@ function readLinks(db: EngineConnection, owner: string): UserModelLinks {
   return raw === undefined ? { version: 1, links: {} } : parseRecord(raw, linksSchema);
 }
 
-function writeLinks(db: EngineConnection, owner: string, links: UserModelLinks): void {
+function writeLinks(
+  db: EngineConnection,
+  owner: string,
+  links: UserModelLinks,
+  changed = true,
+): void {
   writeRecord(db, owner, "model-accounts", JSON.stringify(linksSchema.parse(links)));
-  publishUserProfileModelAccountLinksChange(db, owner);
+  if (changed) {
+    publishUserProfileModelAccountLinksChange(db, owner);
+  }
 }
 
 function readProfile(
@@ -509,34 +516,47 @@ export function listUserProfileAuthLinksInDatabase(
   return raw === undefined ? [] : accountLinks(parseRecord(raw, linksSchema));
 }
 
-const userProfileAuthLinks = new Map<
-  string,
-  { links: UserProfileAuthLink[]; isCurrent: () => boolean }
->();
+type AuthLinkRead = {
+  links: UserProfileAuthLink[];
+  authority: ReturnType<typeof captureUserProfileModelAccountLinksAuthority>;
+};
+type AuthLinkReadOptions = Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
+  context?: OpenClawStateWorkerContext;
+};
+const userProfileAuthLinks = new Map<string, AuthLinkRead>();
 
-export async function listUserProfileAuthLinksAsync(
+function copyAuthLinkRead({ links, authority }: AuthLinkRead) {
+  return { links: links.map((link) => ({ ...link })), isCurrent: authority.selectionCurrent };
+}
+
+export async function readUserProfileAuthLinksAsync(
   profileId: string,
-  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
-    context?: OpenClawStateWorkerContext;
-  } = {},
-): Promise<UserProfileAuthLink[]> {
+  options: AuthLinkReadOptions = {},
+): Promise<{ links: UserProfileAuthLink[]; isCurrent: () => boolean }> {
   const context = options.context ?? captureOpenClawStateReadWorkerContext(options);
   const key = JSON.stringify([context.admission.databasePath, profileId]);
   const cached = userProfileAuthLinks.get(key);
-  if (cached?.isCurrent()) {
-    return cached.links.map((link) => Object.assign({}, link));
+  if (cached?.authority()) {
+    return copyAuthLinkRead(cached);
   }
-  const isCurrent = captureUserProfileModelAccountLinksAuthority(context.admission, profileId);
+  const authority = captureUserProfileModelAccountLinksAuthority(context.admission, profileId);
   const reply = await executeExistingOpenClawStateRead(
     { path: context.admission.databasePath, env: context.environment },
     { type: "userModelAccounts.links", profileId },
     { context, current: true, preferIndependentWarmRead: true },
   );
   context.admission.assertCurrent();
-  const links = reply?.links ?? [];
-  userProfileAuthLinks.set(key, { links, isCurrent });
+  const entry = { links: reply?.links ?? [], authority };
+  userProfileAuthLinks.set(key, entry);
   pruneMapToMaxSize(userProfileAuthLinks, 512);
-  return links.map((link) => Object.assign({}, link));
+  return copyAuthLinkRead(entry);
+}
+
+export async function listUserProfileAuthLinksAsync(
+  profileId: string,
+  options: AuthLinkReadOptions = {},
+): Promise<UserProfileAuthLink[]> {
+  return (await readUserProfileAuthLinksAsync(profileId, options)).links;
 }
 
 export function renameUserProfileAuthLinks(
@@ -659,20 +679,33 @@ export function clearUserProfileAuthLink(
   );
 }
 
-export function mergeUserModelAccounts(db: EngineConnection, source: string, target: string): void {
+export function mergeUserModelAccounts(
+  db: EngineConnection,
+  source: string,
+  target: string,
+): boolean {
   if (!tableExists(db, "secret_store_entries")) {
-    return;
+    return false;
   }
   if (requireOwner(db, source) !== source || requireOwner(db, target) !== target) {
     throw new Error("Personal model account merge requires current profile owners.");
   }
   const sourceRecord = readLinks(db, source);
   const targetRecord = readLinks(db, target);
-  if (Object.keys(sourceRecord.links).length > 0) {
-    writeLinks(db, target, {
-      version: 1,
-      links: { ...sourceRecord.links, ...targetRecord.links },
-    });
+  const added = Object.keys(sourceRecord.links).filter(
+    (provider) => !Object.hasOwn(targetRecord.links, provider),
+  );
+  const changed = added.some((provider) => sourceRecord.links[provider] !== null);
+  if (added.length) {
+    writeLinks(
+      db,
+      target,
+      {
+        version: 1,
+        links: { ...sourceRecord.links, ...targetRecord.links },
+      },
+      changed,
+    );
   }
   const query = getNodeSqliteKysely<Pick<DB, "secret_store_entries">>(db);
   executeSqliteQuerySync(
@@ -722,5 +755,6 @@ export function mergeUserModelAccounts(db: EngineConnection, source: string, tar
         eb.or([eb("name", "=", "model-accounts"), eb("name", "like", "model-account:%")]),
       ),
   );
-  publishUserProfileModelAccountLinksChange(db, source, target);
+  publishUserProfileModelAccountLinksChange(db, source);
+  return changed;
 }

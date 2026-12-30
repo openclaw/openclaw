@@ -57,7 +57,7 @@ function inventory(member: boolean) {
               role: "viewer",
               grantId: "grant-ash",
               hasKit: true,
-              devices: [{ peerKey: "studio", label: "Studio MacBook", enrolledAtMs: now - 1000 }],
+              devices: [{ peerKey: "studio", label: "Web browser", enrolledAtMs: now - 1000 }],
             },
           ]),
     ],
@@ -90,7 +90,7 @@ function inventory(member: boolean) {
               requestedAtMs: now - 20000,
               request: {
                 peerKey: "friend",
-                target: { role: "member", accountId: "account-friend", label: "Firefox" },
+                target: { role: "member", accountId: "account-friend", label: "Web browser" },
               },
             },
           },
@@ -201,37 +201,43 @@ suite.define(() => {
           });
           await page.goto(new URL("access", suite.server.baseUrl).href);
           const surface = page.locator(".ocid-access");
-          await surface.getByText("River Vale", { exact: true }).waitFor();
-          await surface.getByText("Current browser", { exact: true }).waitFor();
+          const list = surface.locator(".access-page__list");
+          const detail = surface.locator(".access-page__detail");
+          const back = page.getByRole("button", { name: "Back", exact: true });
           if (member) {
             await surface.getByText("Your role: Viewer", { exact: true }).waitFor();
-            expect(
-              await surface.getByRole("button", { name: "Remove device", exact: true }).count(),
-            ).toBe(1);
-            expect(
-              await surface.getByRole("button", { name: "Add node", exact: true }).count(),
-            ).toBe(0);
-            expect(
-              await surface
-                .getByRole("button", { name: "Create invite link", exact: true })
-                .count(),
-            ).toBe(0);
-            expect(
-              await surface.getByRole("button", { name: "Save recovery kit", exact: true }).count(),
-            ).toBe(1);
+            await list.getByRole("link", { name: /^Current browser/ }).waitFor();
+            for (const [name, removable] of [
+              [/^Current browser/, 0],
+              [/^First browser/, 0],
+              [/^Independent browser/, 1],
+            ] as const) {
+              await list.getByRole("link", { name }).click();
+              await detail.getByRole("heading", { name }).waitFor();
+              expect(await detail.getByRole("button", { name: "Remove this device" }).count()).toBe(
+                removable,
+              );
+            }
+            expect(await surface.getByRole("link", { name: "Invite" }).count()).toBe(0);
+            expect(await surface.getByRole("heading", { name: "People" }).count()).toBe(0);
             expect(await surface.getByText("Ash Reed", { exact: true }).count()).toBe(0);
+            await list.getByRole("link", { name: /^Recovery kit/ }).click();
+            await detail.getByRole("button", { name: "Get a recovery kit" }).waitFor();
           } else {
-            await page.getByRole("button", { name: "Later", exact: true }).click();
-            await surface.getByText("Ash Reed", { exact: true }).waitFor();
-            await surface.getByText("ABCD-2345", { exact: true }).waitFor();
-            await surface.getByRole("button", { name: "Add node", exact: true }).waitFor();
+            await list.getByRole("link", { name: /River Vale/ }).waitFor();
+            await list.getByRole("link", { name: /Ash Reed/ }).waitFor();
+            await list.getByRole("button", { name: "Review: Builder" }).waitFor();
+            await list.getByRole("button", { name: "Review: friend@example.test" }).click();
+            await detail.getByText("ABCD-2345", { exact: true }).waitFor();
+            await detail.getByText("account-friend", { exact: true }).waitFor();
+            expect(await page.locator("openclaw-modal-dialog").count()).toBe(0);
           }
           for (const width of [400, 820, 1280]) {
             await page.setViewportSize({ width, height: 1000 });
             const frame = await takeControlUiScreenshotFrame(
               page,
               surface,
-              [surface.locator(".ocid-access__header .ocid-access__hint")],
+              [detail.getByRole("heading").first()],
               { animations: "disabled" },
             );
             writeFileSync(
@@ -239,41 +245,52 @@ suite.define(() => {
               frame.png,
             );
             expect(await surface.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+            expect(await list.isVisible()).toBe(width === 1280);
           }
+          await page.setViewportSize({ width: 400, height: 1000 });
+          const selected = page.url();
+          await page.reload();
+          await detail.getByRole("heading").first().waitFor();
+          expect(page.url()).toBe(selected);
           if (!member) {
-            const clearKit = surface.getByRole("button", { name: "Clear recovery kit" });
+            const prompt = page.getByRole("dialog", { name: "Builder asked to join as a node" });
+            await prompt.getByRole("button", { name: "Later", exact: true }).click();
+            await prompt.waitFor({ state: "detached" });
+          }
+          await back.click();
+          await list.getByRole("heading", { name: "Your devices" }).waitFor();
+          expect(new URL(page.url()).search).toBe("");
+          await page.setViewportSize({ width: 1280, height: 1000 });
+          if (!member) {
+            await list.getByRole("link", { name: /Ash Reed/ }).click();
+            const clearKit = detail.getByRole("button", { name: "Turn off recovery kit" });
             await clearKit.click();
-            await surface.getByRole("button", { name: "Disable this recovery kit" }).waitFor();
-            await surface.getByRole("button", { name: "Cancel", exact: true }).click();
+            await detail.getByRole("button", { name: "Turn off", exact: true }).waitFor();
+            await page.keyboard.press("Escape");
             await clearKit.waitFor();
-            await surface.getByRole("button", { name: "Review node", exact: true }).click();
+            expect(await clearKit.evaluate((el) => el === document.activeElement)).toBe(true);
+            await list.getByRole("button", { name: "Review: Builder" }).click();
             const dialog = page.locator(".ocid-node-dialog");
             await dialog.getByText("PQRS-2345", { exact: true }).waitFor();
             await dialog.getByText("fs.read", { exact: true }).waitFor();
             await dialog.getByRole("button", { name: "Close", exact: true }).click();
-            await surface
-              .getByRole("button", { name: "Codes match — approve", exact: true })
-              .click();
-            await expect
-              .poll(
-                async () =>
-                  (await gateway.getRequests("openclawId.membership", { action: "approve" }))
-                    .length,
-              )
-              .toBe(1);
+            await list.getByRole("button", { name: "Review: friend@example.test" }).click();
+            await detail.getByRole("button", { name: "Codes match, approve", exact: true }).click();
+            await surface.getByText("friend@example.test can use this claw now.").waitFor();
             expect(
-              (await gateway.getRequests("openclawId.membership", { action: "approve" }))[0]
-                ?.params,
-            ).toEqual({
-              action: "approve",
-              inviteId: "invite-friend",
-              code: "ABCD-2345",
-              revision: identity.revision,
-              digest: identity.digest,
-            });
-            await expect
-              .poll(() => surface.getByText("ABCD-2345", { exact: true }).count())
-              .toBe(0);
+              (await gateway.getRequests("openclawId.membership", { action: "approve" })).map(
+                (request) => request.params,
+              ),
+            ).toEqual([
+              {
+                action: "approve",
+                inviteId: "invite-friend",
+                code: "ABCD-2345",
+                revision: identity.revision,
+                digest: identity.digest,
+              },
+            ]);
+            expect(await surface.getByText("ABCD-2345", { exact: true }).count()).toBe(0);
           }
           expect(await gateway.getRequests("openclawId.people")).toEqual([]);
           expect(await gateway.getRequests("openclawId.authority")).toEqual([]);
