@@ -17,6 +17,7 @@ import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-noti
 import {
   deferBoundaryMaintenanceOnce,
   isEngineCompactionDeclined,
+  claimSwitchSummary,
   endHeldSummaryWait,
   skipsHeldSummary,
 } from "../../context-pressure.js";
@@ -65,6 +66,7 @@ import {
   sessionManagerReadTranscriptEntry,
 } from "../../sessions/session-manager-view-types.js";
 import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../usage.js";
 import { resolveCompactionFailoverError } from "../compact-reasons.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
 import { log } from "../logger.js";
@@ -471,7 +473,8 @@ export function createRequestBoundaryCompaction(params: {
             const entry = manager[sessionManagerReadTranscriptEntry](id);
             return entry?.type === "custom" &&
               (entry.customType === "openclaw.system-prompt" ||
-                entry.customType === "openclaw.cache-ttl")
+                entry.customType === "openclaw.cache-ttl" ||
+                entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE)
               ? entry.parentId
               : undefined;
           });
@@ -650,7 +653,7 @@ export function createRequestBoundaryCompaction(params: {
     ) {
       let announced: AnnouncedCompaction | undefined;
       try {
-        if (switched.previousAvailable) {
+        if (switched.previousAvailable && claimSwitchSummary(params.runId)) {
           await takePreparedSummary(
             {
               candidate: { agentId, sessionKey, storePath: summaryOwner.storePath },

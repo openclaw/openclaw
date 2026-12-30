@@ -83,6 +83,7 @@ const refused: RequestKind[] = [];
 let cached = true;
 let overflows = 0;
 let notes: "write" | "hold" | "fail" = "write";
+const notesModels: string[] = [];
 
 const write = (
   response: ServerResponse,
@@ -274,6 +275,7 @@ const chat = createChatFixture("background-compaction", {
     }
     if (body.includes(NOTES_REQUEST)) {
       requests.push("notes");
+      notesModels.push((JSON.parse(body) as { model: string }).model);
       const finish = () => write(response, "NO_REPLY", 1_000);
       if (notes === "fail") {
         response.writeHead(400, { "content-type": "application/json" });
@@ -2166,6 +2168,23 @@ it("summarizes with a fallback that the chat does not fit", async () => {
   await send(key, "Asked while the first model is down", 20_000);
   expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
   expect(JSON.parse(summaryBodies.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("has the previous model save notes and summarize a large chat it hands over", async () => {
+  contextWindow = 1_000_000;
+  summaries = "write";
+  await start("memory");
+  const key = "agent:main:switch-large-notes";
+  await fillTasks(key, 300_000);
+  const previous = await switchModel(key);
+  notesModels.length = 0;
+
+  await send(key, "Asked on the new model", 20_000);
+  expect(requests).toEqual(["summary", "notes", "answer"]);
+  expect(notesModels).toEqual([previous.model]);
+  expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);
 }, 180_000);
