@@ -314,14 +314,20 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 
 Replace unrestricted `python3` entries to allow only `python3 safe.py`.
 
-Update nodes first, then Gateway and macOS companion. On macOS/Linux, `openclaw approvals get`
-marks generated `cwd-argv:v1` rules `renew` (`renew on POSIX` for unknown targets).
-Pause affected jobs. Review on the same host, agent, and directory
-(`ask: "on-miss"`, `allowAlways: true`). **Always allow here** runs and binds the
-command to those arguments and directory. Verify before resuming.
+Update nodes before the Gateway and macOS companion. Pause affected jobs to avoid missed runs.
 
-Keep generated symlink target grants. When they alone cover a wrapped link,
-verify both paths and review via the link.
+- On macOS/Linux, `openclaw approvals get` marks generated `cwd-argv:v1` rules `renew`
+  (`renew on POSIX` for unknown targets).
+- If only the symlink target has approval, verify both paths and review via the wrapped link.
+- In direct Windows PowerShell `-Command` integrations, approving the script alone
+  doesn't cover `nice -n 3`. For installed PowerShell `-File`, approve the absolute `nice` path.
+  For private `pwsh /file`, also approve the `pwsh` executable.
+
+Keep existing grants. Before unattended use, review missing permissions interactively
+(`ask: "on-miss"`). Use the same command, host or node, agent, and working directory.
+Check executable paths and arguments, including empty ones. **Allow once** runs without
+saving permission. **Always allow here** (`allowAlways: true`) runs and binds the command to those
+arguments and directory. Verify unattended runs after restart.
 
 Before downgrading, [back up each host](/install/backups) with `openclaw backup create --verify`.
 Older versions ignore renewed rules and `openclaw doctor --fix` can delete them.
@@ -552,28 +558,26 @@ This assumes that you trust the Gateway and the node equally. For strict control
 
 ## Control UI editing
 
-**Control UI → Devices → Command approvals** edits defaults, per-agent overrides, and allowlists. Choose **Gateway** or a
-**Node** at the top. If a node does not support remote editing, use `openclaw approvals` on that host. The Windows companion's
-rules are read-only here; edit them in the companion or with `openclaw approvals set --node <id|name|ip>`.
+In **Devices → Command approvals**, choose **Gateway** or **Node** to edit defaults,
+per-agent overrides, and allowlists. Without remote editing, run `openclaw approvals` locally
+on the node. Edit read-only Windows companion rules in the companion or with
+`openclaw approvals set --node <id|name|ip>`.
 
-A **Full** setting on the host does not allow what the Gateway config denies.
+Gateway denials override host **Full**.
 
 ## Approval flow
 
-1. The Gateway sends `exec.approval.requested` to connected operators.
-2. You choose **Allow once**, **Deny**, or, if offered, an always option.
-3. OpenClaw checks the policy again just before the command starts. A change or revocation in the meantime denies it.
-4. The agent gets the result, or the denial, in the same turn.
+The Gateway sends connected operators `exec.approval.requested`. **Request details**
+shows environment variable names only. Choose **Allow once**, **Deny**, or an always
+option if offered. On macOS, check the host. **Command-Return** selects **Allow Once**.
+**Escape** denies or closes.
 
-Approvals expire after 30 minutes by default. If the turn ends first, a late approval does not start the command.
-`SYSTEM_RUN_DENIED` means the node refused, and the command did not run. **Request details** shows only the names of environment
-variables.
+Approvals expire after 30 minutes by default. Late approvals cannot start commands after the turn ends.
+OpenClaw rechecks policy before execution. Changes or revocations block execution.
+The agent receives results or denials that turn. `SYSTEM_RUN_DENIED` means the node refused execution.
 
-In the macOS panel, **Allow Once** or **Command-Return** approves, and **Escape** denies or closes. Check the host in the summary:
-it can be another machine.
-
-For `host=node`, the approval covers the prepared command. Later changes to `command`, `rawCommand`, `cwd`, `agentId`, or
-`sessionKey` are ignored, and a changed `env` is rejected.
+For `host=node`, approval binds the prepared command. OpenClaw ignores subsequent
+`command`, `rawCommand`, `cwd`, `agentId`, or `sessionKey` changes and rejects `env` changes.
 
 ## Approval scope summaries
 
