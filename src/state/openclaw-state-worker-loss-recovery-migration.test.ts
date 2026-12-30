@@ -141,6 +141,23 @@ it("keeps PostgreSQL port facts aligned with the separate v41 approval and v42 p
   }
 });
 
+it("describes a PostgreSQL backup at the withdrawn v43 as v42 without the two dropped indexes", async () => {
+  const [current, withdrawn] = await Promise.all([42, 43].map(loadStatePortDescriptor));
+  const indexes = (descriptor: typeof current) =>
+    [...(descriptor?.postData.matchAll(/CREATE (?:UNIQUE )?INDEX "([^"]+)"/gu) ?? [])].map(
+      (match) => match[1],
+    );
+  expect(indexes(current).filter((name) => !indexes(withdrawn).includes(name))).toEqual([
+    "idx_meeting_transcript_sessions_id",
+    "idx_state_leases_expiry",
+  ]);
+  const count = (descriptor: typeof current) =>
+    descriptor?.expectedCatalog
+      .filter((fact) => fact.kind === "indexes")
+      .reduce((total, fact) => total + Number(fact.value), 0);
+  expect(count(withdrawn)).toBe(Number(count(current)) - 2);
+});
+
 it("takes a database at the withdrawn v43 back to v42 on a normal open, also after a refused commit", async () => {
   const options = { env: { OPENCLAW_STATE_DIR: directories.make("state-withdrawn-v43-") } };
   const pathname = resolveOpenClawStateSqlitePath(options.env);

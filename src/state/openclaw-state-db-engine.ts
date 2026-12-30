@@ -176,6 +176,13 @@ const withdrawnStatePostgresIndexes = `
 CREATE INDEX "idx_meeting_transcript_sessions_id" ON "meeting_transcript_sessions" (("session_id") ASC, ("started_at") DESC);
 CREATE INDEX "idx_state_leases_expiry" ON "state_leases" (("expires_at") ASC, ("scope") ASC, ("lease_key") ASC) WHERE "expires_at" IS NOT NULL;`;
 
+export function withoutWithdrawnStateIndexes(schema: string): string {
+  return schema.replace(
+    /CREATE INDEX (?:"idx_state_leases_expiry"|"idx_meeting_transcript_sessions_id"|IF NOT EXISTS idx_meeting_transcript_sessions_id)\s[^;]*;\n*/gu,
+    "",
+  );
+}
+
 function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
   const statePostgresSchema = {
     postgres: stateEngineSchema.postgres,
@@ -455,10 +462,7 @@ export const stateEngineSchema: StoreSchema & {
     sql: `${withdrawnStatePostgresIndexes} ${statePostgresVersionSql(OPENCLAW_STATE_SCHEMA_VERSION)}`,
     get fromSchema() {
       return {
-        postgres: withdrawnStatePostgresIndexes
-          .trim()
-          .split("\n")
-          .reduce((sql, index) => sql.replace(index, ""), stateEngineSchema.postgres),
+        postgres: withoutWithdrawnStateIndexes(stateEngineSchema.postgres),
         postgresFragments: stateEngineSchema.postgresFragments,
       };
     },
