@@ -401,7 +401,15 @@ class ChatController internal constructor(
   private class SessionListSample(
     val row: ChatSessionEntry,
     val historyAtRequest: Long,
+    val clockOffsetMs: Long?,
   ) {
+    fun withRosterClock(entry: ChatSessionEntry): ChatSessionEntry =
+      if (clockOffsetMs != null && entry.snoozedUntil != null && entry.snoozeClockOffsetMs != clockOffsetMs) {
+        entry.copy(snoozeClockOffsetMs = clockOffsetMs)
+      } else {
+        entry
+      }
+
     fun acceptsHistory(
       entry: ChatSessionEntry,
       sequence: Long,
@@ -455,7 +463,7 @@ class ChatController internal constructor(
             )
           }
       }
-      return selected
+      return sample.withRosterClock(selected)
     }
 
     fun observe(snapshot: SessionSettingsSnapshot) {
@@ -5211,7 +5219,6 @@ class ChatController internal constructor(
                   synchronized(pendingRuns) {
                     pendingRuns.filterNotTo(mutableSetOf()) { it in runIdsOwnedAtRequest }
                   }
-                history.sessionInfo?.takeIf { it.sessionId != null }?.let { rememberSelectedManualTitle(it, sessionKey, requestAgentId) }
                 latestAppliedHistoryRequest = requestSequence
                 val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
                 historyWindow =
@@ -5246,6 +5253,10 @@ class ChatController internal constructor(
                     )
                   latestAppliedRunSnapshot =
                     HistoryRunSnapshot(requestSequence, snapshotRunId, history.pendingInputIds)
+                }
+                history.sessionInfo?.takeIf { it.sessionId != null }?.let { info ->
+                  val accepted = if (activeHistoryReads[requestSequence]?.list == null) info else currentSelectedSession()
+                  accepted?.let { rememberSelectedManualTitle(it, sessionKey, requestAgentId) }
                 }
                 resolvePersistedReplies(history.messages)
                 prunePersistedOptimisticMessages(history.messages)
@@ -5618,7 +5629,7 @@ class ChatController internal constructor(
               val activeSessionKey = _sessionKey.value
               val activeIndex = result.indexOfFirst { it.key == activeSessionKey }
               if (activeIndex >= 0) {
-                val sample = SessionListSample(result[activeIndex], historyAtRequest)
+                val sample = SessionListSample(result[activeIndex], historyAtRequest, parsed.clockOffsetMs)
                 activeHistoryReads.values.forEach { if (it.isCurrent()) it.list = sample }
                 result[activeIndex] = refresh.reconcileSelected(sample)
                 rememberSelectedManualTitle(result[activeIndex], activeSessionKey, requestAgentId)
@@ -9370,8 +9381,9 @@ class ChatController internal constructor(
     }
     val current = list?.let { currentSelectedSession() ?: it.row }
     val replace = list != null && current != null && list.replacesSession(current, entry)
+    val accepted = if (list == null || current == null || replace) entry else list.fillMissingUsage(current, entry)
     return upsertSessionEntry(
-      if (list == null || current == null || replace) entry else list.fillMissingUsage(current, entry),
+      list?.withRosterClock(accepted) ?: accepted,
       replace = replace,
       preserveExistingContextUsageWithoutTotal = true,
       replaceRunActivity = hasSessionInfo,

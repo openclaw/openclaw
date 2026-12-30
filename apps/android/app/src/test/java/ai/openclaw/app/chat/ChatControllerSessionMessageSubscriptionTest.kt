@@ -82,12 +82,14 @@ class ChatControllerSessionMessageSubscriptionTest {
     }
     assertEquals("refreshed", lastCursor())
 
+    val serverNow = System.currentTimeMillis() - 600_000L
+
     fun finishList() {
-      roster.complete("""{"sessions":[{"key":"$first","sessionId":"physical-first","totalTokens":300,"snapshotAt":$listSnapshotAt,"inputTokens":500,"outputTokens":50,"label":"Project"}]}""")
+      roster.complete("""{"ts":$serverNow,"sessions":[{"key":"$first","sessionId":"physical-first","totalTokens":300,"snapshotAt":$listSnapshotAt,"inputTokens":500,"outputTokens":50,"label":"Project"}]}""")
       runCurrent()
     }
     if (listFirst) finishList()
-    delta.complete("""{"kind":"delta","messages":[$event],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical-first","activeLeafEntryId":"live-custom","snapshotAt":2,"totalTokens":200,"inputTokens":800}}""")
+    delta.complete("""{"kind":"delta","messages":[$event],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical-first","activeLeafEntryId":"live-custom","snapshotAt":2,"totalTokens":200,"inputTokens":800,"snoozedUntil":${serverNow + 300_000L}}}""")
     runCurrent()
     assertTrue("the confirming delta keeps the row", rendered())
     if (!listFirst) {
@@ -108,6 +110,7 @@ class ChatControllerSessionMessageSubscriptionTest {
     assertEquals(expectedTokens, selected.totalTokens)
     assertEquals(expectedInput, selected.inputTokens)
     assertEquals(50L, selected.outputTokens)
+    if (listSnapshotAt == 1) assertTrue(selected.isSnoozed(System.currentTimeMillis()))
   }
 
   @Test
