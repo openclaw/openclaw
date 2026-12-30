@@ -139,10 +139,19 @@ describe("formatGoogleChatText", () => {
     expect(formatGoogleChatText("````\nbefore\n```\nafter\n````")).toBe("before\n｀｀｀\nafter\n");
   });
 
+  it.each(["\uE001 Check", "\uE002 Check", "\uE003 Check", "\uE003Check"])(
+    "keeps a bullet that starts with a private-use character: %j",
+    (text) => {
+      expect(formatGoogleChatText(`- ${text}`)).toBe(`* ${text}`);
+    },
+  );
+
   it("does not collide with private-use characters in authored text", () => {
-    const privateUse = Array.from({ length: 0x1900 }, (_, index) =>
+    const everyCharacter = Array.from({ length: 0x1900 }, (_, index) =>
       String.fromCharCode(0xe000 + index),
-    ).join("");
+    );
+    const firstMarkers = ["\uE000\uEC80", "\uE000\uEC81", "\uE000\uEC82", "\uE000\uEC83"];
+    const privateUse = [...everyCharacter, ...firstMarkers].join("");
     expect(formatGoogleChatText(`${privateUse}\n- item`)).toBe(`${privateUse}\n\n* item`);
   });
 });

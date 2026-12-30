@@ -190,12 +190,14 @@ export function formatGoogleChatTextChunks(
   }
   const markerText = ir.text;
   let candidate = 0;
-  const rangeSize = 0x1900;
+  const halfSize = 0xc80;
+  const firstCharacterStart = 0xe000;
+  const secondCharacterStart = firstCharacterStart + halfSize;
   const nextMarker = () => {
     while (true) {
       const marker = String.fromCharCode(
-        0xe000 + Math.floor(candidate / rangeSize),
-        0xe000 + (candidate % rangeSize),
+        firstCharacterStart + Math.floor(candidate / halfSize),
+        secondCharacterStart + (candidate % halfSize),
       );
       candidate += 1;
       if (!markerText.includes(marker)) {
