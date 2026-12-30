@@ -2866,6 +2866,23 @@ describe("buildGatewayCronService", () => {
           },
         );
         await state.cron.run(dualStreamReportCommand.id, "force");
+
+        const clippedWhitespaceCommand = await state.cron.add({
+          name: "clipped-whitespace-command",
+          agentId: "main",
+          enabled: true,
+          deleteAfterRun: false,
+          schedule: { kind: "every", everyMs: 60_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: {
+            kind: "command",
+            argv: [process.execPath, "-e", 'process.stdout.write(" ".repeat(128))'],
+            outputMaxBytes: 64,
+          },
+          delivery: { mode: "none" },
+        });
+        await state.cron.run(clippedWhitespaceCommand.id, "force");
       },
       {
         broadcast: (event, payload, opts) => {
@@ -2881,7 +2898,7 @@ describe("buildGatewayCronService", () => {
         entry.payload !== null &&
         (entry.payload as { action?: string }).action === "finished",
     );
-    expect(finished).toHaveLength(18);
+    expect(finished).toHaveLength(19);
     expect(finished[0]?.payload).not.toHaveProperty("summary");
     expect(finished[0]?.opts).toMatchObject({
       cronNotification: {
@@ -2991,6 +3008,12 @@ describe("buildGatewayCronService", () => {
         effectiveAgentId: "main",
       },
     });
+    expect(finished[18]?.opts).toMatchObject({
+      cronNotification: { suppressed: true },
+    });
+    expect(
+      (finished[18]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("hasOutput");
   });
 
   it("keeps restart-resume history bookkeeping out of cronNotification eligibility", async () => {

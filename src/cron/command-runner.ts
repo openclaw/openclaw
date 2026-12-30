@@ -198,9 +198,7 @@ export async function runCronCommandJob(params: {
       status === "ok" &&
       !silent &&
       prepared?.terminalReply.disposition !== "silent" &&
-      (Boolean(result.stdoutTruncatedBytes && result.stdoutTruncatedBytes > 0) ||
-        Boolean(result.stderrTruncatedBytes && result.stderrTruncatedBytes > 0) ||
-        hasMeaningfulStreamOutput(result.stdout) ||
+      (hasMeaningfulStreamOutput(result.stdout) ||
         hasMeaningfulStreamOutput(result.stderr) ||
         (result.preservedStdoutLines?.some((line) => hasMeaningfulStreamOutput(line)) ?? false) ||
         (result.preservedStderrLines?.some((line) => hasMeaningfulStreamOutput(line)) ?? false));

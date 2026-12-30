@@ -479,15 +479,48 @@ it.each([
     expectedSummary: "stdout:\nHEARTBEAT_OK\n\nstderr:\nBackup complete",
     expectedHasFinalOutput: true,
   },
+  {
+    label: "clipped whitespace-only stdout keeps truncation diagnostics while staying silent",
+    script: 'process.stdout.write(" ".repeat(128));',
+    outputMaxBytes: 64,
+    expectedSummary: undefined,
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label: "clipped action-critical stdout line followed by whitespace stays eligible",
+    script:
+      'process.stdout.write("Visit https://example.com/device and enter code ABCD-EFGH\\n" + " ".repeat(128));',
+    outputMaxBytes: 24,
+    expectedSummary:
+      "action-required output preserved:\nVisit https://example.com/device and enter code ABCD-EFGH",
+    expectedHasFinalOutput: true,
+    expectedTruncated: true,
+  },
 ])(
   "classifies raw command streams before display labeling: $label",
-  async ({ script, expectedSummary, expectedHasFinalOutput }) => {
-    const result = await runNode(script, { timeoutSeconds: 5 }, 321);
+  async ({
+    script,
+    outputMaxBytes,
+    expectedSummary,
+    expectedHasFinalOutput,
+    expectedTruncated,
+  }) => {
+    const result = await runNode(script, { timeoutSeconds: 5, outputMaxBytes }, 321);
     expectOutcome(result, {
       status: "ok",
       summary: expectedSummary,
       hasFinalOutput: expectedHasFinalOutput,
     });
+    if (expectedTruncated !== undefined) {
+      expect(result.diagnostics?.entries[0]).toMatchObject({
+        ts: 321,
+        source: "exec",
+        severity: "info",
+        exitCode: 0,
+        truncated: expectedTruncated,
+      });
+    }
   },
 );
 
