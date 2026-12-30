@@ -478,11 +478,18 @@ src/agents/worktrees/run-end-lifecycle.ts
 src/agents/sandbox/registry-lifecycle.ts
 src/agents/sandbox/registry-publication.ts
 src/config/cron-default-destinations.ts
+src/config/sessions/session-transcript-storage-facts.ts
+src/config/sessions/shared-transcript-error.ts
+src/config/sessions/transcript-storage-policy.ts
+src/config/sessions/transcript-v2-ranges.ts
+src/config/sessions/transcript-v2-read.ts
+src/config/sessions/transcript-v2-reads.ts
 src/config/zod-schema.database.ts
 src/gateway/session-request-agent.ts
 src/gateway/session-request-error.ts
 src/gateway/session-store-key.ts
 src/gateway/session-subscription-keys.ts
+src/infra/database-engine/postgres-schema-fragment.ts
 src/infra/directory-walk.ts
 src/infra/database-engine/adapters.ts
 src/infra/database-engine/admission-scope.ts
@@ -537,6 +544,8 @@ src/infra/sql-connection.ts
 src/infra/sql-query-compiler.ts
 src/memory/memory-artifact-identity.ts
 src/memory/memory-artifact-path.ts
+src/pairing/pairing-store-keys.ts
+src/pairing/pairing-store-sqlite.ts
 src/process/supervisor/cleanup-budget.ts
 src/sessions/communication-admission.ts
 src/sessions/communication-policy.ts
@@ -548,6 +557,8 @@ src/config/sessions/session-actor-sqlite.ts
 src/config/sessions/session-actor-transaction.ts
 src/infra/sqlite-database-write-receipts.ts
 src/sessions/reply-recipient.ts
+src/state/openclaw-agent-db-schema-extension.worker.ts
+src/state/openclaw-agent-transcript-v2-schema.ts
 src/sessions/session-controller.watchdog-error.ts
 src/talk/client-voice-session-lifecycle.ts
 src/talk/client-voice-session-source.ts

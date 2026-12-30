@@ -34,6 +34,7 @@ import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import {
   captureChatRunRecoveryStart,
   captureOrdinaryOperatorRecoverySource,
+  isRecoverableChatInput,
 } from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
@@ -457,6 +458,7 @@ export async function handleChatSendWithStorage(
         admission.sourceRef.adapter.sessionLifecycleState = "started";
       }
       using transcriptPhase = diagnostics.scope("detail.persist.transcript");
+      const recoveryEntry = admission.initialSessionEntry ?? entry;
       const persistedUserTurn = await persistGatewayUserTurnTranscript({
         sessionLifecyclePatch: isInternalTextSlashCommandTurn
           ? undefined
@@ -467,12 +469,13 @@ export async function handleChatSendWithStorage(
               activeWriterRunId: clientRunId,
               lifecycleRunId: clientRunId,
               lifecycleRestartScope: resolveRestartResumeScope(),
-              ...((!systemInputProvenance || systemInputProvenance.kind === "external_user") &&
+              ...(isRecoverableChatInput(systemInputProvenance, recoveryEntry) &&
                 captureChatRunRecoveryStart({
                   runId: clientRunId,
                   sessionKey,
-                  entry: admission.initialSessionEntry ?? entry,
+                  entry: recoveryEntry,
                   authority: admission.operatorAuthority,
+                  inputProvenance: systemInputProvenance,
                   originatingChannel: ctx.OriginatingChannel,
                   memoryImport: request.toolBindings?.knowledge_scribe,
                 })),

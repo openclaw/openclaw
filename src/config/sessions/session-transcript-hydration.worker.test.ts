@@ -14,6 +14,7 @@ import type {
   SessionTranscriptHydrationWorkerInput,
 } from "./session-transcript-hydration.types.js";
 import { streamSessionTranscriptHydration } from "./session-transcript-hydration.worker.js";
+import { timedMessageEvent, messageEvent } from "./transcript-message.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -268,20 +269,14 @@ it("keeps empty events and applies a negative sequence fence before decoding", a
 });
 
 it("decodes complete full-fidelity rows once across native slices", async () => {
-  const event = {
-    type: "message",
-    id: "full-fidelity",
-    parentId: null,
-    timestamp: "2026-01-01T00:00:00.000Z",
-    message: {
-      role: "toolResult",
-      toolName: "read",
-      toolCallId: "synthetic-call",
-      content: [{ type: "text", text: `HEAD ${"漢字".repeat(40_000)} TAIL` }],
-      details: { retainedStorageFact: "synthetic-private-data" },
-      timestamp: 1,
-    },
-  };
+  const event = timedMessageEvent("full-fidelity", null, "2026-01-01T00:00:00.000Z", {
+    role: "toolResult",
+    toolName: "read",
+    toolCallId: "synthetic-call",
+    content: [{ type: "text", text: `HEAD ${"漢字".repeat(40_000)} TAIL` }],
+    details: { retainedStorageFact: "synthetic-private-data" },
+    timestamp: 1,
+  });
   const json = JSON.stringify(event);
   using f = fixture([{ seq: 1, text: json }]);
   const decoder = createSessionTranscriptHydrationDecoder({ includeEventJson: true });
@@ -310,22 +305,15 @@ it("hydrates only the row selected by message idempotency key", async () => {
   if (!codec) {
     throw new Error("The keyed hydration regression requires zstd support");
   }
-  const selectedEvent = {
-    type: "message",
-    id: "selected",
-    parentId: null,
-    message: {
-      role: "assistant",
-      idempotencyKey: "selected-key",
-      content: "selected body ".repeat(16_384),
-    },
-  };
-  const siblingEvent = {
-    type: "message",
-    id: "sibling",
-    parentId: "selected",
-    message: { role: "assistant", content: "sibling body ".repeat(16_384) },
-  };
+  const selectedEvent = messageEvent("selected", null, {
+    role: "assistant",
+    idempotencyKey: "selected-key",
+    content: "selected body ".repeat(16_384),
+  });
+  const siblingEvent = messageEvent("sibling", "selected", {
+    role: "assistant",
+    content: "sibling body ".repeat(16_384),
+  });
   const selectedJson = JSON.stringify(selectedEvent);
   const siblingJson = JSON.stringify(siblingEvent);
   using f = fixture(
@@ -366,26 +354,16 @@ it("selects a later assistant payload when an earlier occurrence owns its key", 
   if (!codec) {
     throw new Error("The duplicate assistant correction regression requires zstd support");
   }
-  const earlierEvent = {
-    type: "message",
-    id: "earlier-assistant",
-    parentId: null,
-    message: {
-      role: "assistant",
-      idempotencyKey: "replayed-key",
-      content: "earlier reply ".repeat(4096),
-    },
-  };
-  const laterEvent = {
-    type: "message",
-    id: "later-assistant",
-    parentId: "earlier-assistant",
-    message: {
-      role: "assistant",
-      idempotencyKey: "replayed-key",
-      content: "later reply ".repeat(4096),
-    },
-  };
+  const earlierEvent = messageEvent("earlier-assistant", null, {
+    role: "assistant",
+    idempotencyKey: "replayed-key",
+    content: "earlier reply ".repeat(4096),
+  });
+  const laterEvent = messageEvent("later-assistant", "earlier-assistant", {
+    role: "assistant",
+    idempotencyKey: "replayed-key",
+    content: "later reply ".repeat(4096),
+  });
   const earlierJson = JSON.stringify(earlierEvent);
   const laterJson = JSON.stringify(laterEvent);
   using f = fixture(
@@ -429,22 +407,16 @@ it("finds a keyed assistant correction when a user event owns the indexed key", 
   if (!codec) {
     throw new Error("The assistant key collision regression requires zstd support");
   }
-  const userEvent = {
-    type: "message",
-    id: "user-owner",
-    parentId: null,
-    message: { role: "user", idempotencyKey: "collision-key", content: "user body ".repeat(4096) },
-  };
-  const assistantEvent = {
-    type: "message",
-    id: "assistant-target",
-    parentId: "user-owner",
-    message: {
-      role: "assistant",
-      idempotencyKey: "collision-key",
-      content: "assistant body ".repeat(4096),
-    },
-  };
+  const userEvent = messageEvent("user-owner", null, {
+    role: "user",
+    idempotencyKey: "collision-key",
+    content: "user body ".repeat(4096),
+  });
+  const assistantEvent = messageEvent("assistant-target", "user-owner", {
+    role: "assistant",
+    idempotencyKey: "collision-key",
+    content: "assistant body ".repeat(4096),
+  });
   const userJson = JSON.stringify(userEvent);
   const assistantJson = JSON.stringify(assistantEvent);
   using f = fixture(

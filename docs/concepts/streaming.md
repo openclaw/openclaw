@@ -209,7 +209,7 @@ Exceptions:
 
 - Matrix sends block replies only with `streaming.block.enabled: true`.
 - On Discord and Telegram, a preview mode that you set yourself wins over `blockStreamingDefault: "on"`. Set `streaming.block.enabled: true` to use block replies there.
-- QQ Bot has no `streaming.block` keys. It sends block replies unless `channels.qqbot.streaming.mode` is `"off"`.
+- QQ Bot has no `streaming.block` keys. While streaming is on in a DM, it doesn't send block replies.
 - If a hook that changes replies prevents Telegram previews, finished blocks are sent as normal messages, unless block streaming is explicitly off.
 
 <a id="chunking-algorithm-low-high-bounds" />
@@ -288,7 +288,7 @@ flat keys in the first row.
 | Discord      | `streamMode`, boolean `streaming`                       | `streaming.mode`                              |
 | Feishu       | boolean `streaming`                                     | `streaming.mode`                              |
 | Matrix       | text or boolean `streaming`                             | `streaming.mode`                              |
-| QQ Bot       | boolean `streaming`, `streaming.c2cStreamApi`           | `streaming.mode`, `streaming.nativeTransport` |
+| QQ Bot       | `streaming.nativeTransport`, `streaming.c2cStreamApi`   | `streaming.mode`                              |
 | Slack        | `streamMode`, boolean `streaming`, `nativeStreaming`    | `streaming.mode`, `streaming.nativeTransport` |
 | Telegram     | `streamMode`, text or boolean `streaming`               | `streaming.mode`                              |
 

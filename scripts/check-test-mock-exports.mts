@@ -21,6 +21,8 @@ import { getImportGraphAliases, resolveImportSpecifiers } from "./test-projects.
 const BASELINE = "config/test-mock-exports-baseline.txt";
 const MAX_BUFFER = 256 * 1024 * 1024;
 const EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+const MOCK_CALL_CANDIDATE_RE =
+  /\.(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*(?:mock|doMock)(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*(?:\?\.\s*)*[(<]|\\u(?:\{[0-9a-fA-F]+\}|[0-9a-fA-F]{4})/u;
 const HEADER = [
   "# Exact first-party vi.mock/vi.doMock factories without real-module pass-through.",
   "# New factories require importOriginal/vi.importActual pass-through or an adjacent",
@@ -101,40 +103,78 @@ export function createMockSourceView(root: string, staged: boolean, ref?: string
   };
 }
 
-function currentFactories(root: string, staged: boolean, ref?: string) {
-  const view = createMockSourceView(root, staged, ref);
-  const grep = spawnSync(
+const MANIFEST_RE = /^(?:tsconfig\.json|(?:(?:packages|extensions)\/[^/]+\/)?package\.json)$/u;
+const SCANNER_OWNERS = new Set([
+  BASELINE,
+  "scripts/check-test-mock-exports.mts",
+  "scripts/lib/mock-factory-scan.mts",
+  "scripts/lib/shrink-ratchet.mts",
+  "scripts/test-projects.test-support.mts",
+]);
+const isCodeFile = (file: string) =>
+  EXTENSIONS.includes(path.extname(file)) && !/\.d\.[cm]?ts$/u.test(file);
+
+function modifiedCodeFilesOnly(root: string, base: string, staged: boolean): string[] | null {
+  const diff = spawnSync(
     "git",
-    [
-      "grep",
-      "-l",
-      "-z",
-      "-F",
-      "-w",
-      ...(ref ? [] : staged ? ["--cached"] : ["--untracked"]),
-      "-e",
-      "mock",
-      "-e",
-      "doMock",
-      ...(ref ? [ref] : []),
-      "--",
-      ".",
-    ],
+    ["diff", "--name-status", "-z", "--no-renames", ...(staged ? ["--cached"] : []), base],
     { cwd: root, encoding: "utf8", maxBuffer: MAX_BUFFER },
   );
-  if (grep.error || (grep.status !== 0 && grep.status !== 1)) {
-    throw grep.error ?? new Error(grep.stderr || "Could not inventory mock factories");
+  if (diff.error || diff.status !== 0) {
+    return null;
   }
-  const codeFiles = grep.stdout
-    .split("\0")
-    .filter(Boolean)
-    .map((file) => (ref ? file.slice(ref.length + 1) : file))
-    .filter((file) => EXTENSIONS.includes(path.extname(file)) && !/\.d\.[cm]?ts$/u.test(file));
-  const candidates = [...view.readSources(codeFiles)];
-  using parser = createNativeTypeScriptParser({ cwd: root });
+  const tokens = diff.stdout.split("\0");
+  const modified: string[] = [];
+  for (let index = 0; index + 1 < tokens.length; index += 2) {
+    const status = tokens[index]!;
+    const file = tokens[index + 1]!;
+    if (!status || !file) {
+      continue;
+    }
+    if (MANIFEST_RE.test(file) || SCANNER_OWNERS.has(file)) {
+      return null;
+    }
+    if (!isCodeFile(file)) {
+      continue;
+    }
+    if (status !== "M") {
+      return null;
+    }
+    modified.push(file);
+  }
+  if (!staged) {
+    const untracked = spawnSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: MAX_BUFFER,
+    });
+    if (untracked.error || untracked.status !== 0) {
+      return null;
+    }
+    for (const file of untracked.stdout.split("\0").filter(Boolean)) {
+      if (MANIFEST_RE.test(file) || SCANNER_OWNERS.has(file) || isCodeFile(file)) {
+        return null;
+      }
+    }
+  }
+  return modified;
+}
+
+function scanCodeFiles(
+  root: string,
+  view: ReturnType<typeof createMockSourceView>,
+  codeFiles: string[],
+) {
+  const candidates = [...view.readSources(codeFiles)].filter(([, text]) =>
+    MOCK_CALL_CANDIDATE_RE.test(text),
+  );
   const entries = new Set<string>();
   const locations = new Map<string, string>();
-  const batchSize = 32;
+  if (candidates.length === 0) {
+    return { entries, locations };
+  }
+  using parser = createNativeTypeScriptParser({ cwd: root });
+  const batchSize = 256;
   for (let offset = 0; offset < candidates.length; offset += batchSize) {
     const batch = candidates.slice(offset, offset + batchSize);
     const syntax = parser.parseSourceFiles(batch.map(([fileName, text]) => ({ fileName, text })));
@@ -162,6 +202,58 @@ function currentFactories(root: string, staged: boolean, ref?: string) {
   return { entries, locations };
 }
 
+function currentFactories(
+  root: string,
+  staged: boolean,
+  ref?: string,
+  incremental?: { base: string; reference: Set<string> },
+) {
+  const view = createMockSourceView(root, staged, ref);
+  if (!ref && incremental) {
+    const modified = modifiedCodeFilesOnly(root, incremental.base, staged);
+    if (modified !== null) {
+      const scanned = scanCodeFiles(root, view, modified);
+      const modifiedSet = new Set(modified);
+      const entries = new Set<string>(scanned.entries);
+      for (const entry of incremental.reference) {
+        const file = (JSON.parse(entry) as [string, string, string, number])[0];
+        if (!modifiedSet.has(file)) {
+          entries.add(entry);
+        }
+      }
+      return { entries, locations: scanned.locations };
+    }
+  }
+  const grep = spawnSync(
+    "git",
+    [
+      "grep",
+      "-l",
+      "-z",
+      "-F",
+      "-w",
+      ...(ref ? [] : staged ? ["--cached"] : ["--untracked"]),
+      "-e",
+      "mock",
+      "-e",
+      "doMock",
+      ...(ref ? [ref] : []),
+      "--",
+      ".",
+    ],
+    { cwd: root, encoding: "utf8", maxBuffer: MAX_BUFFER },
+  );
+  if (grep.error || (grep.status !== 0 && grep.status !== 1)) {
+    throw grep.error ?? new Error(grep.stderr || "Could not inventory mock factories");
+  }
+  const codeFiles = grep.stdout
+    .split("\0")
+    .filter(Boolean)
+    .map((file) => (ref ? file.slice(ref.length + 1) : file))
+    .filter(isCodeFile);
+  return scanCodeFiles(root, view, codeFiles);
+}
+
 function check(root: string, input: { argv: string[] } | { frozenSha: string }) {
   try {
     const frozenSha = "frozenSha" in input ? input.frozenSha : undefined;
@@ -178,7 +270,12 @@ function check(root: string, input: { argv: string[] } | { frozenSha: string }) 
       throw new Error(`Missing ${BASELINE} in frozen candidate ${frozenSha}`);
     }
     const allowed = reference ?? currentFactories(root, false, base).entries;
-    const current = currentFactories(root, args.staged, frozenSha);
+    const current = currentFactories(
+      root,
+      args.staged,
+      frozenSha,
+      reference !== null && !frozenSha ? { base, reference } : undefined,
+    );
     const write = (entries: Set<string>) =>
       fs.writeFileSync(
         path.join(root, BASELINE),
