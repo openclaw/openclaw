@@ -622,13 +622,11 @@ describe("sessions page lifecycle", () => {
     expect(sessions.deleteMany).not.toHaveBeenCalled();
   });
 
-  it.each(["manage", "partial", "archived", "changed", "period", "writer"] as const)(
+  it.each(["manage", "partial", "archived", "changed", "period", "writer", "retained"] as const)(
     "reviews all source jobs before %s deletion",
     async (mode) => {
-      const rows = [
-        sessionRow("first", { archived: true }),
-        sessionRow("second", { archived: true }),
-      ];
+      const retained = sessionRow("first", { archived: true });
+      const rows = [retained, sessionRow("second", { archived: true })];
       const { page, sessions, connection, context } = await mountMutation({
         list: vi.fn(async () => sessionsResult(rows)),
       });
@@ -636,6 +634,9 @@ describe("sessions page lifecycle", () => {
       let reviewed = false;
       const client = createTestGatewayClient(async (method, params) => {
         if (method === "cron.list") {
+          if (mode === "retained") {
+            return { jobs: [], total: 0, hasMore: false };
+          }
           const id = asOptionalRecord(params)?.sessionId;
           const jobs = [
             {
@@ -684,6 +685,15 @@ describe("sessions page lifecycle", () => {
       });
       page.result = sessionsResult(rows);
       selectRows(page, ...rows);
+      if (mode === "retained") {
+        vi.mocked(showConfirmDialog).mockImplementationOnce(async () => {
+          page.result = sessionsResult([retained], 2);
+          return true;
+        });
+        await page.deleteSelected();
+        expect(sessions.deleteMany).toHaveBeenCalledWith([capturedTarget(retained)]);
+        return;
+      }
       vi.mocked(showConfirmChoiceDialog).mockImplementation(async () => {
         reviewed = true;
         return mode === "manage" ? "alternative" : "confirm";

@@ -206,7 +206,8 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
         hasAutomation: currentAutomationFlag(row),
       })),
       prompt,
-      () => isRequestScopeCurrent(scope) && (stillSelected?.() ?? true),
+      () => isRequestScopeCurrent(scope),
+      stillSelected,
     );
   }
 

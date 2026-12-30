@@ -31,6 +31,7 @@ export async function confirmAutomationDelete(
   targets: readonly Target[],
   prompt: Pick<ConfirmDialogOptions, "title" | "message" | "skipPreference">,
   isCurrent: () => boolean,
+  stillSelected?: () => boolean,
 ): Promise<boolean> {
   const current = () =>
     !scope.signal?.aborted && isCurrent() && scope.gateway.snapshot.client === scope.client;
@@ -115,6 +116,10 @@ export async function confirmAutomationDelete(
   if (!jobs.length) {
     return (await showConfirmDialog(options)) && current() && verifyReview();
   }
+  const reviewCurrent = () => current() && (stillSelected?.() ?? true);
+  if (!reviewCurrent()) {
+    return false;
+  }
   const canRetire = () => readGatewayOperatorAccess(scope.gateway.snapshot).canAdmin;
   const needsRetirement = jobs.find(
     (job) =>
@@ -181,7 +186,7 @@ export async function confirmAutomationDelete(
   if (choice === "alternative") {
     return manage();
   }
-  if (choice !== "confirm" || !current() || !(await verifyReview())) {
+  if (choice !== "confirm" || !reviewCurrent() || !(await verifyReview()) || !reviewCurrent()) {
     return false;
   }
   if (needsRetirement && !canRetire()) {
@@ -189,7 +194,7 @@ export async function confirmAutomationDelete(
   }
   let paused = 0;
   for (const job of pause) {
-    if (!current()) {
+    if (!reviewCurrent()) {
       return false;
     }
     const updated = canPause(job)
@@ -206,5 +211,5 @@ export async function confirmAutomationDelete(
       }),
     );
   }
-  return current();
+  return reviewCurrent();
 }
