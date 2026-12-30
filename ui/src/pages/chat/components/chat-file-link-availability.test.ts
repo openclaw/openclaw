@@ -626,3 +626,35 @@ it("resets the transient retry count when an in-flight check returns no result",
     '<span data-file-path="docs/deleted.md">deleted</span>',
   );
 });
+
+it("turns a later missing link into text even when earlier probes exhaust every budget", async () => {
+  vi.useFakeTimers();
+  try {
+    const workspace = { sessionKey: "agent:main:main", agentId: "main" } as SessionWorkspaceState;
+    const statFiles = vi.fn(async (sessionKey: string, files: { path: string }[]) => {
+      let expired = false;
+      return {
+        sessionKey,
+        files: files.map(({ path }) => {
+          expired ||= path.startsWith("slow/");
+          return expired
+            ? { path, status: "unknown" as const, retryable: true }
+            : { path, status: "missing" as const };
+        }),
+      };
+    });
+    const state = { sessions: { statFiles } } as unknown as SessionWorkspaceHost;
+    const links = render(
+      '<a data-file-path="slow/a">a</a><a data-file-path="slow/b">b</a>' +
+        '<a data-file-path="docs/deleted.md">deleted</a>',
+    );
+
+    await checkFileLinkAvailability(state, workspace, links);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(document.querySelector("span")?.textContent).toBe("deleted");
+    expect([...document.querySelectorAll("a")].map((link) => link.textContent)).toEqual(["a", "b"]);
+    expect(statFiles).toHaveBeenCalledTimes(9);
+  } finally {
+    vi.useRealTimers();
+  }
+});

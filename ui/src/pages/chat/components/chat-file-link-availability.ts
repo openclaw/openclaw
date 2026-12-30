@@ -27,6 +27,12 @@ type AvailabilityChecks = {
 };
 const checksByWorkspace = new WeakMap<SessionWorkspaceState, AvailabilityChecks>();
 
+function rotateRetryOrder(items: unknown[]) {
+  if (items.length > 1) {
+    items.push(items.shift()!);
+  }
+}
+
 function retireFileLinkAvailability(workspace: SessionWorkspaceState) {
   const checks = checksByWorkspace.get(workspace);
   if (!checks) {
@@ -143,6 +149,7 @@ export async function checkFileLinkAvailability(
       const keys = [...checks.deferredDueAt.entries()]
         .filter(([, dueAt]) => dueAt <= now)
         .map(([key]) => key);
+      rotateRetryOrder(keys);
       const retryLinks: HTMLAnchorElement[] = [];
       for (const key of keys) {
         const anchors = checks.waiting.get(key);
@@ -260,6 +267,7 @@ export async function checkFileLinkAvailability(
       if (retired() || retry.length === 0) {
         break;
       }
+      rotateRetryOrder(retry);
       batch = retry.map(({ reference }) => reference);
       batchKeys = retry.map(({ key }) => key);
     }
