@@ -324,3 +324,60 @@ it("a plain command keeps its manual run after an owner change", async () => {
     expect(runCommand).toHaveBeenCalledOnce();
   });
 });
+
+const hostCommands = [
+  { name: "a command", definition: { payload: command } },
+  { name: "a command with a condition", definition: { payload: command, trigger: condition } },
+  {
+    name: "a watched command",
+    definition: { payload: script, schedule: { kind: "on-exit", command: "true" } },
+  },
+  {
+    name: "a stream",
+    definition: { payload: script, schedule: { kind: "stream", command: ["true"] } },
+  },
+];
+
+it.each(
+  hostCommands.flatMap((entry) => [
+    { ...entry, enabled: true },
+    { ...entry, enabled: false },
+  ]),
+)("an administrator takes over $name (on: $enabled) and turns it on", async (entry) => {
+  await withOwners(async ({ add, update, readJob, nextOwner }) => {
+    const id = await add(entry.definition);
+    if (!entry.enabled) {
+      await update("first", id, { enabled: false });
+    }
+    await update("next", id, { ownerProfileId: nextOwner });
+    const taken = await readJob(id);
+    expect(taken).toMatchObject({ ownerProfileId: nextOwner, enabled: false });
+    expect(taken?.ownerTransferPending).toBeUndefined();
+    await update("next", id, { enabled: true });
+    expect(await readJob(id)).toMatchObject({ ownerProfileId: nextOwner, enabled: true });
+  });
+});
+
+it.each([true, false])("a script taken over keeps its setting (on: %s)", async (enabled) => {
+  await withOwners(async ({ add, update, readJob, runNow, nextOwner, probe }) => {
+    const id = await add({ payload: script, enabled });
+    await update("next", id, { ownerProfileId: nextOwner });
+    expect(await readJob(id)).toMatchObject({ ownerProfileId: nextOwner, enabled });
+    await runNow("next", id);
+    expect(probe.mock.calls).toEqual([[nextOwner]]);
+  });
+});
+
+it.each([true, false])(
+  "nobody can hand an automation to someone else (on: %s)",
+  async (enabled) => {
+    await withOwners(async ({ add, update, readJob, nextOwner }) => {
+      const id = await add({ payload: script, enabled });
+      const before = await readJob(id);
+      await expect(update("first", id, { ownerProfileId: nextOwner })).rejects.toThrow(
+        "Automations can't be handed over any more. An administrator can take this one over on the Automations page.",
+      );
+      expect(await readJob(id)).toEqual(before);
+    });
+  },
+);
