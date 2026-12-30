@@ -11,7 +11,6 @@ function belongs(job: ResearchJob, context: ResearchExecution) {
   return (
     job.sessionKey === context.sessionKey &&
     job.sessionId === context.sessionId &&
-    job.lifecycleRevision === context.lifecycleRevision &&
     job.agentId === context.agentId
   );
 }
@@ -26,7 +25,6 @@ export function assertResearchJobCurrent(
   }
 }
 
-/** Pure local reads; never recover jobs or poll providers. Caller assertions remain live. */
 export async function listResearchJobs(state: ResearchState, context: ResearchExecution) {
   const entries = await state.open<ResearchJob>("jobs", context).entries();
   context.assertInvocationCurrent();
@@ -35,7 +33,6 @@ export async function listResearchJobs(state: ResearchState, context: ResearchEx
     .filter((job) => belongs(job, context))
     .toSorted((a, b) => b.createdAt - a.createdAt);
 }
-/** Pure local read. Recovery and provider polling belong to the service. */
 export async function readResearchJob(
   state: ResearchState,
   id: string,
@@ -48,7 +45,6 @@ export async function readResearchJob(
   return cancelled ? { ...job, cancelRequested: true } : job;
 }
 
-/** Persist an explicit user wake before the service schedules current-authority work. */
 export async function requestResearchWake(
   state: ResearchState,
   id: string,
@@ -71,8 +67,6 @@ export async function requestResearchWake(
     updatedAt: now,
     ...(cancelRequested ? { cancelRequested: true } : {}),
   };
-  // A renewed job must remain discoverable if the service stops after its CAS.
-  // A wake left by a failed CAS is harmless: recovery rechecks the current job.
   await state.prepareWake(next, context.assertInvocationCurrent);
   const saved = await store.compareAndApply(id, observed.comparison, {
     operation: "update",

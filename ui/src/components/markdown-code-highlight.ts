@@ -1,7 +1,6 @@
 import DOMPurify from "dompurify";
 import { listen } from "../lib/reactive/listener.ts";
 import { observeIntersection } from "../lib/reactive/observers.ts";
-import { isMarkdownBlockParked } from "./markdown-block-presentation.ts";
 import type { CodeHighlightReply, CodeHighlightRequest } from "./markdown-code-highlight-chunks.ts";
 
 let worker: Worker | undefined;
@@ -16,7 +15,6 @@ type HighlightResult = {
   readonly highlighted: boolean;
 };
 
-// Windowed rows release their DOM; keep only bounded syntax strings for a return visit.
 const HIGHLIGHT_CACHE_LIMIT = 32;
 const HIGHLIGHT_CACHE_CHARS = 2_000_000;
 const highlightCache = new Map<string, { result: HighlightResult; chars: number }>();
@@ -105,26 +103,27 @@ type Block = {
   stopSelection?: () => void;
 };
 
-/** Long fences keep their full plain text while visible syntax arrives in bounded pieces. */
 export class MarkdownCodeHighlights {
-  private readonly blocks = new Map<HTMLElement, Block>();
-  private active = true;
-  private stopClick: (() => void) | undefined;
+  readonly #blocks = new Map<HTMLElement, Block>();
+  #active = true;
+  #stopClick: (() => void) | undefined;
 
-  constructor(private readonly root: HTMLElement) {
+  readonly #root: HTMLElement;
+
+  constructor(root: HTMLElement) {
+    this.#root = root;
     this.resume();
   }
 
   sync(wrapper: HTMLElement, viewport: HTMLElement, code: HTMLElement): void {
-    const current = this.blocks.get(wrapper);
-    // The reconciler replaces this opaque code node whenever its source changes.
+    const current = this.#blocks.get(wrapper);
     if (current?.code === code) {
-      this.observe(current);
-      this.schedule(current);
+      this.#observe(current);
+      this.#schedule(current);
       return;
     }
     if (current) {
-      this.retire(current);
+      this.#retire(current);
     }
     const tail =
       code.firstChild instanceof Text && code.childNodes.length === 1
@@ -145,61 +144,58 @@ export class MarkdownCodeHighlights {
       next: 0,
       complete: false,
     };
-    this.blocks.set(wrapper, block);
-    this.observe(block);
+    this.#blocks.set(wrapper, block);
+    this.#observe(block);
   }
 
   prune(): void {
-    for (const block of this.blocks.values()) {
-      if (!this.root.contains(block.code)) {
-        this.retire(block);
-        this.blocks.delete(block.wrapper);
-      } else if (isMarkdownBlockParked(block.wrapper)) {
-        this.retire(block);
+    for (const block of this.#blocks.values()) {
+      if (!this.#root.contains(block.code)) {
+        this.#retire(block);
+        this.#blocks.delete(block.wrapper);
       }
     }
   }
 
   resume(): void {
-    this.active = true;
-    this.stopClick ??= listen(this.root, "click", (event) => {
+    this.#active = true;
+    this.#stopClick ??= listen(this.#root, "click", (event) => {
       const target = event.target;
       const wrapper =
         target instanceof Element && target.closest<HTMLElement>(".code-block-wrapper");
-      const block = wrapper && this.blocks.get(wrapper);
+      const block = wrapper && this.#blocks.get(wrapper);
       if (block) {
-        this.schedule(block);
+        this.#schedule(block);
       }
     });
-    for (const block of this.blocks.values()) {
-      this.observe(block);
+    for (const block of this.#blocks.values()) {
+      this.#observe(block);
     }
   }
 
   pause(): void {
-    this.active = false;
-    this.stopClick?.();
-    this.stopClick = undefined;
-    for (const block of this.blocks.values()) {
-      this.retire(block);
+    this.#active = false;
+    this.#stopClick?.();
+    this.#stopClick = undefined;
+    for (const block of this.#blocks.values()) {
+      this.#retire(block);
     }
   }
 
   dispose(): void {
     this.pause();
-    this.blocks.clear();
+    this.#blocks.clear();
   }
 
-  private retire(block: Block): void {
+  #retire(block: Block): void {
     block.stopObserving?.();
     block.stopObserving = undefined;
     block.visible = false;
-    this.cancel(block);
+    this.#cancel(block);
     const result = block.result;
     if (!result?.chunks) {
       return;
     }
-    // Publish only when leaving a row; first paint does not build or budget cache entries.
     const key = `${block.language.length}:${block.language}${block.source}`;
     const chars = key.length + result.chunks.reduce((total, chunk) => total + chunk.html.length, 0);
     if (chars > HIGHLIGHT_CACHE_CHARS) {
@@ -219,7 +215,7 @@ export class MarkdownCodeHighlights {
     }
   }
 
-  private cancel(block: Block): void {
+  #cancel(block: Block): void {
     if (block.frame !== undefined) {
       cancelAnimationFrame(block.frame);
       block.frame = undefined;
@@ -232,23 +228,18 @@ export class MarkdownCodeHighlights {
     block.stopSelection = undefined;
   }
 
-  private observe(block: Block): void {
-    if (
-      !this.active ||
-      block.stopObserving ||
-      block.complete ||
-      isMarkdownBlockParked(block.wrapper)
-    ) {
+  #observe(block: Block): void {
+    if (!this.#active || block.stopObserving || block.complete) {
       return;
     }
     block.stopObserving = observeIntersection(
       [block.viewport],
       (entries) => {
         block.visible = entries.at(-1)?.isIntersecting === true;
-        if (!block.visible || isMarkdownBlockParked(block.wrapper)) {
-          this.cancel(block);
+        if (!block.visible) {
+          this.#cancel(block);
         } else if (block.reply) {
-          this.schedule(block);
+          this.#schedule(block);
         } else if (!block.cancel) {
           block.releaseWorker ??= retainWorker();
           try {
@@ -256,13 +247,12 @@ export class MarkdownCodeHighlights {
               block.cancel = undefined;
               block.releaseWorker?.();
               block.releaseWorker = undefined;
-              if (!this.current(block)) {
+              if (!this.#current(block)) {
                 return;
               }
-              // Keep completed data after its application cursor is exhausted; failures retry.
               block.result = reply.chunks === null ? undefined : reply;
               if (!reply.highlighted || !reply.chunks?.length) {
-                this.finish(block);
+                this.#finish(block);
                 return;
               }
               block.reply = reply;
@@ -272,10 +262,10 @@ export class MarkdownCodeHighlights {
               if (reply.highlighted) {
                 block.code.classList.add("hljs");
               }
-              this.schedule(block);
+              this.#schedule(block);
             });
           } catch {
-            this.finish(block);
+            this.#finish(block);
           }
         }
       },
@@ -283,27 +273,26 @@ export class MarkdownCodeHighlights {
     );
   }
 
-  private current(block: Block): boolean {
+  #current(block: Block): boolean {
     return (
-      this.active &&
+      this.#active &&
       block.visible &&
-      !isMarkdownBlockParked(block.wrapper) &&
-      this.blocks.get(block.wrapper) === block &&
-      this.root.contains(block.code)
+      this.#blocks.get(block.wrapper) === block &&
+      this.#root.contains(block.code)
     );
   }
 
-  private finish(block: Block): void {
+  #finish(block: Block): void {
     block.complete = true;
     block.stopObserving?.();
     block.stopObserving = undefined;
-    this.cancel(block);
+    this.#cancel(block);
   }
 
-  private schedule(block: Block): void {
+  #schedule(block: Block): void {
     const reply = block.reply;
     if (
-      !this.current(block) ||
+      !this.#current(block) ||
       block.frame !== undefined ||
       !reply ||
       !reply.chunks?.[block.next]
@@ -312,28 +301,25 @@ export class MarkdownCodeHighlights {
     }
     block.frame = requestAnimationFrame(() => {
       block.frame = undefined;
-      if (!this.current(block)) {
+      if (!this.#current(block)) {
         return;
       }
-      const selection = this.root.ownerDocument.getSelection();
+      const selection = this.#root.ownerDocument.getSelection();
       if (selection && !selection.isCollapsed) {
         for (let index = 0; index < selection.rangeCount; index += 1) {
           if (selection.getRangeAt(index).intersectsNode(block.code)) {
-            // Moving selected text into syntax spans would collapse its live Range.
-            block.stopSelection ??= listen(this.root.ownerDocument, "selectionchange", () => {
+            block.stopSelection ??= listen(this.#root.ownerDocument, "selectionchange", () => {
               block.stopSelection?.();
               block.stopSelection = undefined;
-              this.schedule(block);
+              this.#schedule(block);
             });
             return;
           }
         }
       }
-      // Group writes so the full block is not laid out after every small fragment.
       const deadline = performance.now() + 8;
       do {
         const chunk = reply.chunks![block.next]!;
-        // Solid's delegated disclosure handler runs after the root click listener.
         if (!block.wrapper.classList.contains("is-expanded") && chunk.to > reply.previewEnd) {
           return;
         }
@@ -352,11 +338,11 @@ export class MarkdownCodeHighlights {
         if (block.next === reply.chunks!.length) {
           block.reply = undefined;
           block.tail.remove();
-          this.finish(block);
+          this.#finish(block);
           return;
         }
       } while (performance.now() < deadline);
-      this.schedule(block);
+      this.#schedule(block);
     });
   }
 }

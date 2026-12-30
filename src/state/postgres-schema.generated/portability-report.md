@@ -13,20 +13,20 @@
 
 | Database | Object        | Total | Translated | Reported |
 | -------- | ------------- | ----: | ---------: | -------: |
-| state    | table         |   136 |        136 |        0 |
-| state    | column        |  1419 |       1417 |        2 |
-| state    | index         |   291 |        291 |        0 |
-| state    | foreignKey    |    33 |         33 |        0 |
-| state    | check         |   299 |        299 |        0 |
+| state    | table         |   141 |        141 |        0 |
+| state    | column        |  1465 |       1463 |        2 |
+| state    | index         |   302 |        302 |        0 |
+| state    | foreignKey    |    34 |         34 |        0 |
+| state    | check         |   305 |        305 |        0 |
 | state    | trigger       |     0 |          0 |        0 |
 | state    | virtualTable  |     0 |          0 |        0 |
 | state    | internalTable |     1 |          0 |        1 |
-| agent    | table         |    48 |         48 |        0 |
-| agent    | column        |   442 |        406 |       36 |
-| agent    | index         |   108 |        104 |        4 |
-| agent    | foreignKey    |    30 |         30 |        0 |
-| agent    | check         |    74 |         74 |        0 |
-| agent    | trigger       |     8 |          4 |        4 |
+| agent    | table         |    54 |         51 |        3 |
+| agent    | column        |   478 |        429 |       49 |
+| agent    | index         |   118 |        108 |       10 |
+| agent    | foreignKey    |    34 |         31 |        3 |
+| agent    | check         |    81 |         78 |        3 |
+| agent    | trigger       |     9 |          5 |        4 |
 | agent    | virtualTable  |     2 |          0 |        2 |
 | agent    | internalTable |    10 |          0 |       10 |
 
@@ -42,10 +42,12 @@
 - meeting_transcript_utterances.final: 0/1 boolean candidate retained as bigint.
 - operator_approvals.requested_by_device_token_auth: 0/1 boolean candidate retained as bigint.
 - outbound_message_progress.sequence: rowid alias becomes identity; AUTOINCREMENT/sqlite_sequence never-reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
+- session_inbox.id: rowid alias becomes identity; AUTOINCREMENT/sqlite_sequence never-reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - session_repository_workspaces.run_setup_script: 0/1 boolean candidate retained as bigint.
 - session_state_events.sequence: rowid alias becomes identity; AUTOINCREMENT/sqlite_sequence never-reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - template_mcp_server_refs.independent_owner: 0/1 boolean candidate retained as bigint.
 - template_package_refs.independent_owner: 0/1 boolean candidate retained as bigint.
+- worker_guest_tickets.sequence: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - internalTable `sqlite_sequence.sqlite_sequence`: SQLite-owned storage is not translated. Source: `CREATE TABLE sqlite_sequence(name,seq)`
 - column `sqlite_sequence.name`: Parent table omitted. Source: ``
 - column `sqlite_sequence.seq`: Parent table omitted. Source: ``
@@ -64,7 +66,26 @@
 - session_windows.session_entry_provenance: 0/1 boolean candidate retained as bigint.
 - session_windows.acp_owned: 0/1 boolean candidate retained as bigint.
 - standing_intents.intent_key: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
+- trajectory_archive_state.singleton: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
+- trajectory_archive_state.backfill_complete: 0/1 boolean candidate retained as bigint.
 - Voice indexes: the sole writer (src/talk/client-voice-session-store.ts) uses JSON.stringify; agentId/sessionKey are strings, origin is client/relay, status is open/closed. src/talk/client-voice-session-lookup.worker.ts compares strings only. Non-string members cannot match; no boolean/numeric coercion is needed. Duplicate-key JSON is unreachable from writers: SQLite resolves first-wins, PostgreSQL last-wins. P3-6 preflight must refuse duplicate-key voice rows before copying, with row evidence. Canonical JSON remains text.
+- index `cache_entries.idx_agent_cache_updated`: PostgreSQL uses the primary key for scope reads and indexes update time only for open voice records.; SQLite-only cache index. Source: `CREATE INDEX idx_agent_cache_updated   ON cache_entries(scope, updated_at DESC, key)`
+- index `session_nodes.idx_agent_session_nodes_optional_references`: Additive SQLite partial index on session_nodes(has_optional_references, session_key) WHERE has_optional_references = 1; PostgreSQL adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite index. Source: `CREATE INDEX idx_agent_session_nodes_optional_references   ON session_nodes(has_optional_references, session_key)   WHERE has_optional_references = 1`
+- table `session_transcript_cold_cleanup_marks.session_transcript_cold_cleanup_marks`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `CREATE TABLE session_transcript_cold_cleanup_marks (   session_id TEXT NOT NULL PRIMARY KEY,   archive_sha256 TEXT NOT NULL CHECK (length(archive_sha256) = 64),   archived_at INTEGER NOT NULL,   epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0),   verified_rule INTEGER,   verified_at INTEGER,   verified_max_seq INTEGER,   FOREIGN KEY (session_id) REFERENCES session_transcript_cold_archives(session_id) ON DELETE CASCADE,   CHECK ((verified_rule IS NULL AND verified_at IS NULL AND verified_max_seq IS NULL) OR (verified_rule IS NOT NULL AND verified_at IS NOT NULL AND verified_max_seq IS NOT NULL)) ) STRICT, WITHOUT ROWID`
+- column `session_transcript_cold_cleanup_marks.session_id`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `TEXT`
+- column `session_transcript_cold_cleanup_marks.archive_sha256`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `TEXT`
+- column `session_transcript_cold_cleanup_marks.archived_at`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `INTEGER`
+- default `session_transcript_cold_cleanup_marks.epoch`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `0`
+- column `session_transcript_cold_cleanup_marks.epoch`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `INTEGER`
+- column `session_transcript_cold_cleanup_marks.verified_rule`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `INTEGER`
+- column `session_transcript_cold_cleanup_marks.verified_at`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `INTEGER`
+- column `session_transcript_cold_cleanup_marks.verified_max_seq`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `INTEGER`
+- primaryKey `session_transcript_cold_cleanup_marks.pk`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `session_id`
+- check `session_transcript_cold_cleanup_marks.0`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `length ( archive_sha256 ) = 64`
+- check `session_transcript_cold_cleanup_marks.1`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `epoch >= 0`
+- check `session_transcript_cold_cleanup_marks.2`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `( verified_rule IS NULL AND verified_at IS NULL AND verified_max_seq IS NULL ) OR ( verified_rule IS NOT NULL AND verified_at IS NOT NULL AND verified_max_seq IS NOT NULL )`
+- index `session_transcript_cold_cleanup_marks.sqlite_autoindex_session_transcript_cold_cleanup_marks_1`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `session_id`
+- foreignKey `session_transcript_cold_cleanup_marks.0`: First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.; same-version SQLite table. Source: `FOREIGN KEY ( session_id ) REFERENCES session_transcript_cold_archives ( session_id ) ON DELETE CASCADE`
 - virtualTable `session_transcript_fts.session_transcript_fts`: FTS5 is not translated; pendingCapability: search; FTS sync; tsvector + GIN; preserve tokenizer/ranking semantics separately. Source: `CREATE VIRTUAL TABLE session_transcript_fts USING fts5(   text,   session_id UNINDEXED,   message_id UNINDEXED,   role UNINDEXED,   timestamp UNINDEXED,   tokenize = 'unicode61 remove_diacritics 2' )`
 - column `session_transcript_fts.text`: Parent table omitted; pendingCapability: search. Source: ``
 - column `session_transcript_fts.session_id`: Parent table omitted; pendingCapability: search. Source: ``
@@ -126,6 +147,21 @@
 - column `standing_intents_fts_idx.pgno`: Parent table omitted; pendingCapability: search. Source: ``
 - primaryKey `standing_intents_fts_idx.pk`: Parent table omitted; pendingCapability: search. Source: `segid, term`
 - index `standing_intents_fts_idx.sqlite_autoindex_standing_intents_fts_idx_1`: Parent table omitted; pendingCapability: search. Source: `segid, term`
+- table `transcript_report_run_coverage.transcript_report_run_coverage`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `CREATE TABLE transcript_report_run_coverage (   session_id TEXT NOT NULL PRIMARY KEY,   seq INTEGER NOT NULL,   generation TEXT NOT NULL,   FOREIGN KEY (session_id, seq) REFERENCES transcript_events(session_id, seq) ON DELETE CASCADE ) STRICT, WITHOUT ROWID`
+- column `transcript_report_run_coverage.session_id`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `TEXT`
+- column `transcript_report_run_coverage.seq`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `INTEGER`
+- column `transcript_report_run_coverage.generation`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `TEXT`
+- primaryKey `transcript_report_run_coverage.pk`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `session_id`
+- index `transcript_report_run_coverage.sqlite_autoindex_transcript_report_run_coverage_1`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `session_id`
+- foreignKey `transcript_report_run_coverage.0`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `FOREIGN KEY ( session_id , seq ) REFERENCES transcript_events ( session_id , seq ) ON DELETE CASCADE`
+- table `transcript_report_runs.transcript_report_runs`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `CREATE TABLE transcript_report_runs (   session_id TEXT NOT NULL,   seq INTEGER NOT NULL,   run_id TEXT NOT NULL,   PRIMARY KEY (session_id, seq),   FOREIGN KEY (session_id, seq) REFERENCES transcript_events(session_id, seq) ON DELETE CASCADE ) STRICT, WITHOUT ROWID`
+- column `transcript_report_runs.session_id`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `TEXT`
+- column `transcript_report_runs.seq`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `INTEGER`
+- column `transcript_report_runs.run_id`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `TEXT`
+- primaryKey `transcript_report_runs.pk`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `session_id, seq`
+- index `transcript_report_runs.idx_agent_transcript_report_runs`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `CREATE INDEX idx_agent_transcript_report_runs   ON transcript_report_runs(session_id, run_id)`
+- index `transcript_report_runs.sqlite_autoindex_transcript_report_runs_1`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `session_id, seq`
+- foreignKey `transcript_report_runs.0`: SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `FOREIGN KEY ( session_id , seq ) REFERENCES transcript_events ( session_id , seq ) ON DELETE CASCADE`
 - trigger `session_transcript_fts_rows.session_transcript_fts_rows_after_delete`: trigger is not translated; pendingCapability: search; FTS sync; plpgsql trigger; preserve atomicity and write authority. Source: `CREATE TRIGGER session_transcript_fts_rows_after_delete AFTER DELETE ON session_transcript_fts_rows BEGIN   DELETE FROM session_transcript_fts WHERE rowid = OLD.id; END`
 - trigger `standing_intents.standing_intents_fts_after_delete`: trigger is not translated; pendingCapability: search; FTS sync; plpgsql trigger; preserve atomicity and write authority. Source: `CREATE TRIGGER standing_intents_fts_after_delete AFTER DELETE ON standing_intents BEGIN   INSERT INTO standing_intents_fts(standing_intents_fts, rowid, trigger_keywords)   VALUES ('delete', old.intent_key, old.trigger_keywords); END`
 - trigger `standing_intents.standing_intents_fts_after_insert`: trigger is not translated; pendingCapability: search; FTS sync; plpgsql trigger; preserve atomicity and write authority. Source: `CREATE TRIGGER standing_intents_fts_after_insert AFTER INSERT ON standing_intents BEGIN   INSERT INTO standing_intents_fts(rowid, trigger_keywords)   VALUES (new.intent_key, new.trigger_keywords); END`

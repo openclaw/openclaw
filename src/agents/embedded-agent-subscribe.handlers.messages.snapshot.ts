@@ -3,7 +3,7 @@ import {
   createStreamingDirectiveAccumulator,
   splitTrailingDirective,
 } from "../auto-reply/reply/streaming-directives.js";
-import type { AssistantMessage } from "../llm/types.js";
+import type { AssistantHistoryMessage } from "../llm/types.js";
 import {
   assistantVisibleTextFilters,
   toolCallXmlTextFilter,
@@ -26,9 +26,9 @@ import {
   stripDowngradedToolCallText,
 } from "./embedded-agent-utils.js";
 
-export function extractAssistantStreamSnapshot(
+export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage>(
   ctx: EmbeddedAgentSubscribeContext,
-  message: AssistantMessage,
+  message: T,
   options?: {
     final?: boolean;
     throughIndex?: number;
@@ -63,7 +63,6 @@ export function extractAssistantStreamSnapshot(
   const blockSources: { text: string; separator: string; finalAnswer: boolean }[] = [];
   const parts: { separator: string; index?: number }[] = [];
   const renderText = prepareAssistantVisibleText(observedMessage, (part, final, phase, index) => {
-    // Native blocks can divide a tag or fence; only complete visible parts get a separator.
     const separator =
       protocol.sourceText && !state.pendingTagFragment && !state.pendingFenceFragment ? "\n" : "";
     const previousIndex = parts.at(-1)?.index;
@@ -72,10 +71,8 @@ export function extractAssistantStreamSnapshot(
     const preparedStart = protocol.sourceText.length;
     protocol.consume(part, { final: final && options?.final !== false });
     const preparedPart = protocol.sourceText.slice(preparedStart);
-    // Final prose preserves inline tag examples; generic streams still hide reasoning.
     const preparedFinal = phase === "final_answer" && !ctx.params.enforceFinalTag;
     const hidden = index !== undefined && nativeToolMarkerBlocks.has(index);
-    // Hidden markers must not leave a pending tag that can consume later prose.
     const visible = hidden
       ? ""
       : preparedFinal
@@ -118,7 +115,6 @@ export function extractAssistantStreamSnapshot(
             options?.final === false,
           ).transform(stripDowngradedToolCallText(text, { preserveTrailingWhitespace: true })),
     }))
-    // An empty observed tail still marks a native boundary for prefix reconciliation.
     .filter(
       ({ text }, index) =>
         text.trim() || (options?.observedText === "" && index === blockSources.length - 1),
@@ -145,7 +141,6 @@ export function extractAssistantStreamSnapshot(
   };
 }
 
-/** Reconcile one prepared source frame without translating raw or rendered offsets. */
 export function reconcileBlockReplySnapshot(
   ctx: EmbeddedAgentSubscribeContext,
   previous: ReturnType<typeof extractAssistantStreamSnapshot>,
@@ -175,13 +170,11 @@ export function reconcileBlockReplySnapshot(
       scope.contentIndex,
       undefined,
     );
-    // Signatures can repeat across native parts; retain the matching indexed occurrence.
     const indexedMatch =
       indexed !== undefined &&
       (!scope.itemId ||
         resolveAssistantStreamItemId({ contentIndex: indexed, message: snapshot.message }) ===
           scope.itemId);
-    // Compact frames relocate items, while snapshot extensions can rotate their signature.
     const anchor = indexedMatch
       ? indexed
       : (resolveAssistantStreamBlockIndex(snapshot.message, undefined, scope.itemId) ?? indexed);

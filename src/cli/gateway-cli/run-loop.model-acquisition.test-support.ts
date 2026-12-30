@@ -12,8 +12,6 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { runGatewayLoop } from "./run-loop.js";
 
 const root = process.argv[2]!;
-// Prime CLI PATH setup before installing the native-query fixture so Gateway
-// startup cannot replace its manager between budget observations.
 ensureOpenClawCliOnPath();
 process.env.PATH = `${path.join(root, "bin")}${path.delimiter}${process.env.PATH ?? ""}`;
 const ignoresCancellation = process.argv[3] === "pending";
@@ -107,7 +105,6 @@ const code = await runGatewayLoop({
     const api = (globalThis as Record<PropertyKey, unknown>)[
       Symbol.for("openclaw.preparedModelRuntimeTestApi")
     ] as { setModelRuntimeBuildTimeoutMsForTest(ms: number): void };
-    // Reuse the existing startup-budget seam; shutdown clocks and owners remain real.
     api.setModelRuntimeBuildTimeoutMsForTest(100);
     await publishConfiguredModelRuntimeSnapshots({ cfg: config });
     await entered.promise;

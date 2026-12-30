@@ -4,6 +4,7 @@ import type { SubsystemLogger } from "../../../logging/subsystem.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import type { AgentMessage } from "../../runtime/index.js";
+import { createFixedRequestTokenEstimator } from "../../sessions/context-token-pressure.js";
 import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
 import type { prepareEmbeddedAttemptPromptAssembly } from "./attempt-prompt-build.js";
 import type {
@@ -13,19 +14,19 @@ import type {
 import type { prepareEmbeddedAttemptPromptPreflight } from "./attempt-prompt-preflight.js";
 import type { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
 import type { createPromptBuildToolPolicy } from "./attempt-prompt-support.js";
+import { createEmptyPromptBootstrap } from "./attempt-system-prompt.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   applyPromptToolsAllow: vi.fn(),
   beforeAgentRun: vi.fn(),
   handlePromptError: vi.fn(),
-  handleMidTurnPrecheck: vi.fn(),
   observePrompt: vi.fn(),
   prepareGooglePromptCache: vi.fn(),
   preparePromptAssembly: vi.fn<typeof prepareEmbeddedAttemptPromptAssembly>(),
   preparePromptContext: vi.fn(),
   preparePromptExecution: vi.fn(),
   preparePromptPreflight: vi.fn(),
-  removeTrailingPrecheckError: vi.fn(),
+  removeTrailingCompactedMessage: vi.fn(),
   resolveApiKey: vi.fn(),
   submitPrompt: vi.fn(),
   isEnabled: vi.fn<SubsystemLogger["isEnabled"]>(),
@@ -48,23 +49,25 @@ vi.mock("./attempt-prompt-build.js", () => ({
   prepareEmbeddedAttemptPromptAssembly: mocks.preparePromptAssembly,
   prepareEmbeddedAttemptPromptContext: mocks.preparePromptContext,
 }));
-vi.mock("./attempt-prompt-submit.js", () => ({
+vi.mock("./attempt-prompt-submit.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./attempt-prompt-submit.js")>()),
   handleEmbeddedAttemptPromptError: mocks.handlePromptError,
   submitEmbeddedAttemptPrompt: mocks.submitPrompt,
 }));
 vi.mock("./prompt-image-preparation.js", () => ({
   prepareEmbeddedAttemptPromptExecution: mocks.preparePromptExecution,
 }));
-vi.mock("./attempt-prompt-preflight.js", () => ({
-  handleEmbeddedAttemptMidTurnPrecheck: mocks.handleMidTurnPrecheck,
+vi.mock("./attempt-prompt-preflight.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./attempt-prompt-preflight.js")>()),
   prepareEmbeddedAttemptPromptPreflight: mocks.preparePromptPreflight,
 }));
 vi.mock("./attempt-prompt-support.js", () => ({
   applyPromptBuildToolsAllow: mocks.applyPromptToolsAllow,
   observeEmbeddedAttemptPrompt: mocks.observePrompt,
 }));
-vi.mock("./attempt-transcript-helpers.js", () => ({
-  removeTrailingMidTurnPrecheckAssistantError: mocks.removeTrailingPrecheckError,
+vi.mock("./attempt-transcript-helpers.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./attempt-transcript-helpers.js")>()),
+  removeTrailingRequestBoundaryCompactedMessage: mocks.removeTrailingCompactedMessage,
 }));
 
 export { mocks };
@@ -104,7 +107,6 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
   const order: string[] = [];
   const promptState: EmbeddedAttemptPromptState = {
     contextBudgetStatus: undefined,
-    preflightRecovery: undefined,
     yieldAborted: false,
   };
   const executionState: PromptPhaseInput["state"] = {
@@ -228,6 +230,8 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
     },
     diagnostics: { diagnosticTrace: {}, runTrace: {} },
     prepared: {
+      bootstrap: createEmptyPromptBootstrap(),
+      bundleTools: {},
       sessionRuntime: {
         agentSession: {
           activeSession,
@@ -255,8 +259,10 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
         },
         cacheTrace: null,
         contextGuards: {
-          checkMidTurnPrecheck: vi.fn(),
-          takePendingMidTurnPrecheckRequest: () => undefined,
+          observeRequestPressure: vi.fn(async () => ({
+            estimatedPromptTokens: 0,
+            source: "transcript_estimate",
+          })),
         },
         preparedUserTurnMessage: {
           ...makeUserMessage("hello", 100),
@@ -267,15 +273,17 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
         state: sessionRuntimeState,
         toolResultPromptProjectionState: {},
         trajectoryRecorder: null,
-        transcriptPolicy: { appendOnlyRuntimeContext: true },
+        transcriptPolicy: {},
         transport: {
           effectiveAgentTransport: "sse",
           effectiveExtraParams: {},
           streamStrategy: "default",
-          compactionReplayEnabled: false,
         },
       },
-      systemPrompt: { runtimeInfo: { model: "model-1" } },
+      systemPrompt: {
+        runtimeInfo: { model: "model-1" },
+        promptCapabilityToolNames: new Set(["read"]),
+      },
       toolCatalog: {
         toolSearch: { compacted: false },
         toolSearchRunPlan: { capabilityToolNames: new Set(["read"]) },
@@ -284,6 +292,7 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
         current: {
           activeToolNames: ["read"],
           callableToolNames: ["read"],
+          getPluginToolRoutes: () => new Map(),
           effectiveTools: [{ name: "read" }],
           uncompactedEffectiveTools: [{ name: "read" }],
           tools: [{ name: "read" }],
@@ -301,6 +310,7 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
     preparedStreamRuntime: {
       cache: {},
       history: {
+        estimateFixedRequest: createFixedRequestTokenEstimator(),
         contextEnginePromptAuthority: "assembled",
       },
       promptActiveSession: vi.fn(),

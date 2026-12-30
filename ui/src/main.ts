@@ -8,8 +8,6 @@ import { startEarlyApplicationGateway } from "./app/early-gateway.ts";
 import { openClawIdDocumentConfig } from "./app/openclaw-id-document.ts";
 import { OPENCLAW_ID_CALLBACK_PATH } from "./lib/openclaw-id/callback-contract.ts";
 
-// The OpenClaw ID sign-in popup returns to the SPA document; it only hands the
-// code back to the tab that opened it and never starts the application.
 const openclawIdDocument = openClawIdDocumentConfig();
 if (
   openclawIdDocument &&
@@ -23,16 +21,21 @@ if (
   const initial = prepareApplicationStartup();
   initializeControlUiDocumentHead();
   const early = startEarlyApplicationGateway(initial);
-  // Keep transport first; the scoped read and validation overlap the application graph.
   initial.prewarmChatSnapshot();
-  // Route hints fetch the renderer while the challenge/signature is pending.
-  // Cold chat evaluation overlaps the reply; New and admitted cached views
-  // must not wait for a challenge from an unreachable Gateway.
   void (
     early?.credentials && !early.credentials.hasWarmBoot
       ? early.transport.client.initialConnectSent
       : Promise.resolve()
   )
     .then(() => import("./main.runtime.ts"))
-    .then(({ startControlUi }) => startControlUi(initial, early));
+    .then(
+      ({ startControlUi }) => startControlUi(initial, early),
+      (error: unknown) => {
+        // The import map names this file in a build; the dev server has none.
+        const file = "./main.runtime.ts";
+        const detail = import.meta.env.DEV ? new URL(file, import.meta.url).href : null;
+        window.dispatchEvent(new CustomEvent("openclaw-control-ui-import-failed", { detail }));
+        throw error;
+      },
+    );
 }

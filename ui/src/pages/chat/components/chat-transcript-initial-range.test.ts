@@ -2,6 +2,7 @@ import { defaultRangeExtractor, Virtualizer } from "@tanstack/virtual-core";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { TranscriptInitialRange } from "./chat-transcript-initial-range.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
+import { extractTranscriptRange } from "./chat-transcript-range.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -23,46 +24,144 @@ function mockAnimationFrames() {
   };
 }
 
-it("keeps following rows during a viewport-sized jump past shorter-than-estimated rows", () => {
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-    count: 20,
-    initialRect: { width: 800, height: 300 },
+type RangeVirtualizer = Virtualizer<HTMLDivElement, HTMLElement>;
+
+function rangeVirtualizer(
+  estimate: number,
+  options: Pick<RangeVirtualizer["options"], "count"> & Partial<RangeVirtualizer["options"]>,
+) {
+  return new Virtualizer<HTMLDivElement, HTMLElement>({
     getScrollElement: () => null,
-    estimateSize: () => 120,
+    estimateSize: () => estimate,
     scrollToFn: () => {},
     observeElementRect: () => () => {},
     observeElementOffset: () => () => {},
+    ...options,
   });
-  const range = new TranscriptInitialRange(
+}
+
+function initialRange(
+  virtualizer: RangeVirtualizer,
+  measured: () => boolean,
+  presented = () => true,
+) {
+  return new TranscriptInitialRange(
     0,
     () => virtualizer,
     defaultRangeExtractor,
     () => {},
     () => 0,
-    () => true,
-    () => 120,
+    presented,
     queueMicrotask,
     () => false,
+    measured,
+  );
+}
+
+const ROW = 40;
+const VIEWPORT = 400;
+
+function mountedRange(options: { focusedRow?: string } = {}) {
+  let now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  onTestFinished(() => void vi.restoreAllMocks());
+  const animation = mockAnimationFrames();
+  const rows = Array.from({ length: 400 }, (_, index) => ({
+    kind: "item" as const,
+    key: String(index),
+    item: index,
+  }));
+  const invalidate = vi.fn();
+  const virtualizer = rangeVirtualizer(ROW, {
+    count: rows.length,
+    initialRect: { width: 800, height: VIEWPORT },
+    initialOffset: 200 * ROW,
+    getItemKey: String,
+  });
+  const range = new TranscriptInitialRange(
+    0,
+    () => virtualizer,
+    (window, indexes) => extractTranscriptRange(window, indexes, [options.focusedRow ?? null]),
+    invalidate,
+    () => 0,
+    () => true,
+    queueMicrotask,
     () => false,
+    () => true,
   );
   onTestFinished(() => range.disconnect());
-  range.recordReaderMovement(1000);
+  range.updateRows(rows);
+  range.acceptRows(rows);
+  virtualizer.setOptions({
+    ...virtualizer.options,
+    rangeExtractor: (window) => range.extract(window),
+  });
+  range.finish();
+  virtualizer.scrollOffset = virtualizer.options.initialOffset as number;
+  const mounted = () => virtualizer.getVirtualItems().map((row) => row.index);
+  return {
+    range,
+    mounted,
+    scrollTo: (offset: number) => {
+      now += 16;
+      range.recordReaderMovement(offset - virtualizer.scrollOffset!);
+      virtualizer.scrollOffset = offset;
+      mounted();
+    },
+    paint: () => {
+      range.didCommit();
+      animation.paint();
+      return mounted();
+    },
+  };
+}
 
-  // A collapsed work summary can shrink from its 120px estimate to 32.5px.
-  // Keep the adjacent row available to fill the arriving viewport immediately.
-  const indexes = range.extract({ startIndex: 10, endIndex: 12, count: 20, overscan: 1 });
-  expect(indexes).toContain(13);
+const edges = (indexes: readonly number[]) => [indexes[0], indexes.at(-1)];
+
+it("mounts rows around the viewport in steps, toward the reader's direction first", () => {
+  const { mounted, paint, scrollTo } = mountedRange();
+  scrollTo(199 * ROW);
+  const [first, last] = edges(mounted());
+  expect(edges(paint())).toEqual([first! - 8, last]);
+
+  for (let step = 0; step < 6; step++) {
+    const before = mounted().length;
+    expect(paint().length - before).toBeLessThanOrEqual(8);
+  }
+  const [top, bottom] = edges(mounted());
+  expect(first! - top!).toBe(VIEWPORT / ROW);
+  expect(bottom! - last!).toBe(VIEWPORT / ROW);
+});
+
+it("keeps mounted rows in one run while scrolling and starts over after a jump", () => {
+  const { mounted, paint, scrollTo } = mountedRange();
+  scrollTo(199 * ROW);
+  for (let step = 0; step < 6; step++) {
+    paint();
+  }
+  const before = mounted();
+  scrollTo(195 * ROW);
+  const after = mounted();
+  expect(after).toEqual(after.map((_, index) => after[0]! + index));
+  expect(after[0]).toBe(before[0]);
+  expect(after.length).toBeLessThanOrEqual(before.length);
+
+  scrollTo(20 * ROW);
+  expect(mounted()[0]).toBeGreaterThanOrEqual(19);
+  expect(mounted().at(-1)).toBeLessThan(40);
+});
+
+it("mounts the destination of a jump beside a focused row left behind", () => {
+  const { mounted, scrollTo } = mountedRange({ focusedRow: "200" });
+  scrollTo(20 * ROW);
+  expect(mounted()).toContain(200);
+  expect(mounted()).toEqual(expect.arrayContaining([20, 25, 29]));
 });
 
 it("yields between destination-size corrections and waits for a stable end before scrolling", async () => {
   const animation = mockAnimationFrames();
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+  const virtualizer = rangeVirtualizer(100, {
     count: 1,
-    getScrollElement: () => null,
-    estimateSize: () => 100,
-    scrollToFn: () => {},
-    observeElementRect: () => () => {},
-    observeElementOffset: () => () => {},
   });
   const events: string[] = [];
   let remainingCorrections = 2;
@@ -74,7 +173,6 @@ it("yields between destination-size corrections and waits for a stable end befor
     () => {},
     () => 0,
     () => presented,
-    () => 100,
     queueMicrotask,
     () => {
       events.push("measure");
@@ -84,7 +182,6 @@ it("yields between destination-size corrections and waits for a stable end befor
   );
   onTestFinished(() => range.disconnect());
   const settleCommits = async () => {
-    // Three chained commit callbacks would complete all corrections without yielding.
     for (let turn = 0; turn < 4; turn++) {
       await Promise.resolve();
     }
@@ -118,47 +215,29 @@ it("yields between destination-size corrections and waits for a stable end befor
 
 it("retains the measured destination until the Latest journey settles", async () => {
   const animation = mockAnimationFrames();
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+  const virtualizer = rangeVirtualizer(100, {
     count: 20,
     initialOffset: 0,
     initialRect: { width: 800, height: 300 },
-    getScrollElement: () => null,
-    estimateSize: () => 100,
-    scrollToFn: () => {},
-    observeElementRect: () => () => {},
-    observeElementOffset: () => () => {},
   });
   const rows = Array.from({ length: 20 }, (_, index): TranscriptRow => ({
     kind: "content",
     key: `row-${index}`,
     content: null,
   }));
-  const range = new TranscriptInitialRange(
-    0,
-    () => virtualizer,
-    defaultRangeExtractor,
-    () => {},
-    () => 0,
-    () => true,
-    () => 100,
-    queueMicrotask,
-    () => false,
-    () => true,
-  );
+  const range = initialRange(virtualizer, () => true);
   onTestFinished(() => range.disconnect());
   range.updateRows(rows);
-  range.presentation(rows);
+  range.acceptRows(rows);
   range.finish();
+  virtualizer.getVirtualItems();
   const ready = vi.fn();
   range.prepareEnd(ready, () => true, false);
   await Promise.resolve();
   animation.paint();
   expect(ready).toHaveBeenCalledOnce();
-  // Issuing a smooth command does not move the native viewport immediately.
-  // Its destination must stay in flow while offsets and row measurements arrive.
   const start = { startIndex: 0, endIndex: 2, count: 20, overscan: 1 };
   expect(range.extract(start)).toContain(19);
-  expect(range.presentation(rows).activeRowKeys.has("row-19")).toBe(true);
   range.finishEnd();
   expect(range.extract(start)).not.toContain(19);
 });
@@ -175,29 +254,18 @@ it.each([false, true])(
       scrollHeight: { get: () => height },
     });
     element.scrollTop = 700;
-    const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+    const virtualizer = rangeVirtualizer(50, {
       count: 20,
       initialRect: { width: 800, height: 300 },
       getScrollElement: () => element,
-      estimateSize: () => 50,
-      scrollToFn: () => {},
-      observeElementRect: () => () => {},
-      observeElementOffset: () => () => {},
     });
     virtualizer.scrollElement = element;
     let measured = false;
     let presented = true;
-    const range = new TranscriptInitialRange(
-      0,
-      () => virtualizer,
-      defaultRangeExtractor,
-      () => {},
-      () => 0,
-      () => presented,
-      () => 50,
-      queueMicrotask,
-      () => false,
+    const range = initialRange(
+      virtualizer,
       () => measured,
+      () => presented,
     );
     onTestFinished(() => range.disconnect());
     range.finishEndWhenSettled();

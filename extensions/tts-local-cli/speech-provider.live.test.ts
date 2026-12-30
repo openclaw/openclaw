@@ -1,4 +1,3 @@
-// Tts Local Cli live tests cover the real process and ffmpeg integration.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";

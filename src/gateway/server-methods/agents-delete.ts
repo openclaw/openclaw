@@ -8,6 +8,7 @@ import {
   prepareAgentDeleteDatabases,
   prepareJournaledAgentDirOwnership,
   readAgentDeleteDatabaseRegistry,
+  readRegisteredAgentDatabasePaths,
   resolveSurvivingDatabaseFilePaths,
   retireAgentDeleteRuntime,
 } from "../../agents/agent-delete-databases.js";
@@ -32,9 +33,9 @@ import {
   resolveAgentWorkspaceDir,
   tryResolveSoleAgentId,
 } from "../../agents/agent-scope.js";
+import { prepareSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.async.js";
 import {
   resolveSharedAuthStoreOwnership,
-  prepareSharedAuthStoreOwnership,
   resolveSharedAuthStorePath,
 } from "../../agents/auth-profiles/path-resolve.js";
 import { resolveAuthProfileDatabasePath } from "../../agents/auth-profiles/sqlite.js";
@@ -51,6 +52,7 @@ import {
   withConfigMutationExclusive,
 } from "../../config/config.js";
 import type { ConfigWriteOptions } from "../../config/io.js";
+import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import { purgeAgentSessionStoreEntries } from "../../config/sessions.js";
 import { resolveSessionTranscriptsDirForAgent } from "../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -58,12 +60,13 @@ import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.j
 import { formatErrorMessage, isMissingPathError } from "../../infra/errors.js";
 import { withAgentExecApprovalsRemoved } from "../../infra/exec-approvals.js";
 import { isPathInside } from "../../infra/path-guards.js";
-import { retryAsync } from "../../infra/retry.js";
+import { retryAsync, type RetryOptions } from "../../infra/retry.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
   isSqliteWorkerError,
 } from "../../infra/sqlite-worker-error.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
+import { withPluginLifecycleLeaseAsync } from "../../plugins/plugin-lifecycle-lease.js";
 import { AgentDeletionPendingError } from "../../sessions/session-agent-work-admission.js";
 import { closeAgentWorkAdmissions } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -92,6 +95,12 @@ type AgentDeleteFailedPath = NonNullable<AgentsDeleteResult["failed"]>[number];
 
 export class AgentSharedAuthStoreOwnerError extends Error {}
 
+function withAgentDeletionCommit<T>(run: (config: OpenClawConfig) => Promise<T>): Promise<T> {
+  return withPluginLifecycleLeaseAsync({ processBound: true }, () =>
+    withConfigMutationExclusive(run),
+  );
+}
+
 async function agentOwnsSharedAuthStore(cfg: OpenClawConfig, agentId: string): Promise<boolean> {
   await prepareSharedAuthStoreOwnership();
   const agentDir = resolveAgentDir(cfg, agentId);
@@ -102,15 +111,28 @@ async function agentOwnsSharedAuthStore(cfg: OpenClawConfig, agentId: string): P
   });
 }
 
-/** RPC and restart recovery share the exact journal, retirement, and filesystem owner. */
 export async function deleteGatewayAgent(
   agentId: string,
   requestedDeleteFiles: boolean,
   context: GatewayRequestContext,
   options: { recoveryOperationId?: string; writeOptions?: ConfigWriteOptions } = {},
 ): Promise<AgentsDeleteResult> {
-  // Each attempt releases its lease; retain only the journal identity it actually acquired.
-  const attemptOptions = { ...options };
+  let retriesLeft = 2;
+  const retry: RetryOptions = {
+    attempts: retriesLeft + 1,
+    minDelayMs: 100,
+    maxDelayMs: 200,
+    jitter: 0,
+    shouldRetry: (error) =>
+      retriesLeft > 0 &&
+      !hasSqliteWorkerOutcomeUnknown(error) &&
+      (isSqliteWorkerError(error, "overloaded") ||
+        (error instanceof WorkerTaskError && error.code === "overloaded")),
+    onRetry: () => {
+      retriesLeft--;
+    },
+  };
+  const attemptOptions = { ...options, retry };
   const reportFailure = (reason: string) =>
     context.logGateway.warn(
       `Agent ${agentId} deletion failed: ${reason}. Resolve the reported failure, then retry agents.delete. Pending cleanup resumes after Gateway restart.`,
@@ -118,16 +140,7 @@ export async function deleteGatewayAgent(
   try {
     const result = await retryAsync(
       () => deleteGatewayAgentAttempt(agentId, requestedDeleteFiles, context, attemptOptions),
-      {
-        attempts: 3,
-        minDelayMs: 100,
-        maxDelayMs: 200,
-        jitter: 0,
-        shouldRetry: (error) =>
-          !hasSqliteWorkerOutcomeUnknown(error) &&
-          (isSqliteWorkerError(error, "overloaded") ||
-            (error instanceof WorkerTaskError && error.code === "overloaded")),
-      },
+      retry,
     );
     if (result.purgeFailed || result.failed?.length) {
       reportFailure(
@@ -159,7 +172,7 @@ async function deleteGatewayAgentAttempt(
   agentId: string,
   requestedDeleteFiles: boolean,
   context: GatewayRequestContext,
-  options: { recoveryOperationId?: string; writeOptions?: ConfigWriteOptions },
+  options: { recoveryOperationId?: string; writeOptions?: ConfigWriteOptions; retry: RetryOptions },
 ): Promise<AgentsDeleteResult> {
   const { recoveryOperationId, writeOptions } = options;
   let releaseIngress: (() => void) | undefined;
@@ -175,11 +188,17 @@ async function deleteGatewayAgentAttempt(
           throw new Error(`Agent ${agentId} deletion recovery no longer owns its journal.`);
         }
         const configured = isConfiguredAgent(lockedConfig, agentId);
+        const retired = !configured && (await readRegisteredAgentDatabasePaths(agentId)).length > 0;
         if (await agentOwnsSharedAuthStore(lockedConfig, agentId)) {
           throw new AgentSharedAuthStoreOwnerError(formatSharedAuthStoreOwnerDeleteError(agentId));
         }
-        if (!configured && (!lockedJournal || lockedJournal.cleanupCompleted)) {
+        if (!configured && !retired && (!lockedJournal || lockedJournal.cleanupCompleted)) {
           throw new AgentConfigPreconditionError(`agent "${agentId}" not found`);
+        }
+        if (agentId === context.startupRequiredAgentId) {
+          throw new AgentConfigPreconditionError(
+            `Agent "${agentId}" is required by --dangerously-allow-worker-messages-as-user and cannot be deleted. Restart the Gateway without that option, then retry.`,
+          );
         }
         if (agentId === tryResolveSoleAgentId(lockedConfig)) {
           throw new AgentConfigPreconditionError(
@@ -191,7 +210,11 @@ async function deleteGatewayAgentAttempt(
             `Agent "${agentId}" owns inherited credentials through agents.defaults.authInheritance.agentId and cannot be deleted. Relocate those credentials, then re-point or remove that binding before retrying.`,
           );
         }
-        if (configured && lockedJournal?.cleanupCompleted) {
+        const recorded = retired && lockedJournal?.cleanupCompleted ? lockedJournal : undefined;
+        if (recorded && !requestedDeleteFiles) {
+          return undefined;
+        }
+        if ((configured || retired) && lockedJournal?.cleanupCompleted) {
           const claimed = await claimCompletedAgentDeletion(agentId, lockedJournal.operationId);
           const remainingJournal = await readAgentDeletionJournalAsync(agentId);
           if (!claimed && remainingJournal) {
@@ -209,9 +232,9 @@ async function deleteGatewayAgentAttempt(
         const deletion = await begin(
           lockedJournal ?? {
             agentId,
-            agentDir: resolveAgentDir(lockedConfig, agentId),
-            workspaceDir: resolveAgentWorkspaceDir(lockedConfig, agentId),
-            sessionsDir: resolveSessionTranscriptsDirForAgent(agentId),
+            agentDir: recorded?.agentDir ?? resolveAgentDir(lockedConfig, agentId),
+            workspaceDir: recorded?.workspaceDir ?? resolveAgentWorkspaceDir(lockedConfig, agentId),
+            sessionsDir: recorded?.sessionsDir ?? resolveSessionTranscriptsDirForAgent(agentId),
             deleteFiles,
             phase: "draining",
           },
@@ -220,6 +243,12 @@ async function deleteGatewayAgentAttempt(
         options.recoveryOperationId = deletion.entry.operationId;
         return { deletion, lockedJournal, config: lockedConfig };
       });
+      if (!prepared) {
+        if (writeOptions) {
+          getRuntimeConfigWriteApplication(writeOptions)?.claim()?.settle("applied");
+        }
+        return { ok: true, agentId, removedBindings: 0, removed: [], failed: [] };
+      }
       const { deletion, lockedJournal } = prepared;
       const journal = deletion.entry;
       if (journal.phase === "draining") {
@@ -239,7 +268,8 @@ async function deleteGatewayAgentAttempt(
         await drainAgentDeleteDatabaseWork(deletion);
         await deletion.retire();
       }
-      return await withConfigMutationExclusive(async (lockedConfig) => {
+      return await withAgentDeletionCommit(async (lockedConfig) => {
+        const assertCleanupCurrent = () => retryAsync(deletion.assertCurrentAsync, options.retry);
         const configured = isConfiguredAgent(lockedConfig, agentId);
         const deleteFiles = journal.deleteFiles;
         let rosterCommitted = !configured;
@@ -368,7 +398,7 @@ async function deleteGatewayAgentAttempt(
               deletion,
             ),
           );
-          await deletion.assertCurrentAsync();
+          await assertCleanupCurrent();
         } catch (error) {
           let canReleaseFence =
             !rosterCommitted &&
@@ -390,7 +420,10 @@ async function deleteGatewayAgentAttempt(
           throw error;
         }
 
-        await retireAgentDeleteRuntime(deletion, databasePlan?.agentDirs ?? [journal.agentDir]);
+        await retireAgentDeleteRuntime(
+          { entry: journal, assertCurrentAsync: assertCleanupCurrent },
+          databasePlan?.agentDirs ?? [journal.agentDir],
+        );
 
         const deleteResult = committed?.result ?? {
           agentDir: journal.agentDir,
@@ -400,8 +433,6 @@ async function deleteGatewayAgentAttempt(
         };
         const nextConfig = committed?.nextConfig ?? lockedConfig;
 
-        // A journaled path is trash-eligible only while registry ownership still points at the
-        // deleted agent; recovery must not consume a path claimed by a surviving agent.
         const agentDirRegistryPath = normalizeAgentDirRegistryPath(deleteResult.agentDir);
         const failed: AgentDeleteFailedPath[] = [];
         const purgeFailed = await purgeAgentSessionStoreEntries(lockedConfig, agentId, {
@@ -424,8 +455,6 @@ async function deleteGatewayAgentAttempt(
           const unclaimedBySurvivor = (pathname: string) =>
             !isPathOwnedBySurvivingAgent(nextConfig, agentId, pathname, survivingDatabaseFilePaths);
           const workspaceTrashEligible = unclaimedBySurvivor(deleteResult.workspaceDir);
-          // The config mutation lock and durable journal fence block new roster and database
-          // claims across this final ownership recheck and the filesystem cleanup below.
           const agentDirTrashEligible =
             resolveRegisteredAgentIdForDir(deleteResult.agentDir) === agentId &&
             unclaimedBySurvivor(deleteResult.agentDir);
@@ -459,11 +488,11 @@ async function deleteGatewayAgentAttempt(
           );
           const legacyPlan =
             workspaceCleanupPaths.length > 0
-              ? prepareLegacyWorkspaceStateReset(deleteResult.workspaceDir)
+              ? await prepareLegacyWorkspaceStateReset(deleteResult.workspaceDir)
               : undefined;
           const statePlan =
             workspaceCleanupPaths.length > 0
-              ? prepareWorkspaceStateDeletion(deleteResult.workspaceDir)
+              ? await prepareWorkspaceStateDeletion(deleteResult.workspaceDir)
               : undefined;
           const markCleanupPathDone = async (
             cleanupPath: AgentDeleteCleanupPath,
@@ -602,9 +631,7 @@ async function deleteGatewayAgentAttempt(
               });
               await deletion.assertCurrentAsync();
               await deleteWorkspaceState(statePlan, { deletion });
-            } catch {
-              // Best-effort cleanup. A later explicit reset can remove stale rows.
-            }
+            } catch {}
           }
           await deletion.assertCurrentAsync();
           const agentDirCleanupPaths = cleanupPaths.filter((cleanupPath) =>

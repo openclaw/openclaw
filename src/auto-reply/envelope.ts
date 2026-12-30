@@ -21,33 +21,17 @@ export type AgentEnvelopeParams = {
   envelope?: EnvelopeFormatOptions;
 };
 
-/** User/config-facing controls for timestamp rendering in prompt envelopes. */
 export type EnvelopeFormatOptions = {
-  /**
-   * "local" (default), "utc", "user", or an explicit IANA timezone string.
-   */
   timezone?: string;
-  /**
-   * Include absolute timestamps in the envelope (default: true).
-   */
   includeTimestamp?: boolean;
-  /**
-   * Include elapsed time suffix when previousTimestamp is provided (default: true).
-   */
   includeElapsed?: boolean;
-  /**
-   * Optional user timezone used when timezone="user".
-   */
   userTimezone?: string;
 };
 
 function sanitizeEnvelopeHeaderPart(value: string): string {
-  // Header parts are metadata and must not be able to break the bracketed prefix.
-  // Keep ASCII; collapse newlines/whitespace; neutralize brackets.
   return value.replaceAll("[", "(").replaceAll("]", ")").replace(/\s+/g, " ").trim();
 }
 
-/** Resolves envelope formatting defaults from agent config. */
 export function resolveEnvelopeFormatOptions(cfg?: OpenClawConfig): EnvelopeFormatOptions {
   const defaults = cfg?.agents?.defaults;
   const configuredTimezone = normalizeOptionalString(defaults?.userTimezone);
@@ -80,10 +64,8 @@ function resolveEnvelopeTimezone(
   return explicit ? { mode: "iana", timeZone: explicit } : { mode: "utc" };
 }
 
-// Intl is process-stable; a filled cache ignores constructor replacement.
 let utcWeekdayFormatter: Intl.DateTimeFormat | undefined;
 
-/** Formats an envelope timestamp using local, UTC, user, or explicit IANA timezone rules. */
 export function formatAgentEnvelopeTimestamp(
   ts: number | Date | undefined,
   options?: EnvelopeFormatOptions,
@@ -96,7 +78,6 @@ export function formatAgentEnvelopeTimestamp(
     return undefined;
   }
   const zone = resolveEnvelopeTimezone(options);
-  // Include the weekday so models do not need to derive it from the date.
   if (zone.mode !== "utc") {
     return formatZonedTimestamp(date, {
       timeZone: zone.mode === "iana" ? zone.timeZone : undefined,
@@ -109,7 +90,6 @@ export function formatAgentEnvelopeTimestamp(
   return `${utcWeekdayFormatter.format(date)} ${formatted}`;
 }
 
-/** Formats the generic bracketed envelope prepended to agent-visible messages. */
 export function formatAgentEnvelope(params: AgentEnvelopeParams): string {
   const channel = sanitizeEnvelopeHeaderPart(normalizeOptionalString(params.channel) || "Channel");
   const parts: string[] = [channel];
@@ -148,7 +128,6 @@ export function formatAgentEnvelope(params: AgentEnvelopeParams): string {
   return `${header} ${params.body}`;
 }
 
-/** Formats an inbound message body with sender attribution appropriate for direct/group chats. */
 export function formatInboundEnvelope(params: {
   channel: string;
   from: string;
@@ -181,7 +160,6 @@ export function formatInboundEnvelope(params: {
   });
 }
 
-/** Builds the compact `from` label used in inbound envelope headers. */
 export function formatInboundFromLabel(params: {
   isGroup: boolean;
   groupLabel?: string;
@@ -190,7 +168,6 @@ export function formatInboundFromLabel(params: {
   directId?: string;
   groupFallback?: string;
 }): string {
-  // Keep envelope headers compact: group labels include id, DMs only add id when it differs.
   const label = params.isGroup
     ? normalizeOptionalString(params.groupLabel) || params.groupFallback || "Group"
     : params.directLabel.trim();

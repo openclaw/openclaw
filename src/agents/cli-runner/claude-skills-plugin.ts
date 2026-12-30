@@ -38,8 +38,6 @@ async function linkOrCopySkillDir(params: { sourceDir: string; targetDir: string
       process.platform === "win32" ? "junction" : "dir",
     );
   } catch {
-    // Symlinks are preferred to avoid copying skill trees, but Windows/TCC/filesystem policy can
-    // reject them. Copying preserves the session-scoped plugin contract.
     await fs.cp(params.sourceDir, params.targetDir, {
       recursive: true,
       force: true,
@@ -52,11 +50,6 @@ async function linkOrCopySkillDir(params: { sourceDir: string; targetDir: string
   }
 }
 
-/**
- * Node-hosted skills advertise their instruction bytes because their `node://` locator is not a
- * Gateway filesystem path. Keep the node execution guidance with the materialized instructions so
- * relative scripts stay targeted at the publishing node instead of the Gateway.
- */
 function renderRemoteSkillInstructions(skill: Skill): string | undefined {
   const content = skill.readContent?.trim();
   if (!content) {
@@ -92,11 +85,9 @@ export type ClaudeCliSkillsPlugin = {
   args: string[];
   cleanup: () => Promise<void>;
   pluginDir?: string;
-  /** Claude's native Skill command name (`openclaw-skills:<dir>`) to the linked skill. */
   skillCommands?: ReadonlyMap<string, Skill>;
 };
 
-/** Prepares Claude CLI `--plugin-dir` args for the current session skill snapshot. */
 export async function prepareClaudeCliSkillsPlugin(params: {
   backendId: string;
   skillsSnapshot?: SkillSnapshot;
@@ -104,8 +95,6 @@ export async function prepareClaudeCliSkillsPlugin(params: {
   if (normalizeLowercaseStringOrEmpty(params.backendId) !== CLAUDE_CLI_BACKEND_ID) {
     return { args: [], cleanup: async () => {} };
   }
-  // Library command identities are host-owned, not frontmatter names. Keep their
-  // canonical catalog and immutable paths instead of registering colliding native aliases.
   if (params.skillsSnapshot?.librarySelections?.length) {
     return { args: [], cleanup: async () => {} };
   }
@@ -118,8 +107,6 @@ export async function prepareClaudeCliSkillsPlugin(params: {
       if (!name || !skillFilePath) {
         return [];
       }
-      // Node-hosted skills are selected by the snapshot but live on a paired node; deliver the
-      // advertised instructions instead of dropping them for an unreadable locator.
       if (skillFilePath.startsWith(NODE_SKILL_LOCATOR_PREFIX)) {
         const instructions = renderRemoteSkillInstructions(skill);
         if (instructions === undefined) {

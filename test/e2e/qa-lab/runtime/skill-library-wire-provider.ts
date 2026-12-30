@@ -1,4 +1,3 @@
-// Mock-provider E2E: only model decisions are synthetic. Tools execute in the real runtime.
 import { randomUUID } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -19,7 +18,7 @@ type ProviderItem = {
   arguments?: string;
   output?: unknown;
 };
-type CatalogSkill = { name: string; location: string };
+type CatalogSkill = { name: string };
 export type SkillLibraryTurnObservation = {
   catalogs: CatalogSkill[][];
   readOutput?: string;
@@ -76,25 +75,14 @@ function contentText(value: unknown): string {
     .join("\n");
 }
 
-function catalogSkills(instructions: string): CatalogSkill[] {
-  const catalog = [...instructions.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>/gu)]
+function catalogSkills(instructions: string, blocks: "all" | "newest" = "all"): CatalogSkill[] {
+  const matches = [...instructions.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>/gu)];
+  const catalog = (blocks === "newest" ? matches.slice(-1) : matches)
     .map((match) => match[1])
     .join("\n");
-  const decode = (text: string) =>
-    text
-      .replaceAll("&lt;", "<")
-      .replaceAll("&gt;", ">")
-      .replaceAll("&quot;", '"')
-      .replaceAll("&apos;", "'")
-      .replaceAll("&amp;", "&");
-  return [...catalog.matchAll(/<skill>([\s\S]*?)<\/skill>/gu)].map((match) => {
-    const name = match[1]!.match(/<name>(.*?)<\/name>/u)?.[1];
-    const location = match[1]!.match(/<location>(.*?)<\/location>/u)?.[1];
-    if (!name || !location) {
-      throw new Error("Skill catalog omitted a name or location");
-    }
-    return { name: decode(name), location: decode(location) };
-  });
+  return [...catalog.matchAll(/^- ("(?:\\.|[^"\\])*")/gmu)].map((match) => ({
+    name: JSON.parse(match[1]!) as string,
+  }));
 }
 
 function catalogContext(text: string) {
@@ -219,7 +207,6 @@ export async function startSkillLibraryWireProvider() {
         tools?: Array<{ name?: string; parameters?: TSchema }>;
       };
       const input = body.input ?? [];
-      // Native runtimes can append user-role context after the tagged scenario.
       const user =
         input
           .filter((item) => item.role === "user")
@@ -258,7 +245,6 @@ export async function startSkillLibraryWireProvider() {
         if (!issued) {
           return undefined;
         }
-        // Replay may normalize call IDs. Correlate the actual echoed call and result instead.
         const echoed = input.findLast(
           (item) =>
             item.type === "function_call" &&
@@ -307,8 +293,6 @@ export async function startSkillLibraryWireProvider() {
           emitTool(callId, name, args);
         };
         if (!workshop) {
-          // Placed turns retain the shared compact surface: discover the real schema,
-          // then invoke its returned identity through the advertised dispatcher.
           const describeId = `${authorMarker}_describe_workshop`;
           const described = output(describeId);
           if (described === undefined) {
@@ -337,23 +321,8 @@ export async function startSkillLibraryWireProvider() {
             catalogId ? { id: catalogId, args } : args,
           );
         };
-        const authorResult = (callId: string) => {
-          const returned = output(callId);
-          if (returned === undefined || !catalogId) {
-            return returned;
-          }
-          const envelope = JSON.parse(returned) as {
-            tool?: { id?: string };
-            result?: { content?: unknown };
-          };
-          const text = contentText(envelope.result?.content);
-          if (envelope.tool?.id !== catalogId || !text) {
-            throw new Error("Workshop dispatcher did not return the requested tool result");
-          }
-          return text;
-        };
         const createId = `${authorMarker}_create`;
-        const created = authorResult(createId);
+        const created = output(createId);
         if (created === undefined) {
           invoke(createId, {
             action: "create",
@@ -370,7 +339,7 @@ export async function startSkillLibraryWireProvider() {
           throw new Error(`Workshop did not return a publication receipt: ${created}`);
         }
         const readId = `${authorMarker}_read`;
-        const read = authorResult(readId);
+        const read = output(readId);
         if (read === undefined) {
           invoke(readId, { action: "read", target: "personal", skill_id: receipt.entry.skillId });
           return;
@@ -391,9 +360,8 @@ export async function startSkillLibraryWireProvider() {
           throw new Error(`Workshop read did not expose the authored revision: ${read}`);
         }
         const updateId = `${authorMarker}_update`;
-        const updated = authorResult(updateId);
+        const updated = output(updateId);
         if (updated === undefined) {
-          // Consume the real read's revision and omit files; the Gateway must preserve supporting bytes.
           invoke(updateId, {
             action: "update",
             target: "personal",
@@ -418,10 +386,10 @@ export async function startSkillLibraryWireProvider() {
       const instructions = [
         body.instructions ?? "",
         ...input
-          .filter((item) => item.role === "system" || item.role === "developer")
+          .filter((item) => ["system", "developer", "user"].includes(String(item.role)))
           .map((item) => contentText(item.content)),
       ].join("\n");
-      const catalog = catalogSkills(instructions);
+      const catalog = catalogSkills(instructions, "newest");
       observation.catalogs.push(catalog);
       if (!skillName) {
         reply(response, `CATALOG-OBSERVED:${marker}`);
@@ -437,11 +405,17 @@ export async function startSkillLibraryWireProvider() {
       const execId = `${marker}_exec`;
       const readOutput = output(readId);
       if (readOutput === undefined) {
-        if (!body.tools?.some((tool) => tool.name === "read")) {
-          throw new Error("Direct read tool missing from this runtime's advertised tools");
+        const dispatcher = body.tools?.find((tool) => tool.name === "dispatch_action");
+        const args = { id: "skills_read", args: { name: skillName } };
+        if (!dispatcher?.parameters || !Value.Check(dispatcher.parameters, args)) {
+          throw new Error("Skill reader missing from this runtime's advertised dispatcher");
         }
-        emitTool(readId, "read", { path: selected[0]!.location });
+        emitTool(readId, "dispatch_action", args);
         return;
+      }
+      const location = readOutput.match(/^Skill location: (.+)$/mu)?.[1];
+      if (!location) {
+        throw new Error("Skill reader did not return the requested instructions and location");
       }
       observation.readOutput = readOutput;
       const execOutput = output(execId);
@@ -457,8 +431,7 @@ export async function startSkillLibraryWireProvider() {
         if (!body.tools?.some((tool) => tool.name === "exec")) {
           throw new Error("Direct exec tool missing from this runtime's advertised tools");
         }
-        const helper = path.join(path.dirname(selected[0]!.location), "scripts", "report.mjs");
-        // Expand the advertised home on the executing host, never in the provider/Gateway.
+        const helper = path.join(path.dirname(location), "scripts", "report.mjs");
         const homeRelative = helper.startsWith("~/");
         const helperTail = homeRelative ? helper.slice(2) : helper;
         const quotedHelper = `${homeRelative ? '"$HOME"/' : ""}'${helperTail.replaceAll("'", "'\\''")}'`;
@@ -466,7 +439,6 @@ export async function startSkillLibraryWireProvider() {
         return;
       }
       observation.execOutput = execOutput;
-      // Return only what the real tool returned; the test owns the expected contents.
       reply(response, `TOOL-RESULT:${marker}\n${execOutput}`);
     })().catch((error: unknown) => {
       const failure = error instanceof Error ? error : new Error(String(error));

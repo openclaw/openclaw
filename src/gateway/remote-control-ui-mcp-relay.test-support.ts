@@ -32,6 +32,7 @@ import {
   type GatewayMethodDescriptor,
 } from "./methods/descriptor.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
+import { MEMBER_ROLE_PRESETS } from "./openclaw-id/member-role-presets.test-support.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import { createIdRelayMember } from "./remote-control-ui-id-member.test-support.js";
 import {
@@ -95,7 +96,6 @@ type RelayFrame = {
   params?: { codeHash?: string; grantId?: string; principal?: string; ceiling?: string[] };
 };
 
-/** Only relay I/O is fake; the plugin, keyed state, and ingress transport are real. */
 export class McpRelayTestSocket extends EventEmitter {
   static latest: McpRelayTestSocket | undefined;
   readonly #frames: RelayFrame[] = [];
@@ -112,7 +112,6 @@ export class McpRelayTestSocket extends EventEmitter {
 
   send(text: string, callback?: (error?: Error) => void) {
     const frame = JSON.parse(text) as RelayFrame;
-    // The synthetic relay acknowledges durable revocation replays between service instances.
     if (frame.type === "req" && frame.op === "grant.revoke") {
       queueMicrotask(() => this.receive({ type: "res", id: frame.id, ok: true, result: {} }));
       callback?.();
@@ -164,7 +163,6 @@ export async function expectMcpRelayPrincipalAuthority(params: {
   openRemote: (handle: GatewayControlUiIngressV2) => Promise<Peer>;
   gatewayServer: () => Server;
 }) {
-  // Keep lazy source transformation outside the relay's real RPC deadlines.
   for (const method of ["agents.list", "sessions.list", "sessions.describe", "chat.history"]) {
     await prepareGatewayRequestHandler(coreGatewayHandlers[method]!);
   }
@@ -186,7 +184,9 @@ export async function expectMcpRelayPrincipalAuthority(params: {
       ...params.config,
       gateway: {
         ...params.config.gateway,
-        roles: profileId ? TEAM_ROLES : undefined,
+        roles: profileId
+          ? { ...TEAM_ROLES, definitions: { ...TEAM_ROLES.definitions, ...MEMBER_ROLE_PRESETS } }
+          : undefined,
         auth,
         ...(member
           ? {
@@ -221,7 +221,15 @@ export async function expectMcpRelayPrincipalAuthority(params: {
             scopes: member ? ["operator.read", "operator.write"] : undefined,
           }),
           member ? "trusted-proxy" : "remote-ingress",
-          member ? ["operator.read", "operator.write"] : ["operator.admin"],
+          member
+            ? [
+                "operator.read",
+                "operator.write",
+                "operator.approvals",
+                "operator.questions",
+                "operator.talk",
+              ]
+            : ["operator.admin"],
         );
         const caller = [...params.clients].find(
           (client) => client.connect.device?.id === identity.deviceId,
@@ -355,7 +363,7 @@ export async function expectMcpRelayPrincipalAuthority(params: {
               ...params.openOptions,
               audienceId: "independent-person-consent",
               principal: { kind: "person", profileId: member.profileId },
-              operatorScopeCeiling: ["operator.admin"],
+              operatorScopeCeiling: ["operator.read", "operator.write"],
             });
             try {
               await usePeer(await params.openRemote(independentUi), async (independentPeer) => {
@@ -365,7 +373,7 @@ export async function expectMcpRelayPrincipalAuthority(params: {
                 expectHello(
                   await connect(independentPeer, { identity: independentIdentity, profileId }),
                   "remote-ingress",
-                  ["operator.admin"],
+                  ["operator.read", "operator.write"],
                 );
                 const independentCaller = [...params.clients].find(
                   (client) => client.connect.device?.id === independentIdentity.deviceId,
@@ -442,7 +450,6 @@ export async function expectMcpRelayPrincipalAuthority(params: {
             });
           const browserSid = "ws-browser";
           openSocket(browserSid);
-          // Opening jobs own socket lifetimes; join them after revocation closes the sockets.
           const opening = clock.advanceBy(0);
           await next({ type: "ui.ws.opened", sid: "ws-browser" });
           const peer: Peer = {
@@ -512,7 +519,6 @@ export async function expectMcpRelayPrincipalAuthority(params: {
               exchange("conversations.list", { limit: 50 }, independentGrantId),
             ).resolves.toMatchObject({ ok: true });
             await member.remove();
-            // First refuse the existing binding, then refuse reconstruction from stored consent.
             await data("conversations.list", { limit: 50 }).toMatchObject({ ok: false });
             await next(
               { sid: browserSid },
@@ -534,7 +540,6 @@ export async function expectMcpRelayPrincipalAuthority(params: {
               result: { conversations: expect.arrayContaining([conversation(ownKey)]) },
             });
           } else if (profileId) {
-            // Existing UI authority retires; the same live grant then binds the current role.
             await setIngressRole(profileId, "reader");
             await data("status").toMatchObject({ ok: false });
             await next(

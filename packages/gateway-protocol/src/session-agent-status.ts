@@ -11,8 +11,6 @@ export const SESSION_AGENT_ATTENTION_ICON_IDS = [
 
 export type SessionAgentAttentionIconId = (typeof SESSION_AGENT_ATTENTION_ICON_IDS)[number];
 
-// Palette matches Claude Code's /color names exactly so imported sessions keep
-// their color 1:1; clients render theme-tuned hues per name, never raw values.
 export const SESSION_COLOR_IDS = [
   "red",
   "blue",
@@ -48,7 +46,6 @@ export const SESSION_ICON_SVG_DATA_URL_PREFIX = "data:image/svg+xml,";
 const SVG_DATA_URL_RE = /^data:image\/svg\+xml(?:;charset=utf-8)?(;base64)?,/iu;
 
 function normalizeSessionSvgIcon(value: string): string | null {
-  // Bound encoded input before decoding; a UTF-8 byte needs at most three URL characters.
   if (value.length > SESSION_ICON_SVG_MAX_BYTES * 3 + 64) {
     return null;
   }
@@ -75,9 +72,6 @@ function normalizeSessionSvgIcon(value: string): string | null {
     return null;
   }
 }
-// Anchored RGI_Emoji admits exactly one recommended-for-interchange emoji
-// sequence (ZWJ families, flags, keycaps included) and nothing else. Supported
-// Node and browser versions provide Unicode Sets; construction avoids the older TS target.
 const sessionIconRe = new RegExp("^\\p{RGI_Emoji}$", "v");
 
 export function normalizeSessionIconValue(value: string): string | null {

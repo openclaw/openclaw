@@ -123,7 +123,6 @@ export function createFeishuThreadBindingManager(params: {
       return record;
     }
 
-    // Expire at the manager boundary so direct subagent reads and SDK adapters agree.
     bindingsByAccountConversation.delete(
       resolveBindingKey({ accountId, conversationId: record.conversationId }),
     );
@@ -164,7 +163,6 @@ export function createFeishuThreadBindingManager(params: {
         existingLocal.targetKind === storedTargetKind
           ? existingLocal
           : undefined;
-      // A plugin's opaque target has no agent owner, including on metadata-omitting refreshes.
       const targetMetadata = { ...previous?.metadata, ...metadata };
       const now = Date.now();
       const record: FeishuThreadBindingRecord = {
@@ -226,7 +224,6 @@ export function createFeishuThreadBindingManager(params: {
       return removed;
     },
     stop: () => {
-      // A repeated shutdown must not remove a replacement manager's live bindings.
       if (managersByAccountId.get(accountId) === manager) {
         for (const key of bindingsByAccountConversation.keys()) {
           if (key.startsWith(`${accountId}:`)) {

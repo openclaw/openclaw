@@ -4,29 +4,34 @@ import { registerEnglishCatalog, t } from "../reactive/i18n.ts";
 
 registerEnglishCatalog(registerOpenClawIdEnglish);
 
-/** The action supplies context where one protocol code covers several causes. */
 export type OpenClawIdErrorContext =
   | "setup"
+  | "unlink"
   | "signIn"
   | "linkCode"
   | "devices"
   | "remove"
   | "approval"
+  | "approvalRead"
   | "saveKit"
   | "signOut"
   | "open";
-/** Plain guidance and redacted diagnostics have separate display destinations. */
 export type OpenClawIdUiError = { message: string; detail: string };
 
-// Only stable codes select a cause. Arbitrary service prose is never primary copy.
 const CODE_KEYS: Record<string, string> = {
   not_prepared: "errorNotPrepared",
   already_linked: "errorAlreadyLinked",
   not_linked: "errorNotLinked",
+  binding_unpublished: "errorBindingUnpublished",
+  claw_changed: "errorClawChanged",
+  keys_refused: "keysRefusedDetail",
   issuer_unavailable: "errorIssuerUnavailable",
   issuer_invalid: "errorIssuerInvalid",
   id_token_invalid: "errorAccountInvalid",
   state_mismatch: "errorSignInExpired",
+  access_denied: "errorSignInCancelled",
+  device_unsupported: "errorDeviceSignInUnsupported",
+  not_personal_connection: "signInLocalOnly",
   signed_out: "errorSignedOut",
   token_exchange_failed: "errorTokenExchange",
   target_mismatch: "errorVerification",
@@ -47,6 +52,7 @@ const CODE_KEYS: Record<string, string> = {
   invalid_statement: "errorVerification",
   unauthorized: "errorNotOwner",
   not_owner: "errorNotOwner",
+  not_admin: "makeReachableAdminOnly",
   not_direct: "errorNotOwner",
   expired: "errorExpired",
   not_yet_valid: "errorNotYetValid",
@@ -55,14 +61,14 @@ const CODE_KEYS: Record<string, string> = {
   invite_unknown: "errorNotPending",
   invite_used: "errorNotPending",
   name_taken: "errorNameTaken",
+  registration_unsettled: "errorRegistrationUnsettled",
   tunnel_not_running: "errorRemoteNotReady",
   conflict: "errorConflict",
   bad_request: "errorRequest",
   malformed: "errorRequest",
 };
 
-// RPC failures carry the domain code in details; publication failures carry it directly.
-function errorCode(error: unknown): string | undefined {
+export function openClawIdErrorCode(error: unknown): string | undefined {
   if (!error || typeof error !== "object") {
     return undefined;
   }
@@ -78,13 +84,15 @@ function errorCode(error: unknown): string | undefined {
   return "code" in error && typeof error.code === "string" ? error.code : undefined;
 }
 
-/** Translate known OpenClaw ID refusals without guessing a cause from backend prose. */
 export function openClawIdUiError(
   error: unknown,
   context: OpenClawIdErrorContext = "setup",
 ): OpenClawIdUiError {
-  const code = errorCode(error);
+  const code = openClawIdErrorCode(error);
   let key = code && Object.hasOwn(CODE_KEYS, code) ? CODE_KEYS[code] : undefined;
+  if (code === "claw_changed" && context === "unlink") {
+    key = "errorUnlinkClawChanged";
+  }
   if (code === "not_local_operator") {
     key = context === "signIn" ? "signInLocalOnly" : "makeReachableLocalOnly";
   }
@@ -94,11 +102,9 @@ export function openClawIdUiError(
   if (code === "unavailable" || code === "registration_unavailable") {
     key = context === "linkCode" ? "errorLinkCodeUnavailable" : "errorUnavailable";
   }
-  // Invalid sign-in input includes a rejected local callback, not permission to sign in remotely.
   if (code === "malformed" && context === "signIn") {
     key = "errorSignInLocal";
   }
-  // Locally authored messages have no wire code; match exact known states only.
   const localMessage =
     error instanceof Error ? error.message : typeof error === "string" ? error : "";
   const localKeys: Record<string, string> = {
@@ -116,7 +122,6 @@ export function openClawIdUiError(
     "Sign-in timed out. Try again.": "errorSignInExpired",
   };
   key ??= Object.hasOwn(localKeys, localMessage) ? localKeys[localMessage] : undefined;
-  // Never serialize an arbitrary object: only the explicit error message is diagnostic text.
   const diagnostic =
     error instanceof Error || typeof error === "string"
       ? error
@@ -137,25 +142,9 @@ export function openClawIdUiError(
       "credential=[redacted]",
     )
     .slice(0, 2000);
-  return { message: t(`openclawId.${key ?? `error_${context}`}`), detail };
-}
-
-/** Build rich toast content with diagnostics collapsed until explicitly opened. */
-export function openClawIdErrorToast(error: unknown, context: OpenClawIdErrorContext): HTMLElement {
-  const value = openClawIdUiError(error, context);
-  const content = document.createElement("div");
-  const message = document.createElement("div");
-  message.textContent = value.message;
-  content.append(message);
-  if (value.detail) {
-    const details = document.createElement("details");
-    const summary = document.createElement("summary");
-    summary.textContent = t("openclawId.technicalDetails");
-    const diagnostic = document.createElement("div");
-    diagnostic.style.overflowWrap = "anywhere";
-    diagnostic.textContent = value.detail;
-    details.append(summary, diagnostic);
-    content.append(details);
-  }
-  return content;
+  key ??=
+    context === "approvalRead"
+      ? "errorIssuerUnavailable"
+      : `error_${context === "unlink" ? "setup" : context}`;
+  return { message: t(`openclawId.${key}`), detail };
 }

@@ -1,14 +1,12 @@
 import path from "node:path";
 import { afterAll, assert, beforeEach, describe, expect, it } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { contextBudgetStatusFixture } from "../../config/sessions/context-budget.test-support.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
+import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import type { RunCronAgentTurnParams } from "./run-prepare-runtime.js";
@@ -75,6 +73,33 @@ describe("session-bound cron lane admission", () => {
     harness.runEmbeddedAgentMock.mockImplementation(async () => completedTurn());
   });
 
+  it("starts a fresh isolated run while its previous run still has work", async () => {
+    const storePath = path.join(sessionDirs.make(), "openclaw-agent.sqlite");
+    const params = makeIsolatedAgentParamsFixture({
+      cfg: { session: { store: storePath } },
+      agentId: "main",
+      sessionKey: "cron:daily-monitor",
+      job: makeIsolatedAgentJobFixture({ id: "daily-monitor", delivery: { mode: "none" } }),
+    });
+    const first = await runCron(params);
+    assert(first.status === "ok" && first.sessionKey && first.sessionId);
+    const previous = await beginSessionEffect({
+      scope: storePath,
+      identities: [first.sessionKey, first.sessionId],
+    });
+    try {
+      const next = await runCron(params);
+      expect(next.status).toBe("ok");
+      expect(next.sessionId).not.toBe(first.sessionId);
+      expect(previous.isActive()).toBe(true);
+      expect(
+        accessor.loadSessionEntry({ storePath, sessionKey: first.sessionKey })?.sessionId,
+      ).toBe(first.sessionId);
+    } finally {
+      previous.release();
+    }
+  });
+
   it.for([
     { name: "legacy row", stale: false, cancel: false },
     { name: "stale row", stale: true, cancel: false },
@@ -83,7 +108,7 @@ describe("session-bound cron lane admission", () => {
     const { target, entry } = await seedSession(stale);
     const occupied = createDeferred();
     const release = createDeferred();
-    const waiting = createDeferred();
+    const waiting = createTestCheckpoint();
     const laneSignals: Parameters<NonNullable<RunCronAgentTurnParams["onLaneWait"]>>[0][] = [];
     const terminal: Partial<SessionEntry> = {
       lastInteractionAt: Date.now(),
@@ -117,10 +142,7 @@ describe("session-bound cron lane admission", () => {
       },
     });
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(waiting.promise, run, "Cron missed controller admission"),
-        signal,
-      );
+      await waiting.waitBefore(run, "Cron missed controller admission", signal);
       expect(accessor.loadSessionEntry(target)).toMatchObject(entry);
       expect(harness.resolveCronSessionMock).not.toHaveBeenCalled();
       expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
@@ -180,7 +202,7 @@ describe("session-bound cron lane admission", () => {
     const { target } = await seedSession();
     const firstStarted = createDeferred();
     const releaseFirst = createDeferred();
-    const secondWaiting = createDeferred();
+    const secondWaiting = createTestCheckpoint();
     const order: string[] = [];
     harness.runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
       const name = params.prompt.includes("fifo-first") ? "first" : "second";
@@ -199,10 +221,7 @@ describe("session-bound cron lane admission", () => {
       onLaneWait: (info) => info?.waiting && secondWaiting.resolve(),
     });
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(secondWaiting.promise, second, "Second cron skipped admission"),
-        signal,
-      );
+      await secondWaiting.waitBefore(second, "Second cron skipped admission", signal);
       expect(order).toEqual(["first"]);
       expect(harness.resolveCronSessionMock).toHaveBeenCalledOnce();
       releaseFirst.resolve();

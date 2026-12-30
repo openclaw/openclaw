@@ -1,7 +1,6 @@
 import { createConnection, createServer, type Socket } from "node:net";
 import { performance } from "node:perf_hooks";
 
-// Proof-only byte relay: no HTTP/WebSocket interpretation or response substitution.
 export async function startUsageRttProxy(
   targetPort: number,
   oneWayMs = 50,
@@ -54,14 +53,12 @@ export async function startUsageRttProxy(
       if (queuedBytes < maxQueuedBytes) {
         source.resume();
       }
-      // Preserve half-closes: forward FIN only after its preceding bytes.
       if (ended && queue.length === 0 && !destination.writableEnded) {
         destination.end();
       }
     }
 
     function onData(bytes: Buffer) {
-      // Each chunk has its own arrival deadline; delay never accumulates per chunk.
       queue.push({ bytes, due: performance.now() + oneWayMs });
       queuedBytes += bytes.length;
       if (queuedBytes >= maxQueuedBytes) {

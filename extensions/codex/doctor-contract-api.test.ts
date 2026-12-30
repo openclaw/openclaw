@@ -155,7 +155,6 @@ async function bindingFixture(
 }
 
 afterEach(async () => {
-  // Agent leases depend on shared state. Close in this order before removing Windows fixtures.
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawAgentDatabasesForTest();
@@ -166,6 +165,26 @@ afterEach(async () => {
 });
 
 describe("codex doctor contract", () => {
+  it("reports and removes the retired loop-detection relay switch", () => {
+    const appServer = { requestTimeoutMs: 120_000, mode: "guardian" };
+    const original = codexConfig({
+      appServer: { ...appServer, loopDetectionPreToolUseRelay: false },
+    });
+    const rule = legacyConfigRules.find(
+      (candidate) =>
+        candidate.match(original.plugins.entries.codex.config.appServer) &&
+        candidate.message.includes("loopDetectionPreToolUseRelay"),
+    );
+    expect(rule?.message).toContain("openclaw doctor --fix");
+
+    const result = normalizeCompatibilityConfig({ cfg: original });
+
+    expect(result.config).toEqual(codexConfig({ appServer }));
+    expect(result.changes).toEqual([
+      "Removed retired plugins.entries.codex.config.appServer.loopDetectionPreToolUseRelay; the tool repeat guard runs in the OpenClaw agent loop.",
+    ]);
+  });
+
   it("reports and removes retired turn idle settings without changing the run budget", () => {
     const legacy = { turnCompletionIdleTimeoutMs: 123_456 };
     const defaults = { timeoutSeconds: 42 };
@@ -731,14 +750,11 @@ describe("codex doctor contract", () => {
       threadId: "thread-escaped",
     });
     await fs.symlink(outsideDir, path.join(outerDir, "escaped"));
-    // A missing transcript through an escaping symlink must resolve its existing ancestor.
     await writeJson(externalStore, {
       "agent:main:foreign": legacySession("foreign", { sessionFile: "escaped/foreign.jsonl" }),
     });
     const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
     const params = {
-      // The store directory is exactly stateDir's parent. It stays indexed-only,
-      // and its explicit locator cannot escape that directory.
       config: { session: { store: externalStore } },
       env,
       stateDir,

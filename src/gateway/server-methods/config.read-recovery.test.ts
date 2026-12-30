@@ -8,9 +8,10 @@ import {
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { invalidateConfigGetResponseCache, readConfigGetResponse } from "../config-get-response.js";
-import { replyWithBillingRouteWarnings } from "./config-write-flow.js";
+import { replyWithBillingRouteWarnings } from "./config-write-reply.js";
 import { configHandlers } from "./config.js";
 import { createConfigHandlerHarness, createConfigWriteSnapshot } from "./config.test-helpers.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { RespondFn } from "./types.js";
 
 beforeEach(() => setRuntimeConfigSnapshot({}));
@@ -79,11 +80,7 @@ it("config.get keeps recorded publication failure across an older read and recon
   const pendingRead = get(oldRead.options);
   write.mockRejectedValueOnce(publicationFailure("unknown"));
   await expectDefined(configHandlers["config.set"], "registered config.set")(writeHarness.options);
-  expect(writeHarness.respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code: "UNAVAILABLE" }),
-  );
+  expectRpcError(writeHarness.respond, { code: "UNAVAILABLE" });
   expect(invalidateConfigGetResponseCache).toHaveBeenCalled();
   const writeError = expect.objectContaining({
     code: "UNAVAILABLE",
@@ -134,7 +131,7 @@ it("reports only the committed config with a projected hash and redacted secrets
       hash: "committed-hash",
       application: application.promise,
       queueFollowUp,
-      reply: replyWithBillingRouteWarnings(respond, [], undefined),
+      reply: replyWithBillingRouteWarnings(respond, []),
     };
   });
   const harness = patchHarness("public:base-hash");

@@ -4,12 +4,10 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 export class SqliteSnapshotCleanupError extends Error {}
 
-/** A removal failure after retirement, never an admission or native-close failure. */
 export class SqliteSnapshotDirectoryBusyError extends SqliteSnapshotCleanupError {
   override name = "SqliteSnapshotDirectoryBusyError";
 }
 
-/** Call only around final removal after retirement and native close have succeeded. */
 export function classifyRetiredSqliteSnapshotRemovalError(
   directory: string,
   error: unknown,
@@ -57,7 +55,6 @@ export class OpenClawStateExternalOwnershipError extends OpenClawStateOwnershipE
   }
 }
 
-// Worker error envelopes retain this name and identity across module reloads.
 export const SqliteCoordinatorError = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteCoordinatorError"),
   () =>
@@ -81,7 +78,6 @@ export function createSqliteLifecycleAggregateError(
   return new AggregateError(errors, message, { cause });
 }
 
-/** Keep the first failure as the cause while retaining independent cleanup errors. */
 export function throwSqliteLifecycleErrors(errors: unknown[], message: string): void {
   if (errors.length === 1) {
     throw errors[0];
@@ -91,7 +87,6 @@ export function throwSqliteLifecycleErrors(errors: unknown[], message: string): 
   }
 }
 
-/** Settle a synchronous SQLite operation and preserve both operation and cleanup failures. */
 export function runWithSqliteCleanup<T>(
   resource: { release: () => void },
   operationLabel: string,

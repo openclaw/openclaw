@@ -34,6 +34,9 @@ it.each(["draft", "focus"])(
     ];
     const read = async (collapsed: boolean | null) => {
       renderComposerInto(container, props);
+      if (collapsed !== null) {
+        await customElements.whenDefined("openclaw-chat-question-panel");
+      }
       return waitForSolid(() => {
         const panel = container.querySelector<ChatQuestionPanel>(
           "openclaw-chat-question-panel",
@@ -58,7 +61,13 @@ it.each(["draft", "focus"])(
     const panel = (await read(false))!;
     document.body.appendChild(document.createElement("button")).focus();
     panel.onCollapsedChange?.(true);
-    await Promise.resolve();
-    expect(document.activeElement).toBe(textarea);
+    await waitForSolid(() => {
+      const currentTextarea = expectDefined(
+        container.querySelector<HTMLTextAreaElement>("textarea"),
+        "restored composer textarea",
+      );
+      expect(document.activeElement).toBe(currentTextarea);
+      expect(currentTextarea.value).toBe(props.draft);
+    });
   },
 );

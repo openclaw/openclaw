@@ -6,19 +6,17 @@ import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
 import { createFixtureLifetime } from "../../../test/helpers/fixture-lifetime.js";
 import { waitForDead, waitForFile } from "../../../test/helpers/process-wait.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTestCheckpoint, waitForGate } from "../../agents/entered-gate.test-support.js";
 import { observeSettlement } from "../../agents/promise-settlement.test-support.js";
 import { runCommandWithTimeout, type SpawnResult } from "../../process/exec.js";
+import { createCommandResult as result } from "../../test-utils/process-result.js";
 import {
   WorkerTunnelOwnerDisconnectedError,
   type WorkerWorkspaceCommand,
 } from "./tunnel-contract.js";
-import { BUNDLE_HASH, prepareLocalWorkspaceRsyncBoundary, success } from "./tunnel.test-support.js";
+import { BUNDLE_HASH, prepareLocalWorkspaceRsyncBoundary } from "./tunnel.test-support.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 import {
   createAcceptedWorkspacePublisher,
@@ -86,7 +84,6 @@ function observeChild(
     }
   });
   return new Promise((resolve, reject) => {
-    // An assertion can enter finally before timeout; retain cancellation until close.
     const onAbort = () => child.kill("SIGTERM");
     child.once("error", reject);
     child.once("close", (code, signal) => {
@@ -99,10 +96,6 @@ function observeChild(
       onAbort();
     }
   });
-}
-
-function result(overrides: Partial<SpawnResult> = {}): SpawnResult {
-  return { ...success(), ...overrides };
 }
 
 function commandFailure(operation: string, code = 255) {
@@ -220,12 +213,12 @@ function createPublisher(
   });
 }
 
-async function gatedApplyFixture(signal: AbortSignal, deadline = false) {
+async function gatedApplyFixture(signal: AbortSignal, deadline: boolean) {
   const root = tempDirs.make("openclaw-accepted-apply-");
   const local = path.join(root, "local");
   let workspace = path.join(root, "workspace");
   const gate = path.join(root, "gate.fifo");
-  const applyStarted = createDeferred();
+  const applyStarted = createTestCheckpoint();
   const settleStarted = createDeferred();
   const preload = path.join(root, "gate.cjs");
   const settlePreload = path.join(root, "settle-clock.cjs");
@@ -301,12 +294,9 @@ Atomics.wait = function(waitArray, index, value, timeout) {
       });
       child.stdin.end(command.input);
       applyExited = observeChild(child, () => applyStarted.resolve(), signal);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          applyStarted.promise,
-          applyExited,
-          `timeout waiting for ${path.join(root, "apply-started")}`,
-        ),
+      await applyStarted.waitBefore(
+        applyExited,
+        `timeout waiting for ${path.join(root, "apply-started")}`,
         signal,
       );
       return result({ code: 255, stderr: "connection lost after remote apply started" });
@@ -454,7 +444,6 @@ describe("accepted workspace publication", () => {
             env,
             stdio: ["ignore", "ignore", "pipe"],
           });
-          // Subscribe at spawn so teardown can join it after the test aborts.
           receiverExited = observeChild(receiverChild);
           await Promise.race([
             waitForFile(receiverMarker, signal),
@@ -499,7 +488,6 @@ describe("accepted workspace publication", () => {
       } finally {
         await releaseReceiver("cleanup").catch(() => undefined);
         if (receiverExited) {
-          // Cleanup hang guard after release was signalled, not a readiness race.
           await withinTest(receiverExited, AbortSignal.timeout(RECEIVER_CLEANUP_MS.release)).catch(
             () => undefined,
           );
@@ -507,7 +495,6 @@ describe("accepted workspace publication", () => {
         if (receiverChild?.exitCode === null && receiverChild.signalCode === null) {
           receiverChild.kill("SIGTERM");
           if (receiverExited) {
-            // Cleanup hang guard after SIGTERM, not a readiness race.
             await withinTest(
               receiverExited,
               AbortSignal.timeout(RECEIVER_CLEANUP_MS.termination),
@@ -541,12 +528,10 @@ describe("accepted workspace publication", () => {
             );
             expectTransactions(transactionCalls, ["begin", "apply", "settle"]);
           } else {
-            await withinTest(
-              awaitGateBeforeSettlement(
-                settleStarted.promise,
-                publishing,
-                "publication ended before settlement started",
-              ),
+            await waitForGate(
+              settleStarted.promise,
+              publishing,
+              "publication ended before settlement started",
               signal,
             );
             expectTransactions(transactionCalls, ["begin", "apply", "settle"], "never");

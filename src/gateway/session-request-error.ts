@@ -10,10 +10,7 @@ export function sessionCreationFailure(
     ok: false,
     error:
       failure.phase === "transcript"
-        ? errorShape(
-            ErrorCodes.UNAVAILABLE,
-            `failed to create session transcript: ${failure.error}`,
-          )
+        ? errorShape(ErrorCodes.UNAVAILABLE, `failed to create chat history: ${failure.error}`)
         : failure.error,
   };
 }
@@ -25,7 +22,6 @@ export function invalidSessionRequest(
   return { ok: false, error: errorShape(ErrorCodes.INVALID_REQUEST, message, options) };
 }
 
-/** A caller-selected directory is named so the caller can correct it; the default workspace is not. */
 export function nonGitWorktreeSourceMessage(
   requestedWorkspace?: string | { kind: "empty" },
 ): string {

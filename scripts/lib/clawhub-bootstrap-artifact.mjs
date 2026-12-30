@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, realpath, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -32,8 +33,6 @@ const MAX_BOOTSTRAP_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const MAX_BOOTSTRAP_ARCHIVE_FILES = 128;
 const MAX_BOOTSTRAP_PACKAGES = MAX_BOOTSTRAP_ARCHIVE_FILES - 1;
 const MAX_BOOTSTRAP_MANIFEST_BYTES = 2 * 1024 * 1024;
-// The compressed and total-payload limits match ClawHub's ClawPack contract.
-// The expanded TAR and entry-count ceilings bound this credential-job parser.
 const MAX_CLAWPACK_BYTES = CLAWHUB_PUBLICATION_TAR_LIMITS.maxArchiveBytes;
 
 function fail(message) {
@@ -431,6 +430,53 @@ function validateBootstrapArchiveInventory(files, expectedBinding) {
     );
   }
   return { entries, manifest, requestedPlugins };
+}
+
+export function recoveryProducerRef(branch, sha, approvedSha) {
+  if (branch === "main") {
+    return "refs/heads/main";
+  }
+  const ref = `refs/tags/${branch}`;
+  const tag = PROTECTED_WORKFLOW_TAG_PATTERN.exec(ref);
+  if (!tag || !COMMIT_PATTERN.test(sha) || sha !== approvedSha || tag[2] !== sha.slice(0, 12)) {
+    fail("Expected main or the approved SHA-pinned release-publish tag for recovery.");
+  }
+  return ref;
+}
+
+export function clawHubToolchainIdentity(lockBytes) {
+  const lock = JSON.parse(lockBytes.toString("utf8"));
+  const cli = lock?.packages?.["node_modules/clawhub"];
+  if (!cli) {
+    fail("Trusted ClawHub CLI package-lock.json is missing clawhub.");
+  }
+  return {
+    clawhubToolchainIntegrity: requirePattern(
+      cli.integrity,
+      SHA512_INTEGRITY_PATTERN,
+      "Trusted ClawHub CLI integrity",
+    ),
+    clawhubToolchainSha256: createHash("sha256").update(lockBytes).digest("hex"),
+    clawhubToolchainVersion: requirePattern(
+      cli.version,
+      TOOLCHAIN_VERSION_PATTERN,
+      "Trusted ClawHub CLI version",
+    ),
+  };
+}
+
+export function readClawHubProducerLock(sha) {
+  requirePattern(sha, COMMIT_PATTERN, "producer workflow SHA");
+  return execFileSync(
+    "gh",
+    [
+      "api",
+      "-H",
+      "Accept: application/vnd.github.raw+json",
+      `repos/openclaw/openclaw/contents/.github/release/clawhub-cli/package-lock.json?ref=${sha}`,
+    ],
+    { timeout: 30000, maxBuffer: 2 * 1024 * 1024 },
+  );
 }
 
 export async function downloadClawHubBootstrapArtifact(options) {

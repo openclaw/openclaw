@@ -2,6 +2,7 @@ import { getDefaultHighWaterMark } from "node:stream";
 import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
 
 export const MAX_BODY_BYTES = 32 * 1024 * 1024;
+export const CODEX_INFERENCE_REQUEST_TOO_LARGE = `Request exceeds the maximum size accepted by the Codex inference relay (${MAX_BODY_BYTES} bytes).`;
 export const MAX_UPLOADS = 16;
 export const MAX_PENDING_REQUESTS = MAX_UPLOADS;
 
@@ -17,8 +18,6 @@ export function createUploadAdmission() {
     ) {
       return null;
     }
-    // Count free-but-unresolved grants too, so one synchronous burst gets both
-    // the active batch and the waiting batch instead of rejecting its 17th call.
     outstanding++;
     if (queued) {
       queuedBytes += bytes;
@@ -63,14 +62,11 @@ export function createUploadBody(bytes: Buffer, signal: AbortSignal, release: ()
       pull(controller) {
         signal.throwIfAborted();
         if (!remaining || offset === length) {
-          // With HWM 0, Undici's next pull follows the final chunk's drain-aware
-          // write. Drop the backing body here, not when early response headers arrive.
           settle();
           controller.close();
           return;
         }
         const end = Math.min(offset + chunkSize, length);
-        // A slice would retain the entire request while the transport owns a chunk.
         controller.enqueue(Uint8Array.from(remaining.subarray(offset, end)));
         offset = end;
       },
@@ -81,7 +77,6 @@ export function createUploadBody(bytes: Buffer, signal: AbortSignal, release: ()
   return { body, length, settle };
 }
 
-/** Retain one bounded upload under its original permit until OAuth accepts it or retries once. */
 export function createRetryableUploadBody(bytes: Buffer, signal: AbortSignal, release: () => void) {
   let replay: Buffer | undefined = bytes;
   let firstActive = true;
@@ -106,7 +101,6 @@ export function createRetryableUploadBody(bytes: Buffer, signal: AbortSignal, re
       if (!replay) {
         throw new Error("Codex inference upload cannot be replayed");
       }
-      // Retire the old stream without releasing the permit now owned by its replacement.
       firstActive = false;
       active.settle();
       active = createUploadBody(replay, signal, release);

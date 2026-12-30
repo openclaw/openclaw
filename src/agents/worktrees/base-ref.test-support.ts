@@ -28,7 +28,6 @@ export function trackBaseLookupCallers(repo: string, count: number) {
     ready: ready.promise,
     run: <T>(index: number, run: () => T) => current.run(index, run),
     observeCommand: (args: string[]) => {
-      // Uncoalesced implementations reach discovery without resolving a sharing key.
       if (args[0] === "symbolic-ref" && args[1] === "--quiet") {
         observe();
       }

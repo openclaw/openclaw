@@ -38,7 +38,6 @@ export async function createIdRelayMember(params: {
   const accountId = "relay-member";
   const peerKey = formatIrohEndpointKey(new Uint8Array(32).fill(187));
   const profile = await ensureCanonicalUserProfileForOpenClawIdIdentity({ accountId });
-  // Local authority survives removal; only the ID-origin approval must end.
   await setCanonicalUserProfileRole(profile.id, "admin", {
     onCommitted: invalidateOperatorRolePolicy,
   });
@@ -67,6 +66,7 @@ export async function createIdRelayMember(params: {
   setDeviceTokenBindingOwner({
     lookup: (id, role) => claw.authority.tokenBinding(id, role),
     record: (id, role, key) => claw.authority.bindToken(id, role, key),
+    forget: (tokens) => claw.authority.unbindTokens(tokens),
     reportMismatch() {},
   });
   setOpenClawIdTunnelPrincipalResolver((key) => claw.authority.resolvePeer(key));

@@ -66,6 +66,24 @@ afterEach(() => {
   setActivePluginRegistry(createEmptyPluginRegistry());
 });
 
+it.each([
+  { details: { status: "started", async: true, yielded: true }, ends: true },
+  { details: { status: "started", async: true }, ends: false },
+  { details: { status: "deferred" }, ends: false },
+])("ends only a yielded handoff receipt ($details)", async ({ details, ends }) => {
+  const bridge = createBridge([
+    createTool("session_project", {
+      execute: async () => textToolResult("handoff receipt", details),
+    }),
+  ]);
+  const result = await callTool(bridge, "session_project", {
+    action: "move",
+    projectId: "fixture",
+  });
+  expect(result.terminate).toBe(ends ? true : undefined);
+  expect(result.finalSourceReplyDelivered).toBeUndefined();
+});
+
 const finalSend = { action: "send", message: "visible reply", final: true };
 it.each(["automatic", "message_tool_only", undefined] as const)(
   "preserves confirmed source delivery when middleware redacts details in %s mode",

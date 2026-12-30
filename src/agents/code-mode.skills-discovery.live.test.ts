@@ -1,8 +1,3 @@
-// Opt-in live model selection/compliance proof; no Gateway or external task actions.
-// OPENCLAW_LIVE_TEST=1 ANTHROPIC_API_KEY=... pnpm test:live <this-file>
-// Set OPENCLAW_LIVE_RESPONSES_MODEL and OPENAI_API_KEY to exercise OpenAI instead.
-// To compare a pinned baseline, save its system-prompt-skills.ts beside that owner
-// and set OPENCLAW_LIVE_SKILLS_BASELINE_MODULE to the saved module's absolute path.
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -298,8 +293,6 @@ describeLive("Code Mode skill discovery (live)", () => {
         }
       } else if (scenario.name === "workflow with no applicable skill") {
         const planningIndex = calls.findIndex((call) => call.name === "museum_plan");
-        // Both variants may skip discovery when nothing applies; require useful
-        // completion without reading an unrelated skill.
         expect(planningIndex).toBeGreaterThanOrEqual(0);
         expect(calls.every((call) => ["skills_search", "museum_plan"].includes(call.name))).toBe(
           true,

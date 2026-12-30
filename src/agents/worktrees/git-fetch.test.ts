@@ -14,6 +14,7 @@ import {
   ensureProjectCheckoutCommit,
   refreshProjectCheckout,
 } from "../../projects/project-clone-runtime.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { resolveWorktreeBase } from "./base-ref.js";
 import { runGit } from "./git.js";
@@ -38,8 +39,11 @@ const trackingRefs = (cwd: string) =>
   git(cwd, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin/retired"]);
 function expectBrokenFetch(result: Awaited<ReturnType<typeof runGit>>) {
   expect(result.code).toBe(128);
-  expect(result.stderr).toContain(
-    "which is in the commit graph file but not in the object database",
+  expect(result.stderr).toMatch(
+    new RegExp(
+      `which is in the commit graph file but not in the object database|fatal: object (${tip}|${retired}) not found`,
+      "u",
+    ),
   );
 }
 
@@ -92,10 +96,36 @@ beforeEach(async () => {
   }
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
+
+it.each(["missing tip", "present tip", "unreferenced object"])(
+  "checks the local inventory before repairing an older Git diagnostic for a %s",
+  async (kind) => {
+    await config(source, "uploadpack.allowAnySHA1InWant", "true");
+    const oid = kind === "missing tip" ? tip : kind === "present tip" ? base : "f".repeat(40);
+    const run = processExec.runCommandWithTimeout;
+    let reported = false;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+      const result = await run(argv, options);
+      if (!reported && argv.includes("fetch") && result.code === 128) {
+        reported = true;
+        return { ...result, stderr: `fatal: object ${oid} not found\n` };
+      }
+      return result;
+    });
+    expect((await fetch("--no-prune")).code).toBe(kind === "missing tip" ? 0 : 128);
+    expect(reported).toBe(true);
+    expect(await rawRef("refs/heads/retained")).toBe(`${tip}\n`);
+    expect(await rawRef("refs/remotes/origin/retired")).toBe(`${retired}\n`);
+    expect(
+      (
+        await executeGitCommand(clone, ["cat-file", "-t", tip], {
+          env: { ...env, GIT_ALLOW_PROTOCOL: "" },
+        })
+      ).code,
+    ).toBe(kind === "missing tip" ? 0 : 128);
+  },
+);
 
 it.each(["dry-run", "option value"])("does not repair origin for %s", async (mode) => {
   if (mode === "option value") {
@@ -111,6 +141,48 @@ it.each(["dry-run", "option value"])("does not repair origin for %s", async (mod
   expect(await rawRef("refs/remotes/origin/retired")).toBe(`${retired}\n`);
   expect((await executeGitCommand(clone, ["cat-file", "-t", tip], { env })).code).not.toBe(0);
 });
+
+it.each([0, 128])(
+  "rejects an incomplete pinned repair after fetch exit %s",
+  async (initialCode) => {
+    const run = processExec.runCommandWithTimeout;
+    let first = true;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
+      if (!argv.includes("fetch")) {
+        return run(argv, options);
+      }
+      const code = first ? initialCode : 0;
+      first = false;
+      return Promise.resolve(
+        createCommandResult({
+          code,
+          stderr:
+            code === 128 ? "which is in the commit graph file but not in the object database" : "",
+        }),
+      );
+    });
+    await expect(
+      ensureProjectCheckoutCommit({ target: clone, url, commit: tip }, { env }),
+    ).rejects.toThrow("Git fetch did not provide the requested repository commit");
+    expect(await rawRef("refs/heads/retained")).toBe(`${tip}\n`);
+    expect(await ref(linked, "HEAD")).toBe(tip);
+  },
+);
+
+it.each(["obsolete", "removed"])(
+  "recovers a requested pin with a %s tracking ref",
+  async (state) => {
+    await config(source, "uploadpack.allowAnySHA1InWant", "true");
+    if (state === "removed") {
+      await fs.unlink(path.join(clone, ".git/refs/remotes/origin/retired"));
+    }
+    await ensureProjectCheckoutCommit({ target: clone, url, commit: retired }, { env });
+    expect(await git(clone, ["cat-file", "-t", retired])).toBe("commit");
+    expect(await trackingRefs(clone)).toBe("");
+    expect(await rawRef("refs/heads/retained")).toBe(`${tip}\n`);
+    expect(await ref(linked, "HEAD")).toBe(tip);
+  },
+);
 
 it.each([
   "worktree",
@@ -140,7 +212,6 @@ it.each([
     expect(await ref(clone, "refs/heads/main")).toBe(base);
     expect(await ref(clone, "refs/heads/retained")).toBe(tip);
     expect(await ref(linked, "HEAD")).toBe(tip);
-    // Isolated default refresh need not inspect or prune unrelated broken tips.
     expect(await trackingRefs(clone)).toBe(
       entry === "worktree" || entry === "missing cached default"
         ? "refs/remotes/origin/retired"
@@ -151,13 +222,13 @@ it.each([
   },
 );
 
-it.each(["default", "negotiation tip"])(
-  "preserves custom tracking mappings with %s while recovering missing tips",
-  async (mode) => {
+it.each(["", "--negotiation-tip=HEAD", "--quiet"])(
+  "preserves custom tracking mappings with optional flag %s while recovering missing tips",
+  async (flag) => {
     await config(source, "uploadpack.allowAnySHA1InWant", "true");
     await git(source, ["update-ref", "-d", "refs/heads/main"]);
     await config(clone, "remote.origin.fetch", "+refs/heads/keep:refs/remotes/origin/main");
-    expect((await fetch(...(mode === "default" ? [] : ["--negotiation-tip=HEAD"]))).code).toBe(0);
+    expect((await fetch(...(flag ? [flag] : []))).code).toBe(0);
     expect(await ref(clone, "refs/remotes/origin/main")).toBe(tip);
     expect(await trackingRefs(clone)).toBe("refs/remotes/origin/retired");
   },
@@ -169,6 +240,37 @@ it("repairs physical tips hidden by a replacement during project refresh", async
   await refresh();
   expect(await git(clone, ["--no-replace-objects", "cat-file", "-t", tip])).toBe("commit");
   expect(await ref(clone, replacement)).toBe(base);
+});
+
+it.each(["worktree", "project refresh"])(
+  "negotiates %s missing-tip repair against resident history in a full blobless clone",
+  async (entry) => {
+    await config(clone, "fetch.unpackLimit", "1");
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_KEY_0", "fetch.unpackLimit");
+    vi.stubEnv("GIT_CONFIG_VALUE_0", "1");
+    const packedObjects = async () =>
+      Number(/^in-pack: (\d+)$/m.exec(await git(clone, ["count-objects", "-v"]))![1]);
+    const before = await packedObjects();
+    if (entry === "worktree") {
+      expect((await fetch()).code).toBe(0);
+    } else {
+      await refresh();
+    }
+    expect(await git(clone, ["cat-file", "-t", tip])).toBe("commit");
+    expect((await packedObjects()) - before).toBe(1);
+  },
+);
+
+it("repairs a missing tip below the resident negotiation commit", async () => {
+  const relative = path.join(retired.slice(0, 2), retired.slice(2));
+  const destination = path.join(clone, ".git/objects", relative);
+  await fs.mkdir(path.dirname(destination), { recursive: true });
+  await fs.copyFile(path.join(source, ".git/objects", relative), destination);
+  await git(clone, ["update-ref", "refs/heads/a-descendant", retired]);
+  expect((await fetch()).code).toBe(0);
+  expect(await git(clone, ["cat-file", "-t", tip])).toBe("commit");
+  expect(await ref(clone, "refs/heads/a-descendant")).toBe(retired);
 });
 
 it("preserves tags and tracking refs when the caller disables configured pruning", async () => {

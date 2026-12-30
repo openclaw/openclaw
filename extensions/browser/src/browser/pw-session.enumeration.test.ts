@@ -3,8 +3,6 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setupPwSessionConnectionTest } from "./pw-session.connection.test-support.js";
 
-// These fixtures count native-inventory browser sessions; keep the connection's
-// one-time headless probe out of them.
 vi.mock("./pw-session-webauthn.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./pw-session-webauthn.js")>()),
   isHeadlessChromium: async () => false,
@@ -119,7 +117,7 @@ function expectObservedConnection(fixture: EnumerationBrowser) {
 }
 
 beforeEach(() => {
-  getChromeWebSocketUrlSpy.mockResolvedValue(null);
+  getChromeWebSocketUrlSpy.mockImplementation(async (url) => ({ url }));
 });
 
 describe("pw-session page enumeration", () => {
@@ -134,10 +132,11 @@ describe("pw-session page enumeration", () => {
       tab("GOODREADS", "My Books", "https://www.goodreads.com/review/list"),
     ]);
     connectOverCdpSpy.mockResolvedValue(fixture.browser);
-    getChromeWebSocketUrlSpy.mockResolvedValue(null);
+    getChromeWebSocketUrlSpy.mockImplementation(async (url) => ({ url }));
 
     await expect(
       listPagesViaPlaywright({
+        cdpPolicy: {},
         cdpUrl: "http://127.0.0.1:9222",
         requireCompleteTargetList: true,
       }),
@@ -164,7 +163,12 @@ describe("pw-session page enumeration", () => {
     installInventory(fixture, inventory);
     connectOverCdpSpy.mockResolvedValue(fixture.browser);
     const requireCompleteTargetList = true;
-    const listing = listPagesViaPlaywright({ cdpUrl, requireCompleteTargetList, timeoutMs: 100 });
+    const listing = listPagesViaPlaywright({
+      cdpPolicy: {},
+      cdpUrl,
+      requireCompleteTargetList,
+      timeoutMs: 100,
+    });
     const result = expect(listing).resolves.toEqual(
       expectedTabs(tab("B", "Survivor", "https://b.example/")),
     );
@@ -207,6 +211,7 @@ describe("pw-session page enumeration", () => {
         .mockResolvedValueOnce(fixture.browser)
         .mockResolvedValue(replacement.browser);
       const listing = listPagesViaPlaywright({
+        cdpPolicy: {},
         cdpUrl,
         requireCompleteTargetList: true,
         timeoutMs: 1_000,
@@ -242,11 +247,12 @@ describe("pw-session page enumeration", () => {
     connectOverCdpSpy.mockResolvedValue(fixture.browser);
 
     let listed: Array<Awaited<ReturnType<typeof listPagesViaPlaywright>>> | undefined;
-    void Promise.all([listPagesViaPlaywright({ cdpUrl }), listPagesViaPlaywright({ cdpUrl })]).then(
-      (pages) => {
-        listed = pages;
-      },
-    );
+    void Promise.all([
+      listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl }),
+      listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl }),
+    ]).then((pages) => {
+      listed = pages;
+    });
     await vi.advanceTimersByTimeAsync(2_000);
 
     const healthy = [
@@ -268,7 +274,7 @@ describe("pw-session page enumeration", () => {
     const fixture = makePageEnumerationBrowser([stuck("A"), stuck("B")]);
     connectOverCdpSpy.mockResolvedValue(fixture.browser);
 
-    const listing = listPagesViaPlaywright({ cdpUrl });
+    const listing = listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
     const unavailable = expect(listing).rejects.toThrow(/target identities.*unavailable/i);
     await vi.advanceTimersByTimeAsync(2_000);
 
@@ -316,7 +322,11 @@ describe("pw-session page enumeration", () => {
       installInventory(fixture, inventoryRead);
       connectOverCdpSpy.mockResolvedValue(fixture.browser);
 
-      const listing = listPagesViaPlaywright({ cdpUrl, requireCompleteTargetList: true });
+      const listing = listPagesViaPlaywright({
+        cdpPolicy: {},
+        cdpUrl,
+        requireCompleteTargetList: true,
+      });
       const result = expect(listing).resolves.toEqual(
         expectedTabs(
           tab("EXISTING", "Existing", "https://existing.example"),
@@ -326,7 +336,6 @@ describe("pw-session page enumeration", () => {
       void result.catch(() => {});
       await metadataRead.promise;
       if (timing === "after discovery") {
-        // Let the first page read finish before the recovered Page exists.
         await new Promise<void>((resolve) => {
           setImmediate(resolve);
         });
@@ -384,6 +393,7 @@ describe("pw-session page enumeration", () => {
         markPageRefBlocked(cdpUrl, fixture.pages[1]!);
       }
       const listing = listPagesViaPlaywright({
+        cdpPolicy: {},
         cdpUrl,
         requireCompleteTargetList: true,
         timeoutMs: 100,
@@ -424,6 +434,7 @@ describe("pw-session page enumeration", () => {
     connectOverCdpSpy.mockResolvedValueOnce(fixture.browser).mockResolvedValue(successor.browser);
     const controller = new AbortController();
     const listing = listPagesViaPlaywright({
+      cdpPolicy: {},
       cdpUrl,
       requireCompleteTargetList: true,
       signal: controller.signal,
@@ -479,6 +490,7 @@ describe("pw-session page enumeration", () => {
       connectOverCdpSpy.mockResolvedValue(fixture.browser);
       const controller = new AbortController();
       const listing = listPagesViaPlaywright({
+        cdpPolicy: {},
         cdpUrl,
         requireCompleteTargetList: true,
         signal: controller.signal,
@@ -496,7 +508,9 @@ describe("pw-session page enumeration", () => {
         expect(send).not.toHaveBeenCalled();
       }
       expect(fixture.browserClose).not.toHaveBeenCalled();
-      await expect(listPagesViaPlaywright({ cdpUrl })).resolves.toMatchObject([{ targetId: "A" }]);
+      await expect(listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).resolves.toMatchObject([
+        { targetId: "A" },
+      ]);
     },
   );
 
@@ -524,6 +538,7 @@ describe("pw-session page enumeration", () => {
 
       const controller = new AbortController();
       const operation = run({
+        cdpPolicy: {},
         cdpUrl,
         targetId: "T1",
         signal: controller.signal,

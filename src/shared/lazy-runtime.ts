@@ -12,12 +12,10 @@ export function createLazyRuntimeSurface<TModule, TSurface>(
   return Object.assign(loader.load, { peek: loader.peek, clear: loader.clear });
 }
 
-/** Cache the raw dynamically imported runtime module behind a stable loader. */
 export function createLazyRuntimeModule<TModule>(importer: () => Promise<TModule>) {
   return createLazyRuntimeSurface(importer, (module) => module);
 }
 
-/** Cache a single named runtime export without repeating a custom selector closure per caller. */
 export function createLazyRuntimeNamedExport<TModule, const TKey extends keyof TModule>(
   importer: () => Promise<TModule>,
   key: TKey,

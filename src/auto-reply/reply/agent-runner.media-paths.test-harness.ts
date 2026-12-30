@@ -28,7 +28,6 @@ const abortEmbeddedAgentRunMock = vi.fn();
 const compactEmbeddedAgentSessionMock = vi.fn();
 const isEmbeddedAgentRunActiveMock = vi.fn(() => false);
 const isEmbeddedAgentRunStreamingMock = vi.fn(() => false);
-/** Scripted receipt for the fake reply backend's message injection. */
 type BackendQueueOutcome =
   | {
       queued: true;
@@ -187,7 +186,6 @@ vi.mock("../../media/outbound-attachment.js", () => ({
     resolveOutboundAttachmentFromUrlMock(...args),
 }));
 
-// Observe initial preparation and execution through their shared media-context owner.
 vi.mock("./reply-media-paths.js", async (importOriginal) => {
   const mod = await importOriginal<typeof import("./reply-media-paths.js")>();
   return {

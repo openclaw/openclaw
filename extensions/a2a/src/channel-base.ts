@@ -28,8 +28,6 @@ export const a2aChannelSetupPlugin = {
   reload: { configPrefixes: ["channels.a2a"] },
   configSchema: a2aPluginConfigSchema,
   setupContract: defineChannelSetupContract({
-    // Setup must end with a usable channel: A2A stays unconfigured until at
-    // least one peer credential exists, so the wizard collects that pair.
     fields: {
       advertisedUrl: {
         kind: "string",
@@ -56,9 +54,6 @@ export const a2aChannelSetupPlugin = {
           peerName?: string;
           peerToken?: string;
         };
-        // Read the authored section, not the resolved account: the account withholds
-        // peers whose token reference is unresolved, and rewriting from it would
-        // delete those peers from the saved config.
         const currentPeers = cfg.channels?.a2a?.peers;
         const peerName = setup.peerName?.trim();
         const peerToken = setup.peerToken?.trim();
@@ -70,7 +65,12 @@ export const a2aChannelSetupPlugin = {
           patch: {
             ...(advertisedUrl ? { advertisedUrl } : {}),
             ...(peerName && peerToken
-              ? { peers: { ...currentPeers, [peerName]: { token: peerToken } } }
+              ? {
+                  peers: {
+                    ...currentPeers,
+                    [peerName]: { ...currentPeers?.[peerName], token: peerToken },
+                  },
+                }
               : {}),
           },
         });

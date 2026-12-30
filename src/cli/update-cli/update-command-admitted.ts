@@ -1,6 +1,7 @@
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
 import type { UpdateRecoveryFence } from "../../infra/update-run-recovery.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
+import type { Trial } from "../../update/store.js";
 import { createGatewayRestartDeadline } from "../daemon-cli/restart-health-deadline.js";
 import { createUpdateProgress } from "./progress.js";
 import type { UpdateCommandOptions } from "./shared.js";
@@ -32,7 +33,9 @@ import { withUpdateCommandRecoveryUnwind } from "./update-command-unwind.js";
 
 export async function runAdmittedUpdate(
   inputOpts: UpdateCommandOptions,
-  prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>>,
+  prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>> & {
+    nodeOnlyTrial?: Trial;
+  },
   recoveryState: UpdateCommandRecoveryState,
   invocationCwd: string | undefined,
   env: NodeJS.ProcessEnv,
@@ -50,17 +53,25 @@ export async function runAdmittedUpdate(
       ? initialization.refusal.report.serviceRoot
       : initialization.target.managedServiceRoot
     : prepared.servicePlan?.serviceRoot;
+  const executorRoot = initialization
+    ? initialization.refusal
+      ? initialization.refusal.report.root
+      : initialization.target.root
+    : (prepared.servicePlan?.rootRedirect?.root ?? prepared.discoveredRoot);
   let initializedFence: UpdateRecoveryFence | undefined;
   let assertInitializationCurrent: (() => void) | undefined;
   if (initialization) {
-    const root = initialization.refusal
-      ? initialization.refusal.report.root
-      : initialization.target.root;
-    const fence = await initialization.executor.enter(root, { preflight: true, serviceRoot });
+    const fence = await initialization.executor.enter(executorRoot, {
+      preflight: true,
+      serviceRoot,
+    });
     initializedFence = fence;
     assertInitializationCurrent = () => {
       fence.assertCurrent();
-      assertUpdatePackageActivationAdmission(root, { serviceRoot, dryRun: inputOpts.dryRun });
+      assertUpdatePackageActivationAdmission(executorRoot, {
+        serviceRoot,
+        dryRun: inputOpts.dryRun,
+      });
     };
   }
   recoveryState.triageTarget.root = prepared.discoveredRoot;
@@ -83,6 +94,7 @@ export async function runAdmittedUpdate(
           prepared.controlPlaneUpdateSentinelMeta?.completionOwner === "gateway-restart" ||
           undefined,
         installKind: prepared.installKind,
+        nodeOnlyTrial: prepared.nodeOnlyTrial,
         onAdmitted: async (admitted) => {
           admittedRun = admitted;
           admitted.executorFence = initializedFence;
@@ -110,14 +122,9 @@ export async function runAdmittedUpdate(
       disposePresentation = presentation.dispose;
       const executeWith = (executor: UpdateCommandExecutor) =>
         withUpdatePreviewSignals(opts, async () => {
-          await admitUpdateRequesterContinuation(
-            run,
-            executor,
-            resolveUpdateCommandAdmissionRoot(prepared),
-            serviceRoot,
-          );
+          await admitUpdateRequesterContinuation(run, executor, executorRoot, serviceRoot);
           if (deadline) {
-            run.executorFence = await executor.enter(resolveUpdateCommandAdmissionRoot(prepared), {
+            run.executorFence = await executor.enter(executorRoot, {
               preflight: true,
               serviceRoot,
             });
@@ -139,17 +146,9 @@ export async function runAdmittedUpdate(
           if (inputOpts.dryRun || !prepared.controlPlaneUpdateSentinelMeta?.handoffId) {
             return execute();
           }
-          // The admitted helper owns native stop and recovery for this invocation.
-          // A handoff tuple alone never grants authority to an ordinary service caller.
           const fence =
             run.executorFence ??
-            (await executor.enter(
-              prepared.servicePlan?.rootRedirect?.root ?? prepared.discoveredRoot,
-              {
-                preflight: true,
-                serviceRoot: prepared.servicePlan?.serviceRoot,
-              },
-            ));
+            (await executor.enter(executorRoot, { preflight: true, serviceRoot }));
           run.executorFence = fence;
           const runId = run.runId;
           const assertCurrent = () => {
@@ -168,7 +167,6 @@ export async function runAdmittedUpdate(
         ? executeWith(initialization.executor)
         : withUpdateCommandExecutor(run.runId, executeWith, executorOptions));
     } catch (error) {
-      // Execution owns recovery; only failures before execution starts are terminalized here.
       if (!executionStarted && admittedRun) {
         throw await prepareUnexpectedUpdateCommandFailure(error, {
           ...inputOpts,

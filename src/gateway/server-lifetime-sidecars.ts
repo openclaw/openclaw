@@ -30,11 +30,11 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
   gatewayRequestContext: GatewayRequestContext;
   flushPendingSessionsChangedEvents: (context?: object) => Promise<void>;
   minimalTestGateway: boolean;
+  canStartUsageBackfill?: Promise<boolean>;
   logWarning: (message: string) => void;
   reconcileGitHubPublications?: () => Promise<void>;
   publishSidecars: GatewaySidecarStopOwner["publish"];
 }): Promise<void> {
-  // Kernel preparation precedes HTTP/internal dispatch. Incognito has no restart inventory.
   params.publishSidecars(
     startIncognitoSessionLifetime({
       scheduler: params.scheduler,
@@ -52,6 +52,7 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
     params.publishSidecars(
       startSessionCostUsageProjectionLifetime({
         getConfig: params.gatewayRequestContext.getRuntimeConfig,
+        canStartBackfill: params.canStartUsageBackfill,
         warn: params.logWarning,
       }),
     );

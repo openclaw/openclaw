@@ -1,22 +1,24 @@
-/** Reads the selected Gateway catalog or an explicitly identified local published view. */
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelsListParams } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { colorize, theme } from "../../../packages/terminal-core/src/theme.js";
-import { modelKey } from "../../agents/model-ref-shared.js";
 import { ExpectedCliError } from "../../cli/expected-cli-error.js";
 import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
 import { requestExitAfterOneShotOutput } from "../../cli/one-shot-exit.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { startProxy, stopProxy } from "../../infra/net/proxy/proxy-lifecycle.js";
 import { type RuntimeEnv, writeRuntimeJson, writeRuntimeStdout } from "../../runtime.js";
-import { getModelCatalogWarnings, readSelectedGatewayModelCatalog } from "./catalog-warnings.js";
+import {
+  getModelCatalogWarnings,
+  readSelectedGatewayModelCatalog,
+  runModelCatalogReadCommand,
+} from "./catalog-warnings.js";
 import { formatTokenK, isRich, padTerminalCell, truncate } from "./list.format.js";
 import type { ModelRow } from "./list.types.js";
 import { loadModelsConfig } from "./load-config.js";
 import { ensureFlagCompatibility, resolveModelsTargetAgent } from "./shared.js";
 
-// The catalog worker permits three minutes; leave room for connection and result projection.
 const MODEL_CATALOG_REFRESH_TIMEOUT_MS = 210_000;
 
 const MODEL_PAD = 42;
@@ -24,7 +26,7 @@ const INPUT_PAD = 10;
 const CTX_PAD = 11;
 const STATE_PAD = 5;
 
-export async function modelsListCommand(
+async function runModelsListCommand(
   opts: {
     all?: boolean;
     refresh?: boolean;
@@ -35,28 +37,57 @@ export async function modelsListCommand(
     plain?: boolean;
   },
   runtime: RuntimeEnv,
+  signal?: AbortSignal,
 ) {
   ensureFlagCompatibility(opts);
+  signal?.throwIfAborted();
+  const rawAgent = opts.agent?.trim();
+  if (opts.agent !== undefined && !rawAgent) {
+    const message = "--agent must not be blank";
+    throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+  }
   const rawProvider = opts.provider?.trim();
+  if (opts.provider !== undefined && !rawProvider) {
+    const message = "--provider must not be blank";
+    throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+  }
   if (rawProvider && /\s/u.test(rawProvider)) {
     const message = `Invalid provider filter "${sanitizeTerminalText(rawProvider)}". Use a provider id such as "moonshot", not a display label.`;
     throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
   }
   const provider = rawProvider ? normalizeProviderId(rawProvider) : undefined;
-  // Gateway selection needs connection config, not local provider credentials or plugins.
   const cfg = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
   const params: ModelsListParams = {
-    ...(opts.agent?.trim() ? { agentId: opts.agent.trim() } : {}),
+    ...(rawAgent ? { agentId: rawAgent } : {}),
     view: opts.all || provider ? "all" : "default",
     ...(provider ? { provider } : {}),
     includeDetails: true,
     ...(opts.refresh ? { refresh: true } : {}),
   };
+  let refreshUnfinished = false;
   let result = await readSelectedGatewayModelCatalog(
     cfg,
     params,
     opts.refresh ? MODEL_CATALOG_REFRESH_TIMEOUT_MS : undefined,
-  );
+    signal,
+  ).catch(async (error: unknown) => {
+    if (!opts.refresh) {
+      throw error;
+    }
+    const { refresh: _refresh, ...savedParams } = params;
+    const saved = await readSelectedGatewayModelCatalog(
+      cfg,
+      { ...savedParams, preparedOnly: true },
+      undefined,
+      signal,
+    ).catch(() => undefined);
+    if (!saved) {
+      throw error;
+    }
+    refreshUnfinished = true;
+    return saved;
+  });
+  let warnings = getModelCatalogWarnings(result);
   if (!result) {
     runtime.error(
       opts.refresh
@@ -81,6 +112,7 @@ export async function modelsListCommand(
       signal: AbortSignal;
       assertCurrent: () => void;
     }) => {
+      signal?.throwIfAborted();
       const localConfig = await loadModelsConfig({
         commandName: "models list",
         runtime,
@@ -98,7 +130,6 @@ export async function modelsListCommand(
           import("../../agents/auth-profiles/sqlite.js"),
           import("../../cli/capability-cli/local-account-secrets.js"),
         ]);
-        // Prepare the catalog's writable store before secrets observe its initial file identity.
         await prepareOpenClawAgentDatabaseExecution(
           { agentId, path: resolveAuthProfileDatabasePath(agentDir), env: refreshOwner.env },
           refreshOwner.assertCurrent,
@@ -115,12 +146,12 @@ export async function modelsListCommand(
             agentDir,
             config: localConfig,
             readOnly: opts.refresh !== true,
+            ...(opts.refresh && provider ? { providerDiscoveryProviderIds: [provider] } : {}),
             ...(opts.refresh ? { refreshFullCatalog: true, persistOfflineRefresh: true } : {}),
           },
           async (snapshot) => {
             const owner = resolvePublishedModelCatalogOwner(snapshot);
-            // Complete row projection and its final readiness reads before releasing a temporary owner.
-            return await buildModelsListResult({
+            const localResult = await buildModelsListResult({
               source: {
                 kind: "published",
                 owner: {
@@ -131,6 +162,8 @@ export async function modelsListCommand(
               agentId,
               params,
             });
+            warnings = getModelCatalogWarnings(localResult, owner.config);
+            return localResult;
           },
         );
       } finally {
@@ -152,7 +185,6 @@ export async function modelsListCommand(
           })
         : await readLocal();
     } catch (error) {
-      // The Gateway answers an unknown provider filter with its message; the local read must too.
       if (error instanceof UnknownModelCatalogProviderError) {
         const message = error.message;
         throw new ExpectedCliError({
@@ -165,29 +197,25 @@ export async function modelsListCommand(
       throw error;
     }
   }
-  for (const warning of getModelCatalogWarnings(result)) {
+  signal?.throwIfAborted();
+  for (const warning of warnings) {
     runtime.error(`${warning.message} ${warning.fixHint}`);
+  }
+  if (opts.refresh && (refreshUnfinished || result.pendingProviders?.length)) {
+    const names = sanitizeTerminalText(result.pendingProviders?.join(", ") ?? "");
+    runtime.error(
+      `Model discovery did not finish${names ? ` for ${names}` : ""}. This list may be incomplete. Run openclaw models list again in a moment.`,
+    );
   }
   if (result.refreshFailed) {
     runtime.error(
       "Model discovery could not refresh all providers. Showing the available published model list.",
     );
   }
-  for (const outcome of result.providerOutcomes ?? []) {
-    if (outcome.status === "ready") {
-      continue;
-    }
-    const label = `${sanitizeTerminalText(outcome.provider)}${outcome.profileId ? ` (profile ${sanitizeTerminalText(outcome.profileId)})` : ""}`;
-    runtime.error(
-      outcome.status === "auth-rejected"
-        ? `Model discovery authentication was rejected for ${label}. Open Models in the Control UI to check sign-in and catalog access, then retry with --refresh.`
-        : `Model discovery is unavailable for ${label}. Retry with --refresh; if it still fails, check the provider in Models in the Control UI.`,
-    );
-  }
   const rows = result.models
     .filter((model) => !opts.local || model.local === true)
     .map((model): ModelRow => ({
-      key: modelKey(model.provider, model.id),
+      key: buildModelCatalogRef(model.provider, model.id),
       name: model.name,
       input: model.input?.join("+") || "-",
       contextWindow: model.contextWindow ?? null,
@@ -286,4 +314,14 @@ export async function modelsListCommand(
     }
   }
   requestExitAfterOneShotOutput(runtime);
+}
+
+export async function modelsListCommand(
+  opts: Parameters<typeof runModelsListCommand>[0],
+  runtime: RuntimeEnv,
+) {
+  await runModelCatalogReadCommand(
+    (signal) => runModelsListCommand(opts, runtime, signal),
+    !opts.refresh,
+  );
 }

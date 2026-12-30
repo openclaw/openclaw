@@ -1,7 +1,6 @@
 export const CODEX_INFERENCE_TRANSPORT_FAILURE =
   "Codex parent-local inference transport failed; retry on a fresh connection.";
 
-/** Native HTTP errors wrap the private relay's exact body; other 502s are unrelated. */
 export function isCodexInferenceTransportFailure(error: unknown): boolean {
   const message = typeof error === "string" ? error : error instanceof Error ? error.message : "";
   const nativePrefix = `unexpected status 502 Bad Gateway: ${CODEX_INFERENCE_TRANSPORT_FAILURE}`;
@@ -13,7 +12,6 @@ export function isCodexInferenceTransportFailure(error: unknown): boolean {
 }
 
 export function transportFailureReason(error: unknown): string {
-  // Exceptions may contain request bodies or credentials. Record only a bounded cause.
   if (error instanceof Error) {
     if (error.name === "AbortError" || error.name === "TimeoutError") {
       return error.name === "AbortError" ? "aborted" : "timeout";

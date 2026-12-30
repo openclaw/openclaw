@@ -2,7 +2,6 @@ import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coerci
 
 export const ABSOLUTE_DEADLINE_EXPIRED = Symbol("absolute deadline expired");
 
-/** Rechecks the selected clock because timers can run early or overflow long delays. */
 export function scheduleAbsoluteDeadline(
   deadlineAtMs: number,
   onExpired: () => void,
@@ -27,7 +26,6 @@ export function scheduleAbsoluteDeadline(
   };
 }
 
-/** Bounds one operation by an absolute deadline in the selected clock. */
 export async function awaitWithinDeadline<T>(
   operation: () => Promise<T>,
   deadlineAtMs: number | undefined,
@@ -42,8 +40,6 @@ export async function awaitWithinDeadline<T>(
 
   let cancelDeadline: (() => void) | undefined;
   try {
-    // Arm the timer before caller code can synchronously consume the budget;
-    // timer callbacks alone cannot establish an absolute deadline.
     const deadline = new Promise<typeof ABSOLUTE_DEADLINE_EXPIRED>((resolve) => {
       cancelDeadline = scheduleAbsoluteDeadline(
         deadlineAtMs,

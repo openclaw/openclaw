@@ -23,14 +23,12 @@ export async function stopChildProcess(
         await withTimeout(exited, timeoutMs, { createError: () => timeoutError });
         return;
       } catch (error) {
-        // Only the grace deadline escalates; child errors and the final deadline remain failures.
         if (error !== timeoutError || signal === "SIGKILL") {
           throw error;
         }
       }
     }
   } finally {
-    // Remove once's exit/error listeners even if kill throws or the final wait times out.
     exitWait.abort();
     await exited.catch(() => undefined);
   }

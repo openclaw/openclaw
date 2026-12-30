@@ -1,6 +1,4 @@
 import path from "node:path";
-import type { CompactionReplayRejection } from "@openclaw/ai/transports";
-import type { AssistantMessage, Model } from "openclaw/plugin-sdk/llm";
 import { expect, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
@@ -22,13 +20,9 @@ import {
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { SettingsManager } from "../../sessions/settings-manager.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import { installEmbeddedAttemptStreamGuards } from "./attempt-stream.js";
-
-export const checkpoint: CompactionReplayRejection = {
-  data: "synthetic-rejected-checkpoint",
-  id: "synthetic-checkpoint",
-};
 
 export async function createStreamCustodyFixture(
   makeRoot: () => string,
@@ -41,20 +35,16 @@ export async function createStreamCustodyFixture(
     thinkingRecovery?: boolean;
     onIdleTimeout?: (error: Error) => void;
     deferStreamGuards?: boolean;
-    /** Durable owner carrying a real Anthropic compaction checkpoint for `model`. */
-    anthropicCompaction?: { model: Model; owner: AssistantMessage };
   } = {},
 ) {
-  const model =
-    options.anthropicCompaction?.model ??
-    (options.thinkingRecovery
-      ? {
-          ...testModel,
-          api: "anthropic-messages",
-          provider: "anthropic",
-          id: "synthetic-anthropic",
-        }
-      : testModel);
+  const model = options.thinkingRecovery
+    ? {
+        ...testModel,
+        api: "anthropic-messages",
+        provider: "anthropic",
+        id: "synthetic-anthropic",
+      }
+    : testModel;
   const root = makeRoot();
   const target = {
     agentId: "main",
@@ -65,26 +55,13 @@ export async function createStreamCustodyFixture(
   await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: Date.now() });
   const manager = SessionManager.open(target, root);
   manager.appendMessage({ role: "user", content: "Synthetic history", timestamp: 1 });
-  const owner =
-    options.anthropicCompaction?.owner ??
-    createAssistant(model, [{ type: "text", text: "Synthetic checkpoint owner" }]);
-  if (!options.anthropicCompaction && options.thinkingRecovery) {
+  const owner = createAssistant(model, [{ type: "text", text: "Synthetic history owner" }]);
+  if (options.thinkingRecovery) {
     owner.content.unshift({
       type: "thinking",
       thinking: "Synthetic historical reasoning",
       thinkingSignature: "c3ludGhldGljLXNpZ25hdHVyZQ==",
     });
-  } else if (!options.anthropicCompaction) {
-    owner.providerReplay = {
-      v: 1,
-      type: "openai-responses-compaction",
-      ...checkpoint,
-      replayIndex: 0,
-      provider: model.provider,
-      api: model.api,
-      model: model.id,
-      baseUrlHash: "synthetic",
-    };
   }
   manager.appendMessage(owner);
   const assistants = () =>
@@ -93,11 +70,8 @@ export async function createStreamCustodyFixture(
       .flatMap((entry) =>
         entry.type === "message" && entry.message.role === "assistant" ? [entry.message] : [],
       );
-  const checkpointPresent = () =>
-    assistants().some((message) => message.providerReplay?.data === checkpoint.data);
   const thinkingPresent = () =>
     assistants().some((message) => message.content.some((block) => block.type === "thinking"));
-  const replayPresent = options.thinkingRecovery ? thinkingPresent : checkpointPresent;
   const controller = new AbortController();
   const sdkSession = options.withSessionWriteSettlement
     ? await createTestSession({
@@ -113,9 +87,6 @@ export async function createStreamCustodyFixture(
   };
   activeSession.agent.streamFn = provider;
   const repaired = vi.fn();
-  const previousNotification = vi.fn();
-  // Only preparation facts are supplied here; the installed stream, persistence,
-  // cancellation, and work owners remain the production implementations.
   const input = {
     attempt: {
       config: {},
@@ -130,16 +101,19 @@ export async function createStreamCustodyFixture(
     runAbortController: controller,
     prepared: {
       sessionRuntime: {
-        agentSession: { activeSession },
+        agentSession: { activeSession, settingsManager: SettingsManager.inMemory() },
         sessionManager: manager,
-        contextGuards: { checkMidTurnPrecheck: () => {}, recordCacheTouch: () => {} },
-        isOpenAIResponsesApi: !options.thinkingRecovery && !options.anthropicCompaction,
+        contextGuards: {
+          observeRequestPressure: async () => ({
+            estimatedPromptTokens: 0,
+            source: "transcript_estimate",
+          }),
+          recordCacheTouch: () => {},
+        },
+        isOpenAIResponsesApi: !options.thinkingRecovery,
         state: { systemPromptText: "Synthetic system prompt" },
         transcriptPolicy: options.thinkingRecovery ? { preserveSignatures: true } : {},
-        transport: {
-          effectiveAgentTransport: "sse",
-          compactionReplayEnabled: options.anthropicCompaction !== undefined,
-        },
+        transport: { effectiveAgentTransport: "sse" },
       },
       toolCatalog: {
         toolSearchRunPlan: {
@@ -172,11 +146,10 @@ export async function createStreamCustodyFixture(
   if (!options.deferStreamGuards) {
     prepareStreamGuards();
   }
-  expect(replayPresent(), "fixture preparation must retain replay").toBe(true);
-  const streamOptions = {
-    signal: controller.signal,
-    onCompactionRejected: previousNotification,
-  };
+  if (options.thinkingRecovery) {
+    expect(thinkingPresent(), "fixture preparation must retain replay").toBe(true);
+  }
+  const streamOptions = { signal: controller.signal };
   return {
     input,
     get diagnosticOwner() {
@@ -191,14 +164,12 @@ export async function createStreamCustodyFixture(
     session: sdkSession?.session,
     attempt: input.attempt,
     repaired,
-    previousNotification,
     open: () =>
       activeSession.agent.streamFn(
         model,
         { messages: convertToLlm(activeSession.messages) },
         streamOptions,
       ),
-    checkpointPresent,
     thinkingPresent,
     async holdWriter() {
       const entered = createDeferred();
