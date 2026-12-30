@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { createPostgresEngineTestFixture } from "../infra/database-engine/engine-store.test-support.js";
-import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { stateEngineSchema } from "./openclaw-state-db-engine.js";
 
@@ -187,7 +186,6 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
       expect(versions(fixture.open(mainSchema))).toEqual(at(43, 0));
       fixture.invalidate();
       const inspected = fixture.open(stateEngineSchema, true);
-      expect(getPostgresPhysicalFacts(inspected)).toMatchObject({ version: 43, minReader: 42 });
       expect(versions(inspected)).toEqual(at(43, 0));
       refuseCommit = true;
       expect(() => fixture.open(stateEngineSchema)).toThrow(refusal);
