@@ -690,6 +690,13 @@ export function createBackgroundCompactionHarness() {
     ) as { system: unknown; tools: unknown; messages: unknown[] };
     return { system, tools, messages };
   };
+  const expectReusedPrefix = (chatRequest: string, laterRequest: string) => {
+    const earlier = prefix(chatRequest);
+    const later = prefix(laterRequest);
+    expect(later.tools).toEqual(earlier.tools);
+    expect(later.system).toEqual(earlier.system);
+    expect(later.messages.slice(0, earlier.messages.length)).toEqual(earlier.messages);
+  };
 
   const inFlightIdleSummary = async (key: string) => {
     fx.contextWindow = 400_000;
@@ -837,8 +844,10 @@ export function createBackgroundCompactionHarness() {
       lastHeld(lookups).result.firstKeptEntryId = "not-in-this-history";
     }
     requests.length = 0;
+    const chatRequest = answers.at(-1)!;
     await send(key, "Asked at the trigger", 5_000);
     expect(requests).toEqual(["notes", "summary", "answer"]);
+    expectReusedPrefix(chatRequest, notesBodies.at(-1)!);
     expect(compactions(key)).toBe(1);
   };
 
@@ -872,6 +881,7 @@ export function createBackgroundCompactionHarness() {
     fillWithSummary,
     billedSummaries,
     prefix,
+    expectReusedPrefix,
     runWaitForHelpersCase,
     runEditedLaterMessageCase,
     runStaleReadySummaryNotesCase,
