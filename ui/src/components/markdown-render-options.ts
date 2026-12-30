@@ -1,6 +1,7 @@
 import type { HumanMention } from "@openclaw/gateway-protocol";
 
 export type MarkdownHumanMentionToken = { marker: string; profileId: string; label: string };
+export type MarkdownPluginReference = { id: string; name?: string; hasIcon?: boolean };
 
 export const MARKDOWN_PARSE_LIMIT = 40_000;
 
@@ -11,6 +12,7 @@ export type MarkdownRenderOptions = {
   fileLinks?: boolean;
   documentFileLinks?: boolean | "select";
   humanMentions?: readonly HumanMention[];
+  pluginReferences?: readonly (string | MarkdownPluginReference)[];
   skillReferences?: readonly (readonly [source: string, label: string])[];
   interactiveImages?: boolean;
   linkFavicons?: boolean;
@@ -39,6 +41,7 @@ export function normalizeMarkdownRenderOptions(
     fileLinks: options.fileLinks ?? false,
     documentFileLinks: options.documentFileLinks ?? false,
     humanMentions: options.humanMentions ?? [],
+    pluginReferences: options.pluginReferences ?? [],
     skillReferences: options.skillReferences ?? [],
     interactiveImages: options.interactiveImages ?? false,
     linkFavicons: options.linkFavicons ?? false,

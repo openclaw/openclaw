@@ -1,4 +1,8 @@
-import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
+import type {
+  PluginCatalogEntry,
+  PluginsListResult,
+  UsersMentionableResult,
+} from "@openclaw/gateway-protocol";
 import { expect, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
@@ -33,6 +37,31 @@ export const people: UsersMentionableResult = {
   ],
   truncated: false,
 };
+export function pluginEntry(
+  id: string,
+  overrides: Partial<PluginCatalogEntry> = {},
+): PluginCatalogEntry {
+  return {
+    id,
+    name: id
+      .split("-")
+      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+      .join(" "),
+    installed: true,
+    enabled: true,
+    state: "enabled",
+    category: "tool",
+    hasIcon: false,
+    ...overrides,
+  };
+}
+
+export const mentionablePlugins = [
+  pluginEntry("canvas"),
+  pluginEntry("calendar-plus"),
+  pluginEntry("model-host", { category: "provider" }),
+];
+
 export function mention(profileId: string, start = 0, end = 5): HumanMention {
   return { profileId, start, end };
 }
@@ -52,6 +81,7 @@ export function composerFixture(
   submitDisabledReason?: string,
   inviteAccessAvailable = false,
   inviteNew = false,
+  fixtureOptions: { plugins?: readonly PluginCatalogEntry[] } = {},
 ) {
   vi.useFakeTimers();
   onTestFinished(installChatComposerPickerDismissal(document));
@@ -61,8 +91,19 @@ export function composerFixture(
   let native: ReturnType<typeof mountNewSessionComposer> | undefined;
   let nativeOptions: NewSessionComposerOptions;
   const request = createGatewayRequestMock().mockResolvedValue(people);
-  const client = createTestGatewayClient((method, params, options) =>
-    method === "commands.list" ? { commands: [] } : request(method, params, options),
+  const pluginsRequest = createGatewayRequestMock().mockImplementation(
+    async (): Promise<PluginsListResult> => ({
+      plugins: [...(fixtureOptions.plugins ?? [])],
+      diagnostics: [],
+      mutationAllowed: false,
+    }),
+  );
+  const client = createTestGatewayClient((method, params, requestOptions) =>
+    method === "commands.list"
+      ? { commands: [] }
+      : method === "plugins.list"
+        ? pluginsRequest(method, params, requestOptions)
+        : request(method, params, requestOptions),
   );
   const composerTextarea = createNewSessionComposerTextarea();
   composerTextareas.push(composerTextarea);
@@ -94,6 +135,7 @@ export function composerFixture(
   let draft = initial;
   let mentions = initialMentions;
   let ownerKey = "sender-one";
+  let pluginOwnerKey = "[1,1]";
   let unsupported = false;
   let members: readonly { identityId: string }[] | undefined;
   const send = vi.fn();
@@ -137,6 +179,9 @@ export function composerFixture(
               params: { sessionKey: "agent:main:chat" },
             },
         mentionsUnsupported: unsupported,
+        mentionPluginSource: fixtureOptions.plugins
+          ? { client, ownerKey: pluginOwnerKey }
+          : undefined,
         onDraftChange: onInput,
         onSlashCommand: slashCommand,
         canAbort: true,
@@ -198,6 +243,7 @@ export function composerFixture(
   return {
     container,
     request,
+    pluginsRequest,
     defer: () => {
       const response = createDeferred<UsersMentionableResult>();
       request.mockReturnValueOnce(response.promise);
@@ -232,6 +278,10 @@ export function composerFixture(
     },
     replaceOwner: () => {
       ownerKey = "sender-two";
+      renderCurrent();
+    },
+    replacePluginOwner: () => {
+      pluginOwnerKey = "[1,2]";
       renderCurrent();
     },
     setMembers: (next: typeof members) => {
