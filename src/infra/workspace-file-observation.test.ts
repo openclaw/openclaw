@@ -32,7 +32,10 @@ runs("probe keeps POSIX locks on a live database and its sidecars", async () => 
         nativeMode: getFsSafeNativeConfig().mode,
         path: target,
       });
-      expect(direct).toEqual({ type: "probe-workspace-file", unknown: true });
+      expect(direct).toEqual({
+        type: "probe-workspace-file",
+        stat: { size: expect.any(Number), mtimeMs: expect.any(Number) },
+      });
       expect(readMainDatabasePosixLocks(databasePath)).toEqual(held);
       expect(readSqliteShmPosixLocks(`${databasePath}-shm`)).toEqual(shmHeld);
     }
@@ -42,7 +45,10 @@ runs("probe keeps POSIX locks on a live database and its sidecars", async () => 
       rootDir: directory,
       path: "openclaw.sqlite",
     });
-    expect(reply).toEqual({ type: "probe-workspace-file", unknown: true });
+    expect(reply).toEqual({
+      type: "probe-workspace-file",
+      stat: { size: expect.any(Number), mtimeMs: expect.any(Number) },
+    });
     expect(readMainDatabasePosixLocks(databasePath)).toEqual(held);
     expect(readSqliteShmPosixLocks(`${databasePath}-shm`)).toEqual(shmHeld);
   } finally {
@@ -52,7 +58,7 @@ runs("probe keeps POSIX locks on a live database and its sidecars", async () => 
   }
 });
 
-runs("reports unknown for a readable POSIX file from guarded metadata", async () => {
+runs("confirms a readable POSIX file without opening it in the caller", async () => {
   const directory = tempDirs.make("workspace-file-probe-readable-");
   const file = path.join(directory, "readable.txt");
   fs.writeFileSync(file, "readable");
@@ -63,10 +69,13 @@ runs("reports unknown for a readable POSIX file from guarded metadata", async ()
       rootDir: directory,
       path: "readable.txt",
     }),
-  ).toEqual({ type: "probe-workspace-file", unknown: true });
+  ).toEqual({
+    type: "probe-workspace-file",
+    stat: { size: expect.any(Number), mtimeMs: expect.any(Number) },
+  });
 });
 
-runs("reports unavailable when guarded metadata finds no regular file", async () => {
+runs("reports unavailable for a missing file", async () => {
   const directory = tempDirs.make("workspace-file-probe-missing-");
   expect(
     await observeWorkspacePath({

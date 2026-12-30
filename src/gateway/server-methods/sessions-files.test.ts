@@ -63,7 +63,6 @@ vi.mock("./open-path.js", async () => {
 });
 
 const sessionKey = "agent:main:main";
-const availableStatus = process.platform === "win32" ? "file" : "unknown";
 const retryClientController = new AbortController();
 const retryClient: GatewayClient = {
   connId: "session-files-retry-test",
@@ -185,14 +184,7 @@ describe("sessions.files RPC handlers", () => {
       sessionKey,
       files: paths.map((filePath, index) => ({
         path: filePath,
-        status: [
-          availableStatus,
-          "missing",
-          "missing",
-          availableStatus,
-          availableStatus,
-          "missing",
-        ][index],
+        status: ["file", "missing", "missing", "file", "file", "missing"][index],
       })),
     });
   });
@@ -316,7 +308,7 @@ describe("sessions.files RPC handlers", () => {
         const result = await files.ok("stat", { files: [{ path: name }] }, undefined, {
           client: retryClient,
         });
-        expect(result.files).toEqual([{ path: name, status: "unknown" }]);
+        expect(result.files).toEqual([{ path: name, status: "file" }]);
         expect(readMainDatabasePosixLocks(databasePath)).toEqual(held);
         expect(readSqliteShmPosixLocks(`${databasePath}-shm`)).toEqual(shmHeld);
       } finally {
@@ -516,9 +508,7 @@ describe("sessions.files RPC handlers", () => {
       rootDir: readRoot,
       workspaceKey: path.resolve(logicalRoot),
     });
-    if (process.platform !== "win32") {
-      expect(result.reason).toBe("probe_unknown");
-    }
+    expect(result.file?.missing).toBe(false);
   });
 
   it("bounds directory reads and keeps synchronous workspace I/O off the Gateway thread", async () => {
@@ -545,7 +535,7 @@ describe("sessions.files RPC handlers", () => {
       sessionKey,
       files: [
         { path: "absent.txt", status: "unknown" },
-        { path: "package.json", status: availableStatus },
+        { path: "package.json", status: "file" },
       ],
     });
     const directories = worker.mock.calls.filter(([command]) =>
@@ -609,7 +599,7 @@ describe("sessions.files RPC handlers", () => {
     ).toEqual({
       sessionKey,
       files: [
-        { path: "prior.txt", status: availableStatus },
+        { path: "prior.txt", status: "file" },
         { path: "name.txt", status: "unknown" },
       ],
     });
@@ -1080,6 +1070,19 @@ describe("sessions.files RPC handlers", () => {
       });
       expect(readWorkspace("ui/vite.config.ts")).toBe("export default {};\n");
       expect(fs.readFileSync(invalidPath, "utf8")).toBe("unaddressable file");
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "rejects an unreadable regular file like preview",
+    async () => {
+      const name = "real/denied.txt";
+      writeWorkspace(name, "denied");
+      fs.chmodSync(workspacePath(name), 0);
+      expect(await errorType("get", name)).toBe("session_file_not_found");
+      expect((await files.ok("stat", { files: [{ path: name }] })).files).toEqual([
+        { path: name, status: "missing" },
+      ]);
     },
   );
 

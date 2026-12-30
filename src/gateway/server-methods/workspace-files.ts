@@ -247,6 +247,7 @@ async function toSessionFileEntry(
           type: "probe-workspace-file",
           nativeMode: getFsSafeNativeConfig().mode,
           ...probe,
+          deadline: opts.probeDeadline,
         },
         {
           signal: controller.signal,
@@ -257,6 +258,10 @@ async function toSessionFileEntry(
         createError: () => WORKSPACE_FILE_PROBE_TIMED_OUT,
       });
       assertFsSafeFilesystemSuccess(reply);
+      if (reply.type === "probe-workspace-file" && reply.retryable) {
+        opts.onProbeInconclusive?.("probe_retry");
+        return undefined;
+      }
       if (reply.type === "probe-workspace-file" && reply.unknown) {
         unknown = true;
       } else if (reply.type === "probe-workspace-file") {
