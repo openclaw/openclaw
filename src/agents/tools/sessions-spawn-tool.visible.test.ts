@@ -5,6 +5,15 @@ import {
   admitChildSessionPublication,
   readChildSessionPublication,
 } from "../../channels/message-access/child-session-publication.js";
+import { setRuntimeConfigSnapshot } from "../../config/config.js";
+import {
+  loadSessionEntry,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
+import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import type { TrustedSessionCreation } from "../../gateway/session-creation-provenance.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   prepareDelegatedToolDenyFloor,
   resolveConversationCapabilityProfile,
@@ -19,6 +28,15 @@ import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 const { hoisted } = await import("./sessions-spawn-tool.mocks.test-support.js");
 let createSessionsSpawnTool: typeof import("./sessions-spawn-tool.js").createSessionsSpawnTool;
+
+function createVisibleGatewaySpawn(options: Parameters<typeof createSessionsSpawnTool>[0]) {
+  const tool = createSessionsSpawnTool(options);
+  const context = createContext();
+  return (callId: string, task: string) =>
+    withPluginRuntimeGatewayRequestScope({ context, isWebchatConnect: () => false }, () =>
+      tool.execute(callId, { task, visible: true }),
+    );
+}
 
 describe("sessions_spawn visible work receipts", () => {
   beforeAll(async () => {
@@ -265,6 +283,105 @@ describe("sessions_spawn visible work receipts", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("shares a visible child's first turn with its parent but not a later user turn", async () => {
+    await withOpenClawTestState({ prefix: "visible-limit-" }, async () => {
+      const config = {
+        agents: {
+          defaults: { model: "mock-provider/primary", subagents: { maxLaunchesPerTask: 1 } },
+          entries: { main: {} },
+        },
+      };
+      setRuntimeConfigSnapshot(config);
+      const parent = "agent:main:main";
+      const child = "agent:main:dashboard:fixture";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: parent },
+        { sessionId: "parent", updatedAt: 1 },
+      );
+      const registerRun = vi.fn();
+      hoisted.inProcessCreationMock.mockImplementation(
+        async (_method, _params, creation: TrustedSessionCreation) => {
+          await upsertSessionEntryCore(
+            { agentId: "main", sessionKey: child },
+            { sessionId: "child", updatedAt: 1 },
+          );
+          await creation.bindSubagentLaunch?.({
+            agentId: "main",
+            sessionKey: child,
+            sessionId: "child",
+            runId: "initial",
+          });
+          return { key: child, sessionId: "child", runStarted: true, runId: "initial" };
+        },
+      );
+      const launch = async (agentSessionKey: string, requesterTurnRunId: string) => {
+        const spawn = createVisibleGatewaySpawn({
+          agentSessionKey,
+          requesterTurnRunId,
+          config,
+          registerRun,
+          countActiveRuns: () => 0,
+        });
+        return (await spawn("same-call", "review")).details;
+      };
+      const callGateway = vi.fn().mockRejectedValue(new Error("unbound creator called"));
+      const unsupported = createVisibleGatewaySpawn({
+        agentSessionKey: parent,
+        requesterTurnRunId: "root",
+        config,
+        registerRun,
+        countActiveRuns: () => 0,
+        callGateway,
+      });
+      await expect(unsupported("same-call", "review")).rejects.toThrow(
+        "requires in-process Gateway dispatch",
+      );
+      expect(callGateway).not.toHaveBeenCalled();
+      expect(
+        loadSessionEntry({ agentId: "main", sessionKey: parent })?.$subagentTaskLaunches,
+      ).toBeUndefined();
+      hoisted.inProcessCreationMock.mockRejectedValueOnce(new Error("setup failed before launch"));
+      await expect(launch(parent, "root")).rejects.toThrow("setup failed before launch");
+      expect(await launch(parent, "root")).toMatchObject({ status: "accepted" });
+      expect(await launch(child, "initial")).toMatchObject({
+        status: "forbidden",
+        error: expect.stringContaining("maxLaunchesPerTask"),
+      });
+      expect(hoisted.inProcessCreationMock).toHaveBeenCalledTimes(2);
+      hoisted.inProcessCreationMock.mockResolvedValue({
+        key: "agent:main:dashboard:later",
+        sessionId: "later",
+        runStarted: true,
+        runId: "later-run",
+      });
+      expect(await launch(child, "user")).toMatchObject({ status: "accepted" });
+      hoisted.inProcessCreationMock.mockImplementationOnce(
+        async (_method, _params, creation: TrustedSessionCreation) => {
+          await creation.bindSubagentLaunch?.({
+            agentId: "main",
+            sessionKey: child,
+            sessionId: "child",
+            runId: "other-child",
+          });
+          creation.onSubagentDispatch?.();
+          throw new Error("Gateway acknowledgement lost");
+        },
+      );
+      const uncertain = createVisibleGatewaySpawn({
+        agentSessionKey: parent,
+        requesterTurnRunId: "other",
+        config,
+        registerRun,
+        countActiveRuns: () => 0,
+      });
+      await expect(uncertain("sent", "review")).rejects.toThrow("Gateway acknowledgement lost");
+      expect(await launch(parent, "other")).toMatchObject({
+        status: "forbidden",
+        error: expect.stringContaining("maxLaunchesPerTask"),
+      });
+    });
   });
 
   it("keeps visible child quotas separate for agents sharing a bare requester key", async () => {

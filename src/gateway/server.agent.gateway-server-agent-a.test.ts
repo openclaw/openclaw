@@ -174,6 +174,239 @@ describe("gateway server agent", () => {
     });
   });
 
+  test("admits a fresh direct launch after a missed continuation link, not a bare run ID", async () => {
+    const { reserveTaskLaunch } =
+      await import("../agents/subagents/spawn/subagent-launch-budget.js");
+    const { clearRuntimeConfigSnapshot, getRuntimeConfig } = await import("../config/io.js");
+    const key = "agent:main:dashboard:direct-user";
+    const target = sessionTarget("direct-parent", key);
+    testState.agentConfig = { subagents: { maxLaunchesPerTask: 1 } };
+    clearRuntimeConfigSnapshot();
+    await setTestSessionStore({
+      [key]: {
+        ...sessionEntry(target.sessionId),
+        $subagentLaunchHistoryPruned: "untracked-turn",
+        $subagentTaskLaunches: [{ taskId: "original", updatedAt: Date.now(), requests: ["spent"] }],
+      },
+    });
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    expect(getRuntimeConfig().agents?.defaults?.subagents?.maxLaunchesPerTask).toBe(1);
+    const reserve = async (turnId: string, requestId = "launch") =>
+      reserveTaskLaunch({
+        ...target,
+        turnId,
+        requestId,
+        limit: 1,
+        entry: (await loadSessionEntryAsync(key, { agentId: target.agentId })).entry,
+      });
+    const untracked = { error: expect.stringContaining("cannot safely track this continuation") };
+    expect(await reserve("not-admitted")).toEqual(untracked);
+    const wake = "announce:requester-settle:missed";
+    await acceptedAgent(wake, {
+      sessionKey: key,
+      deliver: false,
+      inputProvenance: {
+        kind: "inter_session",
+        sourceTool: "subagent_settle",
+        sourceSessionKey: "agent:main:subagent:finished",
+      },
+    });
+    expect(await reserve(wake)).toEqual(untracked);
+    const id = "independent-direct-user";
+    const call = await acceptedAgent(id, { sessionKey: key, deliver: false });
+    expect(call).toMatchObject({ runId: id, sessionKey: key, sessionId: target.sessionId });
+    const slot = await reserve(id);
+    expect(slot).toMatchObject({ origin: { taskId: id, sessionId: target.sessionId } });
+    if ("error" in slot) {
+      throw new Error(slot.error);
+    }
+    slot.dispatch();
+    expect(await agentRequest(id, { sessionKey: key, deliver: false })).toMatchObject({ ok: true });
+    expect(agentCommandMock.mock.calls.filter(([options]) => options.runId === id)).toHaveLength(1);
+    expect(await reserve(id)).toEqual({ error: expect.stringContaining("already reserved") });
+    expect(await reserve(id, "next")).toEqual({
+      error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+    });
+    expect(await reserve("original")).toEqual({
+      error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+    });
+    expect(await reserve("still-not-admitted")).toEqual(untracked);
+  });
+
+  test("allows the first launch on a resumed direct turn after ordinary history pruning", async () => {
+    const { prepareLaunchTurn, reserveTaskLaunch } =
+      await import("../agents/subagents/spawn/subagent-launch-budget.js");
+    const { clearRuntimeConfigSnapshot } = await import("../config/io.js");
+    const key = "agent:main:dashboard:direct-resume";
+    const target = sessionTarget("resumed-parent", key);
+    testState.agentConfig = { subagents: { maxLaunchesPerTask: 1 } };
+    clearRuntimeConfigSnapshot();
+    await setTestSessionStore({
+      [key]: {
+        ...sessionEntry(target.sessionId),
+        $subagentLaunchHistoryPruned: true,
+        $subagentTaskLaunches: [{ taskId: "earlier", updatedAt: Date.now(), requests: ["spent"] }],
+      },
+    });
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    const read = async () => (await loadSessionEntryAsync(key, { agentId: target.agentId })).entry;
+    const launch = async (turnId: string, requestId = "call") =>
+      reserveTaskLaunch({ ...target, turnId, requestId, entry: await read(), limit: 1 });
+    const runId = "direct-before-yield";
+    const paths = await import("../config/sessions/session-store-path.js");
+    using prepare = vi.spyOn(paths, "preparePhysicalSessionStorePath");
+    const admitted = await acceptedAgent(runId, { sessionKey: key, deliver: false });
+    expect(admitted).toMatchObject({ runId, sessionId: target.sessionId, sessionKey: key });
+    const before = (await read())?.$subagentTaskLaunches?.find((row) => row.taskId === runId);
+    expect(before?.requests).toEqual([]);
+    const lookups = () => prepare.mock.calls.filter(([scope]) => scope.sessionKey === key).length;
+    expect(lookups()).toBe(0);
+    await prepareLaunchTurn({ ...target, runId: "wake" }, runId);
+    expect(lookups()).toBe(1);
+    const first = await launch("wake");
+    expect(first).toMatchObject({ origin: { taskId: runId } });
+    if ("error" in first) {
+      throw new Error(first.error);
+    }
+    first.dispatch();
+    expect(await launch("wake")).toEqual({ error: expect.stringContaining("already reserved") });
+    await prepareLaunchTurn({ ...target, runId: "next-wake" }, "wake");
+    expect(await launch("next-wake")).toEqual({
+      error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+    });
+    await prepareLaunchTurn({ ...target, runId: "orphan-wake" }, "unknown");
+    expect(await launch("orphan-wake")).toEqual({
+      error: expect.stringContaining("could not verify"),
+    });
+    expect(
+      (await read())?.$subagentTaskLaunches?.map((row) => [row.taskId, row.requests.length]),
+    ).toEqual([
+      ["earlier", 1],
+      [runId, 1],
+    ]);
+  });
+
+  test("funds the first launch forwarded by a resumed direct turn with unpruned history", async () => {
+    const { prepareLaunchTurn, reserveTaskLaunch } =
+      await import("../agents/subagents/spawn/subagent-launch-budget.js");
+    const { createSessionsSendTool } = await import("../agents/tools/sessions-send-tool.js");
+    const { clearRuntimeConfigSnapshot, getRuntimeConfig } = await import("../config/io.js");
+    const key = "agent:main:dashboard:forward";
+    const parent = sessionTarget("parent", key);
+    const child = sessionTarget("idle-child", "agent:main:subagent:kept");
+    const source = { agentId: parent.agentId, sessionKey: key, sessionId: parent.sessionId };
+    testState.agentConfig = { subagents: { maxLaunchesPerTask: 1 } };
+    clearRuntimeConfigSnapshot();
+    await setTestSessionStore({
+      [key]: {
+        ...sessionEntry(parent.sessionId),
+        $subagentTaskLaunches: [{ taskId: "older", updatedAt: Date.now(), requests: ["spent"] }],
+      },
+      [child.sessionKey]: {
+        ...sessionEntry(child.sessionId),
+        parentSessionKey: key,
+        parentSessionId: parent.sessionId,
+        spawnedBy: key,
+        spawnDepth: 1,
+        $subagentLaunchTurns: ["older", "expired"].map((taskId) => ({
+          runId: taskId + "-child",
+          origin: { ...source, taskId },
+          updatedAt: Date.now(),
+        })),
+      },
+    });
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    const read = async (sessionKey: string) =>
+      (await loadSessionEntryAsync(sessionKey, { agentId: parent.agentId })).entry;
+    const direct = "fresh-direct";
+    await acceptedAgent(direct, { sessionKey: key, deliver: false });
+    const initial = await read(key);
+    expect(initial?.$subagentLaunchHistoryPruned).toBeUndefined();
+    const resume = "exec-resume";
+    await prepareLaunchTurn({ ...parent, runId: resume }, direct);
+    const callGateway = vi
+      .fn()
+      .mockResolvedValueOnce({ key: child.sessionKey, agentId: child.agentId })
+      .mockResolvedValueOnce({ status: "accepted", runId: "followup" });
+    const result = await createSessionsSendTool({
+      config: getRuntimeConfig(),
+      agentId: parent.agentId,
+      agentSessionKey: key,
+      agentSessionId: parent.sessionId,
+      requesterTurnRunId: resume,
+      expectedTargetSessionId: child.sessionId,
+      expectedTargetStorePath: child.storePath,
+      completionOwner: "caller",
+      idempotencyKey: "followup",
+      callGateway,
+    }).execute("forward", {
+      sessionKey: child.sessionKey,
+      message: "delegate",
+      mode: "followup",
+      timeoutSeconds: 0,
+    });
+    expect(result.details).toMatchObject({ status: "accepted", runId: "followup" });
+    expect(callGateway).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "agent",
+        params: expect.objectContaining({
+          sessionKey: child.sessionKey,
+          idempotencyKey: "followup",
+        }),
+      }),
+    );
+    const attempt = async (turnId: string, requestId = "leaf") =>
+      reserveTaskLaunch({
+        ...child,
+        turnId,
+        requestId,
+        limit: 1,
+        entry: await read(child.sessionKey),
+      });
+    const first = await attempt("followup");
+    expect(first).toMatchObject({ origin: { ...source, taskId: direct } });
+    if ("error" in first) {
+      throw new Error(first.error);
+    }
+    first.dispatch();
+    expect(initial?.$subagentTaskLaunches?.find((row) => row.taskId === direct)?.requests).toEqual(
+      [],
+    );
+    expect(await attempt("followup")).toEqual({
+      error: expect.stringContaining("already reserved"),
+    });
+    const capped = { error: expect.stringContaining("maxLaunchesPerTask (1/1)") };
+    expect(await attempt("followup", "extra")).toEqual(capped);
+    expect(await attempt("older-child")).toEqual(capped);
+    expect(await attempt("expired-child")).toEqual({
+      error: expect.stringContaining("could not verify"),
+    });
+    expect(
+      (await read(key))?.$subagentTaskLaunches?.map((row) => [row.taskId, row.requests.length]),
+    ).toEqual([
+      ["older", 1],
+      [direct, 1],
+    ]);
+    expect((await read(child.sessionKey))?.$subagentTaskLaunches).toBeUndefined();
+  });
+
+  test("leaves a fresh direct launch budget untouched when the limit is unset", async () => {
+    const key = "agent:main:dashboard:limit-unset";
+    const spent = [{ taskId: "original", updatedAt: Date.now(), requests: ["spent"] }];
+    await setTestSessionStore({
+      [key]: {
+        ...sessionEntry("no-limit"),
+        $subagentLaunchHistoryPruned: "untracked-turn",
+        $subagentTaskLaunches: spent,
+      },
+    });
+    const { getRuntimeConfig } = await import("../config/io.js");
+    expect(getRuntimeConfig().agents?.defaults?.subagents?.maxLaunchesPerTask).toBeUndefined();
+    await acceptedAgent("no-limit-direct", { sessionKey: key, deliver: false });
+    const after = await loadSessionEntryAsync(key, { agentId: "main" });
+    expect(after.entry?.$subagentTaskLaunches).toEqual(spent);
+  });
+
   test.each([
     { name: "hidden helper", key: "subagent", fields: { deliver: false }, alert: "none" },
     {

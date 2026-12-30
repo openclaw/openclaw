@@ -263,6 +263,21 @@ describe("trusted in-process Gateway session creation", () => {
     expect(mocks.callGatewayTool).not.toHaveBeenCalled();
   });
 
+  it("refuses RPC-only visible creation before sending without a trusted task binding", async () => {
+    mocks.hasContext = false;
+    const bindSubagentLaunch = vi.fn();
+    await expect(
+      createSession(
+        { agentId: "main", parentSessionKey: "agent:main:main", spawnDepth: 1 },
+        { ...creation, bindSubagentLaunch },
+      ),
+    ).rejects.toThrow(
+      "requires in-process Gateway dispatch. Omit visible or start the task from a Gateway session.",
+    );
+    expect(mocks.callGatewayTool).not.toHaveBeenCalled();
+    expect(bindSubagentLaunch).not.toHaveBeenCalled();
+  });
+
   it("carries visible-spawn policy and its timeout through signed fallback dispatch", async () => {
     mocks.hasContext = false;
     const params = {

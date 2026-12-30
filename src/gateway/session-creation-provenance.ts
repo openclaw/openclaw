@@ -11,6 +11,14 @@ import type { AgentRuntimeSessionSpawnContext } from "./agent-runtime-session-sp
 import type { OpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
 
 export type TrustedSessionCreation = Partial<AgentRuntimeSessionSpawnContext> & {
+  onSubagentDispatch?: () => () => void;
+  bindSubagentLaunch?: (turn: {
+    agentId: string;
+    storePath?: string;
+    sessionKey: string;
+    sessionId: string;
+    runId: string;
+  }) => Promise<void>;
   skillLibrarySelections?: import("../../packages/gateway-protocol/src/schema/skill-library.js").SkillLibrarySelection[];
   via: SessionCreatedVia;
   surface?: SessionRow["createdSurface"];

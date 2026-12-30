@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
+import type { LaunchBinding } from "../subagents/spawn/subagent-launch-budget.js";
 import type { PreparedSessionPermissionPolicy } from "../tool-fs-policy.types.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 
@@ -29,7 +30,7 @@ export type SessionsSendToolOptions = {
   senderIsOwner?: boolean;
   scheduledToolTargets?: import("../../cron/execution-context-registry.js").ScheduledToolTargets;
   expectTargetTask?: boolean;
-  retainedReplay?: true;
+  retainedReplay?: { selfLaunch?: LaunchBinding };
   workerPlacement?: boolean;
   agentId?: string;
   agentSessionKey?: string;

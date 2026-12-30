@@ -216,8 +216,17 @@ it("ignores an unregistered emitter instead of rewriting terminal tasks sharing 
     spawnMode: "session",
     expectsCompletionMessage: true,
   });
+  const origin = {
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    sessionId: "unregistered-completion-requester",
+    taskId: "original-task",
+  };
   const freeze = (runId: string, answer: string, endedAt: number) =>
     updateRun(runId, (draft) => {
+      if (runId === previousRunId) {
+        draft.launchOrigin = origin;
+      }
       draft.execution = {
         ...draft.execution,
         status: "terminal",
@@ -238,6 +247,8 @@ it("ignores an unregistered emitter instead of rewriting terminal tasks sharing 
   await freeze(nextRunId, "The successor answer.", 2);
   await fixture.settle();
   const before = loadSubagentRegistryFromSqlite();
+  expect(before.get(previousRunId)?.launchOrigin).toEqual(origin);
+  expect(before.get(nextRunId)?.launchOrigin).toBeUndefined();
   const previousCompletion = structuredClone(before.get(previousRunId)?.completion);
   const nextCompletion = structuredClone(before.get(nextRunId)?.completion);
   expect(previousCompletion?.resultText).toBe("The predecessor answer.");

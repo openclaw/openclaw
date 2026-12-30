@@ -182,11 +182,26 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   ) {
     return false;
   }
+  const trackLaunchTasks = cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined;
+  const sameLaunchTask = (row: SubagentRunRecord) => {
+    if (!trackLaunchTasks) {
+      return true;
+    }
+    if (row.launchOrigin || currentSettledEntry.launchOrigin) {
+      return isDeepStrictEqual(row.launchOrigin, currentSettledEntry.launchOrigin);
+    }
+    return (
+      isDeepStrictEqual(row.restrictedLaunchOrigin, currentSettledEntry.restrictedLaunchOrigin) &&
+      (row.restrictedLaunchOrigin !== null ||
+        row.requesterTurnRunId === currentSettledEntry.requesterTurnRunId)
+    );
+  };
   const frozenBatchRunIds = currentState.batchRunIds;
   const frozen = Boolean(frozenBatchRunIds?.length);
   const currentRearmGeneration = currentState.rearmGeneration;
   const hasCurrentWake = (entry: SubagentRunRecord | undefined): entry is SubagentRunRecord =>
     entry?.requesterSettleWake !== undefined &&
+    sameLaunchTask(entry) &&
     entry.requesterSettleWake.rearmGeneration === currentRearmGeneration &&
     isDeepStrictEqual(entry.requesterSettleWake.batchRunIds, frozenBatchRunIds);
   let settledBatch: readonly SubagentRunRecord[];
@@ -255,7 +270,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   const batchSessionKeys = [...new Set(settledBatch.map((run) => run.childSessionKey))].toSorted();
   const currentCompletionRows = (rows: readonly SubagentRunRecord[]) =>
     selectCurrentRequesterCompletionRows({
-      rows,
+      rows: rows.filter(sameLaunchTask),
       requesterSessionKey,
       requesterAgentId,
       frozenBatch: frozen,
@@ -669,6 +684,10 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       const dispatch = () => {
         const deliver = (requesterCwd?: string) =>
           deliverSubagentAnnouncement({
+            launchOrigin: trackLaunchTasks ? currentSettledEntry.launchOrigin : undefined,
+            restrictedLaunchOrigin: trackLaunchTasks
+              ? currentSettledEntry.restrictedLaunchOrigin
+              : undefined,
             requesterSessionKey,
             requesterAgentId,
             ...(requesterCwd ? { requesterCwd } : {}),

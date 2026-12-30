@@ -26,6 +26,7 @@ import { resolveSandboxToolPolicyForAgent } from "../sandbox/tool-policy.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
 import { getSubagentRunRuntimeKey } from "../subagents/registry/subagent-run-generation.js";
+import type { LaunchBinding } from "../subagents/spawn/subagent-launch-budget.js";
 import { prepareSessionCapabilityRead } from "../subagents/spawn/subagent-session-store.js";
 import { jsonResult } from "./common.js";
 import {
@@ -41,6 +42,7 @@ type ReplayResult = ReturnType<typeof jsonResult<unknown>>;
 type Send = {
   runId: string;
   mode: "resume" | "followup";
+  selfLaunch?: LaunchBinding;
   args: Record<string, unknown>;
   sessionKey: string;
   targetAgentId: string;
@@ -365,7 +367,7 @@ export function createSelfHeldSendRetainer(
                   idempotencyKey: item.send.runId,
                   expectedTargetStorePath: item.send.storePath,
                   expectTargetTask: item.send.hadTask,
-                  retainedReplay: true,
+                  retainedReplay: { selfLaunch: item.send.selfLaunch },
                 },
                 {
                   ...item.send.args,
@@ -438,7 +440,7 @@ export function createSelfHeldSendRetainer(
         undefined,
         input.targetAgentId,
       );
-      return (proof: Refusal, mode: Send["mode"]) => {
+      return (proof: Refusal, mode: Send["mode"], selfLaunch?: LaunchBinding) => {
         return retain(
           proof,
           {
@@ -448,6 +450,7 @@ export function createSelfHeldSendRetainer(
             requesterParentOwned: input.requesterParentOwned,
             args: mode === "resume" ? { ...input.args, timeoutSeconds: 0 } : input.args,
             mode,
+            selfLaunch,
             hadTask: Boolean(original),
             targetRunOwner: original ? getSubagentRunRuntimeKey(original) : undefined,
             storePath: input.readTarget().storePath,

@@ -31,10 +31,11 @@ export async function startVisibleCloudSession(params: {
   runTimeoutSeconds: number;
   callGateway: InProcessGatewayCaller;
   launchAgent: (
-    request: Record<string, unknown>,
+    request: Record<string, unknown> & { idempotencyKey: string },
     assertAdmissionCurrent: () => void,
   ) => Promise<unknown>;
   terminateRun: (runId: string) => Promise<void>;
+  wasDispatched?: () => boolean;
   assertActive: () => void;
   signal?: AbortSignal;
 }) {
@@ -110,7 +111,8 @@ export async function startVisibleCloudSession(params: {
       },
     });
   } catch (error) {
-    if (placement) {
+    const mayHaveStarted = placement && (acceptedRunId || params.wasDispatched?.() !== false);
+    if (mayHaveStarted) {
       await params.terminateRun(acceptedRunId ?? taskRunId);
     }
     return {
@@ -118,7 +120,7 @@ export async function startVisibleCloudSession(params: {
       ...(acceptedRunId ? { runId: acceptedRunId } : {}),
       runError: error instanceof Error ? error.message : String(error),
       ...(placement ? { placement } : {}),
-      initialTaskStatus: placement ? ("unknown" as const) : ("not-sent" as const),
+      initialTaskStatus: mayHaveStarted ? ("unknown" as const) : ("not-sent" as const),
     };
   }
 }

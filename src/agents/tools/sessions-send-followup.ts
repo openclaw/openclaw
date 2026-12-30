@@ -1,4 +1,10 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import {
+  withSessionSendLaunchRestriction,
+  type SessionSendLaunchRestriction,
+} from "../../gateway/session-send-delivery.js";
+import { readRpcSourceLaunchRestriction } from "../../sessions/session-controller.rpc-sources.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import {
   mergeAcceptedSessionSpawnsForRun,
@@ -8,6 +14,8 @@ import { withFollowupRequest } from "../subagents/completion/session-followup-co
 import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
+import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
+import type { LaunchBinding } from "../subagents/spawn/subagent-launch-budget.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   getInProcessGatewayToolContext,
@@ -29,8 +37,12 @@ export async function startSessionsSendFollowup(
     Parameters<typeof startSessionsSendReplyFlow>[0],
     "runId" | "skip" | "completion" | "reply"
   >,
+  restriction?: SessionSendLaunchRestriction,
 ) {
-  const dispatch = () => startSessionsSendAgentRun(params);
+  const submit = () => startSessionsSendAgentRun(params);
+  const dispatch = restriction
+    ? () => withSessionSendLaunchRestriction(restriction, submit)
+    : submit;
   const start = request ? await withFollowupRequest(request, dispatch) : await dispatch();
   const completion = request?.completion;
   if (!start.ok) {
@@ -97,10 +109,15 @@ export async function dispatchSessionsSendFollowup(
     ownChild: boolean;
     persistentChildAccess?: boolean;
     nativeChild: boolean;
+    nativePeer?: boolean;
+    retainedSelfLaunch?: LaunchBinding;
     requesterSessionKey: string;
     requesterAgentId: string;
     requesterTurnRunId?: string;
-    targetSession?: AgentStepSession & { label?: string };
+    requesterSession?: { sessionId: string; storePath: string };
+    targetStorePath?: string;
+    targetSession?: AgentStepSession &
+      Pick<InternalSessionEntry, "label" | "$subagentLaunchTurns" | "$subagentTaskLaunches">;
     withRequesterAuthority?: <T>(run: () => T) => T;
   },
 ) {
@@ -119,7 +136,92 @@ export async function dispatchSessionsSendFollowup(
     throw new Error("Child followup completion requires its original requester session.");
   }
   const active = await trySessionsSendActiveRunDelivery(params, options.ownChild);
-  const registryTurn = options.ownChild && !("ok" in active) ? requesterTurn : undefined;
+  const startsChildTurn = options.ownChild && !("ok" in active);
+  const registryTurn = startsChildTurn ? requesterTurn : undefined;
+  const { agentId, canonicalKey: sessionKey } = params.sessionStoreTarget;
+  const sameSession =
+    options.requesterAgentId === agentId && options.requesterSessionKey === sessionKey;
+  const nativeSelf = options.nativePeer && sameSession;
+  const requiresTaskBinding = (options.ownChild && options.nativeChild) || nativeSelf;
+  const peer =
+    options.nativePeer &&
+    !sameSession &&
+    options.requesterSession &&
+    options.requesterTurnRunId &&
+    (options.targetSession?.$subagentLaunchTurns?.length ||
+      options.targetSession?.$subagentTaskLaunches?.length)
+      ? options.targetSession
+      : undefined;
+  let launch: Pick<SubagentRunRecord, "launchOrigin" | "restrictedLaunchOrigin"> | undefined;
+  let selfLaunch = nativeSelf ? options.retainedSelfLaunch : undefined;
+  let restriction: SessionSendLaunchRestriction | undefined;
+  if (
+    !("ok" in active) &&
+    !params.targetSessionEntry?.swarmCollector &&
+    params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined &&
+    (requiresTaskBinding || peer)
+  ) {
+    const sender =
+      options.requesterSession ?? (sameRequester ? replyContext.requesterSession : undefined);
+    const missingTask = sameSession
+      ? "Self-send requires its original task session."
+      : "Child followup requires its original task session.";
+    if (!sender || !options.targetSession || (!options.requesterTurnRunId && !selfLaunch)) {
+      throw new Error(missingTask);
+    }
+    const { bindContinuationTurn, prepareLaunchContinuation } =
+      await import("../subagents/spawn/subagent-launch-budget.js");
+    params.assertSendCurrent?.();
+    const prepared = options.requesterTurnRunId
+      ? await prepareLaunchContinuation({
+          agentId: options.requesterAgentId,
+          sessionKey: options.requesterSessionKey,
+          sessionId: sender.sessionId,
+          storePath: options.requesterSession?.storePath,
+          runId: options.requesterTurnRunId,
+          liveRestriction: () =>
+            readRpcSourceLaunchRestriction(
+              options.requesterTurnRunId,
+              {
+                agentId: options.requesterAgentId,
+                sessionKey: options.requesterSessionKey,
+                sessionId: sender.sessionId,
+              },
+              instance,
+              caller?.gatewayContextResolver,
+            ),
+          sharedWith: peer ? { agentId, sessionKey, entry: peer } : undefined,
+        })
+      : selfLaunch;
+    if (prepared === undefined && requiresTaskBinding) {
+      throw new Error(missingTask);
+    }
+    if (prepared !== undefined) {
+      params.assertSendCurrent?.();
+      const target = { agentId, sessionKey, sessionId: options.targetSession.sessionId };
+      const bound = await bindContinuationTurn(prepared.origin, {
+        assertCommitAllowed: params.assertSendCurrent,
+        restrictedOrigin: prepared.restrictedOrigin,
+        isReplay: () =>
+          getInProcessGatewayToolContext(caller?.gatewayContextResolver)?.dedupe.has(
+            `agent:${params.runId}`,
+          ) === true,
+        ...target,
+        storePath: options.targetStorePath ?? params.sessionStoreTarget.storePath,
+        runId: params.runId,
+      });
+      const related = prepared.origin ?? prepared.restrictedOrigin;
+      if (nativeSelf) {
+        selfLaunch = bound ? prepared : { origin: null, restrictedOrigin: related };
+      }
+      if (!bound) {
+        restriction = { runId: params.runId, target, origin: related ?? null };
+      }
+      launch = prepared.origin
+        ? { launchOrigin: prepared.origin, restrictedLaunchOrigin: restriction?.origin }
+        : { restrictedLaunchOrigin: prepared.restrictedOrigin ?? null };
+    }
+  }
   const completionTurn = isCronRequester ? undefined : registryTurn;
   const ownSessionCompletion =
     replyContext.replyMode === "self" &&
@@ -159,6 +261,7 @@ export async function dispatchSessionsSendFollowup(
               : {}),
           },
           replyContext,
+          restriction,
         );
   try {
     if (start.ok && registryTurn) {
@@ -203,6 +306,7 @@ export async function dispatchSessionsSendFollowup(
               requesterDisplayKey: options.requesterSessionKey,
               requesterAgentId: options.requesterAgentId,
               requesterTurnRunId: registryTurn,
+              ...launch,
               requesterOrigin: replyContext.requesterOrigin,
               task: options.message,
               label: options.targetSession?.label,
@@ -292,5 +396,6 @@ export async function dispatchSessionsSendFollowup(
     start,
     completion,
     registryCompletion: Boolean(start.ok && completionTurn),
+    selfLaunch: !start.ok && start.selfHeld ? selfLaunch : undefined,
   };
 }

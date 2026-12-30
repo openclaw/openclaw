@@ -11,6 +11,18 @@ type AgentAdmissionRefusal = Readonly<{
   stage: AgentAdmissionStage;
 }>;
 const refusals = new WeakMap<object, AgentAdmissionRefusal>();
+const unacceptedLaunches = new WeakSet<object>();
+
+export function retainSubagentLaunchRefusal(source: ErrorShape, target: Error) {
+  if (unacceptedLaunches.has(source)) {
+    unacceptedLaunches.add(target);
+  }
+}
+
+export function isSubagentLaunchRefusal(error: unknown): error is Error {
+  return error instanceof Error && unacceptedLaunches.has(error);
+}
+
 type AgentPreacceptRefusalPorts = {
   releaseUnacceptedReservation: () => boolean;
   io: { emitAcceptance: (acceptance: readonly [false, undefined, ErrorShape]) => void };
@@ -51,6 +63,7 @@ export function readAgentSelfHeldRefusal(error: unknown) {
 export function createAgentPreacceptRefusal(
   params: AgentPreacceptRefusalPorts,
   cleanup: (released?: boolean, failure?: string) => Promise<void>,
+  options?: { trackSubagentLaunch: boolean },
 ): AgentPreacceptRefusal {
   const initialStage: AgentAdmissionStage = "runtime-preparation";
   const reject: AgentPreacceptRefusal = Object.assign(
@@ -58,8 +71,11 @@ export function createAgentPreacceptRefusal(
       let released = false;
       try {
         await cleanup(false, error.message);
-        if (readPreparedRuntimeSelfHold(error)) {
+        if (options?.trackSubagentLaunch || readPreparedRuntimeSelfHold(error)) {
           released = params.releaseUnacceptedReservation();
+          if (released && options?.trackSubagentLaunch) {
+            unacceptedLaunches.add(error);
+          }
         }
       } finally {
         recordAgentAdmissionRefusal(error, reject.stage, released);

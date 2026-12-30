@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { SubagentLaunchOrigin } from "../config/sessions/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 type SessionSendDeliveryEndpoint = {
@@ -17,13 +18,35 @@ type SessionSendDelivery = {
   message: string;
 };
 
-type Admission = { delivery: SessionSendDelivery };
+type Admission = { delivery: SessionSendDelivery; restrictedOrigin?: SubagentLaunchOrigin | null };
+export type SessionSendLaunchRestriction = Pick<SessionSendDelivery, "runId" | "target"> & {
+  origin: SubagentLaunchOrigin | null;
+};
 const admission = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionSendDeliveryAdmission"),
-  () => new AsyncLocalStorage<Admission | undefined>(),
+  () => new AsyncLocalStorage<Admission | SessionSendLaunchRestriction | undefined>(),
 );
 
-export function withSessionSendDelivery<T>(value: Admission, run: () => T): T {
+export function withSessionSendLaunchRestriction<T>(
+  value: SessionSendLaunchRestriction,
+  run: () => T,
+): T {
+  return admission.run(value, run);
+}
+
+export function withSessionSendDelivery<T>(value: Pick<Admission, "delivery">, run: () => T): T {
+  const pending = admission.getStore();
+  const { runId, target } = value.delivery;
+  if (
+    pending &&
+    "origin" in pending &&
+    pending.runId === runId &&
+    pending.target.sessionKey === target.sessionKey &&
+    pending.target.sessionId === target.sessionId &&
+    pending.target.agentId === target.agentId
+  ) {
+    return admission.run({ ...value, restrictedOrigin: pending.origin }, run);
+  }
   return admission.run(value, run);
 }
 
@@ -43,7 +66,9 @@ export function readSessionSendDeliveryAdmission(params: {
   agentId: string;
 }): Admission | undefined {
   const value = admission.getStore();
-  return value?.delivery.runId === params.runId &&
+  return value &&
+    "delivery" in value &&
+    value.delivery.runId === params.runId &&
     value.delivery.target.sessionKey === params.sessionKey &&
     value.delivery.target.sessionId === params.sessionId &&
     value.delivery.target.agentId === params.agentId

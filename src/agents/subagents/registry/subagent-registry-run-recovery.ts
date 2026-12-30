@@ -571,6 +571,10 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             watchdogStopped: undefined,
             lateExecCompletion: undefined,
             taskRunId: preserveCompletedRun ? nextRunId : (source.taskRunId ?? source.runId),
+            launchOrigin: preserveCompletedRun ? undefined : source.launchOrigin,
+            restrictedLaunchOrigin: preserveCompletedRun
+              ? undefined
+              : source.restrictedLaunchOrigin,
             requesterOperatorSource: preserveCompletedRun
               ? newTaskSource
               : source.requesterOperatorSource,

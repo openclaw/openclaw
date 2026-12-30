@@ -18,6 +18,18 @@ function expectSchemaFailurePath(result: SchemaParseResult, prefix: string): voi
 const validateAgents = (agents: OpenClawConfig["agents"]) => validateConfigObject({ agents });
 
 describe("agent defaults schema", () => {
+  it("leaves the task launch limit unset and accepts only positive integers", () => {
+    expect(AgentDefaultsSchema.parse({ subagents: {} })?.subagents).toEqual({});
+    const subagents = { maxLaunchesPerTask: 2 };
+    expect(AgentDefaultsSchema.parse({ subagents })?.subagents).toEqual(subagents);
+    for (const maxLaunchesPerTask of [0, -1, 1.5, "2", null]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ subagents: { maxLaunchesPerTask } }),
+        "subagents.maxLaunchesPerTask",
+      );
+    }
+  });
+
   it("accepts up to 100 ordinary children per parent", () => {
     const subagents = { maxChildrenPerAgent: 100 };
     expect(AgentDefaultsSchema.parse({ subagents })?.subagents).toEqual(subagents);

@@ -78,6 +78,8 @@ const parentKey = "agent:main:parent";
 const childKey = "agent:main:dashboard:accepted-child";
 
 async function createHostedChildFixture({
+  bindSubagentLaunch,
+  onSubagentDispatch,
   system = false,
   toolInvocation = false,
   existingChild = false,
@@ -87,6 +89,8 @@ async function createHostedChildFixture({
   mergedParentCreator = false,
   channelParent = false,
 }: {
+  onSubagentDispatch?: () => () => void;
+  bindSubagentLaunch?: import("../session-creation-provenance.js").TrustedSessionCreation["bindSubagentLaunch"];
   system?: boolean;
   toolInvocation?: boolean;
   existingChild?: boolean;
@@ -268,6 +272,7 @@ async function createHostedChildFixture({
       sessionId: string;
       runId: string;
       runStarted: boolean;
+      runError?: { message?: string };
       publicRead: boolean;
       entry: SessionEntry;
     }>(
@@ -282,6 +287,8 @@ async function createHostedChildFixture({
       },
       {
         via: "spawn",
+        bindSubagentLaunch,
+        onSubagentDispatch,
         actor: { type: "agent", id: "main" },
         requesterSessionKey,
         ...(requesterSessionKey === parentKey
@@ -498,6 +505,65 @@ describe("hosted creation transfers accepted child input", () => {
       );
     },
   );
+
+  it("binds visible child launches to their task before the first turn", async () => {
+    const { bindLaunchTurn } =
+      await import("../../agents/subagents/spawn/subagent-launch-budget.js");
+    const origin = {
+      agentId: "main",
+      sessionKey: parentKey,
+      sessionId: "parent-session",
+      taskId: "parent-run",
+    };
+    await using fixture = await createHostedChildFixture({
+      bindSubagentLaunch: (turn) => bindLaunchTurn(origin, turn),
+    });
+    const accepted = await fixture.send();
+    expect(accepted.runStarted, accepted.runError?.message).toBe(true);
+    expect(loadSessionEntry(fixture.scope())).toMatchObject({
+      $subagentLaunchTurns: [{ origin, runId: accepted.runId }],
+    });
+    expect(accepted.entry).not.toHaveProperty("$subagentLaunchTurns");
+    expect(fixture.provider).not.toHaveBeenCalled();
+    await fixture.finish();
+    expect(fixture.provider).toHaveBeenCalledOnce();
+  });
+
+  it("refunds a bound hosted child rejected before initial admission exactly once", async () => {
+    const { reserveTaskLaunch } =
+      await import("../../agents/subagents/spawn/subagent-launch-budget.js");
+    await using fixture = await createHostedChildFixture({
+      toolInvocation: true,
+      bindSubagentLaunch: (turn) => launch.bindTurn(turn),
+      onSubagentDispatch: () => launch.dispatch(),
+    });
+    const request = {
+      ...fixture.parentScope,
+      limit: 1,
+      turnId: "parent-run",
+      requestId: "one",
+      entry: loadSessionEntry(fixture.parentScope),
+    };
+    const held = await reserveTaskLaunch(request);
+    if ("error" in held) {
+      throw new Error(held.error);
+    }
+    const launch = held;
+    fixture.beforeInputCommit.mockImplementation(fixture.closeInvocation);
+    await expect(fixture.send()).resolves.toMatchObject({
+      runStarted: false,
+      runError: { code: "UNAVAILABLE" },
+    });
+    expect(fixture.provider).not.toHaveBeenCalled();
+    expect(await listSessionPendingInputs(fixture.scope())).toEqual({ items: [], total: 0 });
+    await held.releaseUnsent();
+    const replacement = await reserveTaskLaunch(request);
+    expect(replacement).toHaveProperty("origin");
+    await held.releaseUnsent();
+    expect(await reserveTaskLaunch({ ...request, requestId: "extra" })).toMatchObject({
+      error: expect.stringContaining("maxLaunchesPerTask"),
+    });
+  });
 
   it("does not publish a private source's child", async () => {
     await using fixture = await createHostedChildFixture({ system: true });

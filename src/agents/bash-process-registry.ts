@@ -8,6 +8,7 @@ import type {
   SessionEventReceipt,
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-contract.js";
+import type { SubagentLaunchOrigin } from "../config/sessions/types.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import {
@@ -190,7 +191,13 @@ export function createProcessSession(
 
 const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
-const yieldWaiters = new Map<string, Map<ProcessSession, string | undefined>>();
+type YieldWaitTarget = Pick<
+  SessionEventTarget,
+  "agentId" | "sessionKey" | "sessionId" | "storePath"
+> & {
+  restrictedOrigin?: SubagentLaunchOrigin;
+};
+const yieldWaiters = new Map<string, Map<ProcessSession, YieldWaitTarget | undefined>>();
 const pendingYieldWakes = new WeakSet<ProcessSession>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
 let processSessionStartOrders = new WeakMap<object, number>();
@@ -404,7 +411,7 @@ export function waitForExecYieldWake(runId: string, sessionKey: string, signal: 
   if (
     signal.aborted ||
     !sessions ||
-    !Array.from(sessions.values()).every((target) => target === sessionKey)
+    !Array.from(sessions.values()).every((target) => target?.sessionKey === sessionKey)
   ) {
     return undefined;
   }
@@ -454,11 +461,26 @@ function detachYieldWaiter(session: ProcessSession) {
   delete session.yieldWaiterRunId;
 }
 
-export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
+export function markProcessAwaitedByYield(
+  session: ProcessSession,
+  runId?: string,
+  launch?: Pick<YieldWaitTarget, "storePath" | "restrictedOrigin">,
+) {
   detachYieldWaiter(session);
   if (runId) {
-    const waiters = yieldWaiters.get(runId) ?? new Map<ProcessSession, string | undefined>();
-    waiters.set(session, session.notifySessionTarget?.sessionKey);
+    const waiters =
+      yieldWaiters.get(runId) ?? new Map<ProcessSession, YieldWaitTarget | undefined>();
+    const target = session.notifySessionTarget;
+    waiters.set(
+      session,
+      target && {
+        agentId: target.agentId,
+        sessionKey: target.sessionKey,
+        sessionId: target.sessionId,
+        storePath: launch?.storePath,
+        restrictedOrigin: launch?.restrictedOrigin,
+      },
+    );
     yieldWaiters.set(runId, waiters);
     session.yieldWaiterRunId = runId;
   }
@@ -481,6 +503,45 @@ export function listOwnedYieldWaits(runId: string): ProcessSession[] {
       session.resumeOwnerRunId !== undefined &&
       yieldWaiters.get(session.resumeOwnerRunId)?.has(session),
   );
+}
+
+type YieldWaitOwner = ExecChat & { sessionId: string; storePath?: string };
+
+function ownsYieldWait(session: ProcessSession, runId: string) {
+  return !session.independentService && session.resumeOwnerRunId === runId;
+}
+
+export function forEachOwnedExecYieldOrigin(visit: (origin: SubagentLaunchOrigin) => void) {
+  for (const [runId, waiters] of yieldWaiters) {
+    for (const [session, target] of waiters) {
+      if (target?.restrictedOrigin && ownsYieldWait(session, runId)) {
+        visit(target.restrictedOrigin);
+      }
+    }
+  }
+}
+
+export function getOwnedExecYieldWait(runId: string, owner: YieldWaitOwner) {
+  const waiters = yieldWaiters.get(runId);
+  if (!waiters) {
+    return undefined;
+  }
+  for (const [session, target] of waiters) {
+    if (
+      ownsYieldWait(session, runId) &&
+      target?.agentId === owner.agentId &&
+      target.sessionKey === owner.sessionKey &&
+      target.sessionId === owner.sessionId &&
+      target.storePath === owner.storePath
+    ) {
+      return target;
+    }
+  }
+  return undefined;
+}
+
+export function hasOwnedExecYieldWait(runId: string, owner: YieldWaitOwner): boolean {
+  return getOwnedExecYieldWait(runId, owner) !== undefined;
 }
 
 export function onYieldWaitReleased(

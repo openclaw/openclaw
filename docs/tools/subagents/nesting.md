@@ -71,6 +71,37 @@ Each nested orchestrator has its own limits.
 To run 100 ordinary children at once, set both `maxChildrenPerAgent` and
 `maxConcurrent` to `100` under `agents.defaults.subagents`.
 
+### Per-task launch limit
+
+Set `agents.defaults.subagents.maxLaunchesPerTask` to a positive integer to limit
+ordinary native launches across one task. Leave it unset for no cumulative
+limit. For example, with a limit of `3`, if the parent starts two children,
+only one of them or the parent can start another. At the limit, finish with
+the existing children or start a new task. Runs already started can finish.
+
+A new user turn in the same chat starts a fresh count, even for the same
+prompt. Waiting, resuming, and handling a child completion continue the
+original task. Retrying the same tool request in the same turn counts once.
+If a launch definitely didn't start, its slot is returned. If dispatch is
+uncertain, check the child: the slot stays spent. Completion, failure after
+launch, cancellation, and cleanup do not return slots.
+
+Recovered children and completion turns use their saved task. Each chat
+keeps its 32 most recent budgets and continuation links, plus active or
+recently replayable records. If the original budget is missing or the chat
+cannot safely track another task, new launches are refused. This is not a
+permanent history of earlier requests.
+
+The limit includes visible native children. When the limit is enabled, a
+caller using only the Gateway RPC fallback cannot start a visible child:
+that route cannot bind the child's first turn to the task. Start a non-visible
+child instead, or use a session on the Gateway. With the limit unset, the
+RPC fallback is unchanged.
+
+The limit excludes [Swarm collectors](/tools/swarm) and
+[ACP sessions](/tools/acp-agents). It does not limit runtime, model requests,
+tokens, or spending.
+
 ### Reset a conversation
 
 A full reset (`/reset` or `sessions.reset`) cancels the session's unfinished

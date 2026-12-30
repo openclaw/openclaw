@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { SessionEntry, SubagentLaunchOrigin } from "../config/sessions/types.js";
+import type { RpcSourceIdentity } from "../sessions/session-controller.rpc-sources.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 export type FreshChildSession = Readonly<{
@@ -14,6 +15,7 @@ export type PreparedSessionRun = Readonly<{
   lifecycleRevision: string | null;
   runId: string;
   freshChild?: FreshChildSession;
+  launchRestriction?: { agentId: string; storePath: string; origin: SubagentLaunchOrigin };
 }>;
 
 const runs = resolveGlobalSingleton<WeakMap<object, PreparedSessionRun>>(
@@ -51,6 +53,23 @@ export function takeInProcessFreshChildSession(params: object): FreshChildSessio
 
 export function isInProcessSessionRun(method: string, params: unknown): boolean {
   return getInProcessSessionRun(method, params) !== undefined;
+}
+
+export function readInProcessLaunchRestriction(
+  request: object,
+  runId: string,
+  target: RpcSourceIdentity,
+) {
+  const launch = getInProcessSessionRun("agent", request);
+  const restriction = launch?.launchRestriction;
+  return restriction &&
+    launch.runId === runId &&
+    launch.sessionKey === target.sessionKey &&
+    launch.sessionId === target.sessionId &&
+    restriction.agentId === target.agentId &&
+    restriction.storePath === target.storePath
+    ? restriction.origin
+    : undefined;
 }
 
 function getInProcessSessionRun(method: string, params: unknown): PreparedSessionRun | undefined {

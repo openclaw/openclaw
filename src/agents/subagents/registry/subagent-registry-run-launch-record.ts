@@ -29,6 +29,8 @@ export type RegisterSubagentRunParams = {
   runId: string;
   startedByPluginId?: string;
   requesterTurnRunId?: string;
+  launchOrigin?: SubagentRunRecord["launchOrigin"];
+  restrictedLaunchOrigin?: SubagentRunRecord["restrictedLaunchOrigin"];
   nativePluginOwner?: SubagentRunRecord["nativePluginOwner"];
   requiresCompletionAuthority?: SubagentRunRecord["requiresCompletionAuthority"];
   subagentProfile?: SubagentRunRecord["subagentProfile"];
@@ -91,6 +93,10 @@ export function createSubagentRegistrationRecord(
     taskRunId: runId,
     requiresCompletionAuthority: registerParams.requiresCompletionAuthority,
     ...(requesterTurnRunId ? { requesterTurnRunId } : {}),
+    ...(registerParams.launchOrigin ? { launchOrigin: registerParams.launchOrigin } : {}),
+    ...(registerParams.restrictedLaunchOrigin !== undefined
+      ? { restrictedLaunchOrigin: registerParams.restrictedLaunchOrigin }
+      : {}),
     ...(registerParams.nativePluginOwner
       ? { nativePluginOwner: { ...registerParams.nativePluginOwner } }
       : {}),

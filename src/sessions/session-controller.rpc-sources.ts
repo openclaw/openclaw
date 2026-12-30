@@ -111,6 +111,27 @@ export function getRpcSourceForGateway(
   return sources.length === 1 ? sources[0] : undefined;
 }
 
+export function readRpcSourceLaunchRestriction(
+  runId: string | undefined,
+  target: { agentId?: string; sessionKey?: string; sessionId: string },
+  instance: RpcSourceRef["adapter"]["operationalRunInstance"],
+  resolveGatewayContext: GatewayContextResolver | undefined,
+) {
+  if (!instance || instance.runId !== runId) {
+    return undefined;
+  }
+  const live = getRpcSourceForGateway(instance.runId, resolveGatewayContext);
+  if (live?.adapter.operationalRunInstance !== instance) {
+    return undefined;
+  }
+  const identity = getRpcSourceIdentity(live);
+  return identity.sessionKey === target.sessionKey &&
+    identity.sessionId === target.sessionId &&
+    identity.agentId === target.agentId
+    ? live.adapter.subagentLaunchOrigin
+    : undefined;
+}
+
 export function isRpcSourceRegistered(ref: RpcSourceRef): boolean {
   const runId = ref.input.protocolRunId;
   return runId !== undefined && rpcSourcesByRunId.get(runId)?.has(ref) === true;

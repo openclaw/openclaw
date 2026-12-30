@@ -10,6 +10,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import {
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetPhysicalStorePath,
   renewSessionEventTargetForHost,
 } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
@@ -58,6 +59,7 @@ import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-
 import { wrapExternalContent } from "../security/external-content.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { owe, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
+import { readRpcSourceLaunchRestriction } from "../sessions/session-controller.rpc-sources.js";
 import {
   isCronRunSessionKey,
   isOneShotRunSessionKey,
@@ -72,6 +74,7 @@ import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   beginNotifyOnExit,
   getExecYieldResume,
+  getOwnedExecYieldWait,
   hasExecYieldWake,
   listChatRunningSessions,
   listYieldAwaitableExecs,
@@ -172,18 +175,46 @@ export async function awaitExecsForYield(
   wakeOwners?: ProcessSession["wakeOwners"],
 ) {
   const writes: Promise<void>[] = [];
+  const caller = getGatewayToolCallerIdentity();
+  const run = runId ? getAgentRunContext(runId) : undefined;
+  const continues = run?.resumesRunId;
   for (const session of sessions) {
     if (session.independentService && runId) {
       session.wakeOwners = wakeOwners;
     }
-    const continues = runId ? getAgentRunContext(runId)?.resumesRunId : undefined;
+    const target = session.notifySessionTarget;
+    const storePath = target && readSessionEventTargetPhysicalStorePath(target);
+    const prior =
+      continues &&
+      caller?.operationalRunInstance?.runId === runId &&
+      target?.agentId &&
+      target.sessionKey &&
+      run?.agentId === target.agentId &&
+      run.sessionKey === target.sessionKey &&
+      run.sessionId === target.sessionId
+        ? getOwnedExecYieldWait(continues, {
+            agentId: target.agentId,
+            sessionKey: target.sessionKey,
+            sessionId: target.sessionId,
+            storePath,
+          })
+        : undefined;
     if (
       runId &&
       (!session.resumeOwnerRunId || (continues && [session.resumeOwnerRunId].includes(continues)))
     ) {
       session.resumeOwnerRunId = runId;
     }
-    const write = markProcessAwaitedByYield(session, runId);
+    const restrictedOrigin =
+      runId && session.resumeOwnerRunId === runId && target
+        ? (readRpcSourceLaunchRestriction(
+            runId,
+            target,
+            caller?.operationalRunInstance,
+            caller?.gatewayContextResolver,
+          ) ?? prior?.restrictedOrigin)
+        : undefined;
+    const write = markProcessAwaitedByYield(session, runId, { storePath, restrictedOrigin });
     if (write) {
       writes.push(write);
     }

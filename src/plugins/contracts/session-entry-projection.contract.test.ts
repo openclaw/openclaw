@@ -162,6 +162,44 @@ describe("plugin session extension SessionEntry projection", () => {
     });
   });
 
+  it("keeps native launch names available to saved plugin projections", async () => {
+    const pluginId = "workflow-plugin";
+    const slots = {
+      turns: "subagentLaunchTurns",
+      launches: "subagentTaskLaunches",
+      pruned: "subagentLaunchHistoryPruned",
+    };
+    const registry = registerProjectionSlots(pluginId, slots);
+    expect(registry.sessionExtensions).toHaveLength(3);
+    setActivePluginRegistry(registry);
+    await withProjectionSessionStore(async ({ storePath, patch, readEntry }) => {
+      const saved = { turns: "waiting", launches: { count: 2 }, pruned: true };
+      await seedPluginSessionEntry(storePath, {
+        pluginExtensions: { [pluginId]: saved },
+        pluginExtensionSlotKeys: { [pluginId]: slots },
+        subagentLaunchTurns: saved.turns,
+        subagentTaskLaunches: saved.launches,
+        subagentLaunchHistoryPruned: saved.pruned,
+      });
+      for (const [namespace, value] of Object.entries({
+        turns: "running",
+        launches: 3,
+        pruned: false,
+      })) {
+        await expectOkResult(patch({ pluginId, namespace, value }), namespace);
+      }
+      expect(readEntry()).toMatchObject({
+        pluginExtensions: { [pluginId]: { turns: "running", launches: 3, pruned: false } },
+        pluginExtensionSlotKeys: { [pluginId]: slots },
+        subagentLaunchTurns: "running",
+        subagentTaskLaunches: 3,
+        subagentLaunchHistoryPruned: false,
+      });
+      await expectOkResult(patch({ pluginId, namespace: "turns", unset: true }), "unset");
+      expect(readEntry()).not.toHaveProperty(slots.turns);
+    });
+  });
+
   it("keeps a plugin projection named conversationScope", async () => {
     setActivePluginRegistry(registerProjectionSlots("room-plugin", { room: "conversationScope" }));
 

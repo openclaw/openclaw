@@ -28,7 +28,7 @@ import { resolveUserPath } from "../../utils.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
 import { listAgentIds, resolveSessionAgentId } from "../agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
-import { reserveChildAdmissionSlot } from "../child-admission.js";
+import { deferTaskLaunchEffects, reserveChildAdmissionSlot } from "../child-admission.js";
 import { prepareNativeDelegatedToolPolicy } from "../delegated-tool-policy.js";
 import { resolveRunEntryCliRuntime } from "../embedded-agent-runner/run-entry-runtime.js";
 import { resolveAgentIdentity } from "../identity.js";
@@ -42,10 +42,12 @@ import { resolveSpawnedWorkspaceInheritance } from "../spawned-context.js";
 import { prepareSubagentSessionListReadCache } from "../subagents/registry/subagent-registry-state.js";
 import { registerSubagentRun } from "../subagents/registry/subagent-registry.js";
 import { getSubagentDepthFromSessionStoreInWorker } from "../subagents/spawn/subagent-depth.js";
+import type { TaskLaunch } from "../subagents/spawn/subagent-launch-budget.js";
 import { resolveSpawnBillingRoute } from "../subagents/spawn/subagent-spawn-billing-route.js";
 import { terminateAcceptedCollectorRun } from "../subagents/spawn/subagent-spawn-cleanup.js";
 import {
   callNativeSubagentGateway,
+  trackLaunchAttempt,
   captureSubagentSpawnGatewayContext,
   resolveSubagentAgentGatewayTimeoutMs,
 } from "../subagents/spawn/subagent-spawn-gateway.js";
@@ -66,8 +68,10 @@ import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   callInProcessGatewayTool,
   callInProcessGatewayToolWithCreation,
+  hasInProcessGatewayToolContext,
   runWithGatewayToolCleanupContext,
   type InProcessGatewayCaller,
+  VISIBLE_LAUNCH_REQUIRES_GATEWAY,
 } from "./in-process-gateway.js";
 import { startVisibleCloudSession } from "./sessions-spawn-cloud.js";
 import type { VisibleSessionSpawnParams } from "./sessions-spawn-options.js";
@@ -398,8 +402,34 @@ export async function maybeSpawnVisibleSession(
   if (!reservation.ok) {
     return { status: "forbidden", error: reservation.error };
   }
-  params.options?.onSpawnEffectsStart?.();
+  let taskLaunch: TaskLaunch | undefined;
+  let confirmedNonStart = false;
   try {
+    const limit = cfg.agents?.defaults?.subagents?.maxLaunchesPerTask;
+    if (limit !== undefined && params.runtime === "subagent" && !independent) {
+      if (params.options?.callGateway ? !remote : !hasInProcessGatewayToolContext()) {
+        throw new Error(VISIBLE_LAUNCH_REQUIRES_GATEWAY);
+      }
+      using effects = deferTaskLaunchEffects(params.options?.onSpawnEffectsStart);
+      const { reserveTaskLaunch } = await import("../subagents/spawn/subagent-launch-budget.js");
+      const hold = await reserveTaskLaunch({
+        limit,
+        effects,
+        agentId: requesterAgentId,
+        sessionKey: requesterKey,
+        entry: requesterEntry,
+        storePath: controllerTarget.readSource?.path,
+        turnId: params.options?.requesterTurnRunId ?? params.options?.requesterRunId,
+        requestId: params.options?.launchRequestId ?? crypto.randomUUID(),
+      });
+      if ("error" in hold) {
+        return { status: "forbidden", error: hold.error };
+      }
+      taskLaunch = hold;
+      assertActive();
+    } else {
+      params.options?.onSpawnEffectsStart?.();
+    }
     const caller = getGatewayToolCallerIdentity();
     const childSessionPublication = readChildSessionPublication(caller?.operationalRunInstance);
     if (childSessionPublication) {
@@ -421,6 +451,9 @@ export async function maybeSpawnVisibleSession(
           requestParams,
           {
             via: "spawn",
+            ...(taskLaunch
+              ? { bindSubagentLaunch: taskLaunch.bindTurn, onSubagentDispatch: taskLaunch.dispatch }
+              : {}),
             actor: attributeDelegatedSessionCreator(
               { type: "agent", id: requesterAgentId },
               creatorProfileId,
@@ -574,14 +607,27 @@ export async function maybeSpawnVisibleSession(
           task: taskMessage,
           runTimeoutSeconds,
           callGateway: cloudGatewayCall,
+          wasDispatched: taskLaunch?.wasDispatched,
           launchAgent: async (request, assertDispatchCurrent) => {
+            if (taskLaunch) {
+              const { bindLaunchTurn } =
+                await import("../subagents/spawn/subagent-launch-budget.js");
+              await bindLaunchTurn(taskLaunch.origin, {
+                agentId: targetAgentId,
+                sessionKey: childSessionKey,
+                sessionId,
+                runId: request.idempotencyKey,
+              });
+            }
             if (params.options?.callGateway) {
               assertDispatchCurrent();
-              return await runWithAgentToolSourceExecutionScope(assertActive, () =>
+              const send = () =>
                 cloudGatewayCall("agent", request, {
                   sessionMutationCommitGuard: assertDispatchCurrent,
                   timeoutMs: null,
-                }),
+                });
+              return await runWithAgentToolSourceExecutionScope(assertActive, () =>
+                taskLaunch ? trackLaunchAttempt(taskLaunch.dispatch, send) : send(),
               );
             }
             return (
@@ -593,7 +639,11 @@ export async function maybeSpawnVisibleSession(
                     assertDispatchCurrent,
                     timeoutMs: resolveSubagentAgentGatewayTimeoutMs(runTimeoutSeconds),
                   },
-                  { gatewayContextResolver: resolveGatewayContext, requester },
+                  {
+                    gatewayContextResolver: resolveGatewayContext,
+                    requester,
+                    onDispatch: taskLaunch?.dispatch,
+                  },
                 ),
               )
             ).response;
@@ -605,6 +655,10 @@ export async function maybeSpawnVisibleSession(
       };
     }
     const runId = response.runId?.trim();
+    confirmedNonStart = response.initialTaskStatus === "not-sent" && !response.runStarted;
+    if (response.runStarted || response.initialTaskStatus === "unknown") {
+      taskLaunch?.dispatch();
+    }
     const lifecycleRevision = response.entry?.lifecycleRevision;
     const runError = response.runError
       ? summarizeVisibleSessionSpawnError(response.runError)
@@ -662,6 +716,7 @@ export async function maybeSpawnVisibleSession(
         {
           runId,
           requesterTurnRunId: params.options?.requesterTurnRunId,
+          ...(taskLaunch ? { launchOrigin: taskLaunch.origin } : {}),
           gatewayContextResolver: resolveGatewayContext,
           childSessionKey,
           childAgentId: targetAgentId,
@@ -741,5 +796,8 @@ export async function maybeSpawnVisibleSession(
     };
   } finally {
     reservation.release();
+    if (taskLaunch) {
+      await taskLaunch.releaseUnsent(confirmedNonStart);
+    }
   }
 }

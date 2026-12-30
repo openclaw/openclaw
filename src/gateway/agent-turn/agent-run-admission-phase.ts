@@ -22,6 +22,7 @@ import type {
 } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -31,6 +32,7 @@ import {
 import { isCronSessionKey } from "../../routing/session-key.js";
 import {
   isCronExecutionInputProvenance,
+  isHostGeneratedInputProvenance,
   isSubagentCoordinationInputProvenance,
 } from "../../sessions/input-provenance.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
@@ -47,8 +49,12 @@ import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
+import { readInProcessLaunchRestriction } from "../in-process-session-run.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
-import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
+import {
+  isDirectGatewayUserClient,
+  prepareGatewayCronCreatorAuthorityAdmission,
+} from "../server-methods/cron-creator-authority-admission.js";
 import { createSessionModelCatalogWait } from "../server-methods/session-model-catalog-wait.js";
 import {
   readSessionSendDeliveryAdmission,
@@ -147,6 +153,40 @@ function waitForPendingAgentModel(
     .finally(unsubscribe);
 }
 
+function isFreshLaunchTaskInput(
+  {
+    client,
+    request,
+    sessionEntry,
+    freshChild,
+    execApprovalFollowupApprovalId,
+  }: PrepareAgentRunDispatchParams,
+  { recorder, inputProvenance }: PreparedAgentRunUserTurn,
+  peerDelivery: boolean,
+) {
+  const independent = peerDelivery
+    ? inputProvenance?.kind === "inter_session" &&
+      inputProvenance.sourceTool === "sessions_send" &&
+      !sessionEntry?.spawnedBy &&
+      !sessionEntry?.parentSessionKey
+    : isDirectGatewayUserClient(client) &&
+      !client?.internal?.agentToolCaller &&
+      !isHostGeneratedInputProvenance(inputProvenance);
+  return (
+    independent &&
+    !freshChild &&
+    request.lane?.trim() !== AGENT_LANE_SUBAGENT &&
+    !request.internalEvents &&
+    !request.internalRuntimeHandoffId &&
+    !execApprovalFollowupApprovalId &&
+    !request.acpTurnSource &&
+    (!request.bootstrapContextRunKind || request.bootstrapContextRunKind === "default") &&
+    recorder?.getPendingInputMessage?.() !== undefined &&
+    !recorder.validateCommittedReplay &&
+    !recorder.getProcessingCompletion?.()
+  );
+}
+
 export async function prepareAgentRunDispatch(
   params: PrepareAgentRunDispatchParams,
 ): Promise<PreparedAgentRunDispatch | undefined> {
@@ -159,6 +199,8 @@ export async function prepareAgentRunDispatch(
     params.privateCompletion || isSubagentCoordinationInputProvenance(params.inputProvenance);
   const controlUiVisible = !params.suppressVisibleSessionEffects && !privateConversationWork;
   const parentResume = readInProcessSubagentResume(params.client?.internal);
+  const trackTaskLaunches =
+    params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined;
   const preRegistrationAbort = readGatewayDedupeEntry({
     dedupe: params.context.dedupe,
     keys: params.agentDedupeKeys,
@@ -318,6 +360,7 @@ export async function prepareAgentRunDispatch(
       }
     : undefined;
   let admittedRunContext: ReturnType<typeof getAgentRunContext>;
+  let launchContinuation = false;
   if (!activeRunAbort.registered) {
     activeGatewayWorkAdmission?.release();
   } else {
@@ -328,21 +371,36 @@ export async function prepareAgentRunDispatch(
       });
     }
     if (params.resolvedSessionKey) {
-      const delivery = readSessionSendDeliveryAdmission({
+      const identity = getRpcSourceIdentity(activeRunAbort.entry);
+      const sendAdmission = readSessionSendDeliveryAdmission({
         runId: params.runId,
         sessionKey: params.resolvedSessionKey,
         sessionId: params.getAdmittedSessionId(),
         agentId: params.activeSessionAgentId,
-      })?.delivery;
+      });
+      launchContinuation = sendAdmission?.restrictedOrigin !== undefined;
+      const delivery = sendAdmission?.delivery;
       const replyOwnedByPeerSession =
         delivery !== undefined && sessionSendReplyBelongsToPeer(delivery);
       if (replyOwnedByPeerSession) {
         const { agentId, sessionKey } = delivery.source;
         activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };
       }
+      const entry: InternalSessionEntry | undefined = params.sessionEntry;
+      if (trackTaskLaunches && entry?.sessionId === params.getAdmittedSessionId()) {
+        const binding = entry.$subagentLaunchTurns?.find((turn) => turn.runId === params.runId);
+        launchContinuation ||= binding !== undefined;
+        activeRunAbort.entry.adapter.subagentLaunchOrigin =
+          binding?.origin ??
+          binding?.restrictedOrigin ??
+          sendAdmission?.restrictedOrigin ??
+          (parentHandoff
+            ? readInProcessLaunchRestriction(params.request, params.runId, identity)
+            : undefined);
+      }
       claimAgentRunContext(params.runId, {
         ...(params.suppressVisibleSessionEffects ? {} : { sessionKey: params.resolvedSessionKey }),
-        agentId: getRpcSourceIdentity(activeRunAbort.entry).agentId,
+        agentId: identity.agentId,
         isControlUiVisible: controlUiVisible,
         ...(params.privateCompletion ? { sessionEventDelivery: false } : {}),
         privateParentCompletion: params.privateCompletion && parentHandoff ? true : undefined,
@@ -451,7 +509,10 @@ export async function prepareAgentRunDispatch(
       }
     }
   };
-  const rejectPreaccept = createAgentPreacceptRefusal(params, cleanupPreaccept);
+  const rejectPreaccept = createAgentPreacceptRefusal(params, cleanupPreaccept, {
+    trackSubagentLaunch:
+      trackTaskLaunches && params.client?.internal?.agentRunTracking === "native_subagent",
+  });
   const revalidateAdmission = createAgentRunAdmissionRevalidator({
     source: params,
     activeRunAbort,
@@ -694,6 +755,29 @@ export async function prepareAgentRunDispatch(
     });
     if (userTurn.recorder) {
       params.onUserTurnMediaPersisted();
+    }
+    if (
+      trackTaskLaunches &&
+      params.resolvedSessionKey &&
+      activeRunAbort.registered &&
+      !parentResume &&
+      !followupCompletion &&
+      !launchContinuation &&
+      isFreshLaunchTaskInput(params, userTurn, admittedRunContext?.replyOwnedByPeerSession === true)
+    ) {
+      const { prepareLaunchTurn } =
+        await import("../../agents/subagents/spawn/subagent-launch-budget.js");
+      assertInputOwnerCurrent();
+      activeRunAbort.controller.signal.throwIfAborted();
+      await prepareLaunchTurn({
+        agentId: params.activeSessionAgentId,
+        sessionKey: params.resolvedSessionKey,
+        sessionId: params.getAdmittedSessionId(),
+        admittedTarget: activeRunAbort.entry?.input.target,
+        storePath: lifecycleStorePath,
+        runId: params.runId,
+        userTurn: true,
+      });
     }
   } catch (err) {
     const failure = userTurn

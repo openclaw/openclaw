@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -72,6 +73,7 @@ export async function dispatchSessionCreateInitialTurn(
     request: Pick<SessionsCreateParams, "timeoutMs" | "mentions">;
     runId: string;
     assertCurrent: () => void;
+    onDispatch?: () => () => void;
     respond: GatewayRequestHandlerOptions["respond"];
   },
 ): Promise<void> {
@@ -90,6 +92,21 @@ export async function dispatchSessionCreateInitialTurn(
       return;
     }
   }
+  let rejectFirstAttempt: (() => void) | undefined;
+  const respond: GatewayRequestHandlerOptions["respond"] = (ok, payload, error, meta) => {
+    const reject = rejectFirstAttempt;
+    rejectFirstAttempt = undefined;
+    if (
+      !ok &&
+      error &&
+      !meta?.cached &&
+      (payload === undefined ||
+        (isRecord(payload) && payload.status === "error" && payload.runId === params.runId))
+    ) {
+      reject?.();
+    }
+    params.respond(ok, payload, error, meta);
+  };
   const sendOptions = bindGatewayRequestHandlerMutationAuthority(
     options,
     {
@@ -107,7 +124,7 @@ export async function dispatchSessionCreateInitialTurn(
         ...(request.mentions ? { mentions: request.mentions } : {}),
         ...(initialTurn.attachments ? { attachments: initialTurn.attachments } : {}),
       },
-      respond: params.respond,
+      respond: params.onDispatch ? respond : params.respond,
     },
     undefined,
   );
@@ -116,9 +133,11 @@ export async function dispatchSessionCreateInitialTurn(
     runWithoutSessionActorStorage(async () => {
       if (opening.internalInput) {
         const { handleTrustedInternalChatSend } = await loadChatSendInternalEntry();
+        rejectFirstAttempt = params.onDispatch?.();
         await handleTrustedInternalChatSend(sendOptions, undefined, { stageCreatedInput: true });
       } else {
         const { handleDirectExternalChatSend } = await loadChatSendExternalEntry();
+        rejectFirstAttempt = params.onDispatch?.();
         await handleDirectExternalChatSend(sendOptions);
       }
     }),

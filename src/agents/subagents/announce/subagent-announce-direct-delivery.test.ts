@@ -4,6 +4,7 @@ import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { createLifecycleTypingManager } from "../../../gateway/lifecycle-typing.js";
+import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../../../gateway/server-constants.js";
 import { registerGatewayLifecycleRuntime } from "../../../gateway/server-lifecycle-runtime-context.js";
 import type { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "../../../gateway/server-plugin-runtime-client.js";
@@ -31,6 +32,7 @@ import {
 } from "../../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import { taskCompletionEvents } from "../../subagent-test-fixtures.test-helpers.js";
@@ -55,7 +57,11 @@ const queued = {
 const sessionKey = "agent:main:requester-settle";
 const sourceRunId = "announce-requester-settle";
 
-function setup(sourceTool = "subagent_settle", requesterKey = sessionKey) {
+function setup(
+  sourceTool = "subagent_settle",
+  requesterKey = sessionKey,
+  storePath = "/synthetic/requester-completion/sessions.json",
+) {
   const controller = new AbortController();
   let ownedDelivery: ReturnType<typeof deliverSubagentAnnouncement> | undefined;
   const dispatchEntered = createDeferredCore();
@@ -71,7 +77,6 @@ function setup(sourceTool = "subagent_settle", requesterKey = sessionKey) {
     allowed: true,
     active: false,
   };
-  const storePath = "/synthetic/requester-completion/sessions.json";
   const cfg: OpenClawConfig = { session: { store: storePath } };
   const target = captureSessionTarget({
     storeScope: storePath,
@@ -136,6 +141,7 @@ function setup(sourceTool = "subagent_settle", requesterKey = sessionKey) {
       return dispatchedAuthority;
     },
     target,
+    cfg,
     startDelivery: () => (ownedDelivery = deliverSubagentAnnouncement(params)),
     state,
     params,
@@ -375,6 +381,139 @@ it("delivers a text fallback on the current generation after its producer releas
     await Promise.allSettled(delivery ? [delivery] : []);
     restoreActivePluginRegistrySnapshot(original);
   }
+});
+
+it.each(["admission", "effects", "yield", "current"] as const)(
+  "checks completion ownership at the launch binding commit (%s)",
+  async (change) => {
+    const sessions = await import("../../../config/sessions/session-accessor.sqlite-entry.js");
+    await withOpenClawTestState({ prefix: "completion-commit-" }, async (state) => {
+      const scope = {
+        agentId: "main",
+        sessionKey,
+        storePath: state.statePath("agents", "main", "sessions", "sessions.json"),
+      };
+      const fixture = setup("subagent_announce", sessionKey, scope.storePath);
+      fixture.cfg.agents = { defaults: { subagents: { maxLaunchesPerTask: 1 } } };
+      const origin = {
+        agentId: scope.agentId,
+        sessionKey,
+        sessionId: fixture.state.entry.sessionId,
+        taskId: "root",
+      };
+      fixture.params.launchOrigin = origin;
+      await sessions.replaceSessionEntry(scope, {
+        ...fixture.state.entry,
+        $subagentTaskLaunches: [{ taskId: origin.taskId, updatedAt: 1, requests: ["spent"] }],
+      });
+      const read = () => sessions.loadExactSessionEntryReadOnly(scope)?.entry;
+      const before = structuredClone(read());
+      assert(before);
+      const patch = sessions.patchSessionEntryCore;
+      using write = vi
+        .spyOn(sessions, "patchSessionEntryCore")
+        .mockImplementationOnce((target, update, options) =>
+          patch(
+            target,
+            (entry, context) => {
+              const next = update(entry, context);
+              fixture.state.allowed = change !== "effects";
+              current = false;
+              return next;
+            },
+            options,
+          ),
+        );
+      let current = true;
+      fixture.params.isSourceSessionAdmissionAllowed = () => current || change !== "admission";
+      fixture.params.isCompletionOwnedByRequesterYield = () => !current && change === "yield";
+      fixture.dispatchDone.resolve(response([{ text: "Completed" }], sentDeliveryStatus));
+      const result = await fixture.startDelivery();
+      expect(write).toHaveBeenCalledOnce();
+      if (change === "current") {
+        expect(result).toMatchObject({ delivered: true, path: "direct" });
+        expectNoReplay(fixture);
+        expect(read()?.$subagentLaunchTurns).toMatchObject([{ runId: sourceRunId, origin }]);
+        expect(read()?.$subagentTaskLaunches).toEqual(before.$subagentTaskLaunches);
+      } else {
+        expect(result).toMatchObject({
+          delivered: false,
+          path: "none",
+          reason: "source_owner_changed",
+        });
+        expectNoReplay(fixture, 0);
+        expect(read()).toEqual(before);
+      }
+    });
+  },
+);
+
+it("delivers a completion at full link capacity without funding its untracked wake", async () => {
+  const { loadSessionEntry, replaceSessionEntry } =
+    await import("../../../config/sessions/session-accessor.js");
+  const { bindContinuationTurn, bindLaunchTurn, reserveTaskLaunch } =
+    await import("../spawn/subagent-launch-budget.js");
+  await withOpenClawTestState({ prefix: "full-wake-" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionKey,
+      storePath: state.statePath("agents", "main", "sessions", "sessions.json"),
+    };
+    const fixture = setup("subagent_settle", sessionKey, scope.storePath);
+    fixture.cfg.agents = { defaults: { subagents: { maxLaunchesPerTask: 1 } } };
+    const sessionId = fixture.state.entry.sessionId;
+    await replaceSessionEntry(scope, fixture.state.entry);
+    const attempt = async (turnId: string) =>
+      reserveTaskLaunch({
+        ...scope,
+        turnId,
+        entry: loadSessionEntry(scope),
+        requestId: "tool",
+        limit: 1,
+      });
+    const launch = await attempt("initial");
+    assert("origin" in launch);
+    launch.dispatch();
+    const initial = loadSessionEntry(scope);
+    assert(initial);
+    const links = Array.from({ length: DEDUPE_MAX }, (_, index) => ({
+      runId: "stored-" + index,
+      origin: launch.origin,
+      updatedAt: Date.now(),
+    }));
+    await replaceSessionEntry(scope, { ...initial, $subagentLaunchTurns: links });
+    fixture.params.launchOrigin = launch.origin;
+    fixture.dispatchDone.resolve(response([{ text: "Completed" }], sentDeliveryStatus));
+    expect(await fixture.startDelivery()).toMatchObject({ delivered: true, path: "direct" });
+    expect(fixture.dispatch).toHaveBeenCalledOnce();
+    expect(fixture.dispatch.mock.calls[0]?.[1]).toMatchObject({ idempotencyKey: sourceRunId });
+    expect(await attempt(sourceRunId)).toEqual({
+      error: expect.stringContaining("cannot safely track"),
+    });
+    const retained = { ...scope, sessionId, runId: "stored-0" };
+    await expect(bindContinuationTurn(launch.origin, retained)).resolves.toBe(true);
+    await expect(
+      bindContinuationTurn({ ...launch.origin, taskId: "other" }, retained),
+    ).rejects.toThrow("could not verify");
+    await expect(
+      bindContinuationTurn(launch.origin, { ...retained, sessionId: "replaced" }),
+    ).rejects.toThrow("could not verify");
+    await expect(
+      bindContinuationTurn({ ...launch.origin, storeId: "wrong-owner" }, retained),
+    ).rejects.toThrow("could not verify");
+    await expect(
+      bindLaunchTurn(launch.origin, { ...retained, runId: "new-child" }),
+    ).rejects.toThrow("cannot safely track another task");
+    expect(loadSessionEntry(scope)?.$subagentLaunchTurns).toEqual(links);
+    expect(loadSessionEntry(scope)?.$subagentTaskLaunches).toEqual(initial.$subagentTaskLaunches);
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(Date.now() + DEDUPE_TTL_MS + 1);
+    await bindLaunchTurn(launch.origin, { ...retained, runId: "after-window" });
+    expect(loadSessionEntry(scope)?.$subagentLaunchTurns).toHaveLength(32);
+    expect(await attempt(sourceRunId)).toEqual({
+      error: expect.stringContaining("cannot safely track this continuation"),
+    });
+  });
 });
 
 it.for(["subagent_settle", "subagent_announce"] as const)(

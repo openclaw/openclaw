@@ -2,7 +2,10 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { resolveQueueSettings } from "../../../auto-reply/reply/queue.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
-import { bindInProcessSessionRun } from "../../../gateway/in-process-session-run.js";
+import {
+  bindInProcessSessionRun,
+  type PreparedSessionRun,
+} from "../../../gateway/in-process-session-run.js";
 import { resolveExternalBestEffortDeliveryTarget } from "../../../infra/outbound/best-effort-delivery.js";
 import { stringifyRouteThreadId } from "../../../plugin-sdk/channel-route.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -204,6 +207,11 @@ async function sendSubagentAnnounceDirectlyBound(
     if (!isCompletionAdmissionAllowed()) {
       return completionHandoffPendingResult();
     }
+    const assertCompletionAdmission = () => {
+      if (!isCompletionAdmissionAllowed()) {
+        throw new SourceOwnerChangedError();
+      }
+    };
     const tryTextCompletionDirectDelivery = (agentResult?: { payloads?: unknown }) => {
       return deliverCompletionDirect({
         cfg,
@@ -285,11 +293,7 @@ async function sendSubagentAnnounceDirectlyBound(
                   ),
                 }
               : {}),
-            assertCurrent: () => {
-              if (!isCompletionAdmissionAllowed()) {
-                throw new SourceOwnerChangedError();
-              }
-            },
+            assertCurrent: assertCompletionAdmission,
           },
         });
       } catch (error) {
@@ -349,7 +353,7 @@ async function sendSubagentAnnounceDirectlyBound(
             },
           });
     const directReplyMode = retainedReplyMode ?? completionSourceReplyDeliveryMode;
-    let directAgentParams: Record<string, unknown> = {
+    const directAgentParams: Record<string, unknown> = {
       sessionKey: canonicalRequesterSessionKey,
       ...(requesterAgentId ? { agentId: requesterAgentId } : {}),
       message: turnMessage,
@@ -383,9 +387,6 @@ async function sendSubagentAnnounceDirectlyBound(
           runId: params.directIdempotencyKey,
         }
       : undefined;
-    if (requesterRun) {
-      directAgentParams = bindInProcessSessionRun(directAgentParams, requesterRun);
-    }
     const classifyResponse = createDirectAnnounceResponseClassifier({
       params,
       boundReview:
@@ -409,12 +410,32 @@ async function sendSubagentAnnounceDirectlyBound(
     let directAnnounceResponse: unknown;
     let directFailure: SubagentAnnounceDeliveryResult | undefined;
     try {
-      if (!isCompletionAdmissionAllowed()) {
-        throw new SourceOwnerChangedError();
+      assertCompletionAdmission();
+      let launchRestriction: PreparedSessionRun["launchRestriction"];
+      if (
+        (params.launchOrigin || params.restrictedLaunchOrigin !== undefined) &&
+        requesterRun &&
+        cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined
+      ) {
+        const { bindContinuationTurn } = await import("../spawn/subagent-launch-budget.js");
+        const storePath = requester.physicalStorePath ?? requester.storePath;
+        const bound = await bindContinuationTurn(params.launchOrigin ?? null, {
+          ...requesterRun,
+          assertCommitAllowed: assertCompletionAdmission,
+          restrictedOrigin: params.restrictedLaunchOrigin ?? undefined,
+          agentId: requesterAgentId,
+          storePath,
+        });
+        const origin = params.launchOrigin ?? params.restrictedLaunchOrigin;
+        if (!bound && origin && requesterAgentId && storePath) {
+          launchRestriction = { agentId: requesterAgentId, storePath, origin };
+        }
       }
       directAnnounceResponse = await runAnnounceAgentCall({
         agentToolCaller: requesterToolCaller,
-        agentParams: directAgentParams,
+        agentParams: requesterRun
+          ? bindInProcessSessionRun(directAgentParams, { ...requesterRun, launchRestriction })
+          : directAgentParams,
         subagentCompletions: params.subagentCompletions,
         controllerInput: params.controllerInput,
         replyExpectation: inputReplyExpectation,

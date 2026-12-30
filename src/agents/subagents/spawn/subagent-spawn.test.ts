@@ -1,6 +1,6 @@
 import os from "node:os";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
   isSessionEntryDataSql,
@@ -674,6 +674,204 @@ describe("spawnSubagentDirect seam flow", () => {
       expect(requests.map((request) => request.params)).toEqual(Array(3).fill(requests[0]?.params));
       expect(requests.slice(1).map((request) => request.timeoutMs)).toEqual([800, 800]);
     }
+  });
+
+  async function withTaskBudget(
+    maxLaunchesPerTask: number,
+    check: (store: Record<string, Record<string, unknown>>) => Promise<void>,
+  ) {
+    const { withOpenClawTestState: withSpawnState } =
+      await import("../../../test-utils/openclaw-test-state.js");
+    const { setRuntimeConfigSnapshot } = await import("../../../config/config.js");
+    const { upsertSessionEntryCore: writeParent } =
+      await import("../../../config/sessions/session-accessor.js");
+    await withSpawnState({ prefix: "native-launch-" }, async () => {
+      setRuntimeConfigSnapshot({});
+      configureMain({ subagents: { maxChildrenPerAgent: 1, maxLaunchesPerTask } });
+      const sessionKey = "agent:main:main";
+      const parent = await writeParent(
+        { sessionKey, agentId: "main" },
+        { sessionId: "fixture-parent", updatedAt: 1 },
+      );
+      assert(parent);
+      const store = { [sessionKey]: { ...parent } };
+      hoisted.loadSessionStoreMock.mockReturnValue(store);
+      hoisted.updateSessionStoreMock.mockImplementation(async (_path, mutate) => {
+        await mutate(store);
+        return store;
+      });
+      mockDispatch({ agent: (request) => ({ runId: requireRecord(request).idempotencyKey }) });
+      await check(store);
+    });
+  }
+
+  it("caps sequential ordinary launches for one task, not the next turn in the same chat", async () => {
+    await withTaskBudget(2, async (store) => {
+      const launch = (requesterTurnRunId: string) =>
+        spawn({ task: "inspect a section", cleanup: "delete" }, { requesterTurnRunId });
+      for (let n = 0; n < 2; n++) {
+        const child = await launch("task-one");
+        expect(child.status).toBe("accepted");
+        delete store[child.childSessionKey!];
+      }
+      expect(await launch("task-one")).toMatchObject({
+        status: "forbidden",
+        error:
+          "sessions_spawn reached agents.defaults.subagents.maxLaunchesPerTask (2/2). Finish with the existing children or start a new task.",
+      });
+      expect(await launch("task-two")).toMatchObject({ status: "accepted" });
+      expect(gatewayRequestRecords().filter((request) => request.method === "agent")).toHaveLength(
+        3,
+      );
+    });
+  });
+
+  it("shares the last ordinary launch between branches, not a Swarm group", async () => {
+    await withTaskBudget(3, async () => {
+      const children = [];
+      for (const task of ["first", "second"]) {
+        const child = await spawn({ task }, { requesterTurnRunId: "root" });
+        expect(child.status).toBe("accepted");
+        children.push(child);
+      }
+      const attempts = await Promise.all(
+        children.map((child) =>
+          spawn(
+            { task: "nested" },
+            {
+              agentSessionKey: child.childSessionKey,
+              requesterTurnRunId: child.runId,
+              launchRequestId: "same-call",
+            },
+          ),
+        ),
+      );
+      expect(attempts.map((result) => result.status).toSorted()).toEqual(["accepted", "forbidden"]);
+      expect(attempts.find((result) => result.status === "forbidden")?.error).toContain(
+        "maxLaunchesPerTask",
+      );
+      expect(await spawn({ task: "root again" }, { requesterTurnRunId: "root" })).toMatchObject({
+        status: "forbidden",
+      });
+      const origin = firstRegisteredSubagentRun().launchOrigin;
+      expect(origin).toMatchObject({ sessionId: "fixture-parent" });
+      expect(hoisted.registerSubagentRunMock.mock.calls[2]?.[0].launchOrigin).toEqual(origin);
+      expect(
+        (
+          await spawnCollector(
+            "group member",
+            { groupId: "independent" },
+            { requesterTurnRunId: "root" },
+          )
+        ).status,
+      ).toBe("accepted");
+    });
+  });
+
+  it("refuses redelivery before dispatch without charging another slot", async () => {
+    await withTaskBudget(2, async () => {
+      const call = (launchRequestId: string) =>
+        spawn({ task: "one request" }, { requesterTurnRunId: "root", launchRequestId });
+      expect((await call("one")).status).toBe("accepted");
+      expect(await call("one")).toMatchObject({
+        status: "forbidden",
+        error: expect.stringContaining("already reserved"),
+      });
+      expect((await call("two")).status).toBe("accepted");
+      expect(gatewayRequestRecords().filter((request) => request.method === "agent")).toHaveLength(
+        2,
+      );
+    });
+  });
+
+  it.each(["dispatch", "registration"] as const)(
+    "retains the slot on a %s error after dispatch begins",
+    async (phase) => {
+      await withTaskBudget(1, async () => {
+        if (phase === "dispatch") {
+          mockDispatch({
+            agent: () => {
+              throw new Error("unknown dispatch result");
+            },
+          });
+        } else {
+          hoisted.registerSubagentRunMock.mockRejectedValueOnce(new Error("registration failed"));
+        }
+        const launch = () => spawn({ task: "check" }, { requesterTurnRunId: "root" });
+        expect(await launch()).toMatchObject({
+          status: "error",
+          error: expect.stringContaining(phase),
+        });
+        expect(await launch()).toMatchObject({
+          status: "forbidden",
+          error: expect.stringContaining("maxLaunchesPerTask"),
+        });
+        expect(
+          gatewayRequestRecords().filter((request) => request.method === "agent"),
+        ).toHaveLength(1);
+      });
+    },
+  );
+
+  it.each(["none", "unsent", "unknown"] as const)(
+    "refunds a definitive Gateway rejection only without an earlier uncertain attempt (timeout=%s)",
+    async (timeout) => {
+      await withTaskBudget(1, async () => {
+        const { unwrapGatewayMethodDispatchResponse } =
+          await import("../../../gateway/server-in-process-dispatch.js");
+        const agent = vi.fn();
+        if (timeout === "unknown") {
+          agent.mockRejectedValueOnce(new Error("gateway timeout after 60000ms"));
+        } else if (timeout === "unsent") {
+          const { createGatewayTimeoutTransportError } =
+            await import("../../../gateway/transport-error.js");
+          agent.mockRejectedValueOnce(
+            createGatewayTimeoutTransportError({
+              timeoutMs: 1000,
+              requestDispatched: false,
+              connectionDetails: {
+                url: "ws://example.test",
+                urlSource: "fixture",
+                message: "fixture",
+              },
+            }),
+          );
+        }
+        agent.mockImplementationOnce(() =>
+          unwrapGatewayMethodDispatchResponse("agent", {
+            ok: false,
+            error: { code: "FORBIDDEN", message: "fixture admission denied" },
+          }),
+        );
+        agent.mockResolvedValue({ runId: "accepted-on-retry" });
+        mockDispatch({ agent });
+        const launch = () =>
+          spawn({ task: "review" }, { requesterTurnRunId: "root", launchRequestId: "retry" });
+        expect(await launch()).toMatchObject({
+          status: "error",
+          error: expect.stringContaining("fixture admission denied"),
+        });
+        expect((await launch()).status).toBe(timeout === "unknown" ? "forbidden" : "accepted");
+        expect(agent).toHaveBeenCalledTimes(timeout === "unsent" ? 3 : 2);
+      });
+    },
+  );
+
+  it("returns capacity after confirmed pre-dispatch failure and refuses missing task identity", async () => {
+    await withTaskBudget(1, async () => {
+      expect((await spawn({ task: "no identity" })).status).toBe("forbidden");
+      hoisted.updateSessionStoreMock.mockRejectedValueOnce(new Error("child creation failed"));
+      const launch = () =>
+        spawn({ task: "check" }, { requesterTurnRunId: "root", launchRequestId: "one" });
+      expect(await launch()).toMatchObject({
+        status: "error",
+        error: expect.stringContaining("child creation failed"),
+      });
+      expect((await launch()).status).toBe("accepted");
+      expect(gatewayRequestRecords().filter((request) => request.method === "agent")).toHaveLength(
+        1,
+      );
+    });
   });
 
   it("shares pending child capacity between native and visible spawn paths", async ({ signal }) => {

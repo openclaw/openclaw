@@ -1,6 +1,7 @@
 import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
+import type { SubagentLaunchOrigin } from "../config/sessions/types.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
 import type { Deferred } from "../shared/deferred.js";
@@ -25,6 +26,7 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   lifecycleGeneration?: string;
   operationalRunInstance?: OperationalRunInstanceRef;
   questionRequester?: Readonly<{ agentId: string; sessionKey: string }>;
+  subagentLaunchOrigin?: SubagentLaunchOrigin;
   agentRunDelegatedAuthority?: AgentRunDelegatedAuthority;
   providerId?: string;
   authProviderId?: string;

@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/users.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import {
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../config/runtime-snapshot.js";
 import {
   createMainThreadStallMonitor,
   getMainThreadTaskName,
@@ -47,7 +52,7 @@ function assistant(runId: string | undefined, text: string | undefined, metadata
 type Child = ReturnType<typeof makeSettledChild>;
 const wake = (overrides: Parameters<typeof wakeParams>[0] = {}) =>
   maybeWakeRequesterAfterAllChildrenSettled(wakeParams(overrides));
-const wakeState = (batchRunIds?: string[]): Child["requesterSettleWake"] => ({
+const wakeState = (batchRunIds?: string[]): NonNullable<Child["requesterSettleWake"]> => ({
   status: "pending",
   attemptCount: 0,
   requesterYieldBatch: true,
@@ -104,7 +109,148 @@ function prepareDispatch(params: Parameters<typeof deliverSpy>[0]) {
   }
   return params.onBeforeDispatch();
 }
+function enableLaunchLimit() {
+  const cfg = getRuntimeConfigSnapshot() ?? {};
+  setRuntimeConfigSnapshot({
+    ...cfg,
+    agents: { defaults: { subagents: { maxLaunchesPerTask: 1 } } },
+  });
+  return cfg;
+}
+
 describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
+  it.each([
+    ["connected", "enabled"],
+    ["connected", "removed"],
+    ["frozen", "enabled"],
+    ["frozen", "removed"],
+    ["shared", "enabled"],
+    ["shared", "removed"],
+    ["shared", "unset"],
+  ] as const)(
+    "settles each result once across %s wakes with the launch limit %s",
+    async (kind, limit) => {
+      const original = limit === "unset" ? undefined : enableLaunchLimit();
+      const merged = kind === "shared";
+      const keys = ["run-a", "run-b"];
+      const children = setChildren(
+        keys.map((runId, i) =>
+          makeSettledChild({
+            runId,
+            launchOrigin:
+              limit === "unset"
+                ? undefined
+                : {
+                    agentId: "main",
+                    sessionKey: "agent:main:main",
+                    sessionId: "sess-main",
+                    taskId: "task-" + i,
+                  },
+            requesterOperatorSource: {
+              kind: "local-owner",
+              snapshot: { profileId: GATEWAY_OWNER_PROFILE_ID, scopes: ["operator.write"] },
+            },
+            completion: completion("Result " + i),
+            ...(merged
+              ? {
+                  delivery: { status: "delivered" as const, deliveredAt: 4000 + i },
+                  requesterSettleWake: { ...wakeState([runId]), requesterYieldBatch: true },
+                }
+              : kind === "frozen"
+                ? { requesterSettleWake: wakeState(keys) }
+                : {}),
+          }),
+        ),
+      );
+      const [older, newer] = [children[0]!, children[1]!];
+      const saved = children.map((row) => row.launchOrigin);
+      if (limit === "removed" && original) {
+        setRuntimeConfigSnapshot(original);
+      }
+      const first = await expectWake({ settledEntry: newer });
+      if (limit === "enabled") {
+        expect(first.launchOrigin).toEqual(newer.launchOrigin);
+        expect(first.settleWakeSourceSessionKeys).toEqual([newer.childSessionKey]);
+        expect(older.requesterSettleWake).toBeDefined();
+        expect(newer.requesterSettleWake).toBeUndefined();
+        expect(await wake({ settledEntry: older })).toBe(true);
+        expect(deliverSpy.mock.calls[1]?.[0]).toMatchObject({
+          launchOrigin: older.launchOrigin,
+          settleWakeSourceSessionKeys: [older.childSessionKey],
+        });
+      } else {
+        expect(older.requesterSettleWake).toBeUndefined();
+        expect(first.launchOrigin).toBeUndefined();
+        if (!merged) {
+          expect(first.settleWakeSourceSessionKeys).toEqual(
+            children.map((row) => row.childSessionKey),
+          );
+        }
+      }
+      expect(await wake({ settledEntry: older })).toBe(false);
+      expect(deliverSpy).toHaveBeenCalledTimes(limit === "enabled" ? 2 : 1);
+      expect(children.map((row) => row.launchOrigin)).toEqual(saved);
+      expect(
+        completeBatchSpy.mock.calls
+          .flatMap((call) => call[0])
+          .toSorted((a: string, b: string) => a.localeCompare(b)),
+      ).toEqual(keys);
+    },
+  );
+
+  it("keeps restricted requester results separate from other tasks and unbound results", async () => {
+    enableLaunchLimit();
+    const origin = {
+      agentId: "main",
+      sessionKey: "agent:main:root",
+      sessionId: "root",
+      taskId: "first",
+    };
+    const entries = setChildren([
+      makeSettledChild({ runId: "first", restrictedLaunchOrigin: origin }),
+      makeSettledChild({ runId: "funded", launchOrigin: origin }),
+      makeSettledChild({
+        runId: "other",
+        restrictedLaunchOrigin: { ...origin, taskId: "other" },
+      }),
+      makeSettledChild({
+        runId: "untracked-a",
+        restrictedLaunchOrigin: null,
+        requesterTurnRunId: "a",
+      }),
+      makeSettledChild({
+        runId: "untracked-b",
+        restrictedLaunchOrigin: null,
+        requesterTurnRunId: "b",
+      }),
+      makeSettledChild({ runId: "ordinary" }),
+    ]);
+    for (const [index, settledEntry] of entries.entries()) {
+      expect(await wake({ settledEntry })).toBe(true);
+      expect(deliverSpy.mock.calls[index]?.[0]).toMatchObject({
+        settleWakeSourceSessionKeys: [settledEntry.childSessionKey],
+        launchOrigin: settledEntry.launchOrigin,
+        restrictedLaunchOrigin: settledEntry.restrictedLaunchOrigin,
+      });
+    }
+    expect(deliverSpy).toHaveBeenCalledTimes(entries.length);
+  });
+
+  it("carries the original launch budget into the requester wake", async () => {
+    enableLaunchLimit();
+    const launchOrigin = {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "fixture",
+      taskId: "original",
+    };
+    const children = setChildren(
+      ["run-a", "run-b"].map((runId) => makeSettledChild({ runId, launchOrigin })),
+    );
+    const call = await expectWake({ settledEntry: children[1] });
+    expect(call.launchOrigin).toEqual(launchOrigin);
+  });
+
   it.each([false, true])(
     "retains all completion results when requester execution aborts (consumed=%s)",
     async (consumed) => {
