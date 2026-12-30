@@ -456,16 +456,27 @@ export default defineSingleProviderPluginEntry({
           return undefined;
         }
         const baseUrl = ctx.providerConfig?.baseUrl ?? configuredBaseUrl(ctx.config);
+        const registered = ctx.modelRegistry?.find(PROVIDER_ID, ctx.modelId);
+        const modelApi = ctx.providerConfig?.models?.find((model) => model.id === ctx.modelId)?.api;
+        const usePublishedRoute = () => {
+          if (
+            ctx.modelId.startsWith("anthropic/") &&
+            modelApi !== "anthropic-messages" &&
+            !(registered && normalizeClawRouterResolvedModel(registered))
+          ) {
+            throw new Error(
+              `ClawRouter cannot verify a route for ${ctx.modelId}. Refresh ClawRouter models or select an available model before retrying.`,
+            );
+          }
+          return undefined;
+        };
         const loadCatalog = () =>
           buildClawRouterProviderConfig({
             apiKey,
             discoveryApiKey: apiKey,
             baseUrl,
             requestedModelId: ctx.modelId,
-            requestedModelApi:
-              ctx.providerConfig?.models?.find((model) => model.id === ctx.modelId)?.api ??
-              ctx.modelRegistry?.find(PROVIDER_ID, ctx.modelId)?.api ??
-              ctx.providerConfig?.api,
+            requestedModelApi: modelApi ?? registered?.api ?? ctx.providerConfig?.api,
           });
         const scope = JSON.stringify([normalizeClawRouterRootUrl(baseUrl), apiKey]);
         if (unreachableCatalogs.has(scope)) {
@@ -481,7 +492,7 @@ export default defineSingleProviderPluginEntry({
               ),
             );
           }
-          return undefined;
+          return usePublishedRoute();
         }
         const providerConfig = await loadCatalog().catch(async (error: unknown) => {
           if (error instanceof ClawRouterCatalogRefusal) {
@@ -490,13 +501,13 @@ export default defineSingleProviderPluginEntry({
           unreachableCatalogs.set(scope, undefined);
           const { createSubsystemLogger } = await import("openclaw/plugin-sdk/runtime-env");
           createSubsystemLogger("clawrouter").warn(
-            `catalog refresh failed; using the published row for ${ctx.modelId}: ${String(error)}`,
+            `catalog refresh failed for ${ctx.modelId}: ${String(error)}`,
           );
           return undefined;
         });
         const model = providerConfig?.models.find((entry) => entry.id === ctx.modelId);
         if (!providerConfig || !model) {
-          return undefined;
+          return usePublishedRoute();
         }
         const route = {
           api: model.api ?? providerConfig.api,

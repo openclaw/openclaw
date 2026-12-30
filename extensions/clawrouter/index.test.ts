@@ -737,9 +737,17 @@ describe("ClawRouter plugin", () => {
     await expect(prepare(context)).resolves.toBeUndefined();
     await expect(prepare(context)).resolves.toBeUndefined();
     await expect(prepare(context)).resolves.toBeUndefined();
+    const modelId = "anthropic/claude-opus-5-5";
+    const claude = {
+      ...context,
+      modelId,
+      modelRegistry: { find: () => streamModel({ id: modelId }) },
+    };
+    await expect(prepare(claude)).rejects.toThrow(/cannot verify a route/);
     expect(fetchMock).toHaveBeenCalledTimes(4);
     retry.resolve(Response.json(LIVE_CATALOG));
     await vi.waitFor(expectPrepared);
+    await expect(prepare(claude)).rejects.toThrow(/does not offer/);
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 

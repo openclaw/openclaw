@@ -632,7 +632,8 @@ export async function buildClawRouterProviderConfig(params: {
   if (
     requestedModelId &&
     !models.has(requestedModelId) &&
-    (params.requestedModelApi === "anthropic-messages" ||
+    (requestedModelId.startsWith("anthropic/") ||
+      params.requestedModelApi === "anthropic-messages" ||
       rows.some((value) => {
         const provider = asOptionalRecord(asOptionalRecord(value)?.provider);
         if (!provider) {
