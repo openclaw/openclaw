@@ -173,10 +173,18 @@ export function scanLegacyBracketToolCallBlocks(
     }
     const payloadStart = openStart + openMatch[0].length;
     const isResult = openMatch[1]?.toUpperCase() === "RESULT";
+    const quoted = /^\s*(?:[{[]|(?:tool|result|output|content)\s*(?:=>|:))/i.test(
+      text.slice(payloadStart),
+    )
+      ? createQuotedStringScanner(text, payloadStart)
+      : undefined;
     const closeRe = isResult ? /\[\s*\/\s*TOOL_RESULT\s*\]/gi : /\[\s*\/\s*TOOL_CALL\s*\]/gi;
     closeRe.lastIndex = payloadStart;
     let closeMatch = closeRe.exec(text);
-    while (closeMatch && isInsideCode(closeMatch.index, codeRegions)) {
+    while (
+      closeMatch &&
+      (quoted ? quoted(closeMatch.index) : isInsideCode(closeMatch.index, codeRegions))
+    ) {
       closeMatch = closeRe.exec(text);
     }
     const payload = text.slice(payloadStart, closeMatch?.index);

@@ -102,10 +102,10 @@ export function replyBlockSeparator(
   ) {
     return "\n";
   }
-  if (scanFenceSpans(state.pendingFenceFragment, state.fence).state.open) {
-    return "";
-  }
   const line = next.split("\n", 1)[0] ?? "";
+  if (scanFenceSpans(state.pendingFenceFragment, state.fence).state.open) {
+    return /^(?:`+|~+)\s*$/.test(line) ? "" : "\n";
+  }
   if (scanFenceSpans(state.pendingFenceFragment + line, state.fence).state.open) {
     return "\n";
   }
@@ -162,11 +162,14 @@ function replyBlockSeparators(
   return separators;
 }
 
-function separateFinalFence(parts: readonly string[]): readonly string[] {
+function separateFinalFence(
+  parts: readonly string[],
+  separators: readonly string[],
+): readonly string[] {
   if (!parts.some((part) => part.includes("<")) || !parts.some((part) => /[`~]/.test(part))) {
     return parts;
   }
-  const text = parts.join("");
+  const text = parts.map((part, index) => (separators[index] ?? "") + part).join("");
   if (!text.includes(">~~~") && !text.includes(">```")) {
     return parts;
   }
@@ -185,8 +188,9 @@ function separateFinalFence(parts: readonly string[]): readonly string[] {
   }
   let end = opening.index + opening.text.length;
   for (const [index, part] of parts.entries()) {
+    end -= separators[index]?.length ?? 0;
     if (end < part.length) {
-      return end === 0 ? parts : parts.with(index, part.slice(0, end) + "\n" + part.slice(end));
+      return parts.with(index, part.slice(0, end) + "\n" + part.slice(end));
     }
     end -= part.length;
   }
@@ -197,8 +201,11 @@ export function assembleReplyBlocks(
   parts: readonly string[],
   remainingFromLast?: () => string,
 ): readonly string[] {
-  const source = separateFinalFence(parts);
-  let separators = replyBlockSeparators(source, remainingFromLast);
+  let separators = replyBlockSeparators(parts, remainingFromLast);
+  const source = separateFinalFence(parts, separators);
+  if (source !== parts) {
+    separators = replyBlockSeparators(source, remainingFromLast);
+  }
   const blocks = source.some((part) => part.includes("["))
     ? stripBlockToolResults(source, separators)
     : source;
