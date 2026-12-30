@@ -212,21 +212,54 @@ suite.define(() => {
     },
   );
 
-  it("focuses a cold New Session opened by an iPad keyboard shortcut", async () => {
-    await suite.withPage(
-      { ...mobile, viewport: { width: 951, height: 585 }, isMobile: true, userAgent: "iPad" },
-      async ({ page }) => {
-        await page.addInitScript(() => {
-          Object.defineProperty(navigator, "platform", { value: "MacIntel" });
-        });
-        await installScenario(page);
-        await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:research:current"));
-        await page.locator(".agent-chat__composer-combobox textarea").waitFor();
-        await page.keyboard.press("Meta+Shift+o");
-        await page.locator(".new-session-page__message:focus").waitFor();
-      },
-    );
-  });
+  it.each(["chat", "failed chat", "creating"] as const)(
+    "focuses the iPad shortcut destination from %s",
+    async (source) => {
+      await suite.withPage(
+        { ...mobile, viewport: { width: 951, height: 585 }, isMobile: true, userAgent: "iPad" },
+        async ({ page }) => {
+          await page.addInitScript(() => {
+            Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+          });
+          if (source === "creating") {
+            const gateway = await installMockGateway(page, {
+              sessionGroups: ["Claws"],
+              featureMethods: [
+                "chat.startup",
+                "sessions.create",
+                "sessions.groups.list",
+                "sessions.groups.put",
+              ],
+            });
+            await page.goto(suite.server.baseUrl + "new?agent=main&group=Claws");
+            await page.locator(".new-session-page__message").fill("Draft for Claws");
+            await gateway.deferNext("sessions.create");
+            await page.locator(".new-session-page__start-submit").tap();
+            await page.locator("openclaw-pending-session-create").waitFor();
+          } else if (source === "failed chat") {
+            await installMockGateway(page, {
+              methodResponses: {
+                "sessions.resolve": {
+                  __mockError: { code: "INVALID_REQUEST", message: "Unable to resolve the chat" },
+                },
+              },
+            });
+            await page.goto(suite.server.baseUrl + "chat/main/abcdef01");
+            await page.getByText("Couldn’t load this panel.", { exact: true }).waitFor();
+          } else {
+            await installScenario(page);
+            await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:research:current"));
+            await page.locator(".agent-chat__composer-combobox textarea").waitFor();
+          }
+          await page.keyboard.press("Meta+Shift+o");
+          if (source === "creating") {
+            await page.waitForURL(suite.server.baseUrl + "new?agent=main");
+          }
+          await page.locator(".new-session-page__message:focus").waitFor();
+        },
+      );
+    },
+  );
 
   it("docks the mobile New Session composer like the chat composer", async () => {
     await suite.withPage(mobile, async ({ page }) => {

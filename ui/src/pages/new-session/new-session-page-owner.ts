@@ -251,6 +251,12 @@ export class NewSessionPageOwner {
   focusComposer(): void {
     const context = this.context;
     const owner = this.routeOwnerKey();
+    if (context?.newSessionFocus === "composer") {
+      if (owner !== catalog.routeKeyFromSearch(window.location.search)) {
+        return;
+      }
+      context.newSessionFocus = undefined;
+    }
     const previousFocus = document.activeElement;
     void this.host.updateComplete.then(() => {
       if (

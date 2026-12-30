@@ -281,15 +281,18 @@ export class ShellOwner
       const updateRoute = () => {
         const state = runtime.router.getState();
         const next = selectShellRouteState(state);
+        const destination = state.pendingMatches[0] ?? state.matches[0];
         if (
-          (state.pendingMatches[0] ?? state.matches[0])?.routeId !== "new-session" ||
-          next.routeFailed
+          destination?.routeId !== "new-session" ||
+          destination.status === "error" ||
+          destination.status === "notFound"
         ) {
           cancelDraftFocus();
         }
         if (!equalShellRouteState(this.routeState, next)) {
           if (
             next.routeId === "new-session" &&
+            !next.routeFailed &&
             next.routeId !== this.routeState.routeId &&
             this.routeState.committedRouteId &&
             !this.navDrawerOpen &&

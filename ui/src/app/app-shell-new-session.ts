@@ -43,10 +43,8 @@ export function openShellNewSession(
   }
   context.newSessionFocus = source === "shortcut" && host.routeOutlet ? "composer" : undefined;
   host.shellNavigation.openNewSession(context.agentSelection.state.selectedId ?? "");
-  const page = host.routeOutlet?.renderedElement?.("openclaw-new-session-page");
-  if (source === "shortcut" && page) {
-    context.newSessionFocus = undefined;
-    page.focusComposer();
+  if (source === "shortcut") {
+    host.routeOutlet?.renderedElement?.("openclaw-new-session-page")?.focusComposer();
   }
   return true;
 }
