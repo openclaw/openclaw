@@ -218,6 +218,33 @@ it("keeps mixed files, links and unrelated events, retaining only live quotation
   expect(await detect()).toBeNull();
 });
 
+it.runIf(process.platform !== "win32").each(["memory", "memory/.dreams"])(
+  "leaves retired files behind a linked %s folder alone",
+  async (linked) => {
+    const { rootDir, workspaceDir } = fixture;
+    const shared = path.join(rootDir, "shared");
+    const recall = path.join(
+      shared,
+      linked === "memory" ? ".dreams" : "",
+      "short-term-recall.json",
+    );
+    await fs.mkdir(path.dirname(recall), { recursive: true });
+    await fs.writeFile(recall, '{"version":1,"entries":{}}');
+    const link = path.join(workspaceDir, linked);
+    await fs.rm(link, { recursive: true, force: true });
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    await fs.symlink(shared, link);
+
+    await expect(migration.collectBackupResources?.(input())).resolves.toEqual([]);
+    await expect(migration.detectLegacyState(input())).resolves.toBeNull();
+    await expect(migration.migrateLegacyState(input())).resolves.toMatchObject({
+      changes: [],
+      warnings: [],
+    });
+    await expect(fs.readFile(recall, "utf8")).resolves.toBe('{"version":1,"entries":{}}');
+  },
+);
+
 it("refuses changed files and retries unfinished retirement without an archive", async () => {
   const legacy = filename("daily-ingestion.json");
   await fs.writeFile(legacy, '{"version":1,"files":{}}');

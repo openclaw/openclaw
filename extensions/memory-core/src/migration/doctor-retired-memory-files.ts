@@ -59,7 +59,9 @@ export async function retiredMemoryFiles(
   const found: RetiredFile[] = [];
   for (const dir of ["memory/.dreams", "memory/.dreams/session-corpus"]) {
     const entries = await files.list(dir, { withFileTypes: true }).catch((error: unknown) => {
-      if (["ENOENT", "not-found"].includes(extractErrorCode(error) ?? "")) {
+      if (
+        ["ENOENT", "not-found", "path-alias", "symlink"].includes(extractErrorCode(error) ?? "")
+      ) {
         return [];
       }
       throw error;
