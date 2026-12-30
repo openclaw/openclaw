@@ -27,14 +27,10 @@ import { resolveLegacyOnboardAuthChoice } from "./auth-choice-legacy.js";
 import { formatAuthChoiceChoicesForCli } from "./auth-choice-options.js";
 import { GENERIC_PROVIDER_AUTH_CHOICES } from "./auth-choice-options.static.js";
 import { resolveOnboardingSetupTarget } from "./onboard-agent-target.js";
-import {
-  assertFullResetPreservesOnboardingLock,
-  DEFAULT_WORKSPACE,
-  handleReset,
-} from "./onboard-helpers.js";
+import { DEFAULT_WORKSPACE, handleReset } from "./onboard-helpers.js";
 import { hasInteractiveOnboardingTty } from "./onboard-interactive-runner.js";
 import { inferAuthChoiceFromFlags } from "./onboard-non-interactive/local/auth-choice-inference.js";
-import { resolveNonInteractiveGatewayOptions } from "./onboard-non-interactive/local/gateway-config.js";
+import { applyNonInteractiveGatewayConfig } from "./onboard-non-interactive/local/gateway-config.js";
 import {
   rejectOnboardingOption as rejectOption,
   validateOnboardingChoiceOptions,
@@ -257,7 +253,7 @@ async function validateResetAuthChoice(params: {
       `Auth choice "${authChoice}" was not matched to provider "${params.opts.tokenProvider?.trim()}".`,
     );
   }
-  if (!params.opts.nonInteractive || authChoice === "skip" || params.opts.mode === "remote") {
+  if (!params.opts.nonInteractive || authChoice === "skip") {
     return true;
   }
   const { resolveNonInteractiveApiKey: resolveNonInteractiveCredential } =
@@ -675,19 +671,27 @@ export async function setupWizardCommand(
           ? configuredWorkspace
           : DEFAULT_WORKSPACE,
       );
-
-      if (resetScope === "full") {
-        await assertFullResetPreservesOnboardingLock(workspaceDir);
+      if (
+        !(await validateResetAuthChoice({
+          opts: normalizedOpts,
+          runtime,
+          baseConfig: setupBaseConfig,
+          discoveryConfig: baseConfig,
+          workspaceDir: setupWorkspaceDir,
+          resetScope,
+        }))
+      ) {
+        return;
       }
       if (
         normalizedOpts.nonInteractive &&
         (normalizedOpts.mode ?? "local") !== "remote" &&
-        !resolveNonInteractiveGatewayOptions({
+        !(await applyNonInteractiveGatewayConfig({
           nextConfig: setupBaseConfig,
           opts: normalizedOpts,
           runtime,
           defaultPort: resolveGatewayPort(setupBaseConfig),
-        })
+        }))
       ) {
         return;
       }
@@ -700,18 +704,6 @@ export async function setupWizardCommand(
         reject(
           "Migration import cannot be combined with --reset because provider input must be planned before any state is removed. Run the import without --reset.",
         );
-        return;
-      }
-      if (
-        !(await validateResetAuthChoice({
-          opts: normalizedOpts,
-          runtime,
-          baseConfig: setupBaseConfig,
-          discoveryConfig: baseConfig,
-          workspaceDir: setupWorkspaceDir,
-          resetScope,
-        }))
-      ) {
         return;
       }
       await handleReset(resetScope, workspaceDir, runtime);

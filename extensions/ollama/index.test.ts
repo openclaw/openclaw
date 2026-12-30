@@ -405,7 +405,8 @@ describe("ollama plugin", () => {
       name: "rejects an inventory known to contain only embedding models before reset",
       models: ["embedding-model"],
       capabilities: ["embedding"],
-      error: "Ollama model embedding-model does not support chat",
+      error:
+        "No Ollama chat models are available at http://ollama-host:11434.\nPull a chat model first, then re-run setup.",
     },
     {
       name: "refuses to pull an unavailable local model during destructive-reset preflight",

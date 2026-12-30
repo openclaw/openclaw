@@ -1027,35 +1027,6 @@ describe("Ollama non-interactive onboarding", () => {
     expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/team-model:latest" });
   });
 
-  it("rejects failed preflight inspection but tolerates later metadata loss", async () => {
-    let showFails = true;
-    const { configure, runtime } = startNonInteractive({
-      tags: ["gemma4:latest"],
-      showResponse: () =>
-        showFails
-          ? new Response(null, { status: 503 })
-          : jsonResponse({
-              capabilities: ["completion"],
-              model_info: { "gemma.context_length": 32_768 },
-            }),
-    });
-    const validate = () =>
-      validateOllamaNonInteractive({
-        authChoice: "ollama",
-        config: {},
-        baseConfig: {},
-        opts: {},
-        runtime,
-        resolveApiKey: async () => null,
-      });
-    await expect(validate()).rejects.toThrow("Ollama could not check gemma4:latest");
-    showFails = false;
-    await expect(validate()).resolves.toBe(true);
-    showFails = true;
-    const config = await configure({ reset: true });
-    expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/gemma4:latest" });
-  });
-
   it("requires verified cloud access before reset without telling an unverified host to sign in", async () => {
     const { runtime } = startNonInteractive({
       tags: ["kimi-k2.5:cloud"],
@@ -1111,29 +1082,34 @@ describe("Ollama non-interactive onboarding", () => {
     expect(runtime.exit).not.toHaveBeenCalled();
   });
 
-  it("does not persist unavailable local models when the model pull ends before success", async () => {
+  it.each([undefined, "tiny-chat"])("keeps config after an incomplete pull: %s", async (tag) => {
     const { body, error } = {
       body: '{"status":"pulling manifest"}\n',
       error: "Failed to download missing-model: pull stream ended before success",
     };
 
-    const { configure, runtime, nextConfig } = startNonInteractive({
-      tags: [],
-      pullResponse: new Response(body, { status: 200 }),
-      fallbackCapabilities: true,
-    });
+    const previousConfig = createDefaultOllamaConfig("ollama/existing-chat");
+    const originalConfig = structuredClone(previousConfig);
+    const { configure, runtime, nextConfig } = startNonInteractive(
+      {
+        tags: tag ? [tag] : [],
+        show: { "tiny-chat": 2_048 },
+        pullResponse: new Response(body, { status: 200 }),
+        fallbackCapabilities: true,
+      },
+      previousConfig,
+    );
 
     await expect(configure({ customModelId: "missing-model" })).rejects.toThrow(
       [
-        "No usable Ollama chat models are available at http://127.0.0.1:11434.",
-        "Review the model's configured limit or download another chat model, then re-run setup.",
-        "Learn more: https://docs.openclaw.ai/providers/ollama/setup",
+        "No Ollama chat models are available at http://127.0.0.1:11434.",
+        "Pull a chat model first, then re-run setup.",
       ].join("\n"),
     );
     expect(runtime.error).toHaveBeenCalledWith(error);
     expect(runtime.log).not.toHaveBeenCalledWith("Downloaded missing-model");
     expect(runtime.exit).not.toHaveBeenCalled();
-    expect(nextConfig).toEqual({});
+    expect(nextConfig).toEqual(originalConfig);
   });
 
   it("skips embedding and undersized models when a requested download fails", async () => {
@@ -1145,8 +1121,8 @@ describe("Ollama non-interactive onboarding", () => {
         show: { "tiny-chat": 2_048, "capped-chat": 32_768, "qwen2.5-coder:7b": 32_768 },
         capabilities: {
           ...Object.fromEntries(embeddingNames.map((name) => [name, ["embedding", "tools"]])),
-          "tiny-chat": ["tools"],
-          "capped-chat": ["tools"],
+          "tiny-chat": ["completion"],
+          "capped-chat": ["completion"],
           "qwen2.5-coder:7b": ["tools"],
         },
         pullResponse: new Response('{"error":"disk full"}\n', { status: 200 }),
@@ -1158,7 +1134,19 @@ describe("Ollama non-interactive onboarding", () => {
               primary: "openai/gpt-5.6-luna",
               fallbacks: ["anthropic/claude-sonnet-4-6"],
             },
-            models: { "ollama/capped-chat": { params: { num_ctx: 2_048 } } },
+          },
+        },
+        models: {
+          providers: {
+            ollama: {
+              baseUrl: "http://127.0.0.1:11434",
+              models: [
+                {
+                  ...buildOllamaModelDefinition("capped-chat", 32_768),
+                  params: { num_ctx: 2_048 },
+                },
+              ],
+            },
           },
         },
       },
@@ -1172,25 +1160,44 @@ describe("Ollama non-interactive onboarding", () => {
     expect(result.models?.providers?.ollama?.apiKey).toBe("ollama-local");
   });
 
-  it("keeps existing config when a failed pull has no usable fallback", async () => {
-    const previousConfig = {
-      agents: { defaults: { model: { primary: "ollama/existing-chat" } } },
-    };
-    const originalConfig = structuredClone(previousConfig);
-    const { configure, nextConfig } = startNonInteractive(
-      {
-        tags: ["tiny-chat"],
-        show: { "tiny-chat": 2_048 },
-        capabilities: { "tiny-chat": ["completion"] },
-        pullResponse: new Response('{"error":"disk full"}\n', { status: 200 }),
-      },
-      previousConfig,
-    );
-    await expect(configure({ customModelId: "missing-model" })).rejects.toThrow(
-      "No usable Ollama chat models",
-    );
-    expect(nextConfig).toEqual(originalConfig);
-  });
+  it.each([2_048, 8_192, undefined])(
+    "checks installed context before reset without pulling: %s",
+    async (contextWindow) => {
+      const { configure, runtime, fetchMock } = startNonInteractive({
+        tags: ["plain-chat"],
+        showResponse: () =>
+          jsonResponse({
+            capabilities: ["completion"],
+            ...(contextWindow === undefined
+              ? {}
+              : { model_info: { "llama.context_length": contextWindow } }),
+          }),
+      });
+      const validation = validateOllamaNonInteractive({
+        authChoice: "ollama",
+        config: {},
+        baseConfig: {},
+        opts: {},
+        runtime,
+        resolveApiKey: async () => null,
+      });
+      if (contextWindow === 2_048) {
+        await expect(validation).rejects.toThrow("No Ollama chat models");
+      } else {
+        await expect(validation).resolves.toBe(true);
+      }
+      const pulls = () =>
+        fetchMock.mock.calls
+          .filter(([input]) => requestUrl(input).endsWith("/api/pull"))
+          .map(([, init]) => JSON.parse(requestBodyText(init?.body)).model);
+      expect(pulls()).toEqual([]);
+      if (contextWindow !== 2_048) {
+        const config = await configure();
+        expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/gemma4" });
+        expect(pulls()).toEqual(["gemma4"]);
+      }
+    },
+  );
 
   it("uses the smallest capable discovered model as the non-interactive default", async () => {
     const { fetchMock, configure } = startNonInteractive({

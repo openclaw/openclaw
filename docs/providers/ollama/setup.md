@@ -75,26 +75,18 @@ sidebarTitle: "Setup"
     local host and an installed model with tool support and at least 16K of context.
 
     - Without `--custom-model-id`, setup downloads `gemma4` if no installed model
-      qualifies and the host does not already list it.
-    - If the local model you name is missing, setup attempts to download it.
-    - If a download fails, setup uses the first eligible installed chat model with
-      at least 4,000 tokens of context, or stops without saving if none is available.
-    - With `--reset` and no named model, setup prepares and checks the model it
-      will save before removing the existing configuration. It keeps an eligible
-      installed fallback or completes a needed download first. Failed preparation
-      leaves the existing configuration in place. If no models are installed or
-      none of them can chat, reset stops before downloading or removing the
-      configuration. Pull a chat model first, then retry. To use a different
-      installed chat model, name it with `--custom-model-id`.
+      qualifies. If the installed models cannot chat, setup stops instead. Pull a
+      chat model or sign in, then retry.
+    - If the model you name is missing, setup downloads it.
+    - If a download fails, setup skips installed fallback models below the
+      4,000-token chat minimum, including saved native per-model `num_ctx` limits.
+      Unknown context windows use the usual default.
+    - With `--reset` and no named model, at least one installed chat model must
+      meet that minimum before configuration is reset. This check never downloads
+      a model; any needed download happens after reset, using the normal setup rules.
     - If Ollama cannot be reached, setup stops without saving.
     - Cloud tags such as `gemma4:cloud` need `ollama signin` on the Ollama host.
     - Embedding-only models cannot be the chat default.
-
-    Fallback selection checks saved limits as well as the advertised window,
-    including native `num_ctx` overrides. If Ollama omits the model's context limit,
-    setup uses its usual default. Review the model's
-    [context settings](/providers/ollama/advanced) if it is skipped. `num_ctx`
-    overrides in OpenAI-compatible mode are not checked.
 
     Running Ollama onboarding again replaces the model list in
     `models.providers.ollama`. Save any custom model entries first.

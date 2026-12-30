@@ -10,14 +10,18 @@ import { normalizeGatewayTokenInput, randomToken } from "../../onboard-helpers.j
 import { rejectOnboardingOption } from "../../onboard-options.js";
 import type { OnboardOptions } from "../../onboard-types.js";
 
-type NonInteractiveGatewayConfigParams = {
+export async function applyNonInteractiveGatewayConfig(params: {
   nextConfig: OpenClawConfig;
   opts: OnboardOptions;
   runtime: RuntimeEnv;
   defaultPort: number;
-};
-
-export function resolveNonInteractiveGatewayOptions(params: NonInteractiveGatewayConfigParams) {
+}): Promise<{
+  nextConfig: OpenClawConfig;
+  port: number;
+  bind: string;
+  authMode: string;
+  tailscaleMode: string;
+} | null> {
   const { opts, runtime } = params;
   const reject = (message: string): null => {
     rejectOnboardingOption(opts, runtime, message);
@@ -79,51 +83,6 @@ export function resolveNonInteractiveGatewayOptions(params: NonInteractiveGatewa
     authMode = "password";
   }
 
-  const gatewayTokenRefEnv = normalizeOptionalString(opts.gatewayTokenRefEnv ?? "") ?? "";
-  if (authMode === "token" && gatewayTokenRefEnv) {
-    const resolvedFromEnv = process.env[gatewayTokenRefEnv]?.trim();
-    if (!resolvedFromEnv) {
-      return reject(
-        `Environment variable "${gatewayTokenRefEnv}" is missing or empty. Export it first, then rerun ${formatCliCommand("openclaw onboard --non-interactive")}.`,
-      );
-    }
-  }
-
-  const input = opts.gatewayPassword;
-  const password =
-    authMode === "password"
-      ? input === undefined
-        ? (existingGateway?.auth?.password ??
-          normalizeOptionalString(process.env.OPENCLAW_GATEWAY_PASSWORD))
-        : normalizeOptionalString(input)
-      : undefined;
-  if (authMode === "password" && !password) {
-    return reject(
-      tailscaleMode === "funnel"
-        ? "Tailscale Funnel requires password auth. Pass --gateway-password or set OPENCLAW_GATEWAY_PASSWORD."
-        : "Missing --gateway-password for password auth. Pass --gateway-password or use --gateway-auth token.",
-    );
-  }
-
-  return { port, bind, authMode, tailscaleMode, gatewayTokenRefEnv, password };
-}
-
-export async function applyNonInteractiveGatewayConfig(
-  params: NonInteractiveGatewayConfigParams,
-): Promise<{
-  nextConfig: OpenClawConfig;
-  port: number;
-  bind: string;
-  authMode: string;
-  tailscaleMode: string;
-} | null> {
-  const resolved = resolveNonInteractiveGatewayOptions(params);
-  if (!resolved) {
-    return null;
-  }
-  const { port, bind, authMode, tailscaleMode, gatewayTokenRefEnv, password } = resolved;
-  const { opts } = params;
-  const existingGateway = params.nextConfig.gateway;
   const nextConfig = params.nextConfig;
   let auth = existingGateway?.auth;
   const explicitGatewayToken = normalizeGatewayTokenInput(opts.gatewayToken);
@@ -136,10 +95,17 @@ export async function applyNonInteractiveGatewayConfig(
   const existingPlaintextToken = normalizeGatewayTokenInput(existingTokenInput);
   const gatewayToken =
     explicitGatewayToken || existingPlaintextToken || envGatewayToken || undefined;
+  const gatewayTokenRefEnv = normalizeOptionalString(opts.gatewayTokenRefEnv ?? "") ?? "";
 
   if (authMode === "token") {
     auth = { ...auth, mode: "token" };
     if (gatewayTokenRefEnv) {
+      const resolvedFromEnv = process.env[gatewayTokenRefEnv]?.trim();
+      if (!resolvedFromEnv) {
+        return reject(
+          `Environment variable "${gatewayTokenRefEnv}" is missing or empty. Export it first, then rerun ${formatCliCommand("openclaw onboard --non-interactive")}.`,
+        );
+      }
       auth.token = createGatewayEnvSecretRef(nextConfig, gatewayTokenRefEnv);
     } else if (explicitGatewayToken || !existingTokenRef) {
       if (opts.secretInputMode !== "ref") {
@@ -159,6 +125,18 @@ export async function applyNonInteractiveGatewayConfig(
 
   if (authMode === "password") {
     const input = opts.gatewayPassword;
+    const password =
+      input === undefined
+        ? (nextConfig.gateway?.auth?.password ??
+          normalizeOptionalString(process.env.OPENCLAW_GATEWAY_PASSWORD))
+        : normalizeOptionalString(input);
+    if (!password) {
+      return reject(
+        tailscaleMode === "funnel"
+          ? "Tailscale Funnel requires password auth. Pass --gateway-password or set OPENCLAW_GATEWAY_PASSWORD."
+          : "Missing --gateway-password for password auth. Pass --gateway-password or use --gateway-auth token.",
+      );
+    }
     auth = {
       ...auth,
       mode: "password",
