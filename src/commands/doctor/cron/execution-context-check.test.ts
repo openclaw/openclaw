@@ -340,7 +340,7 @@ it("does not treat a saved account link as membership when OpenClaw ID is disabl
   expect(text).toBeNull();
 });
 
-it("enforces a member-only role catalog for an invited OpenClaw ID profile", async () => {
+it("admits a pending-invite profile as an owner when a role catalog has no default", async () => {
   mocks.jobs = [
     jobRow("invited-requester", { createdActor: profileActor, sourceConversation: undefined }),
   ];
@@ -348,9 +348,7 @@ it("enforces a member-only role catalog for an invited OpenClaw ID profile", asy
   const text = await noteText({
     gateway: { roles: { definitions: roleConfig.gateway!.roles!.definitions } },
   });
-  expect(text).toContain(ownerTools);
-  expect(text).toContain(notOwner);
-  expect(text).not.toContain(unverified);
+  expect(text).toBeNull();
 });
 
 it("keeps checking an OpenClaw ID member's role under a default-role catalog", async () => {

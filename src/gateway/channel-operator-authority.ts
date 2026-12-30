@@ -96,7 +96,6 @@ export function resolveUpdateChannelOperatorAdminIdentityAuthority(
   return prepared && captureLinkedOperatorAdminIdentity(cfg, prepared.linked, prepared.isCurrent);
 }
 
-/** Whether Gateway admission can resolve a recorded channel requester to an operator identity. */
 export function canResolveChannelOperatorIdentity(cfg: OpenClawConfig): boolean {
   return Boolean(
     isNamedOperatorRoleEnforcementEnabled(cfg) ||
@@ -267,11 +266,7 @@ async function prepareChannelOperatorIdentity(
   requireAdmin: boolean,
   grant?: GatewayAccessGrantRef,
 ) {
-  if (
-    !isNamedOperatorRoleEnforcementEnabled(cfg) &&
-    !(cfg.gateway?.openclawId?.enabled && cfg.gateway.roles) &&
-    !cfg.gateway?.auth?.identityScopes
-  ) {
+  if (!canResolveChannelOperatorIdentity(cfg)) {
     return UNLINKED;
   }
   const identity = "identity" in input ? input.identity : input;

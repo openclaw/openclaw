@@ -61,15 +61,9 @@ type CreatorProfile =
   | "unreadable";
 
 function creatorMembership(
-  row: {
-    invitePlaceholder?: boolean;
-    openclawIdAccountIds?: readonly string[];
-  },
+  row: { openclawIdAccountIds?: readonly string[] },
   openClawIdEnabled: boolean,
 ): OpenClawIdMembership {
-  if (row.invitePlaceholder === true) {
-    return "yes";
-  }
   return openClawIdEnabled && row.openclawIdAccountIds?.length ? "unknown" : "no";
 }
 
