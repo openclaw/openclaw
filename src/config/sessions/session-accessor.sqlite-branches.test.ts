@@ -666,6 +666,15 @@ describe("SQLite session branches", () => {
       return readCachedSessionBranchSummaries(databasePath, scope.sessionKey)?.maxSeq;
     };
     expect(cachedSeq(80_000)).toBe(85_000);
+    cacheSessionBranchSummaries(databasePath, scope.sessionKey, writeToken, {
+      ...chat,
+      generation: "before-rewrite",
+      maxSeq: 90_000,
+    });
+    expect(readCachedSessionBranchSummaries(databasePath, scope.sessionKey)).toMatchObject({
+      generation: "generation",
+      maxSeq: 85_000,
+    });
     expect(cachedSeq(90_000, "x".repeat(9 * 1024 * 1024))).toBe(85_000);
     expect(cachedSeq(90_000)).toBe(90_000);
   });

@@ -293,13 +293,15 @@ it("rescans when an append resolves an older opaque forward reference", async ()
 const trackHeadlineReads = (database: ReturnType<typeof openOpenClawAgentDatabase>) =>
   trackSqliteStatementExecutions(
     requireNativeSqliteDatabase(database.db),
-    ["headlines"],
+    ["headlines", "unbounded"],
     (sqlText) =>
       sqlText.includes('from "transcript_events"') &&
       sqlText.includes('as "event_json"') &&
       sqlText.includes('"seq" = ?')
         ? "headlines"
-        : null,
+        : sqlText.includes('order by "seq" desc') && !sqlText.includes(" limit ")
+          ? "unbounded"
+          : null,
   );
 
 it("reads only the newest usable appended headline while retaining cached history", async () => {
@@ -352,6 +354,7 @@ it.each([
     const before = tracked.counts.headlines;
     const result = readSessionBranchSnapshot(database, { ...scope, previous });
     expect(tracked.counts.headlines - before).toBe(reads);
+    expect(tracked.counts.unbounded).toBe(0);
     const last = part === expectedReads.length - 1;
     assert(result.status === (last ? "ok" : "partial"));
     if (!last) {

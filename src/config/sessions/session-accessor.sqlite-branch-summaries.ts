@@ -207,7 +207,8 @@ export function readSessionBranchSummaries(
             .clearOrderBy()
             .orderBy("seq", "desc")
             .where("seq", ">", after)
-            .where((eb) => eb.or([eb("seq", "<=", through), eb("seq", ">", previous.maxSeq)])),
+            .where((eb) => eb.or([eb("seq", "<=", through), eb("seq", ">", previous.maxSeq)]))
+            .$if(typeof lastSeq === "number", (bounded) => bounded.limit(limit + 1)),
         )) {
           if (searched++ === limit) {
             headlineSearch = { after, through: Math.min(through, row.seq) };
