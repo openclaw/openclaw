@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it } from "vitest";
 import type { MessageClientSource } from "../../../../src/chat/message-client-source.js";
+import { buildConversationRef } from "../../../../src/routing/conversation-ref.js";
 import type { ChatQueueItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "./chat-assistant-reply.ts";
@@ -200,6 +201,41 @@ it("keeps each queued message in the same row through acceptance and persistence
     expect(groups.map((group) => group.messages.length)).toEqual([1, 1]);
     expect(groups.map((group) => group.messages[0]?.key)).toEqual(messageKeys);
   }
+});
+it("keeps one sender's native DM photo off adjacent groups and other topics in a shared history", () => {
+  const sender = {
+    type: "observation",
+    pluginId: "telegram",
+    accountId: "sample-bot",
+    senderKind: "human",
+    id: "1000000001",
+  };
+  const turn = (kind: "direct" | "group", timestamp: number, threadId?: string) =>
+    nativeMessage("user", kind, timestamp, {
+      senderIdentity: sender,
+      senderId: sender.id,
+      senderName: "Alex Lee",
+      transport: {
+        channel: sender.pluginId,
+        threadId,
+        conversationRef: buildConversationRef({
+          channel: sender.pluginId,
+          accountId: sender.accountId,
+          kind,
+          threadId,
+          peerId: kind === "direct" ? sender.id : "-123",
+        }),
+      },
+    });
+  const groups = cachedGroups([
+    turn("direct", 1),
+    turn("group", 2),
+    turn("direct", 3),
+    turn("direct", 4, "42"),
+    turn("direct", 5, "43"),
+    turn("direct", 6, "43"),
+  ]);
+  expect(groups.map((group) => group.messages.length)).toEqual([1, 1, 1, 1, 2]);
 });
 it.each([
   {
