@@ -1,4 +1,5 @@
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
+import { newSessionFocus } from "../pages/new-session/location.ts";
 import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import type { ApplicationContext } from "./context.ts";
 import type { ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
@@ -41,24 +42,16 @@ export function openShellNewSession(
   ) {
     return false;
   }
-  const agentId = context.agentSelection.state.selectedId ?? "";
-  const outlet = host.routeOutlet;
-  if (source !== "shortcut" || !outlet) {
-    host.shellNavigation.openNewSession(agentId);
-    return true;
+  if (source === "shortcut" && host.routeOutlet) {
+    newSessionFocus.set(context, "composer");
+  } else {
+    newSessionFocus.delete(context);
   }
-  const previousFocus = document.activeElement;
-  host.shellNavigation.openNewSession(agentId, undefined, () => {
-    void outlet.settlePresentation().then((settled) => {
-      if (
-        settled &&
-        host.routeOutlet === outlet &&
-        host.context === context &&
-        (document.activeElement === previousFocus || document.activeElement === document.body)
-      ) {
-        outlet.renderedElement?.("openclaw-new-session-page")?.focusComposer();
-      }
-    });
-  });
+  host.shellNavigation.openNewSession(context.agentSelection.state.selectedId ?? "");
+  const page = host.routeOutlet?.renderedElement?.("openclaw-new-session-page");
+  if (source === "shortcut" && page) {
+    newSessionFocus.delete(context);
+    page.focusComposer();
+  }
   return true;
 }

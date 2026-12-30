@@ -4,6 +4,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiBundledSettingsStorageKey,
@@ -142,6 +143,39 @@ suite.define(() => {
           await page.locator(".new-session-page__message").waitFor();
           await page.locator("#control-ui-main:focus").waitFor();
         }
+      },
+    );
+  });
+
+  it("honors a later header activation while an iPad shortcut loads the same draft", async () => {
+    await suite.withPage(
+      { ...mobile, viewport: { width: 768, height: 1024 }, isMobile: true, userAgent: "iPad" },
+      async ({ page }) => {
+        await page.addInitScript(() => {
+          Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+        });
+        await installScenario(page, undefined, true);
+        const entry = /\/new-session-page-entry[.-]/;
+        const release = Promise.withResolvers<void>();
+        await page.route(entry, async (route) => {
+          await release.promise;
+          await route.continue();
+        });
+        await page.goto(suite.server.baseUrl + "sessions");
+        await waitForControlUiGatewayReady(page);
+        const link = page.locator(".header-new-session");
+        await link.waitFor();
+        try {
+          await Promise.all([page.waitForRequest(entry), page.keyboard.press("Meta+Shift+o")]);
+          expect(await link.evaluate((element: HTMLAnchorElement) => element.href)).toBe(
+            page.url(),
+          );
+          await link.press("Enter");
+        } finally {
+          release.resolve();
+        }
+        await page.locator(".new-session-page__message").waitFor();
+        await page.locator("#control-ui-main:focus").waitFor();
       },
     );
   });

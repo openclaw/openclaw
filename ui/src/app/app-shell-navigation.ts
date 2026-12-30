@@ -26,7 +26,11 @@ import {
 } from "../lib/sessions/session-key.ts";
 import { settingsParentTarget } from "../lib/settings-navigation.ts";
 import { modelProvidersFirstRun } from "../pages/model-providers/route.ts";
-import { newSessionSearch, type NewSessionTarget } from "../pages/new-session/location.ts";
+import {
+  newSessionFocus,
+  newSessionSearch,
+  type NewSessionTarget,
+} from "../pages/new-session/location.ts";
 import { selectApplicationSession } from "./agent-selection.ts";
 import type { ShellRouteState } from "./app-host-route-state.ts";
 import type { ShellOwnedElements } from "./app-shell-components.ts";
@@ -70,12 +74,6 @@ export function isFirstUseRoute({ routeId, location }: ShellRouteState): boolean
 }
 
 export class ShellNavigationOwner {
-  private pendingComposerFocus?: () => void;
-
-  get composerFocusRequested(): boolean {
-    return this.pendingComposerFocus !== undefined;
-  }
-
   private communityInviteVisitAllowed: boolean | undefined;
 
   constructor(private readonly host: ShellNavigationHost) {}
@@ -123,7 +121,6 @@ export class ShellNavigationOwner {
     routeId: string,
     options?: ApplicationNavigationOptions,
     intent?: ShellNavigationIntent,
-    onNavigated?: () => void,
   ): void => {
     const context = this.host.context;
     if (!context || !isRouteId(routeId)) {
@@ -132,26 +129,10 @@ export class ShellNavigationOwner {
     this.closeAssistantSheet();
     // The synchronous history write retires the previous drawer focus request.
     // Close afterward so this destination's focus return remains pending.
-    const target = isSessionRouteId(routeId)
-      ? this.chatNavigationOptions(routeId, options)
-      : options;
-    this.pendingComposerFocus = onNavigated;
-    if (onNavigated) {
-      const finish = (success: boolean) => {
-        if (this.pendingComposerFocus === onNavigated) {
-          this.pendingComposerFocus = undefined;
-          if (success) {
-            onNavigated();
-          }
-        }
-      };
-      void context.navigateAndWait(routeId, target).then(
-        () => finish(true),
-        () => finish(false),
-      );
-    } else {
-      context.navigate(routeId, target);
-    }
+    context.navigate(
+      routeId,
+      isSessionRouteId(routeId) ? this.chatNavigationOptions(routeId, options) : options,
+    );
     if (
       intent !== "sidebar-section" ||
       !isMobileNavLayout() ||
@@ -162,7 +143,8 @@ export class ShellNavigationOwner {
       // The destination can retire its opener; return to the stable content surface.
       this.host.closeNavDrawer({
         restoreFocus:
-          routeId === "new-session" && (onNavigated || !isMobileBrowserPlatform())
+          routeId === "new-session" &&
+          (newSessionFocus.get(context) === "composer" || !isMobileBrowserPlatform())
             ? false
             : "content",
         finishMotion: true,
@@ -406,13 +388,8 @@ export class ShellNavigationOwner {
     );
   }
 
-  openNewSession(agentId: string, target?: NewSessionTarget, onNavigated?: () => void): void {
-    this.navigate(
-      "new-session",
-      { search: newSessionSearch(agentId, target) },
-      undefined,
-      onNavigated,
-    );
+  openNewSession(agentId: string, target?: NewSessionTarget): void {
+    this.navigate("new-session", { search: newSessionSearch(agentId, target) });
   }
 
   leaveSettingsLevel(): void {

@@ -1,4 +1,7 @@
 import { routeSearch } from "../../app-route-paths.ts";
+import type { ApplicationContext } from "../../app/context.ts";
+
+export const newSessionFocus = new WeakMap<ApplicationContext, "composer" | (() => void)>();
 
 export type NewSessionRouteData = {
   agentId: string;

@@ -14,6 +14,7 @@ import { normalizeAgentLabel } from "../lib/agents/display.ts";
 import { isMobileBrowserPlatform } from "../lib/browser-platform.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
 import { subscribeI18n } from "../lib/reactive/i18n.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import {
   isUiGlobalSessionKey,
@@ -22,6 +23,7 @@ import {
   resolveUiConfiguredMainKey,
   resolveUiKnownSelectedGlobalAgentId,
 } from "../lib/sessions/session-key.ts";
+import { newSessionFocus } from "../pages/new-session/location.ts";
 import { pluginPageLabel } from "../pages/plugin/route.tsx";
 import { equalShellRouteState, selectShellRouteState } from "./app-host-route-state.ts";
 import { ShellChromeOwner, type ShellChromeHost } from "./app-shell-chrome.ts";
@@ -275,46 +277,44 @@ export class ShellOwner
           .catch(() => undefined);
         void this.shellGateway.reconcileServerUiPrefs(context.runtimeConfig);
       });
-      let draftOpener: HTMLElement | null = null;
+      const cancelDraftFocus = () => {
+        newSessionFocus.delete(context);
+      };
       const updateRoute = () => {
         const next = selectShellRouteState(runtime.router.getState());
         if (!equalShellRouteState(this.routeState, next)) {
-          if (next.routeId !== this.routeState.routeId) {
-            draftOpener =
-              next.routeId === "new-session" &&
-              this.routeState.committedRouteId &&
-              !this.shellNavigation.composerFocusRequested &&
-              !this.navDrawerOpen &&
-              isMobileBrowserPlatform()
-                ? activeElement(this.element)
-                : null;
-          }
-          this.shellNavigation.updateRouteState(next);
-          if (draftOpener && next.committedRouteId === "new-session") {
-            const trigger = draftOpener;
-            draftOpener = null;
-            void this.updateComplete.then(() => {
+          if (next.routeId !== "new-session" || next.routeFailed) {
+            cancelDraftFocus();
+          } else if (
+            next.routeId !== this.routeState.routeId &&
+            this.routeState.committedRouteId &&
+            !newSessionFocus.has(context) &&
+            !this.navDrawerOpen &&
+            isMobileBrowserPlatform() &&
+            activeElement(this.element) !== document.body
+          ) {
+            newSessionFocus.set(context, () => {
               if (
-                trigger !== document.body &&
-                !this.shellNavigation.composerFocusRequested &&
-                !document.openClawModalLayers?.size &&
-                this.isConnected &&
-                this.context === context &&
-                this.routeState.committedRouteId === next.committedRouteId &&
-                this.routeState.routeId === "new-session" &&
                 !this.navDrawerOpen &&
+                !document.openClawModalLayers?.size &&
                 activeElement(this.element) === document.body
               ) {
                 this.shellChrome.restoreFocusTo(this.contentElement);
               }
             });
           }
+          this.shellNavigation.updateRouteState(next);
         } else if (this.routeState.sessionUrlPending !== next.sessionUrlPending) {
           this.routeState = next;
           this.shellNavigation.synchronizeSessionUrl();
         }
       };
-      this.cleanups.push(runtime.router.subscribe(updateRoute));
+      this.cleanups.push(
+        cancelDraftFocus,
+        runtime.router.subscribe(updateRoute),
+        listen(document, "focusin", cancelDraftFocus, { capture: true }),
+        listen(this.element, "click", cancelDraftFocus, { capture: true }),
+      );
       this.shellNavigation.updateRouteState(selectShellRouteState(runtime.router.getState()));
       for (const source of [context.plugins, context.agentIdentity, context.nativeDeviceSettings]) {
         if (source) {
