@@ -933,10 +933,13 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     return { status: "completed", result: reported, tokensAfter };
   }
 
-  [agentSessionAnnounceCompaction](hooksHandled: boolean): AnnouncedCompaction {
+  [agentSessionAnnounceCompaction](
+    hooksHandled: boolean,
+    reason: "threshold" | "history_guard" = "threshold",
+  ): AnnouncedCompaction {
     const itemId = generateSessionEntryId();
     const event = {
-      reason: "threshold",
+      reason,
       itemId,
       ...(hooksHandled ? { hooksHandled } : {}),
     } as const;
@@ -959,7 +962,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     options: {
       timeoutMs: number;
       transport?: CompactionTransportBudget;
-      reason?: "history_guard";
+      reason?: "threshold" | "history_guard";
       historyGuardLimits?: { maxBytes: number; maxEvents: number };
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
@@ -999,7 +1002,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     this.autoCompactionAbortController = abortController;
 
     try {
-      if (options.reason === "history_guard") {
+      if (options.historyGuardLimits) {
         await this.sessionManager.loadCompactionHistory(abortController.signal);
       }
       const outcome = await this.runCompactionWork({
