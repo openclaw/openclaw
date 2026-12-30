@@ -85,8 +85,10 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
         yield turn;
       }
     } else if (item?.role === "assistant") {
+      const next = input[index + 1];
       yield {
         role: "assistant",
+        leadsToolCall: next?.type === "function_call" || next?.type === "custom_tool_call",
         text: extractInputText(item.content, "output_text"),
         phase: item.phase,
       };

@@ -128,6 +128,21 @@ export function imageGenerationFailed(output: string) {
   );
 }
 
+export const QA_READ_EVIDENCE_PREFIX =
+  "Protocol note: I reviewed the requested material. Evidence snippet: ";
+export const QA_SEEDED_READ_REPORT = `Worked:\n- Read seeded QA material.\n- Expanded the report structure.\nFailed:\n- None observed in mock mode.\nBlocked:\n- No live provider evidence in this lane.\nFollow-up:\n- Re-run with a real model for qualitative coverage.`;
+export const QA_SOURCE_READ_REPORT = [
+  "Worked:",
+  "- Read all three seeded files: repo/qa/scenarios/index.yaml, repo/extensions/qa-lab/src/suite.ts, and repo/contributing/help/testing.md.",
+  "- Extra QA scenario candidates: config restart capability flip and image generation roundtrip.",
+  "Failed:",
+  "- None observed in mock mode.",
+  "Blocked:",
+  "- No live provider evidence in this lane.",
+  "Follow-up:",
+  "- Re-run with a real model for qualitative coverage.",
+].join("\n");
+
 export const QA_MODEL_SWITCH_MISSION =
   "QA mission: understand this OpenClaw repo from source + docs before acting.";
 
@@ -176,10 +191,20 @@ export function resolveActiveScenarioTask(
   for (const turn of history) {
     const { role, text } = turn;
     if (role === "assistant") {
-      answerCode ??= modelSwitchAnswer(turn);
-      readAnswered ||=
-        ("phase" in turn && turn.phase === "final_answer" && Boolean(text.trim())) ||
-        Boolean(answerCode);
+      // Messages and projected history can retain the mock's reply without
+      // phase or receipts. Tool preambles and progress text cannot finish a read.
+      if (!retryUnexecutedCall && !("leadsToolCall" in turn && turn.leadsToolCall)) {
+        answerCode ??= modelSwitchAnswer(turn);
+        const phase = "phase" in turn ? turn.phase : undefined;
+        readAnswered ||=
+          (phase === "final_answer" && Boolean(text.trim())) ||
+          Boolean(answerCode) ||
+          ((phase === undefined || phase === null) &&
+            ((text.startsWith(QA_READ_EVIDENCE_PREFIX) &&
+              text.length > QA_READ_EVIDENCE_PREFIX.length) ||
+              text === QA_SEEDED_READ_REPORT ||
+              text === QA_SOURCE_READ_REPORT));
+      }
       imageHandled ||=
         text.startsWith(QA_IMAGE_GENERATION_SUCCESS) ||
         /^Background image generation started\./imu.test(text) ||

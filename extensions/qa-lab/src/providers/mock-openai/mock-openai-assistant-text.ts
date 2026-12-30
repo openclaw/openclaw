@@ -37,7 +37,13 @@ import {
   extractCurrentImageRequest,
   parseToolOutputJson,
 } from "./mock-openai-input.js";
-import { QA_MODEL_SWITCH_MISSION, resolveActiveScenarioTask } from "./mock-openai-scenario-task.js";
+import {
+  QA_MODEL_SWITCH_MISSION,
+  QA_READ_EVIDENCE_PREFIX,
+  QA_SEEDED_READ_REPORT,
+  QA_SOURCE_READ_REPORT,
+  resolveActiveScenarioTask,
+} from "./mock-openai-scenario-task.js";
 import { readMockSubagentCompletion } from "./mock-openai-subagent-completion.js";
 import type { readScenarioToolCompletion } from "./mock-openai-tool-routing.js";
 import {
@@ -374,7 +380,7 @@ export function buildAssistantText(
     return "Waiting for the forked child to recover the visible code.";
   }
   if (toolOutput && /worked, failed, blocked|worked\/failed\/blocked|follow-up/i.test(prompt)) {
-    return `Worked:\n- Read seeded QA material.\n- Expanded the report structure.\nFailed:\n- None observed in mock mode.\nBlocked:\n- No live provider evidence in this lane.\nFollow-up:\n- Re-run with a real model for qualitative coverage.`;
+    return QA_SEEDED_READ_REPORT;
   }
   if (toolOutput && /lobster invaders/i.test(prompt)) {
     if (toolOutput.includes("QA mission") || toolOutput.includes("Testing")) {
@@ -430,21 +436,11 @@ export function buildAssistantText(
     toolOutput &&
     /(worked, failed, blocked|worked\/failed\/blocked|source and docs)/i.test(allInputText)
   ) {
-    return [
-      "Worked:",
-      "- Read all three seeded files: repo/qa/scenarios/index.yaml, repo/extensions/qa-lab/src/suite.ts, and repo/contributing/help/testing.md.",
-      "- Extra QA scenario candidates: config restart capability flip and image generation roundtrip.",
-      "Failed:",
-      "- None observed in mock mode.",
-      "Blocked:",
-      "- No live provider evidence in this lane.",
-      "Follow-up:",
-      "- Re-run with a real model for qualitative coverage.",
-    ].join("\n");
+    return QA_SOURCE_READ_REPORT;
   }
   if (toolOutput) {
     const snippet = truncateUtf16Safe(toolOutput.replace(/\s+/g, " ").trim(), 220);
-    return `Protocol note: I reviewed the requested material. Evidence snippet: ${snippet || "no content"}`;
+    return `${QA_READ_EVIDENCE_PREFIX}${snippet || "no content"}`;
   }
   if (finishExactlyDirective) {
     return finishExactlyDirective;

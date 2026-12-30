@@ -4062,6 +4062,79 @@ describe("qa mock openai server", () => {
     expect(outputText(payload)).not.toBe("Protocol note: replay unsafe after write.");
   });
 
+  it.each([
+    ["snippet", "Read QA_KICKOFF_TASK.md first.", "fixture-accepted"],
+    [
+      "report",
+      "Read the seeded docs and report worked, failed, blocked, and follow-up items.",
+      "Read seeded QA material",
+    ],
+    [
+      "sources",
+      "Read QA_KICKOFF_TASK.md and summarize source and docs.",
+      "Read all three seeded files",
+    ],
+  ] as const)(
+    "keeps an answered read on a receipt-free Messages resume (%s)",
+    async (_, prompt, expected) => {
+      const server = await startMockServer();
+      const tools = [
+        {
+          name: "read",
+          input_schema: {
+            type: "object",
+            properties: { path: { type: "string" } },
+            required: ["path"],
+          },
+        },
+      ];
+      const user = makeAnthropicUserText(prompt);
+      const first = await anthropicJson(server, { tools, messages: [user] });
+      const read = first.content.find((block) => block.type === "tool_use");
+      expect(read?.name).toBe("read");
+      const answer = await anthropicJson(server, {
+        tools,
+        messages: [
+          user,
+          { role: "assistant", content: first.content },
+          anthropicResult(read?.id, "fixture-accepted"),
+        ],
+      });
+      expect(answer.stop_reason).toBe("end_turn");
+      expect(answer.content[0]?.text).toContain(expected);
+      const retry = (content: unknown, request = "Continue after compaction.") =>
+        anthropicJson(server, {
+          tools,
+          messages: [user, { role: "assistant", content }, makeAnthropicUserText(request)],
+        });
+      const resumed = await retry(answer.content);
+      expect(resumed.stop_reason).toBe("end_turn");
+      expect(resumed.content.some((block) => block.type === "tool_use")).toBe(false);
+      expect((await retry("I'll check the file.")).stop_reason).toBe("tool_use");
+      expect((await retry(answer.content, prompt)).stop_reason).toBe("tool_use");
+    },
+  );
+
+  it.each(["wire", "projection"])("recognizes an unphased read receipt on %s", async (mode) => {
+    const server = await startMockServer();
+    const prompt = "Read QA_KICKOFF_TASK.md first.";
+    const resume = "Continue after compaction.";
+    const call = findToolCall(await respondOpenAi(server, prompt), "read");
+    const answer = await openAiReply(
+      server,
+      userInputs(prompt, call, toolResult(callIdOf(call, "read"), "fixture-accepted")),
+    );
+    expect(answer).toContain("fixture-accepted");
+    const assistant = { role: "assistant", content: [{ type: "output_text", text: answer }] };
+    const replay =
+      mode === "wire"
+        ? userInputs(prompt, assistant, resume)
+        : userInputs(project(`[user]\n${prompt}\n\n[assistant]\n${answer}`, resume));
+    expectNoTool(await respondOpenAi(server, replay));
+    const pending = userInputs(prompt, { ...assistant, phase: "commentary" }, resume);
+    findToolCall(await respondOpenAi(server, pending), "read");
+  });
+
   it.each(["read", "exec"] as const)(
     "does not interpret unmarked %s results as Code Mode control envelopes",
     async (name) => {
