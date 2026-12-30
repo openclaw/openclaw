@@ -329,6 +329,57 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     },
   );
 
+  it.each([
+    { voiceFirst: true, topic: undefined, rejectPhoto: false },
+    { voiceFirst: false, topic: undefined, rejectPhoto: false },
+    { voiceFirst: true, topic: "77", rejectPhoto: false },
+    { voiceFirst: false, topic: undefined, rejectPhoto: true },
+  ])(
+    "reports accepted kinds for mixed voice sends (voice first: $voiceFirst, topic: $topic, photo rejected: $rejectPhoto)",
+    async ({ voiceFirst, topic, rejectPhoto }) => {
+      const voicePath = path.join(mediaDir, "note.ogg");
+      const ogg = Buffer.alloc(68);
+      ogg.write("OggS");
+      ogg.write("OpusHead", 28);
+      await fs.writeFile(voicePath, ogg);
+      if (rejectPhoto) {
+        rejections.push("Bad Request: PHOTO_INVALID_DIMENSIONS");
+      }
+      const mediaUrls = voiceFirst ? [voicePath, photoPath] : [photoPath, voicePath];
+      const placement = (part: MessageReceiptPart) => [
+        part.platformMessageId,
+        part.kind,
+        part.replyToId,
+        part.threadId,
+      ];
+      const progress: ReturnType<typeof placement>[] = [];
+      const { receipt } = await sendPayload(
+        { mediaUrls, audioAsVoice: true },
+        {
+          to: "-100123",
+          mediaLocalRoots: [mediaDir],
+          replyToId: "7",
+          replyToIdSource: "implicit",
+          replyToMode: "first",
+          threadId: topic,
+          onDeliveryResult: (delivery) => {
+            progress.push(...delivery.receipt.parts.map(placement));
+          },
+        },
+      );
+      const photoMethods = rejectPhoto ? ["sendPhoto", "sendDocument"] : ["sendPhoto"];
+      expectMethods(
+        ...(voiceFirst ? ["sendVoice", ...photoMethods] : [...photoMethods, "sendVoice"]),
+      );
+      const expected = [
+        [rejectPhoto ? "2" : "1", voiceFirst ? "voice" : "media", "7", topic],
+        [rejectPhoto ? "3" : "2", voiceFirst ? "media" : "voice", undefined, topic],
+      ];
+      expect(progress).toEqual(expected);
+      expect(receipt.parts.map(placement)).toEqual(expected);
+    },
+  );
+
   it.each(["host", "legacy", "album"])("keeps %s media under host custody", async (mode) => {
     await withOpenClawTestState({ prefix: "telegram-registered-media-" }, async () => {
       setActivePluginRegistry(telegramRegistry());

@@ -181,7 +181,7 @@ export async function sendMessageTelegram(
         acceptedReplyToMessageId:
           resolveAcceptedReplyToMessageId(toAcceptedThreadScopedParams(part.acceptedParams)) ??
           null,
-        kind: opts.asVoice && threadSpec?.id === undefined ? "voice" : "media",
+        kind: part.sender?.label === "voice" ? "voice" : "media",
       }) as const;
     const buildMediaReceipt = () => {
       const deliveries = new Map(deliveryResults.map((delivery) => [delivery.messageId, delivery]));

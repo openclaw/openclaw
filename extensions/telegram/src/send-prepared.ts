@@ -60,6 +60,7 @@ export type TelegramPreparedSendPart = {
   result: Message;
   acceptedParams: Record<string, unknown>;
   plainText: string;
+  sender?: Pick<TelegramOutboundMediaSender, "label">;
 };
 
 type TextFallback = { index: number; count: number };
