@@ -362,6 +362,27 @@ const PERSONAL_FOLLOWTHROUGH_FIXTURES = [
   },
 ];
 
+const REPO_FOLLOWTHROUGH = {
+  prompt: /repo contract followthrough check/i,
+  requestPath: "AGENT.md",
+};
+const PERSONAL_TASK = {
+  prompt: /personal task followthrough check/i,
+  requestPath: "PERSONAL_TASK_LEDGER.md",
+};
+
+function requestedReadPath(prompt: string) {
+  const fixture = [...PERSONAL_FOLLOWTHROUGH_FIXTURES, REPO_FOLLOWTHROUGH, PERSONAL_TASK].find(
+    (entry) => entry.prompt.test(prompt),
+  );
+  return (
+    fixture?.requestPath ??
+    (/tool continuity check|\b(read|inspect|repo|docs|scenario|kickoff)\b/i.test(prompt)
+      ? readTargetFromPrompt(prompt)
+      : undefined)
+  );
+}
+
 async function buildResponsesPayload(
   body: Record<string, unknown>,
   scenarioState: MockScenarioState,
@@ -1691,13 +1712,15 @@ async function buildResponsesPayload(
     }
     return assistantReply();
   }
-  const readPrompt = options.activeTask.readAnswered
-    ? ""
-    : (options.activeTask.prompt ?? currentPrompt);
-  if (/tool continuity check/i.test(readPrompt) && !hasCompletedToolOutput) {
-    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(readPrompt) });
+  const readPrompt = options.activeTask.prompt ?? currentPrompt;
+  const readPath =
+    !options.activeTask.readAnswered && !hasCompletedToolOutput
+      ? requestedReadPath(readPrompt)
+      : undefined;
+  if (readPath && /tool continuity check/i.test(readPrompt)) {
+    return buildToolCallEventsWithArgs("read", { path: readPath });
   }
-  if (/repo contract followthrough check/i.test(allInputText)) {
+  if (REPO_FOLLOWTHROUGH.prompt.test(allInputText)) {
     const repoEvidenceText = followthroughEvidence();
     if (
       hasCompletedStructuredWrite ||
@@ -1713,7 +1736,7 @@ async function buildResponsesPayload(
       );
     }
     if (!repoEvidenceText) {
-      return buildToolCallEventsWithArgs("read", { path: "AGENT.md" });
+      return buildToolCallEventsWithArgs("read", { path: REPO_FOLLOWTHROUGH.requestPath });
     }
     if (
       repoEvidenceText.includes("Mission: prove you followed the repo contract.") &&
@@ -1735,7 +1758,7 @@ async function buildResponsesPayload(
       return buildToolCallEventsWithArgs("read", { path: "SOUL.md" });
     }
   }
-  if (/personal task followthrough check/i.test(allInputText)) {
+  if (PERSONAL_TASK.prompt.test(allInputText)) {
     const taskEvidenceText = followthroughEvidence();
     if (
       hasCompletedStructuredWrite ||
@@ -1754,7 +1777,7 @@ async function buildResponsesPayload(
       (!taskEvidenceText.includes("# Personal task ledger") &&
         !taskEvidenceText.includes("Task: prepare a local OpenClaw PR readiness note."))
     ) {
-      return buildToolCallEventsWithArgs("read", { path: "PERSONAL_TASK_LEDGER.md" });
+      return buildToolCallEventsWithArgs("read", { path: PERSONAL_TASK.requestPath });
     }
     if (
       taskEvidenceText.includes("Task: prepare a local OpenClaw PR readiness note.") &&
@@ -1782,11 +1805,8 @@ async function buildResponsesPayload(
       path: sourceDiscoveryReadPathForProvider(providerVariant),
     });
   }
-  if (
-    !hasCompletedToolOutput &&
-    /\b(read|inspect|repo|docs|scenario|kickoff)\b/i.test(readPrompt)
-  ) {
-    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(readPrompt) });
+  if (readPath) {
+    return buildToolCallEventsWithArgs("read", { path: readPath });
   }
   if (/visible skill marker/i.test(prompt) && !hasCompletedToolOutput) {
     return buildAssistantEvents("VISIBLE-SKILL-OK");
@@ -1893,6 +1913,16 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
     const rootCallId = completion.completedToolCallId;
     const matchesWrite = rootCallId !== undefined && prior.write?.plannedToolCallId === rootCallId;
+    const bringsRead =
+      !compactionTask &&
+      activeTask.userItem &&
+      !activeTask.readAnswered &&
+      !completion.conflictingEcho &&
+      !completion.pendingWait &&
+      rootCallId === undefined &&
+      echoedPlan?.plannedToolName === "read" &&
+      typeof echoedPlan.plannedToolArgs?.path === "string" &&
+      echoedPlan.plannedToolArgs.path === requestedReadPath(taskPrompt);
     const replacesUnanchoredCall =
       activeTask.beforeUnanchoredReceipt &&
       ((prior.write !== undefined && !compactionTask) ||
@@ -1913,6 +1943,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       (!attachedWrite || newWriteAfterResult) &&
       (activeTask.startsTask ||
         replacesUnanchoredCall ||
+        (bringsRead && (!prior.started || prior.promptDigest !== promptDigest)) ||
         (requestKind === "agent-initial" && !prior.started && compactionTask));
     const replacement =
       startsTask &&

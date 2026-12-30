@@ -474,6 +474,7 @@ function conflictsWithToolPlan(
     }
     if (
       expected.plannedWireToolName !== "exec" &&
+      !(recovering && expected.plannedToolName === "read") &&
       expected.plannedToolName !== "write" &&
       expected.plannedToolName !== "sessions_yield"
     ) {
@@ -678,7 +679,10 @@ export function readScenarioToolCompletion(
   const echoedPlan: MockToolPlan | undefined =
     currentCall &&
     rootCallId &&
-    (completedToolName === "write" || completedToolName === "sessions_yield" || wait?.pending) &&
+    (completedToolName === "write" ||
+      completedToolName === "sessions_yield" ||
+      (!plan && completedToolName === "read") ||
+      wait?.pending) &&
     (rootCall.name === "exec" ? hasCodeModeControlOutput : rootCall.type === "function_call")
       ? {
           plannedToolCallId: rootCallId,

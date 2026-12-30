@@ -1982,6 +1982,75 @@ describe("qa mock openai server", () => {
     },
   );
 
+  it.each(["direct", "resume", "between", "catalog", "restored"])(
+    "retains a replacement's paired read while retiring the pending write (%s)",
+    async (mode) => {
+      const server = await startMockServer();
+      const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+      const options = mode === "restored" ? { client_metadata: { session_id: "new-session" } } : {};
+      const args = { path: "QA_MODEL_SWITCH.md" };
+      const read =
+        mode === "catalog"
+          ? functionCall("dispatch_action", { id: "read", args }, "fresh")
+          : functionCall("read", args, "fresh");
+      const receipt = toolResult("fresh", "Read code: bbbbbbbb-2222");
+      const input = userInputs("Read QA_MODEL_SWITCH.md first.", read, receipt);
+      if (mode === "resume" || mode === "between") {
+        input.splice(mode === "between" ? 2 : 3, 0, ...userInputs("Continue after compaction."));
+      }
+      const result = await respondOpenAi(server, input, options);
+      expectNoTool(result);
+      expect(outputText(result)).toContain("bbbbbbbb-2222");
+      const late = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
+      for (const replay of [[late], userInputs(compactionPrompt, write, late)]) {
+        const after = await respondOpenAi(server, replay, options);
+        expectNoTool(after);
+        expect(outputText(after)).not.toBe("Protocol note: replay unsafe after write.");
+      }
+    },
+  );
+
+  it.each(["retired", "mismatched", "conflicting"])(
+    "preserves the pending write when a %s read echoes after a matching request",
+    async (mode) => {
+      const server = await startMockServer();
+      const prompt = "Read QA_MODEL_SWITCH.md first.";
+      const read =
+        mode === "retired"
+          ? findToolCall(await respondOpenAi(server, prompt), "read")
+          : functionCall(
+              "read",
+              { path: mode === "mismatched" ? "earlier.txt" : "QA_MODEL_SWITCH.md" },
+              "echo",
+            );
+      const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+      const id = callIdOf(read, "read");
+      const input = userInputs(
+        prompt,
+        ...(mode === "conflicting" ? [functionCall("read", { path: "earlier.txt" }, id)] : []),
+        read,
+        toolResult(id, "Read code: bbbbbbbb-2222"),
+      );
+      expect(await openAiReply(server, input)).toBe("");
+      const receipt = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
+      expect(await openAiReply(server, [receipt])).toBe(
+        "Protocol note: replay unsafe after write.",
+      );
+    },
+  );
+
+  it("advances the replacement ledger read to its next file", async () => {
+    const server = await startMockServer();
+    findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const input = userInputs(
+      "Personal task followthrough check. Read the ledger and the note first.",
+      functionCall("read", { path: "PERSONAL_TASK_LEDGER.md" }, "ledger"),
+      toolResult("ledger", "# Personal task ledger"),
+    );
+    const next = findToolCall(await respondOpenAi(server, input), "read");
+    expect(callArgs(next)).toEqual({ path: "FOLLOWTHROUGH_NOTE.md" });
+  });
+
   it("retains a pending write across an older task's echoed read", async () => {
     const server = await startMockServer();
     const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
