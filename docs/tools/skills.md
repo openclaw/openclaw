@@ -403,7 +403,7 @@ a publisher handle such as `@alice` or `@your-org`. Publishing for an organizati
 
 ## Snapshots and refresh
 
-A session picks up skill changes on the next turn after OpenClaw notices them. File edits usually appear
+Detected skill changes apply on the next turn. File edits usually appear
 within seconds. If one is missed, OpenClaw can take up to 30 minutes to notice it. Managed library skills
 keep their revision until you attach or refresh them.
 
