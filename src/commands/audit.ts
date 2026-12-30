@@ -523,7 +523,6 @@ export async function auditListCommand(
   options: AuditListCommandOptions,
   runtime: RuntimeEnv,
 ): Promise<void> {
-  // A blank value would otherwise be dropped and widen the query.
   for (const [flag, value] of [
     ["--agent", options.agentId],
     ["--session", options.sessionKey],
