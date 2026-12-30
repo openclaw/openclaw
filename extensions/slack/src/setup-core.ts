@@ -1,4 +1,3 @@
-import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import { createChannelDmPolicy } from "openclaw/plugin-sdk/channel-dm-policy";
 import {
   defineChannelSetupContract,
@@ -216,6 +215,7 @@ const slackSetupAdapterBase = createPatchedAccountSetupAdapter({
 const slackSetupAdapter: ChannelSetupAdapter = {
   ...slackSetupAdapterBase,
   singleAccountKeysToMove: ["appToken"],
+  namedAccountPromotionKeys: [],
   applyAccountConfig: ({ cfg, accountId, input }) => {
     const setupInput = input as SlackSetupInput;
     const identity = setupInput.identity ?? inspectSlackAccount({ cfg, accountId }).config.postAs;
@@ -443,20 +443,11 @@ export function createSlackSetupWizardBase(handlers: {
             accountId,
             resolved.entries,
             resolved.resolved,
-            resolved.installationIdentities,
+            resolved.installationIdentity,
           ),
       }),
-      setPolicy: ({ cfg, accountId, policy }) => {
-        const next = patchSlackSetupAccount(cfg, accountId, { groupPolicy: policy });
-        return normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID &&
-          next.channels?.slack?.groupPolicy !== policy
-          ? patchTopLevelChannelConfigSection({
-              cfg: next,
-              channel,
-              patch: { groupPolicy: policy },
-            })
-          : next;
-      },
+      setPolicy: ({ cfg, accountId, policy }) =>
+        patchSlackSetupAccount(cfg, accountId, { groupPolicy: policy }),
     },
     disable: (cfg: OpenClawConfig) => setSetupChannelEnabled(cfg, channel, false),
   } satisfies ChannelSetupWizard;

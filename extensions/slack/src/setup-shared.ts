@@ -13,11 +13,7 @@ import {
 } from "openclaw/plugin-sdk/setup-runtime";
 import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { isSlackSetupAccountConfigured } from "./account-configured.js";
-import {
-  listSlackAccountIds,
-  mergeSlackAccountConfig,
-  type ResolvedSlackAccount,
-} from "./accounts.js";
+import { mergeSlackAccountConfig, type ResolvedSlackAccount } from "./accounts.js";
 import { DEFAULT_SLACK_SUGGESTED_PROMPTS } from "./channel-meta.js";
 import {
   assertEnterpriseSlackPolicyConfig,
@@ -31,7 +27,7 @@ export const SLACK_CHANNEL = "slack" as const;
 export type SlackSetupChannelAllowlist = {
   entries: string[];
   resolved: SlackChannelResolution[];
-  installationIdentities?: Record<string, SlackInstallationIdentity>;
+  installationIdentity?: SlackInstallationIdentity;
 };
 
 export function buildSlackAllowFromPrompt() {
@@ -192,128 +188,78 @@ export function patchSlackSetupAccount(
   });
 }
 
-export function listSlackSetupChannelConsumers(cfg: OpenClawConfig, accountId: string): string[] {
-  const selected = normalizeAccountId(accountId);
-  const accounts = cfg.channels?.slack?.accounts;
-  const ownsChannels = (id: string) => {
-    const key = resolveAccountKey(accounts, id);
-    return key !== undefined && Object.hasOwn(accounts?.[key] ?? {}, "channels");
-  };
-  return selected === DEFAULT_ACCOUNT_ID && !ownsChannels(selected)
-    ? [...new Set([selected, ...listSlackAccountIds(cfg)])].filter((id) => !ownsChannels(id))
-    : [selected];
-}
-
 export function setSlackChannelAllowlist(
   cfg: OpenClawConfig,
   accountId: string,
   channelKeys: string[],
   resolved: SlackChannelResolution[],
-  installationIdentities?: SlackSetupChannelAllowlist["installationIdentities"],
+  installationIdentity?: SlackInstallationIdentity,
 ): OpenClawConfig {
-  const account = mergeSlackAccountConfig(cfg, normalizeAccountId(accountId));
-  const previous = account.channels ?? {};
+  const previous = mergeSlackAccountConfig(cfg, normalizeAccountId(accountId)).channels ?? {};
   const previousEntries = Object.entries(previous);
-  const previousKeys = previousEntries.map(([key]) => key);
-  const identity = installationIdentities?.[normalizeAccountId(accountId)];
-  const workspaceId = identity?.kind === "workspace" ? identity.teamId.toLowerCase() : undefined;
   const additions = channelKeys.filter((key) => !Object.hasOwn(previous, key));
+  const channels = new Map(
+    previousEntries.filter(([key, entry]) => entry.enabled === false || channelKeys.includes(key)),
+  );
   if (additions.length === 0) {
-    return patchSlackSetupAccount(cfg, accountId, {
-      channels: Object.fromEntries(
-        previousEntries.filter(
-          ([key, entry]) => entry.enabled === false || channelKeys.includes(key),
-        ),
-      ),
-    });
+    return patchSlackSetupAccount(cfg, accountId, { channels: Object.fromEntries(channels) });
   }
   const targets = new Map<string, SlackTarget>();
   for (const entry of resolved) {
-    if (entry.resolved && entry.id) {
-      const target = parseSlackTarget(entry.id);
-      if (target) {
-        targets.set(entry.input, target);
-      }
+    const target = entry.resolved && entry.id ? parseSlackTarget(entry.id) : undefined;
+    if (target) {
+      targets.set(entry.input, target);
     }
   }
-  const unresolved = previousKeys.length
-    ? [...new Set([...previousKeys, ...channelKeys])].filter(
-        (key) => key !== "*" && !targets.has(key),
-      )
-    : [];
+  const unresolved = [...new Set([...Object.keys(previous), ...channelKeys])].filter(
+    (key) => key !== "*" && !targets.has(key),
+  );
   if (unresolved.length > 0) {
     throw new Error(
       `Could not identify these Slack channels: ${unresolved.join(", ")}. Channel access changes were not saved. Check the channel names and Slack access, then try again. ${formatDocsLink("/channels/slack/access-control", "Learn more")}`,
     );
   }
-  const sameTarget = (left: string, right: string) => {
-    const a = targets.get(left);
-    const b = targets.get(right);
-    return Boolean(a && b && a.normalized.toLowerCase() === b.normalized.toLowerCase());
-  };
-  const overlaps = (left: string, right: string) => {
-    const a = targets.get(left);
-    const b = targets.get(right);
-    const aTeamId = a?.teamId?.toLowerCase() ?? workspaceId;
-    const bTeamId = b?.teamId?.toLowerCase() ?? workspaceId;
-    return Boolean(
-      a &&
-      b &&
-      a.id.toLowerCase() === b.id.toLowerCase() &&
-      (!aTeamId || !bTeamId || aTeamId === bTeamId),
-    );
-  };
-  const exactSelections = channelKeys.filter((key) => Object.hasOwn(previous, key));
-  const removedAliases = new Set(
-    previousEntries
-      .filter(
-        ([key, entry]) =>
-          entry.enabled !== false &&
-          !channelKeys.includes(key) &&
-          exactSelections.some((selected) => sameTarget(selected, key)),
-      )
-      .map(([key]) => key),
-  );
-  const channels = new Map(
-    previousEntries.filter(
-      ([key, entry]) =>
-        entry.enabled === false ||
-        channelKeys.includes(key) ||
-        (!removedAliases.has(key) && additions.some((input) => sameTarget(input, key))),
-    ),
-  );
+  const workspaceId =
+    installationIdentity?.kind === "workspace"
+      ? installationIdentity.teamId.toLowerCase()
+      : undefined;
   for (const input of additions) {
-    const overlapping = previousEntries.filter(([key]) => overlaps(input, key));
-    const same = overlapping.some(([key]) => sameTarget(input, key));
-    if (overlapping.length > 1 && (!same || overlapping.some(([key]) => !channels.has(key)))) {
+    const target = targets.get(input);
+    const overlapping = previousEntries.filter(([key]) => {
+      const saved = targets.get(key);
+      const savedTeam = saved?.teamId?.toLowerCase() ?? workspaceId;
+      const selectedTeam = target?.teamId?.toLowerCase() ?? workspaceId;
+      return (
+        saved &&
+        target &&
+        saved.id.toLowerCase() === target.id.toLowerCase() &&
+        (!savedTeam || !selectedTeam || savedTeam === selectedTeam)
+      );
+    });
+    if (overlapping.length > 1) {
       throw new Error(
         `Several saved rules apply to ${input}. Channel access changes were not saved. Edit the channel settings directly instead of combining the rules. ${formatDocsLink("/channels/slack/access-control", "Learn more")}`,
       );
     }
-    if (overlapping.some(([, entry]) => entry.enabled === false)) {
+    const saved = overlapping[0];
+    if (
+      saved?.[1].enabled === false ||
+      (saved &&
+        channels.has(saved[0]) &&
+        targets.get(saved[0])?.normalized.toLowerCase() === target?.normalized.toLowerCase())
+    ) {
       continue;
     }
-    if (same) {
-      const existing = overlapping[0];
-      if (overlapping.length !== 1 || !existing || channelKeys.includes(existing[0])) {
-        continue;
-      }
-      channels.delete(existing[0]);
-    }
-    channels.set(targets.get(input)?.raw ?? input, overlapping[0]?.[1] ?? { enabled: true });
+    channels.set(target?.raw ?? input, saved?.[1] ?? { enabled: true });
   }
   const next = patchSlackSetupAccount(cfg, accountId, { channels: Object.fromEntries(channels) });
-  for (const consumer of listSlackSetupChannelConsumers(cfg, accountId)) {
-    const installationKind = installationIdentities?.[consumer]?.kind;
-    if (installationKind === "workspace") {
-      continue;
-    }
+  if (installationIdentity?.kind !== "workspace") {
     try {
       assertEnterpriseSlackPolicyConfig({
-        accountId: consumer,
+        accountId,
         config:
-          installationKind === "enterprise"
-            ? mergeSlackAccountConfig(next, consumer)
+          installationIdentity?.kind === "enterprise"
+            ? mergeSlackAccountConfig(next, normalizeAccountId(accountId))
             : {
                 channels: Object.fromEntries(
                   [...channels].filter(([key]) => !Object.hasOwn(previous, key)),

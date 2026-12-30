@@ -36,12 +36,13 @@ async function configureChannels(
   entries: string[],
   accountId = "default",
   note: (message: string, title?: string) => Promise<void> = async () => {},
+  credentialValues: { botToken?: string } = {},
 ) {
   const access = slackSetupWizard.groupAccess!;
   const resolved = await access.resolveAllowlist!({
     cfg,
     accountId,
-    credentialValues: {},
+    credentialValues,
     entries,
     prompter: { note },
   });
@@ -184,9 +185,11 @@ it("refuses unsafe Grid edits before saving without rejecting workspace bare IDs
     conversations: { list },
   }));
   authTest.mockResolvedValue({ is_enterprise_install: true, enterprise_id: "E11111111" });
-  await expect(configureChannels(cfg, [key, "CNEW00001"], "default")).rejects.toThrow(
-    /workspace.*Channel access changes were not saved/,
-  );
+  await expect(
+    configureChannels(cfg, [key, "CNEW00001"], "default", async () => {}, {
+      botToken: "xoxb-workspace",
+    }),
+  ).rejects.toThrow(/workspace.*Channel access changes were not saved/);
   expect(cfg).toEqual(before);
 
   const qualified = await configureChannels(
@@ -202,31 +205,6 @@ it("refuses unsafe Grid edits before saving without rejecting workspace bare IDs
   const workspace = await configureChannels(cfg, [key, "CNEW00001"], "default");
   expect(workspace.channels?.slack?.accounts?.default?.channels?.CNEW00001).toEqual({
     enabled: true,
-  });
-
-  const shared: OpenClawConfig = {
-    channels: {
-      slack: {
-        botToken: "xoxb-workspace",
-        appToken: "xapp-workspace",
-        channels: { [key]: { users: ["UOWNER001"] } },
-        accounts: { org: { botToken: "xoxb-grid", appToken: "xapp-grid" } },
-      },
-    },
-  };
-  const sharedBefore = structuredClone(shared);
-  authTest.mockResolvedValue({ is_enterprise_install: true, enterprise_id: "E11111111" });
-  await expect(configureChannels(shared, [key, "CNEW00001"])).rejects.toThrow(
-    /Channel access changes were not saved/,
-  );
-  expect(shared).toEqual(sharedBefore);
-  const sharedQualified = await configureChannels(shared, [
-    key,
-    "team:T11111111:channel:CNEW00001",
-  ]);
-  expect(sharedQualified.channels?.slack?.channels).toEqual({
-    [key]: { users: ["UOWNER001"] },
-    "team:T11111111:channel:CNEW00001": { enabled: true },
   });
 
   authTest.mockRejectedValue(new Error("invalid_auth"));

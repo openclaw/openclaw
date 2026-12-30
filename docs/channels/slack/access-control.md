@@ -152,8 +152,8 @@ briefly reconnect Slack; the Gateway keeps running.
 
     Editing the channel allowlist in `openclaw configure` keeps the saved rules for retained channels. Explicitly disabled entries are also kept, even if they are not shown in the list. To re-enable a disabled channel, change its `enabled` setting rather than adding it to the list again.
     Edits that only keep or remove existing entries do not need a channel lookup. For new names, IDs or workspace scopes, setup must identify the existing and selected channels before saving. If it cannot, it names the unresolved channels and leaves access unchanged.
-    New bare channel IDs also require setup to verify that the account belongs to one workspace. If other accounts inherit the same channel rules, setup verifies those accounts too. Enterprise Grid accounts need workspace-qualified IDs. Saved external secret references are used for verification without replacing them. If verification fails, check Slack access or use workspace-qualified IDs; saved rules stay unchanged.
-    Changing one channel rule to a workspace-qualified ID keeps its settings. Rules from a different workspace are not reused for a new channel. If several saved rules overlap a name or workspace change, edit the channel settings directly rather than combining them in setup.
+    New bare channel IDs also require setup to verify that the account belongs to one workspace. Enterprise Grid accounts need workspace-qualified IDs. Saved external secret references are used for verification without replacing them. If verification fails, check Slack access or use workspace-qualified IDs; saved rules stay unchanged.
+    Changing one channel rule to a workspace-qualified ID keeps its settings. If several saved rules overlap a name or workspace change, edit the channel settings directly rather than combining them in setup.
 
     When invited into an allowed channel, OpenClaw posts one short introduction. Set `channels.slack.joinIntro: false`, or `channels.slack.accounts.<accountId>.joinIntro` per account, to disable it.
 

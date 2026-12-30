@@ -1,7 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
 import { slackSetupPlugin } from "./channel.setup.js";
-import { setSlackChannelAllowlist } from "./setup-shared.js";
 import { slackPluginBase as plugin, slackConfigAdapter } from "./shared.js";
 type SlackConfig = NonNullable<OpenClawConfig["channels"]>["slack"];
 const config = (slack: SlackConfig): OpenClawConfig => ({ channels: { slack } });
@@ -14,20 +13,6 @@ it("owns Slack native command name overrides", () => {
     "tts",
     "login",
   ]);
-});
-
-it("writes canonical enabled entries for setup-generated channel allowlists", () => {
-  const result = setSlackChannelAllowlist(
-    { channels: { slack: { accounts: { work: {} } } } },
-    "work",
-    ["C123", "C456"],
-    [],
-    { work: { kind: "workspace", teamId: "T11111111" } },
-  );
-  expect(result.channels?.slack?.accounts?.work?.channels).toEqual({
-    C123: { enabled: true },
-    C456: { enabled: true },
-  });
 });
 
 describe("slackConfigAdapter", () => {
