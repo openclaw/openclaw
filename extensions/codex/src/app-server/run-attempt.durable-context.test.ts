@@ -348,6 +348,73 @@ it.each(["listed", "half listed", "unlisted", "unavailable", "completed"] as con
   },
 );
 
+it("does not resend an interrupted message that got its id when it was saved", async () => {
+  const { params, target } = await createDurableParams("unkeyed-message");
+  const threadId = "thread-existing";
+  const binding = {
+    threadId,
+    cwd: params.workspaceDir,
+    model: params.modelId,
+    modelProvider: "openai",
+    dynamicToolsFingerprint: "[]",
+    historyCoveredThrough: new Date(Date.now() - 10_000).toISOString(),
+    webSearchThreadConfigFingerprint: JSON.stringify({
+      "features.standalone_web_search": false,
+      web_search: "disabled",
+    }),
+  };
+  await writeCodexAppServerBinding(params.sessionFile, binding);
+  const clientIds: unknown[] = [];
+  const { harness } = createDurableHarness(
+    threadId,
+    true,
+    () => "thread-1",
+    () => ({
+      data: [
+        {
+          id: "turn-1",
+          items: clientIds.map((clientId) => ({ type: "userMessage", id: "0", clientId })),
+        },
+      ],
+    }),
+  );
+  const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+  const recorder = createRecorder({
+    input: { text: "UNKEYED_MESSAGE" },
+    target: { ...target, sessionEntry: undefined },
+  });
+  await recorder.persistApproved();
+  const start = (runId: string, prompt: string, userTurnTranscriptRecorder?: typeof recorder) => {
+    const attempt = createParams(params.sessionFile, params.workspaceDir, { runId, prompt });
+    attempt.sessionTarget = params.sessionTarget;
+    attempt.userTurnTranscriptRecorder = userTurnTranscriptRecorder;
+    return runCodexAppServerAttempt(attempt);
+  };
+  const first = start("first-run", "UNKEYED_MESSAGE", recorder);
+  await first.waitForTurnAccepted();
+  const turnStarts = () => harness.requests.filter((item) => item.method === "turn/start");
+  clientIds.push(
+    (turnStarts()[0]!.params as { clientUserMessageId?: unknown }).clientUserMessageId,
+  );
+  await harness.notify({
+    method: "turn/completed",
+    params: {
+      threadId,
+      turnId: "turn-1",
+      turn: { id: "turn-1", status: "interrupted", items: [] },
+    },
+  });
+  await first.catch(() => undefined);
+  await nativeHookRelayUnregisterQueue.flush();
+  const next = start("next-run", "Next question.");
+  await next.waitForTurnAccepted();
+  expect(clientIds).toEqual([expect.any(String)]);
+  expect(JSON.stringify(turnStarts()[1]!.params)).not.toContain("UNKEYED_MESSAGE");
+  await harness.completeTurn({ threadId, turnId: "turn-2" });
+  await next;
+  await nativeHookRelayUnregisterQueue.flush();
+});
+
 it("does not replay covered history on the same thread after local message-tool completion", async () => {
   const { params, target } = await createDurableParams("local-source-reply");
   const { sessionFile } = params;

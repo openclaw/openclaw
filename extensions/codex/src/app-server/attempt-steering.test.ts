@@ -115,7 +115,7 @@ describe("Codex app-server steering queue", () => {
       const rejectedAcceptance = vi.fn();
       const survivorAcceptance = vi.fn();
       const recorder = (idempotencyKey: string) =>
-        ({ message: { idempotencyKey } }) as NonNullable<
+        ({ message: {}, getPersistedMessage: () => ({ idempotencyKey }) }) as NonNullable<
           Parameters<Queue["queue"]>[1]
         >["userTurnTranscriptRecorder"];
       const revoked = queue
