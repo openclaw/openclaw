@@ -207,6 +207,7 @@ export function formatGoogleChatTextChunks(
     list: nextMarker(),
     blockquoteOpen: nextMarker(),
     blockquoteClose: nextMarker(),
+    codeBlockClose: nextMarker(),
   };
   {
     const markerToken = markers.list;
@@ -243,7 +244,7 @@ export function formatGoogleChatTextChunks(
             italic: { open: "_", close: "_" },
             strikethrough: { open: "~", close: "~" },
             code: { open: "`", close: "`" },
-            code_block: { open: "```\n", close: "```" },
+            code_block: { open: "```\n", close: markers.codeBlockClose },
             blockquote: { open: markers.blockquoteOpen, close: markers.blockquoteClose },
           },
           escapeText: (value) => value,
@@ -271,6 +272,7 @@ export function formatGoogleChatTextChunks(
       );
       let depth = 0;
       let lineStart = true;
+      let afterCodeBlock = false;
       let blockquoteText = "";
       for (let index = 0; index < rendered.length; index += 1) {
         if (rendered.startsWith(markers.blockquoteOpen, index)) {
@@ -283,7 +285,19 @@ export function formatGoogleChatTextChunks(
           index += markers.blockquoteClose.length - 1;
           continue;
         }
+        if (rendered.startsWith(markers.codeBlockClose, index)) {
+          blockquoteText += `${lineStart ? "> ".repeat(depth) : ""}\`\`\``;
+          lineStart = false;
+          afterCodeBlock = true;
+          index += markers.codeBlockClose.length - 1;
+          continue;
+        }
         const character = rendered[index] ?? "";
+        if (afterCodeBlock && character !== "\n") {
+          blockquoteText += "\n";
+          lineStart = true;
+        }
+        afterCodeBlock = false;
         if (lineStart && depth > 0) {
           blockquoteText += "> ".repeat(depth);
         }

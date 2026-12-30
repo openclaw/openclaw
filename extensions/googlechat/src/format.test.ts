@@ -39,6 +39,36 @@ describe("formatGoogleChatText", () => {
     expect(formatGoogleChatText("\\`one\\` and \\`two\\`")).toBe("｀one｀ and ｀two｀");
   });
 
+  it.each([
+    {
+      name: "between bullets",
+      input: "- Install:\n\n  ```bash\n  npm i\n  ```\n- Restart",
+      expected: "* Install:\n\n```\nnpm i\n```\n* Restart",
+    },
+    {
+      name: "before a nested bullet",
+      input: "- Install:\n  ```\n  npm i\n  ```\n  - Check",
+      expected: "* Install:\n```\nnpm i\n```\n    * Check",
+    },
+    {
+      name: "between numbered steps",
+      input: "1. Install:\n   ```\n   npm i\n   ```\n2. Restart",
+      expected: "1. Install:\n```\nnpm i\n```\n2. Restart",
+    },
+    {
+      name: "inside a quoted list",
+      input: "> - Install:\n>   ```\n>   npm i\n>   ```\n> - Restart",
+      expected: "> * Install:\n> ```\n> npm i\n> ```\n> * Restart",
+    },
+    {
+      name: "in a quote that ends before the next bullet",
+      input: "- Install:\n  > ```\n  > npm i\n  > ```\n- Restart",
+      expected: "* Install:\n> ```\n> npm i\n> ```\n* Restart",
+    },
+  ])("closes a list code block $name", ({ input, expected }) => {
+    expect(formatGoogleChatText(input)).toBe(expected);
+  });
+
   it("keeps dense bullet-list formatting work bounded", () => {
     const input = Array.from({ length: 1_000 }, (_, index) => `- row ${index}`).join("\n");
     const expected = input.replace(/^- /gmu, "* ");
