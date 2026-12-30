@@ -1,3 +1,4 @@
+import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { applyMergePatch } from "../config/merge-patch.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -7,6 +8,7 @@ import {
 } from "./bundle-config-shared.js";
 import {
   CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH,
+  loadBundleManifestFile,
   resolveBundleComponentPaths,
 } from "./bundle-manifest.js";
 import type { PluginManifestRegistry } from "./manifest-registry.js";
@@ -22,6 +24,10 @@ type BundleLspRuntimeSupport = {
   diagnostics: string[];
 };
 
+function hasLspCommand(server: Record<string, unknown> | undefined): boolean {
+  return typeof server?.command === "string" && server.command.trim().length > 0;
+}
+
 function loadBundleLspConfig(params: { rootDir: string; bundleFormat: PluginBundleFormat }): {
   config: BundleLspConfig;
   diagnostics: string[];
@@ -30,9 +36,10 @@ function loadBundleLspConfig(params: { rootDir: string; bundleFormat: PluginBund
     return { config: { lspServers: {} }, diagnostics: [] };
   }
 
-  const manifestLoaded = readBundleJsonObject({
+  const manifestLoaded = loadBundleManifestFile({
     rootDir: params.rootDir,
-    relativePath: CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH,
+    manifestRelativePath: CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH,
+    rejectHardlinks: true,
     allowMissing: true,
   });
   if (!manifestLoaded.ok) {
@@ -59,9 +66,21 @@ function loadBundleLspConfig(params: { rootDir: string; bundleFormat: PluginBund
       lspServers: result.ok ? extractBundleServerMap(result.raw, ["lspServers"]) : {},
     }) as BundleLspConfig;
   }
-  merged = applyMergePatch(merged, {
-    lspServers: extractBundleServerMap(manifestLoaded.raw.lspServers, []),
-  }) as BundleLspConfig;
+  const inline = extractBundleServerMap(manifestLoaded.raw.lspServers, []);
+  for (const [name, inlineServer] of Object.entries(inline)) {
+    const existing = merged.lspServers[name];
+    if (hasLspCommand(existing)) {
+      continue;
+    }
+    let next = structuredClone(inlineServer);
+    if (existing) {
+      next = asRecord(applyMergePatch(next, existing));
+      if (!hasLspCommand(next) && hasLspCommand(inlineServer)) {
+        next.command = inlineServer.command;
+      }
+    }
+    merged.lspServers[name] = next;
+  }
 
   return { config: merged, diagnostics };
 }
@@ -75,8 +94,7 @@ export function inspectBundleLspRuntimeSupport(params: {
   const supportedServerNames: string[] = [];
   const unsupportedServerNames: string[] = [];
   for (const [name, server] of Object.entries(config.lspServers)) {
-    const supported = typeof server.command === "string" && server.command.trim().length > 0;
-    (supported ? supportedServerNames : unsupportedServerNames).push(name);
+    (hasLspCommand(server) ? supportedServerNames : unsupportedServerNames).push(name);
   }
   return {
     supportedServerNames,

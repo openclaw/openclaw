@@ -77,7 +77,7 @@ function slugifyPluginId(raw: string | undefined, rootDir: string): string {
   return slug || "bundle-plugin";
 }
 
-function loadBundleManifestFile(params: {
+export function loadBundleManifestFile(params: {
   rootDir: string;
   rootRealPath?: string;
   manifestRelativePath: string;

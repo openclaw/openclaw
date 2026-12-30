@@ -6,20 +6,31 @@ import { mkdirSafeDir, usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
 const makeRoot = usePluginTempDir(afterEach, "openclaw-bundle-lsp");
 const manifest = ".claude-plugin/plugin.json";
-const defaults = { ".lsp.json": JSON.stringify({ ts: { command: "old", args: ["--stdio"] } }) };
+const args = ["--stdio"];
+const working = { command: "working", args };
+const defaults = {
+  ".lsp.json": JSON.stringify({ ts: working, incomplete: { args }, blank: { command: " " } }),
+};
 const inspect = (rootDir: string) =>
   inspectBundleLspRuntimeSupport({ pluginId: "demo", rootDir, bundleFormat: "claude" });
 
-it("merges inline Claude LSP servers over file defaults and reports unsupported entries", async () => {
+it.each(["", ","])("keeps file commands and fills gaps (trailing %j)", async (suffix) => {
   const rootDir = makeRoot();
-  const inline = { ts: { command: "ts-lsp" }, lspServers: { command: "other" }, remote: {} };
-  const plugin = JSON.stringify({ name: "demo", lspServers: inline });
+  const inline = {
+    ts: { command: "other", args: ["--inline"], env: { EXTRA: "1" } },
+    incomplete: { command: "ts-lsp" },
+    blank: { command: "fallback" },
+    lspServers: { command: "other" },
+    remote: {},
+  };
+  const plugin = `{"name":"demo","lspServers":${JSON.stringify(inline)}${suffix}}`;
   await writeBundleTextFiles(rootDir, { ...defaults, [manifest]: plugin });
   const cfg = { plugins: { load: { paths: [rootDir] }, entries: { demo: { enabled: true } } } };
   const loaded = loadEnabledBundleLspConfig({ workspaceDir: rootDir, cfg });
-  expect(loaded.config.lspServers).toEqual({ ...inline, ts: { ...inline.ts, args: ["--stdio"] } });
+  const incomplete = { command: "ts-lsp", args };
+  expect(loaded.config.lspServers).toEqual({ ...inline, ts: working, incomplete });
   expect(inspect(rootDir)).toEqual({
-    supportedServerNames: ["ts", "lspServers"],
+    supportedServerNames: ["ts", "incomplete", "blank", "lspServers"],
     unsupportedServerNames: ["remote"],
     diagnostics: [],
   });
@@ -32,6 +43,6 @@ it("allows an absent Claude manifest but reports a directory in its place", asyn
   const invalidRoot = makeRoot();
   await writeBundleTextFiles(invalidRoot, defaults);
   mkdirSafeDir(path.join(invalidRoot, manifest));
-  const diagnostics = [expect.stringContaining(manifest)];
+  const diagnostics = [expect.stringContaining(path.normalize(manifest))];
   expect(inspect(invalidRoot)).toMatchObject({ supportedServerNames: [], diagnostics });
 });

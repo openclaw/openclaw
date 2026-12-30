@@ -111,8 +111,16 @@ sanitized first.
 
 #### Embedded OpenClaw LSP
 
-- OpenClaw loads `.lsp.json` plus any manifest-declared `lspServers` paths from enabled
-  Claude bundles.
+OpenClaw loads `.lsp.json` from enabled Claude bundles. In `.claude-plugin/plugin.json`,
+set `lspServers` to additional file paths or define servers inline as in this example.
+
+```json validate=false
+{ "lspServers": { "typescript": { "command": "typescript-language-server", "args": ["--stdio"] } } }
+```
+
+If the same server appears in both places, OpenClaw keeps the entire file entry when
+it has a nonblank `command`. Otherwise, the inline entry supplies the command and any missing settings.
+
 - Tool allowlists can select bundle LSP tools with `bundle-lsp`, `group:plugins`, or
   matching `lsp_*` names and globs. Each independent restriction must permit the tool.
 - Only stdio LSP servers run. Unsupported transports still show up in
@@ -339,7 +347,7 @@ OpenClaw registers bundle MCP tools with provider-safe names in the form
     - A `commands` map in `plugin.json`, such as `{"triage": {"source": "./actions/triage.md"}}`, adds each entry's `source` file as a slash command named by its key (`/triage`). Files in `commands/` keep their file-name commands too, so a listed file there answers to both names. Entries that set inline `content` instead of `source` are not loaded
     - `settings.json` is imported into embedded OpenClaw settings (shell override keys are sanitized)
     - `.mcp.json` exposes supported stdio tools to embedded OpenClaw
-    - `.lsp.json` plus manifest-declared `lspServers` paths load into embedded OpenClaw LSP defaults
+    - OpenClaw loads `.lsp.json` and manifest `lspServers` paths or inline maps. File entries with a command take precedence.
     - `hooks/hooks.json` is detected but not executed
     - Custom component paths in the manifest are additive; they extend defaults, not replace them
 
