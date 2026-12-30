@@ -65,6 +65,7 @@
       > :not(
         .agent-chat__composer-notices,
         .chat-composer-lit-content,
+        .chat-queue-live,
         openclaw-plugin-contributions,
         openclaw-chat-outbox-recovery
       ),
@@ -75,13 +76,15 @@
       > .chat-composer-lit-content > openclaw-plugin-contributions > *,
       > .chat-composer-lit-content > openclaw-chat-outbox-recovery > *,
       > openclaw-plugin-contributions > *,
-      > openclaw-chat-outbox-recovery > *
+      > openclaw-chat-outbox-recovery > *,
+      > .chat-queue-live > .chat-queue
     )
   ) {
-    display: none;
+    display: contents;
   }
 
-  & > * {
+  & > *,
+  & > .chat-queue-live > .chat-queue {
     flex-shrink: 0;
   }
 }
