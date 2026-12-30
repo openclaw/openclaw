@@ -111,7 +111,7 @@ describe("registerCodexSessionCli", () => {
       const dir = await mkdtemp(join(tmpdir(), "codex-plan-"));
       try {
         const path = join(dir, "inventory.json");
-        await writeFile(path, JSON.stringify(data));
+        await writeFile(path, typeof data === "string" ? data : JSON.stringify(data));
         return await runCli(["plugin-plan", path], expected ? { "expect-plan": expected } : {});
       } finally {
         await rm(dir, { recursive: true, force: true });
@@ -143,6 +143,17 @@ describe("registerCodexSessionCli", () => {
         );
       }
       expect(callGatewayFromCli).not.toHaveBeenCalled();
+    });
+
+    it("locates bad fields without printing inventory values", async () => {
+      await expect(plan("{secret")).rejects.toThrow(/^Invalid JSON in Codex plugin inventory\.$/);
+      await expect(
+        plan({
+          ...inventory,
+          targets: [pilot, { ...pilot, account: "private", installed: undefined }],
+        }),
+      ).rejects.toThrow("Invalid Codex plugin inventory at targets.1.installed.");
+      await expect(plan(inventory, "short")).rejects.toThrow(/64-character/);
     });
 
     it("rejects ambiguous targets and incomplete inventory", async () => {

@@ -1,3 +1,4 @@
+import { getRootOptionAwareCommandPath } from "openclaw/plugin-sdk/cli-argv";
 import { definePluginEntry, type OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 
 export function registerCodexCliMetadata(api: OpenClawPluginApi): void {
@@ -12,6 +13,7 @@ export function registerCodexCliMetadata(api: OpenClawPluginApi): void {
           name: "codex",
           description: "Inspect and branch from Codex sessions through the Gateway",
           hasSubcommands: true,
+          machineOutput: ({ argv }) => getRootOptionAwareCommandPath(argv, 2)[1] === "plugin-plan",
         },
       ],
     },

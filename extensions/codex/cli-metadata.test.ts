@@ -32,12 +32,20 @@ describe("codex CLI metadata entry", () => {
           name: "codex",
           description: "Inspect and branch from Codex sessions through the Gateway",
           hasSubcommands: true,
+          machineOutput: expect.any(Function),
         },
       ],
     });
     expect(mocks.registerCodexSessionCli).not.toHaveBeenCalled();
     expect(mocks.moduleLoaded).toBe(false);
 
+    const machineOutput = registerCli.mock.calls[0]?.[1].descriptors[0].machineOutput;
+    expect(
+      machineOutput({
+        argv: ["node", "openclaw", "--profile", "test", "codex", "plugin-plan", "inventory.json"],
+      }),
+    ).toBe(true);
+    expect(machineOutput({ argv: ["node", "openclaw", "codex", "sessions"] })).toBe(false);
     const registrar = registerCli.mock.calls[0]?.[0];
     if (typeof registrar !== "function") {
       throw new Error("expected Codex CLI registrar");

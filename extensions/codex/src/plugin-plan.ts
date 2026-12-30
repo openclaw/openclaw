@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { safeParseJsonWithSchema } from "openclaw/plugin-sdk/extension-shared";
 import { readRegularFile } from "openclaw/plugin-sdk/file-access-runtime";
 import { z } from "zod";
 import { parseCodexPluginMarketplaceId } from "./plugin-marketplace-discovery.js";
@@ -26,9 +25,13 @@ const inventory = z.strictObject({
   release,
   targets: z
     .array(
-      z.union([
+      z.discriminatedUnion("offline", [
         target.extend({ offline: z.literal(true) }),
-        target.extend({ offered: release.nullable(), installed: release.nullable() }),
+        target.extend({
+          offline: z.undefined().optional(),
+          offered: release.nullable(),
+          installed: release.nullable(),
+        }),
       ]),
     )
     .min(1)
@@ -37,10 +40,21 @@ const inventory = z.strictObject({
 
 export async function reviewCodexPluginPlan(path: string, expected?: string) {
   const { buffer } = await readRegularFile({ filePath: path, maxBytes });
-  const data = safeParseJsonWithSchema(inventory, buffer.toString("utf8"));
-  if (!data) {
-    throw new Error("Invalid Codex plugin inventory. Check the release and target records.");
+  if (expected !== undefined && !/^[a-f0-9]{64}$/.test(expected)) {
+    throw new Error("Expected a 64-character lowercase SHA-256 digest for --expect-plan.");
   }
+  let input: unknown;
+  try {
+    input = JSON.parse(buffer.toString("utf8"));
+  } catch {
+    throw new Error("Invalid JSON in Codex plugin inventory.");
+  }
+  const parsed = inventory.safeParse(input);
+  if (!parsed.success) {
+    const field = parsed.error.issues[0]?.path.join(".") || "root";
+    throw new Error(`Invalid Codex plugin inventory at ${field}.`);
+  }
+  const data = parsed.data;
   const matches = (candidate: z.infer<typeof release> | null) =>
     candidate?.sha256 === data.release.sha256 && candidate.version === data.release.version;
   const seen = new Set<string>();

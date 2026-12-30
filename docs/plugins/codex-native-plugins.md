@@ -161,59 +161,6 @@ broader limits.
 
 See [Automations](/automation/cron-jobs#codex-apps-in-scheduled-automations).
 
-## Review a fleet inventory before installation
-
-`/codex plugins install` applies to the selected Codex environment. It does not
-approve a release for other standalone CLI profiles. Leave installation on
-those profiles to the authorized fleet operator.
-
-Collect each account's marketplace offer and installed copy separately. On
-clients that support it, use `codex plugin list --json` in the intended profile
-to identify the plugin and source. Obtain the artifact digests independently;
-a version string or a staged directory alone does not verify the installed bytes.
-After rollout, collect a new inventory and check the expected skills in a fresh
-Codex session under each account. A matching artifact does not prove discovery.
-
-Use `openclaw codex plugin-plan inventory.json` to compare a release with the
-marketplace offers and installed copies reported by your inventory system.
-This local command does not contact hosts, verify artifacts, grant approval,
-or install plugins. Treat its input as a report, not proof of machine state.
-
-```json
-{
-  "agent": "deploy",
-  "plugin": "security-review@company-tools",
-  "release": {
-    "version": "2.0.0",
-    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  },
-  "targets": [
-    {
-      "host": "pilot",
-      "account": "dev",
-      "offered": {
-        "version": "2.0.0",
-        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-      },
-      "installed": null
-    },
-    { "host": "laptop", "account": "dev", "offline": true }
-  ]
-}
-```
-
-Use the same artifact format for each SHA-256 digest. For online targets,
-`null` means absent, not unknown. A missing offer or a different version or
-digest yields `source-mismatch`, even when the installed version looks current.
-Matching offers produce `install`, `update`, or `current` based on the installed
-copy. Offline targets stay separate. Each host/account pair must be unique.
-The input is limited to 1 MiB and 1,000 targets.
-
-To detect changes, rerun `openclaw codex plugin-plan inventory.json --expect-plan <planSha256>`
-with the fingerprint from the original JSON output. Reordering targets is fine;
-changing the agent, plugin, release, targets, or reported state fails the check.
-Keep the original fingerprint separately. It is not a signature or an install token.
-
 ## Manage plugins from chat
 
 | Command                                             | Effect                                                                                                                                                      |
@@ -225,25 +172,28 @@ Keep the original fingerprint separately. It is not a signature or an install to
 | `/codex plugins enable <key>` / `disable <key>`     | Change OpenClaw's policy, for example `/codex plugins disable google-calendar`. Qualified identities work too.                                              |
 | `/codex plugins refresh`                            | Refresh hosted app inventory for the current Codex account/runtime.                                                                                         |
 
-Every command except `list` requires the owner or a gateway client with the
-`operator.admin` scope. A model-generated recommendation does not count as
-installation approval. The owner-scoped `codex_plugins` model tool is read-only:
-it searches the same catalogs and can suggest an install command.
+Except `list`, commands require an owner or `operator.admin`. The read-only
+`codex_plugins` tool can search catalogs and recommend installs, not approve them.
 
-**Status** shows bundle installation, marketplace restrictions, Codex enablement,
-and OpenClaw app access separately, plus the `enabled` and `callable` flags Codex
-reports. It does not check skills and native MCP servers. A ChatGPT app link can
-appear while OpenClaw app access is disabled; opening it does not enable that
-access. **Check status** inspects without refreshing.
+**Status** checks installation, marketplace restrictions, Codex enablement,
+OpenClaw access, and `enabled`/`callable`, not skills or native MCP servers.
+**Check status** doesn't refresh. ChatGPT links neither imply nor grant access.
+**Refresh hosted apps** rereads hosted inventory only, without installation,
+enablement, authentication, or marketplace refresh.
 
-**Refresh** only rereads hosted app inventory. It does not install, enable, or
-authenticate anything, or refresh marketplace catalogs. The **Refresh hosted apps**
-button runs the same command.
+Access changes apply next message. For `auth_required`, authorize in Codex
+before starting another conversation. Disabling the plugin or upstream account
+or workspace revocation ends authorization.
 
-OpenClaw app-access changes take effect on the next message. If a plugin reports
-`auth_required`, authorize the app in Codex before starting a new conversation.
-Authorization lasts until you disable the plugin or the upstream account or
-workspace revokes access.
+**Standalone profiles:** Install affects only the selected environment. Where
+supported, `codex plugin list --available --json` includes uninstalled offers.
+Verify skills in fresh sessions. Compare local reports without installing:
+`openclaw codex plugin-plan inventory.json [--expect-plan <planSha256>]`.
+Supply `agent`, `plugin` (`name@marketplace`), `release` and unique `targets`
+(`host`, `account`, plus `offline: true` or `offered` and `installed`). Use
+`version` and independently measured `sha256` for each artifact. Use `null`
+only for confirmed absence; investigate unknown offers first. The fingerprint
+detects changed reports, not authenticity.
 
 <Warning>
 Only install plugins you trust. A Codex plugin can contribute skills, apps, MCP
