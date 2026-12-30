@@ -2,7 +2,11 @@ import { getGatewayRequestAuthorityV1 } from "openclaw/plugin-sdk/gateway-reques
 import { z } from "zod";
 import type { OpenClawPluginApi } from "../api.js";
 import type { VisitorAccessConfig } from "./config.js";
-import { VisitorAccessError, VisitorMutationRejected } from "./errors.js";
+import {
+  VisitorAccessError,
+  VisitorAmbiguousGrantError,
+  VisitorMutationRejected,
+} from "./errors.js";
 import { visitorRuntimeStore, type VisitorRuntime } from "./runtime.js";
 import { grantIdSchema } from "./visitor-input.js";
 import type { VisitorInventoryDetails } from "./visitor-list.js";
@@ -49,7 +53,9 @@ export function registerVisitorAdmin(
           } else if (operation === "revoke") {
             const input = cancellation.safeParse(params);
             if (!input.success) {
-              throw new VisitorAccessError("Select one invitation to revoke.");
+              throw new VisitorMutationRejected(
+                new VisitorAccessError("Select one invitation to revoke."),
+              );
             }
             const { details } = await service.revoke(input.data, assertCurrent);
             respond(true, {
@@ -75,10 +81,24 @@ export function registerVisitorAdmin(
         } catch (error) {
           const rejected = error instanceof VisitorMutationRejected;
           const cause = rejected ? error.cause : error;
+          const ambiguous = rejected && cause instanceof VisitorAmbiguousGrantError;
+          const recovery =
+            operation === "revoke"
+              ? "Use a unique invitation ID to cancel one invitation. For an email target, use visitor_revoke with its explicit email; it does not expand to the profile. A linked GitHub login can revoke other email invitations and stop their work, so it is not an exact fallback. Resolve the ID ambiguity before canceling one GitHub invitation."
+              : "Choose Invite visitor and enter the exact email or GitHub account to renew one recipient.";
           respond(false, undefined, {
             code: cause instanceof VisitorAccessError ? "INVALID_REQUEST" : "UNAVAILABLE",
-            message: runtime.errorText(error),
-            ...(rejected ? { details: { mutationAccepted: false } } : {}),
+            message: ambiguous
+              ? "Multiple invitations have that grantId. No changes were made. " + recovery
+              : runtime.errorText(error),
+            ...(rejected
+              ? {
+                  details: {
+                    mutationAccepted: false,
+                    ...(ambiguous ? { reason: "ambiguous_grant" } : {}),
+                  },
+                }
+              : {}),
           });
         }
       },

@@ -125,9 +125,12 @@ or uses neutral wording when no author profile is available; it never credits
 the previous inviter for replacement text.
 **Revoke** ends just the selected invitation, not other grants or staff access.
 Both actions require confirmation. If stored invitations share a grant ID, renewal
-and revocation refuse that ambiguous selection before changing anything. Inspect
-the list, then use **Invite visitor** with the exact email or GitHub account to
-renew one target.
+and revocation refuse that ambiguous selection before changing anything. The page
+reports that no changes were made instead of treating the refusal as an uncertain
+write. For renewal, choose **Invite visitor** in the refusal: it keeps the duration
+and note, carries an email target forward, and asks you to enter the exact current
+GitHub login for an account target. Confirm this new recipient-based request
+explicitly; the ambiguous grant ID is not submitted again.
 
 For cancellation, use a unique `grantId` to select one invitation. For an email
 target, `visitor_revoke` with an explicit `email` selects that email without
@@ -135,7 +138,8 @@ expanding to its profile. Revocation by a linked GitHub login is person-wide:
 it can also revoke separate email invitations and stop work under those grants.
 Do not treat a GitHub login as an exact replacement for an ambiguous grant ID.
 The tools do not guarantee single-invitation cancellation by GitHub login in that
-case; resolve the ambiguity before retrying that cancellation.
+case; resolve the ambiguity before retrying that cancellation. The refusal offers
+**Review visitor list**, not another cancellation of the same ambiguous ID.
 
 Pending changes and unresolved outcomes stay
 with the active account while you leave Visitors and reopen it through **Pages**,
@@ -145,9 +149,9 @@ account. Choose **Review visitor list**, inspect the
 current grant, and only then open a new action if needed. If it is on a later
 page, continue with **Show more** until that grant is visible or the inventory
 is complete. Failed reads keep the unresolved recovery state; successful later
-pages do not lock an already recovered grant again. A confirmed pre-write
-rejection, such as a missing GitHub login, keeps the form editable with its
-chosen duration and note. The administrator page does not change designated-owner
+pages do not lock an already recovered grant again. Other confirmed pre-write
+input rejections, such as a missing GitHub login, keep the invitation form editable
+with its chosen duration and note. The administrator page does not change designated-owner
 tool access.
 
 ## Invite, inspect, and revoke visitors

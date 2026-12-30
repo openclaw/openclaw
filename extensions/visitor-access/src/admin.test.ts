@@ -207,8 +207,15 @@ it("rejects ambiguous grant selections before effects and renews only a unique t
         message: expect.stringContaining("Multiple invitations have that grantId."),
       },
     ]);
-    if (operation === "renew") {
-      expect(result[2]?.details).toEqual({ mutationAccepted: false });
+    expect(result[2]?.details).toEqual({ mutationAccepted: false, reason: "ambiguous_grant" });
+    expect(result[2]?.message).toContain("No changes were made.");
+    expect(result[2]?.message).toContain(
+      operation === "renew" ? "Invite visitor" : "unique invitation ID",
+    );
+    if (operation === "revoke") {
+      expect(result[2]?.message).toContain("explicit email");
+      expect(result[2]?.message).toContain("linked GitHub login");
+      expect(result[2]?.message).toContain("stop");
     }
   }
   expect(
@@ -225,6 +232,7 @@ it("rejects ambiguous grant selections before effects and renews only a unique t
   expect([...fixture.grants]).toEqual(stored);
   expect(register).not.toHaveBeenCalled();
   expect(remove).not.toHaveBeenCalled();
+  expect(fixture.terminateGrant).not.toHaveBeenCalled();
   expect(fixture.fetcher).not.toHaveBeenCalled();
 
   expect(await call("renew", { grantId: unique, days: 21 })).toMatchObject([
@@ -285,6 +293,32 @@ it("certifies rejection only before any invitation effect", async () => {
     },
   ]);
   expect(fixture.grants.has("github:42")).toBe(true);
+});
+
+it("certifies revocation refusal only before effects", async () => {
+  const grant = visitorGrant("guest@example.test");
+  const { fixture, call } = setup({ grants: [grant], emails: [grant.email] });
+  await fixture.service.initialize();
+  fixture.fetcher.mockClear();
+  vi.spyOn(fixture.store, "entries").mockRejectedValueOnce(new Error("Inventory unavailable"));
+  expect(await call("revoke", { grantId: grant.grantId })).toMatchObject([
+    false,
+    undefined,
+    { code: "UNAVAILABLE", details: { mutationAccepted: false } },
+  ]);
+  expect(await call("revoke", { grantId: "invalid" })).toMatchObject([
+    false,
+    undefined,
+    { code: "INVALID_REQUEST", details: { mutationAccepted: false } },
+  ]);
+  expect(fixture.grants.get(grant.email)).toEqual(grant);
+  expect(fixture.fetcher).not.toHaveBeenCalled();
+  fixture.cloudflare.loseWriteResponse = true;
+  const result = await call("revoke", { grantId: grant.grantId });
+  expect(result[0]).toBe(false);
+  expect(result[2]).not.toHaveProperty("details");
+  expect(fixture.grants.get(grant.email)?.expiresAt).toBe(NOW);
+  expect(fixture.targets()).toEqual([]);
 });
 
 it("preserves the existing access description for visitor tools", async () => {

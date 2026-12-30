@@ -11,7 +11,7 @@ type Recovery = {
 type Completion =
   | { kind: "invitation"; result: VisitorInviteDetails }
   | { kind: "revocation"; notice: string }
-  | { kind: "rejected"; message: string }
+  | { kind: "rejected"; message: string; reason?: "ambiguous_grant" }
   | { kind: "uncertain" };
 
 type Cancellation = {
@@ -32,17 +32,22 @@ export function visitorAdminAvailable(host: ControlUiHost) {
   return !host.signal.aborted && host.connection.canAdmin;
 }
 
-function isRejectedMutation(error: unknown) {
+function rejectedMutation(error: unknown): { reason?: "ambiguous_grant" } | undefined {
   if (!(error instanceof Error) || !("details" in error)) {
-    return false;
+    return;
   }
   const details = error.details;
-  return (
-    details !== null &&
-    typeof details === "object" &&
-    "mutationAccepted" in details &&
-    details.mutationAccepted === false
-  );
+  if (
+    details === null ||
+    typeof details !== "object" ||
+    !("mutationAccepted" in details) ||
+    details.mutationAccepted !== false
+  ) {
+    return;
+  }
+  return "reason" in details && details.reason === "ambiguous_grant"
+    ? { reason: "ambiguous_grant" }
+    : {};
 }
 
 export function createVisitorOperations(host: ControlUiHost) {
@@ -136,8 +141,9 @@ export function createVisitorOperations(host: ControlUiHost) {
           return;
         }
         const message = error instanceof Error ? host.redact(error.message) : "";
-        if (isRejectedMutation(error)) {
-          completion = { kind: "rejected", message };
+        const rejected = rejectedMutation(error);
+        if (rejected) {
+          completion = { kind: "rejected", message, ...rejected };
         } else {
           completion = { kind: "uncertain" };
           publish({

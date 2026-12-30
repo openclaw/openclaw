@@ -9,7 +9,11 @@ import type {
 import type { ReadVisitorGatewayAccess } from "./access.js";
 import { visitorTargetKey, type VisitorTarget, type VisitorPolicyClient } from "./cloudflare.js";
 import type { VisitorAccessConfig } from "./config.js";
-import { VisitorAccessError, VisitorMutationRejected } from "./errors.js";
+import {
+  VisitorAccessError,
+  VisitorAmbiguousGrantError,
+  VisitorMutationRejected,
+} from "./errors.js";
 import {
   compareAndSetGrantOnboarding,
   invitationMetadata,
@@ -529,7 +533,7 @@ export class VisitorAccessService {
   ) {
     const selected = entries.filter(({ value }) => value.grantId === grantId);
     if (selected.length > 1) {
-      throw new VisitorAccessError(
+      throw new VisitorAmbiguousGrantError(
         `Multiple invitations have that grantId. List visitors and ${action} by an exact target.`,
       );
     }
@@ -541,139 +545,152 @@ export class VisitorAccessService {
     assertCurrent: () => void,
   ): Promise<{ text: string; details: VisitorRevokeDetails }> {
     return this.serialize(async () => {
-      const store = this.actionStore(assertCurrent);
-      const input = parseVisitorInput(revokeSchema, raw);
-      if (
-        (input.profileId || input.grantId) &&
-        Object.values(input).filter((value) => value !== undefined).length !== 1
-      ) {
-        throw new VisitorAccessError(
-          "Choose profileId, grantId, or email/GitHub; do not combine selectors.",
-        );
-      }
-      if (!input.email && !input.github && !input.profileId && !input.grantId) {
-        throw new VisitorAccessError("Provide a profileId, grantId, email, or GitHub login.");
-      }
-      const entries = await store.entries();
-      const directTarget =
-        input.email ?? (input.github ? (await this.resolveTarget(input)).target : undefined);
-      const recordedAccountIds = entries.flatMap(({ value }) =>
-        "githubAccountId" in value ? [value.githubAccountId] : [],
-      );
-      const selection = input.profileId
-        ? await this.readAccess(recordedAccountIds)
-        : typeof directTarget === "number"
-          ? await this.readAccess([directTarget])
-          : undefined;
-      const profileId =
-        input.profileId ??
-        (directTarget === undefined ? undefined : selection?.profileId(directTarget));
-      const profile = profileId ? selection?.resolveProfile(profileId) : undefined;
-      if (!input.email && input.github && typeof directTarget === "number") {
-        selection?.assertGithubSelection(input.github, directTarget);
-      }
-      if (input.profileId && !profile) {
-        throw new VisitorAccessError(
-          "Profile not found. Use the current profileId from visitor_list.",
-        );
-      }
-      const access =
-        profile && !input.profileId ? await this.readAccess(recordedAccountIds) : selection;
-      assertCurrent();
-      const selected = profile
-        ? entries.filter(({ value }) => access?.profileId(visitorGrantTarget(value)) === profile.id)
-        : input.grantId
-          ? this.selectInvitation(entries, input.grantId, "cancel")
-          : entries.filter(
-              ({ key }) => directTarget !== undefined && key === visitorTargetKey(directTarget),
-            );
-      const targets = new Map(selected.map(({ key, value }) => [key, visitorGrantTarget(value)]));
-      if (directTarget !== undefined) {
-        targets.set(visitorTargetKey(directTarget), directTarget);
-      }
-      const revokeSelected = async (
-        assertProfileCurrent?: () => void,
-      ): Promise<{ text: string; details: VisitorRevokeDetails }> => {
-        const assertRevocationCurrent = () => {
-          assertCurrent();
-          assertProfileCurrent?.();
-        };
-        const currentStore = this.actionStore(assertRevocationCurrent);
-        const now = Date.now();
-        for (const { value } of selected) {
-          if (value.expiresAt === null || value.expiresAt > now) {
-            await this.registerGrant({ ...value, expiresAt: now }, currentStore);
-          }
+      let mutationStarted = false;
+      try {
+        const store = this.actionStore(assertCurrent);
+        const input = parseVisitorInput(revokeSchema, raw);
+        if (
+          (input.profileId || input.grantId) &&
+          Object.values(input).filter((value) => value !== undefined).length !== 1
+        ) {
+          throw new VisitorAccessError(
+            "Choose profileId, grantId, or email/GitHub; do not combine selectors.",
+          );
         }
-        const outcomes = await Promise.all(
-          selected.map(async ({ key }) => {
-            const state = this.grants.get(key);
-            return state
-              ? await this.endGrant(state, "Visitor access ended.")
-              : { status: "stopped" as const };
-          }),
-        );
-        const workerIds = [
-          ...new Set(
-            outcomes.flatMap((outcome) =>
-              outcome.status === "unconfirmed" ? (outcome.workerIds ?? []) : [],
-            ),
-          ),
-        ];
-        const stop: VisitorRevokeDetails["stop"] = outcomes.some(
-          (outcome) => outcome.status === "unconfirmed",
-        )
-          ? { status: "unconfirmed", ...(workerIds.length ? { workerIds } : {}) }
-          : { status: "stopped" };
-        let removed = false;
-        await this.policy.update((policyTargets) => {
-          assertRevocationCurrent();
-          removed =
-            selected.length > 0 ||
-            policyTargets.some((target) => targets.has(visitorTargetKey(target)));
-          return policyTargets.filter((target) => !targets.has(visitorTargetKey(target)));
-        }, assertRevocationCurrent);
-        for (const key of targets.keys()) {
-          await this.deleteGrant(key, currentStore);
+        if (!input.email && !input.github && !input.profileId && !input.grantId) {
+          throw new VisitorAccessError("Provide a profileId, grantId, email, or GitHub login.");
         }
-        const who = input.profileId
-          ? `profile ${input.profileId}`
-          : input.grantId
-            ? `invitation ${input.grantId}`
-            : !input.email && input.github
-              ? `@${input.github} (GitHub account ${directTarget})`
-              : [...targets.keys()].join(", ");
-        const githubAccountIds = [...targets.values()]
-          .filter((target) => typeof target === "number")
-          .toSorted((left, right) => left - right);
-        return {
-          text: removed
-            ? `Revoked visitor access for ${who}.${visitorStopRecovery(stop)}`
-            : `No visitor grant found for ${who}; nothing to revoke.`,
-          details: {
-            outcome: removed ? "revoked" : "not_found",
-            stop,
-            emails: [...targets.values()].filter((target) => typeof target === "string").toSorted(),
-            ...(githubAccountIds.length ? { githubAccountIds } : {}),
-            ...(!input.email && input.github ? { githubLogin: input.github } : {}),
-          },
-        };
-      };
-      const withRecordedTargets = (assertSelectionCurrent?: () => void) =>
-        profile && access
-          ? access.withProfile(
-              profile.id,
-              selected.map(({ value }) => visitorGrantTarget(value)),
-              (assertTargetsCurrent) =>
-                revokeSelected(() => {
-                  assertSelectionCurrent?.();
-                  assertTargetsCurrent();
-                }),
+        const entries = await store.entries();
+        const directTarget =
+          input.email ?? (input.github ? (await this.resolveTarget(input)).target : undefined);
+        const recordedAccountIds = entries.flatMap(({ value }) =>
+          "githubAccountId" in value ? [value.githubAccountId] : [],
+        );
+        const selection = input.profileId
+          ? await this.readAccess(recordedAccountIds)
+          : typeof directTarget === "number"
+            ? await this.readAccess([directTarget])
+            : undefined;
+        const profileId =
+          input.profileId ??
+          (directTarget === undefined ? undefined : selection?.profileId(directTarget));
+        const profile = profileId ? selection?.resolveProfile(profileId) : undefined;
+        if (!input.email && input.github && typeof directTarget === "number") {
+          selection?.assertGithubSelection(input.github, directTarget);
+        }
+        if (input.profileId && !profile) {
+          throw new VisitorAccessError(
+            "Profile not found. Use the current profileId from visitor_list.",
+          );
+        }
+        const access =
+          profile && !input.profileId ? await this.readAccess(recordedAccountIds) : selection;
+        assertCurrent();
+        const selected = profile
+          ? entries.filter(
+              ({ value }) => access?.profileId(visitorGrantTarget(value)) === profile.id,
             )
-          : revokeSelected(assertSelectionCurrent);
-      return profile && selection && typeof directTarget === "number"
-        ? await selection.withProfile(profile.id, [directTarget], withRecordedTargets)
-        : await withRecordedTargets();
+          : input.grantId
+            ? this.selectInvitation(entries, input.grantId, "cancel")
+            : entries.filter(
+                ({ key }) => directTarget !== undefined && key === visitorTargetKey(directTarget),
+              );
+        const targets = new Map(selected.map(({ key, value }) => [key, visitorGrantTarget(value)]));
+        if (directTarget !== undefined) {
+          targets.set(visitorTargetKey(directTarget), directTarget);
+        }
+        const revokeSelected = async (
+          assertProfileCurrent?: () => void,
+        ): Promise<{ text: string; details: VisitorRevokeDetails }> => {
+          const assertRevocationCurrent = () => {
+            assertCurrent();
+            assertProfileCurrent?.();
+          };
+          const currentStore = this.actionStore(assertRevocationCurrent);
+          const now = Date.now();
+          mutationStarted = true;
+          for (const { value } of selected) {
+            if (value.expiresAt === null || value.expiresAt > now) {
+              await this.registerGrant({ ...value, expiresAt: now }, currentStore);
+            }
+          }
+          const outcomes = await Promise.all(
+            selected.map(async ({ key }) => {
+              const state = this.grants.get(key);
+              return state
+                ? await this.endGrant(state, "Visitor access ended.")
+                : { status: "stopped" as const };
+            }),
+          );
+          const workerIds = [
+            ...new Set(
+              outcomes.flatMap((outcome) =>
+                outcome.status === "unconfirmed" ? (outcome.workerIds ?? []) : [],
+              ),
+            ),
+          ];
+          const stop: VisitorRevokeDetails["stop"] = outcomes.some(
+            (outcome) => outcome.status === "unconfirmed",
+          )
+            ? { status: "unconfirmed", ...(workerIds.length ? { workerIds } : {}) }
+            : { status: "stopped" };
+          let removed = false;
+          await this.policy.update((policyTargets) => {
+            assertRevocationCurrent();
+            removed =
+              selected.length > 0 ||
+              policyTargets.some((target) => targets.has(visitorTargetKey(target)));
+            return policyTargets.filter((target) => !targets.has(visitorTargetKey(target)));
+          }, assertRevocationCurrent);
+          for (const key of targets.keys()) {
+            await this.deleteGrant(key, currentStore);
+          }
+          const who = input.profileId
+            ? `profile ${input.profileId}`
+            : input.grantId
+              ? `invitation ${input.grantId}`
+              : !input.email && input.github
+                ? `@${input.github} (GitHub account ${directTarget})`
+                : [...targets.keys()].join(", ");
+          const githubAccountIds = [...targets.values()]
+            .filter((target) => typeof target === "number")
+            .toSorted((left, right) => left - right);
+          return {
+            text: removed
+              ? `Revoked visitor access for ${who}.${visitorStopRecovery(stop)}`
+              : `No visitor grant found for ${who}; nothing to revoke.`,
+            details: {
+              outcome: removed ? "revoked" : "not_found",
+              stop,
+              emails: [...targets.values()]
+                .filter((target) => typeof target === "string")
+                .toSorted(),
+              ...(githubAccountIds.length ? { githubAccountIds } : {}),
+              ...(!input.email && input.github ? { githubLogin: input.github } : {}),
+            },
+          };
+        };
+        const withRecordedTargets = (assertSelectionCurrent?: () => void) =>
+          profile && access
+            ? access.withProfile(
+                profile.id,
+                selected.map(({ value }) => visitorGrantTarget(value)),
+                (assertTargetsCurrent) =>
+                  revokeSelected(() => {
+                    assertSelectionCurrent?.();
+                    assertTargetsCurrent();
+                  }),
+              )
+            : revokeSelected(assertSelectionCurrent);
+        return profile && selection && typeof directTarget === "number"
+          ? await selection.withProfile(profile.id, [directTarget], withRecordedTargets)
+          : await withRecordedTargets();
+      } catch (error) {
+        if (!mutationStarted) {
+          throw new VisitorMutationRejected(error);
+        }
+        throw error;
+      }
     }, assertCurrent);
   }
 

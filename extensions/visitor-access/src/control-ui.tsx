@@ -16,7 +16,17 @@ import {
 import "./control-ui.css";
 
 type Grant = VisitorInventory["grants"][number];
-type Intent = { action: "invite" } | { action: "renew" | "revoke"; grant: Grant };
+type InviteDraft = {
+  github: boolean;
+  identity?: string;
+  recipient: string;
+  forever: boolean;
+  days: string;
+  note: string;
+};
+type Intent =
+  | { action: "invite"; draft?: InviteDraft }
+  | { action: "renew" | "revoke"; grant: Grant };
 function target(row: VisitorInventory["unmanaged"][number]) {
   return row.email ?? "GitHub account " + row.githubAccountId;
 }
@@ -44,6 +54,10 @@ function Visitors(props: {
   const disabled = () => busy() || !props.connected;
   const completion = createMemo(() => props.operation().completion);
   const recovery = () => props.operation().recovery;
+  const ambiguous = () => {
+    const result = completion();
+    return result?.kind === "rejected" && result.reason === "ambiguous_grant";
+  };
   const [readFailure, setReadFailure] = createSignal("");
   const failure = () => {
     const result = completion();
@@ -125,9 +139,28 @@ function Visitors(props: {
       return;
     }
     setIntent(next);
-    setGithub(false);
-    setForever(false);
+    setGithub(next.action === "invite" && Boolean(next.draft?.github));
+    setForever(next.action === "invite" && Boolean(next.draft?.forever));
     setReadFailure("");
+  }
+
+  function inviteRecipient(form: HTMLFormElement) {
+    const selected = intent();
+    if (selected?.action !== "renew" || !ambiguous() || disabled() || !props.current()) {
+      return;
+    }
+    const data = new FormData(form);
+    open({
+      action: "invite",
+      draft: {
+        github: !selected.grant.email,
+        identity: selected.grant.email,
+        recipient: target(selected.grant),
+        forever: forever(),
+        days: String(data.get("days") ?? inventory()?.defaultTtlDays ?? ""),
+        note: String(data.get("note") ?? ""),
+      },
+    });
   }
 
   async function submit(form: HTMLFormElement) {
@@ -137,6 +170,7 @@ function Visitors(props: {
       pending ||
       props.operation().pending ||
       writeFailure() ||
+      ambiguous() ||
       !props.current() ||
       !props.host.connection.connected
     ) {
@@ -389,9 +423,20 @@ function Visitors(props: {
               </h2>
               {selected.action === "invite" ? (
                 <>
+                  <Show when={selected.draft}>
+                    {(draft) => (
+                      <p>
+                        Select the exact recipient for {draft().recipient}. No request is sent until
+                        you confirm.
+                      </p>
+                    )}
+                  </Show>
                   <label>
                     Invite by
-                    <select onChange={(event) => setGithub(event.currentTarget.value === "github")}>
+                    <select
+                      value={github() ? "github" : "email"}
+                      onChange={(event) => setGithub(event.currentTarget.value === "github")}
+                    >
                       <option value="email">Email</option>
                       <option value="github">GitHub</option>
                     </select>
@@ -401,7 +446,13 @@ function Visitors(props: {
                     fallback={
                       <label>
                         Sign-in email
-                        <input type="email" name="identity" maxlength={254} required />
+                        <input
+                          type="email"
+                          name="identity"
+                          maxlength={254}
+                          defaultValue={selected.draft?.identity ?? ""}
+                          required
+                        />
                       </label>
                     }
                   >
@@ -429,6 +480,7 @@ function Visitors(props: {
                   <label>
                     Expiry
                     <select
+                      value={forever() ? "forever" : "days"}
                       onChange={(event) => setForever(event.currentTarget.value === "forever")}
                     >
                       <option value="days">After a number of days</option>
@@ -444,13 +496,24 @@ function Visitors(props: {
                         min="1"
                         max="3650"
                         required
-                        defaultValue={String(inventory()?.defaultTtlDays || "")}
+                        defaultValue={
+                          selected.action === "invite" && selected.draft
+                            ? selected.draft.days
+                            : String(inventory()?.defaultTtlDays || "")
+                        }
                       />
                     </label>
                   </Show>
                   <label>
                     Note for the visitor (optional)
-                    <textarea name="note" maxlength={1000} rows={3} />
+                    <textarea
+                      name="note"
+                      maxlength={1000}
+                      rows={3}
+                      defaultValue={
+                        selected.action === "invite" ? (selected.draft?.note ?? "") : ""
+                      }
+                    />
                   </label>
                   <p>
                     Inviting an existing visitor resets their expiry. Leave the note blank to keep
@@ -467,29 +530,53 @@ function Visitors(props: {
               <div class="visitor-actions">
                 <button
                   type="button"
-                  disabled={writeFailure() ? disabled() : busy()}
+                  disabled={writeFailure() || ambiguous() ? disabled() : busy()}
                   onClick={() => {
                     dialog.close();
-                    if (writeFailure()) {
+                    if (writeFailure() || ambiguous()) {
                       void load();
                     }
                   }}
                 >
-                  {writeFailure() ? "Review visitor list" : "Cancel"}
+                  {writeFailure() || ambiguous() ? "Review visitor list" : "Cancel"}
                 </button>
-                <button
-                  type="submit"
-                  class={[
-                    { danger: selected.action === "revoke", primary: selected.action !== "revoke" },
-                  ]}
-                  disabled={disabled() || Boolean(writeFailure())}
+                <Show
+                  when={!ambiguous()}
+                  fallback={
+                    <Show when={selected.action === "renew"}>
+                      <button
+                        type="button"
+                        class="primary"
+                        disabled={disabled()}
+                        onClick={(event) => {
+                          const form = event.currentTarget.form;
+                          if (form) {
+                            inviteRecipient(form);
+                          }
+                        }}
+                      >
+                        Invite visitor
+                      </button>
+                    </Show>
+                  }
                 >
-                  {selected.action === "revoke"
-                    ? "Revoke invitation"
-                    : selected.action === "renew"
-                      ? "Confirm renewal"
-                      : "Create invitation"}
-                </button>
+                  <button
+                    type="submit"
+                    class={[
+                      {
+                        danger: selected.action === "revoke",
+                        primary: selected.action !== "revoke",
+                      },
+                    ]}
+                    disabled={disabled() || Boolean(writeFailure())}
+                  >
+                    {selected.action === "revoke"
+                      ? "Revoke invitation"
+                      : selected.action === "renew"
+                        ? "Confirm renewal"
+                        : "Create invitation"}
+                  </button>
+                </Show>
               </div>
             </form>
           )}
