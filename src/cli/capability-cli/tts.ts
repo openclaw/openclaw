@@ -114,6 +114,11 @@ export function registerTtsCapabilityCommands(capability: Command): void {
           timeoutMs: 30_000,
           signal: getAsyncWorkSignal(),
         });
+        if (typeof result?.enabled !== "boolean") {
+          throwExpectedCliError(
+            "Gateway tts.status reply did not include a boolean enabled field. Try again, or contact the Gateway admin if the problem persists.",
+          );
+        }
         return { transport: "gateway", ...result };
       }),
     );

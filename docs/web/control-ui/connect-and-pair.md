@@ -13,7 +13,14 @@ Reach the Control UI from a new browser, phone, or network, and fix the connecti
 ## Device pairing (first connection)
 
 A new browser usually needs one approval, even after you sign in. Until then it shows
-`disconnected (1008): pairing required`.
+an **Approve this browser** screen with a command to run on the Gateway host, such as
+`openclaw devices approve <requestId>`. If the screen shows
+`openclaw devices approve --latest` instead, that command only previews the latest
+pending request and exits without approving it: check that the preview matches this
+browser, then run the exact request-ID command it prints (keeping any `--profile`
+shown, as in the named-profile example below). While reconnect is pending it may also
+show a **Waiting for approval…** note. Keep the tab open: it connects automatically
+once approved, or select **Connect** if the screen asks you to.
 
 If you own the Gateway, run `openclaw dashboard` on the Gateway host. It opens a one-time
 link that gives this browser permanent administrator access.
@@ -99,6 +106,7 @@ Use only addresses of the same Gateway, and do not send the link to another host
 
 | Message                               | What to do                                                                                                                                                                                                     |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Approve this browser**              | Run the approve command the screen shows on the Gateway host; if it shows `--latest`, follow the preview steps in [Device pairing (first connection)](#device-pairing-first-connection).                       |
 | **No access to this Gateway**         | Sign in as another user, or ask an administrator for operator access. Then select **Connect**.                                                                                                                 |
 | **Access request declined**           | Select **Request again** to send a new request.                                                                                                                                                                |
 | **Access request expired**            | Nobody answered. Select **Request again**.                                                                                                                                                                     |

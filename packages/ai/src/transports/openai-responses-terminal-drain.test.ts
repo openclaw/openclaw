@@ -3,8 +3,13 @@ import OpenAI from "openai";
 import { Stream } from "openai/core/streaming";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { mapCodexEvents } from "../providers/openai-chatgpt-responses-events.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { cleanupSessionResources } from "../session-resources.js";
+import {
+  OpenAIResponsesWebSocketPostDispatchError,
+  parseOpenAIResponsesWebSocketServerError,
+} from "./openai-responses-contracts.js";
 import {
   createResponsesStreamWithRecovery,
   isInvalidEncryptedContentError,
@@ -76,6 +81,112 @@ async function openFixtureStream(chunks: readonly Uint8Array[], failure?: Error,
 }
 
 describe("Responses SSE decoding", () => {
+  it.each(["mapped", "socket server", "socket close", "sdk connection", "sdk abort"])(
+    "retains the provider versus transport distinction for %s",
+    async (kind) => {
+      const rejection = { type: "error", code: "server_error", message: "provider rejected" };
+      const failure =
+        kind === "socket server" || kind === "socket close"
+          ? new OpenAIResponsesWebSocketPostDispatchError(
+              kind === "socket server"
+                ? parseOpenAIResponsesWebSocketServerError(rejection)
+                : new Error("closed"),
+            )
+          : kind === "sdk connection"
+            ? new OpenAI.APIConnectionError({})
+            : new OpenAI.APIUserAbortError();
+      async function* events() {
+        yield {
+          type: "response.output_item.done",
+          output_index: 0,
+          item: {
+            type: "function_call",
+            id: "t",
+            call_id: "c",
+            name: "read",
+            arguments: "{}",
+            status: "completed",
+          },
+        };
+        if (kind === "mapped") {
+          yield rejection;
+          return;
+        }
+        throw failure;
+      }
+      const requestObservation: { requireToolAdmission?: boolean } = {};
+      const output = createOpenAIResponsesAssistantOutput(model);
+      const result = processResponsesStream(
+        kind === "mapped" ? mapCodexEvents(events()) : events(),
+        output,
+        { push() {} },
+        model,
+        { requestObservation },
+      );
+      if (kind === "mapped") {
+        await expect(result).rejects.toThrow("provider rejected");
+      } else {
+        await expect(result).rejects.toBe(failure);
+      }
+      expect(output.content).toMatchObject([{ type: "toolCall", name: "read" }]);
+      expect(requestObservation.requireToolAdmission).toBe(
+        kind === "mapped" || kind === "socket server" ? true : undefined,
+      );
+    },
+  );
+
+  it.each(["named", "envelope", "connection loss", "eof"])(
+    "distinguishes an explicit tool rejection from interruption: %s",
+    async (ending) => {
+      const tool = {
+        type: "function_call",
+        name: "read",
+        arguments: "{}",
+        id: "t",
+        call_id: "call",
+        status: "completed",
+      };
+      const frames = [
+        "data: " +
+          JSON.stringify({ type: "response.output_item.done", output_index: 0, item: tool }),
+        ...(ending === "named"
+          ? ['event: error\ndata: {"message":"access rejected"}']
+          : ending === "envelope"
+            ? ['data: {"error":{"message":"access rejected"}}']
+            : []),
+      ];
+      const { stream } = await openFixtureStream(
+        frames.map((frame) => new TextEncoder().encode(frame + "\n\n")),
+        ending === "connection loss" ? new Error("socket lost") : undefined,
+      );
+      const observed: string[] = [];
+      const requestObservation: { requireToolAdmission?: boolean } = {};
+      const read = processResponsesStream(
+        stream,
+        createOpenAIResponsesAssistantOutput(model),
+        {
+          push(event) {
+            observed.push(event.type);
+          },
+        },
+        model,
+        { requestObservation },
+      );
+      if (ending === "named" || ending === "envelope") {
+        await expect(read).rejects.toBeInstanceOf(OpenAI.APIError);
+        await expect(read).rejects.toThrow("access rejected");
+      } else {
+        await expect(read).rejects.toThrow(
+          ending === "eof" ? "before a terminal response event" : "socket lost",
+        );
+      }
+      expect(observed).toContain("toolcall_end");
+      expect(requestObservation.requireToolAdmission).toBe(
+        ending === "named" || ending === "envelope" ? true : undefined,
+      );
+    },
+  );
+
   it("coalesces adjacent text for the same item and part within each body read", async () => {
     const text = (delta: string, fields: Record<string, unknown> = {}) => ({
       type: "response.output_text.delta",

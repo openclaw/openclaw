@@ -3548,6 +3548,36 @@ submission counts include work before the diagnostics exporter starts; queue
 metrics do not. Record the kind breakdown and verify memory catch-up actually
 ran before attributing an improvement to it. Use a fresh fixture for each revision.
 
+## Empty-source fork retries
+
+Create the synthetic Git repositories in a new directory. The generator uses Node
+and Git, and writes the upstream, fork and empty seed commit IDs to `shape.json`
+and stdout. The 20,001-commit history has 62,000 stable paths sharing one blob.
+
+```sh
+node scripts/perf/empty-source-fork-fixture.mjs /path/to/new-fixture
+```
+
+To reuse a synthetic bare history, add `--history /path/to/origin.git`. The
+fixture borrows that repository's objects without updating them, so keep it
+available for the trials. Writing an existing loose Git object can refresh its
+modification time in the borrowed repository. The generator writes only missing
+commits.
+
+On macOS, the original sequential-fork benchmark accepts a saved publication
+transport as `--base-file`. Use the same reference transport for both fixtures:
+
+```sh
+node --import ./scripts/tsx.mjs scripts/perf/publication-fetch-measure.ts \
+  --fixture /path/to/new-fixture --sequential-fork --output /path/to/new-result \
+  --base-file /path/to/reference-transport.ts
+```
+
+Run five interleaved A/B/A2 trials, each with a fresh output directory.
+`first.git.perf` records the cold acquisition outside successor timing.
+The reference from commit `f5d0c194fcd1` supports this local Git fixture. The
+current publication transport requires HTTPS and refuses the fixture's file URL.
+
 ## Publication transport spawn attribution
 
 `publication-spawn-measure.ts` measures the real `runPublicationCommand` transport
@@ -5850,6 +5880,16 @@ contents and reduced copying/allocation without a material CPU or tail regressio
 This measures prepared native-style notification installation, excluding producer
 decoding, worker cold-freezing, Gateway traffic, and RPC latency.
 
+## App replacement CPU on macOS
+
+To observe a running app while troubleshooting a replacement, supply its PID, the installed bundle path and a duration in seconds. Run this on macOS with the Swift command-line tools.
+
+```sh
+swift scripts/perf/macos-app-replacement-cpu.swift "$pid" /Applications/OpenClaw.app 45
+```
+
+The first line reports how much CPU the process consumed during the interval. The second counts kernel notifications from the directory containing the bundle. Several filesystem changes can produce a single notification.
+
 ## Native worker CPU sampling
 
 `worker-cpu-measure.ts` exercises the registered CPU source of 50 real, idle
@@ -6040,6 +6080,54 @@ CLI process's physical disk-read bytes. Those disk bytes exclude child processes
 and cached reads; they are distinct from logical archive bytes. Record host load,
 archive size, and complete CLI wall/CPU with `/usr/bin/time -l` as well. Keep
 compression-level experiments separate from the default-settings comparison.
+
+### Indexed SQLite snapshot reads
+
+On Linux with Python 3, use a disk-backed temporary directory with 3 GiB free.
+The synthetic database has 393,216 interleaved 1 KiB entries, three secondary indexes,
+and a foreign key.
+
+```sh
+(
+  set -e
+  scratch=$(mktemp -d)
+  trap 'rm -r -- "$scratch"' EXIT
+  node scripts/perf/backup-verify-fixture.mjs --indexed "$scratch/state"
+  db="$scratch/state/agents/main/agent/openclaw-agent.sqlite"
+  for mode in warm cold pressure; do
+    node --import ./scripts/tsx.mjs scripts/perf/backup-verify-measure.mjs snapshot "$db" "$mode"
+  done
+)
+```
+
+To compare with an older revision that lacks the snapshot command, use two
+disposable checkouts with dependencies installed. Copy the candidate's
+`scripts/perf/backup-verify-measure.mjs` to the same path in the baseline
+checkout. Generate the fixture once with the candidate, then alternate the
+measurement command from each checkout against the same absolute `$db` path
+before the scratch directory is removed. Compare the resulting SHA-256 values.
+
+Warm leaves caches alone. Cold requests eviction before each integrity check.
+Pressure repeats the request every 200 ms on the private staged image only.
+Compare read calls, physical reads, and elapsed time for each check separately.
+Thread counts exclude the measurement probe but include reads by the code under
+test. Missing thread counters produce null I/O fields. The OS can ignore eviction
+requests, so check the measured disk bytes.
+
+SQLite [maps the start of each file](https://www.sqlite.org/mmap.html).
+When index lookups keep fetching pages beyond it, the second check can
+trade some of that mapping for more space in the page cache. Compare
+`readers` with the measured bytes from the first check. The cache can grow
+only on Linux with Node.js when both images exceed 256 MiB, the first check
+reads at least twice the source size from disk, and OpenClaw sees at least
+1 GiB available with no reported memory limit. A process limit can constrain
+the heap even when a container has free memory. Bun keeps the original settings
+because it can report the host's free memory inside a container.
+
+SQLite blocks the JavaScript thread during the check, so a separate process
+requests eviction until the check ends. Linux records a read of the thread
+counters after returning their values. The benchmark subtracts the initial
+probe's one read and its byte count from each sample.
 
 ### Session usage request work
 

@@ -27,6 +27,7 @@ import {
   renderAssistantRequestFailureCopy,
   ERROR_DETAILS_HINT,
   ERROR_PREFIX_RE,
+  formatDataPolicyErrorCopy,
 } from "./assistant-request-failure-copy.js";
 import { formatBillingErrorMessage, renderBillingErrorDetail } from "./billing-error-detail.js";
 import { classifyFailoverReasonCore } from "./classify-core.js";
@@ -322,6 +323,7 @@ export function renderSanitizedUserFacingText(
     renderCodexCredentialPlaceholderCopy,
     formatCommandErrorForUser,
     formatExecDeniedUserMessage,
+    formatDataPolicyErrorCopy,
     formatDiskSpaceErrorCopy,
   ]) {
     const copy = format(trimmed);

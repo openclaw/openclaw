@@ -96,6 +96,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "abortSignal"
   >;
   beforePrompt?: () => Promise<void>;
+  onForegroundRequest?: () => void;
   registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
   appendContext?: string;
@@ -253,12 +254,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
               assertRequestCurrent();
               if (fitted) {
                 requestContext = fitted;
+                declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
                 await input.onModelRequest?.(
                   model,
                   fitted,
                   options?.signal,
                   input.prepareRequestTokenPressure?.(fitted, model),
                 );
+                declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
                 assertRequestCurrent();
               }
             };
@@ -334,6 +337,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
             }
           }
           input.startProviderRequestPreparation?.();
+          if (foregroundRequest) {
+            input.onForegroundRequest?.();
+          }
           const stream = await baseStreamFn(model, requestContext, requestOptions);
           const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {
