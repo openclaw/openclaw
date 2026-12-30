@@ -82,7 +82,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       createContext().turn.storePath,
       "alerts",
     );
-    await updateTopicName(123, 777, { name: "New Thread" }, scope);
+    await updateTopicName(123, 777, { name: "New Thread", nameIsImplicit: true }, scope);
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
     const context = () => topicContext("Review an invoice", "New Thread", "alerts");
@@ -144,7 +144,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
         createContext().turn.storePath,
         "default",
       );
-      await updateTopicName(123, 777, { name: "New Thread" }, scope);
+      await updateTopicName(123, 777, { name: "New Thread", nameIsImplicit: true }, scope);
       const context = () => topicContext("Review an invoice", "New Thread");
       await dispatchWithContext({ context: context(), bot, streamMode: "off" });
       await vi.waitFor(() => expect(generateTopicLabel).toHaveBeenCalledTimes(1));
