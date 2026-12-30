@@ -211,6 +211,8 @@ it("recognizes only a dropped connection in a redacted provider message, without
   for (const unchanged of [
     { status: 401, message: `Incorrect API key provided. api_key: ${secret}` },
     { status: 429, message: reset },
+    { error: { type: "api_error", message: `401: ${reset}` } },
+    { error: { type: "api_error", message: `403 ${reset}` } },
     { error: { type: "rate_limit_error", message: reset } },
     { code: "rate_limit_exceeded", message: reset },
     new Error('{"name":"token","value":"connection reset"}'),
@@ -221,7 +223,7 @@ it("recognizes only a dropped connection in a redacted provider message, without
       "[2001:db8::10] Rate limit reached in organization org-example on tokens per min (TPM)",
     ),
     new Error("[2001:db8::10] Requests per day exceeded: connection reset by peer"),
-    new Error(`${reset}. Try again in 320 seconds`),
+    new Error("[2001:db8::10] connection reset by peer. Try again in 320 seconds"),
     new Error(`${reset} ${"diagnostic ".repeat(400)}Try again in 320 seconds`),
   ]) {
     expect(decide(unchanged)).toBeUndefined();

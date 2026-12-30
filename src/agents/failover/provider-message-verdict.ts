@@ -1,13 +1,19 @@
 import { readProviderMessageVerdict as readVerdict } from "../../../packages/ai/src/utils/provider-failure.js";
 import { formatTransportErrorCopy } from "../../shared/assistant-error-format.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
-import { classifyRateLimitWindow, shouldRetryFailoverSignal } from "./retry-evidence.js";
+import {
+  classifyRateLimitWindow,
+  extractFailoverHttpStatus,
+  shouldRetryFailoverSignal,
+} from "./retry-evidence.js";
 import type { FailoverSignal, ProviderMessageVerdict } from "./signal.js";
 
 export function decideDroppedConnection(
   signal: Pick<FailoverSignal, "status" | "code" | "errorType"> & { message: string },
 ): ProviderMessageVerdict | undefined {
-  const { status, code, errorType } = signal;
+  const { code, errorType } = signal;
+  const status =
+    signal.status ?? extractFailoverHttpStatus(signal.message, { includeLabeledStatus: true });
   if (status !== undefined || classifyFailoverSignalCore({ code, errorType })) {
     return undefined;
   }
