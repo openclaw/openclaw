@@ -8,12 +8,22 @@ import {
 } from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import { setInternalToolRepeatPolicy } from "../../../packages/agent-core/src/internal-hooks.js";
 
-export function captureBlockedReply(text: string, enforceFinalTag: boolean, answer: string) {
+export function captureBlockedReply(
+  text: string,
+  enforceFinalTag: boolean,
+  answer: string,
+  followUp?: string,
+) {
   const reads: string[] = [];
   const { agent, requests } = captureAgent([makeTool("read", reads)], {}, [
     Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
     [makeCall("read", "blocked"), { type: "text", text }],
-    [{ type: "text", text: enforceFinalTag ? "<final>" + answer + "</final>" : answer }],
+    [
+      {
+        type: "text",
+        text: followUp ?? (enforceFinalTag ? "<final>" + answer + "</final>" : answer),
+      },
+    ],
   ]);
   setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1, enforceFinalTag });
   return { agent, requests, reads };

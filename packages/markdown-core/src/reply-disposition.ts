@@ -8,15 +8,14 @@ export function resolveReplyDisposition(
   source: string,
   enforceFinalTag: boolean,
 ): "empty" | "silent" | "visible" {
-  const text = source.includes("<")
-    ? stripReasoningTagsFromMarkdown(source, { mode: "strict", scope: "all" })
-    : source;
+  const options = { stripFunctionCallsXmlPayloads: true };
+  const withoutTools = source.includes("<") ? stripToolCallXmlTags(source, options) : source;
+  const text = withoutTools.includes("<")
+    ? stripReasoningTagsFromMarkdown(withoutTools, { mode: "strict", scope: "all" })
+    : withoutTools;
   const hasMarkup = text.includes("<");
-  const visible = hasMarkup
-    ? stripToolCallXmlTags(visibleFinalText(text, enforceFinalTag), {
-        stripFunctionCallsXmlPayloads: true,
-      })
-    : text;
+  const selected = hasMarkup ? visibleFinalText(text, enforceFinalTag) : text;
+  const visible = selected === withoutTools ? selected : stripToolCallXmlTags(selected, options);
   const start = visible.includes("[[") ? leadingDeliveryDirectiveEnd(visible, undefined, true) : 0;
   const body = visible.slice(start).trim();
   if (isSilentReplyText(body)) {

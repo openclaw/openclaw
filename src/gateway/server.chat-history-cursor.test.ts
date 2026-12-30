@@ -421,17 +421,28 @@ describe("chat.history cursor catch-up", () => {
   test.each([
     { text: "<tool_call>", enforce: false, replies: ["Counter B."] },
     {
+      text: '<tool_call>{"example":"<final>Done</final>"}</tool_call>',
+      enforce: true,
+      replies: ["Counter B."],
+    },
+    {
+      text: "",
+      followUp: "Checking again. <final>[[reply_to_current]] NO_REPLY</final>",
+      enforce: true,
+      replies: [],
+    },
+    {
       text: "Checking again. <final>[[reply_to_current]] NO_REPLY</final>",
       enforce: true,
       replies: [],
     },
   ])(
     "reopens a blocked call without publishing control text: $text",
-    async ({ text, enforce, replies }) => {
+    async ({ text, enforce, replies, followUp }) => {
       const { context, storePath } = await createCursorSession([]);
       const scope = currentScope(storePath);
       const manager = await SessionManager.openAsync(scope);
-      const { agent, reads } = captureBlockedReply(text, enforce, "Counter B.");
+      const { agent, reads } = captureBlockedReply(text, enforce, "Counter B.", followUp);
       agent.subscribe(async (event) => {
         if (event.type !== "message_end") {
           return;

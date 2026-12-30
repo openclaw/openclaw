@@ -838,13 +838,17 @@ export async function streamAgentResponse(
             );
           const successful =
             finalMessage.stopReason === "stop" || finalMessage.stopReason === "toolUse";
+          const answer =
+            recoveryEnabled && successful
+              ? resolvePostToolAnswer(finalMessage, config.enforceFinalTag)
+              : undefined;
           const split =
             recoveryEnabled &&
             (successful || finalMessage.stopReason === "length") &&
             (committedContentCount > 0 ||
               (pendingTools &&
                 (finalMessage.stopReason !== "toolUse" ||
-                  hasFinalAnswerAfterToolCalls(finalMessage, config.enforceFinalTag) ||
+                  answer !== undefined ||
                   signal?.aborted)));
           if (split) {
             const boundary =
@@ -863,11 +867,12 @@ export async function streamAgentResponse(
               stopReason: finalMessage.stopReason === "length" ? "length" : "stop",
               openclawSplitAnswer: true,
             };
+          }
+          if (answer === "silent" && finalMessage.display === undefined) {
+            finalMessage = { ...finalMessage, display: false };
+          }
+          if (split) {
             commitAnswer = commitFragment;
-            const answer = resolvePostToolAnswer(finalMessage, config.enforceFinalTag);
-            if (answer === "silent" && finalMessage.display === undefined) {
-              finalMessage = { ...finalMessage, display: false };
-            }
             if (partialIndex === undefined && !signal?.aborted && answer && answer !== "silent") {
               if (repeatDecision && shouldHoldForSettlement(result.content)) {
                 await repeatDecision;
@@ -891,9 +896,7 @@ export async function streamAgentResponse(
             }
             finalMessage = await commitFragment(
               finalMessage,
-              progress && !hasFinalAnswerAfterToolCalls(finalMessage, config.enforceFinalTag)
-                ? "progress"
-                : undefined,
+              progress && !answer ? "progress" : undefined,
             );
             if (executedIds.size > 0) {
               enqueueTools(finalMessage);

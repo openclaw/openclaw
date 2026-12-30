@@ -1337,11 +1337,22 @@ it.each([
     recover: false,
     delivered: ["`[[reply_to_current]]`"],
   },
+  {
+    text: '<tool_call>{"example":"<final>Done</final>"}</tool_call>',
+    recover: true,
+    delivered: [answer],
+  },
+  {
+    text: "",
+    followUp: "Checking again. <final>[[reply_to_current]] NO_REPLY</final>",
+    recover: true,
+    delivered: [],
+  },
   { text: "<tool_call>", enforce: false, recover: true, delivered: [answer] },
   { text: "`<tool_call>`", enforce: false, recover: false, delivered: ["`<tool_call>`"] },
 ])(
   "settles a reply after the blocked call: $text",
-  async ({ text: source, enforce = true, recover, delivered }) => {
+  async ({ text: source, enforce = true, recover, delivered, followUp }) => {
     const sent: string[] = [];
     const streamed: string[] = [];
     const { emit, subscription } = createSubscribedSessionHarness({
@@ -1360,7 +1371,7 @@ it.each([
       },
     });
     onTestFinished(() => subscription.unsubscribe());
-    const { agent, requests, reads } = captureBlockedReply(source, enforce, answer);
+    const { agent, requests, reads } = captureBlockedReply(source, enforce, answer, followUp);
     agent.subscribe(async (event) => {
       emit(event);
       await subscription.waitForPendingEvents();
