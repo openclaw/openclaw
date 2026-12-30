@@ -91,8 +91,8 @@ it.each<[string, Story]>([
     ),
   ],
   [
-    "takes ~an hour, ~five runs, ~user/dir or foo~zod",
-    plain("takes ~an hour, ~five runs, ~user/dir or foo~zod"),
+    "takes ~an hour, ~almost all, ~ten/config, ~zod_backup, foo~zod, 𝕩~zod or e\u0301~zod",
+    plain("takes ~an hour, ~almost all, ~ten/config, ~zod_backup, foo~zod, 𝕩~zod or e\u0301~zod"),
   ],
   ["- see **![chart](https://example.com/chart.png)**", [...inline("- see "), chart]],
   [
