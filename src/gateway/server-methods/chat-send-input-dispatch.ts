@@ -3,6 +3,7 @@ import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agent
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
+import { captureInboundRequesterOrigin } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
 import { prepareCommandTranscriptInput } from "../../config/sessions/command-transcript.js";
 import { deriveSessionGoalStartId } from "../../config/sessions/goals-operation-policy.js";
 import {
@@ -24,6 +25,7 @@ import {
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
+import { captureSourcePolicy } from "../../sessions/source-policy.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
@@ -477,6 +479,15 @@ export async function handleChatSendWithStorage(
                   authority: admission.operatorAuthority,
                   inputProvenance: systemInputProvenance,
                   originatingChannel: ctx.OriginatingChannel,
+                  sourcePolicy: captureSourcePolicy(
+                    {
+                      settings: {
+                        permissionMode: recoveryEntry?.permissionMode,
+                        toolOverrides: recoveryEntry?.toolOverrides,
+                      },
+                    },
+                    captureInboundRequesterOrigin(ctx, sessionKey),
+                  ),
                   memoryImport: request.toolBindings?.knowledge_scribe,
                 })),
               lastRunId: undefined,
