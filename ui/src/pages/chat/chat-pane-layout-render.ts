@@ -42,6 +42,7 @@ import {
   finishSidebarCloseAll,
   promoteSidebarPanel,
   setSidebarDock,
+  stackSidebarLayout,
   activatePanel,
   sidebarActivePanel,
   sidebarMainPanel,
@@ -566,7 +567,14 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       reorderPanel: (panelId, targetPanelId, placement) =>
         state.updateSidebarLayout(reorderPanel(savedLayout, panelId, targetPanelId, placement)),
       resizePanel: (columnId, size, options) =>
-        this.commitSidebarPanelResize(savedLayout, columnId, size, options),
+        this.commitSidebarPanelResize(
+          this.sessionPresentation === "desktop" && !this.compact && !this.subagentReader
+            ? stackSidebarLayout(savedLayout, this.paneWidth)
+            : savedLayout,
+          columnId,
+          size,
+          options,
+        ),
       setOpen: (open) => this.setChatSidePanelOpen(open, savedLayout),
     };
     const updateMobileCatalogLayout = (next: SidebarLayout) => {
@@ -654,6 +662,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       });
     }
     const paneWidth = () => this.paneWidth;
+    const preferredWidth = state.sidebarLayout.columns[0]?.width ?? sidebarLayout.columns[0]?.width;
     const region = renderSidebarRegion({
       onPanelReady: () => this.flushPendingPanelToggles(),
       mobileScrollFades: this.mobileScrollFades,
@@ -691,9 +700,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       },
       fetchFavicon: resolveChatLinkFaviconFetcher(state),
       callbacks,
-      layout: sidebarLayout,
-      preferredWidth:
-        state.sidebarLayout.columns[0]?.width ?? sidebarLayout.columns[0]?.width,
+      layout:
+        this.sessionPresentation === "desktop" && !this.compact && !this.subagentReader
+          ? stackSidebarLayout(sidebarLayout, this.paneWidth, preferredWidth)
+          : sidebarLayout,
+      preferredWidth,
       sideFocusLocked: !mobileHost && sidebarLayout !== savedLayout,
       sideFocusOrigin: this.companionIntents.sideFocusOrigin,
       panelDefinitions,

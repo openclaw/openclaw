@@ -19,9 +19,10 @@ import {
 import type { RegionElement, RegionProps } from "./chat-sidebar-region-types.ts";
 
 export function sidebarConversationProjection(
-  layout: RegionProps["layout"],
+  presented: RegionProps["layout"],
   presentation: RegionProps["presentation"],
 ): ((paneWidth: number) => number | null) | null {
+  const layout = presented.stackedFrom ? { ...presented, dock: presented.stackedFrom } : presented;
   const conversationInMain = (sidebarMainPanel(layout)?.slot ?? "conversation") === "conversation";
   if (
     presentation === "mobile" ||

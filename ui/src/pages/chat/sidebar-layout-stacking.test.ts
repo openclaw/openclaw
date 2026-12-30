@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { stackSidebarLayout } from "./sidebar-layout-geometry.ts";
+import type { SidebarLayout } from "./sidebar-layout-types.ts";
+
+function layout(
+  main: "conversation" | "workspace",
+  width: number,
+  extra: Partial<SidebarLayout> = {},
+): SidebarLayout {
+  const side = main === "conversation" ? "workspace" : "conversation";
+  return {
+    columns: [
+      {
+        id: "side-panel-column",
+        side: "right",
+        panels: [
+          { id: main, slot: main },
+          { id: side, slot: side },
+        ],
+        activePanelId: side,
+        width,
+        height: 360,
+      },
+    ],
+    mainPanelId: main,
+    open: true,
+    ...extra,
+  };
+}
+
+describe("narrow pane stacking", () => {
+  it.each([
+    ["right panel below both minimums", layout("conversation", 430), 583, "bottom"],
+    ["right panel with room for both", layout("conversation", 430), 584, undefined],
+    ["left panel", layout("conversation", 430, { dock: "left" }), 531, "bottom"],
+    ["saved bottom dock", layout("conversation", 430, { dock: "bottom" }), 531, "bottom"],
+    ["expanded panel", layout("conversation", 430, { expanded: true }), 531, undefined],
+    ["unmeasured pane", layout("conversation", 430), Number.POSITIVE_INFINITY, undefined],
+    ["swapped chat that keeps 312 px", layout("workspace", 430), 324, undefined],
+    ["swapped chat clipped below 312 px", layout("workspace", 430), 323, "bottom"],
+    ["swapped chat fitted below 312 px", layout("workspace", 430), 600, "bottom"],
+    ["swapped chat at its saved 270 px", layout("workspace", 270), 320, undefined],
+  ] as const)("presents a %s", (_name, saved, paneWidth, dock) => {
+    expect(stackSidebarLayout(saved, paneWidth).dock).toBe(dock);
+  });
+
+  it("remembers the saved dock without changing the saved width or layout", () => {
+    const saved = layout("conversation", 430, { dock: "left" });
+    const stacked = stackSidebarLayout(saved, 400);
+    expect(stacked.stackedFrom).toBe("left");
+    expect(stacked.columns[0]!.width).toBe(430);
+    expect(saved.dock).toBe("left");
+  });
+});

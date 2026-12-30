@@ -79,7 +79,7 @@ export function DesktopFrameControls(
         },
         type: "radio",
         get checked() {
-          return sidebarDock(props.layout) === position.dock;
+          return (props.layout.stackedFrom ?? sidebarDock(props.layout)) === position.dock;
         },
         render: (attributes) => (
           <button

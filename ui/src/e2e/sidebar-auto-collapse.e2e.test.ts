@@ -689,7 +689,7 @@ suite.define(() => {
     ["split swapped 430 px chat", 1120, 400, 2, conversationSide(430), "collapsed", 430],
     ["split swapped 430 px chat", 1280, 400, 2, conversationSide(430), "open", 411],
     ["split swapped 430 px chat", 1920, 400, 2, conversationSide(430), "open", 407],
-    ["split panel beside chat", 1120, 400, 2, conversationMain(430), "collapsed", 89],
+    ["split panel beside chat", 1120, 400, 2, conversationMain(430), "collapsed", 531],
     ["split panel beside chat", 1920, 258, 2, conversationMain(430), "collapsed", 489],
   ] as const)(
     "shows the %s conversation at %i px",

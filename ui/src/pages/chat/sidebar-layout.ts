@@ -30,6 +30,7 @@ export {
   isSidebarSlotVisible,
   fitSidebarLayout,
   initializeBrowserSidebarWidth,
+  stackSidebarLayout,
   SIDEBAR_MIN_WIDTH_PX,
   SIDEBAR_MIN_HEIGHT_PX,
   SIDEBAR_NARROW_BREAKPOINT_PX,

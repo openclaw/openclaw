@@ -78,6 +78,34 @@ export function fitSidebarLayout(
     : { ...layout, columns: [{ ...column, width }] };
 }
 
+export function stackSidebarLayout(
+  layout: SidebarLayout,
+  paneWidth: number,
+  preferredWidth?: number,
+): SidebarLayout {
+  const column = layout.columns[0];
+  const dock = sidebarDock(layout);
+  const conversationInMain = (sidebarMainPanel(layout)?.slot ?? "conversation") === "conversation";
+  if (
+    !column ||
+    layout.expanded ||
+    dock === "bottom" ||
+    !Number.isFinite(paneWidth) ||
+    paneWidth <= 0 ||
+    (!conversationInMain && sidebarActivePanel(layout)?.slot !== "conversation")
+  ) {
+    return layout;
+  }
+  const savedWidth = preferredWidth ?? column.width;
+  const width = (fitSidebarLayout(layout, paneWidth) ?? layout).columns[0]!.width;
+  const besideWidth = paneWidth - SIDEBAR_DIVIDER_WIDTH_PX;
+  const squeezed = conversationInMain
+    ? besideWidth - width < SIDEBAR_MAIN_MIN_WIDTH_PX
+    : savedWidth >= SIDEBAR_MAIN_MIN_WIDTH_PX &&
+      Math.min(width, besideWidth) < SIDEBAR_MAIN_MIN_WIDTH_PX;
+  return squeezed ? { ...layout, dock: "bottom", stackedFrom: dock } : layout;
+}
+
 export function initializeBrowserSidebarWidth(
   layout: SidebarLayout,
   availableWidth: number,
