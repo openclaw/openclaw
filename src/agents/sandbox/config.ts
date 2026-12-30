@@ -12,7 +12,6 @@ import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SandboxSshSettings } from "../../config/types.sandbox.js";
 import { normalizeSecretInputString } from "../../config/types.secrets.js";
-import { createAbortError } from "../../infra/abort-signal.js";
 import {
   listAgentIds,
   readAgentConfigEntry,
@@ -292,6 +291,21 @@ function sandboxWorkspacePrefixes(defaults: AgentSandboxConfig | undefined) {
   };
 }
 
+function wasPublishedSandboxConfig(config: OpenClawConfig) {
+  let origin = config;
+  for (
+    let capture = getRuntimeConfigCapture(origin);
+    capture;
+    capture = getRuntimeConfigCapture(origin)
+  ) {
+    if (capture.runtimeOwned) {
+      return true;
+    }
+    origin = capture.origin;
+  }
+  return getPublishedRuntimeConfigSource(origin) !== undefined;
+}
+
 export function resolveSandboxWorkspaceAdmissionConfig(
   cfg?: OpenClawConfig,
   requested?: string,
@@ -299,18 +313,13 @@ export function resolveSandboxWorkspaceAdmissionConfig(
   const defaults = cfg?.agents?.defaults?.sandbox;
   const prefixes = sandboxWorkspacePrefixes(defaults);
   const current = runtimeConfigPublication.current?.config;
-  if (
-    cfg &&
-    current &&
-    cfg !== current &&
-    (getPublishedRuntimeConfigSource(cfg) || getRuntimeConfigCapture(cfg)?.runtimeOwned)
-  ) {
+  if (cfg && current && cfg !== current && wasPublishedSandboxConfig(cfg)) {
     const active = sandboxWorkspacePrefixes(current.agents?.defaults?.sandbox);
     if (
       prefixes.containerPrefix !== active.containerPrefix ||
       prefixes.browserPrefix !== active.browserPrefix
     ) {
-      throw createAbortError("Sandbox workspace configuration changed");
+      throw new DOMException("This operation was aborted", "AbortError");
     }
   }
   const engines = new Set<"docker" | "podman">();

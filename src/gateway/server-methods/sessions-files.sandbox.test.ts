@@ -7,6 +7,7 @@ import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-ga
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
 import { execEmptySandboxContainerInventory } from "../../agents/sandbox/container-engine.inventory.test-support.js";
 import * as engine from "../../agents/sandbox/container-engine.js";
+import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox/context.js";
 import * as sourceNamespace from "../../agents/sandbox/docker-mount-source.js";
 import { hashTextSha256 } from "../../agents/sandbox/hash.js";
 import { mockStoppedWorkspaceContainer } from "../../agents/sandbox/mount-plan.test-helpers.js";
@@ -18,7 +19,9 @@ import { resolveSubagentSessionAttachmentRootDir } from "../../agents/subagents/
 import { requireGit } from "../../agents/worktrees/git.js";
 import { ManagedWorktreeService } from "../../agents/worktrees/service.js";
 import { initializeManagedWorktreeTestRepository } from "../../agents/worktrees/service.test-support.js";
+import { captureRuntimeConfigWithSource } from "../../config/runtime-config-capture-state.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import {
   addSessionMember,
@@ -528,7 +531,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
               return execEmptySandboxContainerInventory(selected, args);
             });
             const late = request("list", { sessionKey: adminKey }, admin);
-            const requests = [late];
+            const requests: Promise<unknown>[] = [late];
             try {
               await lateSelection.waitForEntry(late, "the delayed Files request did not start");
               const first = request("list", { sessionKey: adminKey }, admin);
@@ -559,6 +562,25 @@ it("keeps real guest file requests in their session's private sandbox", async ()
                 currentCanceled.promise.then(() => "current inventory canceled"),
               ]);
               expect(delayedResult).toBe("rejected");
+              const captured = captureRuntimeConfig(originalConfig);
+              const staleRun = ensureSandboxWorkspaceForSession({
+                config: captureRuntimeConfigWithSource(captured, captured),
+                agentId: "main",
+                sessionKey: adminKey,
+                workspaceDir: state.workspaceDir,
+              });
+              requests.push(staleRun);
+              const staleResult = await Promise.race([
+                staleRun.then(
+                  () => "fulfilled",
+                  (failure: unknown) => failure,
+                ),
+                currentCanceled.promise.then(() => "current inventory canceled"),
+              ]);
+              expect(staleResult).toMatchObject({
+                name: "AbortError",
+                message: "This operation was aborted",
+              });
               currentInventory.release();
               const [superseded, current] = await settled;
               expect(superseded.status).toBe("rejected");
