@@ -392,7 +392,9 @@ async function evaluateSystemRunPolicyPhase(
       operand.path !== receiver.snapshot.path ||
       operand.sha256 !== receiver.snapshot.sha256)
   ) {
-    return parsed.deny("SYSTEM_RUN_DENIED: approved shell changed before execution");
+    return parsed.deny(
+      "SYSTEM_RUN_DENIED: approval does not match the current shell. Request a new approval.",
+    );
   }
   const allowlistEvaluation = await evaluateSystemRunAllowlist({
     shellCommand: parsed.shellPayload,

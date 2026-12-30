@@ -1275,7 +1275,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         preparedPlan: unbound.plan,
         approvalDecision: "allow-once",
       });
-      expectError(delayed.sendInvokeResult, "changed before execution");
+      const shellMismatch =
+        "SYSTEM_RUN_DENIED: approval does not match the current shell. Request a new approval.";
+      expectError(delayed.sendInvokeResult, shellMismatch);
       expect(delayed.runCommand).not.toHaveBeenCalled();
 
       const prepared = await buildSystemRunApprovalPlan({ command, cwd });
@@ -1285,7 +1287,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         preparedPlan: prepared.plan,
         approvalDecision: "allow-once",
       });
-      expectError(changed.sendInvokeResult, "changed before execution");
+      expectError(changed.sendInvokeResult, shellMismatch);
       expect(changed.runCommand).not.toHaveBeenCalled();
     },
   );
