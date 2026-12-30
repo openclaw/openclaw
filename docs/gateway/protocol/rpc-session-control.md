@@ -359,8 +359,8 @@ scheme, protocol-relative URLs, and fragments are unsupported.
 - `sessions.catalog.list` lists session catalogs outside OpenClaw. `metadataOnly: true` leaves out the hosts.
 - `sessions.catalog.import` (`operator.write`) copies a transcript into a session: `{ catalogId, hostId, threadId, agentId?, sourceHomeId?, displayName? }`. It returns `{ sessionKey, importedItems, totalItems, complete, created }`.
 
-An import holds the most recent 50,000 items or 64 MiB. `complete: false` means older history was
-left out. Import again to add new items. See
+An import holds the most recent 50,000 items or 64 MiB; `complete: false` means older history was
+left out. Import again for new items. See
 [Import transcripts](/nodes/session-catalogs#import-transcripts).
 
 ### GitHub publication methods
@@ -368,7 +368,7 @@ left out. Import again to add new items. See
 Call `sessions.github.options`, `sessions.github.publish`, `sessions.github.status`, and
 `sessions.github.confirm` with `sessionKey` and the session's `agentId`.
 
-- `stale: true` in `sessions.github.options` means the account details are from a cache.
+- `stale: true` in `sessions.github.options` means cached account details.
 - If publish or confirm cannot start, `error.details.leaseAcquisition` says why:
 
 | Value               | Code                         | Action                                                                                             |
@@ -379,15 +379,15 @@ Call `sessions.github.options`, `sessions.github.publish`, `sessions.github.stat
 
 If the workspace is busy with a turn, the call also returns retryable `UNAVAILABLE`.
 
-If a publication fails after several automatic attempts, the conversation shows a message. The
-publication may still have succeeded: check the branch and pull request before you try again. See
+If a publication fails after several automatic attempts, the conversation says so. It may still
+have succeeded: check the branch and pull request before retrying. See
 [GitHub identity](/gateway/config-tools/github-identity).
 
 ### Activity recaps
 
 `sessions.activitySummary.ensure` (`{ sessions: [{ key, agentId? }] }`, 1–20 entries,
 `operator.write`) asks for a short recap of each session. Call it only when
-`activitySummary.canEnsure` is true. It returns at once; `activitySummary.state` is `current`,
+`activitySummary.canEnsure`. It returns at once; `activitySummary.state` is `current`,
 `stale`, `updating`, or `unavailable`, with optional `text` and `updatedAt`. `sessions.changed` tells you when a recap is ready.
 
 ## Chat history
@@ -406,9 +406,10 @@ thinking steps can exceed `limit`. Send one as `cursor` instead of `offset` or `
 | `deltaCursor`                | Catch up from the last page. Returns `{ kind: "delta", messages, deltaCursor, sessionInfo, inFlightRun? }`; apply each message like a live `session.message`. `{ kind: "reset" }` means fetch a normal page: the cursor is stale, or over 200 events behind. |
 | `olderCursor`, `newerCursor` | Page in one direction with the same `sessionKey` and `agentId`. Continue through empty pages while the cursor is present. `windowReset: true` means reopen the history.                                                                                      |
 
-- A latest page (no `cursor`, `offset` or `messageId`) without `deltaCursor`, as in Claude Code
-  chats, returns per-message check values in `stateRevision.messages` when you send `knownState`.
-  Send them back as `knownState.messages`; a number is the row at that index in your list.
+- With `knownState`, a latest page (no `cursor`, `messageId` or nonzero `offset`) of at most 1,000
+  rows without `deltaCursor`, as in Claude Code chats, adds per-message check values in
+  `stateRevision.messages`. Send them back as `knownState.messages`; a number is the row at that
+  index in your list. Pages without the list arrive in full.
 - An oversized message arrives as a `truncated: true` reference with its `__openclaw.id`. Read it
   with `chat.message.get` (`sessionKey`, `agentId?`, `messageId`, the page's `sessionId`).
   `maxChars` allows 8,000,000 characters per text field within the WebSocket payload limit.
