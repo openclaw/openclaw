@@ -447,20 +447,67 @@ describe("setOcPath", () => {
     "keeps %s that starts on the opening bracket line with the first item",
     (_kind, comment, moved) => {
       const raw = ["{", `  "items": [ ${comment[0]}`, ...comment.slice(1), "    1", "  ]", "}", ""];
-      const result = edit(parseJsonc(raw.join("\n")), "oc://c.jsonc/items/+0", "3");
-      expect(result.raw).toBe(
-        [
-          "{",
-          '  "items": [',
-          "    3,",
-          `    ${moved[0]}`,
-          ...moved.slice(1),
-          "    1",
-          "  ]",
-          "}",
-          "",
-        ].join("\n"),
-      );
+      const expected = [
+        "{",
+        '  "items": [',
+        "    3,",
+        `    ${moved[0]}`,
+        ...moved.slice(1),
+        "    1",
+        "  ]",
+        "}",
+        "",
+      ];
+      for (const eol of ["\n", "\r\n"]) {
+        const result = edit(parseJsonc(raw.join(eol)), "oc://c.jsonc/items/+0", "3");
+        expect(result.raw).toBe(expected.join(eol));
+      }
+    },
+  );
+
+  it.each([
+    [
+      "a line comment",
+      [
+        '  "items": [ // Array entries are ordered by priority',
+        "",
+        "    // Default entry",
+        "    1",
+      ],
+      [
+        '  "items": [ // Array entries are ordered by priority',
+        "",
+        "    3,",
+        "    // Default entry",
+        "    1",
+      ],
+    ],
+    [
+      "a block comment",
+      ['  "items": [ /* ordered by priority */', "", "    1"],
+      ['  "items": [ /* ordered by priority */', "", "    3,", "    1"],
+    ],
+    [
+      "two comment groups",
+      ['  "items": [ // header', "    // more header", "", "    // Default entry", "    1"],
+      [
+        '  "items": [ // header',
+        "    // more header",
+        "",
+        "    3,",
+        "    // Default entry",
+        "    1",
+      ],
+    ],
+  ] as const)(
+    "keeps %s on the opening bracket line when a blank line separates it from the first item",
+    (_kind, body, expected) => {
+      const wrap = (lines: readonly string[], eol: string) =>
+        ["{", ...lines, "  ]", "}", ""].join(eol);
+      for (const eol of ["\n", "\r\n"]) {
+        const result = edit(parseJsonc(wrap(body, eol)), "oc://c.jsonc/items/+0", "3");
+        expect(result.raw).toBe(wrap(expected, eol));
+      }
     },
   );
 

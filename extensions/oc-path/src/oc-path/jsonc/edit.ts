@@ -154,10 +154,25 @@ function commentAfterOpener(raw: string, from: number, lineStart: number): numbe
     index += 1;
   }
   const comments = new Map(commentRanges(raw, from, lineStart));
-  if (!comments.has(index)) {
+  const start = index;
+  let end = comments.get(index);
+  if (end === undefined) {
     return undefined;
   }
-  return index;
+  for (;;) {
+    let next = end;
+    while (next < lineStart && /[ \t\r\n]/.test(raw[next] ?? "")) {
+      next += 1;
+    }
+    if (/(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r(?!\n)|\n)/.test(raw.slice(end, next))) {
+      return undefined;
+    }
+    const nextEnd = comments.get(next);
+    if (nextEnd === undefined) {
+      return start;
+    }
+    end = nextEnd;
+  }
 }
 
 function findSeparator(
