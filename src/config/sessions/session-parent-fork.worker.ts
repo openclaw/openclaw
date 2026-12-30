@@ -66,11 +66,11 @@ import type {
   SessionForkOperations,
 } from "./session-parent-fork.types.js";
 import {
-  commitSharedSessionFork,
   decideSharedForkLimit,
   isSharedForkSourceCurrent,
   prepareSharedSessionFork,
-} from "./session-shared-fork.js";
+} from "./session-shared-fork-plan.js";
+import { commitSharedSessionFork } from "./session-shared-fork.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import { storesWholeTranscript } from "./transcript-v2-read.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
@@ -446,7 +446,7 @@ function forkSqliteParentTranscriptInTransaction(
       : params.shared;
   if (shared) {
     const decision = params.enforceTokenLimit
-      ? decideSharedForkLimit(database, request, params)
+      ? decideSharedForkLimit(database, request, params).decision
       : undefined;
     if (decision) {
       return { status: "too-large", decision };

@@ -146,7 +146,6 @@ const domains = {
     "session.parentFork.commit": true,
     "session.parentFork.prepare": true,
     "session.parentFork.source": true,
-    "session.parentFork.shared": true,
   } satisfies DomainCommands<
     ReturnType<
       typeof import("../src/config/sessions/session-fork-domain.worker.js").bindSqliteWorkerBackend

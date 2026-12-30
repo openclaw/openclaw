@@ -478,19 +478,28 @@ const reviewedOperations = new Map([
     ],
   ],
   [
-    "src/config/sessions/session-shared-fork.ts",
+    "src/config/sessions/session-shared-fork-plan.ts",
     [
       {
         tier: "T3",
         operations: [
-          "readSharedForkPreview",
-          "currentSource",
+          "isCurrentForkSource",
           "readActiveForkTail",
           "readForkMarkers",
-          "readTrailingForkRows",
+          "readForkRowsFrom",
           "readForkEventType",
-          "commitSharedSessionFork",
         ],
+        evidence:
+          "prepareSharedSessionFork and commitSharedSessionFork call mayShareTranscript before any query, and forkSharedSessionAtMessage does so through isTranscriptV2. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-shared-fork.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["readSharedForkPreview", "commitSharedSessionFork"],
         evidence:
           "prepareSharedSessionFork and commitSharedSessionFork call mayShareTranscript before any query, and forkSharedSessionAtMessage does so through isTranscriptV2. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
       },
@@ -503,7 +512,7 @@ const reviewedOperations = new Map([
         tier: "T3",
         operations: ["readActiveForkPosition", "readSharedForkPath"],
         evidence:
-          "Called only by session-shared-fork.ts and session-message-cut-shared.ts after their V2 check. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+          "Called only by session-shared-fork-plan.ts, session-shared-fork.ts and session-message-cut-shared.ts after their V2 check. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
       },
     ],
   ],
@@ -518,7 +527,7 @@ const reviewedOperations = new Map([
           "copySessionForkProjection",
         ],
         evidence:
-          "Called only by session-shared-fork.ts and session-message-cut-shared.ts after their V2 check. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+          "Called only by session-shared-fork-plan.ts, session-shared-fork.ts and session-message-cut-shared.ts after their V2 check. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
       },
     ],
   ],

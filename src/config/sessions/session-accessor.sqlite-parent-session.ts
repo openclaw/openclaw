@@ -38,7 +38,7 @@ import {
   prepareSharedParentForkInWorker,
 } from "./session-parent-fork.js";
 import type { ParentForkEntryPatch, ParentForkEntryParams } from "./session-parent-fork.types.js";
-import type { SessionSharedForkIntent } from "./session-shared-fork.js";
+import type { SessionSharedForkIntent } from "./session-shared-fork-plan.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import { withSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";

@@ -19,7 +19,8 @@ import { mutateSqliteSessionAtMessageInTransaction } from "./session-accessor.sq
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "./session-accessor.sqlite-transcript-rewrite.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
-import { commitSharedSessionFork, prepareSharedSessionFork } from "./session-shared-fork.js";
+import { prepareSharedSessionFork } from "./session-shared-fork-plan.js";
+import { commitSharedSessionFork } from "./session-shared-fork.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import { withNewTranscriptStorage } from "./transcript-storage-policy.js";
 import {

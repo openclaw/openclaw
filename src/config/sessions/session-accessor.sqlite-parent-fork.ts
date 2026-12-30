@@ -146,9 +146,17 @@ export function estimateParentForkPromptTokens(
   readEvent: (event: TranscriptEvent) => TranscriptEvent = (event) => event,
   measureSelectedHistory = false,
 ): number | undefined {
-  if (!source) {
-    return undefined;
-  }
+  return source
+    ? measureParentForkPrompt(source, readEvent, measureSelectedHistory).tokens
+    : undefined;
+}
+
+/** `bound` also covers the size by bytes, which decides once a later reply hides recorded usage. */
+export function measureParentForkPrompt(
+  source: Pick<ParentForkSourceTranscript, "branchEntries" | "storedFields">,
+  readEvent: (event: TranscriptEvent) => TranscriptEvent = (event) => event,
+  measureSelectedHistory = false,
+): { tokens: number | undefined; bound: number } {
   let byteEstimate = 0;
   let latestUsageEstimate: number | undefined;
   let trailingBytes = 0;
@@ -197,10 +205,15 @@ export function estimateParentForkPromptTokens(
       trailingBytes = 0;
     }
   }
-  if (latestUsageEstimate !== undefined) {
-    return normalizePositiveTokenCount(latestUsageEstimate + Math.ceil(trailingBytes / 4));
-  }
-  return normalizePositiveTokenCount(Math.ceil(byteEstimate / 4));
+  const byBytes = Math.ceil(byteEstimate / 4);
+  const byUsage =
+    latestUsageEstimate === undefined
+      ? undefined
+      : latestUsageEstimate + Math.ceil(trailingBytes / 4);
+  return {
+    tokens: normalizePositiveTokenCount(byUsage ?? byBytes),
+    bound: Math.max(byUsage ?? 0, byBytes),
+  };
 }
 
 function* selectParentForkTokenEstimateEvents(

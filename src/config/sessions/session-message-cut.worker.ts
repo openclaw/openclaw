@@ -10,7 +10,6 @@ import {
   inPlaceSessionMessageCutPreflightNeedsWrite,
   refuseInPlaceSessionMessageCutInDatabase,
 } from "./session-message-cut-in-place.kernel.js";
-import type { SharedMessageCutPath } from "./session-message-cut-shared.js";
 import type {
   SessionMessageCutCandidate,
   SessionMessageCutCommit,
@@ -19,6 +18,7 @@ import type {
 } from "./session-message-cut.types.js";
 import { runSessionNativeBindingTransaction } from "./session-native-binding.worker.js";
 import type { SessionForkMessageCutCommit } from "./session-parent-fork.types.js";
+import type { SharedMessageCutPath } from "./session-shared-fork-plan.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 
 export function preflightSessionMessageCut(

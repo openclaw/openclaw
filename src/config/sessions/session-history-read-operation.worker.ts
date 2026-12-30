@@ -128,10 +128,8 @@ async function prepareHistoryRead(
     }
     case "session-fork-plan": {
       const { plan } = request;
-      const [{ readSharedParentFork }, { readSharedMessageCutPath }] = await Promise.all([
-        import("./session-shared-fork.js"),
-        import("./session-message-cut-shared.js"),
-      ]);
+      const { readSharedMessageCutPath, readSharedParentFork } =
+        await import("./session-shared-fork-plan.js");
       const read = await prepareDatabaseRead(
         { ...request.database, env: request.env },
         (database): SessionForkPlan =>

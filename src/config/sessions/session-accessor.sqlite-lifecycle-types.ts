@@ -141,7 +141,7 @@ export type SessionLifecycleCreation = {
     sessionKey: string;
     sessionId: string;
     events: readonly TranscriptEvent[];
-    sharedFork?: import("./session-shared-fork.js").SessionSharedForkIntent;
+    sharedFork?: import("./session-shared-fork-plan.js").SessionSharedForkIntent;
   };
   ownerAssignment?: { sessionKey: string; owner: SessionOwnerAssignment };
 };

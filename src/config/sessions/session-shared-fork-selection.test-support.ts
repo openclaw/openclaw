@@ -10,7 +10,7 @@ import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { readSharedForkPath, type SharedForkPath } from "./session-fork-path.js";
-import { prepareSharedSessionFork } from "./session-shared-fork.js";
+import { prepareSharedSessionFork } from "./session-shared-fork-plan.js";
 import {
   transcriptScope,
   type WithTranscriptDatabase,

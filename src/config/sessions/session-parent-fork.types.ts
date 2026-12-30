@@ -31,7 +31,7 @@ export type ParentForkEntryPreparation = {
   base?: SessionEntry;
 };
 export type PreparedSharedFork = NonNullable<
-  ReturnType<typeof import("./session-shared-fork.js").prepareSharedSessionFork>
+  ReturnType<typeof import("./session-shared-fork-plan.js").prepareSharedSessionFork>
 > & { targetSessionId: string };
 export type ParentForkCommit = { shared?: PreparedSharedFork } & (
   | {
@@ -56,7 +56,7 @@ export type ParentForkCandidate = {
 };
 
 type SharedMessageCutPath = ReturnType<
-  typeof import("./session-message-cut-shared.js").readSharedMessageCutPath
+  typeof import("./session-shared-fork-plan.js").readSharedMessageCutPath
 >;
 
 export type SessionForkMessageCutCommit = {
@@ -69,14 +69,14 @@ export type SessionForkMessageCutCommit = {
 export type SharedParentForkLimit = { parentEntry: SessionEntry; maxTokens?: number };
 
 export type SharedParentForkRequest = Parameters<
-  typeof import("./session-shared-fork.js").prepareSharedSessionFork
+  typeof import("./session-shared-fork-plan.js").prepareSharedSessionFork
 >[1] & { limit?: SharedParentForkLimit };
 
 export type SessionForkPlanRequest =
   | { parent: SharedParentForkRequest }
   | { message: { sessionId: string; entryId: string } };
 export type SessionForkPlan = {
-  parent?: ReturnType<typeof import("./session-shared-fork.js").readSharedParentFork>;
+  parent?: ReturnType<typeof import("./session-shared-fork-plan.js").readSharedParentFork>;
   message?: SharedMessageCutPath;
 };
 

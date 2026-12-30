@@ -639,7 +639,7 @@ export type SessionEntryCreateWithTranscriptPrepareResult<TError = string> =
       ok: true;
       entry: SessionEntry;
       transcriptEvents?: readonly TranscriptEvent[];
-      sharedFork?: import("./session-shared-fork.js").SessionSharedForkIntent;
+      sharedFork?: import("./session-shared-fork-plan.js").SessionSharedForkIntent;
     }
   | { ok: false; error: TError };
 

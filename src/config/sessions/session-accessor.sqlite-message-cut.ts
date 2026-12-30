@@ -52,15 +52,13 @@ import {
   readSessionMessageCut,
   SESSION_MESSAGE_CUT_MAX_BYTES,
 } from "./session-message-cut-read.js";
-import {
-  forkSharedSessionAtMessage,
-  type SharedMessageCutPath,
-} from "./session-message-cut-shared.js";
+import { forkSharedSessionAtMessage } from "./session-message-cut-shared.js";
 import type {
   SessionMessageCutIntent,
   SessionMessageCutPreconditions,
   SessionMessageCutResult,
 } from "./session-message-cut.types.js";
+import type { SharedMessageCutPath } from "./session-shared-fork-plan.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import { withSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
 import { collectSessionEntryLookupKeys, normalizeStoreSessionKey } from "./store-entry.js";

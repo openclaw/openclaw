@@ -36,14 +36,14 @@ import {
   replaceSqliteTranscriptEventsInTransaction,
 } from "./session-accessor.sqlite-transcript-store.js";
 import { readSessionForkPlan } from "./session-fork-plan.js";
-import { readSharedMessageCutPath } from "./session-message-cut-shared.js";
 import { commitSessionForkMessageCut } from "./session-message-cut.worker.js";
 import { commitParentFork } from "./session-parent-fork.worker.js";
 import {
-  commitSharedSessionFork,
   prepareSharedSessionFork,
+  readSharedMessageCutPath,
   readSharedParentFork,
-} from "./session-shared-fork.js";
+} from "./session-shared-fork-plan.js";
+import { commitSharedSessionFork } from "./session-shared-fork.js";
 import {
   transcriptScope,
   withTranscriptDatabase,
@@ -347,6 +347,68 @@ it("reads a parent's history before a fork's write transaction, not inside it", 
     await waitForSessionTranscriptIndexReconcile(options);
     expect(commitAfterRewrite().walks).toBe(1);
     expect(await inherited("rewritten")).toEqual(rewritten.slice(1));
+  }));
+
+it("checks a waiting fork's size limit from the messages added since it was planned", () =>
+  withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
+    choose("v2");
+    await startChat(parent);
+    runOpenClawAgentWriteTransaction(
+      (writer) =>
+        appendTranscriptEventsInTransaction(
+          writer,
+          parent,
+          Array.from({ length: 400 }, (_, index) =>
+            messageEvent("later-" + index, index ? "later-" + (index - 1) : "parent-3", {
+              role: index % 2 ? "assistant" : "user",
+              content: "later " + index,
+            }),
+          ),
+        ),
+      { agentId: "main", path: parent.storePath },
+    );
+    await waitForSessionTranscriptIndexReconcile({ agentId: "main", path: parent.storePath });
+    const plan = async (id: string) => {
+      const child = transcriptScope(parent.env, id, parent.storePath);
+      const prepared = await prepareSessionForkTranscript({
+        agentId: "main",
+        parentEntry: { sessionId: parent.sessionId, updatedAt: Date.now() },
+        parentSessionKey: parent.sessionKey,
+        sessionKey: child.sessionKey,
+        storePath: parent.storePath,
+        targetSessionId: id,
+        enforceTokenLimit: true,
+        maxTokens: 30_000,
+      });
+      expect.assert(prepared.status === "prepared" && prepared.sharedFork);
+      const { events, sharedFork } = prepared;
+      return () =>
+        runOpenClawAgentWriteTransaction(
+          (writer) => {
+            writeSessionEntry(writer, child.sessionKey, { sessionId: id, updatedAt: 1 });
+            commitSharedSessionFork(writer, child, events, sharedFork);
+          },
+          { agentId: "main", path: parent.storePath },
+        );
+    };
+    const reply = (content: string) =>
+      appendTranscriptMessage(parent, { message: { role: "assistant", content } });
+    const [fits, outgrown] = [await plan("fits"), await plan("outgrown")];
+    await reply("short reply");
+    const readOldest = database.db.prepare(
+      "SELECT event_json, event_zstd FROM transcript_events WHERE session_id = 'parent' AND seq = 1",
+    );
+    const oldest = readOldest.get()!;
+    const store = database.db.prepare(
+      "UPDATE transcript_events SET event_json = ?, event_zstd = ? WHERE session_id = 'parent' AND seq = 1",
+    );
+    store.run("unreadable", null);
+    fits();
+    expect(owners(parent, "fits")).toEqual(["parent"]);
+    store.run(oldest.event_json!, oldest.event_zstd!);
+    await reply("long reply ".repeat(12_000));
+    expect(outgrown).toThrow("too large to fork (");
+    expect(owners(parent, "outgrown")).toEqual([]);
   }));
 
 it("plans a fork while another chat is still saving", () =>

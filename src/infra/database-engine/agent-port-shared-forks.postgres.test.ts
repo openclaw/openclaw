@@ -6,10 +6,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import { mutateSqliteSessionAtMessageInTransaction } from "../../config/sessions/session-accessor.sqlite-message-cut.js";
 import { appendTranscriptEventsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
-import {
-  commitSharedSessionFork,
-  prepareSharedSessionFork,
-} from "../../config/sessions/session-shared-fork.js";
+import { prepareSharedSessionFork } from "../../config/sessions/session-shared-fork-plan.js";
+import { commitSharedSessionFork } from "../../config/sessions/session-shared-fork.js";
 import {
   transcriptScope,
   withTranscriptDatabase,
