@@ -42,9 +42,8 @@ const POWERSHELL_OPTIONS = new Set([
   ...powerShellPrefixes("outputformat", "o"),
   "of",
   ...powerShellPrefixes("windowstyle", "w"),
-  ...powerShellPrefixes("workingdirectory", "wo"),
-  "wd",
 ]);
+const POWERSHELL_DIRECTORY = new Set([...powerShellPrefixes("workingdirectory", "wo"), "wd"]);
 const POWERSHELL_STARTUP_FILES = new Set([
   "configurationfile",
   ...powerShellPrefixes("settingsfile", "settings"),
@@ -304,6 +303,7 @@ function scanPowerShell(argv: readonly string[], platform?: string) {
   const ambiguous = { kind: "ambiguous" } as const;
   let profilesDisabled = false;
   let startup = false;
+  let workingDirectory: string | undefined;
   let startupFile: { index: number; token: string } | "unbound" | undefined;
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i] ?? "";
@@ -320,6 +320,7 @@ function scanPowerShell(argv: readonly string[], platform?: string) {
             token: token.replaceAll("\\", "/"),
             explicit,
             noProfile,
+            workingDirectory,
             startupFile,
           }
         : ambiguous;
@@ -331,6 +332,9 @@ function scanPowerShell(argv: readonly string[], platform?: string) {
     }
     if (POWERSHELL_NO_PROFILE.has(key)) {
       profilesDisabled = true;
+    } else if (POWERSHELL_DIRECTORY.has(key)) {
+      startup ||= workingDirectory !== undefined;
+      workingDirectory = argv[++i];
     } else if (
       POWERSHELL_SWITCHES.has(key) ||
       (!legacy && key === "noprofileloadtime") ||
@@ -380,6 +384,16 @@ export function resolvePowerShellInvocation(argv: readonly string[], platform?: 
 export function resolvePowerShellFileOperand(argv: readonly string[], platform?: string | null) {
   const invocation = resolvePowerShellInvocation(argv, platform);
   return invocation?.kind === "file" ? invocation : undefined;
+}
+
+export function canUsePowerShellScriptRule(
+  file: ReturnType<typeof resolvePowerShellFileOperand>,
+  cwd: string | undefined,
+): boolean {
+  return (
+    file?.noProfile === true &&
+    (file.workingDirectory === undefined || file.workingDirectory === cwd)
+  );
 }
 
 export function resolvePowerShellInlineCommandMatch(argv: string[]): {

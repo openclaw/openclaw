@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import path from "node:path";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -71,6 +72,7 @@ import {
 } from "./package-manager-exec-wrapper.js";
 import {
   POSIX_INLINE_COMMAND_FLAGS,
+  canUsePowerShellScriptRule,
   isDirectShellPositionalCarrierCommand,
   resolveInlineCommandMatch,
   resolvePowerShellFileOperand,
@@ -82,7 +84,7 @@ import {
   isAmbiguousShellScriptPath,
   resolvePosixShellScriptOperand,
 } from "./system-run-shell-file-operand.js";
-import { analyzeWindowsShellCommand, stripWindowsShellWrapper } from "./windows-shell-command.js";
+import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 function hasShellLineContinuation(command: string): boolean {
   return /\\(?:\r\n|\n|\r)/.test(command);
@@ -442,7 +444,7 @@ async function resolveSegmentAllowlistMatch(params: {
           invocationRules,
         )
       : undefined;
-  const shellScriptMatch = script
+  let shellScriptMatch = script
     ? await matchShellPath(
         script.posix
           ? invocationRules.filter(
@@ -454,6 +456,16 @@ async function resolveSegmentAllowlistMatch(params: {
         script.trustPath,
       )
     : null;
+  if (
+    powerShellFile &&
+    process.platform === "win32" &&
+    script &&
+    shellScriptMatch?.source === "allow-always" &&
+    shellScriptMatch.pattern !== script.trustPath &&
+    !(await sameWindowsScript(shellScriptMatch.pattern, script.trustPath))
+  ) {
+    shellScriptMatch = null;
+  }
   const launchers =
     primary &&
     inlineCommand === null &&
@@ -1014,22 +1026,35 @@ async function matchRetainedShellLaunchers(
   return matches;
 }
 
+async function sameWindowsScript(saved: string, selected: string): Promise<boolean> {
+  try {
+    const [left, right] = await Promise.all([
+      stat(saved, { bigint: true }),
+      stat(selected, { bigint: true }),
+    ]);
+    return left.dev !== 0n && left.ino !== 0n && left.dev === right.dev && left.ino === right.ino;
+  } catch {
+    return false;
+  }
+}
+
 export function matchesWindowsPowerShellScriptRule(
   segments: readonly ExecCommandSegment[],
   cwd: string | undefined,
   rule: AllowAlwaysPattern,
 ): boolean {
   const [segment] = segments;
-  const raw = segment?.raw?.trim();
-  if (!cwd || segments.length !== 1 || !segment || !raw || stripWindowsShellWrapper(raw) !== raw) {
+  if (!cwd || segments.length !== 1 || !segment || segment.resolution?.policyBlocked) {
     return false;
   }
   const { argv } = segment;
   const file = resolvePowerShellFileOperand(argv, "win32");
   return (
-    file?.noProfile === true &&
+    file !== undefined &&
+    canUsePowerShellScriptRule(file, cwd) &&
     path.win32.isAbsolute(argv[0] ?? "") &&
-    path.win32.resolve(cwd, file.token) === rule.pattern &&
+    path.win32.isAbsolute(rule.pattern) &&
+    path.win32.relative(rule.pattern, path.win32.resolve(cwd, file.token)) === "" &&
     buildCwdBoundHashedArgPattern(argv.slice(file.index), cwd, "win32") === rule.argPattern
   );
 }
@@ -1052,7 +1077,7 @@ async function resolveShellScriptCandidate(
   if (
     powerShellFile &&
     (context.unknownInheritedEnv ||
-      !powerShellFile.noProfile ||
+      !canUsePowerShellScriptRule(powerShellFile, cwd) ||
       !(await isInstalledPowerShell(segment.resolution?.execution)))
   ) {
     return undefined;

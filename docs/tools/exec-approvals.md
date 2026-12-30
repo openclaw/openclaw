@@ -349,10 +349,10 @@ After `-` or `--`, only the selected script counts. Commands like `sh - -x repor
 or those with blank arguments may offer only **Allow once** or **Deny**.
 
 Upgrades preserve rules but may pause jobs. PowerShell script rules require
-verified installations and `-NoProfile`. Approve profiles, private interpreters
-and Windows PowerShell `-PSConsoleFile` invocations in full. Nodes recheck the
-console file and script. Omit optional `-ConfigurationFile` or `-SettingsFile`
-and retry with `-NoProfile -File`.
+verified installations, `-NoProfile` and the approved directory. In `cmd.exe`,
+double-quote spaced or empty arguments. Review profiles, private interpreters,
+directory changes and `-PSConsoleFile` in full. Nodes recheck script and console
+files. Retry without `-ConfigurationFile` or `-SettingsFile`.
 
 Linux login shells can change directories, affecting relative launchers, `PATH`,
 scripts after `-` or `--` and `./-x`. With `host=node`, `exec` sends shell text.

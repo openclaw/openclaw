@@ -462,6 +462,41 @@ it("limits script grants to installed PowerShell without profile startup", async
       patterns: [{ pattern: script, argPattern: f.hash([script, ""]) }],
     });
     expect(await coverage(privateEnv)).toEqual({ complete: false, patterns: [] });
+    const prefix = [installed, "-NoProfile"];
+    const file = ["-File", script, "two words", ""];
+    const saved = {
+      pattern: script,
+      argPattern: f.hash(file.slice(1)),
+      source: "allow-always" as const,
+    };
+    for (const option of ["-WorkingDirectory", "-wd", "-Wo"]) {
+      const changed = [...prefix, option, git, ...file];
+      const analysis = await f.analyze(changed);
+      expect(await f.allowed(analysis, [saved]), option).toBe(false);
+      const explicit = [{ pattern: installed, argPattern: f.hash(changed) }];
+      expect(await f.patterns(analysis)).toEqual(explicit);
+      expect(await f.allowed(analysis, explicit)).toBe(true);
+    }
+    const same = await f.analyze([...prefix, "-wd", f.dir, ...file]);
+    expect(await f.allowed(same, [saved])).toBe(true);
+    const data = await f.analyze([...prefix, "-File", script, "-wd", git]);
+    expect(await f.patterns(data)).toEqual([
+      { pattern: script, argPattern: f.hash([script, "-wd", git]) },
+    ]);
+    const command = '"' + installed + '" -NoProfile -File "' + script + '" ';
+    for (const [text, arg, allowed] of [
+      ['"two words" ""', "two words", true],
+      ['"a\'b c" ""', "a'b c", true],
+      ["'two words' \"\"", "two words", false],
+      ['"two words\\" ""', "two words\\", false],
+      ['"two"" words" ""', "two words", false],
+    ] as const) {
+      const rule = { ...saved, argPattern: f.hash([script, arg, ""]) };
+      const result = await f.evaluate(command + text, [rule], "win32");
+      expect(result.allowlistSatisfied, text).toBe(allowed);
+      const { persisted } = await f.persist(command + text, "win32");
+      expect(persisted, text).toEqual(allowed ? [script] : []);
+    }
     for (const [argv, allowed] of [
       [[installed, "-NoProfile", "-File", "report.ps1", ""], true],
       [[installed, "-NoProfile", "-NoProfileLoadTime", "-File", "report.ps1"], true],

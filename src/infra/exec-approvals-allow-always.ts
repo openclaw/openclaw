@@ -26,6 +26,7 @@ import {
   hasPosixInteractiveStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeInlineCommand,
   POSIX_INLINE_COMMAND_FLAGS,
+  canUsePowerShellScriptRule,
   resolvePowerShellFileOperand,
 } from "./shell-inline-command.js";
 
@@ -188,10 +189,13 @@ export async function resolveAllowAlwaysPatternCoverage(
     }
     if (
       !isShellWrapperInvocation(segment.argv) ||
-      resolvePowerShellFileOperand(
-        segment.resolution?.effectiveArgv ?? segment.argv,
-        params.platform,
-      )?.noProfile
+      canUsePowerShellScriptRule(
+        resolvePowerShellFileOperand(
+          segment.resolution?.effectiveArgv ?? segment.argv,
+          params.platform,
+        ),
+        params.cwd,
+      )
     ) {
       representedSegmentCount += 1;
     }

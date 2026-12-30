@@ -1495,6 +1495,7 @@ it("requires both node coverage and the saved Windows script rule for the prepar
   const policy = { security: "allowlist", ask: "off" } as const;
   let complete = true;
   let saved = true;
+  const dispatched: string[][] = [];
   rpc.mockImplementation(async (method, _options, params) => {
     if (method === "node.list") {
       return {
@@ -1531,7 +1532,7 @@ it("requires both node coverage and the saved Windows script rule for the prepar
     }
     if (method === "node.invoke" && params.command === "system.run") {
       invokeCount++;
-      expect(params.params.command).toEqual(buildNodeShellCommand(command, "win32"));
+      dispatched.push(params.params.command);
       expect(params.params.approved).toBeFalsy();
       return { payload: { success: true, exitCode: 0, stdout: "report" } };
     }
@@ -1539,16 +1540,25 @@ it("requires both node coverage and the saved Windows script rule for the prepar
   });
   const run = (text = command) => execute({ ...policy, command: text, workdir: cwd });
   expect((await run()).details).toMatchObject({ status: "completed" });
+  const alias = command.replace("report.ps1", "REPORT.ps1");
+  expect((await run(alias)).details).toMatchObject({ status: "completed" });
+  await expect(run(command.replace('"two words"', "'two words'"))).rejects.toThrow(
+    "allowlist miss",
+  );
+  await expect(run(command.replace("-File", "-wd C:\\Other -File"))).rejects.toThrow(
+    "allowlist miss",
+  );
   await expect(run(command.replace(' ""', ""))).rejects.toThrow("allowlist miss");
   await expect(run(command.replace("report.ps1", "other.ps1"))).rejects.toThrow("allowlist miss");
   await expect(run(command.replace("-NoProfile ", ""))).rejects.toThrow("allowlist miss");
   await expect(run("powershell.exe -Command " + command)).rejects.toThrow("allowlist miss");
   complete = false;
   await expect(run()).rejects.toThrow("allowlist miss");
+  await expect(run(alias)).rejects.toThrow("allowlist miss");
   complete = true;
   saved = false;
   await expect(run()).rejects.toThrow("allowlist miss");
-  expect(invokeCount).toBe(1);
+  expect(dispatched).toEqual([command, alias].map((text) => buildNodeShellCommand(text, "win32")));
 });
 
 it("does not let prepared allowlist facts survive policy revocation", async () => {
