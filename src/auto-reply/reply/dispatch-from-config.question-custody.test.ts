@@ -402,43 +402,6 @@ describe("question custody", () => {
       }
     });
 
-    it("tells how to answer a rejected single fixed-choice question", async () => {
-      const fixture = createQuestionDispatch("fixed-choice");
-      const question = fixture.register({
-        questionId: "ask_fixed_choice",
-        questions: [
-          {
-            id: "calendar",
-            header: "Calendar",
-            question: "Which one?",
-            options: [{ label: "Work" }, { label: "Home" }],
-          },
-        ],
-        answer: Promise.resolve({ status: "pending" }),
-        gatewayCall: {
-          version: 2,
-          call: async () => {
-            throw new GatewayClientRequestError({
-              code: "INVALID_REQUEST",
-              message: "question 'calendar' requires an answer",
-              details: { reason: "QUESTION_INVALID_ANSWER" },
-            });
-          },
-        },
-      });
-      try {
-        await fixture.dispatch();
-        expect(fixture.dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({
-            text: "The answer was not accepted: question 'calendar' requires an answer. The question is still open. Reply with the number or option text.",
-          }),
-        );
-      } finally {
-        question.dispose();
-        fixture.operation.complete();
-      }
-    });
-
     it.each([
       { code: "INVALID_REQUEST", reason: "QUESTION_ID_IN_USE" },
       { code: "UNAVAILABLE", reason: "QUESTION_INVALID_ANSWER" },

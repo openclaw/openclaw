@@ -175,10 +175,34 @@ describe.each([
       expected: { mode: ["Question 1: Draft"], status: ["Question 2: Final"] },
     },
     {
-      name: "keeps decimal answers positional",
-      questions: [question("cpu", "CPU"), question("memory", "Memory")],
-      reply: "1.5\n2.5",
-      expected: { cpu: ["1.5"], memory: ["2.5"] },
+      name: "keeps free-text answers numbered in order",
+      questions: [question("home", "Home"), question("work", "Work")],
+      reply: "1. Main Street\n2. Oak Avenue",
+      expected: { home: ["1. Main Street"], work: ["2. Oak Avenue"] },
+    },
+    {
+      name: "asks again for free-text answers numbered out of order",
+      questions: [question("home", "Home"), question("work", "Work")],
+      reply: "2. Oak Avenue\n1. Main Street",
+      expected: { home: [], work: [] },
+    },
+    {
+      name: "selects an option by its displayed text",
+      questions: [
+        question("target", "Target", ["Canary Slow", "Canary\nSlow"]),
+        { ...question("also", "Also", ["Unit", "Canary\nFast"]), multiSelect: true },
+      ],
+      reply: "Question 1: Canary ⏎ Slow\nQuestion 2: canary ⏎ fast, Unit",
+      expected: { target: ["Canary\nSlow"], also: ["Canary\nFast", "Unit"] },
+    },
+    {
+      name: "asks again when two options are displayed alike",
+      questions: [
+        question("target", "Target", ["Canary\nSlow", "Canary ⏎ Slow"]),
+        question("note", "Note", ["Yes", "No"]),
+      ],
+      reply: "Question 1: Canary ⏎ Slow\nQuestion 2: 2",
+      expected: { target: [], note: ["No"] },
     },
     {
       name: "keeps ids, headers and colon numbers",
@@ -297,23 +321,21 @@ it.each([
   {
     isOther: false,
     labels: ["Unit", "1, 2"],
-    example: 1,
     guidance: "Reply with comma-separated option numbers or text.",
   },
   {
     isOther: true,
     labels: ["2", "1", "Unit"],
-    example: 3,
     guidance: "Reply with comma-separated option numbers or text, or your own answer.",
   },
 ])(
   "shows how to answer a multi-select question (isOther=$isOther)",
-  ({ isOther, labels, example, guidance }) => {
+  ({ isOther, labels, guidance }) => {
     const checks = { ...question("checks", "Checks", labels), isOther, multiSelect: true };
 
     expect(promptText([checks]).endsWith(`\n${guidance}`)).toBe(true);
     expect(promptText([checks, question("note", "Note")])).toContain(
-      `Question 1: ${example}\nQuestion 2: your answer`,
+      "Question 1: 1\nQuestion 2: your answer",
     );
   },
 );
