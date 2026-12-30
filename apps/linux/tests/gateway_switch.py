@@ -641,6 +641,12 @@ class GatewaySwitchFixture(GatewayFixture):
         app = restart_for_registration()
         if generated.exists() or cache.exists() or preferences.exists() or attempted.exists():
             raise RuntimeError("A failed query displaced a cacheless router")
+        partial = legacy_entry.replace(str(previous), str(binary)).encode()
+        generated.write_bytes(partial)
+        app = restart_for_registration()
+        if generated.read_bytes() != partial or cache.exists() or preferences.exists() or attempted.exists():
+            raise RuntimeError("A partial installation displaced a cacheless router")
+        generated.unlink()
         unindexed.unlink()
         app = restart_for_registration()
         expect_current_handler()

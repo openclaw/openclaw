@@ -735,10 +735,12 @@ fn saved_registration(
     generated: &str,
     package: &str,
     launcher: &PackageLauncher,
-    (xdg, gio): (&str, &str),
+    (xdg, gio): (Option<&str>, &str),
     (installed, portable, mut legacy_profile): (bool, bool, Option<LegacyProfile>),
     (user_cache, advertises): (&[String], bool),
 ) -> Result<Registration, Box<dyn std::error::Error>> {
+    let unresolved = xdg.is_none() && gio.is_empty() && user_cache.is_empty();
+    let xdg = xdg.unwrap_or_default();
     let bare = matches!(launcher, PackageLauncher::DropsUrl).then_some(package);
     let installed_xdg = std::cell::LazyCell::new(|| installed_handler(xdg));
     let active = |id: &str| !id.is_empty() && (id == gio || (id == xdg && *installed_xdg));
@@ -1009,7 +1011,11 @@ fn saved_registration(
             break;
         }
     }
-    if removed || legacy_profile.is_some_and(|old| old.removal == Some(true)) {
+    if removed
+        || legacy_profile
+            .as_ref()
+            .is_some_and(|old| old.removal == Some(true))
+    {
         return Ok(Registration::Removed {
             desktop_only: matches!(
                 selected,
@@ -1070,6 +1076,21 @@ fn saved_registration(
     // association indexed even if XDG already found the stock package.
     let unindexed_package =
         gio.is_empty() && xdg == package && matches!(launcher, PackageLauncher::ForwardsUrl);
+    // After a failed query the first index can displace a cacheless
+    // router even if our launcher file survived a partial installation.
+    // The offline stock test entry is the one being recovered.
+    if unresolved
+        && declared_backup(application_directories(), mime, |id| {
+            id != generated
+                && (id != package || matches!(launcher, PackageLauncher::Other))
+                && !legacy_profile
+                    .as_ref()
+                    .is_some_and(|old| old.offline && old.id == id)
+        })
+        .unwrap_or(true)
+    {
+        return Ok(Registration::Keep);
+    }
     if others.is_empty() || unindexed_package {
         return Ok(repair);
     }
@@ -1283,27 +1304,13 @@ pub(crate) fn register_linux(
         &launcher,
         &package,
         (
-            default.as_deref().unwrap_or_default(),
+            default.as_deref().ok(),
             current_id.as_deref().unwrap_or_default(),
         ),
         (installed, appimage.is_some(), legacy_profile),
         (&prior_order, advertises),
     )?;
     let mut cached = prior_order.contains(&generated);
-    // A missing timeout utility or XDG backend leaves no answer. A new
-    // index would outrank a working router found only by desktop scan.
-    if !installed
-        && default.is_err()
-        && current.is_none()
-        && prior_order.is_empty()
-        && matches!(action, Registration::Repair)
-        && declared_backup(application_directories(), &mime, |id| {
-            id != generated && (id != launcher || matches!(package, PackageLauncher::Other))
-        })
-        .unwrap_or(true)
-    {
-        return Ok(());
-    }
     let set_position = |position| {
         update_cached_handler(
             &applications.join("mimeinfo.cache"),
