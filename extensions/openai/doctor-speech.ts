@@ -3,6 +3,7 @@ import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   isCustomOpenAITtsBaseUrl,
   OPENAI_REALTIME_VOICES,
@@ -20,66 +21,149 @@ function retiringRef(value: string) {
   return value.trim().startsWith("openai/") && retiring(value.trim().slice("openai/".length));
 }
 
-function incompatible(settings: Record<string, unknown>) {
-  if (
-    [settings.extraBody, settings.extra_body].some(
-      (value) => Object.keys(asOptionalRecord(value) ?? {}).length > 0,
-    )
-  ) {
-    return "Remove extraBody or extra_body after reviewing the Speech API options.";
-  }
-  for (const key of ["speakerVoice", "speakerVoiceId", "voice", "voiceId", "voiceName"]) {
+type Settings = Record<string, unknown>;
+const voiceKeys = ["speakerVoice", "speakerVoiceId", "voice", "voiceId", "voiceName"];
+const legacyVoices = new Set(["fable", "juniper", "nova", "onyx"]);
+
+function hasExtraBody(settings: Settings) {
+  return [settings.extraBody, settings.extra_body].some(
+    (value) => Object.keys(asOptionalRecord(value) ?? {}).length > 0,
+  );
+}
+
+function migrateVoices(settings: Settings, path: string, changes: string[]) {
+  for (const key of voiceKeys) {
     const voice = normalizeOptionalString(settings[key])?.toLowerCase();
-    if (voice && !OPENAI_REALTIME_VOICES.some((name) => name === voice)) {
-      return "Choose a supported Realtime voice such as marin or cedar.";
+    if (!voice || OPENAI_REALTIME_VOICES.some((name) => name === voice)) {
+      continue;
     }
+    if (!legacyVoices.has(voice)) {
+      return `Choose a supported Realtime voice such as marin or cedar for ${path}.${key}.`;
+    }
+    settings[key] = OPENAI_SPEECH_DEFAULTS.voice;
+    changes.push(
+      `${path}.${key}: ${voice} → ${OPENAI_SPEECH_DEFAULTS.voice}. Realtime Mini does not support ${voice}. You can choose another supported voice in speech settings.`,
+    );
   }
   return undefined;
 }
 
-export function usesHostedRealtimeSpeech(cfg: OpenClawConfig) {
-  const planned = migrateOpenAISpeech(cfg).config;
-  const base = planned.tts?.providers?.openai;
-  const talk = planned.talk?.providers?.openai;
-  const refs = planned.agents?.defaults?.voiceModel;
-  const main = typeof refs === "string" ? refs : refs?.primary;
-  const selected =
-    base?.model === REALTIME_SPEECH_MODEL ||
-    main === target ||
-    (typeof refs === "object" && refs.fallbacks?.includes(target));
-  return (
-    (selected && !isCustomOpenAITtsBaseUrl(normalizeOptionalString(base?.baseUrl))) ||
-    (talk?.modelId === REALTIME_SPEECH_MODEL &&
-      !isCustomOpenAITtsBaseUrl(normalizeOptionalString(talk.baseUrl ?? base?.baseUrl)))
-  );
+function scopedSettings(cfg: OpenClawConfig) {
+  const scopes: { settings: Settings; path: string }[] = [];
+  function add(value: unknown, path: string) {
+    const tts = asOptionalRecord(value);
+    const settings =
+      asOptionalRecord(asOptionalRecord(tts?.providers)?.openai) ?? asOptionalRecord(tts?.openai);
+    if (settings) {
+      scopes.push({ settings, path: path + ".providers.openai" });
+    }
+    for (const persona of Object.values(asOptionalRecord(tts?.personas) ?? {})) {
+      add(persona, path + ".personas.*");
+    }
+  }
+  for (const persona of Object.values(cfg.tts?.personas ?? {})) {
+    add(persona, "tts.personas.*");
+  }
+  for (const agent of Object.values(cfg.agents?.entries ?? {})) {
+    add(agent.tts, "agents.entries.*.tts");
+  }
+  for (const value of Object.values(cfg.channels ?? {})) {
+    const channel = asOptionalRecord(value);
+    add(channel?.tts, "channels.*.tts");
+    add(asOptionalRecord(channel?.voice)?.tts, "channels.*.voice.tts");
+    for (const account of Object.values(asOptionalRecord(channel?.accounts) ?? {})) {
+      const entry = asOptionalRecord(account);
+      add(entry?.tts, "channels.*.accounts.*.tts");
+      add(asOptionalRecord(entry?.voice)?.tts, "channels.*.accounts.*.voice.tts");
+    }
+  }
+  return scopes;
 }
 
-export function migrateOpenAISpeech(cfg: OpenClawConfig): {
+function speechRoutes(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
+  const base = cfg.tts?.providers?.openai;
+  const talk = cfg.talk?.providers?.openai;
+  const url =
+    normalizeOptionalString(base?.baseUrl) ??
+    normalizeOptionalString(env.OPENAI_TTS_BASE_URL) ??
+    normalizeOptionalString(cfg.env?.vars?.OPENAI_TTS_BASE_URL ?? cfg.env?.OPENAI_TTS_BASE_URL);
+  return {
+    hosted: !isCustomOpenAITtsBaseUrl(url),
+    hostedTalk: !isCustomOpenAITtsBaseUrl(normalizeOptionalString(talk?.baseUrl) ?? url),
+  };
+}
+
+export function requiredSpeechEncoders(cfg: OpenClawConfig, env = process.env) {
+  const required = new Set<string>();
+  function add(settings: Settings) {
+    const format = normalizeOptionalString(settings.responseFormat)?.toLowerCase();
+    if (!format || format === "opus") {
+      required.add("libopus");
+    }
+    if (!format || format === "mp3") {
+      required.add("libmp3lame");
+    }
+    if (format === "wav" && typeof settings.speed === "number" && settings.speed !== 1) {
+      required.add("pcm_s16le");
+    }
+  }
+  const { hosted, hostedTalk } = speechRoutes(cfg, env);
+  const base = cfg.tts?.providers?.openai;
+  const talk = cfg.talk?.providers?.openai;
+  const refs = cfg.agents?.defaults?.voiceModel;
+  const selected =
+    typeof refs === "string"
+      ? refs === target
+      : refs?.primary === target || refs?.fallbacks?.includes(target);
+  if (hosted && (base?.model === REALTIME_SPEECH_MODEL || selected)) {
+    add(base ?? {});
+    for (const { settings } of scopedSettings(cfg)) {
+      add({ ...base, ...settings });
+    }
+  }
+  if (hostedTalk && talk && (talk.modelId ?? base?.model) === REALTIME_SPEECH_MODEL) {
+    add({ ...base, ...talk });
+  }
+  return [...required];
+}
+
+export function migrateOpenAISpeech(
+  cfg: OpenClawConfig,
+  env = process.env,
+): {
   config: OpenClawConfig;
   changes: string[];
   warnings?: string[];
 } {
+  const { hosted, hostedTalk } = speechRoutes(cfg, env);
   const base = cfg.tts?.providers?.openai;
   const talk = cfg.talk?.providers?.openai;
   const refs = cfg.agents?.defaults?.voiceModel;
   const primary = typeof refs === "string" ? refs : refs?.primary;
   const fallbacks = typeof refs === "object" ? refs.fallbacks : undefined;
-  const replaceRefs = (primary && retiringRef(primary)) || fallbacks?.some(retiringRef);
+  const replaceRefs = hosted && ((primary && retiringRef(primary)) || fallbacks?.some(retiringRef));
+  const auto = cfg.tts?.auto ? cfg.tts.auto !== "off" : cfg.tts?.enabled;
+  const autoOpenAI =
+    !cfg.tts?.provider &&
+    auto &&
+    (base?.apiKey ||
+      env.OPENAI_API_KEY ||
+      cfg.env?.vars?.OPENAI_API_KEY ||
+      cfg.env?.OPENAI_API_KEY);
   const replaceBase =
-    retiring(base?.model) ||
-    (!base?.model && !base?.modelId && !refs && cfg.tts?.provider === "openai");
-  const replaceTalk = retiring(talk?.modelId);
+    hosted &&
+    (retiring(base?.model) ||
+      (!base?.model && !base?.modelId && !refs && (cfg.tts?.provider === "openai" || autoOpenAI)));
+  const shared = replaceBase || replaceRefs;
+  const replaceTalk =
+    hostedTalk &&
+    (retiring(talk?.modelId) ||
+      (!talk?.modelId &&
+        !replaceBase &&
+        cfg.talk?.provider === "openai" &&
+        retiring(base?.model ?? "gpt-4o-mini-tts")));
   const unchanged = { config: cfg, changes: [] as string[] };
-  if (!replaceBase && !replaceTalk && !replaceRefs) {
-    return unchanged;
-  }
-  if (
-    isCustomOpenAITtsBaseUrl(normalizeOptionalString(base?.baseUrl)) ||
-    isCustomOpenAITtsBaseUrl(
-      normalizeOptionalString(cfg.env?.vars?.OPENAI_TTS_BASE_URL ?? cfg.env?.OPENAI_TTS_BASE_URL),
-    ) ||
-    (talk && isCustomOpenAITtsBaseUrl(normalizeOptionalString(talk.baseUrl ?? base?.baseUrl)))
-  ) {
+  if (!shared && !replaceTalk) {
     return unchanged;
   }
   const review = (reason: string) => ({
@@ -88,34 +172,70 @@ export function migrateOpenAISpeech(cfg: OpenClawConfig): {
       `OpenAI Speech API models retire on 2027-01-06. No speech settings changed. ${reason} Then run openclaw doctor --fix.`,
     ],
   });
-  const issue = incompatible(base ?? {}) ?? (talk && incompatible(talk));
-  if (issue) {
-    return review(issue);
+  if (hasExtraBody(base ?? {})) {
+    return review("Review and remove Speech API options in extraBody or extra_body.");
   }
-  for (const persona of Object.values(cfg.tts?.personas ?? {})) {
-    const settings = persona.providers?.openai;
+  const config = structuredClone(cfg);
+  const paths: string[] = [];
+  const notices: string[] = [];
+  if (shared) {
+    const issue = migrateVoices(
+      config.tts?.providers?.openai ?? {},
+      "tts.providers.openai",
+      notices,
+    );
+    if (issue) {
+      return review(issue);
+    }
     if (
-      settings &&
-      (incompatible(settings) || settings.baseUrl || settings.model || settings.modelId)
+      talk &&
+      !hostedTalk &&
+      ((!talk.modelId && replaceBase) || (!talk.voiceId && notices.length))
     ) {
-      return review("Review the OpenAI model, endpoint and voice overrides under tts.personas.");
+      return review(
+        "Set an independent modelId and voiceId for the custom Talk endpoint before changing inherited OpenAI settings.",
+      );
+    }
+    for (const { settings, path } of scopedSettings(config)) {
+      if (settings.baseUrl || settings.model || settings.modelId || hasExtraBody(settings)) {
+        return review(
+          `Review the model, endpoint or extraBody override in ${path} before changing inherited speech settings.`,
+        );
+      }
+      const problem = migrateVoices(settings, path, notices);
+      if (problem) {
+        return review(problem);
+      }
     }
   }
-  const paths: string[] = [];
-  const config = { ...cfg };
   if (replaceBase) {
     paths.push("tts.providers.openai.model");
-    config.tts = {
-      ...cfg.tts,
-      providers: { ...cfg.tts?.providers, openai: { ...base, model: REALTIME_SPEECH_MODEL } },
-    };
+    config.tts ??= {};
+    config.tts.providers ??= {};
+    config.tts.providers.openai ??= {};
+    config.tts.providers.openai.model = REALTIME_SPEECH_MODEL;
   }
-  if (replaceTalk) {
-    paths.push("talk.providers.openai.modelId");
-    config.talk = {
-      ...cfg.talk,
-      providers: { ...cfg.talk?.providers, openai: { ...talk, modelId: REALTIME_SPEECH_MODEL } },
-    };
+  if (replaceTalk || (hostedTalk && replaceBase && talk && !talk.modelId)) {
+    config.talk ??= {};
+    config.talk.providers ??= {};
+    const settings = (config.talk.providers.openai ??= {});
+    if (hasExtraBody(settings)) {
+      return review("Review and remove Talk extraBody or extra_body settings.");
+    }
+    if (!settings.voiceId && !shared) {
+      const inherited = voiceKeys.map((key) => normalizeOptionalString(base?.[key])).find(Boolean);
+      if (inherited && !OPENAI_REALTIME_VOICES.some((name) => name === inherited.toLowerCase())) {
+        settings.voiceId = inherited;
+      }
+    }
+    const issue = migrateVoices(settings, "talk.providers.openai", notices);
+    if (issue) {
+      return review(issue);
+    }
+    if (replaceTalk) {
+      paths.push("talk.providers.openai.modelId");
+      settings.modelId = REALTIME_SPEECH_MODEL;
+    }
   }
   if (replaceRefs && refs) {
     paths.push("agents.defaults.voiceModel");
@@ -135,12 +255,13 @@ export function migrateOpenAISpeech(cfg: OpenClawConfig): {
             ...(nextPrimary && { primary: nextPrimary }),
             ...(nextFallbacks && { fallbacks: nextFallbacks }),
           };
-    config.agents = { ...cfg.agents, defaults: { ...cfg.agents?.defaults, voiceModel } };
+    config.agents = { ...config.agents, defaults: { ...config.agents?.defaults, voiceModel } };
   }
   return {
     config,
     changes: [
-      `Migrate ${paths.join(", ")} to ${REALTIME_SPEECH_MODEL} before 2027-01-06. Realtime billing and narration may differ.`,
+      `Migrate ${paths.join(", ")} to ${REALTIME_SPEECH_MODEL} before 2027-01-06. Realtime billing, narration and latency may differ.`,
+      ...notices,
     ],
   };
 }

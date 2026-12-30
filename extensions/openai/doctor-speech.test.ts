@@ -1,13 +1,38 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { normalizeCompatibilityConfig } from "./doctor-contract-api.js";
-import { speechMigrationCheck } from "./doctor-health-api.js";
+import { speechEncoderCheck, speechMigrationCheck } from "./doctor-health-api.js";
 import { migrateOpenAISpeech } from "./doctor-speech.js";
+
+const runCommandBuffered = vi.hoisted(() =>
+  vi.fn<typeof import("openclaw/plugin-sdk/process-runtime").runCommandBuffered>(),
+);
+vi.mock("openclaw/plugin-sdk/media-ffmpeg", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/media-ffmpeg")>()),
+  resolveFfmpegBin: () => "/usr/bin/ffmpeg",
+}));
+vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>()),
+  runCommandBuffered,
+}));
+
+function encoders(names: string) {
+  runCommandBuffered.mockResolvedValue({
+    stdout: Buffer.from(names),
+    stderr: Buffer.alloc(0),
+    code: 0,
+    signal: null,
+    killed: false,
+    termination: "exit",
+  });
+}
 
 const model = "gpt-realtime-2.1-mini";
 const apiKey = { source: "env", provider: "default", id: "SPEECH_TEST_KEY" } as const;
 beforeEach(() => {
   vi.stubEnv("OPENAI_TTS_BASE_URL", "");
+  runCommandBuffered.mockReset();
+  encoders("libmp3lame libopus pcm_s16le");
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -70,20 +95,18 @@ it("preserves chat, Talk credentials, unrelated fallbacks and timeouts", () => {
   expect(config.tts).toBeUndefined();
 });
 
-it.each([
-  { voice: "nova" },
-  { speakerVoice: "onyx" },
-  { extraBody: { lang: "zh" } },
-  { extra_body: { speed: 1 } },
-])("keeps incompatible settings and reports a manual action for %j", (settings) => {
-  const cfg = { tts: { providers: { openai: { model: "tts-1", ...settings } } } };
-  const result = migrateOpenAISpeech(cfg);
-  expect(result).toMatchObject({
-    config: cfg,
-    changes: [],
-    warnings: [expect.stringMatching(/marin|extra_body/)],
-  });
-});
+it.each([{ voice: "unknown-voice" }, { extraBody: { lang: "zh" } }, { extra_body: { speed: 1 } }])(
+  "keeps incompatible settings and reports a manual action for %j",
+  (settings) => {
+    const cfg = { tts: { providers: { openai: { model: "tts-1", ...settings } } } };
+    const result = migrateOpenAISpeech(cfg);
+    expect(result).toMatchObject({
+      config: cfg,
+      changes: [],
+      warnings: [expect.stringMatching(/marin|extra_body/)],
+    });
+  },
+);
 
 it("keeps custom endpoints and independent speech providers unchanged", () => {
   const tts = { providers: { openai: { model: "tts-1", baseUrl: "https://example.invalid/v1" } } };
@@ -101,33 +124,178 @@ it("keeps custom endpoints and independent speech providers unchanged", () => {
   ).toEqual([]);
 });
 
-it("warns in automatic compatibility passes and applies speech changes only on explicit repair", async () => {
-  const cfg = { tts: { providers: { openai: { model: "tts-1", apiKey } } } };
-  expect(normalizeCompatibilityConfig({ cfg })).toMatchObject({
-    config: cfg,
-    changes: [],
-    warnings: [expect.stringContaining("doctor --fix")],
-  });
-  const runtime = {
-    log() {},
-    error() {},
-    exit(): never {
-      throw new Error("unexpected exit");
+const runtime = {
+  log() {},
+  error() {},
+  exit(): never {
+    throw new Error("unexpected exit");
+  },
+};
+
+function update(cfg: OpenClawConfig) {
+  return {
+    mode: "fix" as const,
+    runtime,
+    cfg,
+    env: {
+      OPENCLAW_UPDATE_IN_PROGRESS: "1",
+      OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE: "1",
     },
   };
-  const ctx = { mode: "fix" as const, runtime, cfg, env: {} };
+}
+
+it.each(["nova", "onyx", "fable", "juniper"])(
+  "reports the replacement of %s on update and preserves credentials",
+  async (voice) => {
+    const cfg = { tts: { providers: { openai: { model: "tts-1", apiKey, voice } } } };
+    const original = structuredClone(cfg);
+    expect(normalizeCompatibilityConfig({ cfg })).toMatchObject({
+      config: cfg,
+      changes: [],
+      warnings: expect.arrayContaining([expect.stringContaining("doctor --fix")]),
+    });
+    const ctx = update(cfg);
+    const findings = await speechMigrationCheck.detect(ctx);
+    const preview = await speechMigrationCheck.repair!({ ...ctx, dryRun: true }, findings);
+    expect(preview).not.toHaveProperty("config");
+    const fixed = await speechMigrationCheck.repair!(ctx, findings);
+    expect(fixed.config?.tts?.providers?.openai).toEqual({ model, apiKey, voice: "coral" });
+    expect(fixed.changes).toEqual(preview.changes);
+    expect(fixed.changes.join(" ")).toContain(voice + " → coral");
+    expect(fixed.changes.join(" ")).not.toContain(apiKey.id);
+    expect(cfg).toEqual(original);
+    expect(await speechMigrationCheck.detect({ ...ctx, cfg: fixed.config! })).toEqual([]);
+  },
+);
+
+it("migrates inherited voices across agents, personas, Talk, channels and accounts", () => {
+  const scope = (voice: string) => ({ providers: { openai: { voice } } });
+  const cfg: OpenClawConfig = {
+    tts: { provider: "openai", personas: { narrator: scope("fable") } },
+    agents: { entries: { reader: { tts: scope("nova") } } },
+    talk: { providers: { openai: { voiceId: "onyx" } } },
+    channels: {
+      discord: {
+        voice: { tts: scope("alloy") },
+        accounts: { work: { voice: { tts: scope("juniper") } } },
+      },
+    },
+  };
+  const result = migrateOpenAISpeech(cfg);
+  expect(result.config).toMatchObject({
+    tts: { providers: { openai: { model } }, personas: { narrator: scope("coral") } },
+    agents: { entries: { reader: { tts: scope("coral") } } },
+    talk: { providers: { openai: { voiceId: "coral" } } },
+    channels: {
+      discord: {
+        voice: { tts: scope("alloy") },
+        accounts: { work: { voice: { tts: scope("coral") } } },
+      },
+    },
+  });
+  expect(result.changes).toHaveLength(5);
+  expect(migrateOpenAISpeech(result.config).changes).toEqual([]);
+});
+
+const custom = "https://example.invalid/v1";
+it("does not change a shared model inherited by a custom account endpoint", () => {
+  const cfg = {
+    tts: { provider: "openai" },
+    channels: {
+      fixture: { accounts: { work: { tts: { providers: { openai: { baseUrl: custom } } } } } },
+    },
+  };
+  expect(migrateOpenAISpeech(cfg)).toMatchObject({
+    config: cfg,
+    changes: [],
+    warnings: [expect.stringContaining("accounts")],
+  });
+});
+
+it("keeps custom Talk independent and protects shared Talk defaults", () => {
+  const tts = { providers: { openai: { model: "tts-1", voice: "nova" } } };
+  const talk = { providers: { openai: { baseUrl: custom, modelId: "tts-1", voiceId: "nova" } } };
+  expect(migrateOpenAISpeech({ tts, talk }).config).toEqual({
+    tts: { providers: { openai: { model, voice: "coral" } } },
+    talk,
+  });
+  for (const openai of [{ baseUrl: custom }, { baseUrl: custom, modelId: "tts-1" }]) {
+    expect(migrateOpenAISpeech({ tts, talk: { providers: { openai } } })).toMatchObject({
+      changes: [],
+      warnings: [expect.stringContaining("custom Talk")],
+    });
+  }
+});
+
+it("migrates hosted Talk without changing the inherited custom TTS voice", () => {
+  const tts = { providers: { openai: { baseUrl: custom, model: "tts-1", voice: "onyx" } } };
+  const openai = { baseUrl: "https://api.openai.com/v1", modelId: "tts-1" };
+  const result = migrateOpenAISpeech({ tts, talk: { providers: { openai } } });
+  expect(result.config).toEqual({
+    tts,
+    talk: { providers: { openai: { ...openai, modelId: model, voiceId: "coral" } } },
+  });
+});
+
+it("covers automatic OpenAI selection without pinning the provider or enabling replies", () => {
+  const cfg = { tts: { auto: "always" as const } };
+  const env = { OPENAI_API_KEY: "test-key" };
+  expect(migrateOpenAISpeech(cfg, env).config.tts).toEqual({
+    auto: "always",
+    providers: { openai: { model } },
+  });
+  expect(migrateOpenAISpeech(cfg, {}).changes).toEqual([]);
+  expect(migrateOpenAISpeech({ tts: { auto: "off" } }, env).changes).toEqual([]);
+  expect(migrateOpenAISpeech({ tts: { ...cfg.tts, provider: "other" } }, env).changes).toEqual([]);
+  expect(migrateOpenAISpeech(cfg, { ...env, OPENAI_TTS_BASE_URL: custom }).changes).toEqual([]);
+});
+
+it("defers updates until all needed encoders are available", async () => {
+  const ctx = update({ tts: { provider: "openai" } });
   const findings = await speechMigrationCheck.detect(ctx);
-  expect(findings).toHaveLength(1);
-  expect(await speechMigrationCheck.repair!({ ...ctx, dryRun: true }, findings)).not.toHaveProperty(
-    "config",
-  );
+  runCommandBuffered.mockRejectedValueOnce(new Error("missing FFmpeg"));
+  const missing = await speechMigrationCheck.repair!(ctx, findings);
+  expect(missing).toMatchObject({
+    status: "skipped",
+    changes: [],
+    reason: expect.stringContaining("libopus"),
+  });
+  expect(missing).not.toHaveProperty("config");
+  encoders("libopus");
+  const partial = await speechMigrationCheck.repair!(ctx, findings);
+  expect(partial.reason).toContain("libmp3lame");
+  expect(partial).not.toHaveProperty("config");
+  const opus = update({
+    tts: { providers: { openai: { model: "tts-1", responseFormat: "opus" } } },
+  });
   expect(
-    await speechMigrationCheck.repair!(
-      { ...ctx, env: { OPENCLAW_UPDATE_IN_PROGRESS: "1" } },
-      findings,
+    (await speechMigrationCheck.repair!(opus, await speechMigrationCheck.detect(opus))).config?.tts
+      ?.providers?.openai?.model,
+  ).toBe(model);
+});
+
+it("skips FFmpeg for normal WAV and checks inherited formats and speed overrides", async () => {
+  const tts = { providers: { openai: { model: "tts-1", responseFormat: "wav" } } };
+  const ctx = update({ tts });
+  const result = await speechMigrationCheck.repair!(ctx, await speechMigrationCheck.detect(ctx));
+  expect(result.config?.tts?.providers?.openai?.model).toBe(model);
+  expect(runCommandBuffered).not.toHaveBeenCalled();
+  encoders("libmp3lame");
+  const scoped = update({
+    tts,
+    agents: { entries: { reader: { tts: { providers: { openai: { responseFormat: "opus" } } } } } },
+    talk: { providers: { openai: { speed: 1.2 } } },
+  });
+  const blocked = await speechMigrationCheck.repair!(
+    scoped,
+    await speechMigrationCheck.detect(scoped),
+  );
+  expect(blocked.reason).toContain("libopus");
+  expect(blocked.reason).toContain("pcm_s16le");
+  expect(blocked).not.toHaveProperty("config");
+  expect(
+    await speechEncoderCheck.detect(
+      update({ tts: { providers: { openai: { model, responseFormat: "mp3" } } } }),
     ),
-  ).not.toHaveProperty("config");
-  const fixed = await speechMigrationCheck.repair!(ctx, findings);
-  expect(fixed.config?.tts?.providers?.openai).toEqual({ model, apiKey });
-  expect(await speechMigrationCheck.detect({ ...ctx, cfg: fixed.config! })).toEqual([]);
+  ).toEqual([]);
 });
