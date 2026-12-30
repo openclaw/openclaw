@@ -830,6 +830,7 @@ class ChatController internal constructor(
   private data class LiveRunTelemetryState(
     val highestSequence: Long,
     // Assistant output may share a sequence with the lifecycle event that ends a run.
+    // Usage events update token counts independently and do not end a wait.
     val retrySequence: Long = 0L,
     val outputTokens: Long? = null,
     val terminalAtHistoryRequest: Long? = null,
@@ -3825,7 +3826,7 @@ class ChatController internal constructor(
   private fun updateRunRetry(runId: String, sequence: Long, retry: ChatRunRetry?): Boolean {
     return synchronized(liveRunTelemetryLock) {
       val current = liveRunTelemetryByRunId[runId] ?: LiveRunTelemetryState(highestSequence = 0L)
-      if (current.terminal || sequence <= maxOf(current.highestSequence, current.retrySequence)) return@synchronized false
+      if (current.terminal || sequence <= current.retrySequence) return@synchronized false
       liveRunTelemetryByRunId[runId] = current.copy(retrySequence = sequence, retry = retry)
       current.retry != retry
     }
@@ -7624,9 +7625,9 @@ class ChatController internal constructor(
       return
     }
 
-    if (stream == "assistant" && runId != null && ownsLiveRunTelemetry(runId)) {
+    if (runId != null && data != null && (stream == "assistant" || stream == "tool" || stream == "item") && ownsLiveRunTelemetry(runId)) {
       val sequence = payload["seq"].asPositiveJsonLongOrNull()
-      if (sequence != null && data != null && hasAssistantOutput(data) && updateRunRetry(runId, sequence, null)) {
+      if (sequence != null && (stream != "assistant" || hasAssistantOutput(data)) && updateRunRetry(runId, sequence, null)) {
         publishRunPresentation()
       }
     }
@@ -8120,10 +8121,11 @@ class ChatController internal constructor(
       val sequence = event["seq"].asPositiveJsonLongOrNull() ?: continue
       val data = event["data"].asObjectOrNull() ?: continue
       val changed =
-        if (event.nonBlankString("stream") == "assistant") {
-          hasAssistantOutput(data) && updateRunRetry(runId, sequence, null)
-        } else {
-          recordLiveRunStatus(runId, sequence, data)
+        when (event.nonBlankString("stream")) {
+          "run_status" -> recordLiveRunStatus(runId, sequence, data)
+          // History stores assistant text on the run itself and leaves an empty progress marker.
+          "assistant", "tool", "item" -> updateRunRetry(runId, sequence, null)
+          else -> false
         }
       if (changed) publishRunPresentation()
     }
@@ -8920,7 +8922,7 @@ class ChatController internal constructor(
       text = obj["text"].asStringOrNull().orEmpty(),
       statusEvents =
         obj["events"].asArrayOrNull().orEmpty().filterIsInstance<JsonObject>().filter {
-          it.nonBlankString("runId") == runId && it.nonBlankString("stream") in setOf("run_status", "assistant")
+          it.nonBlankString("runId") == runId && it.nonBlankString("stream") in setOf("run_status", "assistant", "tool", "item")
         },
     )
   }
