@@ -1,9 +1,9 @@
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
+import { racePromiseWithAbortSignal, raceWithTimeout } from "@openclaw/retry";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { runAbortableTimeout } from "../node-host/with-timeout.js";
 import { getPluginMetadataSnapshotCache } from "../plugins/plugin-cache.js";
 import {
@@ -116,6 +116,11 @@ export type PreparedModelRuntimeBuildCandidate = Readonly<{
   isBuildCurrent?: () => boolean;
   onBeforeAuthCapture?: () => void;
   inspectRegistry?: boolean;
+}>;
+
+export type PreparedModelRuntimeBuildExtension = Readonly<{
+  afterMs: number;
+  signal: AbortSignal;
 }>;
 
 export type PreparedModelRuntimeBuildResult = Readonly<{
@@ -538,7 +543,7 @@ export function startSerializedSnapshotBuildBatch(
   pluginMetadataSnapshot?: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"],
   includeCredentialProviders = catalogMode === "live",
   progress?: {
-    extensionSignal?: AbortSignal;
+    extension?: PreparedModelRuntimeBuildExtension;
     onStage: (stage: string) => void;
     onPrepared: (input: PreparedModelRuntimeInput, result: PreparedModelRuntimeBuildResult) => void;
   },
@@ -607,16 +612,29 @@ export function startSerializedSnapshotBuildBatch(
     );
   })();
   let abandoned = false;
+  const extension = progress?.extension;
   const pending = runAbortableTimeout(
-    () =>
-      racePromiseWithAbortSignal(
-        startBuild,
-        progress?.extensionSignal,
-        () =>
-          new Error(
-            `prepared model runtime publication (${stage}) timed out after a configuration change`,
-          ),
-      ),
+    async () => {
+      if (!extension) {
+        return startBuild;
+      }
+      // Startup grace includes queue time. Only revoke the extra time once this
+      // batch has had the same budget as an ordinary refresh.
+      const built = await raceWithTimeout(startBuild, extension.afterMs, () => undefined, {
+        ref: false,
+      });
+      return (
+        built ??
+        racePromiseWithAbortSignal(
+          startBuild,
+          extension.signal,
+          () =>
+            new Error(
+              `prepared model runtime publication (${stage}) timed out after a configuration change`,
+            ),
+        )
+      );
+    },
     buildTimeoutMs,
     () => `prepared model runtime publication (${stage})`,
   ).catch((error: unknown) => {

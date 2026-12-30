@@ -20,6 +20,7 @@ import { resolveLegacyInheritedAuthDir } from "./legacy-inherited-auth-dir.js";
 import { preparePublishedModelCatalogOwnerIdentity } from "./prepared-model-catalog-owner.js";
 import {
   startSerializedSnapshotBuildBatch,
+  type PreparedModelRuntimeBuildExtension,
   type PreparedModelRuntimeBuildResult,
 } from "./prepared-model-runtime.build.js";
 import { stampPreparedModelRuntimeSnapshotConfig } from "./prepared-model-runtime.capture.js";
@@ -511,7 +512,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     ) => PreparedModelRuntimePluginGeneration | undefined;
     pluginMetadataSnapshot?: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"];
     progress?: {
-      extensionSignal?: AbortSignal;
+      extension?: PreparedModelRuntimeBuildExtension;
       onStage: (stage: string) => void;
       onPublished: (owner: PreparedModelRuntimeOwner) => void;
       retainReadyOnFailure: () => boolean;
@@ -620,7 +621,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
         params.includeCredentialProviders,
         progress
           ? {
-              extensionSignal: progress.extensionSignal,
+              extension: progress.extension,
               onStage: progress.onStage,
               onPrepared: (input, result) => {
                 const candidate = currentGroup.find((entry) => entry.input === input)!;

@@ -746,7 +746,10 @@ export function refreshPreparedModelRuntimeSnapshots(
               : undefined,
           progress: startup && {
             ...startup.progress,
-            extensionSignal: extension?.signal,
+            extension: extension && {
+              signal: extension.signal,
+              afterMs: modelRuntimeBuildTimeoutMs,
+            },
             admission: deferredAgentIds && { agentIds: deferredAgentIds, staged: stagedAdmissions },
           },
           acquisitionSignal,

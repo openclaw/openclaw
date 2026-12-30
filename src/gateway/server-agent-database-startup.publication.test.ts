@@ -27,6 +27,7 @@ import {
 import * as refreshScope from "../agents/prepared-model-runtime.refresh-scope.js";
 import { getPreparedModelRuntimeStartupStatus } from "../agents/prepared-model-runtime.startup-status.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as backoff from "../infra/backoff.js";
 import * as gatewayResourceProfile from "../infra/gateway-resource-profile.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
@@ -427,6 +428,7 @@ async function withInheritedProjection(
   scenario: {
     deferred: "first" | "second";
     earlyFailure?: boolean;
+    queuedMs?: number;
     includePeer?: boolean;
     onProjection?: (agentDir: string) => void;
   },
@@ -559,6 +561,9 @@ async function withInheritedProjection(
         await vi.advanceTimersByTimeAsync(1_000);
         inspected.resolve();
         await withinTest(replacing.promise, signal);
+        if (scenario.queuedMs) {
+          await vi.advanceTimersByTimeAsync(scenario.queuedMs);
+        }
         resume.resolve();
         await withinTest(projecting.promise, signal);
         await run({
@@ -571,7 +576,7 @@ async function withInheritedProjection(
           admission,
           expectVisible,
           releaseStartup: async (expected = "agent-database-inspection-pending") => {
-            await vi.advanceTimersByTimeAsync(119_001);
+            await vi.advanceTimersByTimeAsync(119_001 - (scenario.queuedMs ?? 0));
             expect(foreground).toBe(true);
             expect(metadataReady).toBe(false);
             await vi.advanceTimersByTimeAsync(1_000);
@@ -1306,6 +1311,61 @@ it("discards a late sibling projection during database cleanup after a timeout",
     },
   );
 });
+
+it.for(["finish", "stall"] as const)(
+  "starts the deferred model budget after waiting for foreground work (%s)",
+  async (outcome, { signal }) => {
+    await withInheritedProjection(
+      signal,
+      { deferred: "second", queuedMs: 60_000 },
+      async ({
+        releaseStartup,
+        advanceConfig,
+        releaseProjection,
+        admission,
+        preparation,
+        snapshot,
+      }) => {
+        await releaseStartup();
+        advanceConfig();
+        // The grace timer expired after 60,001 ms of actual build time.
+        await vi.advanceTimersByTimeAsync(59_998);
+        const pending = admission()?.code;
+        if (outcome === "stall") {
+          await vi.advanceTimersByTimeAsync(2);
+          await withinTest(preparation, signal);
+          await releaseProjection();
+          expect(admission()?.reason).toContain("timed out");
+          expect(snapshot("second")).toBeUndefined();
+        } else {
+          const retry = createDeferredCore();
+          const sleep = backoff.sleepWithAbort;
+          using _ = vi.spyOn(backoff, "sleepWithAbort").mockImplementation((...args) => {
+            const timer = sleep(...args);
+            if (args[0] === 500) {
+              retry.resolve();
+            }
+            return timer;
+          });
+          const settled = releaseProjection();
+          await withinTest(
+            awaitGateBeforeSettlement(
+              retry.promise,
+              settled,
+              "Publication settled without retrying the new config",
+            ),
+            signal,
+          );
+          await vi.advanceTimersByTimeAsync(500);
+          await settled;
+          expect(admission()).toBeUndefined();
+          expect(snapshot("second")?.config.logging?.level).toBe("debug");
+        }
+        expect(pending).toBe("agent-database-inspection-pending");
+      },
+    );
+  },
+);
 
 it("releases adopted waits at grace after a config-only reload", async ({ signal }) => {
   await withInheritedProjection(
