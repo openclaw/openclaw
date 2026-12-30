@@ -14,6 +14,7 @@ import { beginUpdatePostgresMigration } from "../update-doctor-migration-context
 import { databaseEngineAdapters } from "./adapters.js";
 import type { AdmittedStore, EngineConnection, StoreSchema } from "./contract.js";
 import { observeConnection } from "./observation.js";
+import { postgresAdmissionRecovery } from "./physical-facts-contract.js";
 import { admitPostgresPhysicalFacts } from "./physical-facts.js";
 import {
   admitPostgresCapabilities,
@@ -119,9 +120,7 @@ export function openEngineStore(ref: {
       );
     }
     if (!inspection.hasEngineAnchor && (ref.existingOnly || readOnly)) {
-      throw new Error(
-        "Missing PostgreSQL anchor; restore the matching PostgreSQL schema and anchor.",
-      );
+      throw new Error(postgresAdmissionRecovery.missingAnchor);
     }
     if (!inspection.hasEngineAnchor) {
       anchor.exec(
@@ -130,9 +129,7 @@ export function openEngineStore(ref: {
     }
     const rows = readEngineAnchor(anchor, "identity", true) ?? [];
     if (rows.length > 1 || (inspection.hasEngineAnchor && rows.length === 0)) {
-      throw new Error(
-        "Invalid engine anchor: expected exactly one identity. Restore a matching backup.",
-      );
+      throw new Error(postgresAdmissionRecovery.invalidAnchor);
     }
     const row = rows[0];
     if (row) {
@@ -141,7 +138,7 @@ export function openEngineStore(ref: {
         row.engine !== "postgres" ||
         typeof row.schema !== "string"
       ) {
-        throw new Error("Invalid PostgreSQL anchor identity. Restore a matching backup.");
+        throw new Error(postgresAdmissionRecovery.invalidIdentity);
       }
       return { storeId: row.store_id, namespace: row.schema };
     }
@@ -215,22 +212,17 @@ export function openEngineStore(ref: {
               .prepare("SELECT version, store_id FROM openclaw_schema_meta WHERE store = ?")
               .get(schema.id);
           } catch (cause) {
-            throw new Error(
-              "Missing PostgreSQL metadata; use the matching OpenClaw version or restore the matching PostgreSQL schema and anchor.",
-              { cause },
-            );
+            throw new Error(postgresAdmissionRecovery.unreadableMetadata, { cause });
           }
           if (!meta) {
             if (ref.existingOnly || !fresh) {
-              throw new Error(
-                "Missing PostgreSQL metadata; restore the matching PostgreSQL schema and anchor.",
-              );
+              throw new Error(postgresAdmissionRecovery.missingMetadata);
             }
             adapter.schema.bootstrap(store, db);
           } else {
             if (meta.store_id !== identity.storeId) {
               throw new Error(
-                `PostgreSQL database identity mismatch: expected ${identity.storeId}, found ${String(meta.store_id)}. Restore the matching anchor and PostgreSQL backup.`,
+                `PostgreSQL database identity mismatch: expected ${identity.storeId}, found ${String(meta.store_id)}. ${postgresAdmissionRecovery.identityMismatch}`,
               );
             }
             if (Number(meta.version) < schema.version) {

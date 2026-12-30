@@ -6,10 +6,7 @@ import {
   getDatabaseEngineSelection,
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
-import {
-  postgresCapabilityRecovery,
-  postgresSchemaRecovery,
-} from "../infra/database-engine/physical-facts-contract.js";
+import { postgresAdmissionRecovery } from "../infra/database-engine/physical-facts-contract.js";
 import { selectDatabaseEngine } from "../infra/database-engine/registry.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { isValidEnvSecretRefId } from "../secrets/ref-contract.js";
@@ -30,7 +27,7 @@ export function getPluginMetadataReadCache(config?: OpenClawConfig) {
 
 function postgresPreparationHint(error: unknown) {
   const causes = collectNestedErrorCandidates(error);
-  const recovery = [postgresSchemaRecovery, postgresCapabilityRecovery].find((hint) =>
+  const recovery = Object.values(postgresAdmissionRecovery).find((hint) =>
     causes.some((cause) => cause instanceof Error && cause.message.includes(hint)),
   );
   return recovery ? `Cannot read PostgreSQL plugin state. ${recovery}` : undefined;

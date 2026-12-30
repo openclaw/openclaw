@@ -6,11 +6,7 @@ import {
   type SqliteDatabaseFactKey,
 } from "../sqlite-database-admission.js";
 import type { StoreSchema } from "./contract.js";
-import {
-  postgresCapabilityRecovery,
-  postgresSchemaRecovery as recovery,
-  type PostgresCapabilities,
-} from "./physical-facts-contract.js";
+import { postgresAdmissionRecovery, type PostgresCapabilities } from "./physical-facts-contract.js";
 import {
   hasPostgresCatalogColumn,
   postgresCatalogQuery,
@@ -34,6 +30,7 @@ export function postgresStoreNamespace(
 export const postgresSchemaMetadataSql = `CREATE TABLE openclaw_schema_meta (
   store TEXT PRIMARY KEY, version BIGINT NOT NULL, store_id TEXT NOT NULL,
   fingerprint TEXT, ddl_hash TEXT, server_major BIGINT)`;
+const recovery = postgresAdmissionRecovery.schema;
 const canonicalNamespace = "openclaw_schema";
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -66,7 +63,7 @@ export function admitPostgresCapabilities(db: PostgresSqlConnection): PostgresCa
     row.server_encoding !== "UTF8" ||
     row.client_encoding !== "UTF8"
   ) {
-    throw new Error(postgresCapabilityRecovery);
+    throw new Error(postgresAdmissionRecovery.capabilities);
   }
   const facts: PostgresCapabilities = {
     serverMajor: Math.floor(row.version / 10000),

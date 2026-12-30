@@ -14,7 +14,10 @@ import {
   getDatabaseEngineSelection,
   installDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
-import { listDatabaseEngineStores } from "../infra/database-engine/registry.js";
+import {
+  listDatabaseEngineStores,
+  selectDatabaseEngine,
+} from "../infra/database-engine/registry.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveManifestActivationPluginIds } from "./activation-planner.js";
 import { resolvePluginActivationSourceConfig } from "./activation-source-config.js";
@@ -168,8 +171,44 @@ export function createPluginCliLoadSession(
   };
 }
 
+function readLocalPluginCliInventory(config: OpenClawConfig, params: PluginCliPublicLoadParams) {
+  const env = params.env ?? process.env;
+  const { workspaceDir } = resolvePluginControlPlaneWorkspace({ config, env });
+  const manifestRegistry = loadPluginManifestRegistryCore({
+    config,
+    env,
+    workspaceDir,
+    installRecords: {},
+  });
+  const activationSourceConfig = resolvePluginActivationSourceConfig({ config });
+  const owners = resolvePrimaryCommandManifestPluginIds(
+    { activationSourceConfig, workspaceDir, env, manifestRegistry },
+    params.primaryCommand,
+  );
+  if (owners?.length !== 0) {
+    return { owners, canExcludeCommand: false };
+  }
+  const normalizedConfig = normalizePluginsConfig(activationSourceConfig.plugins);
+  const manifests = new Map(
+    manifestRegistry.plugins.map((plugin) => [normalizePluginId(plugin.id), plugin]),
+  );
+  const candidates = normalizedConfig.allow.length
+    ? normalizedConfig.allow
+    : [...manifests.keys(), ...Object.keys(normalizedConfig.entries)];
+  const unknown = candidates.some(
+    (id) =>
+      manifests.get(id)?.cliCommands === undefined &&
+      passesManifestOwnerBasePolicy({ plugin: { id }, normalizedConfig }),
+  );
+  return {
+    owners: unknown ? undefined : owners,
+    canExcludeCommand: !unknown && normalizedConfig.allow.length > 0,
+  };
+}
+
 function withPreparedPluginCliLoad<T>(
   params: PluginCliPublicLoadParams,
+  mode: "metadata" | "runtime",
   load: (prepared: PreparedPluginCliLoad) => Promise<T>,
   onUnavailable: (owners: string[] | undefined, hint?: string) => T,
 ): Promise<T> {
@@ -179,43 +218,24 @@ function withPreparedPluginCliLoad<T>(
     if (config.plugins?.enabled === false) {
       return Promise.resolve(onUnavailable([]));
     }
+    const inventory =
+      mode === "metadata" &&
+      params.primaryCommand &&
+      config.plugins?.allow?.length &&
+      (getDatabaseEngineSelection()?.effectiveEngines.state ??
+        selectDatabaseEngine({ id: "state", postgres: true }, config)) === "postgres"
+        ? readLocalPluginCliInventory(config, params)
+        : undefined;
+    if (inventory?.canExcludeCommand) {
+      return Promise.resolve(onUnavailable([]));
+    }
     return withPluginLoadState(
       config,
       params.env,
       () => load(session.resolve({ ...params, cfg: config })),
       (hint) => {
-        const env = params.env ?? process.env;
-        const { workspaceDir } = resolvePluginControlPlaneWorkspace({ config, env });
-        const manifestRegistry = loadPluginManifestRegistryCore({
-          config,
-          env,
-          workspaceDir,
-          installRecords: {},
-        });
-        const activationSourceConfig = resolvePluginActivationSourceConfig({ config });
-        const owners = resolvePrimaryCommandManifestPluginIds(
-          { activationSourceConfig, workspaceDir, env, manifestRegistry },
-          params.primaryCommand,
-        );
-        if (owners?.length === 0) {
-          const normalizedConfig = normalizePluginsConfig(activationSourceConfig.plugins);
-          const manifests = new Map(
-            manifestRegistry.plugins.map((plugin) => [normalizePluginId(plugin.id), plugin]),
-          );
-          const candidates = normalizedConfig.allow.length
-            ? normalizedConfig.allow
-            : [...manifests.keys(), ...Object.keys(normalizedConfig.entries)];
-          if (
-            candidates.some(
-              (id) =>
-                manifests.get(id)?.cliCommands === undefined &&
-                passesManifestOwnerBasePolicy({ plugin: { id }, normalizedConfig }),
-            )
-          ) {
-            return onUnavailable(undefined, hint);
-          }
-        }
-        return onUnavailable(owners, hint);
+        const local = inventory ?? readLocalPluginCliInventory(config, params);
+        return onUnavailable(local.owners, hint);
       },
     );
   });
@@ -477,6 +497,7 @@ export async function loadPluginCliDescriptors(
   try {
     const registry = await withPreparedPluginCliLoad(
       params,
+      "metadata",
       (prepared) => loadPluginCliMetadataRegistryWithContext(prepared, params.primaryCommand),
       () => createEmptyPluginRegistry(),
     );
@@ -498,6 +519,7 @@ export async function loadPluginCliRegistrationEntriesWithDefaults(
   const needsSelection = !getDatabaseEngineSelection();
   return withPreparedPluginCliLoad(
     params,
+    mode,
     (prepared) => loadPreparedPluginCliEntries(prepared, params, mode, needsSelection),
     (owners, hint) => {
       if (mode === "metadata" || owners?.length === 0) {
@@ -571,6 +593,7 @@ export async function resolvePluginCliRootOwnerIds(
   }
   const ownerIds = await withPreparedPluginCliLoad(
     params,
+    "metadata",
     (prepared) => resolvePrimaryCommandPluginIds(prepared, primaryCommand),
     (owners) => owners,
   );

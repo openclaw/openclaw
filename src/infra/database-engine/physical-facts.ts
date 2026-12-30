@@ -10,6 +10,7 @@ import { postgresReadSnapshots } from "../sqlite-schema-scope.js";
 import { StartupMaintenanceRequiredError } from "../startup-maintenance-required.js";
 import type { StoreSchema } from "./contract.js";
 import {
+  postgresAdmissionRecovery,
   postgresPhysicalFactsKey as admissionKey,
   type PostgresPhysicalFacts,
 } from "./physical-facts-contract.js";
@@ -26,8 +27,7 @@ import {
 } from "./postgres-schema.js";
 
 export type { PostgresPhysicalFacts } from "./physical-facts-contract.js";
-const recovery =
-  "Use the matching OpenClaw version or restore the matching PostgreSQL schema and anchor.";
+const recovery = postgresAdmissionRecovery.metadata;
 
 export function getPostgresPhysicalFacts(db: EngineConnection, options?: { refresh?: boolean }) {
   if (isPostgresSqlConnection(db) && db.isTransaction && !options?.refresh) {
@@ -68,7 +68,7 @@ export function admitPostgresPhysicalFacts(params: {
     if (retained.minReader > readerVersion) {
       throw new StartupMaintenanceRequiredError(
         "newer-schema",
-        `PostgreSQL ${params.store} schema ${retained.version} requires minimum reader ${retained.minReader}; this build supports ${readerVersion}. Use a compatible binary or reverse-port before downgrading.`,
+        `PostgreSQL ${params.store} schema ${retained.version} requires minimum reader ${retained.minReader}; this build supports ${readerVersion}. ${postgresAdmissionRecovery.newerSchema}`,
       );
     }
     if (params.schema && retained.version > readerVersion && !retained.schemaHash) {
@@ -110,7 +110,7 @@ export function admitPostgresPhysicalFacts(params: {
   if (snapshot.minReader > readerVersion) {
     throw new StartupMaintenanceRequiredError(
       "newer-schema",
-      `PostgreSQL ${params.store} schema ${row.version} requires minimum reader ${snapshot.minReader}; this build supports ${readerVersion}. Use a compatible binary or reverse-port before downgrading.`,
+      `PostgreSQL ${params.store} schema ${row.version} requires minimum reader ${snapshot.minReader}; this build supports ${readerVersion}. ${postgresAdmissionRecovery.newerSchema}`,
     );
   }
   let schemaHash: string | undefined;
