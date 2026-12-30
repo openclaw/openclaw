@@ -524,6 +524,7 @@ it.each([
   { parentMs: 60_000, leftMs: 60_000 },
 ])("limits the service stop to the time Doctor has left (parent=$parentMs)", async (scenario) => {
   let elapsedMs = 0;
+  let drain: Promise<unknown> | undefined;
   vi.spyOn(Date, "now").mockReturnValue(1_000);
   vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
   boundary.owner.mockReturnValue({ state: "live", mode: "supervised" });
@@ -531,8 +532,9 @@ it.each([
   const stop = boundary.stop.getMockImplementation()!;
   boundary.stop.mockImplementation(async (params) => {
     if (params.phase !== "inspect") {
-      left.push(params.deadline?.remainingMs());
+      left.push(params.deadline?.remainingMs(), params.deadline?.signal.aborted);
       elapsedMs += 5_000;
+      drain = waitForSignalExitBarriers("SIGINT").catch((error: unknown) => error);
       left.push(params.deadline?.remainingMs(), params.deadline?.signal.aborted);
     }
     return await stop(params);
@@ -546,8 +548,9 @@ it.each([
       scenario.parentMs === undefined ? undefined : 1_000 + scenario.parentMs,
   });
   await maintenance!.finish({});
+  await drain;
 
-  expect(left).toEqual([scenario.leftMs, scenario.leftMs - 5_000, false]);
+  expect(left).toEqual([scenario.leftMs, false, scenario.leftMs - 5_000, true]);
 });
 
 it("releases ownership acquired after the parent deadline without starting repair", async () => {

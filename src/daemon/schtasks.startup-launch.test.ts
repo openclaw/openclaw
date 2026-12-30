@@ -681,6 +681,7 @@ describe("Windows Startup launcher", () => {
         callGatewayCli.mockImplementation(async (options) => {
           await options.prepareDispatchCurrent();
           options.assertDispatchCurrent();
+          now += Math.min(waitsMs / 9, options.timeoutMs!);
         });
         const deadline = {
           remainingMs: () => startedAt + limitMs - now,
