@@ -250,19 +250,16 @@ class ChatHistoryReaderLayoutTest {
   @Test
   fun transcriptFlingCanReachTheOlderPageAfterRelease() {
     var requested = false
-    lateinit var reader: ChatReaderScrollController
     composeRule.setContent {
       ClawDesignTheme {
         val timeline = prepareChatHistory((1..13).map { row(it) }, "session", "session").buildTimeline(0, emptyList(), null)
-        reader = rememberChatReaderScrollController("gateway|agent|fling", timeline, false, historyPaging = ChatHistoryPaging(hasOlder = true), onLoadOlderHistory = { requested = true })
+        val reader = rememberChatReaderScrollController("gateway|agent|fling", timeline, false, historyPaging = ChatHistoryPaging(hasOlder = true), onLoadOlderHistory = { requested = true })
         ReaderList(reader, Modifier.fillMaxWidth().height(300.dp)) { messageRows(timeline) }
       }
     }
-    composeRule.waitForIdle()
-    val start = reader.listState.firstVisibleItemIndex to reader.listState.firstVisibleItemScrollOffset
     flingTowardHistory()
     composeRule.waitForIdle()
-    assertTrue("The released fling must request older history: start=$start end=${reader.listState.firstVisibleItemIndex to reader.listState.firstVisibleItemScrollOffset} rows=${reader.listState.layoutInfo.visibleItemsInfo.map { it.index }}", requested)
+    assertTrue(requested)
   }
 
   @Test

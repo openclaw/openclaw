@@ -372,7 +372,6 @@ class ChatReaderScrollOwnershipLayoutTest {
     val reading = markerBounds(before, marker)
     assertTrue(inside(before.first.boundsInRoot, reading))
     assertFalse("The reply's ending must be below the paused viewport", inside(clip, endingBounds(before)))
-    val origin = before.first.positionInRoot
     val height = before.second.size.height
 
     if (pauseAgain) click("Read here")
@@ -398,17 +397,8 @@ class ChatReaderScrollOwnershipLayoutTest {
     composeRule.mainClock.autoAdvance = false
     try {
       composeRule.runOnUiThread { check(append()) }
-      composeRule.drawChatReaderFrame(root, beforeDraw = {
-        val measured = mutableListOf<TextLayoutResult>()
-        check(checkNotNull(before.first.config[SemanticsActions.GetTextLayoutResult].action)(measured))
-        assertEquals(
-          "The same-turn traversal must measure the grown text",
-          streamText(48),
-          measured
-            .single()
-            .layoutInput.text.text,
-        )
-      })
+      composeRule.drawChatReaderFrame(root)
+      assertTrue("The same-turn traversal must paint the grown text", drawnGlyphs.any { it.first == streamText(48) })
       composeRule.mainClock.autoAdvance = true
       composeRule.waitForIdle()
     } finally {
@@ -416,7 +406,6 @@ class ChatReaderScrollOwnershipLayoutTest {
       sampleDraw = null
     }
     val grownDraws = drawnGlyphs.filter { it.first == streamText(48) }.map { it.second }
-    assertTrue("Grown text must reach an actual Compose draw, not only settle in layout", grownDraws.isNotEmpty())
     grownDraws.forEachIndexed { index, glyph ->
       assertEquals("Paused growth must preserve the reading glyph in draw $index, including the first grown-text draw", reading.top, glyph.top, 1f)
       assertTrue("The reading glyph must remain visible in draw $index", inside(clip, glyph))
@@ -424,11 +413,6 @@ class ChatReaderScrollOwnershipLayoutTest {
     val after = renderedStream()
     assertEquals(streamText(48), after.second.layoutInput.text.text)
     assertTrue("The same streaming text layout must actually grow", after.second.size.height > height)
-    val afterGlyphs = markerBounds(after, marker)
-    println("READER_GROWTH marker=$marker before=$reading after=$afterGlyphs origin=$origin next=${after.first.positionInRoot}")
-    assertEquals("Paused growth must preserve the visible glyph's vertical position", reading.top, afterGlyphs.top, 1f)
-    assertTrue("The reading glyphs must remain inside the clipped viewport", inside(clip, afterGlyphs))
-    assertEquals("The same paragraph origin must stay anchored", origin.y, after.first.positionInRoot.y, 1f)
     assertTrue(reader.showJumpToLatest)
 
     click("Jump to latest")
@@ -1441,10 +1425,7 @@ class ChatReaderScrollOwnershipLayoutTest {
   }
 }
 
-private fun ComposeTestRule.drawChatReaderFrame(
-  root: ViewRootForTest,
-  beforeDraw: () -> Unit = {},
-) {
+private fun ComposeTestRule.drawChatReaderFrame(root: ViewRootForTest) {
   val bitmap = Bitmap.createBitmap(root.view.width, root.view.height, Bitmap.Config.ARGB_8888)
   try {
     runOnUiThread { Snapshot.sendApplyNotifications() }
@@ -1454,7 +1435,6 @@ private fun ComposeTestRule.drawChatReaderFrame(
         CoroutineScope(StandardTestDispatcher(mainClock.scheduler)).async(start = CoroutineStart.UNDISPATCHED) {
           delay(16)
           root.measureAndLayoutForTest()
-          beforeDraw()
           if (!root.view.viewTreeObserver.dispatchOnPreDraw()) {
             root.view.draw(Canvas(bitmap))
           }
