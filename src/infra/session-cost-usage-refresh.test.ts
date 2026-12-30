@@ -1063,48 +1063,101 @@ async function writeUsageSession(agentId: string) {
   return { logical, physical, storePath, target, now };
 }
 
-it.each(["coalesced", "explicit"] as const)(
-  "ignores a missing SQLite publication replaced before the reader joined (%s)",
-  async (phase) => {
-    await withRefreshFixture(
-      async ({ agentId, refresh, read, request, event }) => {
-        const { logical, physical, storePath } = await writeUsageSession(agentId);
-        const rebuild = await useRealRefresh();
-        const missing = event();
-        const replacement = event();
-        refresh
-          .mockImplementationOnce(async (params) => {
-            await missing.promise;
-            params.onMissingTranscripts?.([logical]);
+it.each([
+  "coalesced",
+  "explicit",
+  "late explicit",
+  "cross scope",
+  "both missing",
+  "last missing",
+  "mixed batch",
+] as const)("reports the latest SQLite publication across aliases (%s)", async (phase) => {
+  await withRefreshFixture(
+    async ({ agentId, refresh, read, request, event, newScope }) => {
+      const { logical, physical, storePath } = await writeUsageSession(agentId);
+      const rebuild = await useRealRefresh();
+      const first = event();
+      const replacement = event();
+      const initialWrite = event();
+      const mixed = phase === "mixed batch";
+      const archive = path.join(path.dirname(storePath), "archived.jsonl");
+      const split =
+        mixed || phase === "cross scope" || phase === "both missing" || phase === "last missing";
+      const lastMissing = phase === "both missing" || phase === "last missing";
+      const original = split ? physical : logical;
+      const next = split ? logical : physical;
+      refresh
+        .mockImplementationOnce(async (params) => {
+          await first.promise;
+          if (phase === "last missing") {
+            return rebuild(params).finally(() => initialWrite.resolve());
+          }
+          params.onMissingTranscripts?.([original]);
+          return "refreshed";
+        })
+        .mockImplementationOnce(async (params) => {
+          await replacement.promise;
+          if (lastMissing) {
+            params.onMissingTranscripts?.([next]);
             return "refreshed";
-          })
-          .mockImplementationOnce(async (params) => {
-            await replacement.promise;
-            return rebuild(params);
-          })
-          .mockResolvedValue("refreshed");
-        vi.useFakeTimers();
-        request({ storePath, sessionFiles: [logical], coalesce: true });
-        await tick(30_000, 1);
-        request({ storePath, sessionFiles: [physical], coalesce: phase === "coalesced" });
-        const reading = read(physical);
-        const settled = vi.fn();
-        void reading.then(settled, settled);
-        missing.resolve();
+          }
+          if (mixed) {
+            await rebuild({ ...params, sessionFiles: [next] });
+            throw new MissingUsageTranscriptsError([archive]);
+          }
+          return rebuild(params);
+        })
+        .mockResolvedValue("refreshed");
+      vi.useFakeTimers();
+      request({ storePath, sessionFiles: [original], coalesce: !split });
+      await tick(split ? 0 : 30_000, 1);
+      const selected = mixed ? [next, archive] : [next];
+      const replace = () =>
+        request(
+          { storePath, sessionFiles: selected, coalesce: split || phase === "coalesced" },
+          split ? newScope() : undefined,
+        );
+      if (phase !== "late explicit") {
+        replace();
+      }
+      const reading = read(physical);
+      const other = mixed ? read(archive) : undefined;
+      const settled = vi.fn();
+      void reading.then(settled, settled);
+      if (phase === "late explicit") {
+        replace();
+      }
+      if (split) {
         await tick(1, 2);
-        expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toEqual([[logical], [physical]]);
-        expect(settled).not.toHaveBeenCalled();
-        replacement.resolve();
-        await vi.advanceTimersByTimeAsync(1);
-        expect(await reading).toMatchObject({
-          summaries: [{ totalTokens: 10 }],
-          cacheStatus: { status: "fresh" },
-        });
-      },
-      { fileCount: 0, fakeTimers: false },
-    );
-  },
-);
+      }
+      first.resolve();
+      if (phase === "last missing") {
+        await awaitGateBeforeSettlement(
+          initialWrite.promise,
+          reading,
+          "Report skipped the first publication",
+        );
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refresh.mock.calls.slice(0, 2).map(([p]) => p.sessionFiles)).toEqual([
+        [original],
+        phase === "late explicit" ? [original] : selected,
+      ]);
+      expect(settled).not.toHaveBeenCalled();
+      replacement.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      const result = await reading;
+      if (other) {
+        expect((await other).cacheStatus.status).toBe("partial");
+      }
+      expect(result.cacheStatus.status).toBe(lastMissing ? "partial" : "fresh");
+      if (phase !== "both missing") {
+        expect(result.summaries).toMatchObject([{ totalTokens: 10 }]);
+      }
+    },
+    { fileCount: 0, fakeTimers: false },
+  );
+});
 
 it("matches SQLite publications for SQL and packed overviews across scopes", async () => {
   await withRefreshFixture(
@@ -1113,8 +1166,6 @@ it("matches SQLite publications for SQL and packed overviews across scopes", asy
       const startMs = Math.floor(now / 86_400_000) * 86_400_000;
       const rebuild = await useRealRefresh();
       expect(await rebuild({ config, agentId, storePath, waitForRefresh: true })).toBe("refreshed");
-      // Simulate a missed usage write. SQL checks the sequence while the packed
-      // overview compares the checkpoint time with the transcript's last write.
       openOpenClawAgentDatabase({ agentId }).db.exec(`
         UPDATE session_usage_sources SET applied_seq = applied_seq - 1, checkpoint_mtime_ms = 0, scanned_at = 0
         WHERE applied_seq > 0 AND session_id = 'shared-id'`);

@@ -63,7 +63,10 @@ const USAGE_COST_MEMORY_RETRY_MS = 5 * 60_000;
 const USAGE_REPORT_REFRESH_WAIT_MS = 10_000;
 const logger = createSubsystemLogger("usage-cost-cache");
 
-type UsageCostPublicationReader = Pick<Deferred, "resolve" | "reject">;
+type UsageCostPublicationReader = {
+  resolve: (published?: string) => void;
+  reject: Deferred["reject"];
+};
 
 class UsageCostPublication {
   readonly readers = new Set<UsageCostPublicationReader>();
@@ -104,9 +107,9 @@ class UsageCostPublication {
     }
   }
 
-  resolve(): void {
+  resolve(published?: string): void {
     for (const reader of this.readers) {
-      reader.resolve();
+      reader.resolve(published);
     }
   }
 
@@ -131,7 +134,7 @@ type UsageCostRefreshState = {
   fullRefreshRequested: boolean;
   publishRequested?: boolean;
   completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
-  lossReaders: Set<(files: string[], state: UsageCostRefreshState) => void>;
+  lossReaders: Set<(files: string[]) => void>;
   pendingSessionFiles: Map<string, UsageCostRefreshWindow | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
   pendingForkRecount?: string[];
@@ -171,8 +174,6 @@ function isUsageCostRefreshQueued(databasePath: string): boolean {
 }
 
 function usageCostRefreshQueueSize(databasePath: string, files: Set<string>): number {
-  // A quiet publisher can cover a stale SQL row in another scope. It still
-  // counts as pending for this report even if this scope submitted nothing.
   const state = usageCostRefreshes.get(getAsyncWorkSignal())?.get(databasePath);
   if (!state) {
     return files.size;
@@ -210,8 +211,6 @@ function collectMissingTranscripts() {
 }
 
 function usagePublicationFiles(stores: PreparedUsageCostWorker["stores"]) {
-  // Keep the publisher's original selector and deadline. Only the worker's captured
-  // store bindings can tell which logical and physical markers name one transcript.
   const groups = new Map<string, string[]>();
   for (const { agentId, storePath, database } of stores) {
     const key = JSON.stringify([agentId, database.path]);
@@ -257,18 +256,13 @@ async function flushPendingUsageCostRefresh(
   const aliases = usagePublicationFiles(prepared.stores);
   const selectors = sessionFiles && new Set(sessionFiles);
   const pending = new Set<UsageCostPublication>();
-  const recordLoss = (files: string[], state: UsageCostRefreshState) => {
-    // A replacement under another selector can already be queued when we join.
-    // Only ignore loss if this reader is also waiting for that publication.
-    const lost = files.flatMap((file) => {
-      const equivalents = aliases(file);
-      const replaced = equivalents.some((candidate) => {
-        const next = state.readingSessionFiles.get(candidate);
-        return next && pending.has(next) && state.pendingSessionFiles.has(candidate);
-      });
-      return replaced ? [] : equivalents;
-    });
-    record(selectors ? lost.filter((file) => selectors.has(file)) : lost);
+  const lost = new Set<string>();
+  const recordLoss = (files: string[]) => {
+    for (const file of files.flatMap(aliases)) {
+      if (!selectors || selectors.has(file)) {
+        lost.add(file);
+      }
+    }
   };
   for (const refreshes of usageCostRefreshes.values()) {
     const state = refreshes.get(key);
@@ -306,7 +300,12 @@ async function flushPendingUsageCostRefresh(
     const published = createDeferredCore();
     let remaining = pending.size;
     const reader: UsageCostPublicationReader = {
-      resolve() {
+      resolve(file) {
+        if (file !== undefined && lost.size) {
+          for (const name of aliases(file)) {
+            lost.delete(name);
+          }
+        }
         if (--remaining === 0) {
           published.resolve();
         }
@@ -325,6 +324,7 @@ async function flushPendingUsageCostRefresh(
       for (const state of watching) {
         state.lossReaders.delete(recordLoss);
       }
+      record([...lost]);
     }
   }
 }
@@ -906,17 +906,15 @@ function mergeUsageCostRefreshRequest(
   }
   const now = monotonicNow();
   for (let sessionFile of params.sessionFiles) {
-    if (params.coalesce) {
-      // A second append can use a different selector while the worker is running.
-      // Keep it on the reader's publication so the first result cannot release it.
-      if (!state.readingSessionFiles.has(sessionFile)) {
-        for (const active of state.readingAliases.get(sessionFile) ?? []) {
-          if (state.readingSessionFiles.get(active.file) === active) {
-            sessionFile = active.file;
-            break;
-          }
+    if (!state.readingSessionFiles.has(sessionFile)) {
+      for (const active of state.readingAliases.get(sessionFile) ?? []) {
+        if (state.readingSessionFiles.get(active.file) === active) {
+          sessionFile = active.file;
+          break;
         }
       }
+    }
+    if (params.coalesce) {
       state.dirtySessionFiles.add(sessionFile);
     }
     const pending = state.pendingSessionFiles.get(sessionFile);
@@ -1121,7 +1119,7 @@ async function runQueuedUsageCostRefresh(
             background: true,
             maxFiles: USAGE_COST_REFRESH_BATCH_SIZE,
             onMissingTranscripts: (files) => {
-              missing.push(...files.filter((file) => !state.pendingSessionFiles.has(file)));
+              missing.push(...files);
               state.fullRefreshRequested = true;
             },
             onRemaining: (files) => {
@@ -1166,7 +1164,7 @@ async function runQueuedUsageCostRefresh(
           }
           if (missing.length > 0) {
             for (const record of state.lossReaders) {
-              record(missing, state);
+              record(missing);
             }
           }
           if (result === "busy") {
@@ -1197,7 +1195,9 @@ async function runQueuedUsageCostRefresh(
           for (const file of sessionFiles) {
             if (!state.pendingSessionFiles.has(file)) {
               state.dirtySessionFiles.delete(file);
-              state.readingSessionFiles.get(file)?.resolve();
+              state.readingSessionFiles
+                .get(file)
+                ?.resolve(missing.includes(file) ? undefined : file);
               state.readingSessionFiles.delete(file);
             }
           }
