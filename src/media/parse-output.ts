@@ -442,9 +442,11 @@ function parseMediaReferences(
   rawPayload: string,
   onReference?: (filename: string, start: number, quoted: boolean) => void,
 ) {
-  const quotedList = readQuotedMediaReferenceList(rawPayload);
-  const payload = !quotedList && rawPayload.startsWith("`") ? rawPayload.slice(1) : rawPayload;
-  const offset = rawPayload.length - payload.length;
+  const startsWithTick = rawPayload.startsWith("`");
+  const tickList = startsWithTick ? readQuotedMediaReferenceList(rawPayload) : null;
+  const offset = startsWithTick && !tickList ? 1 : 0;
+  const payload = rawPayload.slice(offset);
+  const quotedList = tickList ?? readQuotedMediaReferenceList(payload);
   const stripped = unwrapQuoted(payload);
   const unwrapped = quotedList ? undefined : stripped;
   const payloadValue = unwrapped ?? payload;
