@@ -1,6 +1,7 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { expectedCliError } from "../cli/expected-cli-error.js";
 import type { CliPluginInvocationResources } from "../cli/plugin-invocation-resources.js";
 import { collectUniqueCommandDescriptors } from "../cli/program/command-descriptor-utils.js";
 import { getCliPluginInvocationResources } from "../cli/runtime-cleanup-scope.js";
@@ -9,26 +10,35 @@ import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  getDatabaseEngineInput,
   getDatabaseEngineSelection,
   installDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
-import { listDatabaseEngineStores } from "../infra/database-engine/registry.js";
+import {
+  listDatabaseEngineStores,
+  selectDatabaseEngine,
+} from "../infra/database-engine/registry.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveManifestActivationPluginIds } from "./activation-planner.js";
 import { resolvePluginActivationSourceConfig } from "./activation-source-config.js";
 import { bindPluginCliProgram } from "./cli-callback-binding.js";
 import { pluginCliGatewayNodesRuntime } from "./cli-gateway-nodes-runtime.js";
 import { withPluginCliServiceScheduler } from "./cli-service-scheduler.js";
+import { normalizePluginId, normalizePluginsConfig } from "./config-state.js";
 import { resolvePluginControlPlaneWorkspace } from "./control-plane-workspace.js";
 import { readPluginDoctorContracts } from "./doctor-contract-registry.js";
 import type { PluginLoadOptions } from "./loader.js";
 import {
   acquirePluginRegistryForInspection,
   loadOpenClawPluginCliRegistry,
+  loadOpenClawPluginsAsync,
   loadPluginRegistryHandle,
 } from "./loader.js";
+import { passesManifestOwnerBasePolicy } from "./manifest-owner-policy.js";
+import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { getPluginValueInstance } from "./plugin-instance-scope.js";
+import { withPluginLoadState } from "./plugin-load-state.js";
 import {
   resolvePluginMetadataEnvFingerprint,
   resolvePluginMetadataSnapshot,
@@ -161,12 +171,81 @@ export function createPluginCliLoadSession(
   };
 }
 
-function resolvePreparedPluginCliLoad(params: PluginCliPublicLoadParams): PreparedPluginCliLoad {
-  return (params.session ?? createPluginCliLoadSession()).resolve(params);
+function readLocalPluginCliInventory(config: OpenClawConfig, params: PluginCliPublicLoadParams) {
+  const env = params.env ?? process.env;
+  const { workspaceDir } = resolvePluginControlPlaneWorkspace({ config, env });
+  const manifestRegistry = loadPluginManifestRegistryCore({
+    config,
+    env,
+    workspaceDir,
+    installRecords: {},
+  });
+  const activationSourceConfig = resolvePluginActivationSourceConfig({ config });
+  const owners = resolvePrimaryCommandManifestPluginIds(
+    { activationSourceConfig, workspaceDir, env, manifestRegistry },
+    params.primaryCommand,
+  );
+  if (owners?.length !== 0) {
+    return { owners, canExcludeCommand: false };
+  }
+  const normalizedConfig = normalizePluginsConfig(activationSourceConfig.plugins);
+  const manifests = new Map(
+    manifestRegistry.plugins.map((plugin) => [normalizePluginId(plugin.id), plugin]),
+  );
+  const candidates = normalizedConfig.allow.length
+    ? normalizedConfig.allow
+    : [...manifests.keys(), ...Object.keys(normalizedConfig.entries)];
+  const unknown = candidates.some(
+    (id) =>
+      manifests.get(id)?.cliCommands === undefined &&
+      passesManifestOwnerBasePolicy({ plugin: { id }, normalizedConfig }),
+  );
+  return {
+    owners: unknown ? undefined : owners,
+    canExcludeCommand: !unknown && normalizedConfig.allow.length > 0,
+  };
+}
+
+function withPreparedPluginCliLoad<T>(
+  params: PluginCliPublicLoadParams,
+  mode: "metadata" | "runtime",
+  load: (prepared: PreparedPluginCliLoad) => Promise<T>,
+  onUnavailable: (owners: string[] | undefined, hint?: string) => T,
+): Promise<T> {
+  const session = params.session ?? createPluginCliLoadSession();
+  return session.withCache(() => {
+    const config = params.cfg ?? getRuntimeConfig();
+    if (config.plugins?.enabled === false) {
+      return Promise.resolve(onUnavailable([]));
+    }
+    const inventory =
+      mode === "metadata" &&
+      params.primaryCommand &&
+      config.plugins?.allow?.length &&
+      (getDatabaseEngineSelection()?.effectiveEngines.state ??
+        selectDatabaseEngine({ id: "state", postgres: true }, config)) === "postgres"
+        ? readLocalPluginCliInventory(config, params)
+        : undefined;
+    if (inventory?.canExcludeCommand) {
+      return Promise.resolve(onUnavailable([]));
+    }
+    return withPluginLoadState(
+      config,
+      params.env,
+      () => load(session.resolve({ ...params, cfg: config })),
+      (hint) => {
+        const local = inventory ?? readLocalPluginCliInventory(config, params);
+        return onUnavailable(local.owners, hint);
+      },
+    );
+  });
 }
 
 function resolvePrimaryCommandManifestPluginIds(
-  context: PluginRuntimeLoadContext,
+  context: Pick<
+    PluginRuntimeLoadContext,
+    "activationSourceConfig" | "workspaceDir" | "env" | "manifestRegistry"
+  >,
   primaryCommand: string | undefined,
 ): string[] | undefined {
   const normalizedPrimary = normalizeLowercaseStringOrEmpty(primaryCommand);
@@ -223,6 +302,21 @@ async function resolvePrimaryCommandPluginIds(
   );
 }
 
+async function inspectCliRegistry(
+  prepared: PreparedPluginCliLoad,
+  options: PluginLoadOptions,
+): Promise<PluginRegistry> {
+  if (prepared.resources) {
+    return prepared.resources.acquire(() => acquirePluginRegistryForInspection(options));
+  }
+  if (getDatabaseEngineInput("state")) {
+    return loadOpenClawPluginsAsync({ ...options, activate: false });
+  }
+  return options.mode === "cli-metadata"
+    ? loadOpenClawPluginCliRegistry(options)
+    : loadPluginRegistryHandle(options);
+}
+
 async function loadPluginCliMetadataRegistryWithContext(
   prepared: PreparedPluginCliLoad,
   primaryCommand?: string,
@@ -241,14 +335,11 @@ async function loadPluginCliMetadataRegistryWithContext(
   const registry = await (prepared.metadataRegistry ??= prepared.withCache(() => {
     const options = buildPluginRuntimeLoadOptions(prepared.context, {
       ...loaderOptions,
+      mode: "cli-metadata",
       cache: false,
       ...(onlyPluginIds && onlyPluginIds.length > 0 ? { onlyPluginIds } : {}),
     });
-    return prepared.resources
-      ? prepared.resources.acquire(() =>
-          acquirePluginRegistryForInspection({ ...options, mode: "cli-metadata" }),
-        )
-      : loadOpenClawPluginCliRegistry(options);
+    return inspectCliRegistry(prepared, options);
   }));
   return prepared.withCache(() => appendPluginRecoveryCliRegistrars(prepared, registry));
 }
@@ -354,6 +445,7 @@ async function appendPluginRecoveryCliRegistrars(
 
 async function loadPluginCliCommandRegistryWithContext(params: {
   prepared: PreparedPluginCliLoad;
+  needsSelection: boolean;
   primaryCommand?: string;
   loaderOptions?: PluginCliLoaderOptions;
 }): Promise<PluginRegistry> {
@@ -373,14 +465,15 @@ async function loadPluginCliCommandRegistryWithContext(params: {
     return createEmptyPluginRegistry();
   }
   if (
-    !getDatabaseEngineSelection() &&
+    params.needsSelection &&
     listDatabaseEngineStores().some(
       ({ id, postgres }) => postgres && (!onlyPluginIds || onlyPluginIds.includes(id)),
     )
   ) {
     const { resolveDatabaseEngineSelection } = await import("../infra/database-engine/config.js");
     installDatabaseEngineSelection(
-      await resolveDatabaseEngineSelection(context.config, context.env),
+      getDatabaseEngineSelection() ??
+        (await resolveDatabaseEngineSelection(context.config, context.env)),
     );
   }
   const options = buildPluginRuntimeLoadOptions(context, {
@@ -390,11 +483,8 @@ async function loadPluginCliCommandRegistryWithContext(params: {
     channelPluginLoadIntent: "full",
     runtimeOptions: { nodes: pluginCliGatewayNodesRuntime },
   });
-  const resources = params.prepared.resources;
   const registry = await params.prepared.withCache(() =>
-    resources
-      ? resources.acquire(() => acquirePluginRegistryForInspection(options))
-      : loadPluginRegistryHandle(options),
+    inspectCliRegistry(params.prepared, options),
   );
   return params.prepared.withCache(() =>
     appendPluginRecoveryCliRegistrars(params.prepared, registry),
@@ -405,10 +495,11 @@ export async function loadPluginCliDescriptors(
   params: Omit<PluginCliPublicLoadParams, "loaderOptions">,
 ): Promise<OpenClawPluginCliRootCommandDescriptor[]> {
   try {
-    const prepared = resolvePreparedPluginCliLoad(params);
-    const registry = await loadPluginCliMetadataRegistryWithContext(
-      prepared,
-      params.primaryCommand,
+    const registry = await withPreparedPluginCliLoad(
+      params,
+      "metadata",
+      (prepared) => loadPluginCliMetadataRegistryWithContext(prepared, params.primaryCommand),
+      () => createEmptyPluginRegistry(),
     );
     return collectUniqueCommandDescriptors(
       registry.cliRegistrars
@@ -425,7 +516,29 @@ export async function loadPluginCliRegistrationEntriesWithDefaults(
   params: PluginCliPublicLoadParams,
   mode: "runtime" | "metadata" = "runtime",
 ): Promise<PluginCliCommandGroupEntry[]> {
-  const prepared = resolvePreparedPluginCliLoad(params);
+  const needsSelection = !getDatabaseEngineSelection();
+  return withPreparedPluginCliLoad(
+    params,
+    mode,
+    (prepared) => loadPreparedPluginCliEntries(prepared, params, mode, needsSelection),
+    (owners, hint) => {
+      if (mode === "metadata" || owners?.length === 0) {
+        return [];
+      }
+      throw expectedCliError(
+        hint ??
+          "Cannot read PostgreSQL plugin state. Check database.postgres.connection and server availability, then retry.",
+      );
+    },
+  );
+}
+
+async function loadPreparedPluginCliEntries(
+  prepared: PreparedPluginCliLoad,
+  params: PluginCliPublicLoadParams,
+  mode: "runtime" | "metadata",
+  needsSelection: boolean,
+): Promise<PluginCliCommandGroupEntry[]> {
   const buildEntries = (registry: PluginRegistry): PluginCliCommandGroupEntry[] => {
     const primary = mode === "metadata" && normalizeLowercaseStringOrEmpty(params.primaryCommand);
     const registrars = primary
@@ -464,6 +577,7 @@ export async function loadPluginCliRegistrationEntriesWithDefaults(
         )
       : await (prepared.entries ??= loadPluginCliCommandRegistryWithContext({
           prepared,
+          needsSelection,
           primaryCommand: params.primaryCommand,
           loaderOptions: params.loaderOptions,
         }).then(buildEntries));
@@ -477,7 +591,11 @@ export async function resolvePluginCliRootOwnerIds(
   if (!primaryCommand) {
     return null;
   }
-  const prepared = resolvePreparedPluginCliLoad(params);
-  const ownerIds = await resolvePrimaryCommandPluginIds(prepared, primaryCommand);
+  const ownerIds = await withPreparedPluginCliLoad(
+    params,
+    "metadata",
+    (prepared) => resolvePrimaryCommandPluginIds(prepared, primaryCommand),
+    (owners) => owners,
+  );
   return ownerIds ?? null;
 }
