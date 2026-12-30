@@ -205,6 +205,7 @@ export async function runProviderEntry(params: {
   cache: MediaAttachmentCache;
   agentId?: string;
   agentDir?: string;
+  defaultLoginFallback?: boolean;
   workspaceDir?: string;
   providerRegistry: Map<string, MediaUnderstandingProvider>;
   assertCurrent?: () => void;
@@ -410,21 +411,26 @@ export async function runProviderEntry(params: {
     };
     let result: AudioTranscriptionResult;
     if (provider.transcribeAudioWithContext) {
-      const attempt = await withGuardedFetchRequestAuthority(
-        () => {
-          params.assertCurrent?.();
-          assertMediaExecutionCurrent(params.execution);
-        },
-        () =>
-          provider.transcribeAudioWithContext!({
-            ...input,
-            cfg,
-            agentDir: params.agentDir,
-            workspaceDir: params.workspaceDir,
-            profile: entry.profile,
-            preferredProfile: entry.preferredProfile,
-          }),
-      );
+      const transcribe = (agentDir: string | undefined) =>
+        withGuardedFetchRequestAuthority(
+          () => {
+            params.assertCurrent?.();
+            assertMediaExecutionCurrent(params.execution);
+          },
+          () =>
+            provider.transcribeAudioWithContext!({
+              ...input,
+              cfg,
+              agentDir,
+              workspaceDir: params.workspaceDir,
+              profile: entry.profile,
+              preferredProfile: entry.preferredProfile,
+            }),
+        );
+      let attempt = await transcribe(params.agentDir);
+      if (!attempt.ok && params.defaultLoginFallback) {
+        attempt = await transcribe(undefined);
+      }
       if (!attempt.ok) {
         return attempt;
       }
@@ -434,11 +440,12 @@ export async function runProviderEntry(params: {
         provider.transcribeAudio,
         "audio transcription callback",
       );
-      const auth = await resolveProviderExecutionAuth({
-        ...params,
-        entry: authEntry,
-        providerId,
-        provider,
+      const authParams = { ...params, entry: authEntry, providerId, provider };
+      const auth = await resolveProviderExecutionAuth(authParams).catch((error: unknown) => {
+        if (!params.defaultLoginFallback) {
+          throw error;
+        }
+        return resolveProviderExecutionAuth({ ...authParams, agentDir: undefined });
       });
       result = await withGuardedFetchRequestAuthority(
         () => {

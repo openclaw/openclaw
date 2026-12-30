@@ -70,12 +70,46 @@ function withLocalTools(run: (binDir: string) => Promise<void>) {
 type RunParams = Parameters<typeof runCapability>[0];
 function runAudio(
   params: Pick<RunParams, "cfg" | "providerRegistry"> &
-    Partial<Pick<RunParams, "activeModel" | "request">>,
+    Partial<Pick<RunParams, "activeModel" | "request" | "agentDir" | "defaultLoginFallback">>,
 ) {
   return runMediaFixture("audio", "openclaw-auto-audio", params);
 }
 
 describe("runCapability audio", () => {
+  it.each([
+    ["automatic", undefined],
+    ["configured", [{ provider: "openai", capabilities: ["audio" as const] }]],
+  ])(
+    "uses the default login for an %s service the agent has no login for",
+    async (_name, models) => {
+      const agentDir = "/tmp/analyst-agent";
+      hasAuth.mockImplementation(async (params) => params.agentDir !== agentDir);
+      resolveAuth.mockImplementation(async (params) => {
+        if (params.agentDir === agentDir) {
+          throw new ProviderAuthError(
+            "missing-provider-auth",
+            "openai",
+            "No configured credentials",
+          );
+        }
+        return { apiKey: "default-key", source: "test", mode: "api-key" };
+      });
+      const transcribeAudio = vi.fn(async ({ apiKey }: AudioTranscriptionRequest) => ({
+        text: apiKey,
+      }));
+      const result = await runAudio({
+        cfg: mediaConfig({ models }),
+        agentDir,
+        defaultLoginFallback: true,
+        providerRegistry: registry({
+          openai: { defaultModels: { audio: "transcription-default" }, transcribeAudio },
+        }),
+      });
+      expect(result.outputs).toMatchObject([{ text: "default-key" }]);
+      expect(transcribeAudio).toHaveBeenCalledOnce();
+    },
+  );
+
   it("names a failed provider by HTTP status alone in the fallback warning", async () => {
     const marker = "PRIVATE-TRANSCRIPT";
     const failure = await createProviderHttpError(

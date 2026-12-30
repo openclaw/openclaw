@@ -83,6 +83,7 @@ type ProviderRegistry = Map<string, MediaUnderstandingProvider>;
 type AutoModelSelectionParams = Parameters<typeof resolveAutoImageModel>[0] & {
   providerRegistry: ProviderRegistry;
   capability: MediaUnderstandingCapability;
+  defaultLoginFallback?: boolean;
 };
 type LazyProviderRegistry = ProviderRegistry | (() => ProviderRegistry);
 
@@ -449,7 +450,11 @@ async function resolveAutoProviderModelEntry(
     !(await hasProviderAuthAvailable({
       ...params,
       provider: providerId,
-    }))
+    })) &&
+    !(
+      params.defaultLoginFallback &&
+      (await hasProviderAuthAvailable({ ...params, agentDir: undefined, provider: providerId }))
+    )
   ) {
     return null;
   }

@@ -120,6 +120,7 @@ async function transcribeAudio(
         attachments: cache,
         media,
         agentDir,
+        defaultLoginFallback: !params.agentDir && Boolean(agentDir),
         workspaceDir: params.workspaceDir,
         assertCurrent: params.assertCurrent,
         providerRegistry,

@@ -107,6 +107,50 @@ describe("audio preflight attachment handoff", () => {
     });
   });
 
+  it("tries the default agent's login before the backup service", async () => {
+    await withTestDir({ prefix: "openclaw-audio-preflight-login-" }, async (dir) => {
+      const analystDir = path.join(dir, "analyst");
+      const loginDirs: Array<string | undefined> = [];
+      const backup = vi.fn(async () => ({ ok: true as const, value: { text: "backup" } }));
+      const transcript = await transcribeFirstAudio({
+        ctx: {
+          Body: "<media:audio>",
+          SessionKey: "agent:analyst:telegram:direct:42",
+          media: await audioFiles(dir, ["voice.wav"]),
+        },
+        cfg: {
+          plugins: { enabled: false },
+          agents: { entries: { ops: { default: true }, analyst: { agentDir: analystDir } } },
+          tools: {
+            media: {
+              models: ["preferred", "backup"].map((provider) => ({
+                provider,
+                model: "fixture-audio",
+                capabilities: ["audio" as const],
+              })),
+            },
+          },
+        },
+        providers: {
+          preferred: {
+            id: "preferred",
+            capabilities: ["audio"],
+            transcribeAudioWithContext: async ({ agentDir }) => {
+              loginDirs.push(agentDir);
+              return agentDir
+                ? { ok: false, error: new Error("no login for this agent") }
+                : { ok: true, value: { text: "preferred" } };
+            },
+          },
+          backup: { id: "backup", capabilities: ["audio"], transcribeAudioWithContext: backup },
+        },
+      });
+      expect(transcript).toBe("preferred");
+      expect(loginDirs).toEqual([analystDir, undefined]);
+      expect(backup).not.toHaveBeenCalled();
+    });
+  });
+
   it.each<[string, AudioConfig["attachments"], boolean, string]>([
     ["default selection", undefined, false, "Body"],
     ["last preference", { prefer: "last" }, false, "agentText"],
