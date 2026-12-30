@@ -417,6 +417,58 @@ describe("runWithModelFallback", () => {
     expect(error.message).not.toMatch(/HTTP 401|re-authenticate|Authentication failed/i);
   });
 
+  it.each([true, false])(
+    "keeps a named fallback account's auth failure off the next account (error names it: %s)",
+    async (errorNamesProfile) => {
+      vi.stubEnv("OPENCLAW_FALLBACK_SKIP_TTL_MS", "60000");
+      const provider = `auth-skip-${crypto.randomUUID()}`;
+      const first = `${provider}:a`;
+      const broken = `${provider}:b`;
+      const healthy = `${provider}:c`;
+      const agentDir = installAuthStore({
+        version: AUTH_STORE_VERSION,
+        profiles: {
+          [first]: createApiKeyCredential(provider, "key-a"),
+          [broken]: createApiKeyCredential(provider, "key-b"),
+          [healthy]: createApiKeyCredential(provider, "key-c"),
+        },
+      });
+      const cfg = createModelFallbackConfig(`${provider}/m1`, [
+        `${provider}/m1@${broken}`,
+        `${provider}/m1@${healthy}`,
+      ]);
+      const attempted: (string | undefined)[] = [];
+      const execute = () =>
+        runWithModelFallback({
+          cfg,
+          provider,
+          model: "m1",
+          sessionId: `session:${provider}`,
+          agentDir,
+          userLockedAuthProfileId: first,
+          run: async (_provider, _model, options) => {
+            const account = options?.configuredFallbackProfileId;
+            attempted.push(account);
+            if (account === healthy) {
+              return "ok";
+            }
+            throw new FailoverError("attempt failed", {
+              provider,
+              model: "m1",
+              reason: account === broken ? "auth" : "rate_limit",
+              ...(errorNamesProfile && account === broken ? { profileId: broken } : {}),
+            });
+          },
+        });
+
+      await expect(execute()).resolves.toMatchObject({ result: "ok" });
+      expect(attempted).toEqual([undefined, broken, healthy]);
+      attempted.length = 0;
+      await expect(execute()).resolves.toMatchObject({ result: "ok" });
+      expect(attempted).toEqual([undefined, healthy]);
+    },
+  );
+
   it.each(["harness-owned explicit", "automatic"] as const)(
     "scopes auth skip markers to the selected profile: %s",
     async (mode) => {
