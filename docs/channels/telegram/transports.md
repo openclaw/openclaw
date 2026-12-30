@@ -18,8 +18,11 @@ If a proxy takes longer than 45 seconds to return updates, increase the request 
 
 | Key under `timeouts`                  | Type         | Default | Description                                                                                               |
 | ------------------------------------- | ------------ | ------- | --------------------------------------------------------------------------------------------------------- |
-| `plugin.telegram.get-updates-request` | Milliseconds | 45000   | How long to wait for one request, including the response body.                                            |
+| `plugin.telegram.get-updates-request` | Milliseconds | 45000   | HTTP deadline for one `getUpdates` request, including the response body.                                  |
+| `plugin.telegram.long-poll`           | Milliseconds | 30000   | How long to ask Telegram to wait for updates after polling starts, rounded up to whole seconds.           |
 | `plugin.telegram.polling-stall`       | Milliseconds | 120000  | Restart a silent poller after this much inactivity. An explicit value is limited to 30000 through 600000. |
+
+For example, setting `plugin.telegram.get-updates-request` to `180000` allows three minutes for the HTTP response. It does not change the default 30-second server wait. OpenClaw reserves five seconds for the response, so even a longer `plugin.telegram.long-poll` setting requests at most 175 seconds in this example. With an HTTP deadline of five seconds or less, Telegram is asked to respond immediately.
 
 By default, the watchdog waits at least as long as the active request allows. After the response arrives, the usual inactivity limit applies again. An explicit watchdog setting takes precedence and can stop a longer request early.
 

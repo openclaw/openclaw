@@ -223,6 +223,57 @@ describe("matrix harness runtime", () => {
     expect(probeSignals[0]?.aborted).toBe(true);
   });
 
+  it("stops waiting even when the versions request ignores cancellation", async () => {
+    const controller = new AbortController();
+    io.fetchHealthUrl.mockImplementationOnce(() => new Promise<never>(() => {}));
+    const finished = vi.fn();
+    vi.useFakeTimers();
+    try {
+      void isMatrixVersionsReachable(host, controller.signal).then(finished);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finished).toHaveBeenCalledExactlyOnceWith(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { elapsed: 499, ready: true },
+    { elapsed: 500, ready: false },
+    { elapsed: 501, ready: false },
+  ])(
+    "checks a versions response at $elapsed ms against the readiness deadline",
+    async ({ elapsed, ready }) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "plugin.qa-lab.matrix.homeserver.reachable": 500 }),
+      );
+      vi.useFakeTimers();
+      try {
+        io.fetchHealthUrl.mockImplementationOnce(async () => {
+          vi.advanceTimersByTime(elapsed);
+          return { ok: true };
+        });
+        const result = waitForReachableMatrixBaseUrl({
+          composeFile: "compose.yml",
+          hostBaseUrl: host,
+          containerBaseUrl: null,
+        });
+        if (ready) {
+          await expect(result).resolves.toBe(host);
+        } else {
+          await expect(result).rejects.toThrow("Matrix homeserver did not become healthy");
+        }
+        expect(io.fetchHealthUrl).toHaveBeenCalledOnce();
+        expect(io.sleep).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it.each([container, host])("returns %s without waiting for a stalled peer", async (healthy) => {
     const { fetchImpl, probeSignals } = createStalledVersionsFetch(healthy);
     io.fetchHealthUrl.mockImplementation(fetchImpl);

@@ -9,7 +9,9 @@ import {
 import { selectSessionTranscriptActiveEntries } from "../config/sessions/transcript-tree.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { monotonicNow } from "../shared/monotonic-time.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { monotonicNow, remainingMonotonicMs } from "../shared/monotonic-time.js";
+import { awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { runExec } from "./process-runtime.js";
 import { loadQaRuntimeModule as loadQaRunnerRuntimeModule } from "./qa-runner-runtime.js";
 import { fetchWithSsrFGuard } from "./ssrf-runtime.js";
@@ -210,6 +212,7 @@ export type QaDockerRunCommand = (
   command: string,
   args: string[],
   cwd: string,
+  timeoutMs?: number,
 ) => Promise<{ stdout: string; stderr: string }>;
 
 export type QaDockerFetchResponse = {
@@ -316,22 +319,64 @@ function parseDockerComposePsRows(stdout: string) {
   }
 }
 
-async function isQaDockerHealthy(
+type QaHealthStatus = "ready" | "retry" | "timed-out";
+
+async function probeQaDockerHealth(
   url: string,
   fetchImpl: QaDockerFetchLike,
-  timeoutMs = getDefaultQaDockerHealthRequestTimeoutMs(),
-) {
-  let response: QaDockerFetchResponse | undefined;
+  timeoutMs: number,
+): Promise<QaHealthStatus> {
+  const deadline = monotonicNow() + timeoutMs;
+  const signal = AbortSignal.timeout(resolveTimerTimeoutMs(timeoutMs, 1));
+  const fetchAndRelease = async () => {
+    const response = await fetchImpl(url, { signal });
+    try {
+      return response.ok;
+    } finally {
+      await releaseQaDockerFetchResponse(response);
+    }
+  };
   try {
-    response = await fetchImpl(url, {
-      signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
-    });
-    return response.ok;
-  } catch {
-    return false;
-  } finally {
-    await releaseQaDockerFetchResponse(response);
+    const ok = await racePromiseWithAbortSignal(fetchAndRelease(), signal);
+    if (signal.aborted || monotonicNow() >= deadline) {
+      return "timed-out";
+    }
+    return ok ? "ready" : "retry";
+  } catch (error) {
+    if (signal.aborted) {
+      return "timed-out";
+    }
+    throw error;
   }
+}
+
+async function pollQaReadiness(
+  deadline: number,
+  pollMs: number,
+  sleep: (ms: number) => Promise<unknown>,
+  probe: (remainingMs: number) => Promise<QaHealthStatus>,
+) {
+  const ready = await awaitWithinDeadline(
+    async () => {
+      for (;;) {
+        const remainingMs = remainingMonotonicMs(deadline);
+        if (!(remainingMs > 0)) {
+          return false;
+        }
+        const status = await probe(remainingMs);
+        if (status !== "retry") {
+          return status === "ready";
+        }
+        const sleepBudget = remainingMonotonicMs(deadline);
+        if (sleepBudget > 0) {
+          await sleep(Math.min(pollMs, sleepBudget));
+        }
+      }
+    },
+    deadline,
+    monotonicNow,
+  );
+  return ready === true;
 }
 
 async function releaseQaDockerFetchResponse(response: QaDockerFetchResponse | undefined) {
@@ -365,12 +410,16 @@ export function createQaDockerRuntime(params: {
     }
   };
 
-  const execCommand: QaDockerRunCommand = async (command, args, cwd) => {
+  const execCommand: QaDockerRunCommand = async (command, args, cwd, probeTimeoutMs) => {
+    const timeoutMs =
+      probeTimeoutMs === undefined
+        ? commandTimeoutMs
+        : Math.min(probeTimeoutMs, commandTimeoutMs ?? probeTimeoutMs);
     try {
       return await runExec(command, args, {
         cwd,
         maxBuffer: 10 * 1024 * 1024,
-        ...(commandTimeoutMs === null ? {} : { timeoutMs: commandTimeoutMs }),
+        timeoutMs: timeoutMs ?? undefined,
       });
     } catch (error) {
       throw renderQaDockerCommandFailure(command, args, error);
@@ -394,38 +443,29 @@ export function createQaDockerRuntime(params: {
     const deadline = startMs + timeoutMs;
     let lastError: unknown = null;
 
-    while (monotonicNow() < deadline) {
-      const remainingMs = deadline - monotonicNow();
-      if (remainingMs <= 0) {
-        break;
-      }
-      let response: QaDockerFetchResponse | undefined;
-      const isFinalProbe = remainingMs <= getDefaultQaDockerHealthRequestTimeoutMs();
-      const requestTimeoutMs = resolveTimerTimeoutMs(
-        Math.min(getDefaultQaDockerHealthRequestTimeoutMs(), remainingMs),
-        getDefaultQaDockerHealthRequestTimeoutMs(),
-      );
-      const requestSignal = AbortSignal.timeout(requestTimeoutMs);
+    const probeTimeoutMs = getDefaultQaDockerHealthRequestTimeoutMs();
+    const ready = await pollQaReadiness(deadline, pollMs, deps.sleepImpl, async (remainingMs) => {
       try {
-        response = await deps.fetchImpl(url, {
-          signal: requestSignal,
-        });
-        if (response.ok) {
-          return;
+        const status = await probeQaDockerHealth(
+          url,
+          deps.fetchImpl,
+          Math.min(probeTimeoutMs, remainingMs),
+        );
+        if (status === "timed-out") {
+          lastError = new Error(`Health check timed out for ${url}`);
+          return remainingMs <= probeTimeoutMs ? "timed-out" : "retry";
         }
-        lastError = new Error(`Health check returned non-OK for ${url}`);
+        if (status === "retry") {
+          lastError = new Error(`Health check returned non-OK for ${url}`);
+        }
+        return status;
       } catch (error) {
         lastError = error;
-        if (requestSignal.aborted && isFinalProbe) {
-          break;
-        }
-      } finally {
-        await releaseQaDockerFetchResponse(response);
+        return "retry";
       }
-      const remainingSleepMs = deadline - monotonicNow();
-      if (remainingSleepMs > 0) {
-        await deps.sleepImpl(Math.min(pollMs, remainingSleepMs));
-      }
+    });
+    if (ready) {
+      return;
     }
 
     const elapsedSec = Math.round((monotonicNow() - startMs) / 1000);
@@ -451,22 +491,24 @@ export function createQaDockerRuntime(params: {
     const deadline = startMs + timeoutMs;
     let lastStatus = "unknown";
 
-    while (monotonicNow() < deadline) {
+    const ready = await pollQaReadiness(deadline, pollMs, sleepImpl, async (remainingMs) => {
       try {
         const { stdout } = await runCommand(
           "docker",
           ["compose", "-f", composeFile, "ps", "--format", "json", service],
           repoRoot,
+          Number.isFinite(remainingMs) ? resolveTimerTimeoutMs(remainingMs, 1) : undefined,
         );
         const row = parseDockerComposePsRows(stdout)[0];
         lastStatus = row?.Health?.trim() || row?.State?.trim() || "unknown";
-        if (lastStatus === "healthy" || lastStatus === "running") {
-          return;
-        }
+        return lastStatus === "healthy" || lastStatus === "running" ? "ready" : "retry";
       } catch (error) {
         lastStatus = describeQaDockerError(error);
+        return "retry";
       }
-      await sleepImpl(pollMs);
+    });
+    if (ready) {
+      return;
     }
 
     const elapsedSec = Math.round((monotonicNow() - startMs) / 1000);
@@ -514,7 +556,16 @@ export function createQaDockerRuntime(params: {
     if (!fetchImpl) {
       return baseUrl;
     }
-    return (await isQaDockerHealthy(`${baseUrl}healthz`, fetchImpl)) ? baseUrl : null;
+    try {
+      const status = await probeQaDockerHealth(
+        `${baseUrl}healthz`,
+        fetchImpl,
+        getDefaultQaDockerHealthRequestTimeoutMs(),
+      );
+      return status === "ready" ? baseUrl : null;
+    } catch {
+      return null;
+    }
   };
 
   return {

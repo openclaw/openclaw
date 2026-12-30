@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import {
+  racePromiseWithAbortSignal,
+  raceWithTimeout,
+  resolveTimeoutMs,
+} from "openclaw/plugin-sdk/time-runtime";
 import { fetchHealthUrl } from "../../../docker-runtime.js";
 
 const MATRIX_QA_DEFAULT_IMAGE =
@@ -24,9 +28,11 @@ export async function isMatrixVersionsReachable(
   signal?: AbortSignal,
 ) {
   try {
-    const response = await fetchHealthUrl(buildVersionsUrl(baseUrl), {
-      signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
-    });
+    const probeSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+    const response = await racePromiseWithAbortSignal(
+      () => fetchHealthUrl(buildVersionsUrl(baseUrl), { signal: probeSignal }),
+      probeSignal,
+    );
     return response.ok;
   } catch {
     return false;
@@ -48,22 +54,21 @@ export async function waitForReachableMatrixBaseUrl(params: {
   containerBaseUrl: string | null;
   hostBaseUrl: string;
 }) {
-  const startedAt = Date.now();
   const timeoutMs = resolveTimeoutMs("plugin.qa-lab.matrix.homeserver.reachable", 60_000);
   const healthRequestMs = resolveHealthRequestTimeoutMs();
-  const deadline = startedAt + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   const candidateBaseUrls = params.containerBaseUrl
     ? [params.hostBaseUrl, params.containerBaseUrl]
     : [params.hostBaseUrl];
 
-  while (Date.now() < deadline) {
-    const remainingMs = deadline - Date.now();
+  while (true) {
+    const remainingMs = deadline - performance.now();
     if (remainingMs <= 0) {
       break;
     }
     const probeController = new AbortController();
     let reachableCandidate: string | undefined;
-    const requestTimeoutMs = Math.min(healthRequestMs, remainingMs);
+    const requestTimeoutMs = Math.min(healthRequestMs, Math.floor(remainingMs));
     try {
       reachableCandidate = await Promise.any(
         candidateBaseUrls.map(async (baseUrl) => {
@@ -83,13 +88,14 @@ export async function waitForReachableMatrixBaseUrl(params: {
     } finally {
       probeController.abort();
     }
+    const remainingSleepMs = deadline - performance.now();
+    if (remainingSleepMs <= 0) {
+      break;
+    }
     if (reachableCandidate) {
       return reachableCandidate;
     }
-    const remainingSleepMs = deadline - Date.now();
-    if (remainingSleepMs > 0) {
-      await sleep(Math.min(1_000, remainingSleepMs));
-    }
+    await sleep(Math.min(1_000, remainingSleepMs));
   }
 
   const candidateLabel = params.containerBaseUrl
