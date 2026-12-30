@@ -1488,11 +1488,12 @@ extension OpenClawChatViewModel {
                 requestID: overlappingSuccessfulSettingsPatchRequestID,
                 target: target)
             self.hasAppliedLiveSessions = true
-            if openChatKey == nil { self.hasWholeRoster = true }
             self.syncSelectedModel()
             syncThinkingLevelOptions()
-            persistSessionsToCache(
-                openChatKey == nil ? organized : self.sessions, agentID: session.deliveryAgentID)
+            if openChatKey == nil {
+                self.hasWholeRoster = true
+                persistSessionsToCache(organized, agentID: session.deliveryAgentID)
+            }
             self.readySessionMetadataGeneration = metadataGeneration
             self.syncSessionReactions()
             if self.healthOK {

@@ -34,6 +34,33 @@ struct ChatOpenRowRefreshTests {
         }
     }
 
+    private actor OfflineRoster: OpenClawChatTranscriptCache {
+        private(set) var writes: [[String]] = []
+
+        func loadSessions() async -> [OpenClawChatSessionEntry] {
+            []
+        }
+
+        func loadTranscript(sessionKey _: String) async -> [OpenClawChatMessage] {
+            []
+        }
+
+        func storeSessions(_ sessions: [OpenClawChatSessionEntry]) async {
+            self.writes.append(sessions.map(\.key))
+        }
+
+        func storeSessions(_ sessions: [OpenClawChatSessionEntry], agentID _: String?) async {
+            await self.storeSessions(sessions)
+        }
+
+        func storeCanonicalTranscript(
+            sessionKey _: String,
+            agentID _: String?,
+            messages _: [OpenClawChatMessage],
+            canonicalMessageIdempotencyKeys _: Set<String>) async
+        {}
+    }
+
     private struct Transport: OpenClawChatTransport {
         let gateway: Gateway
 
@@ -77,9 +104,17 @@ struct ChatOpenRowRefreshTests {
             from: Data(#"{"key":"\#(key)","model":"\#(model)","updatedAt":\#(updatedAt)}"#.utf8))
     }
 
-    private func model(_ rows: [OpenClawChatSessionEntry]) -> (OpenClawChatViewModel, Gateway) {
+    private func model(
+        _ rows: [OpenClawChatSessionEntry],
+        cache: OfflineRoster? = nil) -> (OpenClawChatViewModel, Gateway)
+    {
         let gateway = Gateway(rows: rows)
-        return (OpenClawChatViewModel(sessionKey: Self.open, transport: Transport(gateway: gateway)), gateway)
+        return (
+            OpenClawChatViewModel(
+                sessionKey: Self.open,
+                transport: Transport(gateway: gateway),
+                transcriptCache: cache),
+            gateway)
     }
 
     @Test func `after one whole list a refresh reads only the open chat`() async throws {
@@ -95,12 +130,25 @@ struct ChatOpenRowRefreshTests {
         #expect(model.sessions.first { $0.key == Self.open }?.model == "new")
         #expect(model.sessions.first { $0.key == Self.other }?.model == "kept")
 
-        // Every opening starts a new metadata generation on the same connection.
         model.invalidateSessionMetadataReadiness()
         await model.fetchSessions(limit: 50, openChatOnly: true)
         #expect(await gateway.requests.last == "5 \(Self.open)")
         #expect(model.hasCurrentSessionMetadata)
         #expect(model.sessionDefaults?.model == "atlas")
+    }
+
+    @Test func `reading one chat leaves the offline list alone`() async throws {
+        let cache = OfflineRoster()
+        let (model, gateway) = try self.model(
+            [Self.row(Self.open, model: "atlas"), Self.row(Self.other, model: "atlas")],
+            cache: cache)
+        await model.fetchSessions(limit: 50, openChatOnly: true)
+        try await gateway.replace([Self.row(Self.open, model: "new")])
+        await model.fetchSessions(limit: 50, openChatOnly: true)
+        await model.pendingCacheWriteTask?.value
+
+        #expect(await gateway.requests == ["50 all", "5 \(Self.open)"])
+        #expect(await cache.writes.map(\.count) == [2])
     }
 
     @Test func `a reply that ends in another chat reads only the open chat`() async throws {
@@ -142,9 +190,13 @@ struct ChatOpenRowRefreshTests {
         #expect(await gateway.requests == ["50 all", "50 all"])
         #expect(model.sessions.map(\.key) == [Self.open])
 
+        try await gateway.replace([Self.row(Self.open, model: "atlas"), Self.row(Self.other, model: "atlas")])
         await model.handleTransportEvent(.seqGap)?.value
-        await model.fetchSessions(limit: 50, openChatOnly: true)
+        for _ in 0..<10000 where model.sessions.count < 2 {
+            await Task.yield()
+        }
         #expect(await gateway.requests.dropFirst(2).first == "50 all")
+        #expect(Set(model.sessions.map(\.key)) == [Self.open, Self.other])
     }
 
     @Test func `similar keys that crowd out the open chat fall back to the whole list`() async throws {
