@@ -390,6 +390,60 @@ it("streams text and later calls while a deferred tool is resolving", async () =
   expect(results(persisted)).toHaveLength(2);
 });
 
+it("restores provider order before a converter that only keeps standard message fields", async () => {
+  const lookup = call("lookup");
+  const draft = { type: "text" as const, text: "Unconfirmed." };
+  const inputs: AgentMessage[][] = [];
+  const streamFn = vi
+    .fn<StreamFn>()
+    .mockImplementationOnce(() => fixtures.reply(assistant([lookup, draft]), []))
+    .mockImplementationOnce(completedResponse);
+  const { run, persisted } = runFixture({
+    tools: [fixtures.makeTool("lookup")],
+    config: {
+      toolRepeatRecoveryAttempts: 1,
+      convertToLlm(messages) {
+        inputs.push(structuredClone(messages));
+        return messages
+          .filter(
+            (row): row is Message =>
+              row.role === "user" || row.role === "assistant" || row.role === "toolResult",
+          )
+          .map((row) => {
+            if (row.role !== "assistant") {
+              return row;
+            }
+            const { role, content, provider, api, stopReason, timestamp } = row;
+            return {
+              role,
+              content,
+              provider,
+              api,
+              model: row.model,
+              stopReason,
+              usage: row.usage,
+              timestamp,
+            };
+          });
+      },
+    },
+    streamFn,
+  });
+  await run;
+  const expected = [
+    { role: "user" },
+    { role: "assistant", content: [lookup, draft] },
+    { role: "toolResult", toolCallId: lookup.id },
+  ];
+  expect.soft(inputs[1]).toMatchObject(expected);
+  expect.soft(streamFn.mock.calls[1]?.[1].messages).toMatchObject(expected);
+  expect(persisted.slice(1, 4)).toMatchObject([
+    { role: "assistant", content: [lookup] },
+    { role: "toolResult", toolCallId: lookup.id },
+    { role: "assistant", endTurn: false, content: [draft] },
+  ]);
+});
+
 it.each(["stop", "toolUse", "commentary", "signed", "stop-commentary"] as const)(
   "persists the settled %s tail and replays it before the async result",
   async (kind) => {

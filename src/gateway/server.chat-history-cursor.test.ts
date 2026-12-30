@@ -455,6 +455,20 @@ describe("chat.history cursor catch-up", () => {
       replies: ["NO_\nREPLY"],
     },
     { text: ["NO_REPLY"], enforce: false, replies: [] },
+    ...["before", "after"].map((order) => {
+      const progress = {
+        type: "text" as const,
+        text: "Checking.",
+        textSignature: JSON.stringify({ v: 1, id: "note", phase: "commentary" }),
+      };
+      const tagged = "<final>Counter B.</final>";
+      return {
+        text: order === "before" ? [progress, tagged] : [tagged, progress],
+        enforce: true,
+        progress: progress.text,
+        replies: ["Counter B."],
+      };
+    }),
     { text: ["<final>Counter B.</fi", "nal>"], enforce: true, replies: ["Counter B."] },
     {
       text: "Checking again. <final>NO_REPLY [[reply_to_current]]</final>",
@@ -504,6 +518,24 @@ describe("chat.history cursor catch-up", () => {
         expect(requests).toHaveLength(2);
       }
       const saved = (await SessionManager.openAsync(scope)).getBranch();
+      if (progress && enforce && Array.isArray(text)) {
+        const original = text.map((part) =>
+          typeof part === "string" ? { type: "text", text: part } : part,
+        );
+        const projected = original.map((part) =>
+          part.text === progress ? part : { type: "text", text: "Counter B." },
+        );
+        expect(saved).toContainEqual(
+          expect.objectContaining({
+            type: "message",
+            message: expect.objectContaining({
+              role: "assistant",
+              content: original,
+              openclawDisplayContent: projected,
+            }),
+          }),
+        );
+      }
       if (text === "Checking again. <final>Counter B.</final>") {
         expect(
           saved.some(

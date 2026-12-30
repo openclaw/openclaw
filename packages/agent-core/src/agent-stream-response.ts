@@ -183,6 +183,33 @@ export async function settleFailedAnswer(
   }
 }
 
+function providerReplay(messages: AgentMessage[]): AgentMessage[] {
+  if (!messages.some((message) => message.role === "assistant" && message.openclawSplitAnswer)) {
+    return messages;
+  }
+  const replay: AgentMessage[] = [];
+  const response: Context["messages"] = [];
+  const flush = () => {
+    if (!response.length) {
+      return;
+    }
+    for (const message of restoreSplitResponses(response)) {
+      replay.push(message);
+    }
+    response.length = 0;
+  };
+  for (const message of messages) {
+    if (message.role === "assistant" || message.role === "toolResult") {
+      response.push(message);
+    } else {
+      flush();
+      replay.push(message);
+    }
+  }
+  flush();
+  return replay;
+}
+
 export async function streamAgentResponse(
   context: AgentContext,
   config: AgentLoopConfig,
@@ -206,12 +233,12 @@ export async function streamAgentResponse(
   continuationRequired: boolean;
   commitAnswer?: (answer: AssistantMessage) => Promise<AssistantMessage>;
 }> {
-  const sourceMessages = [...context.messages];
+  const sourceMessages = providerReplay([...context.messages]);
   const convertMessages = async (messages: AgentMessage[], projectionSignal = signal) => {
     const transformed = config.transformContext
       ? await config.transformContext(messages, projectionSignal)
       : messages;
-    const converted = await config.convertToLlm(
+    return config.convertToLlm(
       transformed.map<AgentMessage>((message) => {
         if (toolRepeatGuidanceId(message)) {
           return convertToLlm([message])[0] ?? message;
@@ -229,7 +256,6 @@ export async function streamAgentResponse(
         };
       }),
     );
-    return restoreSplitResponses(converted);
   };
   const llmMessages = await convertMessages(sourceMessages);
   let requestPrefix: string | undefined;
@@ -902,15 +928,13 @@ export async function streamAgentResponse(
             if (answer?.kind === "silent") {
               return { ...message, display: false };
             }
-            if (answer && !answer.displayText) {
+            if (answer && !answer.displayContent) {
               return message;
             }
-            const display = message.content.filter((block) => block.type !== "text");
             return {
               ...message,
-              openclawDisplayContent: answer?.displayText
-                ? [...display, { type: "text", text: answer.displayText }]
-                : display,
+              openclawDisplayContent:
+                answer?.displayContent ?? message.content.filter((block) => block.type !== "text"),
             };
           };
           if (split) {
