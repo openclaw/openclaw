@@ -458,6 +458,12 @@ class GatewaySwitchFixture(GatewayFixture):
                 generated.write_text(indexed_entry.replace(str(previous), str(wrapper)) + f"TryExec={wrapper}\n")
                 app = restart_with_receiver(generated.name, offline=wrapper)
             wrapper.rename(receiver)
+        # A renamed image registered by Tauri has neither a version nor a suffix.
+        renamed = installed / "OpenClaw"
+        receiver.rename(renamed)
+        generated.write_text(old_entry.replace(str(previous), str(renamed)))
+        app = restart_with_receiver(generated.name, offline=renamed)
+        renamed.rename(receiver)
         # The same symlink can select a different program after startup.
         alias = installed / binary.name
         alias.symlink_to(binary)

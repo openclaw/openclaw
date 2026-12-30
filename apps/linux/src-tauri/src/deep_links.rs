@@ -98,10 +98,13 @@ fn can_repair_target(
     // on an unmounted drive remains a separate installation from the DEB.
     let recorded = entry.value("Desktop Entry", IMAGE_VERSION).ok();
     let image = recorded.is_some() || previous.extension() == Some(OsStr::new("AppImage"));
+    let same_name = previous.file_name() == target.file_name();
     let Some(running) = image_version else {
-        return !image && !other_copy;
+        // Tauri also used this ID for images renamed without an extension.
+        // Only a native command with this binary's name can move with it.
+        return same_name && !image && !other_copy;
     };
-    if !image && previous.file_name() != target.file_name() {
+    if !image && !same_name {
         return false;
     }
     if other_copy && !is_release_image(previous) {
