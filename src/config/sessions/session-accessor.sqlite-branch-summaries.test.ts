@@ -235,11 +235,11 @@ it("stops an ended request between branches that share one headline", async () =
   ]);
   const database = openOpenClawAgentDatabase(scope);
   const stop = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
-  // One check for each stored event and one for the shared headline come first.
+  const checksForEventsAndHeadline = 53;
   let checks = 0;
   const load = Atomics.load.bind(Atomics) as (typeof Atomics)["load"];
   vi.spyOn(Atomics, "load").mockImplementation(((array: Int32Array, index: number) => {
-    if (array === stop && ++checks > 53) {
+    if (array === stop && ++checks > checksForEventsAndHeadline) {
       return 1;
     }
     return load(array, index);
@@ -247,7 +247,7 @@ it("stops an ended request between branches that share one headline", async () =
   expect(() => readSessionBranchSnapshot(database, { ...scope, stop })).toThrow(
     "branch list request ended",
   );
-  expect(checks).toBe(54);
+  expect(checks).toBe(checksForEventsAndHeadline + 1);
 });
 
 const append = (
