@@ -864,8 +864,7 @@ extension OpenClawChatViewModel {
     /// Advertised run IDs also list queued inputs, so only the run's own events or output count.
     func runStarted(_ run: String) -> Bool {
         // Retiring a run records a terminal entry with no sequence or output; that is not a start.
-        let state = self.liveRunStateStorage[run]
-        return state.map { $0.sequence > 0 || $0.outputTokens != nil || $0.hasAgentAssistantText } == true ||
+        self.startedRunIDs.contains(run) ||
             self.streamingAssistantRunID == run ||
             self.turnToolCallsById.values.contains { $0.runID == run } ||
             self.messages.contains { $0.workRunID == run && Self.isAssistantMessage($0) }

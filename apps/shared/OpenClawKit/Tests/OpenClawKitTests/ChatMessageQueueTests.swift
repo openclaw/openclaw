@@ -1,5 +1,7 @@
 import Foundation
+import Observation
 import OpenClawKit
+import Synchronization
 import Testing
 @testable import OpenClawChatUI
 
@@ -123,10 +125,17 @@ struct ChatMessageQueueViewModelTests {
         model.input = "And then?"
         #expect(model.sendModeChoices.isEmpty)
 
-        model.liveRunStateStorage["q"] = ChatLiveRunState(sequence: 1)
+        let answer = testChatText(role: "assistant", text: "It passed.", at: 2, runID: "a")
+        model.appendMessage(answer)
+        let changed = Mutex(false)
+        withObservationTracking { _ = model.hasAbortableRun } onChange: { changed.withLock { $0 = true } }
+        #expect(model.acceptLiveRunSequence(runID: "q", sequence: 1))
+        #expect(changed.withLock { $0 } == waits)
         #expect(model.messageQueue.held.isEmpty)
         #expect(model.hasAbortableRun)
-        model.liveRunStateStorage = [:]
+        #expect(model.messageQueue.transcript(model.messages).map(\.id) ==
+            (waits ? [answer.id, message.id] : [message.id, answer.id]))
+        model.clearLiveRunStates()
 
         model.pendingRuns = ["q", "steered"]
         #expect(model.hasBlockingRunActivity)

@@ -28,6 +28,10 @@ struct ChatMessageQueue: Equatable {
         self.released = [next.id]
     }
 
+    mutating func release(_ messageIDs: Set<UUID>) {
+        self.released.formUnion(messageIDs)
+    }
+
     func holds(_ messageID: UUID) -> Bool {
         self.held.contains { $0.id == messageID }
     }
@@ -100,14 +104,17 @@ extension OpenClawChatViewModel {
         let gatewayHoldsOldest = inFlight.first?.workRunID.map(self.gatewayHeldInputRunIDs.contains) == true
         let earlierOnItsWay = gatewayHoldsOldest || inFlight.count > 1 && !waiting.contains(inFlight[0].id)
         waiting.formUnion(inFlight.dropFirst().map(\.id).filter { !joinsReply.contains($0) })
-        waiting.subtract(inFlight.filter { $0.workRunID.map(self.runStarted) == true }.map(\.id))
         guard !waiting.isEmpty else { return .empty }
+        let started = waiting.intersection(inFlight.filter { $0.workRunID.map(self.runStarted) == true }.map(\.id))
+        waiting.subtract(started)
         let rows = self.messages.filter { waiting.contains($0.id) }
-        return ChatMessageQueue(
+        var queue = ChatMessageQueue(
             waiting: rows,
             offline: !self.healthOK,
             replyAhead: earlierOnItsWay || self.hasReplyAhead(of: rows),
             unsent: unsent)
+        queue.release(started)
+        return queue
     }
 
     /// A run other than the queued messages' own, or session activity whose run is not named yet.
