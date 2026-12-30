@@ -44,6 +44,7 @@ export class XaiRealtimeVoiceBridge
 {
   private readonly assistantTranscript = new Map<string, string>();
   private assistantTranscriptFinalized = false;
+  private pendingTranscriptItem?: string;
   private pendingInputTranscript: { key: string; text: string } | undefined;
   private finalizedInputTranscriptKeys = new Set<string>();
   private inputSpeechSequence = 0;
@@ -404,16 +405,20 @@ export class XaiRealtimeVoiceBridge
           }
         }
         // An item can finish before the enclosing response fails.
+        const itemId = event.item_id ?? this.pendingTranscriptItem;
+        if (itemId === this.pendingTranscriptItem) {
+          this.pendingTranscriptItem = undefined;
+        }
         const itemText =
           event.transcript ||
           event.text ||
-          this.assistantTranscript.get(this.transcriptKey(event.item_id));
+          this.assistantTranscript.get(this.transcriptKey(itemId));
         if (itemText) {
-          this.config.onAssistantTranscriptItem?.(itemText, event.item_id);
+          this.config.onAssistantTranscriptItem?.(itemText, itemId);
         }
         if (this.config.onIncompleteTranscript) {
           if (itemText) {
-            this.assistantTranscript.set(event.item_id ?? "", itemText);
+            this.assistantTranscript.set(itemId ?? "", itemText);
           }
         } else {
           this.flushAssistantTranscript(event.transcript ?? event.text);
@@ -664,8 +669,10 @@ export class XaiRealtimeVoiceBridge
   private appendAssistantTranscriptDelta(delta: string, itemId?: string): void {
     if (this.assistantTranscriptFinalized) {
       this.assistantTranscript.clear();
+      this.pendingTranscriptItem = undefined;
       this.assistantTranscriptFinalized = false;
     }
+    this.pendingTranscriptItem = itemId;
     const key = this.transcriptKey(itemId);
     this.assistantTranscript.set(key, (this.assistantTranscript.get(key) ?? "") + delta);
     this.config.onTranscript?.("assistant", delta, false);
@@ -677,6 +684,7 @@ export class XaiRealtimeVoiceBridge
     }
     const transcript = finalTranscript || Array.from(this.assistantTranscript.values()).join("");
     this.assistantTranscript.clear();
+    this.pendingTranscriptItem = undefined;
     if (transcript) {
       this.assistantTranscriptFinalized = true;
       if (incomplete && this.config.onIncompleteTranscript) {
@@ -689,6 +697,7 @@ export class XaiRealtimeVoiceBridge
 
   private resetAssistantTranscript(): void {
     this.assistantTranscript.clear();
+    this.pendingTranscriptItem = undefined;
     this.assistantTranscriptFinalized = false;
   }
 

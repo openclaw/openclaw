@@ -415,3 +415,29 @@ it("keeps the first item when terminal output revises only the second", async ()
     { speaker: "assistant", text: "First. Second.", final: true },
   ]);
 });
+it("does not duplicate an identified delta when the done event omits its ID", async () => {
+  const result = await captureRealtimeOutcome(
+    [
+      { type: "response.output_text.delta", item_id: "a", delta: "Hi" },
+      { type: "response.output_text.done", text: "Hi" },
+      terminal("completed"),
+    ],
+    { onIncompleteTranscript: vi.fn(), observeItem: true },
+  );
+  expect(result.transcripts.filter((t) => t.final)).toEqual([
+    { speaker: "assistant", text: "Hi", final: true },
+  ]);
+});
+it("keeps a completed item before a different unkeyed final", async () => {
+  const result = await captureRealtimeOutcome(
+    [
+      { type: "response.output_text.done", item_id: "a", text: "First. " },
+      { type: "response.output_text.done", text: "Second." },
+      terminal("completed"),
+    ],
+    { onIncompleteTranscript: vi.fn(), observeItem: true },
+  );
+  expect(result.transcripts.filter((t) => t.final)).toEqual([
+    { speaker: "assistant", text: "First. Second.", final: true },
+  ]);
+});
