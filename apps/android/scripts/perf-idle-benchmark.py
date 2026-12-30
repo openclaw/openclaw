@@ -7,7 +7,8 @@ import subprocess
 import time
 
 parser = argparse.ArgumentParser(
-    description="Measure the foreground Android app without changing its screen or animation settings."
+    description="Measure the foreground Android app without changing its screen or animation settings. "
+    "Keep the display awake and the measured screen visible; do not interact during sampling."
 )
 parser.add_argument("--adb", default="adb")
 parser.add_argument("--device", required=True)
@@ -34,6 +35,14 @@ def cpu_ticks(pid):
     return int(fields[11]) + int(fields[12])
 
 
+def require_visible_app():
+    if not re.search(r"mWakefulness=Awake\b", adb("shell", "dumpsys", "power")):
+        raise RuntimeError("Display is asleep; keep it awake throughout the measurement")
+    windows = adb("shell", "dumpsys", "window")
+    if not re.search(r"mCurrentFocus=Window\{[^\n]*\s" + re.escape(args.package) + "/", windows):
+        raise RuntimeError("App is not in the foreground; keep the measured screen visible")
+
+
 settings = {
     key: adb("shell", "settings", "get", "global", key)
     for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
@@ -43,6 +52,7 @@ ticks_per_second = int(adb("shell", "getconf", "CLK_TCK"))
 time.sleep(args.settle)
 samples = []
 for index in range(args.samples):
+    require_visible_app()
     pid = adb("shell", "pidof", args.package)
     if not pid.isdecimal():
         raise RuntimeError("Expected one running app process")
@@ -55,6 +65,7 @@ for index in range(args.samples):
     if adb("shell", "pidof", args.package) != pid:
         raise RuntimeError("App restarted during the measurement")
     gfx = adb("shell", "dumpsys", "gfxinfo", args.package, "framestats")
+    require_visible_app()
     (args.out / f"sample-{index + 1}-gfxinfo.txt").write_text(gfx)
     match = re.search(r"Total frames rendered:\s*(\d+)", gfx)
     if match is None:
