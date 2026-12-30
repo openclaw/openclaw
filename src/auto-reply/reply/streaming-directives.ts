@@ -16,6 +16,7 @@ import { findReplyEnvelopeStart } from "./tagged-reply-control.js";
 type ConsumeOptions = {
   final?: boolean;
   textBlock?: boolean;
+  remainingFromLast?: () => string;
 };
 
 export type StreamingDirectiveAccumulator = {
@@ -137,7 +138,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
           if (envelopeSource.length) {
             envelopeSource.push(prepared);
             prepared = options?.textBlock
-              ? joinReplyBlocks(envelopeSource)
+              ? joinReplyBlocks(envelopeSource, options.remainingFromLast)
               : envelopeSource.join("");
           }
           if (visibleHead === "<final>") {

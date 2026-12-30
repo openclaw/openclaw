@@ -88,18 +88,34 @@ describe("fenced block streaming", () => {
   );
 
   it.each(
-    ["```", "~~~"].flatMap((marker) => ["python", ""].map((language) => ({ marker, language }))),
-  )("separates adjacent $marker examples (language=$language)", async ({ marker, language }) => {
-    const { emit, subscription, chunks } = fenceHarness(true);
-    const first = marker + "ts\nconst n = 1;\n" + marker;
-    const second = marker + language + "\nn = 1\n" + marker;
-    const message = textAssistant("<final>\n" + first);
-    message.content.push({ type: "text", text: second + "\n</final>" });
-    emit({ type: "message_start", message: { role: "assistant" } });
-    emit({ type: "message_end", message });
-    await subscription.waitForPendingEvents();
-    expect(chunks().join("").trim()).toBe(first + "\n" + second);
-  });
+    ["```", "~~~"].flatMap((marker) =>
+      [
+        { language: "python", split: false },
+        { language: "", split: false },
+        { language: "", split: true },
+      ].map(({ language, split }) => ({ marker, language, split })),
+    ),
+  )(
+    "separates adjacent $marker examples (language=$language, split=$split)",
+    async ({ marker, language, split }) => {
+      const { emit, subscription, chunks } = fenceHarness(true);
+      const first = marker + "ts\nconst n = 1;\n" + marker;
+      const second = marker + language + "\nn = 1\n" + marker;
+      const message = textAssistant("<final>\n" + first);
+      if (split) {
+        message.content.push(
+          { type: "text", text: second.slice(0, -marker.length - 1) },
+          { type: "text", text: marker + "\n</final>" },
+        );
+      } else {
+        message.content.push({ type: "text", text: second + "\n</final>" });
+      }
+      emit({ type: "message_start", message: { role: "assistant" } });
+      emit({ type: "message_end", message });
+      await subscription.waitForPendingEvents();
+      expect(chunks().join("").trim()).toBe(first + "\n" + second);
+    },
+  );
 
   it("preserves an indented held fence boundary across a tool flush", async () => {
     const prefix = "Intro\n\n  ~~~";

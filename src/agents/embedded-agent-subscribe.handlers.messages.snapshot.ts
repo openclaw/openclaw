@@ -1,3 +1,4 @@
+import { stripAssistantInternalTraceLines } from "../../packages/markdown-core/src/assistant-text-transforms.js";
 import { replyBlockSeparator } from "../../packages/markdown-core/src/reply-blocks.js";
 import { resolveReplyDisposition } from "../../packages/markdown-core/src/reply-disposition.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
@@ -65,40 +66,47 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
   const protocol = createStreamingDirectiveAccumulator();
   const blockSources: { text: string; separator: string; finalAnswer: boolean }[] = [];
   const parts: { separator: string; index?: number }[] = [];
-  const renderText = prepareAssistantVisibleText(observedMessage, (part, final, phase, index) => {
-    const separator = protocol.sourceText ? replyBlockSeparator(state, part) : "";
-    const previousIndex = parts.at(-1)?.index;
-    parts.push({ separator, index });
-    rawText += part;
-    const preparedStart = protocol.sourceText.length;
-    protocol.consume(part, { final: final && options?.final !== false, textBlock: true });
-    const preparedPart = protocol.sourceText.slice(preparedStart);
-    const preparedFinal = phase === "final_answer" && !ctx.params.enforceFinalTag;
-    const hidden = index !== undefined && nativeToolMarkerBlocks.has(index);
-    const visible = hidden
-      ? ""
-      : preparedFinal
-        ? `${separator}${preparedPart}`
-        : ctx.stripBlockTags(`${separator}${preparedPart}`, state, {
-            final: final && options?.final !== false,
-          });
-    const previous = blockSources.at(-1);
-    if (
-      previous &&
-      previousIndex !== undefined &&
-      index === previousIndex + 1 &&
-      previous.finalAnswer === preparedFinal
-    ) {
-      previous.text += visible;
-    } else {
-      blockSources.push({
-        text: visible.startsWith(separator) ? visible.slice(separator.length) : visible,
-        separator,
-        finalAnswer: preparedFinal,
+  const renderText = prepareAssistantVisibleText(
+    observedMessage,
+    (part, final, phase, index, remaining) => {
+      const separator = protocol.sourceText ? replyBlockSeparator(state, part, remaining) : "";
+      const previousIndex = parts.at(-1)?.index;
+      parts.push({ separator, index });
+      rawText += part;
+      const preparedStart = protocol.sourceText.length;
+      protocol.consume(part, {
+        final: final && options?.final !== false,
+        textBlock: true,
+        remainingFromLast: remaining,
       });
-    }
-    return hidden ? "" : preparedFinal ? preparedPart : visible;
-  });
+      const preparedPart = protocol.sourceText.slice(preparedStart);
+      const preparedFinal = phase === "final_answer" && !ctx.params.enforceFinalTag;
+      const hidden = index !== undefined && nativeToolMarkerBlocks.has(index);
+      const visible = hidden
+        ? ""
+        : preparedFinal
+          ? `${separator}${preparedPart}`
+          : ctx.stripBlockTags(`${separator}${preparedPart}`, state, {
+              final: final && options?.final !== false,
+            });
+      const previous = blockSources.at(-1);
+      if (
+        previous &&
+        previousIndex !== undefined &&
+        index === previousIndex + 1 &&
+        previous.finalAnswer === preparedFinal
+      ) {
+        previous.text += visible;
+      } else {
+        blockSources.push({
+          text: visible.startsWith(separator) ? visible.slice(separator.length) : visible,
+          separator,
+          finalAnswer: preparedFinal,
+        });
+      }
+      return hidden ? "" : preparedFinal ? preparedPart : visible;
+    },
+  );
   const visibleBlockSource = blockSources
     .map(({ text, separator, finalAnswer }) => ({
       separator,
@@ -126,7 +134,9 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
   const blockReply = parseReplyDirectives(
     options?.final === false
       ? splitTrailingDirective(visibleBlockSource, { preserveTrailingWhitespace: true }).text
-      : visibleBlockSource,
+      : ctx.params.enforceFinalTag
+        ? stripAssistantInternalTraceLines(visibleBlockSource)
+        : visibleBlockSource,
     { preserveTrailingWhitespace: true },
   );
   const silent =

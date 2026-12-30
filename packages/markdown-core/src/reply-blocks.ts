@@ -74,6 +74,7 @@ export function replyBlockSeparator(
     fence?: FenceScanState;
   },
   next: string,
+  remaining?: () => string,
 ): string {
   if (state.pendingTagFragment) {
     return "";
@@ -93,7 +94,7 @@ export function replyBlockSeparator(
     return "\n";
   }
   if (isMarkdownFenceOpener(line)) {
-    const following = scanFenceSpans(next);
+    const following = scanFenceSpans(remaining?.() ?? next);
     if (following.spans.length > 1 || !following.state.open) {
       return "\n";
     }
@@ -101,7 +102,10 @@ export function replyBlockSeparator(
   return "";
 }
 
-export function assembleReplyBlocks(blocks: readonly string[]): readonly string[] {
+export function assembleReplyBlocks(
+  blocks: readonly string[],
+  remainingFromLast?: () => string,
+): readonly string[] {
   if (blocks.length < 2) {
     return blocks;
   }
@@ -116,6 +120,10 @@ export function assembleReplyBlocks(blocks: readonly string[]): readonly string[
         ? replyBlockSeparator(
             { pendingTagFragment, pendingFenceFragment, fence: code?.fenceState },
             block,
+            () =>
+              remainingFromLast
+                ? [...blocks.slice(index, -1), remainingFromLast()].join("\n")
+                : blocks.slice(index).join("\n"),
           )
         : "";
     if (index > 0 && !separator) {
@@ -141,6 +149,9 @@ export function assembleReplyBlocks(blocks: readonly string[]): readonly string[
   return assembled ?? blocks;
 }
 
-export function joinReplyBlocks(blocks: readonly string[]): string {
-  return assembleReplyBlocks(blocks).filter(Boolean).join("\n");
+export function joinReplyBlocks(
+  blocks: readonly string[],
+  remainingFromLast?: () => string,
+): string {
+  return assembleReplyBlocks(blocks, remainingFromLast).filter(Boolean).join("\n");
 }

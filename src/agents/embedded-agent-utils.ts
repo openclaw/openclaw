@@ -209,7 +209,17 @@ function prepareEmbeddedAssistantTextForPhase(
   }
   if (prepareText) {
     for (const [index, part] of parts.entries()) {
-      part.text = prepareText(part.text, index === parts.length - 1, part.phase, part.contentIndex);
+      part.text = prepareText(
+        part.text,
+        index === parts.length - 1,
+        part.phase,
+        part.contentIndex,
+        () =>
+          parts
+            .slice(index)
+            .map((item) => item.text)
+            .join("\n"),
+      );
     }
   }
   const groupedParts: { text: string; phase?: AssistantPhase; contentIndex: number }[] = [];
@@ -247,6 +257,7 @@ export function prepareAssistantVisibleText(
     final: boolean,
     phase?: AssistantPhase,
     contentIndex?: number,
+    remaining?: () => string,
   ) => string,
 ): () => string {
   return prepareEmbeddedAssistantTextForPhase(msg, "final_answer", prepareText);

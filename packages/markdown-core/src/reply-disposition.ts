@@ -27,7 +27,6 @@ const delivery = orderDeliveryStages<(text: string) => string>({
   modelTokens: stripModelSpecialTokens,
   memories: stripRelevantMemoriesTags,
   xml: stripTools,
-  trace: stripAssistantInternalTraceLines,
   legacy: stripLegacyBracketToolCallBlocks,
   plain: plainToolCallTransform,
   downgraded: stripDowngradedToolCallText,
@@ -54,7 +53,9 @@ export function resolveReplyDisposition(
   const text = filterDeliveryText(answer);
   const hasMarkup = text.includes("<");
   const selected = hasMarkup ? visibleFinalText(text, enforceFinalTag) : text;
-  const visible = selected === text ? text : filterDeliveryText(selected);
+  const visible = stripAssistantInternalTraceLines(
+    selected === text ? text : filterDeliveryText(selected),
+  );
   const body = trimTextPreservingCode(
     stripInvisibleAssistantText(stripDeliveryDirectives(visible)),
   );

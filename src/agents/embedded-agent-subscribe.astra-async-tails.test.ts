@@ -1390,6 +1390,11 @@ it.each([
   { text: "`<|im_end|>`", enforce: false, recover: false, delivered: ["`<|im_end|>`"] },
   { text: "<tool_call>", enforce: false, recover: true, delivered: [answer] },
   {
+    text: "<final>Done.\nTool result: OK</final>\nOutside the answer.",
+    recover: false,
+    delivered: ["Done."],
+  },
+  {
     text: "<final>```ts\nconst n=1;\n```\n[[reply_to_current]]\nAfter</final>",
     recover: false,
     delivered: ["```ts\nconst n=1;\n```\n\nAfter"],
