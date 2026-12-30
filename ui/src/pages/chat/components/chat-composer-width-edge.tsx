@@ -34,8 +34,10 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
     }
     return parent;
   };
-  const column = (transcript: HTMLElement | null | undefined) =>
-    transcript?.isConnected ? transcript.querySelector<HTMLElement>(".chat-thread-inner") : null;
+  const column = (transcript: HTMLElement | null | undefined) => {
+    const content = options().getTranscriptContentElement?.();
+    return transcript?.isConnected && content?.isConnected ? content : null;
+  };
   const currentWidth = (transcript: HTMLElement | null | undefined) =>
     column(transcript)?.getBoundingClientRect().width || shell()!.getBoundingClientRect().width;
   const availableWidth = (transcript: HTMLElement | null | undefined) => {

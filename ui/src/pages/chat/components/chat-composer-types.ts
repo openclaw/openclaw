@@ -113,6 +113,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   paneId: string;
   ownsRouteComposer?: () => boolean;
   getTranscriptElement?: () => HTMLElement | null;
+  getTranscriptContentElement?: () => HTMLElement | null;
   getScrollToLatestElement?: () => HTMLButtonElement | null;
   onComposerShellRef?: (element: HTMLElement) => void | (() => void);
   onComposerFloatRef?: (element: HTMLElement) => void | (() => void);

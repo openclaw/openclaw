@@ -1109,7 +1109,7 @@
   transition-property: none;
 }
 
-@media (min-width: 769px) and (min-height: 501px) {
+@media not ((max-width: 768px) or ((max-width: 932px) and (max-height: 500px) and (orientation: landscape))) {
   .chat-footer > .agent-chat__composer-shell {
     max-width: var(--chat-footer-column-width, var(--chat-thread-max-width, 48rem)) !important;
   }

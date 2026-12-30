@@ -6,6 +6,7 @@ export type ComposerWidthOptions = {
   chatMessageMaxWidth?: string | null;
   onComposerWidthChange?: (value: string | undefined) => void;
   getTranscriptElement?: () => HTMLElement | null;
+  getTranscriptContentElement?: () => HTMLElement | null;
 };
 
 try {

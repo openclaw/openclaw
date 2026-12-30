@@ -7,6 +7,7 @@ import {
 import { escapeHtml } from "../../../src/shared/html-escape.js";
 import { t } from "../i18n/index.ts";
 import { registerChatMediaEnglish } from "../i18n/locales/en-chat-media.ts";
+import "./markdown-diagram-viewport.ts";
 
 registerChatMediaEnglish();
 
@@ -91,12 +92,12 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
       linkedImage || env?.interactiveImages !== true
         ? image
         : `<button class="markdown-inline-image-button${diagram ? " markdown-inline-image-button--diagram" : ""}" type="button" aria-label="${escapeHtml(t("chat.imageLightbox.open", { title: token.content.trim() ? alt : t("chat.imageLightbox.untitled") }))}">${image}</button>`;
-    const scrollTarget =
+    const [viewportTag, viewportLabel] =
       env?.diagramPanning === true && interactiveImage === image
-        ? ` tabindex="0" role="group" aria-label="${escapeHtml(alt)}"`
-        : "";
+        ? ["openclaw-diagram-viewport", ` label="${escapeHtml(alt)}"`]
+        : ["span", ""];
     const presented = diagram
-      ? `<span class="markdown-diagram-viewport"${scrollTarget}>${interactiveImage}</span>`
+      ? `<${viewportTag} class="markdown-diagram-viewport"${viewportLabel}>${interactiveImage}</${viewportTag}>`
       : interactiveImage;
     return roleMeta
       ? `${renderAssistantTranscriptRoleMarker(`${t("sessionsView.assistant")}:`)} ${presented}`

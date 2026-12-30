@@ -276,6 +276,61 @@ suite.define(() => {
     );
   });
 
+  it("aligns the composer with the group reading column in a short desktop window", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 480 } },
+      async ({ page }) => {
+        await openScrolledUp(page, "group");
+        const column = (await page
+          .locator(".chat-group.assistant .chat-group-messages")
+          .last()
+          .boundingBox())!;
+        const composer = (await page.locator(".agent-chat__input").boundingBox())!;
+        expect(Math.abs(composer.x - column.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(composer.width - column.width)).toBeLessThanOrEqual(2);
+      },
+    );
+  });
+
+  it("gives a linked diagram a scroll stop only while it overflows", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },
+      async ({ page }) => {
+        const svg =
+          '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="220"><text x="24" y="34" font-size="12">Canary 0.4%</text></svg>';
+        await installMockGateway(page, {
+          sessionKey,
+          historyMessages: [
+            {
+              role: "assistant",
+              content: `[![Rollback rate](data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")})](https://example.com/chart)`,
+              timestamp: 1,
+            },
+          ],
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        await page.locator(".chat-thread .markdown-inline-image--diagram").waitFor();
+        const viewport = page.locator(".chat-thread .markdown-diagram-viewport");
+        const tabStop = () => viewport.getAttribute("tabindex");
+        await waitForLayoutSettled(page, ".chat-thread .markdown-diagram-viewport");
+        expect(await tabStop()).toBeNull();
+
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expect.poll(tabStop).toBe("0");
+        expect(await viewport.getAttribute("role")).toBe("group");
+        expect(await viewport.getAttribute("aria-label")).toBe("Rollback rate");
+        await viewport.focus();
+        await page.keyboard.press("ArrowRight");
+        await expect
+          .poll(() => viewport.evaluate((element) => element.scrollLeft))
+          .toBeGreaterThan(0);
+
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await expect.poll(tabStop).toBeNull();
+      },
+    );
+  });
+
   it("leaves a chosen message width in charge of the prose measure", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },

@@ -215,6 +215,7 @@ function ChatComposerView(input: ChatViewInput) {
       {...input.props}
       questions={input.questions}
       getTranscriptElement={input.getTranscriptElement}
+      getTranscriptContentElement={() => input.props.transcript.contentElement}
       getScrollToLatestElement={input.getScrollToLatestElement}
       progressCard={showProgress() ? input.props.progressCard : null}
       progressCardInitialLoading={showProgress() && input.props.progressCardInitialLoading}

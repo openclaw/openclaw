@@ -390,6 +390,8 @@ describe("composer layout", () => {
         onComposerWidthChange: writable ? onWidthChange : undefined,
         getTranscriptElement: () =>
           container.closest(".chat")?.querySelector<HTMLElement>(".chat-thread") ?? null,
+        getTranscriptContentElement: () =>
+          container.closest(".chat")?.querySelector<HTMLElement>(".chat-thread-inner") ?? null,
       });
       function draw() {
         props.chatMessageMaxWidth = width;

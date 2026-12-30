@@ -177,28 +177,28 @@ describe("toSanitizedMarkdownHtml", () => {
     expect(fragment.querySelectorAll(".markdown-diagram-viewport > button")).toHaveLength(1);
   });
 
-  it("gives a linked SVG diagram its own keyboard scroll target", () => {
+  it("renders a linked SVG diagram as a self-measuring scroll viewport", () => {
     const fragment = render(
       "[![Chart](data:image/svg+xml;base64,PHN2Zy8+)](https://example.com/chart) ![Zoom](data:image/svg+xml;base64,PHN2Zy8+)",
       { interactiveImages: true, diagramPanning: true },
     );
     const [linked, standalone] = fragment.querySelectorAll(".markdown-diagram-viewport");
 
-    expect(linked?.getAttribute("tabindex")).toBe("0");
-    expect(linked?.getAttribute("role")).toBe("group");
-    expect(linked?.getAttribute("aria-label")).toBe("Chart");
-    expect(standalone?.hasAttribute("tabindex")).toBe(false);
+    expect(linked?.localName).toBe("openclaw-diagram-viewport");
+    expect(linked?.getAttribute("label")).toBe("Chart");
+    expect(standalone?.localName).toBe("span");
+    expect(fragment.querySelector("[tabindex]")).toBeNull();
   });
 
-  it("adds no diagram tab stop to Markdown that cannot pan", () => {
+  it("adds no diagram scroll viewport to Markdown that cannot pan", () => {
     const source = "![Chart](data:image/svg+xml;base64,PHN2Zy8+)";
 
     for (const options of [{}, { mode: "document" }] as const) {
-      expect(render(source, options).querySelector("[tabindex]")).toBeNull();
+      expect(render(source, options).querySelector("openclaw-diagram-viewport")).toBeNull();
     }
     expect(
-      render(source, { diagramPanning: true }).querySelector("[tabindex]")?.getAttribute("role"),
-    ).toBe("group");
+      render(source, { diagramPanning: true }).querySelector("openclaw-diagram-viewport"),
+    ).not.toBeNull();
   });
 
   it("labels unlabeled inline data image buttons", () => {

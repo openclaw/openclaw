@@ -118,6 +118,9 @@ export function createChatTranscript(
     get scrollElement(): HTMLDivElement | null {
       return sessionVirtualizer?.scrollElement ?? null;
     },
+    get contentElement(): HTMLDivElement | null {
+      return sessionVirtualizer?.contentElement ?? null;
+    },
     get messageElements() {
       return sessionVirtualizer?.messageElements;
     },
