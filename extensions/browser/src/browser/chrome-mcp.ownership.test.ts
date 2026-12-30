@@ -248,9 +248,20 @@ describe("Chrome MCP durable tab ownership", () => {
     },
   );
 
-  it.each([false, true])(
-    "recovers only a unique auto-connected marker after SDK timeout (duplicate: %s)",
-    async (duplicate) => {
+  it.for([
+    { budget: "open", duplicate: false },
+    { budget: "open", duplicate: true },
+    { budget: "request", duplicate: false },
+    { budget: "request", duplicate: true },
+  ])(
+    "recovers only a unique auto-connected marker after $budget timeout (duplicate: $duplicate)",
+    async ({ budget, duplicate }, { onTestFinished }) => {
+      if (budget === "request") {
+        vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.mcp.request": 750 }));
+        onTestFinished(() => {
+          vi.unstubAllEnvs();
+        });
+      }
       const { pages, events, callTool } = createMarkerSession({
         createError: new SdkError(SdkErrorCode.RequestTimeout, "Request timed out"),
       });
@@ -266,11 +277,13 @@ describe("Chrome MCP durable tab ownership", () => {
       });
       await expect(
         openChromeMcpTab("chrome-live", "https://example.test/", undefined, {
-          timeoutMs: 750,
+          timeoutMs: budget === "open" ? 750 : undefined,
           cdpPolicy: {},
         }),
       ).rejects.toThrow(/timed out/i);
+      expect(events[0]).toMatch(/^new:about:blank#openclaw-/);
       expect(events.filter((event) => event.startsWith("close:"))).toHaveLength(duplicate ? 0 : 1);
+      expect(pages).toHaveLength(duplicate ? 3 : 1);
       expect(pages[0]).toEqual(existingPage);
       expect(fetchOkMock).not.toHaveBeenCalled();
     },

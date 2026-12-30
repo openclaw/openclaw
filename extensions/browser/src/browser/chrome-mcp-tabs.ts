@@ -194,7 +194,7 @@ async function openChromeMcpTabWithLease(
   };
   const leaseOptions = { ...options, allowPageCleanup: true as const };
   return await withChromeMcpLease(profileName, profileOptions, leaseOptions, async (operation) => {
-    const { session, profileOptions: normalizedProfileOptions } = operation;
+    const { session, profileOptions: normalizedProfileOptions, requestCapMs } = operation;
     const newPageTimeoutMs = withinTabBudget(
       resolveTimeoutMs(
         "plugin.browser.mcp.new-page",
@@ -212,7 +212,7 @@ async function openChromeMcpTabWithLease(
       );
     }
     const markerUrl =
-      normalizedProfileOptions.browserUrl || options.timeoutMs !== undefined
+      normalizedProfileOptions.browserUrl || options.deadline !== undefined || requestCapMs
         ? `about:blank#openclaw-${randomUUID()}`
         : undefined;
     const initialUrl = markerUrl ?? "about:blank";
@@ -284,7 +284,7 @@ async function openChromeMcpTabWithLease(
     };
     options.signal?.throwIfAborted();
     const createCallTimeoutMs = withinTabBudget(
-      operation.requestCapMs ??
+      requestCapMs ??
         Math.max(
           DEFAULT_REQUEST_TIMEOUT_MSEC,
           resolveChromeMcpNavigateCallTimeoutMs(newPageTimeoutMs),
