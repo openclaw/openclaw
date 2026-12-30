@@ -1,6 +1,7 @@
 package ai.openclaw.app.voice
 
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.MediaPlayer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -10,6 +11,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -24,6 +26,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAudioTrack
 import org.robolectric.shadows.ShadowMediaPlayer
@@ -126,6 +129,31 @@ class TalkAudioPlayerTest {
     assertTrue(mode is TalkPlaybackMode.Compressed)
     assertEquals(".webm", (mode as TalkPlaybackMode.Compressed).fileExtension)
   }
+
+  @Test
+  fun shortFocusLossPausesPlaybackAndPermanentLossEndsIt() =
+    runBlocking {
+      val shadow = AtomicReference<ShadowMediaPlayer>()
+      ShadowMediaPlayer.setCreateListener { _, created -> shadow.set(created) }
+      val paused = MutableStateFlow(false)
+      val player = TalkAudioPlayer(context, paused = paused)
+      requestSpeechAudioFocus(context, onPaused = { paused.value = it }, onLost = player::stop)
+      val focus = shadowOf(context.getSystemService(AudioManager::class.java)).lastAudioFocusRequest.listener
+      val playback = launch(Dispatchers.Default) { player.play(syntheticAudio()) }
+
+      suspend fun awaitState(state: ShadowMediaPlayer.State) = withTimeout(5_000) { while (shadow.get()?.state != state) delay(10) }
+
+      awaitState(ShadowMediaPlayer.State.STARTED)
+      focus.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+      awaitState(ShadowMediaPlayer.State.PAUSED)
+      focus.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+      awaitState(ShadowMediaPlayer.State.STARTED)
+      focus.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+      withTimeout(5_000) { playback.join() }
+
+      assertTrue(playback.isCancelled)
+      assertEquals(ShadowMediaPlayer.State.END, shadow.get().state)
+    }
 
   @Test
   fun cancelledCompressedPlaybackReleasesMediaPlayer() {

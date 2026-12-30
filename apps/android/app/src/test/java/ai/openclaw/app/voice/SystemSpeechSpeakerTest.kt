@@ -11,6 +11,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -265,6 +266,33 @@ class SystemSpeechSpeakerTest {
       }
     }
 
+  @Test
+  @Config(shadows = [FailingTextToSpeechShadow::class])
+  fun pausedSpeechContinuesAtTheInterruptedWord() =
+    runTest {
+      val paused = MutableStateFlow(false)
+      withSpeaker(paused) { speaker ->
+        val speech = launch { speaker.speak("Turn off the lights") }
+        runCurrent()
+        val shadow = Shadow.extract<FailingTextToSpeechShadow>(checkNotNull(ShadowTextToSpeech.getLastTextToSpeechInstance()))
+        shadow.onInitListener.onInit(TextToSpeech.SUCCESS)
+        runCurrent()
+        shadow.reachWord(9)
+        paused.value = true
+        runCurrent()
+
+        assertTrue(shadow.isStopped)
+        assertEquals(listOf("Turn off the lights"), shadow.submitted)
+
+        paused.value = false
+        runCurrent()
+        assertEquals(listOf("Turn off the lights", "the lights"), shadow.submitted)
+
+        drainCallbacks()
+        assertTrue(speech.isCompleted && !speech.isCancelled)
+      }
+    }
+
   private fun initializeEngine(): ShadowTextToSpeech =
     shadowOf(checkNotNull(ShadowTextToSpeech.getLastTextToSpeechInstance())).also {
       it.onInitListener.onInit(TextToSpeech.SUCCESS)
@@ -275,9 +303,12 @@ class SystemSpeechSpeakerTest {
     runCurrent()
   }
 
-  private suspend fun TestScope.withSpeaker(block: suspend TestScope.(SystemSpeechSpeaker) -> Unit) {
+  private suspend fun TestScope.withSpeaker(
+    paused: MutableStateFlow<Boolean> = MutableStateFlow(false),
+    block: suspend TestScope.(SystemSpeechSpeaker) -> Unit,
+  ) {
     Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-    val speaker = SystemSpeechSpeaker(ApplicationProvider.getApplicationContext())
+    val speaker = SystemSpeechSpeaker(ApplicationProvider.getApplicationContext(), paused)
     try {
       block(speaker)
     } finally {
@@ -295,6 +326,9 @@ enum class SpeechFailureMode { Immediate, Callback }
 class FailingTextToSpeechShadow : ShadowTextToSpeech() {
   var failureMode: SpeechFailureMode? = null
   val submitted = mutableListOf<String>()
+  private var utteranceId: String? = null
+
+  fun reachWord(start: Int) = utteranceProgressListener.onRangeStart(utteranceId, start, start + 1, 0)
 
   @Implementation
   override fun speak(
@@ -304,6 +338,7 @@ class FailingTextToSpeechShadow : ShadowTextToSpeech() {
     utteranceId: String?,
   ): Int {
     submitted += text.toString()
+    this.utteranceId = utteranceId
     return when (failureMode) {
       SpeechFailureMode.Immediate -> {
         TextToSpeech.ERROR

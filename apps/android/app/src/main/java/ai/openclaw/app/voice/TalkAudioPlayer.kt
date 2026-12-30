@@ -11,7 +11,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
@@ -27,20 +32,28 @@ internal fun playbackAttributes(contentType: Int): AudioAttributes =
     .setContentType(contentType)
     .build()
 
-internal fun speechAudioFocusRequest(onLost: () -> Unit): AudioFocusRequest =
+internal fun speechAudioFocusRequest(
+  onPaused: (Boolean) -> Unit,
+  onLost: () -> Unit,
+): AudioFocusRequest =
   AudioFocusRequest
     .Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
     .setAudioAttributes(speechPlaybackAttributes())
     .setOnAudioFocusChangeListener { change ->
-      if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) onLost()
+      when (change) {
+        AudioManager.AUDIOFOCUS_LOSS -> onLost()
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> onPaused(true)
+        AudioManager.AUDIOFOCUS_GAIN -> onPaused(false)
+      }
     }.build()
 
 internal fun requestSpeechAudioFocus(
   context: Context,
+  onPaused: (Boolean) -> Unit,
   onLost: () -> Unit,
 ): (() -> Unit)? {
   val audioManager = context.getSystemService(AudioManager::class.java)
-  val request = speechAudioFocusRequest(onLost)
+  val request = speechAudioFocusRequest(onPaused, onLost)
   val release: () -> Unit = { audioManager.abandonAudioFocusRequest(request) }
   if (audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return release
   release()
@@ -59,6 +72,7 @@ internal interface TalkAudioPlaying {
 internal class TalkAudioPlayer(
   private val context: Context,
   private val attributes: AudioAttributes = speechPlaybackAttributes(),
+  private val paused: StateFlow<Boolean> = MutableStateFlow(false),
 ) : TalkAudioPlaying {
   private val lock = Any()
   private var active: (() -> Unit)? = null
@@ -173,9 +187,12 @@ internal class TalkAudioPlayer(
           throw IllegalStateException("AudioTrack write failed")
         }
         val totalFrames = bytes.size / 2
-        track.play()
-        while (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-          if (track.playbackHeadPosition >= totalFrames) break
+        while (!finished.isCompleted && track.playbackHeadPosition < totalFrames) {
+          if (paused.value) {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) track.pause()
+          } else if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+            track.play()
+          }
           delay(20)
         }
         finished.complete(Unit)
@@ -230,10 +247,14 @@ internal class TalkAudioPlayer(
         }
         register(playback)
         try {
-          withContext(Dispatchers.Main) {
-            player.start()
+          coroutineScope {
+            val playing =
+              launch(Dispatchers.Main) {
+                paused.dropWhile { it }.collect { if (it) player.pause() else player.start() }
+              }
+            finished.await()
+            playing.cancel()
           }
-          finished.await()
         } finally {
           clear(playback)
         }

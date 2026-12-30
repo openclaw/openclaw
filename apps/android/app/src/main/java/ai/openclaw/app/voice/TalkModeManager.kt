@@ -3225,7 +3225,8 @@ class TalkModeManager internal constructor(
   private fun requestAudioFocusForTts(lease: PlaybackLease) {
     if (realtimeAudioInput != null) return
     val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-    val req = speechAudioFocusRequest { lease.job.cancel(CancellationException("audio focus lost")) }
+    val onLost = { lease.job.cancel(CancellationException("audio focus lost")) }
+    val req = speechAudioFocusRequest(onPaused = { if (it) onLost() }, onLost = onLost)
     // Android keys focus by listener identity. Old cleanup and callbacks must
     // retain this playback's request rather than touching its replacement.
     lease.releaseAudioFocus = { am.abandonAudioFocusRequest(req) }

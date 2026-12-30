@@ -8,10 +8,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Speaks text with the on-device engine when the gateway cannot render audio. */
 internal interface LocalSpeechSpeaking {
@@ -23,6 +28,7 @@ internal interface LocalSpeechSpeaking {
 /** Owns initialization and one cancellable, ordered local speech request for Chat or Talk. */
 internal class SystemSpeechSpeaker(
   private val context: Context,
+  private val paused: StateFlow<Boolean> = MutableStateFlow(false),
 ) : LocalSpeechSpeaking {
   private val lock = Any()
   private var engine: TextToSpeech? = null
@@ -51,6 +57,7 @@ internal class SystemSpeechSpeaker(
       val speechEngine = ensureEngine(request)
       var start = 0
       while (start < text.length) {
+        paused.first { !it }
         // Android caps each utterance in UTF-16 units. Keep every character, including
         // boundary whitespace, and never split a surrogate pair or flush an unfinished chunk.
         var end = start + minOf(TextToSpeech.getMaxSpeechInputLength(), text.length - start)
@@ -59,7 +66,8 @@ internal class SystemSpeechSpeaker(
           (end - 1 downTo start).firstOrNull { text[it].isWhitespace() }?.let { end = it + 1 }
         }
         val utteranceId = UUID.randomUUID().toString()
-        val finished = CompletableDeferred<Unit>()
+        val wordStart = AtomicInteger(start)
+        val finished = CompletableDeferred<Int>()
         try {
           withContext(Dispatchers.Main.immediate) {
             synchronized(lock) {
@@ -81,8 +89,17 @@ internal class SystemSpeechSpeaker(
                 object : UtteranceProgressListener() {
                   override fun onStart(id: String?) = Unit
 
+                  override fun onRangeStart(
+                    id: String?,
+                    rangeStart: Int,
+                    rangeEnd: Int,
+                    frame: Int,
+                  ) {
+                    if (id == utteranceId) wordStart.set(start + rangeStart)
+                  }
+
                   override fun onDone(id: String?) {
-                    if (id == utteranceId) finished.complete(Unit)
+                    if (id == utteranceId) finished.complete(end)
                   }
 
                   @Suppress("OVERRIDE_DEPRECATION")
@@ -111,11 +128,18 @@ internal class SystemSpeechSpeaker(
               }
             }
           }
-          finished.await()
+          val pausing =
+            launch {
+              paused.first { it }
+              synchronized(lock) {
+                if (active === request && finished.complete(wordStart.get())) speechEngine.stop()
+              }
+            }
+          start = finished.await()
+          pausing.cancel()
         } finally {
           finished.cancel()
         }
-        start = end
       }
     } finally {
       synchronized(lock) {

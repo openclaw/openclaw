@@ -166,7 +166,7 @@ Open **Home** from the sidebar's **Pages** menu, or select a session in the side
 - To delete a chat, archive it, open **Threads → Archived**, long-press it, and choose **Delete…**.
 - Completed answers show up to eight source cards for cited web pages. Favicons honor `gateway.controlUi.automaticallyFetchFavicons`.
 - Mermaid code blocks render as zoomable diagrams, offline.
-- **Listen**: long-press an assistant message to play it through Gateway `tts.speak`, falling back to on-device TTS. Playback continues when you lock the phone or switch apps. Use **Stop speaking** in the OpenClaw notification to end it, or swipe the notification away where Android allows that. It also ends when a call or another app takes over audio. If the notification is turned off, playback stops when you leave the app.
+- **Listen**: long-press answers to hear them through Gateway `tts.speak` or on-device TTS, even while locked. The notification stops playback.
 
 ### Attachments and dictation
 

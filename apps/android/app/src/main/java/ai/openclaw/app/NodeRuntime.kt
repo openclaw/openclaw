@@ -2102,12 +2102,16 @@ class NodeRuntime internal constructor(
 
   private val messageSpeechControllerLazy =
     lazy {
+      val paused = MutableStateFlow(false)
       MessageSpeechController(
         scope = scope,
         synthesizer = MessageSpeechClient(requestDetailed = operatorSession::requestDetailed, json = json),
-        player = TalkAudioPlayer(appContext, playbackAttributes(AudioAttributes.CONTENT_TYPE_UNKNOWN)),
-        localSpeech = SystemSpeechSpeaker(appContext),
-        requestAudioFocus = { onLost -> requestSpeechAudioFocus(appContext, onLost) },
+        player = TalkAudioPlayer(appContext, playbackAttributes(AudioAttributes.CONTENT_TYPE_UNKNOWN), paused),
+        localSpeech = SystemSpeechSpeaker(appContext, paused),
+        requestAudioFocus = { onLost ->
+          paused.value = false
+          requestSpeechAudioFocus(appContext, onPaused = { paused.value = it }, onLost)
+        },
       ).also { controller ->
         scope.launch {
           controller.state.collect { state ->
