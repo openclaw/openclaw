@@ -1,4 +1,4 @@
-import { createSignal, For, untrack } from "solid-js";
+import { createSignal, For } from "solid-js";
 import type { CronJob, SessionsListResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { canExecuteCronJob, canManageCronJob } from "../lib/cron/human-owner.ts";
@@ -64,7 +64,8 @@ export async function reviewPausedAutomations(
       ? `${name} · ${automationCardSchedule(job.schedule)} · ${job.id}`
       : name;
   };
-  const [selected, setSelected] = createSignal(new Set<string>());
+  const selection = new Set<string>();
+  const [canConfirm, setCanConfirm] = createSignal(false);
   const confirmed = await showConfirmDialog({
     title: t("sessionsView.resumeTitle"),
     message: t("sessionsView.resumeMessage", { session: session.label }),
@@ -74,18 +75,13 @@ export async function reviewPausedAutomations(
           <label class="row">
             <input
               type="checkbox"
-              checked={selected().has(job.id)}
               onChange={(event) => {
-                const checked = event.currentTarget.checked;
-                setSelected((previous) => {
-                  const next = new Set(previous);
-                  if (checked) {
-                    next.add(job.id);
-                  } else {
-                    next.delete(job.id);
-                  }
-                  return next;
-                });
+                if (event.currentTarget.checked) {
+                  selection.add(job.id);
+                } else {
+                  selection.delete(job.id);
+                }
+                setCanConfirm(selection.size > 0);
               }}
             />
             {label(job)}
@@ -95,14 +91,13 @@ export async function reviewPausedAutomations(
     ),
     confirmLabel: t("sessionsView.resumeAction"),
     cancelLabel: t("sessionsView.resumeCancel"),
-    canConfirm: () => selected().size > 0,
+    canConfirm,
     signal: scope.signal,
     danger: false,
   });
   if (!confirmed || !isCurrent()) {
     return;
   }
-  const selection = untrack(selected);
   const chosen = jobs.filter((job) => selection.has(job.id));
   const pending = new Set(chosen);
   type Outcome = "resumeSkipped" | "resumeEnabled" | "resumePaused" | "resumeSucceeded";

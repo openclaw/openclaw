@@ -1,4 +1,5 @@
 import type { SessionsPatchResult } from "../api/types.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionAutomationEnglish } from "../i18n/locales/en-session-automation.ts";
 import { showToast } from "../lib/toast.ts";
@@ -93,7 +94,7 @@ export function offerAutomationReview(
     actionLabel: t("sessionsView.restoredReviewAction"),
     onAction: () => {
       if (isCurrent()) {
-        void import("./session-automation-resume.runtime.tsx")
+        void retryControlUiImport(() => import("./session-automation-resume.runtime.tsx"))
           .then(({ reviewPausedAutomations }) => reviewPausedAutomations(scope, session, isCurrent))
           .catch(() => {
             if (isCurrent()) {
