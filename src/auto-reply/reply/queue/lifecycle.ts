@@ -1,4 +1,6 @@
 import { isAgentRunResetAbortReason } from "../../../agents/run-termination.js";
+import { adoptBeforeDispatch } from "../../../channels/message/ingress-drain-lifecycle.js";
+import { IngressDispatchStoppedError } from "../../../channels/message/ingress-drain-state.js";
 import { noteActiveCronJobOperator } from "../../../cron/active-jobs.js";
 import {
   assertProfileSignInRemains,
@@ -19,6 +21,7 @@ import {
 import { GatewayDispatchUnavailableError } from "../../../infra/restart-recovery-errors.js";
 import { defaultRuntime } from "../../../runtime.js";
 import { isExecCompletionInputProvenance } from "../../../sessions/input-provenance.js";
+import type { ReplyOperation } from "../../../sessions/session-controller.contracts.js";
 import { completeSessionControllerSourceLifecycle } from "../../../sessions/session-controller.mailbox-source.js";
 import {
   retireSessionControllerInput,
@@ -288,23 +291,28 @@ export async function prepareFollowupRunOperatorAuthority(
 
 export async function admitFollowupRunLifecycle(
   run: FollowupRun | FollowupLifecycleSource,
+  dispatchOperation?: Pick<ReplyOperation, "abort">,
 ): Promise<void> {
   const state = custody(run);
   if (state.adopted) {
     return;
   }
-  if (state.adopting) {
-    return await state.adopting;
-  }
-  if (state.completed) {
+  if (!state.adopting && state.completed) {
     throw new Error("Input completed before source adoption");
   }
-  const admission = Promise.resolve().then(async () => {
-    await run.turnAdoptionLifecycle?.onAdopted();
-    state.adopted = true;
-    state.failure = undefined;
-    state.stopHeartbeat?.();
-  });
+  const admission =
+    state.adopting ??
+    Promise.resolve().then(async () => {
+      const source = run.turnAdoptionLifecycle;
+      if (dispatchOperation) {
+        await adoptBeforeDispatch(source);
+      } else {
+        await source?.onAdopted();
+      }
+      state.adopted = true;
+      state.failure = undefined;
+      state.stopHeartbeat?.();
+    });
   state.adopting = admission;
   try {
     await admission;
@@ -313,9 +321,16 @@ export async function admitFollowupRunLifecycle(
     if (!signal?.aborted || error !== signal.reason || !isAgentRunResetAbortReason(error)) {
       state.failure = error;
     }
+    // An interrupted first write returns the source to ingress for replay.
+    // Cancel every waiting dispatch even when the batch signal is detached.
+    if (error instanceof IngressDispatchStoppedError) {
+      dispatchOperation?.abort(error);
+    }
     throw error;
   } finally {
-    state.adopting = undefined;
+    if (state.adopting === admission) {
+      state.adopting = undefined;
+    }
   }
 }
 

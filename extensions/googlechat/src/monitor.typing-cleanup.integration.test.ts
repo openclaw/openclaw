@@ -177,7 +177,7 @@ async function runWebhookTurn(
       turnAdoptionLifecycle?.onDeferred?.();
       resumeDeferred = async () => {
         try {
-          await turnAdoptionLifecycle?.onAdopted();
+          await turnAdoptionLifecycle?.onAdopted({ beforeDispatch: true });
           await dispatch();
         } finally {
           await turnAdoptionLifecycle?.onSettled?.();
@@ -270,6 +270,9 @@ async function runWebhookTurn(
         if (resumeDeferred) {
           requestsBeforeResume = structuredClone(stub.requests);
           await resumeDeferred();
+          if (options.withIngressLifecycle !== false) {
+            expect(lifecycle.onAdopted).toHaveBeenCalledExactlyOnceWith({ beforeDispatch: true });
+          }
         }
       },
     );

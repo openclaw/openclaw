@@ -389,9 +389,9 @@ export function createSlackDurableIngress(
           await previousTurn;
           lifecycle.abortSignal.throwIfAborted();
         },
-        onAdopted: () =>
+        onAdopted: (...args) =>
           settleRoutedTurn(async () => {
-            await lifecycle.onAdopted();
+            await lifecycle.onAdopted(...args);
             releaseBuffer?.(true);
           }),
         onFailed: (error) => settleRoutedTurn(() => lifecycle.onFailed?.(error)),

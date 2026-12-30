@@ -13,6 +13,7 @@ import {
 } from "../../agents/embedded-agent-runner/compact-reasons.js";
 import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
+import { adoptBeforeDispatch } from "../../channels/message/ingress-drain-lifecycle.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
@@ -271,7 +272,7 @@ export async function handleCompactCommand(
               return;
             }
             params.opts?.turnAdoptionLifecycle?.abortSignal?.throwIfAborted();
-            await params.opts?.turnAdoptionLifecycle?.onAdopted();
+            await adoptBeforeDispatch(params.opts?.turnAdoptionLifecycle);
             ingressAdopted = true;
             failure = authorityFailure();
             if (!failure) {
@@ -315,7 +316,7 @@ export async function handleCompactCommand(
         };
         if (!ingressAdopted) {
           params.opts?.turnAdoptionLifecycle?.abortSignal?.throwIfAborted();
-          await params.opts?.turnAdoptionLifecycle?.onAdopted();
+          await adoptBeforeDispatch(params.opts?.turnAdoptionLifecycle);
         }
         failure = authorityFailure();
         if (failure) {

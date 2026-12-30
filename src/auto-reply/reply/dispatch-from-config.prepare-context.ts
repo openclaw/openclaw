@@ -390,8 +390,8 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       lane.releaseDedupe = inboundDedupeClaim.release;
     }
     const onAdopted = lifecycle.onAdopted;
-    lifecycle.onAdopted = async () => {
-      await onAdopted();
+    lifecycle.onAdopted = async (...args) => {
+      await onAdopted(...args);
       inboundDedupeClaim.commit();
     };
     const onSettled = lifecycle.onSettled;

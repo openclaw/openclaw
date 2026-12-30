@@ -355,7 +355,7 @@ async function processGoogleChatEvent(
   >[0]["turnAdoptionLifecycle"] = typingMessage
     ? {
         ...turnAdoptionLifecycle,
-        onAdopted: () => turnAdoptionLifecycle?.onAdopted(),
+        onAdopted: (...args) => turnAdoptionLifecycle?.onAdopted(...args),
         onDeferred: () => {
           turnAdoptionLifecycle?.onDeferred();
           deferred = true;

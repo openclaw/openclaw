@@ -1,4 +1,5 @@
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
+import { adoptBeforeDispatch } from "../../channels/message/ingress-drain-lifecycle.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import {
   isCommandFlagEnabled,
@@ -82,7 +83,7 @@ export function defineGatewayControlCommand(
       if (!isRestartEnabled(params.cfg)) {
         return commandReply(`⚠️ ${label} is disabled (commands.restart=false).`);
       }
-      await params.opts?.turnAdoptionLifecycle?.onAdopted();
+      await adoptBeforeDispatch(params.opts?.turnAdoptionLifecycle);
       return rejectNonOwnerCommand(params, label) ?? run(params);
     },
   );

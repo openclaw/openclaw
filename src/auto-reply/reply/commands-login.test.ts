@@ -255,6 +255,18 @@ it("cancels pending provider login with the initiating chat turn", async () => {
   expect(options.onBlockReply).not.toHaveBeenCalled();
 });
 
+it("starts no login when ingress admission stops", async () => {
+  const stopped = new Error("claim interrupted");
+  const opts = blockReplyOpts();
+  const onAdopted = vi.fn().mockRejectedValue(stopped);
+  await expect(runLogin({ opts: { ...opts, turnAdoptionLifecycle: { onAdopted } } })).rejects.toBe(
+    stopped,
+  );
+  expect(onAdopted).toHaveBeenCalledExactlyOnceWith({ beforeDispatch: true });
+  expect(runModelsAuthLoginFlowMock).not.toHaveBeenCalled();
+  expect(opts.onBlockReply).not.toHaveBeenCalled();
+});
+
 it("adopts its ingress claim before waiting for provider sign-in", async () => {
   const events: string[] = [];
   runModelsAuthLoginFlowMock.mockImplementationOnce(async () => {
@@ -265,7 +277,8 @@ it("adopts its ingress claim before waiting for provider sign-in", async () => {
     opts: {
       ...blockReplyOpts(),
       turnAdoptionLifecycle: {
-        onAdopted: () => {
+        onAdopted: (context) => {
+          expect(context).toEqual({ beforeDispatch: true });
           events.push("adopted");
         },
         onAbandoned: () => {},

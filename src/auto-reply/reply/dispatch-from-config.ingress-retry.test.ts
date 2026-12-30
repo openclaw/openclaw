@@ -42,6 +42,7 @@ import {
 import { isFinalizedInboundContext } from "./inbound-context.js";
 import { resetInboundDedupe } from "./inbound-dedupe.js";
 import {
+  admitFollowupRunLifecycle,
   completeFollowupRunLifecycle,
   enqueueFollowupRun,
   scheduleFollowupDrain,
@@ -78,6 +79,7 @@ describe("dispatch retry after queued ingress abandonment", () => {
     "custody-timeout-default",
     "signal-post-dispatch-failure",
     "runner-throws-before-adoption",
+    "queued-admission",
     "explicit-consumption",
   ] as const)("preserves ingress custody after %s", async (abandonment) => {
     await withTempState(async (stateDir) => {
@@ -106,6 +108,7 @@ describe("dispatch retry after queued ingress abandonment", () => {
       const lifecycles: ChannelIngressDispatchLifecycle[] = [];
       const preparationStarted = createDeferred();
       const releasePreparation = createDeferred();
+      let restoreAdoption: (() => void) | undefined;
       let sourceSettlement: Promise<unknown> | undefined;
       const finishAbortedFollowup = vi.fn(async (run: FollowupRun) => {
         if (abandonment === "runner-throws-before-adoption") {
@@ -186,6 +189,10 @@ describe("dispatch retry after queued ingress abandonment", () => {
           },
           onDeadLetter,
           dispatchClaimedEvent: async (_event, lifecycle) => {
+            if (abandonment === "queued-admission") {
+              const spy = vi.spyOn(lifecycle, "onAdopted");
+              restoreAdoption = () => spy.mockRestore();
+            }
             lifecycles.push(lifecycle);
             dispatcher = createDispatcher();
             const { processedOutcome } = await withDispatchProcessedOutcomeSink(() =>
@@ -212,14 +219,23 @@ describe("dispatch retry after queued ingress abandonment", () => {
         await drain.waitForIdle();
         expect(resolver).toHaveBeenCalledOnce();
         expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-        if (abandonment === "explicit-consumption") {
+        if (abandonment === "explicit-consumption" || abandonment === "queued-admission") {
           const source = getExistingFollowupQueue(key)?.items[0];
           if (!source?.controllerInput) {
             throw new Error("Expected the deferred source");
           }
           expect(source.controllerInput.custody.adopted).not.toBe(true);
+          sourceSettlement = source.controllerInput.settlement.promise;
+          if (abandonment === "queued-admission") {
+            await admitFollowupRunLifecycle(source, { abort: vi.fn(() => true) });
+          }
           completeFollowupRunLifecycle(source, "consumed");
-          await source.controllerInput.settlement.promise;
+          await sourceSettlement;
+          if (abandonment === "queued-admission") {
+            expect(lifecycles[0]?.onAdopted).toHaveBeenCalledExactlyOnceWith({
+              beforeDispatch: true,
+            });
+          }
           drain.dispose();
           drain = createDrain();
           await drain.drainOnce();
@@ -345,6 +361,7 @@ describe("dispatch retry after queued ingress abandonment", () => {
           await vi.advanceTimersByTimeAsync(250);
         }
         await Promise.allSettled(sourceSettlement ? [sourceSettlement] : []);
+        restoreAdoption?.();
         drain.dispose();
         clearSessionQueues([key], "reset");
       }

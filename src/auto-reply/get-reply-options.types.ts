@@ -125,6 +125,10 @@ export type QueuedFollowupReplyDelivery = ((
 
 type TurnAdoptionAdmission = "exclusive" | "cancel-only";
 
+// An uncommitted dispatch can be retried after shutdown. Acknowledged input
+// and the remainder of an already adopted batch must not be replayed.
+export type TurnAdoptionContext = { beforeDispatch: true } | { priorClaimAdopted: true };
+
 export type TurnAdoptionLifecycle = {
   admission?: TurnAdoptionAdmission;
   queuedMessage?: {
@@ -132,7 +136,9 @@ export type TurnAdoptionLifecycle = {
     read: (signal: AbortSignal) => Promise<string | undefined>;
   };
   originatingLeafEntryId?: string | null;
-  onAdopted: () => void | Promise<void>;
+  /** Synchronous source check immediately before dispatch takes custody. */
+  assertDispatchable?: () => void;
+  onAdopted: (context?: TurnAdoptionContext) => void | Promise<void>;
   onDeferred?: () => boolean | void;
   onDeferredHeartbeat?: () => void;
   deferredHeartbeatIntervalMs?: number;

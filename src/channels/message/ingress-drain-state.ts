@@ -5,6 +5,10 @@ import type {
   ChannelIngressQueueRecord,
 } from "./ingress-queue.types.js";
 
+// Only a refusal by the dispatch owner or its retry timer cancels a batch.
+// A delivery error can itself be the abort reason and must still count as a failure.
+export class IngressDispatchStoppedError extends Error {}
+
 export class IngressAdoptionLostError extends Error {
   readonly code: "guillotined" | "superseded" | "reclaimed";
 
@@ -32,7 +36,7 @@ export type ActiveHandlerState<TPayload, TMetadata> = {
   claim: ChannelIngressQueueClaim<TPayload, TMetadata>;
   abortController: AbortController;
   startedAt: number;
-  phase: "dispatching" | "deferred" | "adopted" | "failed" | "settled";
+  phase: "dispatching" | "deferred" | "adopted" | "cancelled" | "failed" | "settled";
   occupiesLane: boolean;
   task: Promise<void>;
   settlement?: Promise<void>;
@@ -120,7 +124,11 @@ export function createIngressSettleOwner<TPayload, TMetadata>(
       try {
         await fn();
         state.settlementFailure = undefined;
-        state.phase = "settled";
+        // An old callback must still reject after a successful release, even if
+        // a recovery poll finished it and another owner already claimed the row.
+        if (state.phase !== "cancelled") {
+          state.phase = "settled";
+        }
         removeActive(state);
       } catch (error) {
         state.settlementFailure = isIngressAdoptionLostError(error) ? undefined : { error };

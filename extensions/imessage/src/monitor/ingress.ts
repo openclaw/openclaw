@@ -144,6 +144,7 @@ function resolveIMessageIngressNonRetryableFailure(error: unknown) {
 
 export function createIMessageDurableIngress(options: {
   accountId: string;
+  abortSignal?: AbortSignal;
   queue?: ChannelIngressQueue<IMessageIngressPayload>;
   dispatch: IMessageIngressDispatch;
   groupHistory?: ReturnType<typeof createIMessageGroupHistory>;
@@ -165,6 +166,13 @@ export function createIMessageDurableIngress(options: {
     IMessageIngressPayload
   >({
     queue,
+    abortSignal: options.abortSignal,
+    // A broken pipe can stop dispatch while stdout still has complete frames.
+    // Persist those for the replacement watch before advancing its cursor.
+    admissionMode: "durable-after-stop",
+    // A debounce timer can start delivery after enqueue returns. Keep the
+    // claim owner alive until that batch has settled, even during shutdown.
+    deferredClaims: "wait-on-stop",
     inspect: (event, context) => {
       try {
         return inspectIMessageIngress(event.raw);
@@ -202,16 +210,18 @@ export function createIMessageDurableIngress(options: {
       const provenance = event.catchup ? { catchup: true } : {};
       let deferred = false;
       try {
-        lifecycle.abortSignal.throwIfAborted();
         options.groupHistory?.buffer(message);
-        const priority = await priorityDispatchQueue.enqueue(lane, async () =>
-          options.dispatchPriority?.(message, lifecycle, receivedAt, provenance),
-        );
+        // Shutdown can cancel a claim while it waits behind another message
+        // in either lane. Return it without dispatch or retry accounting.
+        const enqueue = (tasks: KeyedAsyncQueue, dispatch?: IMessageIngressDispatch) =>
+          tasks.enqueue<IMessageIngressDispatchResult | void>(lane, async () =>
+            lifecycle.abortSignal.aborted
+              ? { kind: "pending" }
+              : dispatch?.(message, lifecycle, receivedAt, provenance),
+          );
         const result =
-          priority ??
-          (await dispatchAdmissionQueue.enqueue(lane, async () =>
-            options.dispatch(message, lifecycle, receivedAt, provenance),
-          ));
+          (await enqueue(priorityDispatchQueue, options.dispatchPriority)) ??
+          (await enqueue(dispatchAdmissionQueue, options.dispatch));
         deferred = result?.kind === "deferred";
         return result;
       } finally {
@@ -241,7 +251,6 @@ export function createIMessageDurableIngress(options: {
     onError: (error) =>
       options.runtime.error?.(`imessage: ingress drain failed: ${formatErrorMessage(error)}`),
   });
-  let stopTask: Promise<void> | undefined;
 
   return {
     receive: async (raw: unknown, receiveOpts?: { catchup?: boolean }) => {
@@ -268,13 +277,9 @@ export function createIMessageDurableIngress(options: {
       }
     },
     start: monitor.start,
-    stop: () => {
-      stopTask ??= (async () => {
-        await monitor.waitForIdle();
-        await monitor.stop();
-      })();
-      return stopTask;
-    },
+    // Stop must signal unadopted dispatches before joining them. Waiting for
+    // idle here would block the cancellation those dispatches are waiting for.
+    stop: monitor.stop,
     waitForIdle: monitor.waitForIdle,
   };
 }

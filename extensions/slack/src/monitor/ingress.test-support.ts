@@ -46,6 +46,7 @@ export function attachBoltIngress(
     authorize?: AppOptions["authorize"];
     pollIntervalMs?: number;
     adoptionStallTimeoutMs?: number;
+    onLog?: (message: string) => void;
     clientOptions?: AppOptions["clientOptions"];
   } = {},
 ) {

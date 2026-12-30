@@ -339,26 +339,32 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     failedRecoveryCursorRowids.add(rowid);
   }
 
+  function debounceKey(msg: IMessagePayload) {
+    const sender = msg.sender?.trim();
+    if (!sender) {
+      return null;
+    }
+    const conversationId =
+      msg.chat_id != null
+        ? `chat:${msg.chat_id}`
+        : (msg.chat_guid ?? msg.chat_identifier ?? "unknown");
+
+    return `imessage:${accountInfo.accountId}:${conversationId}:${sender}`;
+  }
+
+  // Only the newest entry for a key can retire its wakeup. An older batch
+  // may start flushing while its successor is still on a debounce timer.
+  const buffered = new Map<string, IMessageIngressLifecycle>();
   const { debouncer: inboundDebouncer } = createChannelInboundDebouncer<{
+    key: string | null;
+    debounceMs: number;
     message: IMessagePayload;
-    ingressLifecycle?: IMessageIngressLifecycle;
+    ingressLifecycle: IMessageIngressLifecycle;
   }>({
     cfg,
     channel: "imessage",
-    resolveDebounceMs: () => resolveInboundDebounceMs({ cfg: readConfig(), channel: "imessage" }),
-    buildKey: (entry) => {
-      const msg = entry.message;
-      const sender = msg.sender?.trim();
-      if (!sender) {
-        return null;
-      }
-      const conversationId =
-        msg.chat_id != null
-          ? `chat:${msg.chat_id}`
-          : (msg.chat_guid ?? msg.chat_identifier ?? "unknown");
-
-      return `imessage:${accountInfo.accountId}:${conversationId}:${sender}`;
-    },
+    resolveDebounceMs: (entry) => entry.debounceMs,
+    buildKey: (entry) => entry.key,
     shouldDebounce: (entry) => {
       const msg = entry.message;
       if (resolveIMessageReactionContext(msg, (msg.text ?? "").trim())) {
@@ -377,29 +383,34 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       });
     },
     onFlush: (entries, createFlush) => {
-      const { lifecycle, settle, abandon } = fanInChannelIngressLifecycles(
-        entries.flatMap((entry) => (entry.ingressLifecycle ? [entry.ingressLifecycle] : [])),
-      );
+      const last = entries.at(-1);
+      if (last?.key && buffered.get(last.key) === last.ingressLifecycle) {
+        buffered.delete(last.key);
+      }
+      const batch = fanInChannelIngressLifecycles(entries.map((entry) => entry.ingressLifecycle));
       return createFlush({
-        lifecycle,
+        lifecycle: batch.lifecycle,
         dispatch: async (admissionLifecycle) => {
           if (entries.length === 0) {
             return;
           }
-          try {
-            if (admissionLifecycle.abortSignal.aborted) {
-              groupHistory.release(entries);
-              await abandon();
-              return;
-            }
-            const combined = combineIMessagePayloads(entries.map((entry) => entry.message));
-            await handleMessageNow(combined, admissionLifecycle);
-            groupHistory.release(entries, true);
-            await settle();
-          } catch (err) {
-            groupHistory.release(entries);
-            await abandon();
-            runtime.error?.(`imessage: inbound dispatch failed: ${String(err)}`);
+          const { abortSignal } = admissionLifecycle;
+          const outcome = abortSignal.aborted
+            ? "pending"
+            : await handleMessageNow(
+                combineIMessagePayloads(entries.map((entry) => entry.message)),
+                admissionLifecycle,
+              ).catch((err: unknown) => {
+                if (abortSignal.aborted && err === abortSignal.reason) {
+                  return "pending" as const;
+                }
+                throw err;
+              });
+          groupHistory.release(entries, outcome === "completed");
+          if (outcome === "pending") {
+            await batch.cancel();
+          } else {
+            await batch.settle();
           }
         },
       });
@@ -524,7 +535,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   async function handleMessageNow(
     message: IMessagePayload,
     ingressLifecycle?: IMessageIngressLifecycle,
-  ) {
+  ): Promise<"completed" | "pending"> {
     const pollFoldAtMs = message.created_at ? Date.parse(message.created_at) : Number.NaN;
     if (message.poll) {
       pollCommentFolder.rememberPoll(message.guid, pollFoldAtMs, message.sender);
@@ -535,7 +546,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       logVerbose(
         "imessage: folding poll comment (inline reply sent with a poll) into the poll; not delivering standalone",
       );
-      return;
+      return "completed";
     }
 
     const {
@@ -609,7 +620,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           log: (msg) => runtime.log?.(warn(msg)),
         });
       }
-      return;
+      return "completed";
     }
 
     if (decision.kind === "dispatch" && loopRateLimiter.isRateLimited(rateLimitKey)) {
@@ -622,7 +633,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           ),
         );
       }
-      return;
+      return "completed";
     }
 
     if (decision.kind === "pairing") {
@@ -659,12 +670,12 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           runtime.error?.(`imessage pairing reply failed for ${decision.senderId}: ${String(err)}`);
         },
       });
-      return;
+      return "completed";
     }
 
     if (decision.kind === "reaction") {
       enqueueIMessageReactionSystemEvent({ decision, runtime });
-      return;
+      return "completed";
     }
 
     if (decision.bindingResolution) {
@@ -676,7 +687,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         runtime.error?.(
           `imessage: dropped inbound message; configured ACP binding unavailable for ${decision.bindingResolution.record.conversation.conversationId}: ${readiness.error}`,
         );
-        return;
+        return "completed";
       }
     }
 
@@ -968,7 +979,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           dispatcherOptions: {
             ...replyPipeline,
             humanDelay: resolveHumanDelayConfig(cfg, decision.route.agentId),
-            onSettled: () => stopEarlyDirectTyping?.(),
           },
           replyOptions: {
             pendingGroupHistory:
@@ -987,9 +997,14 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
             ...directToolTypingOptions,
           },
         }),
+        // Settled callbacks queue behind earlier replies. Finalize even when
+        // this turn is cancelled before it can acquire that delivery lease.
         onFinalize: () => stopEarlyDirectTyping?.(),
       },
     });
+    // Reply admission can return normally on cancellation. A prior adoption
+    // or deferral owns its claim, while completed non-reply effects stay final.
+    return ingressLifecycle?.abortSignal.aborted ? "pending" : "completed";
   }
 
   const suppressStaleIngress = (
@@ -1040,11 +1055,16 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     return result.handled;
   };
 
+  const watchEnded = new AbortController();
+  const watchSignal = opts.abortSignal
+    ? AbortSignal.any([opts.abortSignal, watchEnded.signal])
+    : watchEnded.signal;
   const ingress = createIMessageDurableIngress({
+    abortSignal: watchSignal,
     groupHistory,
     accountId: accountInfo.accountId,
     runtime,
-    dispatchPriority: async (message, _lifecycle, receivedAt, provenance) => {
+    dispatchPriority: async (message, ingressLifecycle, receivedAt, provenance) => {
       const bodyText = (message.text ?? "").trim();
       const isApprovalCommand = /^\/approve(?:@[^\s]+)?(?:\s|$)/i.test(bodyText);
       const isCandidate =
@@ -1058,6 +1078,9 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         return { kind: "completed" };
       }
       const repairedMessage = await repairMessageConversationAnchor(message);
+      if (ingressLifecycle.abortSignal.aborted) {
+        return { kind: "pending" };
+      }
       if (!repairedMessage) {
         return { kind: "completed" };
       }
@@ -1074,13 +1097,26 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         return { kind: "completed" };
       }
       const repairedMessage = await repairMessageConversationAnchor(message);
+      if (ingressLifecycle.abortSignal.aborted) {
+        return { kind: "pending" };
+      }
       if (!repairedMessage) {
         return { kind: "completed" };
       }
       if (await maybeHandleApprovalControl(repairedMessage)) {
         return { kind: "completed" };
       }
+      if (ingressLifecycle.abortSignal.aborted) {
+        return { kind: "pending" };
+      }
+      const key = debounceKey(repairedMessage);
+      const debounceMs = resolveInboundDebounceMs({ cfg: readConfig(), channel: "imessage" });
+      if (key && debounceMs > 0) {
+        buffered.set(key, ingressLifecycle);
+      }
       await inboundDebouncer.enqueue({
+        key,
+        debounceMs,
         message: repairedMessage,
         ingressLifecycle,
       });
@@ -1120,6 +1156,16 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     },
   });
 
+  // Only the reaped child can guarantee the last stdout frame was emitted.
+  // A stop already in flight may have joined an earlier admission tail.
+  const reapWatch = async (watch?: IMessageRpcClient) => {
+    try {
+      await watch?.stop();
+    } finally {
+      await ingress.waitForIdle();
+    }
+  };
+
   const abort = opts.abortSignal;
 
   for (let attempt = 1; attempt <= WATCH_SUBSCRIBE_MAX_ATTEMPTS; attempt++) {
@@ -1129,12 +1175,20 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     let attemptClient: IMessageRpcClient | undefined;
     let attemptDetachAbortHandler = () => {};
     let keepAttemptClient = false;
+    let attemptClosed = false;
     try {
       attemptClient = await createIMessageRpcClient({
         cliPath,
         dbPath,
         remoteHost,
         runtime,
+        onClose: () => {
+          // A failed subscription attempt must not cancel its successor.
+          attemptClosed = true;
+          if (keepAttemptClient) {
+            watchEnded.abort();
+          }
+        },
         onNotification: (msg) => {
           if (msg.method === "message") {
             void ingress.receive(msg.params).catch((err: unknown) => {
@@ -1167,6 +1221,9 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       client = attemptClient;
       detachAbortHandler = attemptDetachAbortHandler;
       keepAttemptClient = true;
+      if (attemptClosed) {
+        watchEnded.abort();
+      }
       break;
     } catch (err) {
       if (abort?.aborted) {
@@ -1197,32 +1254,36 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         lastError: String(err),
       });
       runtime.log?.(warn(failure));
-      attemptDetachAbortHandler();
-      attemptDetachAbortHandler = () => {};
-      await attemptClient?.stop();
-      attemptClient = undefined;
-      await sleepWithAbort(WATCH_SUBSCRIBE_RETRY_DELAY_MS, abort).catch((error: unknown) => {
-        if (!abort?.aborted) {
-          throw error;
-        }
-      });
-      if (abort?.aborted) {
-        return;
-      }
     } finally {
       if (!keepAttemptClient) {
         attemptDetachAbortHandler();
-        await attemptClient?.stop();
+        await reapWatch(attemptClient);
       }
     }
+    await sleepWithAbort(WATCH_SUBSCRIBE_RETRY_DELAY_MS, abort).catch((error: unknown) => {
+      if (!abort?.aborted) {
+        throw error;
+      }
+    });
   }
 
   const activeClient = client;
   if (!activeClient || scheduler.signal.aborted) {
     detachAbortHandler();
-    await activeClient?.stop();
+    await reapWatch(activeClient);
     return;
   }
+  // A stalled claim can lose its own signal before the bridge disconnects.
+  // Wake these timers once per watch, independently of claim cancellation.
+  watchSignal.addEventListener(
+    "abort",
+    () => {
+      for (const key of buffered.keys()) {
+        void inboundDebouncer.flushKey(key);
+      }
+    },
+    { once: true },
+  );
   ingress.start();
 
   const approvalContextLease = opts.channelRuntime
@@ -1297,6 +1358,21 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     }
   }
 
+  const stopWatch = async () => {
+    watchEnded.abort();
+    approvalScheduler.beginClose();
+    approvalContextLease?.dispose();
+    detachAbortHandler();
+    const results = await Promise.allSettled([
+      reapWatch(activeClient),
+      approvalScheduler.stop(),
+      ingress.stop(),
+    ]);
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) {
+      throw failure.reason;
+    }
+  };
   try {
     await activeClient.waitForClose();
   } catch (err) {
@@ -1306,11 +1382,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     runtime.error?.(danger(`imessage: monitor failed: ${String(err)}`));
     throw err;
   } finally {
-    approvalScheduler.beginClose();
-    approvalContextLease?.dispose();
-    detachAbortHandler();
-    await activeClient.stop();
-    await approvalScheduler.stop();
-    await ingress.stop();
+    await stopWatch();
   }
 }

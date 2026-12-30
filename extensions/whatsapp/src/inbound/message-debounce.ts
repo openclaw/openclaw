@@ -241,9 +241,9 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       if (first && firstHistory && owner && lifecycles.length > 1) {
         lifecycles[0] = {
           ...first,
-          onAdopted: async () => {
+          onAdopted: async (...args) => {
             await owner.settled();
-            await first.onAdopted();
+            await first.onAdopted(...args);
           },
         };
         groupHistory = {

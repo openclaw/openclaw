@@ -385,7 +385,7 @@ export async function executeFollowupTurn(params: {
     turn.queued.run.internalEventExecution?.assertCurrent?.();
     await inputAdmission.admitUserTurn(recorder);
     accepted = true;
-    await admitFollowupRunLifecycle(turn.queued);
+    await admitFollowupRunLifecycle(turn.queued, turn.operation);
     turn.operation.abortSignal.throwIfAborted();
     setChannelSourceTurnId(sessionCtx, sourceTurnId);
     if (turn.preflightFailurePayload && !channelAdmissionFailure) {

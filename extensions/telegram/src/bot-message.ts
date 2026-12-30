@@ -329,6 +329,7 @@ export const createTelegramMessageProcessor = (
           admission: "exclusive",
           readQueuedEdit: context.ctxPayload.CommandSource ? undefined : turnContext.readQueuedEdit,
           abortSignal: turnAbortSignal,
+          assertDispatchable: drainLifecycle?.assertDispatchable,
           ...bindReplyInputLane(
             turnContext.onTurnDeferred,
             (error) => adopted || error instanceof TelegramMessageDispatchReplayForgetError,

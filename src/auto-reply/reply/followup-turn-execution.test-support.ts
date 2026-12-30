@@ -88,7 +88,7 @@ export function createFollowupTurnTestTurn(
 
 export async function executeQueuedFollowupTurnForTest(
   queued: FollowupRun,
-  params: { runId: string; opts?: InternalGetReplyOptions; admit: boolean },
+  params: { runId: string; opts?: InternalGetReplyOptions; admit: boolean | "runner" },
 ) {
   let turn = createFollowupTurnTestTurn({
     runId: params.runId,
@@ -111,23 +111,30 @@ export async function executeQueuedFollowupTurnForTest(
       ]);
       const lease = vi
         .spyOn(replyAdmission, "admitReplyTurn")
-        .mockImplementationOnce(async ({ captureRunSelection, mailboxClaim }) => {
-          captureRunSelection?.();
-          assert(mailboxClaim, "Expected the queued source's mailbox claim");
-          admittedOperation = createReplyOperation({
-            sessionKey: queued.run.sessionKey ?? queued.run.sessionId,
-            sessionId: queued.run.sessionId,
-            agentId: queued.run.agentId,
-            resetTriggered: false,
-            turnKind: "queued_followup",
-            mailboxClaim,
-          });
-          return { status: "owned", operation: admittedOperation };
-        });
+        .mockImplementationOnce(
+          async ({ captureRunSelection, mailboxClaim, upstreamAbortSignal }) => {
+            captureRunSelection?.();
+            assert(mailboxClaim, "Expected the queued source's mailbox claim");
+            admittedOperation = createReplyOperation({
+              sessionKey: queued.run.sessionKey ?? queued.run.sessionId,
+              sessionId: queued.run.sessionId,
+              agentId: queued.run.agentId,
+              resetTriggered: false,
+              turnKind: "queued_followup",
+              mailboxClaim,
+              upstreamAbortSignal,
+            });
+            return { status: "owned", operation: admittedOperation };
+          },
+        );
       const durableOwner = vi
         .spyOn(configuredOwners, "prepareConfiguredCommandOwnerAuthority")
         .mockResolvedValue(undefined);
       try {
+        if (params.admit === "runner") {
+          const { createFollowupRunner } = await import("./followup-runner.js");
+          return await createFollowupRunner(defaults)(queued);
+        }
         const admission = await prepareReplyAgentTurn({ queued, defaults });
         assert(admission.kind === "admitted", "Expected queued owner admission");
         turn = admission.turn;

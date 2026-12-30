@@ -1,12 +1,16 @@
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import * as sandboxRuntime from "../../agents/sandbox/runtime-status.js";
-import { bindIngressLifecycleToReplyOptions } from "../../channels/message/ingress-drain-lifecycle.js";
+import {
+  bindIngressLifecycleToReplyOptions,
+  type ChannelIngressDispatchLifecycle,
+} from "../../channels/message/ingress-drain-lifecycle.js";
 import { createChannelIngressDrain } from "../../channels/message/ingress-drain.js";
 import {
   createTestIngressQueue,
   observeChannelIngressQueueWrite,
+  withTempState,
 } from "../../channels/message/ingress-drain.test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -15,6 +19,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { createChatSendMessageInjectionStarter } from "../../gateway/server-methods/chat-send-message-injection.js";
 import { createRpcSourceForTest } from "../../gateway/test-helpers.rpc-source.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { fanInChannelIngressLifecycles } from "../../plugin-sdk/channel-ingress-runtime.js";
 import type { ReplyToolAuthorityOverlay } from "../../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.identity.js";
 import {
@@ -30,9 +35,11 @@ import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
   createFollowupTurnTestTurn as createTurn,
   executeFollowupTurnForTest as executeFollowupTurn,
+  executeQueuedFollowupTurnForTest,
   getFollowupTurnTestState,
   resetFollowupTurnTestState,
 } from "./followup-turn-execution.test-support.js";
+import { createQueueCase } from "./queue.case.test-support.js";
 import { enqueueFollowupRun, scheduleFollowupDrain, type FollowupRun } from "./queue.js";
 import { createQueueTestRun, rejectQueuePreparation } from "./queue.test-helpers.js";
 import { collectRuntimeMetadata } from "./queue/delivery-context.js";
@@ -40,6 +47,7 @@ import { completeFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { isFollowupRunAborted } from "./queue/types.js";
 import { createReplyActorFixture } from "./reply-actor.test-support.js";
+import * as inputAdmission from "./reply-input-admission.js";
 import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 import { createMockTypingController } from "./test-helpers.js";
@@ -319,6 +327,171 @@ describe("queued turn steering", () => {
       operation.complete();
     }
   });
+});
+
+describe("queued ingress cancellation", () => {
+  it("cancels a queued batch without a failure reply when its first completion retry stops", async () => {
+    await withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir);
+      const q = createQueueCase({ mode: "followup", debounceMs: 0 });
+      const watch = new AbortController();
+      const claims: ChannelIngressDispatchLifecycle[] = [];
+      const drain = createChannelIngressDrain({
+        queue,
+        abortSignal: watch.signal,
+        dispatchClaimedEvent: (_event, lifecycle) => {
+          claims.push(lifecycle);
+          return { kind: "deferred" };
+        },
+        onLog: (message) => {
+          if (message.includes("completion retry 1 scheduled")) {
+            watch.abort();
+          }
+        },
+      });
+      const deliver = vi.fn(async () => {});
+      const onQueuedFollowupSettled = vi.fn();
+      const source = createTurn().queued;
+      source.run.sessionKey = q.key;
+      source.run.sessionId = q.key;
+      source.queuedFollowupReplyDisposition = { kind: "deliver", deliver };
+      using writes = vi
+        .spyOn(queue, "complete")
+        .mockRejectedValueOnce(new Error("write interrupted"));
+      try {
+        for (const id of ["first", "second"]) {
+          await queue.enqueue(id, { text: id }, { laneKey: id });
+        }
+        await drain.drainOnce();
+        await drain.waitForIdle();
+        expect(claims).toHaveLength(2);
+        const { lifecycle } = fanInChannelIngressLifecycles(claims);
+        assert(lifecycle);
+        source.abortSignal = lifecycle.abortSignal;
+        source.turnAdoptionLifecycle =
+          bindIngressLifecycleToReplyOptions(lifecycle).turnAdoptionLifecycle;
+        expect(q.add(source)).toBe(true);
+        assert(source.controllerInput);
+        const settled = source.controllerInput.settlement.promise;
+        q.start(async (queued) => {
+          await executeQueuedFollowupTurnForTest(queued, {
+            runId: "queued-batch",
+            admit: "runner",
+            opts: { onQueuedFollowupSettled },
+          });
+        });
+        await expect(settled).rejects.toThrow("ingress drain stopped during claim write");
+        expect(writes).toHaveBeenCalledOnce();
+        expect(watch.signal.aborted).toBe(true);
+        expect(lifecycle.abortSignal.aborted).toBe(false);
+        expect(onQueuedFollowupSettled).toHaveBeenCalledExactlyOnceWith("aborted", false);
+        expect(deliver).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            payloads: [],
+            completion: expect.objectContaining({ kind: "aborted" }),
+          }),
+        );
+        expect(state.execute).not.toHaveBeenCalled();
+        expect(await queue.listClaims()).toEqual([]);
+        const pending = await queue.listPending({ limit: "all" });
+        expect(pending.map(({ id }) => id).toSorted()).toEqual(["first", "second"]);
+        expect(pending.every((row) => row.attempts === 0 && !row.lastError)).toBe(true);
+      } finally {
+        watch.abort();
+        clearFollowupQueue(q.key, "reset");
+        await Promise.allSettled([source.controllerInput?.settlement.promise]);
+        drain.dispose();
+      }
+    });
+  });
+
+  it.each(["watch", "user"])(
+    "settles queued input when the %s stops before dispatch",
+    async (stop) => {
+      await withTempState(async (stateDir) => {
+        const queue = createTestIngressQueue(stateDir);
+        const q = createQueueCase({ mode: "followup", debounceMs: 0 });
+        const watch = new AbortController();
+        const source = createTurn().queued;
+        source.run.sessionKey = q.key;
+        source.run.sessionId = q.key;
+        const guid = "queued-guid";
+        source.messageId = guid;
+        const drain = createChannelIngressDrain({
+          queue,
+          abortSignal: watch.signal,
+          dispatchClaimedEvent: (_event, lifecycle) => {
+            source.abortSignal = lifecycle.abortSignal;
+            source.turnAdoptionLifecycle =
+              bindIngressLifecycleToReplyOptions(lifecycle).turnAdoptionLifecycle;
+            expect(q.add(source)).toBe(true);
+            return { kind: "deferred" };
+          },
+        });
+        const replayed: string[] = [];
+        const next = createChannelIngressDrain({
+          queue,
+          dispatchClaimedEvent: async (event, lifecycle) => {
+            replayed.push(event.id);
+            await lifecycle.onAdopted();
+          },
+        });
+        const create = inputAdmission.createReplyInputAdmission;
+        const stopAfterAdmission = vi.fn((operation: AdmittedFollowupTurn["operation"]) => {
+          if (stop === "watch") {
+            watch.abort(new Error("watch stopped"));
+          } else {
+            expect(operation.abortByUser()).toBe(true);
+          }
+        });
+        using _ = vi
+          .spyOn(inputAdmission, "createReplyInputAdmission")
+          .mockImplementationOnce((params) => {
+            const admission = create(params);
+            return {
+              ...admission,
+              async admitUserTurn(recorder) {
+                await admission.admitUserTurn(recorder);
+                stopAfterAdmission(params.replyOperation);
+              },
+            };
+          });
+        try {
+          await queue.enqueue(guid, { text: source.prompt });
+          await drain.drainOnce();
+          await drain.waitForIdle();
+          expect(await queue.listClaims()).toMatchObject([{ id: guid }]);
+          assert(source.controllerInput);
+          const settlement = source.controllerInput.settlement.promise;
+          q.start(async (queued) => {
+            await executeQueuedFollowupTurnForTest(queued, { runId: "queued-stop", admit: true });
+          });
+          if (stop === "watch") {
+            await expect(settlement).rejects.toThrow("ingress dispatch stopped");
+            const pending = await queue.listPending();
+            expect(pending).toMatchObject([{ id: guid, attempts: 0 }]);
+            expect(pending[0]?.lastError).toBeUndefined();
+          } else {
+            await settlement;
+            expect(watch.signal.aborted).toBe(false);
+            expect((await queue.enqueue(guid, { text: source.prompt })).kind).toBe("completed");
+          }
+          expect(stopAfterAdmission).toHaveBeenCalledOnce();
+          expect(state.execute).not.toHaveBeenCalled();
+          expect(await queue.listClaims()).toEqual([]);
+          await next.drainOnce();
+          await next.waitForIdle();
+          expect(await next.drainOnce()).toMatchObject({ started: 0 });
+          expect(replayed).toEqual(stop === "watch" ? [guid] : []);
+        } finally {
+          clearFollowupQueue(q.key, "reset");
+          await Promise.allSettled([source.controllerInput?.settlement.promise]);
+          drain.dispose();
+          next.dispose();
+        }
+      });
+    },
+  );
 });
 
 describe("queued ingress acceptance", () => {

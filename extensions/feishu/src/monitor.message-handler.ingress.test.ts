@@ -111,7 +111,7 @@ function createHarness(params: {
   const handleMessage = vi.fn(async (turn: HandleMessageParams) => {
     if (params.adoptTurn) {
       turn.turnAdoptionLifecycle?.onAdoptionFinalizing();
-      await turn.turnAdoptionLifecycle?.onAdopted();
+      await turn.turnAdoptionLifecycle?.onAdopted({ beforeDispatch: true });
     }
   });
   const claim = vi.spyOn(dedup, "claimUnprocessedFeishuMessage");
@@ -407,8 +407,9 @@ describe("Feishu durable ingress debounce lifecycle", () => {
     }
     for (const transport of transports) {
       expect(transport.calls.finalizing).toHaveBeenCalledOnce();
-      expect(transport.calls.adopted).toHaveBeenCalledOnce();
     }
+    expect(transports[0].calls.adopted.mock.calls).toEqual([[{ beforeDispatch: true }]]);
+    expect(transports[1].calls.adopted.mock.calls).toEqual([[{ priorClaimAdopted: true }]]);
   });
 
   it("releases a deferred logical claim when the drain abandons before debounce flush", async () => {

@@ -64,6 +64,13 @@ function createLifecycle(
   };
 }
 
+function finishTransport(
+  lifecycle: FeishuIngressLifecycle | undefined,
+  outcome: "onAdopted" | "onDropped",
+) {
+  return outcome === "onAdopted" ? lifecycle?.onAdopted() : lifecycle?.onDropped?.("queue-cap-old");
+}
+
 function createReplayClaim(key: string, commit: () => Promise<boolean> = async () => true) {
   return { keys: [key] as const, commit: vi.fn(commit), release: vi.fn() };
 }
@@ -556,7 +563,7 @@ describe("Feishu durable ingress", () => {
       });
       const { lifecycle, calls } = createLifecycle({}, replayClaim, { onReplayCommitError });
 
-      await expect(lifecycle?.[outcome]?.("queue-cap-old")).resolves.toBeUndefined();
+      await expect(finishTransport(lifecycle, outcome)).resolves.toBeUndefined();
 
       expect(calls[outcome]).toHaveBeenCalledTimes(1);
       expect(calls.onAbandoned).not.toHaveBeenCalled();
@@ -574,7 +581,7 @@ describe("Feishu durable ingress", () => {
         { [outcome === "settle" ? "onAdopted" : outcome]: failAdoption },
         replayClaim,
       );
-      const completion = outcome === "settle" ? settle() : lifecycle?.[outcome]?.("queue-cap-old");
+      const completion = outcome === "settle" ? settle() : finishTransport(lifecycle, outcome);
       await expect(completion).rejects.toThrow("queue completion failed");
 
       expect(replayClaim.commit).not.toHaveBeenCalled();
@@ -619,6 +626,12 @@ describe("Feishu durable ingress", () => {
     expect(calls.onAdoptionFinalizing.mock.invocationCallOrder[0]).toBeLessThan(
       calls.onAdopted.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
     );
+  });
+
+  it("passes an already adopted prefix to the first transport in a flush", async () => {
+    const { lifecycle, calls } = createLifecycle();
+    await lifecycle?.onAdopted({ priorClaimAdopted: true });
+    expect(calls.onAdopted).toHaveBeenCalledWith({ priorClaimAdopted: true });
   });
 
   it("does not settle an observer fallback after an active reply lane defers", async () => {

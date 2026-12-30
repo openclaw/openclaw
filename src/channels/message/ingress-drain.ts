@@ -16,7 +16,7 @@ import {
   registerLiveIngressDrainInstance,
   retainRetiredIngressClaim,
 } from "./ingress-claim-owner.js";
-import { createIngressWriter } from "./ingress-claim-writes.js";
+import { canRetryIngressClaimWrite, createIngressWriter } from "./ingress-claim-writes.js";
 import type { ChannelIngressDispatchLifecycle } from "./ingress-drain-lifecycle.js";
 import {
   activeClaimKey,
@@ -24,6 +24,7 @@ import {
   clearIngressClaimRefresh,
   createIngressSettleOwner,
   IngressAdoptionLostError,
+  IngressDispatchStoppedError,
   isPreAdoptionState,
   resolveLaneKey,
   type ActiveHandlerState,
@@ -132,6 +133,7 @@ type ChannelIngressDrainOwnerOptions<TPayload, TMetadata, TCompletedMetadata> = 
 > & {
   onRetryAt?: (retryAt: number | undefined) => void;
   onClaimSettled?: () => void;
+  joinAdoptionWrites?: boolean;
   dispatchClaimedEvent: (
     claim: ChannelIngressQueueClaim<TPayload, TMetadata>,
     lifecycle: ChannelIngressDispatchLifecycle,
@@ -204,7 +206,14 @@ export function createChannelIngressDrainOwner<
   };
 
   const markLeaseReclaimed = (state: ActiveHandlerState<TPayload, TMetadata>) => {
-    if (state.phase === "settled" || state.guillotined || state.superseded) {
+    // A cancellation release can clear the token before the writer acknowledges it.
+    // A delayed refresh cannot change that outcome or revive a retired claim.
+    if (
+      state.phase === "cancelled" ||
+      activeByClaim.get(activeClaimKey(state.claim)) !== state ||
+      state.guillotined ||
+      state.superseded
+    ) {
       return;
     }
     state.guillotined = true;
@@ -215,6 +224,11 @@ export function createChannelIngressDrainOwner<
 
   const isStopped = () => disposed || options.abortSignal?.aborted === true;
 
+  // Once a batch starts committing, its remaining claims must finish together.
+  // Joining writes on stop alone must not prolong an ordinary claim's retry sleep.
+  const batchLifetime = options.joinAdoptionWrites
+    ? { abortSignal: undefined, isStopped: () => disposed }
+    : undefined;
   const retry = createIngressRetryPolicy(queue);
   const { completeClaimWithRetry, releaseClaim, failClaim } = createIngressWriter(options, {
     queue,
@@ -225,41 +239,52 @@ export function createChannelIngressDrainOwner<
     onTerminal: retry.clear,
   });
 
-  const applyFailureDisposition = async (
-    state: ActiveHandlerState<TPayload, TMetadata>,
-    err: unknown,
-  ) => {
-    const { claim } = state;
-    if (err instanceof GatewayDrainingError) {
-      await releaseClaim(claim, { recordAttempt: false });
-      return;
+  const releaseWithoutAttempt = (state: ActiveHandlerState<TPayload, TMetadata>) => {
+    // Reserve cancellation before the write's first microtask. A duplicate
+    // callback can join an earlier write, but cannot change its outcome.
+    if (state.settlement || !isPreAdoptionState(state)) {
+      return state.settlement ?? Promise.resolve();
     }
-    const disposition = retry.failure({
-      err,
-      event: claim,
-      formatError,
-      resolveNonRetryableFailure: (failure) =>
-        resolveQueueCapDropFailure(failure, options.resolveNonRetryableFailure),
-      config: options.retryPolicy,
-      now: now(),
+    clearStallTimer(state);
+    state.phase = "cancelled";
+    return state.settleOnce(async () => {
+      await releaseClaim(state.claim, { recordAttempt: false });
     });
-    if (disposition.kind === "fail") {
-      state.phase = "failed";
+  };
+
+  const settleFailure = (state: ActiveHandlerState<TPayload, TMetadata>, err: unknown) => {
+    if (err instanceof GatewayDrainingError || err instanceof IngressDispatchStoppedError) {
+      return releaseWithoutAttempt(state);
     }
-    const committed =
-      disposition.kind === "fail"
-        ? await failClaim(claim, disposition.reason, disposition.message)
-        : await releaseClaim(claim, { ...disposition, lastError: disposition.message });
-    const displayId = claim.id.replace(/^0+(?=\d)/, "") || claim.id;
-    if (!committed) {
-      log(`spooled update ${displayId} settlement skipped: claim no longer owns the event`);
-      return;
-    }
-    if (disposition.kind === "fail") {
-      await reportFailure(claim, disposition);
-      return;
-    }
-    log(`spooled update ${displayId} failed; keeping for retry: ${disposition.message}`);
+    return state.settleOnce(async () => {
+      const { claim } = state;
+      const disposition = retry.failure({
+        err,
+        event: claim,
+        formatError,
+        resolveNonRetryableFailure: (failure) =>
+          resolveQueueCapDropFailure(failure, options.resolveNonRetryableFailure),
+        config: options.retryPolicy,
+        now: now(),
+      });
+      if (disposition.kind === "fail") {
+        state.phase = "failed";
+      }
+      const committed =
+        disposition.kind === "fail"
+          ? await failClaim(claim, disposition.reason, disposition.message)
+          : await releaseClaim(claim, { ...disposition, lastError: disposition.message });
+      const displayId = claim.id.replace(/^0+(?=\d)/, "") || claim.id;
+      if (!committed) {
+        log(`spooled update ${displayId} settlement skipped: claim no longer owns the event`);
+        return;
+      }
+      if (disposition.kind === "fail") {
+        await reportFailure(claim, disposition);
+        return;
+      }
+      log(`spooled update ${displayId} failed; keeping for retry: ${disposition.message}`);
+    });
   };
 
   const armStallWatchdog = (state: ActiveHandlerState<TPayload, TMetadata>) => {
@@ -276,30 +301,33 @@ export function createChannelIngressDrainOwner<
       clearStallTimer(state);
       log(message);
       state.abortController.abort(timeoutError);
-      void state
-        .settleOnce(() => applyFailureDisposition(state, timeoutError))
-        .catch((err: unknown) => {
-          log(
-            `ingress drain: failed to settle stalled event ${displayId}; holding claim: ${formatError(err)}`,
-          );
-        });
+      void settleFailure(state, timeoutError).catch((err: unknown) => {
+        log(
+          `ingress drain: failed to settle stalled event ${displayId}; holding claim: ${formatError(err)}`,
+        );
+      });
     }, adoptionStallTimeoutMs);
     state.stallTimer.unref?.();
   };
+
+  const joinCancellation = (state: ActiveHandlerState<TPayload, TMetadata>) =>
+    state.phase === "cancelled" ? state.settlement?.catch(() => undefined) : undefined;
 
   const releaseUnadopted = async (
     state: ActiveHandlerState<TPayload, TMetadata>,
     releaseOptions: { lastError?: string; recordAttempt?: boolean },
   ) => {
     if (!isPreAdoptionState(state)) {
-      return;
+      return joinCancellation(state);
     }
-    clearStallTimer(state);
-    await state
-      .settleOnce(async () => {
-        await releaseClaim(state.claim, releaseOptions);
-      })
-      .catch(() => undefined);
+    const pending =
+      releaseOptions.recordAttempt === false
+        ? releaseWithoutAttempt(state)
+        : state.settleOnce(async () => {
+            clearStallTimer(state);
+            await releaseClaim(state.claim, releaseOptions);
+          });
+    await pending.catch(() => undefined);
   };
 
   const readUnsettled = async (laneKey?: string) => {
@@ -320,12 +348,25 @@ export function createChannelIngressDrainOwner<
   const createLifecycle = (
     state: ActiveHandlerState<TPayload, TMetadata>,
   ): ChannelIngressDispatchLifecycle => {
+    let dispatchRefused = false;
+    let adoption: Promise<void> | undefined;
     const onFailed = (error: unknown) =>
-      isPreAdoptionState(state)
-        ? state.settleOnce(() => applyFailureDisposition(state, error))
-        : undefined;
+      isPreAdoptionState(state) ? settleFailure(state, error) : joinCancellation(state);
     return {
       abortSignal: state.abortController.signal,
+      assertDispatchable: () => {
+        // Only shutdown cancels a still-owned claim. Reclaimed or superseded
+        // claims report their specific adoption errors in onAdopted.
+        if (
+          state.phase === "cancelled" ||
+          (isPreAdoptionState(state) && state.abortController.signal.aborted)
+        ) {
+          dispatchRefused = true;
+          throw new IngressDispatchStoppedError("ingress dispatch stopped", {
+            cause: state.abortController.signal.reason,
+          });
+        }
+      },
       readLaneBacklog: async (readOptions) => {
         const { pending, claims } = await readUnsettled(state.laneKey);
         const waiting = [
@@ -349,22 +390,59 @@ export function createChannelIngressDrainOwner<
               Buffer.compare(Buffer.from(left.id), Buffer.from(right.id)),
           );
       },
-      onAdopted: async () => {
+      onAdopted: async (batch) => {
         if (state.guillotined) {
           throw new IngressAdoptionLostError("guillotined");
         }
         if (state.superseded) {
           throw new IngressAdoptionLostError("superseded");
         }
-        if (state.phase === "adopted") {
-          return state.settlement;
+        if (adoption) {
+          return adoption;
+        }
+        if (state.phase === "cancelled") {
+          throw new IngressDispatchStoppedError("ingress dispatch stopped");
         }
         if (state.phase === "failed" || state.phase === "settled") {
           return;
         }
         state.phase = "adopted";
         clearStallTimer(state);
-        await state.settleOnce(() => completeClaimWithRetry(state.claim));
+        const lifetime = batch && "priorClaimAdopted" in batch ? batchLifetime : undefined;
+        let stopped: IngressDispatchStoppedError | undefined;
+        adoption = state
+          .settleOnce(async () => {
+            try {
+              await completeClaimWithRetry(state.claim, lifetime);
+            } catch (error) {
+              if (
+                !batch ||
+                !("beforeDispatch" in batch) ||
+                state.guillotined ||
+                state.superseded ||
+                !isStopped() ||
+                !canRetryIngressClaimWrite(error)
+              ) {
+                throw error;
+              }
+              stopped =
+                error instanceof IngressDispatchStoppedError
+                  ? error
+                  : new IngressDispatchStoppedError("ingress drain stopped during claim write", {
+                      cause: error,
+                    });
+              state.phase = "cancelled";
+              await releaseClaim(state.claim, { recordAttempt: false });
+            }
+          })
+          .finally(() => {
+            // Disposal owns release errors. Every adopter and untouched peer
+            // still needs the original shutdown refusal, even on release failure.
+            if (stopped) {
+              throw stopped;
+            }
+          });
+        return adoption;
       },
       onDeferred: () => {
         if (state.phase !== "dispatching") {
@@ -394,7 +472,15 @@ export function createChannelIngressDrainOwner<
       onCancelled: async () => {
         await releaseUnadopted(state, { recordAttempt: false });
       },
-      onAbandoned: () => releaseUnadopted(state, { lastError: "turn-abandoned" }),
+      // The mailbox can retire input before it publishes deferral. Owner
+      // shutdown must leave the same retry budget in either phase.
+      onAbandoned: () =>
+        releaseUnadopted(
+          state,
+          options.abortSignal?.aborted || dispatchRefused
+            ? { recordAttempt: false }
+            : { lastError: "turn-abandoned" },
+        ),
       onDropped: (reason) => onFailed(new IngressQueueCapDropError(reason)),
     };
   };
@@ -471,13 +557,16 @@ export function createChannelIngressDrainOwner<
           return;
         }
         if (result?.kind === "pending") {
-          clearStallTimer(state);
-          await state.settleOnce(async () => {
-            await releaseClaim(claim, { recordAttempt: false });
-          });
+          await releaseWithoutAttempt(state);
           return;
         }
-        if (disposed) {
+        if (
+          disposed &&
+          !(
+            result?.kind === "failed-retryable" &&
+            result.error instanceof IngressDispatchStoppedError
+          )
+        ) {
           return;
         }
         if (
@@ -487,10 +576,7 @@ export function createChannelIngressDrainOwner<
         ) {
           return;
         }
-        if (state.phase === "settled" || state.phase === "adopted" || state.phase === "failed") {
-          return;
-        }
-        if (state.guillotined || state.superseded) {
+        if (!isPreAdoptionState(state)) {
           return;
         }
         if (result?.kind === "deferred") {
@@ -499,27 +585,30 @@ export function createChannelIngressDrainOwner<
         }
         if (result?.kind === "failed-retryable") {
           clearStallTimer(state);
-          await state.settleOnce(() => applyFailureDisposition(state, result.error));
+          await settleFailure(state, result.error);
           return;
         }
         if (state.phase === "dispatching") {
           await lifecycle.onAdopted();
         }
       } catch (err) {
-        if (isStopped() || state.phase === "settled") {
+        if (
+          (isStopped() && !(err instanceof IngressDispatchStoppedError)) ||
+          state.phase === "settled"
+        ) {
           return;
         }
         if (state.guillotined || state.superseded) {
           return;
         }
-        if (state.phase === "adopted" || state.phase === "failed") {
+        if (state.phase === "adopted" || state.phase === "failed" || state.phase === "cancelled") {
           log(
             `ingress drain: terminal settlement error for event ${claim.id} while claim held: ${formatError(err)}`,
           );
           return;
         }
         clearStallTimer(state);
-        await state.settleOnce(() => applyFailureDisposition(state, err));
+        await settleFailure(state, err);
       } finally {
         releaseRootWork?.();
       }
@@ -529,6 +618,23 @@ export function createChannelIngressDrainOwner<
   };
 
   const recoverStaleClaims = async (): Promise<number> => {
+    for (const state of activeByClaim.values()) {
+      if (
+        state.phase === "cancelled" &&
+        !state.settlement &&
+        state.settlementFailure &&
+        !hasSqliteWorkerOutcomeUnknown(state.settlementFailure.error) &&
+        !isStopped()
+      ) {
+        try {
+          await state.settleOnce(async () => {
+            await queue.release(state.claim, { recordAttempt: false, releasedAt: now() });
+          });
+        } catch (error) {
+          log(`ingress drain: holding cancelled claim ${state.eventId}: ${formatError(error)}`);
+        }
+      }
+    }
     const activeLanes = new Set(laneOwnerByKey.keys());
     return await queue.recoverStaleClaims({
       staleMs: 0,

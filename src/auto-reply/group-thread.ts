@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveAgentConfig } from "../agents/agent-scope-config.js";
+import { adoptBeforeDispatch } from "../channels/message/ingress-drain-lifecycle.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAccountId } from "../routing/session-key.js";
@@ -132,7 +133,7 @@ export async function runGroupThread<T>(params: {
               if (!adoption) {
                 lifecycle = owner;
                 adoption = Promise.resolve()
-                  .then(() => owner.onAdopted())
+                  .then(() => adoptBeforeDispatch(owner))
                   .catch((error: unknown) => {
                     adoptionFailure = { error };
                     throw error;

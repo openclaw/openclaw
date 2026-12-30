@@ -4,11 +4,6 @@ import { setCachedIMessagePrivateApiStatus } from "./private-api-status.js";
 
 export const DEFAULT_SENDER = "+15550001111";
 
-export async function settleNotifications(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-}
-
 export function setAvailablePrivateApiMethods(rpcMethods: string[]): void {
   setCachedIMessagePrivateApiStatus("imsg", {
     available: true,
@@ -17,10 +12,6 @@ export function setAvailablePrivateApiMethods(rpcMethods: string[]): void {
     rpcMethods,
   });
 }
-
-type ChatDbMessage = Required<
-  Pick<IMessagePayload, "id" | "guid" | "sender" | "text" | "created_at">
->;
 
 export function withChatDb<T>(dbPath: string, run: (database: DatabaseSync) => T): T {
   const database = new DatabaseSync(dbPath);
@@ -36,9 +27,11 @@ export function createChatDbMessage(
   guid: string,
   text: string,
   createdAt = new Date().toISOString(),
-): ChatDbMessage {
+) {
   return { id, guid, sender: DEFAULT_SENDER, text, created_at: createdAt };
 }
+
+type ChatDbMessage = ReturnType<typeof createChatDbMessage>;
 
 const CHAT_DB_SCHEMA = "CREATE TABLE message (guid TEXT, sender TEXT, text TEXT, created_at TEXT);";
 const CHAT_DB_INSERT =
@@ -150,8 +143,8 @@ export type WatchClientParams = {
   auxiliaryRequests?: Record<string, IMessageTestRequestResult>;
   message?: IMessagePayload;
   messages?: IMessagePayload[];
-  onClose?: (notify: (message: IMessagePayload) => void) => Promise<void>;
-  afterNotify?: () => Promise<void>;
+  onClose?: (notify: (message: IMessagePayload) => void) => void | Promise<void>;
+  afterNotify?: () => void;
 };
 
 export type MonitorRunParams = {

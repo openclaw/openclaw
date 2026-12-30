@@ -14,11 +14,7 @@ const maybeResolveIMessageApprovalPollVoteMock = vi.hoisted(() => vi.fn());
 const runChannelInboundEventMock = vi.hoisted(() =>
   vi.fn(async () => ({ admission: { kind: "handled", reason: "test" }, dispatched: false })),
 );
-const ingressHarness = vi.hoisted(() => ({
-  done: Promise.resolve(),
-  resolveDone: () => {},
-  results: [] as unknown[],
-}));
+const ingressResults = vi.hoisted(() => [] as unknown[]);
 type Dispatch = (...args: [unknown, unknown, number, object]) => Promise<unknown>;
 
 // mock-isolation: Readiness is fixture-controlled; no installed Messages transport is probed.
@@ -64,8 +60,9 @@ vi.mock("./monitor/abort-handler.js", () => ({
 // mock-isolation: This fixture owns ingress claims and records priority dispatch without a live queue.
 vi.mock("./monitor/ingress.js", () => ({
   createIMessageDurableIngress: vi.fn(
-    (opts: { dispatchPriority?: Dispatch; dispatch: Dispatch }) => ({
-      receive: async (raw: { message: unknown }) => {
+    (opts: { dispatchPriority?: Dispatch; dispatch: Dispatch }) => {
+      const pending = new Set<Promise<void>>();
+      const dispatch = async (raw: { message: unknown }) => {
         try {
           const lifecycle = { abortSignal: new AbortController().signal };
           const priorityResult = await opts.dispatchPriority?.(
@@ -76,17 +73,27 @@ vi.mock("./monitor/ingress.js", () => ({
           );
           const result =
             priorityResult ?? (await opts.dispatch(raw.message, lifecycle, Date.now(), {}));
-          ingressHarness.results.push(result);
+          ingressResults.push(result);
         } catch (error) {
-          ingressHarness.results.push(error);
+          ingressResults.push(error);
           throw error;
-        } finally {
-          ingressHarness.resolveDone();
         }
-      },
-      start: vi.fn(),
-      stop: vi.fn(async () => {}),
-    }),
+      };
+      return {
+        receive: (raw: { message: unknown }) => {
+          const task = dispatch(raw).finally(() => {
+            pending.delete(task);
+          });
+          pending.add(task);
+          return task;
+        },
+        start: vi.fn(),
+        waitForIdle: async () => {
+          await Promise.allSettled(pending);
+        },
+        stop: vi.fn(async () => {}),
+      };
+    },
   ),
 }));
 
@@ -96,10 +103,7 @@ beforeEach(() => {
   createClient.mockReset();
   maybeResolveIMessageApprovalPollVoteMock.mockReset();
   runChannelInboundEventMock.mockClear();
-  ingressHarness.results = [];
-  ingressHarness.done = new Promise<void>((resolve) => {
-    ingressHarness.resolveDone = () => resolve();
-  });
+  ingressResults.length = 0;
 });
 
 function arrangeNotification(overrides: Partial<IMessagePayload>) {
@@ -129,12 +133,27 @@ function arrangeNotification(overrides: Partial<IMessagePayload>) {
             },
           },
         });
-        await ingressHarness.done;
       }),
       stop: vi.fn(async () => {}),
     } as never;
   });
 }
+
+it("propagates a failed watch subscription before any notification", async () => {
+  const error = new Error("subscription denied");
+  const stop = vi.fn(async () => {});
+  createClient.mockResolvedValueOnce({ request: vi.fn().mockRejectedValue(error), stop } as never);
+  await expect(
+    monitorIMessageProvider({
+      channelRuntime: createPluginRuntimeMock().channel,
+      scheduler: createTestPluginServiceScheduler(),
+      runtime: createRuntimeSpies(),
+      config: { channels: { imessage: {} } },
+    }),
+  ).rejects.toBe(error);
+  expect(stop).toHaveBeenCalledOnce();
+  expect(ingressResults).toEqual([]);
+});
 
 it.each(["vote", "transient failure", "stale vote", "command"])(
   "settles approval ingress: %s",
@@ -164,7 +183,7 @@ it.each(["vote", "transient failure", "stale vote", "command"])(
       runtime,
       config: { channels: { imessage: command ? { dmPolicy: "open", allowFrom: ["*"] } : {} } },
     });
-    expect(ingressHarness.results).toEqual([failed ? expect.any(Error) : { kind: "completed" }]);
+    expect(ingressResults).toEqual([failed ? expect.any(Error) : { kind: "completed" }]);
     if (failed) {
       expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("gateway unavailable"));
     } else if (command) {

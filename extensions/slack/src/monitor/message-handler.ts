@@ -329,11 +329,22 @@ export function createSlackMessageHandler(params: {
                   ...turnAdoptionLifecycle,
                   admission: "exclusive",
                   abortSignal: turnAdoptionLifecycle?.abortSignal ?? admissionLifecycle.abortSignal,
-                  onAdopted: async () => {
+                  onAdopted: async (...args) => {
                     settlementHandedOff = true;
-                    await commitClaims();
-                    await turnAdoptionLifecycle?.onAdopted();
-                    await admissionLifecycle.onAdopted();
+                    const canReplay = args[0] && "beforeDispatch" in args[0];
+                    if (!canReplay) {
+                      await commitClaims();
+                    }
+                    try {
+                      await turnAdoptionLifecycle?.onAdopted(...args);
+                    } catch (error) {
+                      releaseClaims(error);
+                      throw error;
+                    }
+                    if (canReplay) {
+                      await commitClaims();
+                    }
+                    await admissionLifecycle.onAdopted(...args);
                   },
                   onDeferred: () => {
                     turnAdoptionLifecycle?.onDeferred();

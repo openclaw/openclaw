@@ -226,7 +226,7 @@ async function executePreparedReplyAgentRunWithCompletion(
   await admitUserTurn(followupRun.userTurnTranscriptRecorder);
   activeSessionEntry = getActiveSessionEntry();
   const admittedGoalBudget = captureSessionGoalBudget(activeSessionEntry?.goal);
-  await admitFollowupRunLifecycle(followupRun);
+  await admitFollowupRunLifecycle(followupRun, replyOperation);
   const runOutcome = await withBeforeAgentReplyObserver(
     {
       beforeDispatch: async () => {

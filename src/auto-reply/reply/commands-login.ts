@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { adoptBeforeDispatch } from "../../channels/message/ingress-drain-lifecycle.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import {
@@ -208,7 +209,7 @@ async function runChannelProviderLogin(
     };
   }
 
-  await commandParams.opts?.turnAdoptionLifecycle?.onAdopted();
+  await adoptBeforeDispatch(commandParams.opts?.turnAdoptionLifecycle);
   const reservation = reserveProviderLoginFlow({
     flows: activeProviderLoginFlows,
     flowKey,

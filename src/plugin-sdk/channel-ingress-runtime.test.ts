@@ -83,6 +83,84 @@ describe("plugin-sdk/channel-ingress-runtime", () => {
     }
   });
 
+  it("protects retries only after an earlier claim in the same batch was adopted", async () => {
+    const first = createLifecycle();
+    const next = createLifecycle();
+    const last = createLifecycle();
+    const nested = fanInChannelIngressLifecycles([next, last]);
+    await fanInChannelIngressLifecycles([first, nested.lifecycle]).settle();
+
+    expect(first.onAdopted).toHaveBeenCalledWith(undefined);
+    expect(next.onAdopted).toHaveBeenCalledWith({ priorClaimAdopted: true });
+    expect(last.onAdopted).toHaveBeenCalledWith({ priorClaimAdopted: true });
+  });
+
+  it("keeps deferred batches cancellable until adoption starts", async () => {
+    const stop = new AbortController();
+    const sources = [
+      createLifecycle(),
+      {
+        ...createLifecycle(),
+        abortSignal: stop.signal,
+        assertDispatchable: () => stop.signal.throwIfAborted(),
+      },
+    ];
+    const { lifecycle } = fanInChannelIngressLifecycles(sources);
+    lifecycle?.onDeferred();
+    lifecycle?.onAdoptionFinalizing();
+    const reason = new Error("watch stopped");
+    stop.abort(reason);
+    expect(lifecycle?.abortSignal.reason).toBe(reason);
+    expect(() => lifecycle?.assertDispatchable?.()).toThrow(reason);
+
+    // A transport can settle a completed side effect after its watch stopped.
+    const late = fanInChannelIngressLifecycles(sources);
+    await late.settle();
+    expect(late.lifecycle?.abortSignal.reason).toBe(reason);
+    for (const source of sources) {
+      expect(source.onAdopted).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("reports a deferred dispatch refusal to every claim on retirement", async () => {
+    const stopped = AbortSignal.abort(new Error("watch stopped"));
+    const sources = [
+      {
+        ...createCancellableLifecycle(),
+        abortSignal: stopped,
+        assertDispatchable: () => stopped.throwIfAborted(),
+      },
+      createCancellableLifecycle(),
+    ];
+    const { lifecycle } = fanInChannelIngressLifecycles(sources);
+    lifecycle?.onDeferred();
+    expect(() => lifecycle?.assertDispatchable?.()).toThrow(stopped.reason);
+    await lifecycle?.onAbandoned();
+    await lifecycle?.onAbandoned();
+    for (const source of sources) {
+      expect(source.onFailed).toHaveBeenCalledExactlyOnceWith(stopped.reason);
+      expect(source.onCancelled).not.toHaveBeenCalled();
+      expect(source.onAbandoned).not.toHaveBeenCalled();
+      expect(source.onAdopted).not.toHaveBeenCalled();
+    }
+  });
+
+  it("stops forwarding claim cancellation after a failed release", async () => {
+    const stop = new AbortController();
+    const source = {
+      ...createLifecycle(),
+      abortSignal: stop.signal,
+      onAbandoned: async () => {
+        throw new Error("release failed");
+      },
+    };
+    const batch = fanInChannelIngressLifecycles([createLifecycle(), source]);
+
+    await expect(batch.abandon()).rejects.toThrow("release failed");
+    stop.abort();
+    expect(batch.lifecycle?.abortSignal.aborted).toBe(false);
+  });
+
   it("settles or abandons claims that no reply lane adopted", async () => {
     const lifecycle = { ...createLifecycle(), onFailed: vi.fn(async () => {}) };
 

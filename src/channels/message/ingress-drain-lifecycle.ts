@@ -1,4 +1,7 @@
-import type { FollowupQueueDisposition } from "../../auto-reply/get-reply-options.types.js";
+import type {
+  FollowupQueueDisposition,
+  TurnAdoptionLifecycle,
+} from "../../auto-reply/get-reply-options.types.js";
 import type { ChannelIngressQueueRecord } from "./ingress-queue.types.js";
 
 export type ChannelIngressDispatchLifecycle = {
@@ -6,7 +9,8 @@ export type ChannelIngressDispatchLifecycle = {
   readLaneBacklog?: (options?: {
     includeRetryBackoff?: boolean;
   }) => Promise<readonly ChannelIngressQueueRecord<unknown>[]>;
-  onAdopted: () => void | Promise<void>;
+  assertDispatchable?: () => void;
+  onAdopted: TurnAdoptionLifecycle["onAdopted"];
   onDeferred: () => void;
   onDeferredHeartbeat?: () => void;
   deferredHeartbeatIntervalMs?: number;
@@ -17,6 +21,11 @@ export type ChannelIngressDispatchLifecycle = {
   onDropped?: (reason: FollowupQueueDisposition) => void | Promise<void>;
 };
 
+export function adoptBeforeDispatch(source: TurnAdoptionLifecycle | undefined) {
+  source?.assertDispatchable?.();
+  return source?.onAdopted({ beforeDispatch: true });
+}
+
 export function bindIngressLifecycleToReplyOptions(lifecycle: ChannelIngressDispatchLifecycle): {
   turnAdoptionLifecycle: Omit<
     ChannelIngressDispatchLifecycle,
@@ -26,6 +35,7 @@ export function bindIngressLifecycleToReplyOptions(lifecycle: ChannelIngressDisp
   return {
     turnAdoptionLifecycle: {
       admission: "exclusive",
+      assertDispatchable: lifecycle.assertDispatchable,
       onAdopted: lifecycle.onAdopted,
       onDeferred: lifecycle.onDeferred,
       onDeferredHeartbeat: lifecycle.onDeferredHeartbeat,

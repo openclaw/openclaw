@@ -3,6 +3,11 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
+import { adoptBeforeDispatch } from "../../channels/message/ingress-drain-lifecycle.js";
+import {
+  IngressDispatchStoppedError,
+  isIngressAdoptionLostError,
+} from "../../channels/message/ingress-drain-state.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import { deliveryContextFromConversation } from "../../channels/route-projection.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -327,7 +332,7 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
         [parentKey, parent.sessionId],
         agentId,
       );
-      await params.opts?.turnAdoptionLifecycle?.onAdopted();
+      await adoptBeforeDispatch(params.opts?.turnAdoptionLifecycle);
       assertCurrent();
       const created = await createGatewaySession({
         cfg: params.cfg,
@@ -444,6 +449,9 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
           : `Fork created: ${location}, but the recap was not delivered. The copied context is saved; check channel permissions and continue in the new thread.`,
       );
     } catch (error) {
+      if (error instanceof IngressDispatchStoppedError || isIngressAdoptionLostError(error)) {
+        throw error;
+      }
       const retained = binding
         ? ` The new thread ${binding.conversation.conversationId} and copied session are retained.`
         : childKey

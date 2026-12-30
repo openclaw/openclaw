@@ -131,6 +131,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
         abortSignal: drainAbortSignal,
         now,
         onClaimSettled: requestDrain,
+        joinAdoptionWrites: options.deferredClaims === "wait-on-stop",
         onRetryAt: (retryAt) => {
           clearTimeout(retryTimer);
           retryTimer = undefined;
@@ -257,7 +258,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
           const wrappedLifecycle: ChannelIngressMonitorLifecycle = {
             ...lifecycle,
             admission: "exclusive",
-            onAdopted: () => settleLifecycle(() => lifecycle.onAdopted(), false),
+            onAdopted: (...args) => settleLifecycle(() => lifecycle.onAdopted(...args), false),
             onDeferred: () => {
               handedOff = true;
               deferredHandoff = true;

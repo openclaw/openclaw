@@ -6,7 +6,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toErrorObject } from "../infra/errors.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import type { FollowupQueueDisposition } from "./get-reply-options.types.js";
+import type { FollowupQueueDisposition, TurnAdoptionContext } from "./get-reply-options.types.js";
 
 export function resolveInboundDebounceMs(params: {
   cfg: OpenClawConfig;
@@ -37,8 +37,9 @@ type InboundDebounceFlush = {
 };
 
 type InboundDebounceAdmissionLifecycleInput = {
+  assertDispatchable?: () => void;
   abortSignal?: AbortSignal;
-  onAdopted?: () => void | Promise<void>;
+  onAdopted?: (context?: TurnAdoptionContext) => void | Promise<void>;
   onDeferred?: () => boolean | void;
   onDeferredHeartbeat?: () => void;
   deferredHeartbeatIntervalMs?: number;
@@ -49,8 +50,9 @@ type InboundDebounceAdmissionLifecycleInput = {
 };
 
 type InboundDebounceAdmissionLifecycle = {
+  assertDispatchable?: () => void;
   abortSignal: AbortSignal;
-  onAdopted: () => Promise<void>;
+  onAdopted: (context?: TurnAdoptionContext) => Promise<void>;
   onDeferred: () => boolean | void;
   onDeferredHeartbeat?: () => void;
   deferredHeartbeatIntervalMs?: number;
@@ -73,8 +75,9 @@ function createInboundDebounceFlush(params: {
   const source = params.lifecycle;
   const lifecycle: InboundDebounceAdmissionLifecycle = {
     abortSignal: source?.abortSignal ?? new AbortController().signal,
-    onAdopted: async () => {
-      await source?.onAdopted?.();
+    assertDispatchable: source?.assertDispatchable,
+    onAdopted: async (...args) => {
+      await source?.onAdopted?.(...args);
       markAdmitted();
     },
     onDeferred: () => {

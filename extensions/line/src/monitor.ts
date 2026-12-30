@@ -127,8 +127,8 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
           turnAdoptionLifecycle: {
             ...ingressLifecycle,
             admission: "exclusive",
-            onAdopted: async () => {
-              await ingressLifecycle?.onAdopted();
+            onAdopted: async (...args) => {
+              await ingressLifecycle?.onAdopted(...args);
               turnAdopted = true;
             },
           },

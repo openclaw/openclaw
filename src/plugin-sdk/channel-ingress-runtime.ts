@@ -215,6 +215,21 @@ export function fanInChannelIngressLifecycles(
     };
   }
 
+  let abortSignal = first.abortSignal;
+  let retireClaimCancellation: (() => void) | undefined;
+  if (lifecycles.length > 1) {
+    const claims = AbortSignal.any(lifecycles.map((source) => source.abortSignal));
+    const batch = new AbortController();
+    const cancel = () => batch.abort(claims.reason);
+    if (claims.aborted) {
+      cancel();
+    } else {
+      claims.addEventListener("abort", cancel, { once: true });
+      retireClaimCancellation = () => claims.removeEventListener("abort", cancel);
+    }
+    abortSignal = batch.signal;
+  }
+
   let handedOff = false;
   let settledAll = false;
   const settleOnce = async (run: () => Promise<void>) => {
@@ -222,7 +237,11 @@ export function fanInChannelIngressLifecycles(
       return;
     }
     settledAll = true;
-    await run();
+    try {
+      await run();
+    } finally {
+      retireClaimCancellation?.();
+    }
   };
   const fanOut = async (
     invoke: (lifecycle: ChannelIngressLifecycle) => void | Promise<void>,
@@ -236,7 +255,7 @@ export function fanInChannelIngressLifecycles(
       throw failure.reason;
     }
   };
-  const abandonAll = () => settleOnce(() => fanOut((lifecycle) => lifecycle.onAbandoned()));
+  let abandonAll = () => settleOnce(() => fanOut((lifecycle) => lifecycle.onAbandoned()));
   const dropAll = (reason: Parameters<NonNullable<ChannelIngressLifecycle["onDropped"]>>[0]) =>
     settleOnce(() => fanOut((lifecycle) => lifecycle.onDropped?.(reason)));
   const failEach = (targets: readonly ChannelIngressLifecycle[], error: unknown) =>
@@ -245,10 +264,14 @@ export function fanInChannelIngressLifecycles(
       targets,
     );
   const failAll = (error: unknown) => settleOnce(() => failEach(lifecycles, error));
-  const adoptAll = async () => {
+  const adoptAll: ChannelIngressLifecycle["onAdopted"] = async (batch) => {
+    // One reply takes custody of the whole batch. Keep the writes ordered,
+    // but don't let shutdown of a later claim cancel an already adopted turn.
+    retireClaimCancellation?.();
     for (const [index, lifecycle] of lifecycles.entries()) {
       try {
-        await lifecycle.onAdopted();
+        // A nested batch inherits the outer prefix, even for its first claim.
+        await lifecycle.onAdopted(index === 0 ? batch : { priorClaimAdopted: true });
       } catch (error) {
         await Promise.allSettled([settleOnce(() => failEach(lifecycles.slice(index), error))]);
         throw error;
@@ -271,13 +294,24 @@ export function fanInChannelIngressLifecycles(
     );
   return {
     lifecycle: {
-      abortSignal:
-        lifecycles.length === 1
-          ? first.abortSignal
-          : AbortSignal.any(lifecycles.map((lifecycle) => lifecycle.abortSignal)),
-      onAdopted: async () => {
+      abortSignal,
+      // Check the whole batch before its first write. After that point even
+      // a disconnect must let every claim finish taking custody.
+      assertDispatchable: () => {
+        try {
+          for (const lifecycle of lifecycles) {
+            lifecycle.assertDispatchable?.();
+          }
+        } catch (error) {
+          // Mailbox retirement carries no error. Give every claim the same
+          // refusal so its owner can distinguish cancellation from failure.
+          abandonAll = () => failAll(error);
+          throw error;
+        }
+      },
+      onAdopted: async (batch) => {
         handedOff = true;
-        await adoptAll();
+        await adoptAll(batch);
       },
       onDeferred: () => {
         handedOff = true;

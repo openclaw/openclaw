@@ -108,6 +108,8 @@ describe("handleCompactCommand lifecycle authority", () => {
       await expect(handleCompactCommand(params, true)).rejects.toBe(error);
       if (cancelled) {
         expect(onAdopted).not.toHaveBeenCalled();
+      } else {
+        expect(onAdopted).toHaveBeenCalledExactlyOnceWith({ beforeDispatch: true });
       }
       if (running) {
         expect(running.cancel).not.toHaveBeenCalled();

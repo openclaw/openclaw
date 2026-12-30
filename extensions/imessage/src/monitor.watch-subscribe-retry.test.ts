@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import type { createIMessageRpcClient, IMessageRpcClient } from "./client.js";
 import type { attachIMessageMonitorAbortHandler } from "./monitor/abort-handler.js";
+import { createIMessageDurableIngress } from "./monitor/ingress.js";
 import { monitorIMessageProvider } from "./monitor/monitor-provider.js";
 import { rememberPersistedIMessageEcho } from "./monitor/persisted-echo-cache.js";
 import type { IMessagePayload, MonitorIMessageOpts } from "./monitor/types.js";
@@ -30,6 +31,9 @@ vi.mock("./client.js", () => ({ createIMessageRpcClient: createClient }));
 vi.mock("./monitor/abort-handler.js", () => ({
   attachIMessageMonitorAbortHandler: attachAbortHandler,
 }));
+
+// mock-isolation: Observe the real queue so the fixture keeps the bridge open through delivery.
+vi.mock("./monitor/ingress.js", { spy: true });
 
 type MockIMessageRpcClient = IMessageRpcClient & {
   request: ReturnType<typeof vi.fn<(method: string) => Promise<unknown>>>;
@@ -63,19 +67,18 @@ async function monitorMessages(messages: IMessagePayload[], config: MonitorIMess
   createClient.mockImplementation(async (params) =>
     createRpcClient({
       waitForClose: async () => {
+        const ingress = vi.mocked(createIMessageDurableIngress).mock.results.at(-1);
+        if (ingress?.type !== "return") {
+          throw new Error("Expected the iMessage ingress owner");
+        }
         for (const message of messages) {
           params?.onNotification?.({ method: "message", params: { message } });
-          await Promise.resolve();
+          await ingress.value.waitForIdle();
         }
-        await Promise.resolve();
-        await Promise.resolve();
       },
     }),
   );
   await runMonitor({ config, runtime });
-  await new Promise((resolve) => {
-    setTimeout(resolve, 50);
-  });
   return runtime;
 }
 
@@ -98,6 +101,7 @@ beforeEach(() => {
   installIMessageStateRuntimeForTest();
   waitUntilReady.mockReset().mockResolvedValue(undefined);
   createClient.mockReset();
+  vi.mocked(createIMessageDurableIngress).mockClear();
   attachAbortHandler.mockReset().mockReturnValue(() => {});
 });
 
@@ -107,6 +111,7 @@ afterAll(() => {
   vi.doUnmock("openclaw/plugin-sdk/transport-ready-runtime");
   vi.doUnmock("./client.js");
   vi.doUnmock("./monitor/abort-handler.js");
+  vi.doUnmock("./monitor/ingress.js");
   vi.resetModules();
 });
 
@@ -121,7 +126,15 @@ it.each([false, true])("retries startup timeouts with bounded failure: %s", asyn
       },
     });
   const failingClient = failSubscribe();
-  const readyClient = createRpcClient();
+  const readyClient = createRpcClient({
+    waitForClose: async () => {
+      // Even a late terminal signal belongs only to the failed transport.
+      createClient.mock.calls[0]?.[0]?.onClose?.();
+      expect(vi.mocked(createIMessageDurableIngress).mock.calls[0]?.[0].abortSignal?.aborted).toBe(
+        false,
+      );
+    },
+  });
   createClient.mockImplementation(async () => (exhausted ? failSubscribe() : readyClient));
   createClient.mockResolvedValueOnce(failingClient);
   const monitorPromise = runMonitor({ statusSink }).catch((error: unknown) => error);

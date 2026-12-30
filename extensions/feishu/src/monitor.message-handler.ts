@@ -199,8 +199,8 @@ export function createFeishuMessageReceiveHandler({
         messageDedupeKey,
         turnAdoptionLifecycle: turnAdoptionLifecycle && {
           ...turnAdoptionLifecycle,
-          onAdopted: async () => {
-            await turnAdoptionLifecycle.onAdopted();
+          onAdopted: async (...args) => {
+            await turnAdoptionLifecycle.onAdopted(...args);
             admitted.resolve();
           },
           onDeferred: () => {
