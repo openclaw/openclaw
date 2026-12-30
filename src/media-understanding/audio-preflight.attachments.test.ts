@@ -107,7 +107,10 @@ describe("audio preflight attachment handoff", () => {
     });
   });
 
-  it("tries the default agent's login before the backup service", async () => {
+  it.each([
+    { shared: "nobody", authInheritance: undefined, expected: "preferred" },
+    { shared: "main", authInheritance: { agentId: "main" }, expected: "backup" },
+  ])("uses the $expected service when agents share the login of $shared", async (row) => {
     await withTestDir({ prefix: "openclaw-audio-preflight-login-" }, async (dir) => {
       const analystDir = path.join(dir, "analyst");
       const loginDirs: Array<string | undefined> = [];
@@ -120,7 +123,11 @@ describe("audio preflight attachment handoff", () => {
         },
         cfg: {
           plugins: { enabled: false },
-          agents: { entries: { ops: { default: true }, analyst: { agentDir: analystDir } } },
+          agents: {
+            ownership: "explicit",
+            defaults: { systemAgent: { agentId: "ops" }, authInheritance: row.authInheritance },
+            entries: { main: {}, ops: {}, analyst: { agentDir: analystDir } },
+          },
           tools: {
             media: {
               models: ["preferred", "backup"].map((provider) => ({
@@ -145,9 +152,9 @@ describe("audio preflight attachment handoff", () => {
           backup: { id: "backup", capabilities: ["audio"], transcribeAudioWithContext: backup },
         },
       });
-      expect(transcript).toBe("preferred");
-      expect(loginDirs).toEqual([analystDir, undefined]);
-      expect(backup).not.toHaveBeenCalled();
+      expect(transcript).toBe(row.expected);
+      expect(loginDirs).toEqual(row.authInheritance ? [analystDir] : [analystDir, undefined]);
+      expect(backup).toHaveBeenCalledTimes(row.authInheritance ? 1 : 0);
     });
   });
 
