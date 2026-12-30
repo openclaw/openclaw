@@ -5,13 +5,12 @@ import { messageSubagentCompletions } from "../../../../src/shared/subagent-comp
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
-import { extractTextCached, extractThinkingCached } from "../../lib/chat/message-extract.ts";
+import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import {
   normalizeMessage,
   normalizeRoleForGrouping,
   resolveMessageRole,
 } from "../../lib/chat/message-normalizer.ts";
-import { resolveMessageVisibleContent } from "../../lib/chat/message-visibility.ts";
 import { hasVisiblePreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached, isToolCardError } from "../../lib/chat/tool-cards.ts";
 import {
@@ -23,6 +22,7 @@ import {
   isProviderVoiceTranscript,
   resolveAssistantReplyPhase,
 } from "./chat-assistant-reply.ts";
+import { splitReasoningContent } from "./chat-message-recovery.ts";
 import {
   isHandoffBoundaryItem,
   readHandoffDisplay,
@@ -276,51 +276,6 @@ function hasWorkAuthor(turn: TurnRenderItem[], start: number, end: number): bool
     }
   }
   return foundAuthor;
-}
-
-function splitReasoningContent(
-  message: unknown,
-): { reasoning: Record<string, unknown>; visible?: Record<string, unknown> } | null {
-  const record = asRecord(message);
-  if (record?.role !== "assistant" || !Array.isArray(record.content)) {
-    return null;
-  }
-  const reasoningBlocks: unknown[] = [];
-  const visibleBlocks: unknown[] = [];
-  for (const block of record.content) {
-    if (asRecord(block)?.type === "thinking") {
-      reasoningBlocks.push(block);
-    } else {
-      visibleBlocks.push(block);
-    }
-  }
-  if (reasoningBlocks.length === 0) {
-    return null;
-  }
-  if (extractThinkingCached(record) === null) {
-    return null;
-  }
-  const reasoning: Record<string, unknown> = { ...record, content: reasoningBlocks };
-  delete reasoning.id;
-  delete reasoning.messageId;
-  delete reasoning.text;
-  delete reasoning.phase;
-  const metadata = asRecord(record["__openclaw"]);
-  if (metadata) {
-    const rest = { ...metadata };
-    delete rest.id;
-    delete rest.messageId;
-    delete rest.seq;
-    delete rest.truncated;
-    delete rest.mirrorOrigin;
-    delete rest.runTerminal;
-    delete rest.media;
-    reasoning["__openclaw"] = rest;
-  }
-  const visible = { ...record, content: visibleBlocks };
-  return resolveMessageVisibleContent(visible, normalizeMessage(visible)) === "none"
-    ? { reasoning }
-    : { reasoning, visible };
 }
 
 function splitMixedWorkGroup(

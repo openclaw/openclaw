@@ -1,7 +1,8 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
-import { extractTextCached } from "../../lib/chat/message-extract.ts";
-import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
+import { extractTextCached, extractThinkingCached } from "../../lib/chat/message-extract.ts";
+import { normalizeMessage, normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
+import { resolveMessageVisibleContent } from "../../lib/chat/message-visibility.ts";
 import type { ChatDisplayFacts } from "../../lib/chat/row-display-facts.ts";
 
 export type AssistantMessageExpansionState =
@@ -17,6 +18,89 @@ export type ChatMessageRecovery = {
   canFetchFullMessage?: boolean;
 };
 
+type ReasoningPartition = {
+  messageId: string;
+  source: string | null;
+  part: "reasoning" | "visible";
+};
+
+const reasoningPartitions = new WeakMap<object, ReasoningPartition>();
+
+function partitionReasoning(message: unknown) {
+  const record = asNullableRecord(message);
+  if (record?.role !== "assistant" || !Array.isArray(record.content)) {
+    return null;
+  }
+  const reasoningBlocks: unknown[] = [];
+  const visibleBlocks: unknown[] = [];
+  for (const block of record.content) {
+    if (asNullableRecord(block)?.type === "thinking") {
+      reasoningBlocks.push(block);
+    } else {
+      visibleBlocks.push(block);
+    }
+  }
+  if (reasoningBlocks.length === 0 || extractThinkingCached(record) === null) {
+    return null;
+  }
+  const reasoning: Record<string, unknown> = { ...record, content: reasoningBlocks };
+  delete reasoning.id;
+  delete reasoning.messageId;
+  delete reasoning.text;
+  delete reasoning.phase;
+  const metadata = asNullableRecord(record["__openclaw"]);
+  if (metadata) {
+    const rest = { ...metadata };
+    delete rest.id;
+    delete rest.messageId;
+    delete rest.seq;
+    delete rest.truncated;
+    delete rest.mirrorOrigin;
+    delete rest.runTerminal;
+    delete rest.media;
+    reasoning["__openclaw"] = rest;
+  }
+  const visible: Record<string, unknown> = { ...record, content: visibleBlocks };
+  return { reasoning, visible };
+}
+
+export function splitReasoningContent(
+  message: unknown,
+): { reasoning: Record<string, unknown>; visible?: Record<string, unknown> } | null {
+  const parts = partitionReasoning(message);
+  if (!parts) {
+    return null;
+  }
+  const { reasoning, visible } = parts;
+  const messageId = resolveCappedMessageId(message, "assistant");
+  if (messageId) {
+    const source = extractTextCached(message);
+    for (const [part, copy] of [
+      ["reasoning", reasoning],
+      ["visible", visible],
+    ] as const) {
+      reasoningPartitions.set(copy, { messageId, source, part });
+    }
+  }
+  return resolveMessageVisibleContent(visible, normalizeMessage(visible)) === "none"
+    ? { reasoning }
+    : { reasoning, visible };
+}
+
+function partitionRecoveredState(
+  state: AssistantMessageExpansionState | undefined,
+  part: ReasoningPartition["part"],
+): AssistantMessageExpansionState | undefined {
+  if (state?.status !== "loaded") {
+    return state;
+  }
+  const message = partitionReasoning(state.message)?.[part];
+  if (part === "visible") {
+    return message ? { ...state, message } : state;
+  }
+  return message ? { ...state, markdown: "", message } : undefined;
+}
+
 export function resolveFullMessageRecovery(
   message: unknown,
   role: string,
@@ -28,12 +112,14 @@ export function resolveFullMessageRecovery(
     ) => AssistantMessageExpansionState | undefined;
   },
 ) {
-  const messageId = resolveCappedMessageId(message, role);
+  const record = asNullableRecord(message);
+  const partition = record ? reasoningPartitions.get(record) : undefined;
+  const messageId = partition?.messageId ?? resolveCappedMessageId(message, role);
   const cached = messageId
     ? options.displayFacts?.forRow(messageId)?.read()?.facts?.recoveredMessage
     : undefined;
   const retained: AssistantMessageExpansionState | undefined =
-    cached && cached.source === extractTextCached(message)
+    cached && cached.source === (partition ? partition.source : extractTextCached(message))
       ? {
           status: "loaded",
           markdown: extractTextCached(cached.message) ?? "",
@@ -42,9 +128,14 @@ export function resolveFullMessageRecovery(
         }
       : undefined;
   const live = messageId ? options.getAssistantMessageExpansion?.(messageId) : undefined;
-  return messageId && (options.canFetchFullMessage || retained)
-    ? { messageId, state: live?.status === "loaded" ? live : (retained ?? live) }
-    : undefined;
+  if (!messageId || !(options.canFetchFullMessage || retained)) {
+    return undefined;
+  }
+  const state = live?.status === "loaded" ? live : (retained ?? live);
+  return {
+    messageId,
+    state: partition ? partitionRecoveredState(state, partition.part) : state,
+  };
 }
 
 export function messageRecoveryKey(agentId: string | undefined, messageId: string): string {

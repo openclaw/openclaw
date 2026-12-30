@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
+import { resolveFullMessageRecovery } from "./chat-message-recovery.ts";
 import { message, toolResult } from "./chat-thread-fixtures.test-support.ts";
 import { groupMessages } from "./chat-thread-grouping.ts";
 import { collapseCompletedTurnWork } from "./chat-turn-presentation.ts";
@@ -193,4 +194,107 @@ it("does not open a Worked disclosure for an answer whose only thinking is blank
   const collapsed = collapseCompletedTurnWork(groups, { sessionKey, runWorking: false });
   expect(collapsed).toEqual(groups);
   expect(JSON.stringify(collapsed)).not.toContain("work-group");
+});
+
+const savedThinking = { type: "thinking", thinking: "Saved reasoning." };
+const savedAnswer = { type: "text", text: "Saved answer." };
+const fullThinking = { type: "thinking", thinking: "Full reasoning." };
+const fullAnswer = { type: "text", text: "Full answer." };
+const media = [{ path: "/workspace/proof.txt", fileName: "proof.txt" }];
+
+function cappedReply(extra: object) {
+  return message("assistant", [savedThinking, savedAnswer], 2, {
+    ...provider,
+    runId: "capped-run",
+    __openclaw: { id: "capped-reply", truncated: true, media },
+    ...extra,
+  });
+}
+
+function recoveredRows(reply: unknown, content: unknown) {
+  const items = collapse([message("user", "Recover it.", 1), reply]);
+  const rows = items.flatMap((item) => {
+    const groups = item.kind === "work-group" ? item.groups : item.kind === "group" ? [item] : [];
+    return groups
+      .filter((group) => group.role === "assistant")
+      .flatMap((group) =>
+        group.messages.map((entry) => ({
+          worked: item.kind === "work-group",
+          message: entry.message,
+        })),
+      );
+  });
+  return rows.map((row) => {
+    const recovery = resolveFullMessageRecovery(row.message, "assistant", {
+      canFetchFullMessage: true,
+      getAssistantMessageExpansion: () => ({
+        status: "loaded",
+        markdown: "Full answer.",
+        revision: 2,
+        message: { role: "assistant", content, __openclaw: { id: "capped-reply", media } },
+      }),
+    });
+    const state = recovery?.state;
+    const shown = state?.status === "loaded" ? state.message : row.message;
+    return { worked: row.worked, shown: JSON.stringify(shown) };
+  });
+}
+
+it("partitions a recovered reply between Worked and the answer", () => {
+  const rows = recoveredRows(cappedReply({ stopReason: "stop" }), [fullThinking, fullAnswer]);
+
+  expect(rows.map((row) => row.worked)).toEqual([true, false]);
+  expect(rows[0]?.shown).toContain("Full reasoning.");
+  expect(rows[0]?.shown).not.toContain("Full answer.");
+  expect(rows[0]?.shown).not.toContain("proof.txt");
+  expect(rows[1]?.shown).toContain("Full answer.");
+  expect(rows[1]?.shown).toContain("proof.txt");
+  expect(rows[1]?.shown).not.toContain("reasoning.");
+});
+
+it("keeps the saved reasoning when the recovered record has none", () => {
+  const rows = recoveredRows(cappedReply({ stopReason: "stop" }), "Full answer.");
+
+  expect(rows[0]?.shown).toContain("Saved reasoning.");
+  expect(rows[1]?.shown).toContain("Full answer.");
+});
+
+it.each([
+  ["stopped", { stopReason: "aborted", openclawAbort: { aborted: true } }],
+  ["failed", { stopReason: "error", errorMessage: "Provider failed." }],
+])("keeps a %s recovered reply whole and inline", (_outcome, extra) => {
+  const rows = recoveredRows(cappedReply(extra), [fullThinking, fullAnswer]);
+
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.worked).toBe(false);
+  expect(rows[0]?.shown).toContain("Full reasoning.");
+  expect(rows[0]?.shown).toContain("Full answer.");
+});
+
+it("partitions a retained full reply after the live expansion is gone", () => {
+  const items = collapse([message("user", "Recover it.", 1), cappedReply({ stopReason: "stop" })]);
+  const rows = items.flatMap((item) =>
+    item.kind === "work-group"
+      ? item.groups.flatMap((group) => group.messages)
+      : item.kind === "group" && item.role === "assistant"
+        ? item.messages
+        : [],
+  );
+  const facts = {
+    recoveredMessage: {
+      source: "Saved answer.",
+      message: { role: "assistant", content: [fullThinking, fullAnswer] },
+    },
+  };
+  const shown = rows.map((row) => {
+    const state = resolveFullMessageRecovery(row.message, "assistant", {
+      displayFacts: { forRow: () => ({ read: () => ({ facts }), write: () => {} }) } as never,
+    })?.state;
+    return JSON.stringify(state?.status === "loaded" ? state.message : null);
+  });
+
+  expect(shown[0]).toContain("Full reasoning.");
+  expect(shown[0]).not.toContain("Full answer.");
+  expect(shown[1]).toContain("Full answer.");
+  expect(shown[1]).not.toContain("Full reasoning.");
 });

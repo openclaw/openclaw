@@ -375,7 +375,11 @@ suite.define(() => {
         ok: true,
         message: {
           role: "assistant",
-          content: "Recovered full answer.",
+          content: [
+            { type: "thinking", thinking: "Recovered full reasoning." },
+            { type: "text", text: "Recovered full answer." },
+          ],
+          stopReason: "stop",
           __openclaw: { id: messageId, media: [attachment] },
         },
       });
@@ -383,29 +387,23 @@ suite.define(() => {
       await thread.getByText("Recovered full answer.", { exact: true }).waitFor();
       const worked = thread.locator(".chat-work-group > button");
       await expect.poll(() => worked.count()).toBe(1);
+      const attachmentHosts = thread.locator(".chat-assistant-attachments");
+      const reactions = thread.locator(`.chat-message-reactions[data-message-id="${messageId}"]`);
+      const answer = thread.getByText("Recovered full answer.", { exact: true });
+      await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(0);
+      await expect.poll(() => attachmentHosts.count()).toBe(1);
+      await expect.poll(() => reactions.count()).toBe(1);
+      await expect.poll(() => answer.count()).toBe(1);
       await worked.first().click();
       await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(1);
       const recoveredReasoning = (await thread.locator(".chat-thinking").allTextContents()).join(
         " ",
       );
-      expect(recoveredReasoning).toContain("Saved reasoning preview.");
+      expect(recoveredReasoning).toContain("Recovered full reasoning.");
       expect(recoveredReasoning).not.toContain("Recovered full answer.");
-      const attachmentHosts = thread.locator(".chat-assistant-attachments");
       await expect.poll(() => attachmentHosts.count()).toBe(1);
-      const reactions = thread.locator(`.chat-message-reactions[data-message-id="${messageId}"]`);
       await expect.poll(() => reactions.count()).toBe(1);
-      await expect
-        .poll(() => thread.locator(".chat-work-group .chat-assistant-attachments").count())
-        .toBe(0);
-      await expect
-        .poll(() => thread.locator(".chat-work-group .chat-message-reactions").count())
-        .toBe(0);
-      await expect
-        .poll(() => thread.locator(".chat-work-group").getByText("Recovered full answer.").count())
-        .toBe(0);
-      await expect
-        .poll(() => thread.getByText("Recovered full answer.", { exact: true }).count())
-        .toBe(1);
+      await expect.poll(() => answer.count()).toBe(1);
       await captureProof(page, "recovered-mixed");
     }));
 
@@ -626,7 +624,12 @@ suite.define(() => {
             role: "assistant",
             ...provider,
             content: [
-              { type: "toolCall", id: "read-change", name: "read", arguments: { path: "change.diff" } },
+              {
+                type: "toolCall",
+                id: "read-change",
+                name: "read",
+                arguments: { path: "change.diff" },
+              },
             ],
             timestamp: started + 750,
             stopReason: "toolUse",
@@ -1051,9 +1054,7 @@ suite.define(() => {
       await expect.poll(() => untaggedRead.count()).toBe(1);
       await expect.poll(() => untaggedRead.first().isVisible()).toBe(true);
       await expect
-        .poll(() =>
-          thread.getByText("I started reading the notes.", { exact: true }).isVisible(),
-        )
+        .poll(() => thread.getByText("I started reading the notes.", { exact: true }).isVisible())
         .toBe(true);
       await worked.first().click();
       await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(1);
@@ -1117,17 +1118,13 @@ suite.define(() => {
             __openclaw: { id: "stopped-retry-work", seq: 3, runId: "success-run" },
           },
         ),
-        row(
-          "toolResult",
-          [{ type: "text", text: "notes-again.md loaded" }],
-          {
-            toolCallId: "read-again",
-            toolName: "read",
-            isError: false,
-            runId: "success-run",
-            __openclaw: { id: "stopped-retry-result", seq: 4, runId: "success-run" },
-          },
-        ),
+        row("toolResult", [{ type: "text", text: "notes-again.md loaded" }], {
+          toolCallId: "read-again",
+          toolName: "read",
+          isError: false,
+          runId: "success-run",
+          __openclaw: { id: "stopped-retry-result", seq: 4, runId: "success-run" },
+        }),
         row("assistant", [{ type: "text", text: "The notes are checked." }], {
           ...provider,
           runId: "success-run",
