@@ -2,18 +2,21 @@ import type { BaseProbeResult } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { IrcAccountConfigInput } from "./config-schema.js";
 
-type IrcConfig = NonNullable<NonNullable<OpenClawConfig["channels"]>["irc"]>;
-type IrcConfigExtension = Pick<IrcAccountConfigInput, "dangerouslyAllowNameMatching">;
+export type IrcChannelConfig = NonNullable<NonNullable<IrcAccountConfigInput["groups"]>[string]>;
+export type IrcNickServConfig = NonNullable<IrcAccountConfigInput["nickserv"]>;
+export type IrcAccountConfig = Omit<IrcAccountConfigInput, "groups"> & {
+  defaultTo?: string;
+  groups?: Record<string, IrcChannelConfig>;
+};
 
-export type IrcAccountConfig = NonNullable<IrcConfig["accounts"]>[string] & IrcConfigExtension;
-export type IrcChannelConfig = NonNullable<IrcAccountConfig["groups"]>[string];
-export type IrcNickServConfig = NonNullable<IrcAccountConfig["nickserv"]>;
+type IrcConfig = IrcAccountConfig & {
+  accounts?: Record<string, IrcAccountConfig>;
+  defaultAccount?: string;
+};
 
 export type CoreConfig = OpenClawConfig & {
-  channels?: {
-    irc?: IrcConfigExtension & {
-      accounts?: Record<string, IrcAccountConfig>;
-    };
+  channels?: OpenClawConfig["channels"] & {
+    irc?: IrcConfig;
   };
 };
 

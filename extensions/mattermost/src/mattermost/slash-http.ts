@@ -2,12 +2,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { sendJson } from "openclaw/plugin-sdk/http-response-runtime";
-import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
+import type { ResolvedMattermostAccount } from "../mattermost/accounts.js";
 import { getMattermostRuntime } from "../runtime.js";
-import { resolveMattermostEventConfig, type ResolvedMattermostAccount } from "./accounts.js";
 import {
   createMattermostClient,
   fetchMattermostChannel,
@@ -27,7 +26,10 @@ import {
   MATTERMOST_PAIRING_QUEUE_FULL_TEXT,
   normalizeMattermostAllowList,
 } from "./monitor-auth.js";
-import { planMattermostEventRoute } from "./monitor-event-plan.js";
+import {
+  createMattermostRoutingConfigReader,
+  planMattermostEventRoute,
+} from "./monitor-event-plan.js";
 import { deliverMattermostReplyPayload } from "./reply-delivery.js";
 import {
   buildPreparedModelsProviderData,
@@ -271,8 +273,8 @@ async function fetchCurrentMattermostCommandUncached(params: {
 }
 
 export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
-  const readConfig = params.readConfig ?? createRuntimeConfigReader(params.cfg);
   const { account, runtime, registeredCommands, triggerMap, log } = params;
+  const readConfig = params.readConfig ?? createMattermostRoutingConfigReader(params.cfg);
 
   return async (
     req: IncomingMessage,
@@ -312,12 +314,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       allowPrivateNetwork: account.config.network?.dangerouslyAllowPrivateNetwork === true,
     });
 
-    const eventCfg = resolveMattermostEventConfig(readConfig(), account, client);
-    if (!eventCfg) {
-      sendSlashCommandResponse(res, 403, "Mattermost account is unavailable.");
-      return;
-    }
-    const cfg = eventCfg;
+    const cfg = readConfig();
     const validationAccountId = account.accountId;
     const admittedCommand = registeredCommand;
     const token = payload.token;

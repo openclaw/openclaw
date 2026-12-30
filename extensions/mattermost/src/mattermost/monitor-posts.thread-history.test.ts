@@ -185,7 +185,6 @@ async function setup(kind: "channel" | "direct" = "channel") {
     historyLimit: 3,
   });
   const turn = {
-    cfg,
     historyKey: sessionKey,
     agentId: "main",
     channelId: "room",
@@ -330,24 +329,8 @@ it("keeps warm windows and recovers after actual history LRU eviction", async ()
 it("uses shared ingress and allowlist_quote visibility without pairing", async () => {
   const f = await setup("channel");
   f.monitor.groupPolicy = "allowlist";
-  f.monitor.account.config.allowFrom = ["accessGroup:operators"];
-  f.monitor.cfg.accessGroups = {
-    operators: { type: "message.senders", members: { mattermost: ["trusted"] } },
-  };
+  f.monitor.account.config.allowFrom = ["trusted"];
   f.monitor.cfg.channels!.mattermost!.contextVisibility = "allowlist_quote";
-  f.turn.cfg = {
-    ...f.monitor.cfg,
-    accessGroups: {
-      operators: { type: "message.senders", members: { mattermost: ["denied"] } },
-    },
-    channels: {
-      mattermost: {
-        ...f.monitor.cfg.channels?.mattermost,
-        groupPolicy: "disabled",
-        contextVisibility: "all",
-      },
-    },
-  };
   posts[1]!.user_id = "denied";
   posts[1]!.message = "denied sender history";
   await f.recover(f.turn);

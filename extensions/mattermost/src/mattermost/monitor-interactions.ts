@@ -1,9 +1,6 @@
-import { sendJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
-import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { parseMattermostQuestionContext } from "../normalize.js";
-import { resolveMattermostEventConfig } from "./accounts.js";
 import {
   createMattermostInteractionHandler,
   type MattermostInteractionResponse,
@@ -26,8 +23,7 @@ export function registerMattermostInteractions(params: {
   handleModelPickerInteraction: MattermostModelPickerInteractionHandler;
 }): () => void {
   const { monitor } = params;
-  const readConfig = monitor.readConfig ?? createRuntimeConfigReader(monitor.cfg);
-  const { account, client, core, pairing, resources, runtime } = monitor;
+  const { account, cfg, client, core, pairing, resources, runtime } = monitor;
   const { resolveChannelInfo } = resources;
   const authorizeClick = async (
     channelId: string,
@@ -37,30 +33,33 @@ export function registerMattermostInteractions(params: {
   ) =>
     await authorizeMattermostCommandInvocation({
       account,
-      cfg: monitor.cfg,
+      cfg,
       senderId,
       senderName,
       channelId,
       channelInfo: await resolveChannelInfo(channelId),
       readStoreAllowFrom: pairing.readAllowFromStore,
       allowTextCommands: core.channel.commands.shouldHandleTextCommands({
-        cfg: monitor.cfg,
+        cfg,
         surface: "mattermost",
       }),
       hasControlCommand: false,
       turn,
     });
-  const createHandler = (cfg: MattermostMonitorContext["cfg"]) =>
-    createMattermostInteractionHandler({
+  return registerPluginHttpRoute({
+    path: params.interactionPath,
+    fallbackPath: "/mattermost/interactions/default",
+    auth: "plugin",
+    handler: createMattermostInteractionHandler({
       client,
       accountId: account.accountId,
       allowedSourceIps: params.allowedSourceIps,
-      trustedProxies: monitor.cfg.gateway?.trustedProxies,
-      allowRealIpFallback: monitor.cfg.gateway?.allowRealIpFallback === true,
+      trustedProxies: cfg.gateway?.trustedProxies,
+      allowRealIpFallback: cfg.gateway?.allowRealIpFallback === true,
       handleInteraction: async (interaction) => {
         const selection = parseMattermostQuestionContext(interaction.context);
         if (!selection) {
-          return await params.handleModelPickerInteraction(interaction, cfg);
+          return await params.handleModelPickerInteraction(interaction);
         }
         const decide = () =>
           authorizeClick(
@@ -110,8 +109,7 @@ export function registerMattermostInteractions(params: {
         return response;
       },
       authorizeButtonClick: async ({ payload, post, actionId }) => {
-        const eventMonitor = { ...monitor, cfg };
-        const eventPlan = await buildMattermostEventPlan(eventMonitor, {
+        const eventPlan = await buildMattermostEventPlan(monitor, {
           channelId: payload.channel_id,
           senderId: payload.user_id,
           postId: post.id || payload.post_id,
@@ -168,18 +166,7 @@ export function registerMattermostInteractions(params: {
         });
       },
       log: (message) => runtime.log?.(message),
-    });
-  return registerPluginHttpRoute({
-    path: params.interactionPath,
-    fallbackPath: "/mattermost/interactions/default",
-    auth: "plugin",
-    handler: (req, res) => {
-      const cfg = resolveMattermostEventConfig(readConfig(), account, client);
-      if (!cfg) {
-        return sendJson(res, 403, { error: "Mattermost account is unavailable." });
-      }
-      return createHandler(cfg)(req, res);
-    },
+    }),
     pluginId: "mattermost",
     source: "mattermost-interactions",
     accountId: account.accountId,

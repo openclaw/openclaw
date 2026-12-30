@@ -1,7 +1,6 @@
 import { resolveAccountWithDefaultFallback } from "openclaw/plugin-sdk/account-core";
 import { createAccountListHelpers } from "openclaw/plugin-sdk/account-helpers";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-id";
-import { resolveAccountKey } from "openclaw/plugin-sdk/account-resolution";
 import { parseOptionalDelimitedEntries } from "openclaw/plugin-sdk/channel-core";
 import { parseTcpPort } from "openclaw/plugin-sdk/number-runtime";
 import { isTruthyEnvValue } from "openclaw/plugin-sdk/runtime-env";
@@ -224,64 +223,6 @@ export function resolveIrcAccount(params: {
     hasCredential: (account) => account.configured,
     resolveDefaultAccountId: () => resolveDefaultIrcAccountId(params.cfg),
   });
-}
-
-export function resolveIrcEventConfig(
-  cfg: CoreConfig,
-  account: ResolvedIrcAccount,
-): CoreConfig | undefined {
-  const channel = cfg.channels?.irc;
-  const accountKey = resolveAccountKey(
-    channel?.accounts,
-    account.accountId,
-    normalizeAccountId,
-    undefined,
-    { channelId: "irc" },
-  );
-  const current = mergeIrcAccountConfig(cfg, account.accountId);
-  if (
-    channel?.enabled === false ||
-    current.enabled === false ||
-    (accountKey === undefined &&
-      (account.accountId !== DEFAULT_ACCOUNT_ID ||
-        !(current.host?.trim() || process.env.IRC_HOST?.trim()) ||
-        !(current.nick?.trim() || process.env.IRC_NICK?.trim())))
-  ) {
-    return undefined;
-  }
-  const accounts: Record<string, IrcAccountConfig> | undefined = channel?.accounts;
-  const nickserv = account.config.nickserv;
-  return {
-    ...cfg,
-    channels: {
-      ...cfg.channels,
-      irc: {
-        ...channel,
-        accounts: {
-          ...accounts,
-          [accountKey ?? account.accountId]: {
-            ...current,
-            host: account.host,
-            port: account.port,
-            tls: account.tls,
-            nick: account.nick,
-            username: account.username,
-            realname: account.realname,
-            password: account.config.password,
-            passwordFile: account.config.passwordFile,
-            nickserv: {
-              enabled: nickserv?.enabled,
-              service: nickserv?.service,
-              password: nickserv?.password,
-              passwordFile: nickserv?.passwordFile,
-              register: nickserv?.register,
-              registerEmail: nickserv?.registerEmail,
-            },
-          },
-        },
-      },
-    },
-  };
 }
 
 export function listEnabledIrcAccounts(cfg: CoreConfig): ResolvedIrcAccount[] {

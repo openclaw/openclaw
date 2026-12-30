@@ -308,7 +308,7 @@ it.each([
   expect(mocks.dispatch).not.toHaveBeenCalled();
 });
 
-it("records a DM picker against its conversation's agent", async () => {
+it("records a DM picker against its isolated conversation's agent", async () => {
   vi.clearAllMocks();
   const state = await createOpenClawTestState({
     label: "mattermost-picker-route",
@@ -340,14 +340,10 @@ it("records a DM picker against its conversation's agent", async () => {
   });
   resources.resolveChannelInfo = async () => ({ id: "dm-1", type: "D" });
   resources.updateModelPickerPost = async () => ({});
-  const wrongAgentCfg: MattermostMonitorContext["cfg"] = {
-    ...cfg,
-    bindings: [{ agentId: "ops", match: { channel: "mattermost", accountId: "default" } }],
-  };
   const monitor: MattermostMonitorContext = {
     account: resolveMattermostAccount({ cfg }),
-    cfg: wrongAgentCfg,
-    readConfig: () => wrongAgentCfg,
+    cfg,
+    readConfig: () => ({ ...cfg, session: { ...cfg.session, dmScope: "per-channel-peer" } }),
     core,
     client,
     resources,
@@ -364,20 +360,16 @@ it("records a DM picker against its conversation's agent", async () => {
     await vi.importActual<typeof import("./monitor-event-plan.js")>("./monitor-event-plan.js");
   mocks.buildEventPlan.mockImplementationOnce(buildMattermostEventPlan);
   mocks.buildPreparedModelsProviderData.mockResolvedValueOnce({ providers: [] });
-  await createMattermostModelPickerInteractionHandler(monitor)(
-    {
-      payload: { channel_id: "dm-1", post_id: "picker-1", team_id: "team-1", user_id: "user-1" },
-      userName: "tester",
-      context: {},
-      post: { id: "picker-1", channel_id: "dm-1", message: "picker" },
-    },
-    cfg,
-  );
-  expect(mocks.authorize).toHaveBeenCalledWith(expect.objectContaining({ cfg: wrongAgentCfg }));
+  await createMattermostModelPickerInteractionHandler(monitor)({
+    payload: { channel_id: "dm-1", post_id: "picker-1", team_id: "team-1", user_id: "user-1" },
+    userName: "tester",
+    context: {},
+    post: { id: "picker-1", channel_id: "dm-1", message: "picker" },
+  });
   expect(mocks.recordDeliveredCommandExchange).toHaveBeenCalledWith(
     expect.objectContaining({
       agentId: "chat",
-      sessionKey: "agent:chat:main",
+      sessionKey: "agent:chat:mattermost:direct:user-1",
       replyText: "No models available.",
     }),
   );

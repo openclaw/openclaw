@@ -20,11 +20,7 @@ import type {
   MattermostChatTypeKey,
   MattermostReplyToMode,
 } from "../types.js";
-import {
-  createMattermostClient,
-  normalizeMattermostBaseUrl,
-  type MattermostClient,
-} from "./client.js";
+import { createMattermostClient, normalizeMattermostBaseUrl } from "./client.js";
 import type { OpenClawConfig } from "./runtime-api.js";
 
 type MattermostTokenSource = "env" | "config" | "none";
@@ -139,22 +135,18 @@ export function resolveMattermostAccount(params: {
   return resolveMattermostAccountWithMode({ ...params, mode: "strict" });
 }
 
-export function resolveMattermostEventConfig(
+export function bindMattermostClientConfig(
   cfg: OpenClawConfig,
   account: ResolvedMattermostAccount,
-  client: MattermostClient,
-): OpenClawConfig | undefined {
+  client: Pick<MattermostClient, "baseUrl" | "token">,
+): OpenClawConfig {
+  if (account.baseUrl === client.baseUrl && account.botToken === client.token) {
+    return cfg;
+  }
   const channel = cfg.channels?.mattermost;
   const accountKey = resolveAccountKey(channel?.accounts, account.accountId, undefined, undefined, {
     channelId: "mattermost",
   });
-  const current = inspectMattermostAccount({ cfg, accountId: account.accountId });
-  if (
-    !current.enabled ||
-    (accountKey === undefined && (account.accountId !== DEFAULT_ACCOUNT_ID || !current.configured))
-  ) {
-    return undefined;
-  }
   return {
     ...cfg,
     channels: {
@@ -164,14 +156,9 @@ export function resolveMattermostEventConfig(
         accounts: {
           ...channel?.accounts,
           [accountKey ?? account.accountId]: {
-            ...current.config,
+            ...account.config,
             baseUrl: client.baseUrl,
             botToken: client.token,
-            network: {
-              ...current.config.network,
-              dangerouslyAllowPrivateNetwork:
-                account.config.network?.dangerouslyAllowPrivateNetwork === true,
-            },
           },
         },
       },
