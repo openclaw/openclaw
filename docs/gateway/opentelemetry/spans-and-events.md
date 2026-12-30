@@ -16,8 +16,10 @@ When a span references a local parent the exporter cannot find, it starts a new 
 
 ### Gateway spans
 
-- HTTP server spans include `http.request.method`, `url.scheme` and, when available, `http.response.status_code`. Matched hooks, OpenAI-compatible endpoints, tool calls, session endpoints and plugin routes also set `http.route` and use names such as `POST /hooks/wake` or `GET /v1/models/{id}`. Plugin paths use `/{pluginRoute}` or `/{pluginRoute}/{path}` because registered paths can contain secrets. Without a matched template, the name is just the method and `http.route` is absent. Unknown methods use `HTTP` and `http.request.method=_OTHER`. Spans omit raw paths, query strings, headers and bodies.
-  - If a dashboard or alert matches the exact span name `POST`, filter on `http.request.method=POST` instead to include all POST requests. Add an `http.route` filter to select a specific endpoint.
+- HTTP server spans include `http.request.method`, `url.scheme` and, when available, `http.response.status_code`. They omit raw paths, query strings, headers and bodies.
+  - For ordinary HTTP requests, the Gateway sets `http.route` when it matches a template for a hook, OpenAI-compatible endpoint, `/tools/invoke`, session history or termination, or a plugin route. The span name combines the method and template, for example `POST /hooks/wake` or `GET /v1/models/{id}`.
+  - WebSocket handshakes, including plugin upgrades, and requests without a matched template keep the method-only name and omit `http.route`. Unknown methods use `HTTP` and `http.request.method=_OTHER`.
+  - To include all POST requests in a dashboard or alert, filter on `http.request.method=POST` instead of the exact span name `POST`. Filter on `http.route` to narrow the results by template. Plugin templates group exact matches under `/{pluginRoute}` and prefix matches under `/{pluginRoute}/{path}`. They cannot identify individual plugins or endpoints because registered paths can contain secrets.
 - `openclaw.gateway.rpc.dispatch`, `openclaw.gateway.rpc.handler`, `openclaw.gateway.rpc.response`
   - `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, `openclaw.gateway.rpc.outcome`
   - Handler spans add `openclaw.gateway.rpc.admission_ms`. Dispatch spans add `openclaw.gateway.rpc.response`.
