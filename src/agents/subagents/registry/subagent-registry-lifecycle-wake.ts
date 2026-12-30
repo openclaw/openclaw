@@ -218,7 +218,6 @@ export async function retireSubagentObligationsInContext(
       }
       if (current.delivery && hasConsumedRequesterInput(current)) {
         next.delivery = { ...current.delivery };
-        // Stop has no evidence of what the consuming turn already sent.
         settleRequesterBatchMemberDelivery(next, Date.now());
       }
       const keepsCohort =

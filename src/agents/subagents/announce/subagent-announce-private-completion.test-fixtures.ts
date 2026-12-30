@@ -15,7 +15,6 @@ const privateSourceFinal = {
   messagingToolSentTargets: [privateSourceTarget],
 };
 
-/** Results built by the host's own projections, so these rows use the fields a real turn has. */
 const buildHostResult = (result: EmbeddedAgentRunResult) =>
   buildDeliveryResult({ payloads: [], meta: result.meta, result });
 const ranTools = (agentHarnessId: string, ...tools: string[]): EmbeddedAgentRunResult["meta"] => ({

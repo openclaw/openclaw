@@ -359,7 +359,6 @@ export function resolvePrivateCompletionDeliveryResult(
           error: "private requester turn has not completed successfully",
         };
   const result = getGatewayAgentResult(response);
-  // A turn that yields again or has a pending continuation may still send its final later.
   if (
     delivery.delivered &&
     result &&
@@ -379,14 +378,12 @@ export function resolvePrivateCompletionDeliveryResult(
   return delivery;
 }
 
-/** These run other tools. Other runtimes may leave the inner calls out of the turn's summary. */
 const TOOLS_THAT_RUN_TOOLS: ReadonlySet<string> = new Set([
   CODE_MODE_EXEC_TOOL_NAME,
   CODE_MODE_WAIT_TOOL_NAME,
   TOOL_CALL_RAW_TOOL_NAME,
 ]);
 
-/** No recorded send and no possible `message` call: a reaction, for one, leaves no send evidence. */
 function sentNothing(result: {
   didDeliverSourceReplyViaMessageTool?: unknown;
   didSendViaMessagingTool?: unknown;

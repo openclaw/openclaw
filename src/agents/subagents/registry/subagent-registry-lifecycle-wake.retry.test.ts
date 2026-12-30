@@ -417,7 +417,6 @@ describe("requester settle retry lifetime", () => {
         await driver.controller.retireSubagentObligations(currentCompletionRun(input), () => {}, {
           requesterNotified: true,
         });
-        // The consuming turn may already have sent its final.
         expect(storedRun(input)?.delivery).toMatchObject({ status: "delivered" });
         expect(storedRun(input)?.delivery?.consumedPrivately).toBeUndefined();
       } finally {

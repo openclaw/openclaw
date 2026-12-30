@@ -1093,7 +1093,6 @@ describe("persisted subagent requester wakes", () => {
   it.each([
     [true, "delivered"],
     [false, "consumed_privately"],
-    // A batch settled from its consumed input after a restart has no delivery evidence.
     [undefined, "delivered"],
   ] as const)(
     "settles a private batch with requesterVisibleFinalDelivered=%s as %s",
