@@ -69,6 +69,15 @@ it.each([
   ],
   ["public with China host", { serviceUrl: "https://msteams.botframework.azure.cn/teams" }, false],
   ["non-public without URL", { cloud: "USGov" }, false],
+  [
+    "thread participation opt-in",
+    named(
+      { implicitMentions: { threadParticipation: false } },
+      { implicitMentions: { threadParticipation: true } },
+    ),
+    true,
+  ],
+  ["unsupported implicit mention flag", { implicitMentions: { quotedBot: true } }, false],
 ] as const)("validates %s", (_name, config, valid) => expectValid(config, valid));
 
 it.each([

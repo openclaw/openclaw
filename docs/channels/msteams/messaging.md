@@ -68,6 +68,8 @@ The first value that is set wins:
 
 If you set `requireMention: false` for Posts-style channels, also set `replyStyle: "thread"`. Otherwise replies become new top-level posts.
 
+A private reply that only one person can see always goes to that person in the original thread, whatever `replyStyle` is.
+
 <a id="thread-context-preservation" />
 
 With `replyStyle: "thread"`, long-running and queued replies also go to the original thread.

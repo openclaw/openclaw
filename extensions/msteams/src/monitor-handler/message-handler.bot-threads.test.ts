@@ -214,4 +214,32 @@ describe("Teams mention policy in bot-created channel threads", () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(dispatch.mock.calls[0]?.[0].ctx.BodyForAgent).toBe("Follow-up in the bot's thread");
   });
+
+  it("does not combine a private message with a public one from the same sender", async () => {
+    const clock = createDebounceControl();
+    const { handle } = setup(
+      { requireMention: false },
+      { createInboundDebouncer: clock.createDebouncer, resolveInboundDebounceMs: () => 100 },
+    );
+    const rootId = `mixed-audience-${++sequence}`;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await Promise.all([
+      handle({
+        id: `private-${sequence}`,
+        text: "Private question",
+        conversation: conversation(rootId),
+        recipient: { id: "bot-id", name: "Bot", isTargeted: true },
+      }),
+      handle({
+        id: `public-${sequence}`,
+        text: "Public question",
+        conversation: conversation(rootId),
+      }),
+    ]);
+    await clock.flush(100);
+    expect(dispatch.mock.calls.map(([call]) => call.ctx.BodyForAgent).toSorted()).toEqual([
+      "Private question",
+      "Public question",
+    ]);
+  });
 });

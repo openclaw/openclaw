@@ -9,7 +9,10 @@ import {
   toInboundMediaFactsWithMetadata,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
-import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
+import {
+  implicitMentionKindWhen,
+  resolveBotThreadMentionPolicy,
+} from "openclaw/plugin-sdk/channel-mention-gating";
 import { bindIngressLifecycleToReplyOptions } from "openclaw/plugin-sdk/channel-outbound";
 import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
@@ -35,6 +38,10 @@ import {
   wasMSTeamsMessageSentWithPersistence,
 } from "../sent-message-cache.js";
 import { resolveTeamGroupId } from "../team-identity.js";
+import {
+  hasMSTeamsThreadParticipationWithPersistence,
+  recordMSTeamsThreadParticipation,
+} from "../thread-participation-cache.js";
 import { admitMSTeamsMessage, resolveMSTeamsSenderAccess } from "./access.js";
 import { createMSTeamsHandlerConfigReader } from "./config.js";
 import { createMSTeamsGroupHistory } from "./group-history.js";
@@ -117,6 +124,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     const timestamp = parseMSTeamsActivityTimestamp(activity.timestamp);
     let currentCfg = readConfig();
     let isBotOwnedThread = false;
+    let participatedInThread = false;
     if (
       activity.type !== "messageUpdate" &&
       isChannel &&
@@ -137,13 +145,15 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         globalConfig: channelConfig,
         ...routeConfig,
       });
-      if (policy.requireMentionInBotThreads !== undefined) {
-        isBotOwnedThread = await wasMSTeamsMessageSentWithPersistence({
-          conversationId,
-          messageId: facts.threadId,
-          botId: activity.recipient.id,
-          accountId,
-        });
+      const checkParticipation =
+        !params.wasMentioned && channelConfig?.implicitMentions?.threadParticipation === true;
+      if (policy.requireMentionInBotThreads !== undefined || checkParticipation) {
+        const thread = { accountId, botId: activity.recipient.id, conversationId };
+        [isBotOwnedThread, participatedInThread] = await Promise.all([
+          wasMSTeamsMessageSentWithPersistence({ ...thread, messageId: facts.threadId }),
+          checkParticipation &&
+            hasMSTeamsThreadParticipationWithPersistence({ ...thread, threadId: facts.threadId }),
+        ]);
         currentCfg = readConfig();
       }
     }
@@ -299,9 +309,18 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       isBotOwnedThread,
       requireMention: replyPolicy.requireMention,
       requireMentionInBotThreads: replyPolicy.requireMentionInBotThreads,
-      implicitMentionKinds: params.implicitMentionKinds,
+      implicitMentionKinds: [
+        ...params.implicitMentionKinds,
+        ...implicitMentionKindWhen(
+          "bot_thread_participant",
+          participatedInThread &&
+            !context.activity.recipient?.isTargeted &&
+            currentMSTeamsCfg?.implicitMentions?.threadParticipation === true &&
+            replyPolicy.requireMentionInBotThreads !== true,
+        ),
+      ],
     });
-    const { replyStyle } = replyPolicy;
+    const replyStyle = context.activity.recipient?.isTargeted ? "thread" : replyPolicy.replyStyle;
     const mentionDecision = resolveInboundMentionDecision({
       facts: {
         canDetectMention: true,
@@ -584,6 +603,24 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         for (const id of ids) {
           recordMSTeamsSentMessage(conversationId, id, { accountId: route.accountId });
         }
+        const bot = activity.recipient;
+        if (
+          ids.length > 0 &&
+          isChannel &&
+          replyStyle === "thread" &&
+          facts.threadId &&
+          bot?.id &&
+          !bot.isTargeted &&
+          readConfig().channels?.msteams?.implicitMentions?.threadParticipation === true
+        ) {
+          recordMSTeamsThreadParticipation({
+            accountId: route.accountId,
+            botId: bot.id,
+            conversationId,
+            threadId: facts.threadId,
+            agentId: route.agentId,
+          });
+        }
       },
       tokenProvider,
       sharePointSiteId: admittedMSTeamsCfg?.sharePointSiteId,
@@ -662,7 +699,14 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       if (!senderId || !conversationId) {
         return null;
       }
-      return JSON.stringify(["msteams", appId, conversationId, threadId ?? null, senderId]);
+      return JSON.stringify([
+        "msteams",
+        appId,
+        conversationId,
+        threadId ?? null,
+        senderId,
+        activity.recipient?.isTargeted === true,
+      ]);
     },
     shouldDebounce: (entry) => {
       if (!entry.text.trim()) {

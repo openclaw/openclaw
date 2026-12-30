@@ -14,12 +14,14 @@ import {
   type MSTeamsSendHandoff,
 } from "./send-handoff.js";
 import { recordMSTeamsSentMessage } from "./sent-message-cache.js";
+import { recordMSTeamsThreadParticipation } from "./thread-participation-cache.js";
 
 type MSTeamsAccountRef = {
   id?: string;
   name?: string;
   role?: string;
   aadObjectId?: string;
+  isTargeted?: boolean;
 };
 
 type MSTeamsSdkReferenceSource = {
@@ -41,6 +43,7 @@ type MSTeamsProactiveOptions = {
   accountId?: string | null;
   quoteActivityId?: string;
   threadActivityId?: string;
+  recordThreadParticipation?: boolean;
   serviceUrlBoundary?: MSTeamsSdkCloudOptions;
 };
 
@@ -212,13 +215,23 @@ export async function sendMSTeamsActivityWithReference(
     if (
       res.id &&
       activityWithRef.type === "message" &&
-      ref.conversation.conversationType === "channel" &&
-      ref.conversation.id === conversationId
+      ref.conversation.conversationType === "channel"
     ) {
-      recordMSTeamsSentMessage(conversationId, res.id, {
-        accountId: options?.accountId,
-        botId: ref.bot.id,
-      });
+      if (options?.threadActivityId) {
+        if (options.recordThreadParticipation && !isTargeted) {
+          recordMSTeamsThreadParticipation({
+            accountId: options.accountId,
+            botId: ref.bot.id,
+            conversationId,
+            threadId: options.threadActivityId,
+          });
+        }
+      } else {
+        recordMSTeamsSentMessage(conversationId, res.id, {
+          accountId: options?.accountId,
+          botId: ref.bot.id,
+        });
+      }
     }
     return { ...activityWithRef, ...res };
   });

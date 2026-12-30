@@ -48,6 +48,7 @@ function activity({
 
 function createOutboundCapture() {
   const outbound: Array<{ activity: Record<string, unknown>; conversationId: string }> = [];
+  const targeted: typeof outbound = [];
   const app = {
     api: {
       serviceUrl: "https://smba.trafficmanager.net/emea/",
@@ -60,11 +61,15 @@ function createOutboundCapture() {
             outbound.push({ activity: sentActivity, conversationId });
             return { id: `outbound-${outbound.length}` };
           },
+          createTargeted: async (sentActivity: Record<string, unknown>) => {
+            targeted.push({ activity: sentActivity, conversationId });
+            return { id: `targeted-${targeted.length}` };
+          },
         }),
       },
     },
   } as unknown as MSTeamsApp;
-  return { app, outbound };
+  return { app, outbound, targeted };
 }
 
 function makeIngress(dispatch: IngressDispatch, accountId = "app-id") {
@@ -208,6 +213,43 @@ describe("Microsoft Teams durable ingress", () => {
       ]);
     },
   );
+
+  it("answers a targeted channel message privately after a restart", async () => {
+    const conversationId = "19:channel-targeted@thread.tacv2;messageid=thread-root";
+    const incoming: Activity = {
+      ...activity({ id: "activity-targeted", conversationId, conversationType: "channel" }),
+      recipient: { id: "bot-1", name: "Bot", isTargeted: true },
+    };
+    const { app, outbound, targeted } = createOutboundCapture();
+    const interrupted = makeIngress(vi.fn());
+    await interrupted.accept(incoming, { activity: incoming } as MSTeamsTurnContext);
+    await interrupted.stop();
+    let deliveryError: Error | undefined;
+    const recovered = makeIngress(async (delivered, lifecycle) => {
+      const replayContext = createMSTeamsReplayContext(delivered, app, { cloud: "Public" });
+      try {
+        await replayContext.sendActivity({ type: "message", text: "Recovered reply" });
+      } catch (error) {
+        deliveryError = error instanceof Error ? error : new Error(String(error));
+        throw deliveryError;
+      }
+      await lifecycle.onAdopted();
+    });
+    recovered.start();
+
+    await waitForVerdict("activity-targeted", "completed", () => deliveryError);
+    expect(outbound).toEqual([]);
+    expect(targeted).toEqual([
+      {
+        conversationId,
+        activity: expect.objectContaining({
+          text: "Recovered reply",
+          recipient: expect.objectContaining({ id: "user-1", isTargeted: true }),
+          entities: [{ type: "targetedMessageInfo", messageId: "activity-targeted" }],
+        }),
+      },
+    ]);
+  });
 
   it("deduplicates a concrete Bot Framework redelivery by activity.id", async () => {
     const enqueue = vi.spyOn(queue, "enqueue");

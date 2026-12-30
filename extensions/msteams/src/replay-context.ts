@@ -4,7 +4,7 @@ import {
   sendMSTeamsActivityWithReference,
   updateMSTeamsActivityWithReference,
 } from "./sdk-proactive.js";
-import type { MSTeamsTurnContext } from "./sdk-types.js";
+import type { MSTeamsActivityLike, MSTeamsTurnContext } from "./sdk-types.js";
 import type { MSTeamsApp } from "./sdk.js";
 
 export function createMSTeamsReplayContext(
@@ -47,8 +47,23 @@ export function createMSTeamsReplayContext(
     ...(threadActivityId ? { threadActivityId } : {}),
     serviceUrlBoundary,
   };
-  const sendActivity: MSTeamsTurnContext["sendActivity"] = (outbound) =>
-    sendMSTeamsActivityWithReference(app, reference, outbound, proactiveOptions);
+  const sendActivity: MSTeamsTurnContext["sendActivity"] = (outbound) => {
+    const message: Exclude<MSTeamsActivityLike, string> =
+      typeof outbound === "string" ? { type: "message", text: outbound } : outbound;
+    if (!activity.recipient?.isTargeted || message.type !== "message" || message.id) {
+      return sendMSTeamsActivityWithReference(app, reference, outbound, proactiveOptions);
+    }
+    const entities: unknown[] = Array.isArray(message.entities) ? message.entities : [];
+    return sendMSTeamsActivityWithReference(
+      app,
+      { ...reference, user: { ...activity.from, isTargeted: true } },
+      {
+        ...message,
+        entities: [...entities, { type: "targetedMessageInfo", messageId: activity.id }],
+      },
+      { ...proactiveOptions, quoteActivityId: undefined },
+    );
+  };
   return {
     activity,
     sendActivity,

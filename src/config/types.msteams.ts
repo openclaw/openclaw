@@ -4,6 +4,7 @@ import type {
   CommonChannelGroupConfig,
   CommonChannelMessagingConfig,
 } from "./types.channel-messaging-common.js";
+import type { ChannelImplicitMentionsConfig } from "./types.implicit-mentions.js";
 import type { SecretInput } from "./types.secrets.js";
 
 export type MSTeamsWebhookConfig = {
@@ -56,6 +57,7 @@ export type MSTeamsConfig = Omit<
     graphMediaFallback?: boolean;
     requireMention?: boolean;
     requireMentionInBotThreads?: boolean;
+    implicitMentions?: Pick<ChannelImplicitMentionsConfig, "threadParticipation">;
     replyStyle?: MSTeamsReplyStyle;
     teams?: Record<string, MSTeamsTeamConfig>;
     sharePointSiteId?: string;

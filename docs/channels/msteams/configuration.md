@@ -110,6 +110,7 @@ Keys are under `channels.msteams`. Most can also be set under `accounts.<id>`.
 | `dangerouslyAllowNameMatching`  | -           | Match UPNs, display names, and team or channel names, which can change.                                                                             |
 | `requireMention`                | `true`      | Require an @mention in channels and groups.                                                                                                         |
 | `requireMentionInBotThreads`    | -           | Mention rule for threads this bot started. See [Mentions in bot-created threads](/channels/msteams/access-control#mentions-in-bot-created-threads). |
+| `implicitMentions`              | -           | Set `threadParticipation: true` to [keep answering in threads](/channels/msteams/access-control#follow-ups-in-threads-the-bot-replied-in).          |
 
 **Messages and media**
 

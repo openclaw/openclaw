@@ -346,6 +346,7 @@ async function sendTextWithMedia(
       tokenProvider,
       sharePointSiteId,
       mediaMaxBytes,
+      recordThreadParticipation: ctx.recordThreadParticipation,
       serviceUrlBoundary: ctx.sdkCloudOptions,
     });
   } catch (err) {
@@ -398,6 +399,7 @@ async function sendProactiveActivityRaw({
     assertDirectAdapterHandoff,
     onPlatformSendDispatch,
     ...(ctx.threadActivityId ? { threadActivityId: ctx.threadActivityId } : {}),
+    recordThreadParticipation: ctx.recordThreadParticipation,
     serviceUrlBoundary: ctx.sdkCloudOptions,
   });
   return extractMessageId(response) ?? "unknown";
