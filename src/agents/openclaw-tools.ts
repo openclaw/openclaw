@@ -541,6 +541,7 @@ function* createOpenClawToolsSteps(
             agentId: sessionAgentId,
             agentAccountId: gatewayCallerAccountId,
             currentDeliveryContext: deliveryContext,
+            repairsAutomation: options?.inputProvenance?.sourceTool === "cron_failure_repair",
             sandboxContext: options?.cronSandboxContext,
             creatorToolAllowlist: options?.cronCreatorToolAllowlist,
             creatorToolAllowlistCaptureRef: options?.cronCreatorToolAllowlistCaptureRef,

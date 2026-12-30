@@ -935,10 +935,13 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     return { status: "completed", result: reported, tokensAfter };
   }
 
-  [agentSessionAnnounceCompaction](hooksHandled: boolean): AnnouncedCompaction {
+  [agentSessionAnnounceCompaction](
+    hooksHandled: boolean,
+    reason: "threshold" | "history_guard" = "threshold",
+  ): AnnouncedCompaction {
     const itemId = generateSessionEntryId();
     const event = {
-      reason: "threshold",
+      reason,
       itemId,
       ...(hooksHandled ? { hooksHandled } : {}),
     } as const;
@@ -961,13 +964,14 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     options: {
       timeoutMs: number;
       transport?: CompactionTransportBudget;
-      reason?: "history_guard";
+      reason?: "threshold" | "history_guard";
       historyGuardLimits?: { maxBytes: number; maxEvents: number };
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
       tokensBefore?: number;
       announced?: AnnouncedCompaction;
       onError?: (error: unknown) => void;
+      onExtensionCancel?: () => void;
     },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
@@ -1000,7 +1004,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     this.autoCompactionAbortController = abortController;
 
     try {
-      if (options.reason === "history_guard") {
+      if (options.historyGuardLimits) {
         await this.sessionManager.loadCompactionHistory(abortController.signal);
       }
       const outcome = await this.runCompactionWork({
@@ -1020,6 +1024,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         settings,
         signal: abortController.signal,
         summaryTimeoutMs: options.timeoutMs,
+        onExtensionCancel: options.onExtensionCancel,
         ...(summary ? { warmSummary: summary } : {}),
         ...(options.precomputed
           ? { precomputed: options.precomputed, onCheckpointFits: start }

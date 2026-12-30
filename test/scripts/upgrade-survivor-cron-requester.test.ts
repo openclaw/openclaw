@@ -108,6 +108,7 @@ it.skipIf(process.platform === "win32").each([
   ["2026.11.5", "success", "0"],
   ["2026.12.7", "success", "0"],
   ["2026.12.8", "success", "0"],
+  ["2026.12.21", "success", "0"],
   ["2026.11.5", "failure", "0"],
   ["2026.11.5", "success", "1"],
 ])(
@@ -194,6 +195,7 @@ it.skipIf(process.platform === "win32").each([
   ["2026.11.5", true],
   ["2026.12.7", true],
   ["2026.12.8", true],
+  ["2026.12.21", true],
   ["2026.12.9", false],
 ])("validates the audited requester worker baseline %s", (version, accepted) => {
   const source = readFileSync("scripts/e2e/lib/upgrade-survivor/run.sh", "utf8");
@@ -444,6 +446,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
     writeJson(path.join(root, "cron-requester-fixture.json"), {
       jobId: "saved-job",
       profileId: "profile",
+      baseline: {},
       effects: 0,
     });
     writeJson(path.join(root, "cron-requester-service.json"), {
@@ -524,7 +527,7 @@ function click() {
       return;
     }
     enabled = next; revision = next ? "enabled" : "paused";
-    const job = { createdActor: { type: "human", source: "profile", id: "profile" }, ownerProfileId: "profile", ...(next ? { operatorSource: { source: { kind: "gateway", snapshot: { profileId: "profile", scopes } } } } : {}) };
+    const job = { createdActor: { type: "human", source: "profile", id: "profile" }, ownerProfileId: "profile" };
     db.prepare("UPDATE cron_jobs SET job_json = ?, enabled = ? WHERE job_id = ?").run(JSON.stringify(job), next ? 1 : 0, "saved-job");
     events.push({ event: "committed", enabled: next }); saveEvents();
     emit(uiSocket, "framereceived", { type: "res", id, ok: true, payload: get() });

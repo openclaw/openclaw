@@ -92,13 +92,15 @@ const unquote = (part: JsonValue) =>
 const historyText = (parts: JsonValue[]) => parts.map(unquote).join("");
 const isImage = (part: JsonValue) => isJsonObject(part) && part.type === "input_image";
 
-function selectedHarness(threadId?: string) {
+function selectedHarness(threadId?: string, listTurns?: () => unknown) {
   let starts = 0;
   return createStartedThreadHarness(
     async (method) =>
       method === "thread/start"
         ? threadStartResult(threadId ?? `thread-selected-${++starts}`)
-        : undefined,
+        : method === "thread/turns/list"
+          ? listTurns?.()
+          : undefined,
     { persistedThreads: [] },
   );
 }
@@ -552,6 +554,39 @@ it("delivers turns another model answered to a reused host-seeded thread", async
   expect(delivered).toContain("OFF_THREAD_QUESTION");
   expect(delivered.split("OFF_THREAD_ANSWER")).toHaveLength(2);
 });
+
+it.each([
+  { outcome: "listed", sent: { ACCEPTED: 0, NEVER_ACCEPTED: 1 } },
+  { outcome: "unavailable", sent: { ACCEPTED: 1, NEVER_ACCEPTED: 1 } },
+])(
+  "seeds a reused thread only with messages Codex does not have ($outcome)",
+  async ({ outcome, sent }) => {
+    const { params, transcript } = hostSeedParams();
+    const harness = selectedHarness(undefined, () => {
+      if (outcome === "unavailable") {
+        throw new Error("history unavailable");
+      }
+      const item = { type: "userMessage", id: "item", clientId: '"accepted-key"' };
+      return { data: [{ id: "turn-before", items: [item] }] };
+    });
+    await runTurn(params, harness, "codex-first");
+    const later = Date.now() + 60_000;
+    for (const [index, [text, idempotencyKey]] of [
+      ["<ACCEPTED>", "accepted-key"],
+      ["<NEVER_ACCEPTED>", "never-accepted-key"],
+    ].entries()) {
+      const message = { ...userMessage(text!, later + index), idempotencyKey };
+      await transcript.appendMessageAsync(message);
+    }
+    const resumed = await runTurn(params, harness, "codex-after-stop");
+    expect(resumed.some(({ method }) => method === "thread/start")).toBe(false);
+    const delivered = JSON.stringify(selectedItems(resumed));
+    expect({
+      ACCEPTED: delivered.split("<ACCEPTED>").length - 1,
+      NEVER_ACCEPTED: delivered.split("<NEVER_ACCEPTED>").length - 1,
+    }).toEqual(sent);
+  },
+);
 
 it("fails a resume whose missed turns fit in no form instead of dropping them", async () => {
   const { params, transcript, previous } = hostSeedParams();

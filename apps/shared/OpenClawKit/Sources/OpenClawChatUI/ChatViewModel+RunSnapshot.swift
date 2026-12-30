@@ -12,9 +12,12 @@ extension OpenClawChatViewModel {
         if current { self.applyCurrentRunSnapshot(payload, for: request) }
 
         guard let snapshot = payload.inFlightRun, self.pendingRuns.contains(snapshot.runId),
-              self.liveRunStateByRunID[snapshot.runId]?.terminal != true,
-              let prefix = snapshot.savedPrefix(in: payload.messages)
+              self.liveRunStateByRunID[snapshot.runId]?.terminal != true
         else { return }
+        for event in snapshot.events ?? [] where event.runId == snapshot.runId {
+            self.recordLiveWake(from: event)
+        }
+        guard let prefix = snapshot.savedPrefix(in: payload.messages) else { return }
 
         let runID = snapshot.runId
         let text: String

@@ -1,9 +1,7 @@
 import type { SessionTreeEntry } from "@openclaw/agent-core";
 import {
-  isPendingBackgroundResultMessage,
   projectPlacedBackgroundResultMessage,
-  readBackgroundResultPlacement,
-  retiresPendingBackgroundResults,
+  selectUnplacedBackgroundResults,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
@@ -59,19 +57,10 @@ export function collectSessionModelContextRequests(
 export function collectSessionPendingBackgroundResultRequests(
   entries: ContextEntry[],
 ): ModelContextRequest[] {
-  const pending = new Map<string, ModelContextRequest>();
-  for (const entry of entries) {
-    if (retiresPendingBackgroundResults(entry.type)) {
-      pending.clear();
-    }
-    if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {
-      pending.set(entry.id, { entry, omitCheckpoint: false });
-    }
-    for (const id of readBackgroundResultPlacement(entry)?.resultEntryIds ?? []) {
-      pending.delete(id);
-    }
-  }
-  return [...pending.values()];
+  return selectUnplacedBackgroundResults(entries).map((entry) => ({
+    entry,
+    omitCheckpoint: false,
+  }));
 }
 
 export type PreparedModelContext = {

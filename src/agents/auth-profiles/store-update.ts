@@ -95,14 +95,21 @@ type AuthProfileStoreUpdate = {
 export function createAuthProfileStoreUpdatePublisher(
   failureMessage?: string,
 ): AuthProfileStoreUpdate["publish"] {
-  return async (committed, owner, ...publication) => {
+  return async (committed, owner, assertCurrent, nativeCommits, committedIsCurrent) => {
     if (!committed) {
       return;
     }
     try {
-      await publishAuthProfileStoreUpdate(owner, committed, ...publication);
+      await publishAuthProfileStoreUpdate(
+        owner,
+        committed,
+        assertCurrent,
+        nativeCommits,
+        committedIsCurrent,
+        failureMessage !== undefined,
+      );
     } catch (error) {
-      if (!failureMessage) {
+      if (failureMessage === undefined) {
         throw error;
       }
       invalidateRuntimeAuthProfileStoreSnapshotsForOwner(owner);

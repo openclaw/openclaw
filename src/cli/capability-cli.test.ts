@@ -987,7 +987,24 @@ describe("capability cli", () => {
     await runCapability("tts", "status", "--json");
 
     expect(firstGatewayCall()?.method).toBe("tts.status");
-    expect(firstJsonOutput()?.transport).toBe("gateway");
+    expect(firstJsonOutput()).toEqual({ transport: "gateway", enabled: true, provider: "openai" });
+  });
+
+  it("preserves disabled TTS status", async () => {
+    mocks.callGateway.mockResolvedValueOnce({ enabled: false, provider: "openai" });
+    await runCap("infer", "tts", "status", "--json");
+    expect(firstJsonOutput()).toEqual({ transport: "gateway", enabled: false, provider: "openai" });
+  });
+
+  it.each([null, undefined, {}, [], { enabled: "false" }])("bad tts.status %#", async (reply) => {
+    const { callGateway } = await import("../gateway/call.js");
+    vi.mocked(callGateway).mockResolvedValueOnce(reply);
+    const run = runCap("infer", "tts", "status", "--json");
+    const message =
+      "Gateway tts.status reply did not include a boolean enabled field. Try again, or contact the Gateway admin if the problem persists.";
+    await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
+    await expect(run).rejects.toMatchObject({ message, machineOutput: message });
+    expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
   });
 
   it("rejects conflicting TTS persona selectors before dispatch", async () => {
