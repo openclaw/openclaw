@@ -757,6 +757,7 @@ suite.define(() => {
           parent.locator('[aria-label="Alex Lee"] img.channel-avatar').first();
         await expect(photo(group)).toBeVisible();
         await expect(peer.getByRole("img", { name: "Alex Lee" })).toHaveText("AL");
+        await expect(peer.locator("openclaw-channel-avatar")).toHaveCount(0);
         await group.hover();
         await group.getByRole("button", { name: "Reply to message" }).click();
         await expect(preview).toContainText(prompt);
