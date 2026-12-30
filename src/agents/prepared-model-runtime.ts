@@ -69,6 +69,7 @@ import {
   retainPublishedModelRuntimeOwner,
 } from "./prepared-model-runtime.published-owner.js";
 import {
+  collectConfiguredRefreshOwners,
   refreshCommittedProviderCatalogs,
   createPreparedModelRuntimeRecovery,
   isPreparedModelRuntimeOwnerInRefreshScope,
@@ -489,7 +490,28 @@ const modelRuntimeRecovery = createPreparedModelRuntimeRecovery({
   getReplacement: () => pendingModelRuntimeReplacement,
   getAdmissionReplacement: () => modelRuntimeDrain.pending ?? pendingModelRuntimeReplacement,
   captureLifetime: captureModelRuntimeLifetime,
-  publish: refreshPreparedModelRuntimeSnapshots,
+  publish: async (config, options) => {
+    const replacement = pendingModelRuntimeReplacement;
+    const { agentIds } = options;
+    if (!agentIds?.size || !replacement?.degraded || !replacement.deferredAgentIds?.size) {
+      return refreshPreparedModelRuntimeSnapshots(config, options);
+    }
+    if (options.isPublicationCurrent?.() === false) {
+      return;
+    }
+    const recovering = collectConfiguredRefreshOwners(owners.values(), agentIds);
+    updateOwnersForScopedRefresh(
+      recovering,
+      agentIds,
+      new Error("prepared model catalog recovery"),
+      {
+        resetPluginGeneration: true,
+      },
+    );
+    const affected = [...recovering.values()];
+    enqueueOwnerRefresh(affected, agentIds);
+    await Promise.all(affected.map((owner) => owner.pending));
+  },
 });
 export const recoverPreparedModelRuntimeCatalogWorker = modelRuntimeRecovery.recoverCatalog;
 export const ensureGatewayPreparedModelRuntimeReady = modelRuntimeRecovery.ensureReady;
@@ -504,9 +526,13 @@ const remoteCatalogPublication = configuredRefresh.createRemoteCatalogPublicatio
 });
 export const { applyRemoteModelCatalogUpdate } = remoteCatalogPublication;
 
+export function recheckPreparedModelRuntimeBuild(): void {
+  pendingModelRuntimeReplacement?.checkBuildExtension?.();
+}
+
 export function advancePreparedModelRuntimeConfig(config: OpenClawConfig): void {
   remoteCatalogPublication.advancePreparedModelRuntimeConfig(config);
-  pendingModelRuntimeReplacement?.checkBuildExtension?.();
+  recheckPreparedModelRuntimeBuild();
 }
 
 export function refreshPreparedModelRuntimeSnapshots(
@@ -803,12 +829,13 @@ function commitAuthPublication(
     }
   } else if (publishStartup) {
     publishStartup();
+  } else if (!publishedOwners) {
+    pendingModelRuntimeReplacement?.restoreReadyProfiles?.();
   } else if (
-    publishedOwners &&
-    (pendingModelRuntimeReplacement?.degraded ||
-      (getPreparedModelRuntimeStartupStatus()?.pendingAgents.length &&
-        [...publishedOwners].some((owner) => owner.provenance === "configured")) ||
-      configuredOwnersAreRequestVisible(owners))
+    pendingModelRuntimeReplacement?.degraded ||
+    (getPreparedModelRuntimeStartupStatus()?.pendingAgents.length &&
+      [...publishedOwners].some((owner) => owner.provenance === "configured")) ||
+    configuredOwnersAreRequestVisible(owners)
   ) {
     notifyPreparedModelRuntimePublication({ phase: "published" });
   }
@@ -879,11 +906,19 @@ async function drainPendingAuthMutations(
 function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): void {
   const { invalidatedOwners, invalidatedConfiguredAgentIds } =
     invalidatePreparedModelRuntimeOwnersForAuthMutation(owners, event);
+  enqueueOwnerRefresh(invalidatedOwners, invalidatedConfiguredAgentIds, event.profileSetChanged);
+}
+
+function enqueueOwnerRefresh(
+  invalidatedOwners: readonly PreparedModelRuntimeOwner[],
+  invalidatedConfiguredAgentIds: ReadonlySet<string>,
+  profileSetChanged = false,
+): void {
   if (invalidatedOwners.length === 0) {
     return;
   }
   replyDispatchPublication.remove(invalidatedConfiguredAgentIds);
-  const transaction = authPublication.enqueue(invalidatedOwners, event.profileSetChanged);
+  const transaction = authPublication.enqueue(invalidatedOwners, profileSetChanged);
   const deferred = pendingModelRuntimeReplacement?.degraded
     ? pendingModelRuntimeReplacement.deferredAgentIds
     : undefined;

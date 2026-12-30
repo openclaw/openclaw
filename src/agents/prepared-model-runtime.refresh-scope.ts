@@ -51,10 +51,10 @@ export function refreshCommittedProviderCatalogs(
     if (owner.provenance !== "configured" || owner.pending || owner.needsRefresh) {
       continue;
     }
+    owner.catalogRecovery = undefined;
     if (shouldDeferPreparedModelCatalogInventory(owner)) {
       continue;
     }
-    owner.catalogRecovery = undefined;
     void owner.snapshot?.loadFullModelCatalog?.({ changedOnly: true }).catch((error: unknown) => {
       if (
         !(error instanceof PreparedModelRuntimePublicationSupersededError) &&

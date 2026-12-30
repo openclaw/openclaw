@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { resetContextWindowCache } from "../agents/context.js";
-import { advancePreparedModelRuntimeConfig } from "../agents/prepared-model-runtime.js";
+import {
+  advancePreparedModelRuntimeConfig,
+  recheckPreparedModelRuntimeBuild,
+} from "../agents/prepared-model-runtime.js";
 import {
   getRuntimeConfig,
   getRuntimeConfigSnapshotMetadata,
@@ -163,6 +166,7 @@ export function createManagedReloadSecretHandlers(options: {
         ) {
           continue;
         }
+        recheckPreparedModelRuntimeBuild();
         const committedSecretsRevision = getActiveSecretsRuntimeSnapshotRevisionState();
         const rollbackPublishedSource = async () => {
           if (
@@ -174,6 +178,7 @@ export function createManagedReloadSecretHandlers(options: {
           ) {
             throw new GatewayConfigReloadSupersededError();
           }
+          recheckPreparedModelRuntimeBuild();
         };
         if (!transactionOwnership.isCurrent()) {
           await rollbackPublishedSource();
@@ -239,6 +244,7 @@ export function createManagedReloadSecretHandlers(options: {
       if (!activated) {
         continue;
       }
+      recheckPreparedModelRuntimeBuild();
       const committedSecretsRevision = getActiveSecretsRuntimeSnapshotRevisionState();
       const rollbackPublishedSource = async () => {
         if (
@@ -251,6 +257,7 @@ export function createManagedReloadSecretHandlers(options: {
         ) {
           throw new GatewayConfigReloadSupersededError();
         }
+        recheckPreparedModelRuntimeBuild();
       };
       if (!transactionOwnership.isCurrent()) {
         await rollbackPublishedSource();
