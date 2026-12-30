@@ -144,7 +144,7 @@ async function startSuite() {
   const effects = path.join(state.workspaceDir, "effects.txt");
   const chatEvents: unknown[] = [];
   const lifecycleErrors: unknown[] = [];
-  const requests: Array<{ model: string; body: string; pausedPrograms: number; at: number }> = [];
+  const requests: Array<{ model: string; body: string; pausedPrograms: number }> = [];
   let scenario: Scenario = { route: "chat", backup: "answers" };
   const { listener, claim, releaseListener } = await reserveTestPortListener({
     offsets: [0],
@@ -171,12 +171,7 @@ async function startSuite() {
               response.end(anthropicTextTurn(model, "Saved note", "msg_title", 3, 2));
               return;
             }
-            requests.push({
-              model,
-              body,
-              pausedPrograms: activeRuns.size,
-              at: performance.now(),
-            });
+            requests.push({ model, body, pausedPrograms: activeRuns.size });
             if (scenario.pausedProgramThenDrop && requests.length === 2) {
               response.write(
                 anthropicStream([
@@ -228,12 +223,7 @@ async function startSuite() {
             });
             return;
           }
-          requests.push({
-            model,
-            body,
-            pausedPrograms: activeRuns.size,
-            at: performance.now(),
-          });
+          requests.push({ model, body, pausedPrograms: activeRuns.size });
           if (model === UNREACHABLE_PRIMARY) {
             response.writeHead(401, { "content-type": "application/json" });
             response.end(JSON.stringify({ error: { message: "Synthetic sign-in failure" } }));
@@ -569,7 +559,6 @@ async function startSuite() {
         : runScheduled());
       const outcome = {
         sessionKey,
-        requestedAt: requests.map((request) => request.at),
         status,
         lifecycleErrors: [...lifecycleErrors],
         replies: chatEvents.filter((event) =>
@@ -900,49 +889,6 @@ it.each(["answers", "none"] as const)(
 );
 
 it(
-  "waits as long as a masked rate limit asks before continuing",
-  { timeout: TURN_TIMEOUT_MS + 30_000 },
-  async () => {
-    const outcome = await runSilentTurn({
-      route: "chat",
-      backup: "none",
-      droppedConnections: {
-        message: "[2001:db8::10] Rate limit reached. Try again in 4 seconds",
-        count: 1,
-      },
-    });
-    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY, REFUSING_PRIMARY]);
-    const [, limitedAt = 0, retriedAt = 0] = outcome.requestedAt;
-    expect(retriedAt - limitedAt).toBeGreaterThanOrEqual(4_000);
-    expect(outcome.effects).toEqual(["ran"]);
-    expect(outcome.shown).toContain(ANSWER);
-  },
-);
-
-it.each(["answers", "none"] as const)(
-  "does not wait out a masked rate limit that is too long (backup: %s)",
-  { timeout: TURN_TIMEOUT_MS + 30_000 },
-  async (backup) => {
-    const outcome = await runSilentTurn({
-      route: "chat",
-      backup,
-      droppedConnections: {
-        message: "[2001:db8::10] Rate limit reached. Try again in 320 seconds",
-        count: 100,
-      },
-    });
-    expect(outcome.models).toEqual([
-      REFUSING_PRIMARY,
-      REFUSING_PRIMARY,
-      ...(backup === "answers" ? [BACKUP] : []),
-    ]);
-    expect(outcome.effects).toEqual(["ran"]);
-    expect(outcome.shown.includes(ANSWER)).toBe(backup === "answers");
-    expect(JSON.stringify(outcome.replies)).not.toContain("Malformed diagnostic JSON");
-  },
-);
-
-it(
   "keeps a credential in a dropped connection out of the Gateway log and an export",
   { timeout: TURN_TIMEOUT_MS + 30_000 },
   async () => {
@@ -985,16 +931,18 @@ it(
   },
 );
 
-it(
-  "does not retry a malformed provider error with no known cause",
-  { timeout: TURN_TIMEOUT_MS + 30_000 },
-  async () => {
-    const outcome = await runSilentTurn({
-      route: "chat",
-      backup: "answers",
-      droppedConnections: { message: '{"unexpected": [1, 2', count: 100 },
-    });
-    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY]);
-    expect(outcome.effects).toEqual(["ran"]);
+it.each([
+  { name: "a malformed error with no known cause", message: '{"unexpected": [1, 2' },
+  {
+    name: "a masked rate limit",
+    message: "[2001:db8::10] Rate limit reached. Try again in 4 seconds",
   },
-);
+])("does not retry $name", { timeout: TURN_TIMEOUT_MS + 30_000 }, async ({ message }) => {
+  const outcome = await runSilentTurn({
+    route: "chat",
+    backup: "answers",
+    droppedConnections: { message, count: 100 },
+  });
+  expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY]);
+  expect(outcome.effects).toEqual(["ran"]);
+});

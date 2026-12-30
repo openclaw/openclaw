@@ -194,7 +194,7 @@ it("redacts registered opaque secrets from ordinary provider error messages", ()
   expect(projected.errorMessage).not.toContain(secret);
 });
 
-it("decides why a redacted provider message failed without keeping its text", () => {
+it("recognizes only a dropped connection in a redacted provider message, without its text", () => {
   const secret = "synthetic-expired-7f3a91";
   const reset = `read tcp [2001:db8::10]:52044->[2001:db8::20]:443: read: connection reset by peer; authorization: Bearer ${secret}`;
   const decide = (error: unknown, signal?: AbortSignal) => {
@@ -202,45 +202,30 @@ it("decides why a redacted provider message failed without keeping its text", ()
     expect(inspect(projected, { depth: null, showHidden: true })).not.toContain(secret);
     return readProviderMessageVerdict(projected);
   };
-  expect(decide(new Error(reset))).toEqual({
+  const dropped = {
     classification: { kind: "reason", reason: "timeout" },
-    transient: true,
     transportCopy: expect.stringContaining("Lost the connection to the AI service."),
-  });
-  for (const intact of [
+  };
+  expect(decide(new Error(reset))).toEqual(dropped);
+  expect(decide({ error: { type: "api_error", message: reset } })).toEqual(dropped);
+  for (const unchanged of [
     { status: 401, message: `Incorrect API key provided. api_key: ${secret}` },
-    new Error('{"name":"token","value":"overloaded"}'),
-    {
-      status: 400,
-      message: "400 status code (no body)",
-      errorBody: { error: { message: `${"diagnostic ".repeat(60)}overloaded` } },
-    },
+    { status: 429, message: reset },
+    { error: { type: "rate_limit_error", message: reset } },
+    { code: "rate_limit_exceeded", message: reset },
+    new Error('{"name":"token","value":"connection reset"}'),
+    new Error('[2001:db8::10] {"name":"token","value":"connection reset"} failed'),
+    new Error('{"unexpected": [1, 2'),
+    new Error("[2001:db8::10] Rate limit reached. Try again in 30 seconds"),
+    new Error(
+      "[2001:db8::10] Rate limit reached in organization org-example on tokens per min (TPM)",
+    ),
+    new Error("[2001:db8::10] Requests per day exceeded: connection reset by peer"),
+    new Error(`${reset}. Try again in 320 seconds`),
+    new Error(`${reset} ${"diagnostic ".repeat(400)}Try again in 320 seconds`),
   ]) {
-    expect(decide(intact)).toBeUndefined();
+    expect(decide(unchanged)).toBeUndefined();
   }
-  expect(decide(new Error('[2001:db8::10] {"name":"token","value":"overloaded"} failed'))).toEqual({
-    classification: null,
-    transient: false,
-  });
-  expect(
-    decide(new Error("[2001:db8::10] Rate limit reached. Try again in 30 seconds")),
-  ).toMatchObject({ classification: { reason: "rate_limit" }, retryAfterMs: 30_000 });
-  expect(decide(new Error("[2001:db8::10] Tokens per minute exceeded"))).toHaveProperty(
-    "classification",
-    { kind: "reason", reason: "rate_limit" },
-  );
-  expect(decide(new Error("[2001:db8::10] Rate limit: requests per day exceeded"))).toHaveProperty(
-    "classification",
-    {
-      kind: "reason",
-      reason: "rate_limit",
-      sameModelRetry: false,
-    },
-  );
-  expect(decide(new Error('{"unexpected": [1, 2'))).toEqual({
-    classification: null,
-    transient: false,
-  });
   expect(decide(new Error(reset), AbortSignal.abort())).toBeUndefined();
 });
 

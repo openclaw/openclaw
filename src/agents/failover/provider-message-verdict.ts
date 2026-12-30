@@ -1,35 +1,34 @@
 import { readProviderMessageVerdict as readVerdict } from "../../../packages/ai/src/utils/provider-failure.js";
 import { formatTransportErrorCopy } from "../../shared/assistant-error-format.js";
-import { classifyProviderMessage } from "./classify-core.js";
-import {
-  hasLongWindowRateLimitEvidence,
-  resolveRetryAfterMs,
-  shouldRetryFailoverSignal,
-} from "./retry-evidence.js";
+import { classifyFailoverSignalCore } from "./classify-core.js";
+import { classifyRateLimitWindow, shouldRetryFailoverSignal } from "./retry-evidence.js";
 import type { FailoverSignal, ProviderMessageVerdict } from "./signal.js";
 
-export function decideProviderMessage(
-  signal: FailoverSignal & { message: string },
-): ProviderMessageVerdict {
-  const classification = classifyProviderMessage(signal);
+export function decideDroppedConnection(
+  signal: Pick<FailoverSignal, "status" | "code" | "errorType"> & { message: string },
+): ProviderMessageVerdict | undefined {
+  const { status, code, errorType } = signal;
+  if (status !== undefined || classifyFailoverSignalCore({ code, errorType })) {
+    return undefined;
+  }
+  const message = [code, errorType, signal.message].filter(Boolean).join(" ");
   const transportCopy = formatTransportErrorCopy(signal.message);
-  const retryAfterMs = resolveRetryAfterMs(signal.message);
-  return Object.freeze({
-    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
-    ...(transportCopy ? { transportCopy } : {}),
-    classification:
-      classification?.kind === "reason" &&
-      classification.reason === "rate_limit" &&
-      hasLongWindowRateLimitEvidence(signal.message)
-        ? { ...classification, sameModelRetry: false as const }
-        : classification,
-    transient: shouldRetryFailoverSignal({ classification, signal }),
-  });
+  const classification = classifyFailoverSignalCore({ message });
+  if (
+    !transportCopy ||
+    classification?.kind !== "reason" ||
+    classification.reason !== "timeout" ||
+    classifyRateLimitWindow(message).kind !== "unknown" ||
+    !shouldRetryFailoverSignal({ classification, signal: { message } })
+  ) {
+    return undefined;
+  }
+  return Object.freeze({ classification, transportCopy });
 }
 
 export function readProviderMessageVerdict(message: {
   errorMessage?: string;
 }): ProviderMessageVerdict | undefined {
-  // SAFETY: The transport host registers decideProviderMessage as the only verdict producer.
+  // SAFETY: The transport host registers decideDroppedConnection as the only verdict producer.
   return readVerdict(message) as ProviderMessageVerdict | undefined;
 }

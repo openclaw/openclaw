@@ -79,7 +79,11 @@ function classifyRedactedMessage(error: unknown, projection: ProviderErrorProjec
       readProviderErrorField(record, "message") ??
       readProviderErrorField(nested, "message")
     )?.trim();
-    if (!original || !isRedactedDiagnosticJson(redactDiagnosticText(original))) {
+    if (
+      !original ||
+      original.length > 4096 ||
+      !isRedactedDiagnosticJson(redactDiagnosticText(original))
+    ) {
       return undefined;
     }
     const status = [
@@ -101,7 +105,7 @@ function classifyRedactedMessage(error: unknown, projection: ProviderErrorProjec
       return undefined;
     }
     return providerMessageClassifier({
-      message: truncateUtf16Safe(message, 4096),
+      message,
       status,
       code: projection.errorCode,
       errorType: projection.errorType,

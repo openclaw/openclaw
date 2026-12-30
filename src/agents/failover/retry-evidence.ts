@@ -80,7 +80,7 @@ function hasTransientRetryEvidence(
       undefined,
     );
   return (
-    signal.messageVerdict?.transient === true ||
+    signal.messageVerdict !== undefined ||
     (status !== undefined && RETRYABLE_HTTP_STATUS_CODES.has(status)) ||
     (wrappedStatus !== undefined && isRetryableProviderHttpStatus(wrappedStatus)) ||
     INCOMPLETE_ASSISTANT_STREAM_RE.test(signal.message ?? "") ||

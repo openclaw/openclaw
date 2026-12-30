@@ -53,10 +53,8 @@ export type FailoverSignal = {
   messageVerdict?: ProviderMessageVerdict;
 };
 export type ProviderMessageVerdict = {
-  classification: FailoverClassification | null;
-  transient: boolean;
-  transportCopy?: string;
-  retryAfterMs?: number;
+  classification: FailoverClassification;
+  transportCopy: string;
 };
 export type FailoverClassification =
   | {

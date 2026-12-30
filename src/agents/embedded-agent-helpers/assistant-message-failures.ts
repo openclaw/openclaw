@@ -21,9 +21,7 @@ export function buildAssistantFailoverSignal(
   opts?: { provider?: string; nowMs?: number },
 ): FailoverSignal {
   const messageVerdict = readProviderMessageVerdict(msg);
-  const textRetryAfterMs =
-    messageVerdict?.retryAfterMs ??
-    resolveRetryAfterMs(msg.errorMessage, opts?.nowMs, msg.errorBody);
+  const textRetryAfterMs = resolveRetryAfterMs(msg.errorMessage, opts?.nowMs, msg.errorBody);
   const retryAfterMs =
     msg.retryAfterMs === null
       ? Infinity
