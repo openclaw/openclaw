@@ -198,7 +198,7 @@
     {"surface":"flag","key":"--provider-no-output-timeout-ms","unit":"ms","fallback":"set by caller or enclosing policy","locations":["src/cli/config-cli.ts:360"]},
     {"surface":"flag","key":"--provider-timeout-ms","unit":"ms","fallback":"set by caller or enclosing policy","locations":["src/cli/config-cli.ts:360"]},
     {"surface":"flag","key":"--script-timeout-seconds","unit":"s","fallback":"set by caller or enclosing policy","locations":["src/cli/cron-cli/register.cron-options.ts:11"]},
-    {"surface":"flag","key":"--timeout","unit":"ms","fallback":"conditional","locations":["src/cli/gateway-rpc.ts:17","src/cli/nodes-cli/rpc.ts:98"]},
+    {"surface":"flag","key":"--timeout","unit":"ms","fallback":"conditional","locations":["src/cli/gateway-rpc.ts:17","src/cli/nodes-cli/rpc.ts:99"]},
     {"surface":"flag","key":"--timeout","unit":"ms","fallback":"set by caller or enclosing policy","locations":["src/cli/program/register.status-health-sessions.ts:67"]},
     {"surface":"flag","key":"--timeout","unit":"ms","fallback":10000,"locations":["src/cli/devices-cli.ts:81","src/cli/users-cli.ts:14"]},
     {"surface":"flag","key":"--timeout","unit":"ms","fallback":30000,"locations":["src/cli/models-cli.ts:27"]},
