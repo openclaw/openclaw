@@ -111,7 +111,6 @@ function createTranscriptIndexScanner(
         }
         signal.throwIfAborted();
         assertCurrent();
-        // Let the writer finish this traversal without repeating the reader wait on every page.
         busyTraversal = current.from.completedTraversals;
         break;
       }
