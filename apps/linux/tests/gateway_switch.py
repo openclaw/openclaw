@@ -401,10 +401,16 @@ class GatewaySwitchFixture(GatewayFixture):
 
         # A desktop can also persist a removal outside the launcher itself.
         removed = f"[Removed Associations]\n{mime}={generated.name};\n".encode()
-        for entry in (
-            original,
-            original.replace(b" %u\n", b" --user-option %u\n", 1),
-            original.replace(f"MimeType={mime};".encode(), f"MimeType={mime};text/plain;".encode()),
+        system_data = os.environ["XDG_DATA_DIRS"]
+        alternate = Path(system_data) / "applications"
+        alternate.mkdir()
+        custom = original.replace(b" %u\n", b" --user-option %u\n", 1)
+        for entry, stale in (
+            (original, None),
+            (custom, None),
+            (original.replace(f"MimeType={mime};".encode(), f"MimeType={mime};text/plain;".encode()), None),
+            (custom, cache),
+            (custom.replace(b"Terminal=false\n", b""), alternate / "mimeinfo.cache"),
         ):
             generated.write_bytes(entry)
             cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\ntext/plain=editor.desktop;\n")
@@ -423,12 +429,22 @@ class GatewaySwitchFixture(GatewayFixture):
             cache.unlink()
             expect_no_handler()
             preferences.unlink()
+            # A stale ID can still win after the removal is cleared. The
+            # wrapper keeps its command and must also regain its cache slot.
+            if stale:
+                stale.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;\n")
+                if self.chrome.command("xdg-mime", "query", "default", mime) != "deleted.desktop":
+                    raise RuntimeError("Expected a stale handler before re-enabling the wrapper")
             app = restart_for_registration()
             expect_handler(generated.name)
             if generated.read_bytes() != entry:
                 raise RuntimeError("Re-enabling the association changed the launcher")
             if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("Clearing the removal did not restore ordinary discovery")
+            if stale and stale != cache:
+                if stale.read_text() != f"[MIME Cache]\n{mime}=deleted.desktop;\n":
+                    raise RuntimeError("Restoring a wrapper changed the system index")
+                stale.unlink()
         generated.unlink()
         cache.unlink()
         preferences.write_bytes(removed)
@@ -485,7 +501,6 @@ class GatewaySwitchFixture(GatewayFixture):
         # A moved AppImage leaves its registration in the user cache. GIO
         # skips the missing executable and finds the installed launcher.
         installed = Path.home() / "installed"
-        system_data = os.environ["XDG_DATA_DIRS"]
         launcher = installed / "applications" / "OpenClaw.desktop"
         launcher.parent.mkdir(parents=True)
         (installed / binary.name).symlink_to(binary)
@@ -891,8 +906,6 @@ class GatewaySwitchFixture(GatewayFixture):
         # desktop ID. Check actual delivery since the ID can stay unchanged.
         (installed / binary.name).unlink()
         generated.write_text(old_entry)
-        alternate = Path(system_data) / "applications"
-        alternate.mkdir()
         receiver = installed / "link-receiver"
         receiver.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/link-received"\n')
         receiver.chmod(0o700)

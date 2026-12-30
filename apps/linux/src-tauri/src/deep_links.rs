@@ -851,6 +851,7 @@ pub(crate) fn register_linux(
     };
     let keep = matches!(action, Registration::Keep);
     let removed = matches!(action, Registration::Removed);
+    let recover_xdg = matches!(action, Registration::RecoverXdg);
     if !installed && (keep || removed) {
         // An orphan in the user index still blocks the next router. A
         // nested or system launcher can legitimately share this ID.
@@ -903,7 +904,6 @@ pub(crate) fn register_linux(
         if (withdraw || restore)
             && stock
             && entry.string("Desktop Entry", "Type")?.as_str() == "Application"
-            && matches!(entry.boolean("Desktop Entry", "Terminal"), Ok(false))
             && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
         {
             if withdraw {
@@ -929,9 +929,12 @@ pub(crate) fn register_linux(
                 }
             }
             entry.save_to_file(&file)?;
-            // Re-enable discovery behind existing routers. An empty user
-            // index can still hide a system router if we insert ourselves.
-            if restore
+            // A custom command can skip the normal refresh below. Restore
+            // discovery here, ahead of a stale ID but behind working routers.
+            // Creating a user entry can mask a working system router.
+            if restore && recover_xdg {
+                set_position(Some(0))?;
+            } else if restore
                 && !cached
                 && (!prior_order.is_empty() || matches!(action, Registration::Repair))
             {
@@ -1009,7 +1012,7 @@ pub(crate) fn register_linux(
         }
         return Ok(());
     }
-    let refresh = !cached || matches!(action, Registration::RecoverXdg);
+    let refresh = !cached || recover_xdg;
     if refresh {
         refresh_association(&applications, &mime, &generated)?;
     }
