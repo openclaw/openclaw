@@ -619,6 +619,21 @@ export function httpTimingStatusesConflict(
   return active !== undefined && declared !== undefined && active !== declared;
 }
 
+function httpDiagnosticTimingStatus(record: unknown): number | undefined {
+  const status = httpTimingStatus(record);
+  if (status !== undefined || ownDataValue(record, "statusCode") !== undefined) {
+    return status;
+  }
+  // AIP-193 represents these Google REST errors as a numeric HTTP code
+  // paired with its canonical RPC status.
+  const code = ownDataValue(record, "code");
+  const rpcStatus = ownDataValue(record, "status");
+  return (code === 429 && rpcStatus === "RESOURCE_EXHAUSTED") ||
+    (code === 503 && rpcStatus === "UNAVAILABLE")
+    ? code
+    : undefined;
+}
+
 function normalizeHttpRetryRecord(
   value: unknown,
   remaining: number,
@@ -629,7 +644,8 @@ function normalizeHttpRetryRecord(
   if (
     !record ||
     remaining <= 0 ||
-    (checkResponseStatus && httpTimingStatusesConflict(transportStatus, httpTimingStatus(record)))
+    (checkResponseStatus &&
+      httpTimingStatusesConflict(transportStatus, httpDiagnosticTimingStatus(record)))
   ) {
     return undefined;
   }
@@ -682,7 +698,9 @@ function normalizeHttpRetryRecord(
   }
   if (Array.isArray(record.attempts)) {
     const selected = lastProviderAttempt(record.attempts);
-    const attemptStatus = httpTimingStatus(selected);
+    const attemptStatus = checkResponseStatus
+      ? httpDiagnosticTimingStatus(selected)
+      : httpTimingStatus(selected);
     const selectedStatus = attemptStatus ?? transportStatus;
     // The recorded attempt can establish a new status for its own details.
     const attempt = normalizeHttpRetryRecord(

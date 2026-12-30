@@ -1244,6 +1244,45 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         wait: 75_000,
         typed: true,
       },
+      ...(["error", "body", "data"] as const).flatMap((carrier) =>
+        [
+          { name: "stale Google 429", code: 429, status: "RESOURCE_EXHAUSTED", wait: 2_000 },
+          { name: "matching Google 503", code: 503, status: "UNAVAILABLE", wait: 75_000 },
+          {
+            name: "selected Google 429",
+            code: 429,
+            status: "RESOURCE_EXHAUSTED",
+            wait: 75_000,
+            proxy: true,
+          },
+          { name: "application 429", code: 429, status: "APPLICATION_QUOTA", wait: 75_000 },
+          { name: "unqualified code 429", code: 429, wait: 75_000 },
+          { name: "inconsistent Google pair", code: 429, status: "UNAVAILABLE", wait: 75_000 },
+          { name: "gRPC quota code", code: 8, status: "RESOURCE_EXHAUSTED", wait: 75_000 },
+        ].flatMap(({ name, code, status, wait, proxy }) =>
+          [false, true].map((serialized) => {
+            const error = { code, status, ...nestedRetryInfo() };
+            const diagnostic = proxy
+              ? {
+                  code: 503,
+                  status: "UNAVAILABLE",
+                  attempts: [{ code, status, details: { error } }],
+                }
+              : error;
+            return {
+              name: `${name} in response.${carrier} (serialized ${serialized})`,
+              response: {
+                status: 503,
+                [carrier]: serialized
+                  ? JSON.stringify({ body: { error: diagnostic } })
+                  : diagnostic,
+              },
+              wait,
+              typed: true,
+            };
+          }),
+        ),
+      ),
     ].flatMap((test) => [false, true].map((managed) => Object.assign({ managed }, test))),
   )("uses active Vertex response carrier timing ($name, managed $managed)", async (test) => {
     const { response: carrierResponse, managed, wait } = test;
