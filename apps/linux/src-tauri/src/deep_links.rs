@@ -233,10 +233,9 @@ fn can_repair_target(
             entry
                 .value("Desktop Entry", WITHDRAWN)
                 .is_ok_and(|id| id.as_str() == mime)
-        } else if original.is_some() {
-            value.strip_suffix(';') == Some(mime)
         } else {
-            value.as_str() == mime
+            // A desktop-specific adoption leaves Tauri's bare value intact.
+            value.as_str() == mime || (original.is_some() && value.strip_suffix(';') == Some(mime))
         }
     });
     if !matching_type || !matches!(entry.boolean("Desktop Entry", "Terminal"), Ok(false)) {
@@ -400,6 +399,7 @@ enum Registration {
     Removed,
     Selected {
         desktop_only: bool,
+        shared_fallback: bool,
         promote_quoted: bool,
     },
     Repair,
@@ -694,6 +694,9 @@ fn saved_registration(
                         && first.as_str() == gio
                         && gio != package
                         && gio == xdg
+                        // Older xdg-utils try only the first saved ID.
+                        // A new user entry can hide a system backup.
+                        && rest.iter().all(|id| id.as_str() == generated)
                         && (name == "mimeapps.list" || user_defaults)
                         && literal_default(&file, mime, gio);
                     selected = Some(if offer {
@@ -725,6 +728,10 @@ fn saved_registration(
             let leader = user_cache.first().map_or(xdg, String::as_str);
             selected = Some(Registration::Selected {
                 desktop_only: name != "mimeapps.list" && name != "defaults.list",
+                shared_fallback: fallback
+                    && !higher_default
+                    && name == "mimeapps.list"
+                    && gio == generated,
                 promote_quoted: !higher_default
                     && name == "mimeapps.list"
                     && first.as_str() == generated
@@ -813,10 +820,8 @@ pub(crate) fn register_linux(
     // Tauri sets the default unconditionally. Its is_registered() cannot
     // distinguish an unassigned scheme from another app's selection.
     let mime = format!("x-scheme-handler/{scheme}");
-    let default = xdg_default(&mime).unwrap_or_else(|error| {
-        eprintln!("Deep-link lookup unavailable: {error}");
-        String::new()
-    });
+    let default =
+        xdg_default(&mime).inspect_err(|error| eprintln!("Deep-link lookup unavailable: {error}"));
     // Older xdg-utils can miss a valid quoted Exec. GIO can skip a missing
     // AppImage that is still in the xdg-mime cache. Respect both lookups.
     let current = AppInfo::default_for_uri_scheme(scheme);
@@ -906,7 +911,10 @@ pub(crate) fn register_linux(
         &generated,
         &launcher,
         package,
-        (&default, current_id.as_deref().unwrap_or_default()),
+        (
+            default.as_deref().unwrap_or_default(),
+            current_id.as_deref().unwrap_or_default(),
+        ),
         installed,
         &prior_order,
     )?;
@@ -1074,6 +1082,9 @@ pub(crate) fn register_linux(
                 {
                     return false;
                 }
+                // A desktop-only repair can revive a dead shared entry.
+                // Keep live declarations intact, including Tauri's bare type.
+                defer |= desktop_only && glib::find_program_in_path(&previous).is_none();
                 can_repair_target(&entry, &previous, target, product, &mime, image_version)
             });
         let exec = exec.filter(|_| repair);
@@ -1081,8 +1092,21 @@ pub(crate) fn register_linux(
         // cleared a removal. Recheck on each launch: a system router
         // that kept us out of the user cache may have gone away.
         if association && (exec.is_none() || matches!(action, Registration::Selected { .. })) {
+            // A restored wrapper can be GIO's saved backup while generic
+            // XDG sees nothing. A failed query is not evidence of that.
+            let missing_backup = matches!(
+                action,
+                Registration::Selected {
+                    shared_fallback: true,
+                    ..
+                }
+            ) && prior_order.is_empty()
+                && default.as_deref() == Ok("");
             let append = !cached
-                && ((restore && shared_router) || matches!(action, Registration::Repair) || offer);
+                && ((restore && shared_router)
+                    || matches!(action, Registration::Repair)
+                    || offer
+                    || missing_backup);
             if (recover_xdg || append) && (restore || installed_handler(&generated)) {
                 set_position(Some(if recover_xdg { 0 } else { prior_order.len() }))?;
             }
@@ -1100,6 +1124,7 @@ pub(crate) fn register_linux(
             }
         }
         let write = registered.is_none()
+            || (!desktop_only && types == mime)
             || restore_order
             || command.as_deref() != Some(exec.as_str())
             || entry.value("Desktop Entry", IMAGE_VERSION).ok().as_deref() != image_version;
@@ -1111,11 +1136,6 @@ pub(crate) fn register_linux(
         if !owns_entry(&generated, Some(&file), None)? {
             return Ok(());
         }
-        // GIO follows an existing cache slot as soon as its missing
-        // target appears, even without a MimeType declaration.
-        if defer && cached {
-            set_position(None)?;
-        }
         std::fs::create_dir_all(&applications)?;
         entry.set_string("Desktop Entry", "Type", "Application");
         entry.set_string("Desktop Entry", "Name", product);
@@ -1125,9 +1145,14 @@ pub(crate) fn register_linux(
     };
     if write_launcher {
         if defer {
+            // GIO will follow a stale slot as soon as the target
+            // reappears, even without a MimeType declaration.
+            if cached {
+                set_position(None)?;
+            }
             entry.set_value("Desktop Entry", "MimeType", "");
             entry.set_string("Desktop Entry", WITHDRAWN, &mime);
-        } else {
+        } else if !desktop_only {
             // The generic cacheless scan needs a literal trailing delimiter.
             entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
         }
@@ -1499,6 +1524,11 @@ mod tests {
         entry.set_string("Desktop Entry", "Exec", &original);
         assert!(exec_is_last(&entry));
         assert!(repair(&target, current));
+        entry.set_string("Desktop Entry", "MimeType", mime);
+        assert!(repair(&target, current));
+        entry.set_string("Desktop Entry", "MimeType", &format!("{mime};text/plain;"));
+        assert!(!repair(&target, current));
+        entry.set_string("Desktop Entry", "MimeType", &format!("{mime};"));
         entry.set_string("Desktop Entry", "Exec", &quoted(&wrapper));
         assert!(!repair(&wrapper, current));
         std::fs::create_dir(&dir).unwrap();

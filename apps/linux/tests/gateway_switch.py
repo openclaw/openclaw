@@ -333,14 +333,16 @@ class GatewaySwitchFixture(GatewayFixture):
         applications = Path(os.environ["XDG_DATA_HOME"]) / "applications"
         generated = applications / f"{binary.name}-handler.desktop"
 
-        def expect_current_handler(executable=binary):
+        def expect_current_handler(executable=binary, *, declaration=f"{mime};"):
             expect_handler(generated.name)
             commands = {f'Exec="{executable}" %u', f"Exec={executable} %u"}
             fields = generated.read_text().splitlines()
             if commands.isdisjoint(fields):
                 raise RuntimeError("The link handler does not forward the URL to the current executable")
-            if f"MimeType={mime};" not in fields:
-                raise RuntimeError("A cacheless XDG lookup cannot find the registered scheme")
+            if f"MimeType={declaration}" not in fields:
+                raise RuntimeError("The handler advertised the wrong scheme to cacheless XDG")
+            if (f"X-OpenClaw-Removed={mime}" in fields) != (not declaration):
+                raise RuntimeError("The launcher lost track of a deferred association")
 
         expect_current_handler()
         preferences = Path(os.environ["XDG_CONFIG_HOME"]) / "mimeapps.list"
@@ -655,10 +657,10 @@ class GatewaySwitchFixture(GatewayFixture):
         cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
         generated.write_text(old_entry)
         app = restart_for_registration()
-        expect_current_handler()
+        expect_current_handler(declaration="")
         command = installed / "returning-router"
         command.symlink_to("/usr/bin/echo")
-        expect_current_handler()
+        expect_current_handler(declaration="")
         del os.environ["XDG_CURRENT_DESKTOP"]
         expect_handler(router.name)
         if preferences.exists() or desktop.read_bytes() != single_default or attempted.exists():
@@ -755,7 +757,7 @@ class GatewaySwitchFixture(GatewayFixture):
             if session == "XFCE" and self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
                 raise RuntimeError("XDG did not fall through to the generic default")
             app = restart_for_registration()
-            expect_current_handler()
+            expect_current_handler(declaration="")
             if session == "XFCE" and self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("XDG did not recover the desktop-specific first choice")
             if preferences.read_bytes() != generic or backend.read_bytes() != single_default or attempted.exists():
@@ -846,6 +848,18 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("The re-enabled wrapper did not receive its arguments and URL")
         record("restart rediscovers a custom handler after a system router disappears")
 
+        generated.write_bytes(withdrawn)
+        cache.unlink()
+        fallback = f"[Default Applications]\n{mime}=missing.desktop;{generated.name};\n".encode()
+        preferences.write_bytes(fallback)
+        app = restart_for_registration()
+        if preferences.read_bytes() != fallback or generated.read_text() != custom:
+            raise RuntimeError("Restoring a named backup changed the saved order or its command")
+        for opener in (("xdg-open",), ("gio", "open")):
+            if self.chrome.command(*opener, "openclaw://dashboard") != "--profile mine openclaw://dashboard":
+                raise RuntimeError("The re-enabled backup did not receive its arguments and URL")
+        preferences.unlink()
+
         router = applications / "z-router.desktop"
         alternate_router = applications / "a-router.desktop"
         router.write_text(
@@ -876,7 +890,7 @@ class GatewaySwitchFixture(GatewayFixture):
             generated.unlink()
             # GIO reads this preference. Generic xdg-mime needs the
             # system index, which a new user cache would outrank.
-            cache.unlink()
+            cache.unlink(missing_ok=True)
             system_router = router.rename(alternate / router.name)
             system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
             spaced = f"[Default Applications]\n{mime} ={system_router.name};\n".encode()
@@ -887,6 +901,13 @@ class GatewaySwitchFixture(GatewayFixture):
                     raise RuntimeError("A new user index displaced the saved system router")
             if preferences.read_bytes() != spaced or cache.exists():
                 raise RuntimeError("Startup changed the saved system route")
+            # A new user cache can outrank a named backup when old
+            # xdg-mime skips the rest of the list during an outage.
+            ordered = f"[Default Applications]\n{mime}={system_router.name};backup.desktop;\n".encode()
+            preferences.write_bytes(ordered)
+            app = restart_for_registration(inner)
+            if preferences.read_bytes() != ordered or generated.exists() or cache.exists():
+                raise RuntimeError("A fresh image changed discovery ahead of a saved backup")
             preferences.unlink()
             # XFCE sees a saved router. Other desktops reach the same
             # system router only by skipping a missing user command.
@@ -1031,7 +1052,7 @@ class GatewaySwitchFixture(GatewayFixture):
         cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{router.name};{generated.name};\n")
         expect_handler(router.name)
         app = restart_for_registration()
-        expect_current_handler()
+        expect_current_handler(declaration="")
         del os.environ["XDG_CURRENT_DESKTOP"]
         expect_handler(router.name)
         if preferences.exists() or desktop.read_bytes() != single_default:
@@ -1041,9 +1062,9 @@ class GatewaySwitchFixture(GatewayFixture):
         os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
         shared = f"[MIME Cache]\n{mime}={router.name};{alternate_router.name};\n".encode()
         cache.write_bytes(shared)
-        expect_current_handler()
+        expect_current_handler(declaration="")
         app = restart_for_registration()
-        expect_current_handler()
+        expect_current_handler(declaration="")
         del os.environ["XDG_CURRENT_DESKTOP"]
         expect_handler(router.name)
         if cache.read_bytes() != shared:
@@ -1064,7 +1085,7 @@ class GatewaySwitchFixture(GatewayFixture):
             expect_handler(system_router.name)
             os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
             app = restart_for_registration()
-            expect_current_handler()
+            expect_current_handler(declaration="")
             del os.environ["XDG_CURRENT_DESKTOP"]
             expect_handler(system_router.name)
             if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
@@ -1110,7 +1131,7 @@ class GatewaySwitchFixture(GatewayFixture):
                 cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
                 expect_handler(launcher.name)
             app = restart_for_registration()
-            expect_current_handler()
+            expect_current_handler(declaration="")
             if disconnected:
                 returning.symlink_to("/usr/bin/echo")
             elif lower.read_bytes() != generic:
@@ -1446,7 +1467,7 @@ class GatewaySwitchFixture(GatewayFixture):
         wait("Studio Gateway", "heading")
         wait("Selected: Studio Gateway")
         main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "main after restoring fixture CLI")
-        expect_current_handler()
+        expect_current_handler(declaration=mime)
         if preferences.exists() or desktop.read_bytes() != single_default:
             raise RuntimeError("Repair replaced the desktop-specific selection")
         if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
