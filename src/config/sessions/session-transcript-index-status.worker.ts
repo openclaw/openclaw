@@ -112,6 +112,26 @@ export function maintainSessionTranscriptIndexStatus(
     state.after_session = null;
     state.sibling_write_revision = siblingWriteRevision ?? -1;
   }
+  const currentTraversal = () => ({
+    schemaVersion: schema.schemaVersion,
+    completedTraversals: state.completed_traversals,
+    ...(state.complete || state.after_session === null
+      ? {}
+      : {
+          position: {
+            after: state.after_session,
+            siblingWriteRevision: state.sibling_write_revision,
+          },
+        }),
+  });
+  if (backlog && !backlog.previous && !scan && !state.complete && state.after_session !== null) {
+    return {
+      sessionIds: [],
+      hasMore: true,
+      traversalComplete: false,
+      traversal: currentTraversal(),
+    };
+  }
   let statusChanged = resetPending || !state.complete;
   const candidates = new Set(
     resetPending
@@ -279,18 +299,7 @@ export function maintainSessionTranscriptIndexStatus(
   const progress = {
     hasMore: siblingWriteRevision === undefined || !state.complete || hasUnknown,
     traversalComplete,
-    traversal: {
-      schemaVersion: schema.schemaVersion,
-      completedTraversals: state.completed_traversals,
-      ...(state.complete || state.after_session === null
-        ? {}
-        : {
-            position: {
-              after: state.after_session,
-              siblingWriteRevision: state.sibling_write_revision,
-            },
-          }),
-    },
+    traversal: currentTraversal(),
   };
   if (
     backlog &&

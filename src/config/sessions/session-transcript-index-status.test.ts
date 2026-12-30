@@ -533,6 +533,35 @@ function scanAhead(
   return scan;
 }
 
+it("hands an unfinished readiness traversal to the backlog reader without another writer page", () => {
+  const { db, other } = pairedDatabases("index-scan-handoff-");
+  seedSessions(db, "s-");
+  const readiness = transaction(db, () => maintainSessionTranscriptIndexStatus(db, true));
+  db.exec("DELETE FROM session_transcript_active_events WHERE session_id = 's-150'");
+  const writer = trackSqliteStatementExecutions(db, ["checks"], (sql) =>
+    sql.includes('as "needs_reconcile"') ? "checks" : null,
+  );
+  try {
+    const start = transaction(db, () =>
+      maintainSessionTranscriptIndexStatus(db, false, { previous: undefined }),
+    );
+    expect(writer.rowCounts.checks).toBe(0);
+    expect(start.traversal).toEqual(readiness.traversal);
+    const scan = scanAhead(other, start);
+    expect(scan.sessionIds).toEqual(["s-150"]);
+    db.exec(
+      "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-042'",
+    );
+    const end = transaction(db, () =>
+      maintainSessionTranscriptIndexStatus(db, false, { previous: start.traversal }, scan),
+    );
+    expectStatus(withoutTraversal(end), ["s-042", "s-150"]);
+    expect(writer.rowCounts.checks).toBe(2);
+  } finally {
+    writer.restore();
+  }
+});
+
 it("finishes a long traversal in two writer turns when a reader scans ahead", () => {
   const { db, other } = pairedDatabases("index-scan-");
   seedSessions(db, "s-", 2000);
