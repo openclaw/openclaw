@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 
 enum ChatWorkPartKind {
     case visible
@@ -85,9 +86,24 @@ extension OpenClawChatMessage {
         { return [self] }
         let completedReply = self.isCompletedReply
         let recordedToolResults = self.content.filter(\.isToolResult)
-        return chunks.map { chunk in
+        #if os(iOS)
+        let progressCalls = Set(self.content.lazy.filter {
+            $0.isToolCall && ToolDisplayRegistry.isProgressUpdate(name: $0.name, args: $0.arguments)
+        }.compactMap(\.id))
+        #endif
+        return chunks.compactMap { chunk in
             var part = self
             part.content = chunk.parts.map { self.content[$0] }
+            #if os(iOS)
+            // Without its call, a dispatcher's result no longer says it answers a progress update.
+            if !progressCalls.isEmpty {
+                let calls = Set(part.content.lazy.filter(\.isToolCall).compactMap(\.id))
+                part.content.removeAll { block in
+                    block.isToolResult && block.id.map { progressCalls.contains($0) && !calls.contains($0) } == true
+                }
+                if part.content.isEmpty { return nil }
+            }
+            #endif
             part.presentationBlockIndex = chunk.parts.first
             part.presentationCompletedReply = completedReply
             part.presentationRecordedToolResults = recordedToolResults
@@ -110,7 +126,10 @@ extension OpenClawChatMessageContent {
     }
 
     fileprivate func isVisibleWorkBoundary(role: String) -> Bool {
-        if self.isInlineAttachment || self.preview?.inlineWidgetPath != nil ||
+        #if os(iOS)
+        if self.displayName != nil { return true }
+        #endif
+        if self.isInlineAttachment || self.preview?.isInlinePreview == true ||
             (role.lowercased() == "assistant" && self.pluginRecommendation != nil) { return true }
         guard !self.isWorkContent,
               ChatMessageVisibleText.isVisibleContentType(self.type, role: role) else { return false }

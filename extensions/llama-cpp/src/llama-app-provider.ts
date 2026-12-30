@@ -23,6 +23,7 @@ export function registerLlamaAppProvider(api: OpenClawPluginApi): void {
         LLAMA_APP_SERVER,
       ),
     wrapSimpleCompletionStreamFn: wrapStream,
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
     wrapStreamFn: wrapStream,
     ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),
     wizard: {

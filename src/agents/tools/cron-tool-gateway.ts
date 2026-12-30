@@ -39,6 +39,9 @@ export function createCronToolGatewayCaller({
       onEffectsStart?.();
     }
     const identity = getGatewayToolCallerIdentity();
+    if (request[0] === "cron.run" && identity?.readOnly) {
+      throw new Error("Running automations is not allowed from a read-only turn.");
+    }
     const grant = managementAuthority?.mint(request[0], operationSignal);
     const requesterGrant =
       !grant &&
@@ -46,7 +49,9 @@ export function createCronToolGatewayCaller({
       (request[0] === "cron.add" ||
         request[0] === "cron.update" ||
         request[0] === "cron.get" ||
-        request[0] === "cron.list")
+        request[0] === "cron.list" ||
+        request[0] === "cron.run" ||
+        request[0] === "cron.runs")
         ? (requesterAuthority ?? identity?.mintCronRequesterGrant)?.(operationSignal)
         : undefined;
     if ((grant || requesterGrant) && !identity) {

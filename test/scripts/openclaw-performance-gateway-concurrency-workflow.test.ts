@@ -45,7 +45,7 @@ posixIt.each([
   }
 });
 
-posixIt("resolves the immutable workload without requiring a Kova fixture schema", () => {
+posixIt("resolves the immutable workload without inspecting candidate fixture schemas", () => {
   const root = tempDirs.make("gateway-concurrency-resolution-");
   const output = join(root, "output");
   const sha = "a".repeat(40);

@@ -17,7 +17,13 @@ type SessionRecord = Parameters<
 >[0];
 type DispatchResult = Pick<
   Awaited<ReturnType<DispatchReplyWithBufferedBlockDispatcher>>,
-  "queuedFinal" | "counts" | "failedCounts" | "settledReceipt"
+  | "queuedFinal"
+  | "counts"
+  | "failedCounts"
+  | "settledReceipt"
+  | "deferredToActiveRun"
+  | "sendPolicyDenied"
+  | "sourceReplyDeliveryMode"
 >;
 
 const runtimeEnvMocks = vi.hoisted(() => ({
@@ -141,7 +147,8 @@ const discordTargetMocks = vi.hoisted(() => ({
   })),
 }));
 
-vi.mock("../send.shared.js", () => ({
+vi.mock("../send.shared.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../send.shared.js")>()),
   resolveDiscordTargetChannelId: (target: string, opts: unknown) =>
     discordTargetMocks.resolveDiscordTargetChannelId(target, opts),
 }));
@@ -202,7 +209,9 @@ const createDiscordRestClientSpy = vi.hoisted(() =>
     account: { accountId: "default", config: {} },
   })),
 );
+export const targetMocksForTest = discordTargetMocks;
 export const sendMocksForTest = sendMocks;
+export const logVerboseForTest = runtimeEnvMocks.logVerbose;
 export const typingMocksForTest = typingMocks;
 export const dispatchInboundMessageForTest = dispatchInboundMessage;
 export const readAgentRunTerminalOutcomeForTest = readAgentRunTerminalOutcome;

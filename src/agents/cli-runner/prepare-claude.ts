@@ -1,3 +1,7 @@
+export function isClaudeServerSideTool(backendId: string, toolName: string): boolean {
+  return backendId === "claude-cli" && toolName === "WebSearch";
+}
+
 export function detectNodeClaudePlacement(params: {
   backendId: string;
   execHost?: string;

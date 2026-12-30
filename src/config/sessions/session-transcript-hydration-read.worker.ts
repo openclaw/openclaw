@@ -62,6 +62,7 @@ export async function readSessionTranscriptHydrationRequest(
       entryId: request.entryId,
       version: request.version,
       includeEntry: request.includeEntry,
+      allowLaterAppends: request.allowLaterAppends,
       readOnly: true,
       resolvedScope: request.resolvedScope,
     });
@@ -106,6 +107,7 @@ async function readTranscriptHydration(
     let sequences: number[] = [];
     const options: SessionTranscriptActiveContextReadOptions = {
       ...request.limits,
+      ...(request.compaction ? {} : { held: request.held }),
       onRead: (projection, rows, messagePresence) => {
         sequences = rows.map((row) => row.rawSeq);
         if (!projection.hasUnindexedPrefix) {

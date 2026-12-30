@@ -1,6 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { normalizeOpenRouterModelFamilyId } from "openclaw/plugin-sdk/model-ref-parse";
 import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderResolveDynamicModelContext,
@@ -45,10 +44,11 @@ import { openrouterMediaUnderstandingProvider } from "./media-understanding-prov
 import {
   isOpenRouterMistralModelId,
   normalizeOpenRouterApiModelId,
+  resolveOpenRouterModelFamilyId,
   stripOpenRouterRoutingSuffixes,
 } from "./models.js";
 import { buildOpenRouterMusicGenerationProvider } from "./music-generation-provider.js";
-import { createOpenRouterOAuthAuthMethod } from "./oauth.js";
+import { createOpenRouterFreeAuthMethod, createOpenRouterOAuthAuthMethod } from "./oauth.js";
 import { applyOpenrouterConfig, OPENROUTER_DEFAULT_MODEL_REF } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import {
@@ -60,13 +60,14 @@ import {
   resolveOpenRouterApiBaseUrl,
   resolveOpenRouterSsrfPolicy,
 } from "./provider-catalog.js";
+import { isOpenRouterCatalogRoute } from "./provider-defaults.js";
 import {
   resolveOpenRouterConfiguredExtraParams,
   resolveOpenRouterExtraParamsForTransport,
 } from "./provider-routing.js";
 import { buildOpenRouterSpeechProvider } from "./speech-provider.js";
 import { wrapOpenRouterProviderStream } from "./stream.js";
-import { resolveOpenRouterThinkingProfile } from "./thinking-policy.js";
+import { resolveModelProfileClasses, resolveOpenRouterThinkingProfile } from "./thinking-policy.js";
 import {
   buildOpenRouterVideoGenerationProvider,
   listOpenRouterVideoModelCatalog,
@@ -158,8 +159,7 @@ const moonshotTools = {
 };
 
 function resolveOpenRouterToolFamily(modelId: string) {
-  const normalized =
-    normalizeOpenRouterModelFamilyId(normalizeOpenRouterApiModelId(modelId)) ?? modelId;
+  const normalized = resolveOpenRouterModelFamilyId(modelId) ?? modelId;
   if (normalized.startsWith("moonshot/") || normalized.startsWith("moonshotai/")) {
     return moonshotTools;
   }
@@ -169,7 +169,7 @@ function resolveOpenRouterToolFamily(modelId: string) {
 const PROVIDER_ID = "openrouter";
 const OPENROUTER_FUSION_MODEL_ID = "openrouter/fusion";
 const OPENROUTER_CACHE_TTL_MODEL_FAMILY =
-  /^(?:(?:anthropic|deepseek|moonshot(?:ai)?|x-ai|z-?ai)\/|google\/gemini-(?:2\.5|3))/;
+  /^(?:(?:anthropic|deepseek|moonshot(?:ai)?|x-ai|z-?ai)\/|google\/gemini-(?!(?:1|2\.0)[-.]|(?:pro|flash)(?:$|:|-vision|-1\.)))/;
 const MAX_PROMPT_MODEL_ID_DISPLAY_CHARS = 256;
 const OPENROUTER_USAGE_RESPONSE_MAX_BYTES = 1024 * 1024;
 
@@ -209,16 +209,6 @@ function resolveKeyBudget(
       : (periodUsage ?? 0) + (byokUsage ?? 0);
   const used = remaining === undefined ? usage : Math.max(0, limit - remaining);
   return used === undefined ? undefined : { used, limit, ...(period ? { period } : {}) };
-}
-
-function isOpenRouterCatalogRoute(route: {
-  api?: string | null;
-  baseUrl?: string | null;
-}): boolean {
-  return (
-    (route.api == null || route.api === "openai-completions") &&
-    (route.baseUrl == null || route.baseUrl === OPENROUTER_BASE_URL)
-  );
 }
 
 function getLoadedCatalogCapabilities(modelId: string) {
@@ -315,10 +305,7 @@ function sanitizePromptModelId(value: unknown): string | undefined {
 function resolveFusionExtraBody(
   ctx: OpenRouterFusionPromptContext,
 ): Record<string, unknown> | undefined {
-  const params = resolveOpenRouterConfiguredExtraParams(ctx);
-  return params
-    ? readRecord(Object.hasOwn(params, "extra_body") ? params.extra_body : params.extraBody)
-    : undefined;
+  return readRecord(resolveOpenRouterConfiguredExtraParams(ctx)?.extra_body);
 }
 
 function resolveOpenRouterFusionPromptContribution(
@@ -404,7 +391,7 @@ export default defineSingleProviderPluginEntry({
         defaultModel: OPENROUTER_DEFAULT_MODEL_REF,
         applyConfig: applyOpenrouterConfig,
       },
-      extraAuth: [createOpenRouterOAuthAuthMethod()],
+      extraAuth: [createOpenRouterOAuthAuthMethod(), createOpenRouterFreeAuthMethod()],
       catalog: {
         order: "simple",
         run: async (ctx) => {
@@ -507,6 +494,10 @@ export default defineSingleProviderPluginEntry({
         ) {
           return "billing";
         }
+        // The model exists; the account's privacy settings exclude every endpoint that serves it.
+        if (/\bno endpoints\b[^]*\bdata policy\b/i.test(errorMessage)) {
+          return "route_unavailable";
+        }
         return /provider returned error/i.test(errorMessage) ? "timeout" : undefined;
       },
       buildReplayPolicy: ({ modelId }) => ({
@@ -520,15 +511,18 @@ export default defineSingleProviderPluginEntry({
       inspectToolSchemas: (ctx) =>
         resolveOpenRouterToolFamily(ctx.modelId ?? "").inspectToolSchemas(ctx),
       resolveReasoningOutputMode: () => "native",
+      resolveModelProfileClasses,
       resolveThinkingProfile: (ctx) =>
         resolveOpenRouterThinkingProfile(ctx.modelId, withOpenRouterCatalogThinking(ctx)),
       isModernModelRef: () => true,
       resolveSystemPromptContribution: resolveOpenRouterFusionPromptContribution,
       extraParamsForTransport: resolveOpenRouterExtraParamsForTransport,
+      resolveRequestOutputTokens: (model, _options, transportLimit) =>
+        model.api === "openai-completions" ? transportLimit : undefined,
       wrapStreamFn: wrapOpenRouterProviderStream,
       wrapSimpleCompletionStreamFn: wrapOpenRouterProviderStream,
       isCacheTtlEligible: ({ modelId }) =>
-        OPENROUTER_CACHE_TTL_MODEL_FAMILY.test(normalizeOpenRouterModelFamilyId(modelId) ?? ""),
+        OPENROUTER_CACHE_TTL_MODEL_FAMILY.test(resolveOpenRouterModelFamilyId(modelId) ?? ""),
       resolveUsageAuth: (ctx) => resolveProviderUsageApiKeyAuth(ctx, [ctx.env.OPENROUTER_API_KEY]),
       fetchUsageSnapshot: async (ctx) => {
         const providerConfig = ctx.config.models?.providers?.openrouter;
@@ -543,6 +537,13 @@ export default defineSingleProviderPluginEntry({
           },
           request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
         });
+        const usesAccount =
+          requestConfig.headers.get("authorization") === `Bearer ${ctx.token}` &&
+          (!providerConfig?.request?.auth ||
+            providerConfig.request.auth.mode === "provider-default");
+        if (ctx.requiredAuthProfileId && !usesAccount) {
+          return undefined;
+        }
         const ssrfPolicy = resolveOpenRouterSsrfPolicy(requestConfig, providerConfig?.request);
         async function fetchEndpoint(path: "credits" | "key"): Promise<EndpointResult> {
           let guardedResponse: Awaited<ReturnType<typeof fetchWithSsrFGuard>>;
@@ -661,6 +662,7 @@ export default defineSingleProviderPluginEntry({
           provider: "openrouter",
           displayName: "OpenRouter",
           windows,
+          ...(!usesAccount ? { usageSource: "provider" as const } : {}),
           ...(billing.length > 0 ? { billing } : {}),
           ...(summary ? { summary } : {}),
           ...(keyLabel ? { plan: keyLabel } : {}),

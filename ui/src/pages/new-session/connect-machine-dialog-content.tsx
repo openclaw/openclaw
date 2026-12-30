@@ -6,7 +6,10 @@ import { formatTimeMs } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { ConnectMachineRequest, ConnectMachineSetupState } from "./connect-machine-dialog.ts";
 
-export function ConnectMachineDialogContent(props: ReturnType<ConnectMachineSetupState["view"]>) {
+export function ConnectMachineDialogContent(
+  props: ReturnType<ConnectMachineSetupState["view"]> & { onContentMount: () => () => void },
+) {
+  onSettled(() => props.onContentMount());
   const [saving, setSaving] = createOptimistic(false);
   const presentRequest = action(function* (request: ConnectMachineRequest) {
     if (request.isCurrent()) {
@@ -36,8 +39,10 @@ export function ConnectMachineDialogContent(props: ReturnType<ConnectMachineSetu
         ) : undefined}
         {props.error ? (
           <InlineAlert tone="danger" role="alert">
-            <p>{t("newSession.connectMachineFailed")}</p>
-            <p>{props.error}</p>
+            {props.gatewayConnected && props.error.kind === "request" ? (
+              <p>{t("newSession.connectMachineFailed")}</p>
+            ) : undefined}
+            <p>{props.error.message}</p>
           </InlineAlert>
         ) : undefined}
         <Show when={props.setup}>
@@ -68,7 +73,7 @@ export function ConnectMachineDialogContent(props: ReturnType<ConnectMachineSetu
         </Show>
       </div>
       <openclaw-modal-actions class="oc-dialog__footer connect-machine-dialog__actions">
-        {props.setup?.command || props.error ? (
+        {props.gatewayConnected && (props.setup?.command || props.error) ? (
           <button class="btn" type="button" disabled={busy()} onClick={() => props.onRefresh()}>
             <Icon name="refresh" />
             {busy()

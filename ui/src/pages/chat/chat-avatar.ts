@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient, GatewayHelloOk } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
 import { fetchAssistantIdentity } from "../../app/assistant-identity.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasSameOriginGatewayTransport } from "../../dev-gateway.ts";
 import {
@@ -166,6 +167,17 @@ export async function refreshSenderAgentAvatars(
   if (!host) {
     return;
   }
+  const reply = host.connected && host.client && pendingReconnectReply(host.client);
+  if (reply) {
+    if (senderAvatarRequests.get(host) !== reply) {
+      senderAvatarRequests.set(host, reply);
+      const current = captureChatConnectionOwner(host);
+      if ((await reply) && current() && senderAvatarRequests.get(host) === reply) {
+        await refreshSenderAgentAvatars(host);
+      }
+    }
+    return;
+  }
   const inputs = [
     host.chatMessages,
     host.agentsList,
@@ -257,13 +269,17 @@ export async function refreshChatAvatar(host: ChatAvatarHost) {
   if (!showingSameAgent) {
     clearChatAvatarState(host);
   }
+  const current = () =>
+    connectionIsCurrent() &&
+    chatAvatarRequestVersions.get(host) === requestVersion &&
+    host.sessionKey === sessionKey &&
+    resolveAgentIdForSession(host) === agentId;
+  const reply = host.client && pendingReconnectReply(host.client);
+  if (reply && (!(await reply) || !current())) {
+    return;
+  }
   const snapshot = await loadChatAvatarSnapshot(host, agentId);
-  if (
-    !connectionIsCurrent() ||
-    chatAvatarRequestVersions.get(host) !== requestVersion ||
-    host.sessionKey !== sessionKey ||
-    resolveAgentIdForSession(host) !== agentId
-  ) {
+  if (!current()) {
     snapshot?.release();
     return;
   }

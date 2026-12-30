@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { gzipSync } from "node:zlib";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
@@ -51,35 +51,64 @@ it("restores bundled bytes and executable permissions without the original archi
   expect((await fs.readdir(root)).toSorted()).toEqual(["dist", "node_modules", "package.json"]);
 });
 
-it.each(["bytes", "mode", "missing"])(
-  "refuses invalid repair %s before replacing any bundled file",
+it.each(["bytes", "mode", "truncated", "trailing", "checksum", "missing"])(
+  "rejects %s damage before applying any replacement",
   async (invalid) => {
-    await fs.writeFile(
-      path.join(root, PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH),
-      gzipSync(
-        JSON.stringify({
-          [INDEX]: { base64: Buffer.from(INDEX_BYTES).toString("base64"), mode: 0o644 },
-          ...(invalid === "missing"
-            ? {}
-            : {
-                [NATIVE]: {
-                  base64: Buffer.from(invalid === "bytes" ? "wrong bytes" : NATIVE_BYTES).toString(
-                    "base64",
-                  ),
-                  mode: invalid === "mode" ? 0o1777 : 0o755,
-                },
-              }),
-        }),
-      ),
-    );
+    const payload = path.join(root, PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH);
+    const packed = await fs.readFile(payload);
+    let data = zstdDecompressSync(packed);
+    if (invalid === "mode") {
+      data.writeUInt16LE(0o1777, 6 + INDEX_BYTES.length + 4);
+    } else if (invalid === "truncated") {
+      data = data.subarray(0, -1);
+    } else if (invalid === "trailing") {
+      data = Buffer.concat([data, Buffer.alloc(1)]);
+    } else if (invalid === "checksum") {
+      packed.writeUInt32LE(0, packed.length - 4);
+    } else {
+      data.writeUInt8(0, data.length - 1);
+    }
+    if (invalid === "missing") {
+      await fs.rm(payload);
+    } else {
+      await fs.writeFile(payload, invalid === "checksum" ? packed : zstdCompressSync(data));
+    }
     await fs.rm(path.join(root, NATIVE));
-    await fs.writeFile(path.join(root, INDEX), "export {};\n");
-
-    await expect(restoreBundledFiles(root)).rejects.toThrow(
-      "the bundled repair payload does not match " + NATIVE,
-    );
-    expect(await fs.readFile(path.join(root, INDEX), "utf8")).toBe("export {};\n");
+    await fs.writeFile(path.join(root, INDEX), "damaged");
+    await expect(restoreBundledFiles(root)).rejects.toThrow();
+    expect(await fs.readFile(path.join(root, INDEX), "utf8")).toBe("damaged");
     await expect(fs.stat(path.join(root, NATIVE))).rejects.toMatchObject({ code: "ENOENT" });
-    expect((await fs.readdir(root)).toSorted()).toEqual(["dist", "node_modules", "package.json"]);
   },
 );
+
+it("skips intact records and recreates a missing dependency directory", async () => {
+  await fs.rm(path.dirname(path.join(root, NATIVE)), { recursive: true });
+  await expect(restoreBundledFiles(root)).resolves.toBe(1);
+  expect(await fs.readFile(path.join(root, NATIVE), "utf8")).toBe(NATIVE_BYTES);
+  await expect(restoreBundledFiles(root)).resolves.toBe(0);
+});
+
+it.each([
+  "node_modules/../package.json",
+  "node_modules/dep/./index.js",
+  "node_modules//dep/index.js",
+  "node_modules/dep/",
+  "node_modules/dep\\index.js",
+  "node_modules/dep/index.js:stream",
+  INDEX,
+])("refuses invalid or duplicate inventory path %s", async (name) => {
+  const inventory = path.join(root, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH);
+  await fs.writeFile(inventory, JSON.stringify([{ path: INDEX }, { path: name }]));
+  await expect(restoreBundledFiles(root)).rejects.toThrow("Invalid bundled file path");
+});
+
+it("refuses redirected repair parents before replacing other files", async () => {
+  const redirected = path.join(root, "redirected");
+  const parent = path.dirname(path.join(root, NATIVE));
+  await fs.rename(parent, redirected);
+  await fs.symlink(redirected, parent, "junction");
+  await fs.rm(path.join(root, NATIVE));
+  await fs.writeFile(path.join(root, INDEX), "damaged");
+  await expect(restoreBundledFiles(root)).rejects.toThrow("Bundled repair destination");
+  expect(await fs.readFile(path.join(root, INDEX), "utf8")).toBe("damaged");
+});

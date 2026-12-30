@@ -25,10 +25,19 @@ enum AssistantTextParser {
         return includeThinking ? segments : segments.filter { $0.kind == .response }
     }
 
+    private static func removingCitationControls(from text: String) -> String {
+        guard text.utf8.contains(0xEE), text.contains("\u{E200}cite") else { return text }
+        let marker = "\u{E200}cite(?:\u{E202}turn[0-9]+[a-zA-Z]+[0-9]+)+\u{E201}"
+        return text
+            .replacingOccurrences(of: "[ \\t]*\(marker)(?=\\r?\\n|$)", with: "", options: .regularExpression)
+            .replacingOccurrences(of: marker, with: "", options: .regularExpression)
+    }
+
     private static func visitSegments(
-        in raw: String,
+        in source: String,
         _ visit: (AssistantTextSegment.Kind, Substring) -> Bool)
     {
+        let raw = self.removingCitationControls(from: source)
         var cursor = raw.startIndex
         var kind: AssistantTextSegment.Kind = .response
         while let match = self.nextTag(in: raw, from: cursor) {
@@ -59,7 +68,7 @@ enum AssistantTextParser {
 
     static func visibility(in raw: String) -> Visibility {
         guard let first = self.firstContent(in: raw) else { return .empty }
-        guard first == "<" || first == "≮" else { return .response }
+        guard first == "<" || first == "≮" || first == "\u{E200}" else { return .response }
         var visibility = Visibility.empty
         self.visitSegments(in: raw) { kind, text in
             guard self.firstContent(in: text) != nil else { return true }

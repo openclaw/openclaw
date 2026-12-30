@@ -17,7 +17,7 @@ import type { RunCliAgentParams } from "./types.js";
 
 const mocks = vi.hoisted(() => ({
   append: vi.fn(),
-  open: vi.fn(),
+  write: vi.fn(),
   getTarget: vi.fn<() => SessionTranscriptRuntimeTarget | undefined>(),
   admit: vi.fn<(write: () => void | Promise<void>) => Promise<void>>(),
   owned: vi.fn(),
@@ -35,6 +35,7 @@ vi.mock("../../config/config-env-vars.js", () => ({
 }));
 // mock-isolation: Admission fixtures control transcript paths and patch settlement independently of storage.
 vi.mock("../../config/sessions/session-accessor.js", () => ({
+  appendTranscriptMessage: mocks.write,
   patchSessionEntryCore: mocks.patch,
 }));
 // mock-isolation: The retained entry fixture controls writer replacement during admission.
@@ -79,9 +80,9 @@ vi.mock("../harness/context-engine-lifecycle.js", () => ({
   finalizeHarnessContextEngineTurn: vi.fn(),
   runHarnessContextEngineMaintenance: vi.fn(),
 }));
+// mock-isolation: A supplied manager only records its target and append; storage stays out.
 vi.mock("../sessions/session-manager.js", () => ({
   SessionManager: {
-    openAsync: mocks.open,
     inMemory: () => ({
       getSessionTarget: mocks.getTarget,
       appendMessageAsync: mocks.append,
@@ -123,7 +124,6 @@ beforeEach(() => {
   mocks.cloneEnv.mockReturnValue(capturedEnv);
   mocks.restore.mockImplementation(async (_scope, assertCurrent?: () => void) => assertCurrent?.());
   mocks.getTarget.mockReturnValue(target);
-  mocks.open.mockImplementation(async () => SessionManager.inMemory());
   mocks.admit.mockImplementation(async (write) => write());
   mocks.patch.mockImplementation(
     async (_target, _update, options: NonNullable<Parameters<typeof patchSessionEntryCore>[2]>) => {
@@ -198,7 +198,7 @@ async function during(
 }
 
 function expectNoWrite() {
-  expect(mocks.open).not.toHaveBeenCalled();
+  expect(mocks.write).not.toHaveBeenCalled();
   expect(mocks.append).not.toHaveBeenCalled();
 }
 
@@ -212,12 +212,20 @@ it.each(["native", "supplied"] as const)(
   "waits for %s admission before appending",
   async (branch) => {
     const params = await during(branch, expectNoWrite);
-    expect(mocks.append).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        role: "user",
-        content: [{ type: "text", text: "Policy block" }],
-      }),
-    );
+    const message = expect.objectContaining({
+      role: "user",
+      content: [{ type: "text", text: "Policy block" }],
+    });
+    if (branch === "native") {
+      expect(mocks.write).toHaveBeenCalledExactlyOnceWith(
+        { ...target, env: capturedEnv },
+        { message },
+      );
+      expect(mocks.append).not.toHaveBeenCalled();
+    } else {
+      expect(mocks.append).toHaveBeenCalledExactlyOnceWith(message);
+      expect(mocks.write).not.toHaveBeenCalled();
+    }
     expect(params.onUserMessagePersisted).not.toHaveBeenCalled();
   },
 );
@@ -251,7 +259,7 @@ it.each(["native", "supplied"] as const)(
         throw new Error("Retired source");
       });
     });
-    expect(mocks.append).not.toHaveBeenCalled();
+    expectNoWrite();
   },
 );
 
@@ -272,8 +280,10 @@ it("keeps the native target captured before the caller changes its request", asy
       storePath: "/synthetic/successor",
     };
   });
-  expect(mocks.open).toHaveBeenCalledExactlyOnceWith({ ...target, env: capturedEnv });
-  expect(mocks.append).toHaveBeenCalledOnce();
+  expect(mocks.write).toHaveBeenCalledExactlyOnceWith(
+    { ...target, env: capturedEnv },
+    { message: expect.objectContaining({ role: "user" }) },
+  );
 });
 
 it.each(["retired ownership", "changed ambient environment"])(
@@ -297,8 +307,10 @@ it.each(["retired ownership", "changed ambient environment"])(
     if (retired) {
       expectNoWrite();
     } else {
-      expect(mocks.open).toHaveBeenCalledExactlyOnceWith({ ...target, env: capturedEnv });
-      expect(mocks.append).toHaveBeenCalledOnce();
+      expect(mocks.write).toHaveBeenCalledExactlyOnceWith(
+        { ...target, env: capturedEnv },
+        { message: expect.objectContaining({ role: "user" }) },
+      );
     }
   },
 );
@@ -312,7 +324,7 @@ it.each(["current", "lifecycle", "writer"] as const)(
     });
     await run("native").result;
     if (claim === "current") {
-      expect(mocks.append).toHaveBeenCalledOnce();
+      expect(mocks.write).toHaveBeenCalledOnce();
       expect(mocks.warn).not.toHaveBeenCalled();
     } else {
       expectNoWrite();

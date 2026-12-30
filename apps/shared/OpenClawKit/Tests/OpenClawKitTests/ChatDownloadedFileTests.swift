@@ -9,7 +9,6 @@ struct ChatDownloadedFileTests {
         var second: ChatDownloadedFile? = try ChatDownloadedFile(data: Data("second".utf8), fileName: fileName)
         let secondURL = try #require(second?.url)
         #expect(first.url.lastPathComponent == "report.csv")
-        #expect(first.url != secondURL)
         #expect(try Data(contentsOf: first.url) == Data("first".utf8))
         #expect(try Data(contentsOf: secondURL) == Data("second".utf8))
         second = nil

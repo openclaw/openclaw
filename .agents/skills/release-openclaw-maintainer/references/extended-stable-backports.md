@@ -17,7 +17,7 @@ extended-stable package and publication constraints.
 - Generally select only P0 and P1 product backports, plus all applicable
   release-tooling and validation changes regardless of severity; use the shared
   [release-track selection policy](backport-discovery.md#select-by-release-track).
-- Read `docs/reference/RELEASING.md`,
+- Read `contributing/reference/RELEASING.md`,
   `scripts/openclaw-npm-extended-stable-release.mjs`, and the relevant release
   workflows from a pinned current `origin/main` before resolving the line.
 - Target npm and Docker `extended-stable` on

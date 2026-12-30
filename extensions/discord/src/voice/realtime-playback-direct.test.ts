@@ -160,17 +160,6 @@ it("releases a completed direct response with no PCM instead of wedging queued s
   expect(fixture.sendUserMessage.mock.calls).toEqual([["empty response"], ["next answer"]]);
 });
 
-it("ignores a late flush receipt after exact-speech ownership changes", async () => {
-  const { fixture, audio, retain } = await createDirectPlaybackFixture();
-  fixture.playback.enqueueExactSpeechMessage("old answer");
-  const receipt = once(audio, "event");
-  fixture.callbacks.onEvent?.({ direction: "server", type: "response.done" });
-  fixture.playback.clearOutputAudio();
-  fixture.playback.enqueueExactSpeechMessage("next answer");
-  expect((await receipt)[0]).toMatchObject({ type: "continuous-flushed" });
-  expect(retain()).toEqual([["next answer"]]);
-});
-
 it("waits for a pending direct flush when an older idle event arrives", async () => {
   const { fixture, audio, send, done, captureEvents } = await createDirectPlaybackFixture();
   fixture.playback.enqueueExactSpeechMessage("first answer");

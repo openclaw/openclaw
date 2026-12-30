@@ -173,6 +173,9 @@ export function projectSessionCreateSpawnModelSelection(params: {
   }
   return {
     modelOverrideSource: "auto",
+    ...(selection.authProfileOverrideSource && params.entry.authProfileOverride
+      ? { authProfileOverrideSource: selection.authProfileOverrideSource }
+      : {}),
     ...(selection.hasFallbackOrigin
       ? {
           modelOverrideFallbackOriginProvider: params.entry.providerOverride,
@@ -450,7 +453,7 @@ export async function resolveSessionForkAdmission(params: {
           routeVariants: childCatalog.routeVariants,
           runtimeId,
           allowApiFallback: false,
-        }).entry
+        }).variants[0]
       : undefined;
   const childContextWindow = resolveModelContextWindowProfile({
     catalogEntry: childCatalogEntry,

@@ -5,9 +5,9 @@ description: Maintain an Obsidian-friendly memory wiki vault with wikilinks, fro
 
 Use this skill when the memory-wiki vault render mode is `obsidian` or the user wants the wiki to play nicely with Obsidian.
 
-- Start from `openclaw wiki status` to confirm the vault mode and whether the official Obsidian CLI is available.
-- Use `openclaw wiki obsidian status` before shelling out, then prefer the dedicated helpers like `openclaw wiki obsidian search`, `openclaw wiki obsidian open`, `openclaw wiki obsidian command`, and `openclaw wiki obsidian daily`.
+- Check `vaultScope` and `renderMode` with `openclaw wiki status --json`. Add `--agent <id>` to target a specific agent.
+- For agent-scoped vaults, use native wiki commands such as `openclaw wiki search <query> --agent <id>`. Official Obsidian CLI actions do not support this scope.
+- For a global vault, `openclaw wiki obsidian status` checks CLI availability only. Confirm the app and vault work before using `openclaw wiki obsidian search`, `open`, `command`, or `daily`.
 - Prefer `[[Wikilinks]]`, stable filenames, and frontmatter that works with Obsidian dashboards and Dataview-style queries.
 - Keep generated sections repeatable so Obsidian users can safely add handwritten notes around them.
-- If the official Obsidian CLI is enabled, check that it works before depending on it. Do not assume the app is installed, running, or configured.
 - Pair renames with link repair.

@@ -115,7 +115,7 @@ type InternalSessionTranscriptDeliveryMirror =
       kind: typeof CRON_DIRECT_DELIVERY_CONTEXT_KIND;
     }
   | PluginNotice
-  | (Pick<ModelFallbackNotice, "kind" | "runId"> & { phase: "retry" })
+  | (Pick<ModelFallbackNotice, "kind" | "runId"> & { phase: "retry" | "speed" })
   | ModelFallbackNotice;
 
 export type SessionTranscriptAssistantMessage = Parameters<SessionManager["appendMessage"]>[0] & {
@@ -283,6 +283,7 @@ type SessionTranscriptAssistantAppendOptions = {
   updateMode?: SessionTranscriptUpdateMode;
   config?: OpenClawConfig;
   beforeMessageWrite?: AssistantBeforeMessageWrite;
+  onCommitAttempt?: () => void;
   assertCurrent?: () => void;
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
   prepareDisplayContent?: () => Promise<Array<Record<string, unknown>> | undefined>;
@@ -501,6 +502,7 @@ async function appendExactAssistantMessageWithSource(
     await waitForSessionTranscriptProjection(target);
   }
   let equivalentAssistant: { messageId: string; assertCurrent: () => void } | undefined;
+  params.onCommitAttempt?.();
   const turn = await persistSessionTranscriptTurn(target, {
     assertCurrent: params.assertCurrent,
     cwd: entry.spawnedCwd,

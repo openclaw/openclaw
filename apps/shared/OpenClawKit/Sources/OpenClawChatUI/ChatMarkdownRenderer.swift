@@ -222,25 +222,29 @@ struct ChatMarkdownRenderer: View {
         let fileLabels = self.fileLabels(for: snapshot)
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(snapshot.blocks.enumerated()), id: \.offset) { entry in
-                self.blockView(
-                    entry.element,
-                    index: entry.offset,
-                    isLast: entry.offset == snapshot.blocks.count - 1,
-                    fileLabels: fileLabels)
-                    #if os(iOS)
-                        .background {
-                            if let owner = self.readingPosition,
-                               let run = self.readingAnswerRun,
-                               let key = Self.readerBlockKey(entry.element, index: entry.offset)
-                            {
-                                ChatReadingRowMarker(key: .answerBlock(run: run, block: key), owner: owner)
+                ChatEdgeAlignedLayout {
+                    self.blockView(
+                        entry.element,
+                        index: entry.offset,
+                        codeOffset: entry.element.codeCount == 0
+                            ? 0 : snapshot.blocks.prefix(entry.offset).reduce(0) { $0 + $1.codeCount },
+                        isLast: entry.offset == snapshot.blocks.count - 1,
+                        fileLabels: fileLabels)
+                        #if os(iOS)
+                            .background {
+                                if let owner = self.readingPosition,
+                                   let run = self.readingAnswerRun,
+                                   let key = Self.readerBlockKey(entry.element, index: entry.offset)
+                                {
+                                    ChatReadingRowMarker(key: .answerBlock(run: run, block: key), owner: owner)
+                                }
                             }
-                        }
-                    #endif
-                    // Outside the reading marker, which tracks the block's own frame.
-                        .padding(.top, self.gap(
-                        above: entry.element,
-                        below: entry.offset > 0 ? snapshot.blocks[entry.offset - 1] : nil))
+                        #endif
+                        // Outside the reading marker, which tracks the block's own frame.
+                            .padding(.top, self.gap(
+                            above: entry.element,
+                            below: entry.offset > 0 ? snapshot.blocks[entry.offset - 1] : nil))
+                }
             }
 
             if !snapshot.images.isEmpty {
@@ -312,6 +316,7 @@ struct ChatMarkdownRenderer: View {
     private func blockView(
         _ block: ChatMarkdownRenderedBlock,
         index: Int,
+        codeOffset: Int,
         isLast: Bool,
         fileLabels: [String: String]?) -> some View
     {
@@ -321,7 +326,7 @@ struct ChatMarkdownRenderer: View {
             self.proseText(prose, index: index, fileLabels: fileLabels, font: font)
                 .font(font)
                 .foregroundStyle(self.textColor)
-                .tint(self.proseLinkColor)
+                .tint(self.linkColor)
                 .textSelection(.enabled)
                 .lineSpacing(self.proseLineSpacing)
                 #if os(iOS)
@@ -333,7 +338,7 @@ struct ChatMarkdownRenderer: View {
             self.proseText(prose, index: index, fileLabels: fileLabels, font: font, headingLevel: level)
                 .font(font)
                 .foregroundStyle(self.textColor)
-                .tint(self.proseLinkColor)
+                .tint(self.linkColor)
                 .textSelection(.enabled)
                 .lineSpacing(self.headingLineSpacing)
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
@@ -347,20 +352,18 @@ struct ChatMarkdownRenderer: View {
             #endif
         case let .code(code):
             ChatCodeBlockView(block: code, context: self.context, typography: self.typography)
+                .chatCodeOffset(codeOffset)
         case let .math(math):
             ChatMathBlockView(block: math, textColor: self.textColor, bodyScale: self.typography.bodyScale)
         case let .table(table):
             #if os(iOS)
-            if self.fileLinksEnabled {
-                self.tableView(table).tint(self.linkColor)
-            } else {
-                self.tableView(table)
-            }
+            self.tableView(table).tint(self.linkColor)
             #else
             self.tableView(table)
             #endif
         case let .list(list):
             self.listView(list)
+                .chatCodeOffset(codeOffset)
         case let .disclosure(disclosure):
             ChatMarkdownDisclosureView(
                 disclosure: disclosure,
@@ -368,6 +371,7 @@ struct ChatMarkdownRenderer: View {
                 variant: self.variant,
                 typography: self.typography,
                 textColor: self.textColor)
+                .chatCodeOffset(codeOffset)
         case let .quote(blocks):
             // A nested quote repeats the outer rule and ink instead of fading further.
             let ink = self.quoteInk ?? self.textColor.opacity(0.78)
@@ -378,6 +382,7 @@ struct ChatMarkdownRenderer: View {
                 typography: self.typography,
                 textColor: ink)
                 .environment(\.openClawChatMarkdownQuoteInk, ink)
+                .chatCodeOffset(codeOffset)
                 .padding(EdgeInsets(top: 2, leading: self.quoteIndent, bottom: 2, trailing: 10))
                 .overlay(alignment: .leading) {
                     Capsule()
@@ -397,18 +402,18 @@ struct ChatMarkdownRenderer: View {
     func tableView(_ table: ChatMarkdownTable) -> ChatMarkdownTableView {
         #if os(iOS)
         // Only the transcript guarantees the reading column's width ceiling.
-        let initialWidth = self.readingPosition == nil ? 0 : self.column.columnWidth
+        let replyWidth = self.readingPosition == nil ? 0 : self.column.columnWidth
         let alwaysScrolls = self.readingPosition != nil && ChatMarkdownTableView.overflowsReplyWidth(
             cardWidth: ChatColumnLayout.maxColumnWidth, columns: table.header.count)
         #else
-        let initialWidth: CGFloat = 0
+        let replyWidth: CGFloat = 0
         let alwaysScrolls = false
         #endif
         return ChatMarkdownTableView(
             table: table,
             typography: self.typography,
             alwaysScrolls: alwaysScrolls,
-            cardWidth: initialWidth)
+            replyWidth: replyWidth)
     }
 
     func listView(_ list: ChatMarkdownList) -> ChatMarkdownListView {
@@ -435,7 +440,7 @@ struct ChatMarkdownRenderer: View {
             headingLevel: headingLevel)
         if let reveal = self.reveal, reveal.blockIndex == index {
             // Restyled once per update, outside the animation clock.
-            let prose = prose.restyledForReveal(inlineFonts)
+            let prose = prose.restyledForReveal(inlineFonts, environment: self.environment)
             #if os(iOS)
             if #available(iOS 18.0, *), prose.supportsDrawnReveal {
                 // The attributed text changes with a displayed append, not with the animation clock.
@@ -464,7 +469,7 @@ struct ChatMarkdownRenderer: View {
                     favicon: favicon)
             }, withFavicons: fileLabels != nil && prose.containsLinks)
             #if os(iOS)
-            if prose.containsInlineCode {
+            if prose.needsInlineBackgrounds(resources: fileLabels != nil) {
                 text.textRenderer(ChatInlineCodeRenderer())
             } else {
                 text
@@ -476,11 +481,21 @@ struct ChatMarkdownRenderer: View {
     }
 
     private func attributedReveal(_ prose: ChatMarkdownProse, state: ChatStreamingRevealState) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+        let linkColor = self.revealLinkColor
+        return TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
             prose.revealedText(
                 frame: revealedOpacities(state: state, now: timeline.date.timeIntervalSinceReferenceDate),
-                textColor: self.textColor)
+                textColor: self.textColor,
+                linkColor: linkColor)
         }
+    }
+
+    private var revealLinkColor: Color {
+        #if os(iOS)
+        self.linkColor
+        #else
+        self.textColor
+        #endif
     }
 
     /// File chips only in message bodies' response text (web `fileLinks`); the outermost renderer
@@ -490,17 +505,11 @@ struct ChatMarkdownRenderer: View {
         return self.inheritedFileLabels ?? ChatMarkdownInlineChips.shortestFileLabels(snapshot.filePaths)
     }
 
-    /// Answer links read in the text's own ink; an underline or the chip's symbol marks them.
-    private var proseLinkColor: Color {
-        #if os(iOS)
-        if self.fileLinksEnabled, self.context == .assistant { return self.textColor }
-        #endif
-        return self.linkColor
-    }
-
     private var linkColor: Color {
         #if os(iOS)
-        if self.fileLinksEnabled { return OpenClawChatTheme.messageLink }
+        if self.fileLinksEnabled || self.context == .assistant {
+            return OpenClawChatTheme.messageLink(in: self.colorScheme, accent: self.environment.openClawChatUserAccent)
+        }
         #endif
         return self.context == .user ? self.textColor : OpenClawChatTheme.accent
     }
@@ -600,8 +609,13 @@ struct ChatMarkdownInlineFonts {
     private lazy var strongCode = self.isHeading ? self.code : OpenClawChatTypography.inlineCode(
         inTextOfSize: self.size, weight: .semibold, relativeTo: self.relativeTo)
 
-    mutating func font(isCode: Bool, isStrong: Bool) -> Font {
-        isCode ? (isStrong ? self.strongCode : self.code) : self.strong
+    private lazy var link = self.isHeading ? self.base.weight(.regular) : self.base
+    private lazy var linkCode = OpenClawChatTypography.inlineCode(
+        inTextOfSize: self.size, weight: .regular, relativeTo: self.relativeTo)
+
+    mutating func font(isCode: Bool, isStrong: Bool, isLink: Bool) -> Font {
+        if isLink { return isCode ? self.linkCode : self.link }
+        return isCode ? (isStrong ? self.strongCode : self.code) : self.strong
     }
     #endif
 }
@@ -831,6 +845,16 @@ enum ChatMarkdownRenderedBlock {
     case disclosure(ChatMarkdownRenderedDisclosure)
     case quote([ChatMarkdownRenderedBlock])
     case thematicBreak
+
+    var codeCount: Int {
+        switch self {
+        case let .code(code): code.isFenced ? 1 : 0
+        case let .list(list): list.codeCount
+        case let .quote(blocks): blocks.reduce(0) { $0 + $1.codeCount }
+        case let .disclosure(disclosure): disclosure.blocks.reduce(0) { $0 + $1.codeCount }
+        default: 0
+        }
+    }
 }
 
 struct ChatMarkdownRenderedDisclosure {
@@ -874,6 +898,9 @@ private struct ChatMarkdownDisclosureView: View {
                 typography: self.typography,
                 textColor: self.textColor)
                 #if os(iOS)
+                    .transformEnvironment(\.openClawChatFaviconHosts) { [isExpanded] hosts in
+                        if !isExpanded, hosts != nil { hosts = [] }
+                    }
                     .padding(.leading, self.contentInset)
                     .overlay(alignment: .leading) {
                         Rectangle()
@@ -979,13 +1006,16 @@ struct ChatMarkdownProse {
         }
     }
 
-    var containsInlineCode: Bool {
-        func hasCode(_ attributed: AttributedString) -> Bool {
-            attributed.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true && $0.link == nil }
+    func needsInlineBackgrounds(resources: Bool) -> Bool {
+        func needsFill(_ attributed: AttributedString) -> Bool {
+            attributed.runs.contains { run in
+                (run.inlinePresentationIntent?.contains(.code) == true && run.link == nil) ||
+                    (resources && (run.link != nil || run[ChatInlineFileReferenceAttribute.self] != nil))
+            }
         }
-        guard let inlineContent else { return hasCode(self.attributed) }
+        guard let inlineContent else { return needsFill(self.attributed) }
         return inlineContent.contains { content in
-            if case let .text(attributed) = content { return hasCode(attributed) }
+            if case let .text(attributed) = content { return needsFill(attributed) }
             return false
         }
     }
@@ -1048,11 +1078,11 @@ struct ChatMarkdownProse {
 
     /// The streaming tail in the same inline faces as the finished text, so nothing changes face when
     /// the reply completes.
-    func restyledForReveal(_ fonts: ChatMarkdownInlineFonts?) -> Self {
+    @MainActor func restyledForReveal(_ fonts: ChatMarkdownInlineFonts?, environment: EnvironmentValues) -> Self {
         guard fonts != nil, !self.tail.isEmpty || !self.prefix.characters.isEmpty else { return self }
         var fonts = fonts
         // Restyled whole, then cut again: inline code pads the character before it, which can sit in another piece.
-        let restyled = ChatMarkdownInlineChips.restyled(self.attributed, fonts: &fonts)
+        let restyled = ChatMarkdownInlineChips.restyled(self.attributed, fonts: &fonts, environment: environment)
         let textLength = self.revealInput.text.count
         let tailStart = self.revealInput.trailingWordRanges.first?.lowerBound ?? textLength
         return Self(
@@ -1100,13 +1130,16 @@ struct ChatMarkdownProse {
     }
     #endif
 
-    func revealedText(frame: ChatStreamingRevealFrame, textColor: Color) -> SwiftUI.Text {
+    func revealedText(frame: ChatStreamingRevealFrame, textColor: Color, linkColor: Color) -> SwiftUI.Text {
         self.tail.reduce(SwiftUI.Text(self.prefix)) { text, piece in
             var attributed = piece.attributed
             if let wordRange = piece.wordRange,
                let fading = frame.fading.first(where: { $0.characterRange == wordRange })
             {
-                attributed.foregroundColor = textColor.opacity(fading.opacity)
+                for run in piece.attributed.runs {
+                    let ink = run.link == nil ? textColor : run.foregroundColor ?? linkColor
+                    attributed[run.range].foregroundColor = ink.opacity(fading.opacity)
+                }
             }
             return text + SwiftUI.Text(attributed)
         }
@@ -1294,20 +1327,7 @@ private struct ChatStreamingTailRenderer: TextRenderer {
         }
         ChatInlineCodeRenderer.fillCode(in: layout, context: &context) { fade(for: $0) ?? 1 }
         for line in layout {
-            guard line.contains(where: { fade(for: $0) != nil }) else {
-                context.draw(line)
-                continue
-            }
-            for run in line {
-                if let opacity = fade(for: run) {
-                    guard opacity > 0 else { continue }
-                    var faded = context
-                    faded.opacity *= opacity
-                    faded.draw(run)
-                } else {
-                    context.draw(run)
-                }
-            }
+            ChatInlineCodeRenderer.drawText(line, in: &context, opacity: fade)
         }
     }
 }
@@ -1316,15 +1336,69 @@ private struct ChatStreamingTailRenderer: TextRenderer {
 #if os(iOS)
 struct ChatInlineCodeMark: TextAttribute {
     let inset: CGFloat
+    var swatch: ChatInlineCodeSwatch?
 }
 
-/// Draws the fill behind inline code; the kerning set with the mark leaves room for it on both sides.
+struct ChatInlineResourceMark: TextAttribute, Equatable {
+    let link: URL
+}
+
 struct ChatInlineCodeRenderer: TextRenderer {
     func draw(layout: SwiftUI.Text.Layout, in context: inout GraphicsContext) {
         Self.fillCode(in: layout, context: &context)
+        let environment = context.environment
+        let surface = OpenClawChatTheme.resourceSurface(
+            in: environment.colorScheme, accent: environment.openClawChatUserAccent)
         for line in layout {
-            context.draw(line)
+            var mark: ChatInlineResourceMark?
+            var bounds = CGRect.null
+            for run in line {
+                let next = run[ChatInlineResourceMark.self]
+                if let mark, mark != next {
+                    Self.fillResource(bounds, color: surface, in: &context)
+                    bounds = .null
+                }
+                mark = next
+                if next != nil { bounds = bounds.union(run.typographicBounds.rect) }
+            }
+            if mark != nil { Self.fillResource(bounds, color: surface, in: &context) }
+            Self.drawText(line, in: &context)
         }
+    }
+
+    static func drawText(
+        _ line: SwiftUI.Text.Layout.Line,
+        in context: inout GraphicsContext,
+        opacity: (SwiftUI.Text.Layout.Run) -> Double? = { _ in nil })
+    {
+        guard line.contains(where: { opacity($0) != nil || $0[ChatInlineCodeMark.self]?.swatch != nil }) else {
+            context.draw(line)
+            return
+        }
+        for run in line {
+            var layer = context
+            if let alpha = opacity(run) {
+                guard alpha > 0 else { continue }
+                layer.opacity *= alpha
+            }
+            if let swatch = run[ChatInlineCodeMark.self]?.swatch {
+                layer.translateBy(x: swatch.advance, y: 0)
+            }
+            layer.draw(run)
+        }
+    }
+
+    private static func fillResource(
+        _ bounds: CGRect,
+        color: Color,
+        in context: inout GraphicsContext)
+    {
+        context.fill(
+            Path(
+                roundedRect: bounds.union(bounds.offsetBy(dx: -2, dy: 0)),
+                cornerRadius: OpenClawChatTypography.Reading.inlineCodeRadius,
+                style: .continuous),
+            with: .color(color))
     }
 
     static func fillCode(
@@ -1353,6 +1427,16 @@ struct ChatInlineCodeRenderer: TextRenderer {
                         cornerRadius: OpenClawChatTypography.Reading.inlineCodeRadius,
                         style: .continuous),
                     with: .color(fill))
+                if let swatch = mark.swatch {
+                    let size = swatch.size
+                    let sample = Path(
+                        roundedRect: CGRect(x: glyphs.minX, y: rect.midY - size / 2, width: size, height: size),
+                        cornerRadius: swatch.cornerRadius,
+                        style: .continuous)
+                    layer.fill(sample, with: .color(swatch.color))
+                    // Keeps samples close to the fill (white on light, black on dark) visible.
+                    layer.stroke(sample, with: .color(OpenClawChatTheme.divider), lineWidth: 0.5)
+                }
             }
         }
     }

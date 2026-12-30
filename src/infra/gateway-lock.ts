@@ -63,6 +63,7 @@ import {
   tryBorrowGatewayStateOwner,
 } from "./gateway-state-owner.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "./path-existence.js";
+import { WINDOWS_PROCESS_START_TIMEOUT_MS } from "./windows-process-start.js";
 
 export type GatewayLockHandle = {
   previousOwner?: GatewayOwnerLease["previousOwner"];
@@ -136,15 +137,22 @@ function resolveGatewayOwnerStatusSync(
     lockPath?: string;
   } = {},
 ): LockOwnerStatus {
-  const remainingTimeoutMs = () => {
+  const remainingMs = () => {
     opts.signal?.throwIfAborted();
-    const remaining =
-      opts.deadlineMs === undefined ? CMDLINE_EXEC_TIMEOUT_MS : opts.deadlineMs - performance.now();
+    const remaining = (opts.deadlineMs ?? Infinity) - performance.now();
     if (remaining <= 0) {
       throw new GatewayLockError("Gateway lock inspection deadline expired");
     }
-    return Math.max(1, Math.min(CMDLINE_EXEC_TIMEOUT_MS, Math.ceil(remaining)));
+    return Math.ceil(remaining);
   };
+  const remainingTimeoutMs = () => Math.min(CMDLINE_EXEC_TIMEOUT_MS, remainingMs());
+  const startTimeTimeoutMs = () =>
+    platform === "win32"
+      ? Math.max(
+          remainingTimeoutMs(),
+          Math.min(WINDOWS_PROCESS_START_TIMEOUT_MS, remainingMs() - CMDLINE_EXEC_TIMEOUT_MS),
+        )
+      : remainingTimeoutMs();
   remainingTimeoutMs();
   const namespace = classifyGatewayLockProcessNamespace(payload, opts.lockPath);
   if (namespace !== "same") {
@@ -157,7 +165,7 @@ function resolveGatewayOwnerStatusSync(
 
   const payloadStartTime = payload?.startTime;
   if (Number.isFinite(payloadStartTime)) {
-    const currentStartTime = readGatewayLockProcessStartTime(pid, platform, remainingTimeoutMs());
+    const currentStartTime = readGatewayLockProcessStartTime(pid, platform, startTimeTimeoutMs());
     remainingTimeoutMs();
     if (currentStartTime != null) {
       return currentStartTime === payloadStartTime ? "alive" : "dead";
@@ -254,6 +262,7 @@ export type GatewayLockOwnerIdentity = Omit<GatewayLockIdentity, "port"> &
   Pick<LockPayload, "port" | "role">;
 type GatewayStateOwnerObservationOptions = GatewayLockObservationOptions & {
   includeEmbedded?: boolean;
+  includeMaintenance?: boolean;
 };
 
 export async function readActiveGatewayLockPort(
@@ -263,7 +272,7 @@ export async function readActiveGatewayLockPort(
 }
 
 export function readActiveGatewayLockIdentity(
-  opts: GatewayLockObservationOptions & { includeEmbedded: true },
+  opts: GatewayLockObservationOptions & { includeEmbedded: true; includeMaintenance?: boolean },
 ): Promise<GatewayLockOwnerIdentity | undefined>;
 export function readActiveGatewayLockIdentity(
   opts?: GatewayLockObservationOptions & { includeEmbedded?: false },
@@ -304,7 +313,12 @@ async function readVerifiedGatewayLockIdentity(
     !payload ||
     (payload.role &&
       payload.role !== "gateway" &&
-      !(opts.includeEmbedded && payload.role === "agent-embedded"))
+      !(opts.includeEmbedded && payload.role === "agent-embedded") &&
+      !(
+        opts.includeMaintenance &&
+        payload.role === "sqlite-maintenance" &&
+        payload.stateOwnerKind !== "schema"
+      ))
   ) {
     return undefined;
   }
@@ -332,7 +346,9 @@ async function readVerifiedGatewayLockIdentity(
     ownerStatus !== "dead" &&
     (ownerStatus === "unknown" || (!opts.includeEmbedded && !payload.port))
   ) {
-    throw new GatewayLockError("Gateway lock owner identity could not be verified");
+    throw new GatewayLockError(
+      "Gateway lock owner identity could not be verified. Check the lock with openclaw gateway recover-lock --json, using the same account, profile, state directory and config as this command. Only after verifying that every listed holder has stopped, on every host and in every container sharing this state, clear it with openclaw gateway recover-lock --confirm <confirmation>, then retry",
+    );
   }
   if (ownerStatus !== "alive" || (!opts.includeEmbedded && !payload.port)) {
     return undefined;
@@ -482,6 +498,7 @@ export async function acquireGatewayLock(
           await assertHistoricalGatewayOwnerStopped(paths, opts, (contended) => {
             contendedLockPath = contended;
           });
+          opts.assertCurrent?.();
           const owner = acquireGatewayStateOwner({
             databasePath,
             payload,
@@ -504,6 +521,9 @@ export async function acquireGatewayLock(
             await assertHistoricalGatewayOwnerStopped(paths, opts, (contended) => {
               contendedLockPath = contended;
             });
+            if (opts.assertCurrent) {
+              owner.run(opts.assertCurrent);
+            }
             await postgres.acquire((contended) => {
               contendedLockPath = contended;
             });

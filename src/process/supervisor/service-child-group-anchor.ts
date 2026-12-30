@@ -18,8 +18,9 @@ import {
   type BrokerChildGroupIdentity,
 } from "../spawn-broker/cleanup.js";
 import { serializeBrokerError } from "../spawn-broker/protocol.js";
-import { GRACEFUL_CANCEL_TIMEOUT_MS, ROOT_EXIT_OUTPUT_GRACE_MS } from "./cancellation-policy.js";
+import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import type { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
+import { createServiceChildCleanupTrace } from "./service-child-cleanup-trace.js";
 import { readServiceChildControl } from "./service-child-control-reader.js";
 import {
   closeFds,
@@ -27,10 +28,12 @@ import {
   delay,
   finishAnchorTransport,
   relayCommandOutput,
+  waitForCommandOutput,
+  type CommandOutputRelay,
 } from "./service-child-group-anchor-io.js";
 import {
-  describeLiveProcesses,
   describeReleasedProcesses,
+  findEscapedDescendants,
   hasLiveOwnedProcessGroupMembers,
   killOwnedProcessGroupMembers,
 } from "./service-child-group-ownership.js";
@@ -66,7 +69,7 @@ export function runServiceChildGroupAnchor(): void {
   let rootResultDelivery: Promise<void> | undefined;
   let rootExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   const pendingOutput = new Set(["stdout", "stderr"] as const);
-  let releaseOutput: Array<() => Promise<void>> = [];
+  let outputRelays: CommandOutputRelay[] = [];
   let lineageClosed: boolean | undefined;
   let markHostLineageClosed: (() => void) | undefined;
   let forceCleanup = false;
@@ -84,6 +87,22 @@ export function runServiceChildGroupAnchor(): void {
   let inputEndRequested = false;
   let finishInput: (() => void) | undefined;
 
+  const traceCleanup = createServiceChildCleanupTrace(() => ({
+    parentPid: process.ppid,
+    commandPid: command?.pid,
+    state,
+    rootExited: rootExit !== undefined,
+    rootCode: rootExit?.code,
+    rootSignal: rootExit?.signal,
+    stdoutEof: command?.stdout?.readableEnded,
+    stderrEof: command?.stderr?.readableEnded,
+    stdoutSettled: !pendingOutput.has("stdout"),
+    stderrSettled: !pendingOutput.has("stderr"),
+    lineageClosed,
+    descendantsReaped,
+    parentLost,
+  }));
+
   const send = async (message: ServiceChildAnchorPayload) => {
     if (!start || !control || control.destroyed) {
       return;
@@ -92,18 +111,19 @@ export function runServiceChildGroupAnchor(): void {
     await new Promise<void>((resolve) => {
       control!.write(
         encodeServiceChildMessage({ ...message, generation: start!.generation, sequence }),
-        () => resolve(),
+        (error) => {
+          if (message.type === "root-result" || message.type === "closing") {
+            traceCleanup(message.type + (error ? "-write-failed" : "-written"));
+          }
+          resolve();
+        },
       );
     });
   };
 
   const finish = (code: number) => finishAnchorTransport(control, code);
   const signalEscapedDescendants = (signal: "SIGTERM" | "SIGKILL") => {
-    const descendants = new Set(describeReleasedProcesses(command?.pid)?.map(({ pid }) => pid));
-    const escaped = describeLiveProcesses(
-      ({ pid, pgid }) => pgid !== process.pid && descendants.has(pid),
-    );
-    for (const { pid } of escaped ?? []) {
+    for (const { pid } of findEscapedDescendants(command?.pid) ?? []) {
       try {
         process.kill(pid, signal);
       } catch {}
@@ -122,6 +142,7 @@ export function runServiceChildGroupAnchor(): void {
       if (command && !descendantsReaped) {
         throw new Error("native owner cannot close before descendant extinction");
       }
+      traceCleanup("closing-receipt");
       state = "closed";
       closeFds(start.parentLineageFds);
       closingSequence = sequence + 1;
@@ -204,6 +225,7 @@ export function runServiceChildGroupAnchor(): void {
     if (!start || state === "closed") {
       return;
     }
+    traceCleanup("cancel-received", signal);
     parentLost ||= reason === "parent-lost";
     const force = signal === "SIGKILL" || (parentLost && start.terminateOnHostLoss === true);
     settleLostHostLineage();
@@ -242,17 +264,24 @@ export function runServiceChildGroupAnchor(): void {
     const waitWithinGrace = (done: Promise<unknown>) =>
       Promise.race([done, termGraceDone, forceCleanupRequested.promise]);
     if (!start.ownedWorker && !forceCleanup && rootExit && pendingOutput.size > 0) {
+      traceCleanup("root-output-grace-wait");
       await waitWithinGrace(rootSettledDone.promise);
+      traceCleanup("root-output-grace-settled");
     }
     if (subreaper) {
       try {
+        traceCleanup("descendants-wait");
         while (!subreaper.drain(forceCleanup || left(deadline) <= 0 ? "SIGKILL" : "SIGTERM")) {
           await delay(10, true);
         }
         descendantsReaped = true;
+        traceCleanup("root-result-output-wait");
         await rootSettledDone.promise;
+        traceCleanup("root-result-output-settled");
         settleLostHostLineage();
+        traceCleanup("lineage-wait");
         await lineageDone.promise;
+        traceCleanup("lineage-settled");
         if (!lineageClosed) {
           throw new Error("native owner lost lineage observation before EOF");
         }
@@ -272,6 +301,7 @@ export function runServiceChildGroupAnchor(): void {
         }
         await closeAuthority(reason, false);
       } catch (error) {
+        traceCleanup("cleanup-error");
         await send({
           type: "result-error",
           error: error instanceof Error ? error.message : String(error),
@@ -396,7 +426,7 @@ export function runServiceChildGroupAnchor(): void {
     await waitForRetirement(GRACEFUL_CANCEL_TIMEOUT_MS);
     closeFds(start.parentLineageFds);
     ownedLineage?.destroy();
-    const drained = Promise.all(releaseOutput.map((release) => release()));
+    const drained = Promise.all(outputRelays.map((relay) => relay.release()));
     command.unref();
     const transportClosed =
       control && !control.destroyed ? once(control, "close").catch(() => undefined) : undefined;
@@ -421,6 +451,7 @@ export function runServiceChildGroupAnchor(): void {
         message.closingSequence === closingSequence
       ) {
         lastHostSequence = message.sequence;
+        traceCleanup("closing-acknowledged");
         retirementReady.resolve(true);
       }
       return;
@@ -479,6 +510,9 @@ export function runServiceChildGroupAnchor(): void {
         );
         return;
       default:
+        if (command && message.signal === "SIGKILL") {
+          void send({ type: "cancel-received" });
+        }
         void requestCleanup("cancel", message.signal);
     }
   };
@@ -607,6 +641,7 @@ export function runServiceChildGroupAnchor(): void {
       }
       lineageClosed = closed;
       lineageDone.resolve();
+      traceCleanup(closed ? "lineage-eof" : "lineage-failed");
       if (closed) {
         if (state !== "active" || next.releaseOnRootExit || next.detachedPayload) {
           return;
@@ -650,10 +685,11 @@ export function runServiceChildGroupAnchor(): void {
       }
     };
     const outputCommand = command;
-    releaseOutput = (["stdout", "stderr"] as const).map((stream) =>
+    outputRelays = (["stdout", "stderr"] as const).map((stream) =>
       relayCommandOutput(outputCommand[stream]!, process[stream], () => {
         shutdownOutput?.(stream === "stdout" ? 1 : 2, 1);
         pendingOutput.delete(stream);
+        traceCleanup("output-settled-" + stream);
         settleRoot();
       }),
     );
@@ -711,12 +747,13 @@ export function runServiceChildGroupAnchor(): void {
     }
     command.once("exit", (code, signal) => {
       rootExit = { code, signal };
+      traceCleanup("root-exit");
       rootResultDelivery = send({ type: "root-result", code, signal });
       rootExited.resolve();
       settleRoot();
       if (next.releaseOnRootExit && !next.terminateOnHostLoss && state === "active") {
         void (async () => {
-          await Promise.race([rootSettledDone.promise, delay(ROOT_EXIT_OUTPUT_GRACE_MS)]);
+          await waitForCommandOutput(outputRelays, rootSettledDone.promise);
           await rootResultDelivery;
           await settleDescendants();
         })();

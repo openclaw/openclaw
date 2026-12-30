@@ -43,6 +43,7 @@ describe("Gateway operation policy reload", () => {
     "gateway.controlUi.allowedOrigins",
     "gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback",
     "gateway.nodes.commands.allow",
+    "gateway.nodes.ssh.Lab.port",
     "gateway.nodes.pluginTools.enabled",
     "gateway.nodes.allowSkills",
     "gateway.nodes.browser.mode",

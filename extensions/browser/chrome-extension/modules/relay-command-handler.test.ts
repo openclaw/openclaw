@@ -37,6 +37,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("relay authority rechecks", () => {
   it.each([
     ["Runtime.evaluate", undefined, undefined],
+    ["Input.dispatchMouseEvent", { type: "mouseReleased" }, undefined],
     ["Page.navigate", { url: "about:blank#other" }, undefined],
     ["Page.navigate", { url: "about:blank" }, "child"],
   ] as const)("checks access around native %s (%j, %s)", async (method, params, sessionId) => {
@@ -54,6 +55,7 @@ describe("relay authority rechecks", () => {
     expect(command).toBeLessThan(after);
     expect(ctx.navigateTab).not.toHaveBeenCalled();
     expect(ctx.requireNavigatedTab).not.toHaveBeenCalled();
+    expect(ctx.requireInputReceipt).not.toHaveBeenCalled();
     expect(ctx.send).toHaveBeenCalledWith({ type: "result", seq: 1, result: { value: 1 } });
   });
   it("routes root sessionless literal blank navigation through provenance and its post-check", async () => {

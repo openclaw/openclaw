@@ -25,6 +25,7 @@ export function createEmbeddedRunStageSummaryEmitter(options: {
   runId: string;
   sessionId?: string;
   tracker: ReturnType<typeof createStageTimingTracker>;
+  waits?: ReadonlyMap<string, number>;
 }): (phase: string) => void {
   return (phase) =>
     logEmbeddedRunStageSummary(
@@ -32,6 +33,8 @@ export function createEmbeddedRunStageSummaryEmitter(options: {
       options.log,
       () =>
         `[trace:embedded-run] ${options.label}: runId=${options.runId} sessionId=${options.sessionId} phase=${phase}`,
+      undefined,
+      options.waits,
     );
 }
 
@@ -40,6 +43,7 @@ export function logEmbeddedRunStageSummary(
   log: Parameters<typeof createEmbeddedRunStageSummaryEmitter>[0]["log"],
   prefix: () => string,
   thresholds?: { totalThresholdMs?: number; stageThresholdMs?: number },
+  waits?: ReadonlyMap<string, number>,
 ): void {
   const shouldWarn =
     summary.totalMs >= (thresholds?.totalThresholdMs ?? EMBEDDED_RUN_STAGE_WARN_TOTAL_MS) ||
@@ -48,12 +52,19 @@ export function logEmbeddedRunStageSummary(
         stage.durationMs >= (thresholds?.stageThresholdMs ?? EMBEDDED_RUN_STAGE_WARN_STAGE_MS),
     );
   if (shouldWarn || log.isEnabled("trace")) {
-    const message = formatEmbeddedRunStageSummary(prefix(), summary);
+    const message = formatEmbeddedRunStageSummary(prefix(), summary, waits);
     log[shouldWarn ? "warn" : "trace"](message);
   }
 }
 
-function formatEmbeddedRunStageSummary(prefix: string, summary: StageTimingSummary): string {
+function formatEmbeddedRunStageSummary(
+  prefix: string,
+  summary: StageTimingSummary,
+  waits?: ReadonlyMap<string, number>,
+): string {
   const stages = formatStageTimings(summary.stages);
-  return `${prefix} pid=${process.pid} threadId=${threadId} isMainThread=${isMainThread} totalMs=${summary.totalMs} stages=${stages}`;
+  const detail = waits?.size
+    ? ` waits=${Array.from(waits, ([name, duration]) => `${name}:${duration}ms`).join(",")}`
+    : "";
+  return `${prefix} pid=${process.pid} threadId=${threadId} isMainThread=${isMainThread} totalMs=${summary.totalMs} stages=${stages}${detail}`;
 }

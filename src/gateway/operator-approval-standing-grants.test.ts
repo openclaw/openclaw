@@ -16,6 +16,7 @@ import {
 } from "../cron/store/run-receipt-store.test-support.js";
 import type { CronRunReceiptHandle } from "../cron/store/run-receipt.types.js";
 import type { CronStoredJob } from "../cron/types.js";
+import { writeExecApprovalsConfigRow } from "../infra/exec-approvals-sqlite.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { assertSqliteSchemaContains } from "../infra/sqlite-schema-contract.test-support.js";
@@ -37,6 +38,7 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { ExecApprovalManager } from "./exec-approval-manager.js";
+import { deviceDecision } from "./operator-approval-resolution.test-support.js";
 import {
   buildCronExecOperationBinding,
   parseCronExecOperationBinding,
@@ -120,7 +122,7 @@ afterEach(async () => {
   }
 });
 
-function approval(id: string, overrides: Partial<NewOperatorApproval> = {}): NewOperatorApproval {
+function approval(id: string): NewOperatorApproval {
   return {
     id,
     kind: "exec",
@@ -139,7 +141,6 @@ function approval(id: string, overrides: Partial<NewOperatorApproval> = {}): New
     runtimeEpoch: "epoch-1",
     createdAtMs: NOW_MS,
     expiresAtMs: NOW_MS + 60_000,
-    ...overrides,
   };
 }
 
@@ -279,6 +280,45 @@ function consume(params: Parameters<typeof grantInput>[0]) {
 }
 
 describe("cron standing grant mint", () => {
+  it("rejects a pending permanent decision atomically after host policy disables new grants", async () => {
+    const databaseOptions = createDatabaseOptions();
+    const revision = seedCronJob(databaseOptions);
+    await insertOperatorApproval({ approval: approval("approval-1"), databaseOptions });
+    const database = openOpenClawStateDatabase(databaseOptions);
+    writeExecApprovalsConfigRow({
+      db: database.db,
+      file: { version: 1, defaults: { allowAlways: false } },
+    });
+    const result = await resolveOperatorApproval({
+      id: "approval-1",
+      decision: "allow-always",
+      resolver: { kind: "device", id: "reviewer-1" },
+      nowMs: NOW_MS + 1_000,
+      databaseOptions,
+      standingGrant: {
+        kind: "cron",
+        agentId: "main",
+        cronJobId: "job-1",
+        jobConfigRevision: revision,
+        operationBinding: OPERATION_BINDING,
+        expiresAtMs: null,
+      },
+    });
+    expect(result).toMatchObject({
+      outcome: "decision-not-allowed",
+      record: { status: "pending" },
+    });
+    expect(readGrantRows(databaseOptions) ?? []).toEqual([]);
+    expect(
+      (
+        await resolveOperatorApproval(
+          deviceDecision("approval-1", "allow-once", "reviewer-1", NOW_MS + 2_000, databaseOptions),
+        )
+      ).outcome,
+    ).toBe("resolved");
+    expect(readGrantRows(databaseOptions) ?? []).toEqual([]);
+  });
+
   it.each([null, NOW_MS + 1_000 + THIRTY_DAYS_MS])(
     "mints a scoped grant with frozen expiry %s in the resolution transaction",
     async (expiresAtMs) => {

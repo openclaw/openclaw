@@ -1,7 +1,8 @@
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { SANDBOX_DOCKER_EXPLICIT_ENV_POLICY_EPOCH } from "./config-hash.js";
@@ -14,7 +15,11 @@ import {
   SANDBOX_MOUNT_FORMAT_VERSION,
 } from "./workspace-mounts.js";
 
+const USER_STORAGE_CONFIG = "/home/operator/.config/containers/storage.conf";
+
 describe("ensureSandboxContainer recreation and managed mounts", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   const harness = createSandboxContainerTestHarness();
   const {
     spawnState,
@@ -177,6 +182,32 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     ).rejects.toThrow("sandbox.dangerous_network_mode=true");
     expectNoMutation();
     expect(spawnState.calls.some((call) => call.command === "docker")).toBe(false);
+  });
+
+  it("restarts a stopped container only while its bind sources pass the creation check", async () => {
+    const outside = fs.realpathSync(tempDirs.make("openclaw-container-outside-"));
+    const source = path.join(workspaceDir, "cache");
+    fs.mkdirSync(path.join(workspaceDir, "data"));
+    fs.symlinkSync("data", source);
+    cfg = createSandboxConfig([], [`${source}:/cache:rw`]);
+    prepareCreation(true);
+    await ensure();
+    registryMocks.readRegistryEntry.mockResolvedValue(
+      registryMocks.updateRegistry.mock.calls.at(-1)?.[0],
+    );
+    spawnState.inspectRunning = false;
+    await expect(ensure()).resolves.toMatchObject({ currentConfig: true });
+    expect(calls("start")).toHaveLength(2);
+
+    fs.unlinkSync(source);
+    fs.symlinkSync(outside, source);
+    spawnState.inspectRunning = false;
+    const restart = ensure();
+    await expect(restart).rejects.toThrow('Sandbox container "oc-test-shared" was not restarted.');
+    await expect(restart).rejects.toThrow(`bind mount "${source}:/cache:rw"`);
+    await expect(restart).rejects.toThrow("put the original directory back at that path");
+    expect(calls("start")).toHaveLength(2);
+    expect(calls("create")).toHaveLength(1);
   });
 
   it("serializes provisioning and inspects each admitted container once", async () => {
@@ -525,6 +556,49 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       );
     },
   );
+
+  it.each([
+    { expected: "both" },
+    { root: "writable", expected: "none" },
+    { graphOptions: { "overlay.mountopt": "nodev" }, expected: "none" },
+    { supportsVolatile: "false", expected: "none" },
+    { version: "6.0.0", configFile: undefined, expected: "none" },
+    { hostFile: "/etc/containers/storage.conf", expected: "none" },
+    { hostFile: USER_STORAGE_CONFIG, expected: "none" },
+    { hostFile: USER_STORAGE_CONFIG, hostError: "EACCES", expected: "none" },
+    { hostFileLater: USER_STORAGE_CONFIG, expected: "first" },
+  ])("starts a sandbox without a disk flush only where the host allows it: %j", async (row) => {
+    let hostFile = row.hostFile;
+    vi.spyOn(fsp, "access").mockImplementation(async (file) => {
+      if (file !== hostFile || row.hostError) {
+        const code = file === hostFile ? row.hostError : "ENOENT";
+        throw Object.assign(new Error("unavailable"), { code });
+      }
+    });
+    cfg.backend = "podman";
+    cfg.docker.readOnlyRoot = row.root !== "writable";
+    spawnState.readOnlyRoot = cfg.docker.readOnlyRoot;
+    const store = {
+      configFile: "configFile" in row ? row.configFile : USER_STORAGE_CONFIG,
+      graphOptions: row.graphOptions ?? {},
+      graphStatus: { "Supports volatile": row.supportsVolatile ?? "true" },
+    };
+    spawnState.podmanInfo = `true\tfalse\t\t${row.version ?? "5.7.0"}\t${JSON.stringify(store)}\n`;
+    prepareCreation(true);
+    await ensure(podmanParams());
+    registryMocks.readRegistryEntry.mockResolvedValue(
+      registryMocks.updateRegistry.mock.calls.at(-1)?.[0],
+    );
+    spawnState.inspectRunning = false;
+    hostFile ??= row.hostFileLater;
+    await ensure(podmanParams());
+    const starts = calls("start");
+    const flagged = spawnState.calls.filter((call) =>
+      call.globalArgs.includes("overlay.mountopt=volatile"),
+    );
+    expect(starts).toHaveLength(2);
+    expect(flagged).toEqual(starts.slice(0, { both: 2, first: 1, none: 0 }[row.expected]));
+  });
 
   it("rejects a preselected Podman target that changed before allocation", async () => {
     await expect(

@@ -1,6 +1,7 @@
 import { asNullableRecord, expectDefined } from "@openclaw/normalization-core";
 import { expect, it as baseIt, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import * as personalCatalogReads from "../../agents/auth-profiles/sqlite-read.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import { resolvePublishedModelCatalogOwner } from "../../agents/prepared-model-catalog-owner.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -29,7 +30,10 @@ import {
 import { setCanonicalUserPreferences } from "../../state/user-preferences.js";
 import { publishUserProfileAliasChange } from "../../state/user-profile-events.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
-import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
+import {
+  mergeCanonicalUserProfiles,
+  setCanonicalUserProfileRole,
+} from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
   type OpenClawTestState,
@@ -46,9 +50,11 @@ import { buildGatewaySessionRow } from "../session-utils-row.js";
 import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
 import {
   connectChatMetadataAccount,
+  createChatMetadataHarness,
   createChatMetadataOwner,
   createOpenAIChatMetadataConfig,
 } from "./chat-metadata-runtime.test-support.js";
+import * as sessionModels from "./models-list-session.js";
 import { modelsHandlers } from "./models.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
@@ -138,6 +144,7 @@ function fixture(state: OpenClawTestState) {
     config,
     client,
     clients,
+    owner,
     snapshot,
     context,
     invalidateSnapshot: () => {
@@ -252,12 +259,134 @@ function expectPersonal(respond: Reply, authProfileId: string) {
   });
 }
 
+it.each([
+  ["retained saved session", "session", "connect", true],
+  ["retained default", "retained", "connect", false],
+  ["prepared default", "prepared", "connect", false],
+  ["explicit refresh", "refresh", "connect", false],
+  ["incoming profile merge", "prepared", "merge", false],
+  ["retained default on transfer", "retained", "merge", false],
+  ["retained default after an empty merge", "retained", "empty", true],
+  ["retained disconnected default after a merge", "retained", "disconnected", true],
+  ["admitted role", "prepared", "role", true],
+  ["explicit refresh after a role change", "refresh", "role", true],
+] as const)(
+  "guards the %s catalog until the reply is published",
+  async ([, kind, change, unchanged], f) => {
+    const saved = kind === "session";
+    const retained = saved || kind === "retained";
+    const target =
+      change !== "role" && change !== "connect"
+        ? ensureProfileForEmail("recipient@example.test")
+        : undefined;
+    if (target) {
+      if (change === "disconnected") {
+        connectChatMetadataAccount(target.id);
+        clearUserProfileAuthLink({ profileId: target.id, provider: "openai" });
+      }
+      f.client.authenticatedUserProfile = gatewayProfile(
+        target.id,
+        target.displayName,
+        target.updatedAt,
+      );
+    } else {
+      clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
+    }
+    const sessionKey = "agent:main:link-during-reply";
+    if (saved) {
+      await f.saveSession(sessionKey);
+    }
+    const params = {
+      view: "configured",
+      ...(saved ? { sessionKey } : { agentId: "main" }),
+      ...(kind === "refresh" ? { refresh: true } : {}),
+    };
+    const harness = createChatMetadataHarness(f.config, { useDefaultProjection: true });
+    let current = true;
+    harness.setOwner({ ...f.owner, isCurrent: () => current });
+    f.context.readPreparedModelsList = harness.runtime.readModelsList;
+    try {
+      await harness.runtime.refresh();
+      const shared = {
+        models: [expect.objectContaining({ provider: "openai", available: false })],
+      };
+      expectReply(await f.request(params), shared);
+      if (retained) {
+        current = false;
+        expectReply(await f.request(params), shared);
+      }
+      const prepare = sessionModels.prepareSessionModelsList;
+      using preparation = vi
+        .spyOn(sessionModels, "prepareSessionModelsList")
+        .mockImplementationOnce(async (input) => {
+          const read = await prepare(input);
+          expect(Boolean(input.retained)).toBe(retained);
+          if (change === "role") {
+            await setCanonicalUserProfileRole(f.person.id, "reader");
+          } else if (target) {
+            const source =
+              change === "empty" ? ensureProfileForEmail("empty@example.test") : f.person;
+            await mergeCanonicalUserProfiles(source.id, target.id);
+            expect(listUserProfileAuthLinks(target.id)).toMatchObject(
+              change === "merge" ? [{ authProfileId: f.authProfileId }] : [],
+            );
+          } else {
+            connectChatMetadataAccount(f.person.id);
+          }
+          return read;
+        });
+      const response = await f.request(params);
+      expect(preparation).toHaveBeenCalledOnce();
+      if (unchanged) {
+        expectReply(response, shared);
+        if (saved) {
+          expectReply(await f.request(params), shared);
+        }
+      } else {
+        expectError(response, { code: "UNAVAILABLE", retryable: true });
+      }
+    } finally {
+      await harness.runtime.stop();
+    }
+  },
+);
+
+it.each([
+  ["fallback", "role", false],
+  ["explicit refresh", "role", true],
+  ["explicit refresh", "unlink", true],
+] as const)(
+  "guards %s during an account read with a concurrent %s change",
+  async ([, change, refresh], f) => {
+    const read = personalCatalogReads.readPersonalCatalogProfiles;
+    using lookup = vi
+      .spyOn(personalCatalogReads, "readPersonalCatalogProfiles")
+      .mockImplementationOnce(async (...args) => {
+        const profiles = await read(...args);
+        if (change === "role") {
+          await setCanonicalUserProfileRole(f.person.id, "reader");
+        } else {
+          clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
+        }
+        return profiles;
+      });
+    const response = await f.request({ agentId: "main", view: "configured", refresh });
+    expect(lookup).toHaveBeenCalledOnce();
+    if (change === "role") {
+      expectModels(response, true);
+    } else {
+      expectError(response, { code: "UNAVAILABLE", retryable: true });
+    }
+  },
+);
+
 it("shares selection revisions with events, ignoring activity", async (f) => {
   const scope = await f.saveSession("agent:main:catalog-revision", "pinned");
   let revision: unknown;
   for (const [patch, changed] of [
     [{}, true],
     [{ label: "Renamed", updatedAt: 2, lastReadAt: 2 }, false],
+    [{ agentHarnessId: "openclaw", totalTokens: 10 }, false],
     [{ authProfileOverride: "openai:shared" }, true],
     [{ modelOverride: "gpt-5.6-luna", providerOverride: "openai" }, true],
     [{ agentRuntimeOverride: "openclaw" }, true],
@@ -320,6 +449,8 @@ it.each(["missing", "foreign"] as const)(
 
 it.each([
   "selected patch",
+  "recorded harness",
+  "locked harness",
   "unselected model",
   "selected reset",
   "store close",
@@ -337,6 +468,12 @@ it.each([
         await patchSessionEntryCore(scope, () => ({ label: "changed", lastReadAt: 2 }), {
           preserveActivity: true,
           skipMaintenance: true,
+        });
+      } else if (change === "recorded harness" || change === "locked harness") {
+        await writeSessionFixture(scope, {
+          agentHarnessId: "openclaw",
+          totalTokens: 10,
+          ...(change === "locked harness" ? { modelSelectionLocked: true } : {}),
         });
       } else if (change === "unselected model") {
         const other = await f.saveSession("agent:main:other");
@@ -366,6 +503,7 @@ it.each([
   );
   if (
     change === "selected patch" ||
+    change === "recorded harness" ||
     change === "unselected model" ||
     change === "profile alias change"
   ) {

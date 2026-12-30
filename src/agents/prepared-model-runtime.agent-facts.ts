@@ -45,6 +45,7 @@ export async function prepareAgentFacts(
     authStore: authFacts.store,
     templateAuthStorage: authFacts.authStorage,
     credentials: authFacts.credentials,
+    selectedProfileIds: authFacts.selectedProfileIds,
     configuredModelRefs: configuredScope.configuredModelRefs.flatMap(({ value }) => {
       const ref = parseModelCatalogRef(value);
       return ref ? [ref] : [];

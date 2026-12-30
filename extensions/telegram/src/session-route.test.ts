@@ -185,6 +185,18 @@ describe("telegram session route", () => {
   });
 
   it.each([
+    ["-100:topic:42", "-100:topic:77", 77],
+    ["-100:direct-topic:42", "-100:direct-topic:42", 42],
+  ] as const)("routes an explicit send thread for %s", async (target, destination, threadId) => {
+    expect(await resolveRoute(target, { threadId: "77" })).toMatchObject({
+      sessionKey: `agent:main:telegram:group:${destination}`,
+      from: `telegram:group:${destination}`,
+      to: `telegram:${destination}`,
+      threadId,
+    });
+  });
+
+  it.each([
     ["-1001:Topic:77", "77", "-1001:topic:77"],
     ["-1001:direct-topic:77", "direct-topic:77", "-1001:direct-topic:77"],
   ])("round-trips registered session topic %s", (rawId, expectedThread, target) => {

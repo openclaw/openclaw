@@ -284,10 +284,11 @@ export async function markTemplateReadyAsync(
   commitGuard: () => void,
   publication?: OpenClawStateWorkerOperations["worktrees.templates.ready"]["input"]["publication"],
   workerAuthority?: WorktreeWorkerAuthority,
+  advance?: OpenClawStateWorkerOperations["worktrees.templates.ready"]["input"]["advance"],
 ): Promise<boolean> {
   const ready = await runTemplateCommand(
     env,
-    { type: "worktrees.templates.ready", input: { id, now, publication } },
+    { type: "worktrees.templates.ready", input: { id, now, publication, advance } },
     commitGuard,
     workerAuthority,
   );

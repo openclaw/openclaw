@@ -133,7 +133,7 @@ export function formatGooglePlanError(ctx: ProviderFailoverErrorContext): string
     return `You've used your Google AI Ultra plan allowance for Gemini in OpenClaw.${error.resetsIn ? ` It refreshes in ${error.resetsIn}.` : ""}\nUntil then, use a Gemini API key and claim the monthly Gemini API credits included with Ultra. Antigravity's limits are separate: https://ai.dev/connect`;
   }
   if (error?.kind === "not-on-plan") {
-    return "This model or feature isn't included in your Google AI Ultra plan.\nChoose Gemini 4 Hydrogen, Neon, Carbon, or Gemini 3.5 Flash-Lite, or use a Gemini API key. Guide: https://ai.dev/connect";
+    return "This model or feature isn't included in your Google AI Ultra plan.\nChoose Gemini Helium, Hydrogen, Neon, Carbon, or Gemini 3.5 Flash-Lite, or use a Gemini API key. Guide: https://ai.dev/connect";
   }
   if (error?.kind === "region") {
     return "Google AI Ultra plan access isn't available in your region.\nCheck Google's supported regions and turn off VPNs or proxies that route through an unsupported region: https://ai.dev/connect";

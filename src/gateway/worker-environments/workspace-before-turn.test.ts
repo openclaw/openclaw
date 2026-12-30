@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import {
@@ -11,6 +12,7 @@ import {
   cleanupWorkerTurnLauncherTest,
   ENVIRONMENT_ID,
   OWNER_EPOCH,
+  pairedDeviceEnvironment,
   placements,
   root,
   seedActivePlacement,
@@ -33,7 +35,10 @@ import { withStagedWorkerWorkspaceResult } from "./workspace-result-staging.js";
 beforeEach(setupWorkerTurnLauncherTest);
 afterEach(cleanupWorkerTurnLauncherTest);
 
-async function fixture(quiescenceError?: Error) {
+async function fixture(
+  quiescenceError?: Error,
+  executionMode: "worker-turn" | "remote-exec" = "worker-turn",
+) {
   const local = path.join(root, "gateway");
   const remote = path.join(root, "worker");
   await fs.mkdir(local);
@@ -114,12 +119,15 @@ async function fixture(quiescenceError?: Error) {
       });
     },
   };
-  await seedActivePlacement("worker-turn", remote, base.manifestRef);
+  await seedActivePlacement(executionMode, remote, base.manifestRef);
   const workspaceOperations = createWorkerWorkspaceOperationCoordinator();
   const claim = (id: string) =>
     placements.claimTurn({
       ...sessionTarget,
-      owner: { kind: "worker", environmentId: ENVIRONMENT_ID, ownerEpoch: OWNER_EPOCH },
+      owner:
+        executionMode === "remote-exec"
+          ? { kind: "local" as const, environmentId: ENVIRONMENT_ID, ownerEpoch: OWNER_EPOCH }
+          : { kind: "worker" as const, environmentId: ENVIRONMENT_ID, ownerEpoch: OWNER_EPOCH },
       claimId: id,
       runId: id,
     });
@@ -137,6 +145,7 @@ async function fixture(quiescenceError?: Error) {
       },
       async () => {
         const params = {
+          environments: { get: pairedDeviceEnvironment },
           placement,
           placements,
           turnClaim,
@@ -254,6 +263,42 @@ it("reports an input refresh failure without claiming the turn ran", async () =>
   expect(pending).toMatchObject({ claimId: claim.claimId, workspaceAcceptedAtMs: null });
 });
 
+it("keeps a device chat on its device without starting a turn its new inputs missed", async () => {
+  const f = await fixture(new Error("permission denied, open 'private.txt'"), "remote-exec");
+  await f.stage();
+  const claim = await f.claim("repair-turn");
+  await expect(f.execute(claim, true)).rejects.toMatchObject({
+    name: "WorkerWorkspaceReconciliationError",
+  });
+  expect(placements.validateTurnClaim(claim)).toBe(true);
+  expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+  await expect(fs.stat(path.join(f.remote, "incoming/file.txt"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
+it("repeats the reason under each message refused while device files cannot be saved", async () => {
+  const f = await fixture(new Error("permission denied, open 'private.txt'"), "remote-exec");
+  for (const id of ["first-refused", "second-refused"]) {
+    const claim = await f.claim(id);
+    await expect(f.execute(claim, true)).rejects.toMatchObject({
+      name: "WorkerWorkspaceReconciliationError",
+    });
+    await placements.releaseTurnIfOwned(claim);
+  }
+  const notices = SessionManager.open(sessionTarget)
+    .getEntries()
+    .filter(
+      (entry) =>
+        entry.type === "custom_message" && entry.customType === "cloud-workspace-recovery-failed",
+    );
+  expect(notices).toHaveLength(2);
+  expect(notices[1]).toMatchObject({
+    display: true,
+    content: expect.stringContaining("Fix the cause, then send a message to save them."),
+  });
+});
+
 it("classifies an offline node during input refresh while retaining recovery custody", async () => {
   const f = await fixture(new WorkerTunnelOwnerDisconnectedError());
   const claim = await f.claim("offline-input");
@@ -265,4 +310,16 @@ it("classifies an offline node during input refresh while retaining recovery cus
   const [pending] = await placements.listPendingWorkspaceResultsAsync();
   expect(pending).toMatchObject({ claimId: claim.claimId, workspaceAcceptedAtMs: null });
   expect(pending?.recoveryRequestedAtMs).toEqual(expect.any(Number));
+});
+
+it("releases a Gateway-owned turn without failing its placement when the node is offline before execution", async () => {
+  const f = await fixture(new WorkerTunnelOwnerDisconnectedError(), "remote-exec");
+  const claim = await f.claim("offline-gateway-turn");
+  await expect(f.execute(claim, true)).rejects.toMatchObject({
+    name: "WorkerRunnerUnavailableError",
+    code: "runner-offline",
+  });
+  expect(placements.validateTurnClaim(claim)).toBe(false);
+  expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
+  expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
 });

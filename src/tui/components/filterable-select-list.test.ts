@@ -1,5 +1,5 @@
 import { renderFakeCursor, visibleWidth } from "@earendil-works/pi-tui";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../../packages/terminal-core/src/ansi.js";
 import { FilterableSelectList, type FilterableSelectItem } from "./filterable-select-list.js";
 import { attacks, expectText, select, theme, typeText } from "./render.test-support.js";
@@ -12,8 +12,9 @@ const testItems: FilterableSelectItem[] = [
 ];
 
 describe("FilterableSelectList", () => {
-  const createList = (items = testItems, maxVisible = 5) => {
+  const createList = (items = testItems, maxVisible = 5, screenReader = false) => {
     const list = new FilterableSelectList(maxVisible, theme);
+    list.screenReaderRows = screenReader ? () => 24 : undefined;
     list.setItems(items);
     return list;
   };
@@ -104,5 +105,35 @@ describe("FilterableSelectList", () => {
     list.handleInput("\x1b");
     typeText(list, "picker-title");
     expect(select(list)).toMatchObject({ searchText: "raw-filter-target", value: rawValue });
+  });
+
+  describe("scroll window", () => {
+    const many: FilterableSelectItem[] = Array.from({ length: 20 }, (_, i) => ({
+      value: `s-${i}`,
+      label: `session-${String(i).padStart(2, "0")}`,
+    }));
+    const rows = (list: FilterableSelectList) =>
+      list
+        .render(80)
+        .slice(1)
+        .join("\n")
+        .match(/session-\d{2}/gu) ?? [];
+
+    it("wraps, refilters and ignores empty selections in a stable window", () => {
+      const list = createList(many, 5, true);
+      list.handleInput("\x1b[A");
+      expect(select(list)?.value).toBe("s-19");
+      list.handleInput("\x1b[B");
+      expect(select(list)?.value).toBe("s-0");
+      typeText(list, "session-15");
+      expect(select(list)?.value).toBe("s-15");
+      typeText(list, "missing");
+      list.handleInput("\x1b[B");
+      const onSelect = vi.fn();
+      list.onSelect = onSelect;
+      list.handleInput("\r");
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(rows(list)).toEqual([]);
+    });
   });
 });

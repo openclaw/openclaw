@@ -32,6 +32,7 @@ import type {
   SecretEgressSentinelBinding,
 } from "../secrets/egress-proxy/proxy-server.js";
 import { registerSecretEgressProxyProcess } from "../secrets/egress-proxy/registry.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
@@ -56,6 +57,7 @@ import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-ho
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
 import {
   armExecStallNotice,
+  captureExecRequesterSource,
   maybeNotifyOnExit,
   prepareExecExitNotification,
 } from "./bash-tools.exec-notify.js";
@@ -210,6 +212,7 @@ export async function runExecProcess({
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;
+  shellPathBaseline?: string;
   secretEgressBindings?: readonly SecretEgressSentinelBinding[];
   githubProfileDir?: string;
   pathPrepend?: string[];
@@ -226,6 +229,7 @@ export async function runExecProcess({
   sessionsYieldAvailable?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   requestOwners?: readonly ExecRequestOwner[];
+  wakeOwners?: readonly ExecRequestOwner[];
   scopeKey?: string;
   sessionKey?: string;
   startedByRunId?: string;
@@ -233,10 +237,12 @@ export async function runExecProcess({
   agentId?: string;
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
+  replyOnExit?: boolean;
   timeoutSec: number | null;
   deadlineSource?: "default" | "explicit";
   processContinuationAvailable?: boolean;
   independentService?: boolean;
+  runWaitsForExit?: boolean;
   accessLossOwners?: readonly ExecRequestOwner[];
   startupSignal?: AbortSignal;
   onUpdate?: (partialResult: AgentToolResult<ExecToolDetails>) => void;
@@ -278,6 +284,15 @@ export async function runExecProcess({
     OPENCLAW_SHELL: "exec",
   };
 
+  const taskCleanup =
+    opts.startedByRunId && opts.sessionKey && isSubagentSessionKey(opts.sessionKey)
+      ? await import("./subagents/registry/subagent-registry-execution-cleanup.js")
+      : undefined;
+  const task =
+    taskCleanup && opts.startedByRunId
+      ? await taskCleanup.captureSubagentProcessTask(opts.startedByRunId, opts, startupSignal)
+      : undefined;
+  startupSignal?.throwIfAborted();
   const session: ProcessSession = createProcessSession(
     withExecRequestOwners(
       {
@@ -287,6 +302,9 @@ export async function runExecProcess({
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
         startedByRunId: opts.startedByRunId,
+        startedByTaskRunId: task?.taskRunId,
+        taskOwnershipChecked: Boolean(taskCleanup),
+        pendingSubagentTask: task?.pendingTask,
         sandboxContainerName: opts.sandbox?.containerName,
         cleanupMs: resolveProcessCleanupMs(opts.cleanupMs),
         agentId: opts.agentId,
@@ -307,7 +325,9 @@ export async function runExecProcess({
         truncated: false,
         backgrounded: false,
         ...(opts.independentService ? { independentService: true as const } : {}),
+        ...(opts.runWaitsForExit ? { runWaitsForExit: true as const } : {}),
         accessLossOwners: opts.accessLossOwners,
+        wakeOwners: opts.notifyOnExit ? opts.wakeOwners : undefined,
         cursorKeyMode: opts.usePty ? "unknown" : "normal",
         bracketedPasteEnabled: opts.usePty ? false : undefined,
       },
@@ -337,10 +357,15 @@ export async function runExecProcess({
     opts.subagentSession === true,
     opts.sessionsYieldAvailable === true,
     opts.runtimePolicySessionKey,
+    opts.replyOnExit,
   );
   if (notificationTarget) {
     await notificationTarget;
   }
+  // The launch below runs outside the tool call that knows who asked.
+  const operatorSource = opts.durable
+    ? captureExecRequesterSource(session.notifySessionTarget)
+    : undefined;
 
   let onUpdate = initialOnUpdate && AsyncLocalStorage.bind(initialOnUpdate);
   let assertPolicyCurrent = initialAssertCurrent;
@@ -456,13 +481,21 @@ export async function runExecProcess({
   const finalizeAndSettleSession = async (
     outcome: ExecProcessOutcome,
     stopFailure?: unknown,
+    observedExitCode?: number,
   ): Promise<ExecProcessOutcome> => {
-    secretEgressGrant?.revoke();
     let finalOutcome = outcome;
     session.finalizing = true;
     try {
       if (!opts.sandbox && managedRun?.waitForExtinction) {
-        finalOutcome = await settleHostExecDescendants(session, managedRun, outcome, opts.warnings);
+        finalOutcome = await settleHostExecDescendants(
+          session,
+          managedRun,
+          outcome,
+          opts.warnings,
+          secretEgressGrant?.revoke,
+        );
+      } else {
+        secretEgressGrant?.revoke();
       }
       if (outcome.exitReason !== "exit") {
         beginSandboxTermination();
@@ -510,6 +543,7 @@ export async function runExecProcess({
       finalOutcome = await settleExecProcessExit({
         session,
         outcome: finalOutcome,
+        observedExitCode,
         onSettledBeforeNotify,
         notifyOnExit: (settledSession, status) =>
           maybeNotifyOnExit(
@@ -529,6 +563,9 @@ export async function runExecProcess({
       if (!opts.sandbox.buildExecSpec) {
         throw new Error("sandbox backend does not provide buildExecSpec");
       }
+      if (opts.sandbox.ready) {
+        await opts.sandbox.ready(startupSignal);
+      }
       const cleanup = opts.sandbox.prepareProcessCleanup?.(shellRuntimeEnv);
       terminateSandboxProcess = cleanup?.terminate.bind(cleanup);
       const backendExecSpec = await opts.sandbox.buildExecSpec({
@@ -541,6 +578,14 @@ export async function runExecProcess({
       assertSandboxCurrent = backendExecSpec.assertCurrent;
       prepareSandboxCurrent = backendExecSpec.prepareCurrent;
       sandboxPrepared = true;
+      if (backendExecSpec.launch) {
+        return {
+          mode: "adapter" as const,
+          launch: backendExecSpec.launch,
+          env: backendExecSpec.env,
+          cwd: backendExecSpec.cwd,
+        };
+      }
       return {
         mode: "child" as const,
         argv: backendExecSpec.argv,
@@ -615,7 +660,7 @@ export async function runExecProcess({
             beforeSpawn: assertHostPolicyCurrent,
             initiateSpawn: launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent),
           },
-          durable,
+          { ...durable, operatorSource },
           opts.spillOwner,
         );
       }
@@ -703,13 +748,17 @@ export async function runExecProcess({
       }
     }
     if (!managedRun) {
-      managedRun = await spawn({
-        ...spawnBase,
-        mode: "child",
-        argv: spawnSpec.argv,
-        stdinMode: spawnSpec.stdinMode,
-        ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
-      });
+      managedRun = await spawn(
+        spawnSpec.mode === "adapter"
+          ? { ...spawnBase, mode: "adapter", start: spawnSpec.launch }
+          : {
+              ...spawnBase,
+              mode: "child",
+              argv: spawnSpec.argv,
+              stdinMode: spawnSpec.stdinMode,
+              ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
+            },
+      );
     }
     if (durable && requestSignal?.aborted) {
       onRequestCancelled();
@@ -740,6 +789,7 @@ export async function runExecProcess({
     assertSandboxCurrent = undefined;
     prepareSandboxCurrent = undefined;
   }
+  taskCleanup?.settlePendingSubagentProcessTask(session);
   session.processActivity = managedRun.activity;
   if (session.notifySessionTarget) {
     runInProcessContext(() => armExecStallNotice(session, opts.subagentSession === true));
@@ -753,6 +803,7 @@ export async function runExecProcess({
     try {
       let outcome: ExecProcessOutcome;
       let stopFailure: unknown;
+      let observedExitCode: number | undefined;
       try {
         const exit = await startedRun.wait().catch((error: unknown) => {
           if (!cancelReason || cancelReason === "manual-cancel") {
@@ -761,6 +812,20 @@ export async function runExecProcess({
           stopFailure = error;
           return buildStoppedRunExit(cancelReason, Date.now() - startedAt);
         });
+        if (
+          !opts.sandbox &&
+          !opts.usePty &&
+          !usingPty &&
+          !cancelReason &&
+          exit.reason === "exit" &&
+          typeof exit.exitCode === "number" &&
+          Number.isFinite(exit.exitCode) &&
+          !exit.exitSignal &&
+          !exit.timedOut &&
+          !exit.noOutputTimedOut
+        ) {
+          observedExitCode = exit.exitCode;
+        }
         outcome = buildExecExitOutcome({
           exit,
           aggregated: session.aggregated.trim(),
@@ -773,7 +838,7 @@ export async function runExecProcess({
       } finally {
         onUpdate = undefined;
       }
-      const finalOutcome = await finalizeAndSettleSession(outcome, stopFailure);
+      const finalOutcome = await finalizeAndSettleSession(outcome, stopFailure, observedExitCode);
       emitCompleted(finalOutcome);
       return finalOutcome;
     } finally {

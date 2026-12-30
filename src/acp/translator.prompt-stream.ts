@@ -27,6 +27,7 @@ import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disc
 import { prepareAcpPromptInput } from "./translator.prompt-input.js";
 import {
   activeReplyRunId,
+  cumulativeSentText,
   type AcpAgentWaitResult,
   type AcpPendingApprovalRelay,
   type AcpPendingPrompt,
@@ -174,7 +175,7 @@ export class AcpTranslatorPromptStream {
                   (typeof isError === "boolean" || result !== undefined)))
             ) {
               missingTools.delete(toolCallId);
-              await this.agentEvents.handleAgentEvent(event);
+              await this.agentEvents.handleAgentEvent(event, "history");
             }
           }
           if (missingTools.size > 0) {
@@ -310,11 +311,28 @@ export class AcpTranslatorPromptStream {
             .map((block) => block[field] ?? "")
             .join("\n")
             .trimEnd();
+          const delivered = pending[sentField] ?? "";
+          if (state === "delta" && blockType === "text") {
+            if (
+              payload.replace === true &&
+              fullText !== undefined &&
+              fullText.length < delivered.length &&
+              delivered.startsWith(fullText)
+            ) {
+              pending.retainedTextAfterReset = fullText;
+            } else if (pending.retainedTextAfterReset !== fullText) {
+              pending.retainedTextAfterReset = undefined;
+            }
+          }
           if (!fullText) {
             continue;
           }
-          let sent = pending[sentField] ?? "";
-          if (state === "final" && blockType === "text" && !fullText.startsWith(sent)) {
+          let sent = delivered;
+          if (
+            state === "final" &&
+            blockType === "text" &&
+            (pending.liveTextInterval || !fullText.startsWith(sent))
+          ) {
             sent = await this.resolveSentReplyText(pending, fullText);
             if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
               return;
@@ -385,7 +403,7 @@ export class AcpTranslatorPromptStream {
       return;
     }
     if (evt.event === "agent") {
-      await this.agentEvents.handleAgentEvent(evt.payload);
+      await this.agentEvents.handleAgentEvent(evt.payload, "live");
     }
   }
 
@@ -840,8 +858,21 @@ export class AcpTranslatorPromptStream {
 
   private async resolveSentReplyText(pending: AcpPendingPrompt, fullText: string | undefined) {
     const sent = pending.sentText ?? "";
+    const interval = pending.liveTextInterval;
+    if (fullText && interval) {
+      const cumulative = cumulativeSentText(pending);
+      if (fullText.startsWith(cumulative)) {
+        return cumulative;
+      }
+    }
     if (!fullText || fullText.startsWith(sent)) {
       return sent;
+    }
+    if (interval) {
+      const answerOnly = sent.slice(interval.retainedPrefix.length).replace(/^\n{1,2}/u, "");
+      if (fullText.startsWith(answerOnly)) {
+        return answerOnly;
+      }
     }
     let boundary = pending.textLengthBeforeTool;
     if (boundary instanceof Promise) {
@@ -978,12 +1009,15 @@ export class AcpTranslatorPromptStream {
         ) {
           continue;
         }
-        await this.agentEvents.handleAgentEvent({
-          sessionKey: pending.sessionKey,
-          runId: pending.idempotencyKey,
-          stream: "tool",
-          data,
-        });
+        await this.agentEvents.handleAgentEvent(
+          {
+            sessionKey: pending.sessionKey,
+            runId: pending.idempotencyKey,
+            stream: "tool",
+            data,
+          },
+          "history",
+        );
       }
     }
     return noReply ? { outputText: "" } : reply;

@@ -44,6 +44,7 @@ export type VideoGenerationMode = "generate" | "imageToVideo" | "videoToVideo";
 export type VideoGenerationModeCapabilities = {
   maxVideos?: number;
   maxInputImages?: number;
+  supportedImageRoles?: readonly string[];
   maxInputImagesByModel?: Readonly<Record<string, number>>;
   maxInputVideos?: number;
   maxInputVideosByModel?: Readonly<Record<string, number>>;
@@ -58,6 +59,7 @@ export type VideoGenerationModeCapabilities = {
   supportsSize?: boolean;
   supportsAspectRatio?: boolean;
   supportsResolution?: boolean;
+  supportsDuration?: boolean;
   supportsAudio?: boolean;
   supportsWatermark?: boolean;
   providerOptions?: Readonly<Record<string, "number" | "boolean" | "string">>;
@@ -80,8 +82,8 @@ export type VideoGenerationCatalogModelEntry = {
 };
 
 export type VideoGenerationIgnoredOverride = {
-  key: "size" | "aspectRatio" | "resolution" | "audio" | "watermark";
-  value: string | boolean;
+  key: "size" | "aspectRatio" | "resolution" | "durationSeconds" | "audio" | "watermark";
+  value: string | boolean | number;
 };
 
 export type VideoGenerationNormalization = {

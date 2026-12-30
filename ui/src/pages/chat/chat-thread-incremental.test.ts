@@ -536,6 +536,23 @@ describe("older-page prepend reuse", () => {
     ]);
   });
 
+  it("links a retained answer when the matching question loads on an older page", () => {
+    const ask = message("ask", "user", 1, "Ready?", {
+      __openclaw: { id: "ask", senderId: "alice", idempotencyKey: "build:user" },
+    });
+    const recent = [
+      ...Array.from({ length: 6 }, (_, i) =>
+        message(`p${i}`, "user", i + 2, `Question ${i}`, {
+          __openclaw: { id: `p${i}`, senderId: i % 2 ? "bob" : "carol" },
+        }),
+      ),
+      message("answer", "assistant", 8, "Ready", { runId: "build" }),
+    ];
+    build("late-answer", recent, {});
+    const last = build("late-answer", [ask, ...recent], {}).at(-1);
+    expect(last?.kind === "group" && last.replyToMessage?.message).toBe(ask);
+  });
+
   it("builds only an older page and its seam turns", () => {
     resetChatThreadState();
     const corpus = createPrependCorpus(3_000);

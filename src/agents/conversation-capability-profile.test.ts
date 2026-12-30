@@ -16,6 +16,7 @@ import {
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
+import { projectNativeMcpRunContext } from "./cli-runner/native-mcp-context.js";
 import {
   prepareConversationCapabilityProfile,
   resolveConversationCapabilityProfile as resolveProfile,
@@ -192,6 +193,27 @@ describe("resolveConversationCapabilityProfile", () => {
       groupPolicy: { allow: ["read", "exec"] },
       explicitToolAllowlist: ["read", "exec"],
     });
+  });
+
+  it("keeps the requesting group's limits on a native MCP voice run without its member's grant", () => {
+    const run = {
+      sessionKey: "agent:main:voice:15550001111",
+      messageProvider: "voice",
+      toolPolicyCeilingOrigin: {
+        sessionKey: "agent:main:whatsapp:group:team",
+        messageProvider: "whatsapp",
+        chatType: "group",
+        groupId: "team",
+        senderId: "alice",
+      },
+    } as const;
+    const profile = resolveProfile({
+      ...projectNativeMcpRunContext(run),
+      config: groupConfig({ "id:alice": { allow: ["read", "exec"] } }),
+      sessionKey: run.sessionKey,
+      agentId: "main",
+    });
+    expect(project(profile)).toEqual(["read"]);
   });
 
   it("uses a scheduled owner group without reapplying sender wildcard policy", () => {

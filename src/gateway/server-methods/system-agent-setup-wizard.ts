@@ -1,5 +1,6 @@
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import { WizardSession } from "../../wizard/session.js";
+import type { createProviderBrowserAuthSession } from "../provider-browser-auth.js";
 import {
   isWizardSessionUnwatched,
   keepWizardTerminalResult,
@@ -13,6 +14,7 @@ import {
 import {
   activateGatewaySetupInference,
   createSystemAgentGatewayRuntime,
+  waitForSavedSettings,
 } from "./system-agent-execution.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "./types.js";
 
@@ -116,6 +118,8 @@ export async function startSetupActivationWizard(params: {
   isLocalClient?: boolean;
   assertCurrent?: () => void;
   activation: SetupActivation;
+  /** Lets a repeated sign-in check an account that is already saved. */
+  askForSaved?: (prompter: WizardPrompter) => Promise<SetupActivation["kind"] | undefined>;
   timeoutMs: number;
 }) {
   const { context, client } = params.request;
@@ -137,13 +141,16 @@ export async function startSetupActivationWizard(params: {
     createSession: (assertCurrent) =>
       new WizardSession(
         async (prompter, signal, runnerSession) => {
+          const savedKind = await params.askForSaved?.(prompter);
+          const { authChoice: _authChoice, ...saved } = params.activation;
           await runSetupActivation({
-            activation: params.activation,
+            activation: savedKind ? { ...saved, kind: savedKind } : params.activation,
             isLocalClient: params.isLocalClient,
             prompter,
             signal,
             runnerSession,
             assertCurrent,
+            waitForSettings: () => waitForSavedSettings(context, signal),
           });
         },
         { timeoutMs: params.timeoutMs },
@@ -154,16 +161,26 @@ export async function startSetupActivationWizard(params: {
 export async function runSetupActivation(params: {
   activation: SetupActivation;
   isLocalClient?: boolean;
+  browser?: ReturnType<typeof createProviderBrowserAuthSession>;
   prompter: WizardPrompter;
   signal: AbortSignal;
   runnerSession: WizardSession;
   assertCurrent: () => void;
+  waitForSettings?: () => Promise<void>;
 }): Promise<string> {
-  const { prompter, signal, runnerSession, assertCurrent } = params;
+  const { prompter, signal, runnerSession } = params;
+  // The browser sign-in must stay valid until its account is saved. Its time limit does not
+  // cover the model check and questions that follow.
+  let signingIn = params.browser;
+  const assertCurrent = () => {
+    params.assertCurrent();
+    signingIn?.assertCurrent();
+  };
   const result = await activateGatewaySetupInference({
     ...params.activation,
     surface: "gateway",
     isRemoteProviderAuth: params.isLocalClient !== true,
+    browserAuthorization: params.browser?.available ? params.browser.authorize : undefined,
     runtime: createSystemAgentGatewayRuntime(),
     prompter,
     signal,
@@ -171,6 +188,7 @@ export async function runSetupActivation(params: {
     assertCurrent,
     beforePersistentEffect: () => {
       assertCurrent();
+      signingIn = undefined;
       runnerSession.lockCancellationForPreparation();
     },
     onPreparationComplete: () => {
@@ -194,6 +212,9 @@ export async function runSetupActivation(params: {
       );
     }
     throw new Error(result.error);
+  }
+  if (!result.gatewayRestartRequired) {
+    await params.waitForSettings?.();
   }
   runnerSession.setModelActivation({
     modelRef: result.modelRef,

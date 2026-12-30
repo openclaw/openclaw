@@ -70,6 +70,7 @@ function isTransientDiscordGatewayResponse(status: number, body: string): boolea
 function createGatewayMetadataError(params: {
   detail: string;
   transient: boolean;
+  status?: number;
   cause?: unknown;
 }): Error {
   const error = new Error(
@@ -84,6 +85,12 @@ function createGatewayMetadataError(params: {
     value: params.transient,
     enumerable: false,
   });
+  if (params.status !== undefined) {
+    Object.defineProperty(error, "status", {
+      value: params.status,
+      enumerable: false,
+    });
+  }
   return error;
 }
 
@@ -137,6 +144,7 @@ export async function fetchDiscordGatewayInfoWithTimeout(params: {
         throw createGatewayMetadataError({
           detail: `Discord API /gateway/bot failed (${response.status}): ${summary}`,
           transient,
+          status: transient ? undefined : response.status,
         });
       }
       try {

@@ -96,6 +96,11 @@ suite.define(() => {
           },
         },
       });
+      const breakdown = Promise.withResolvers<void>();
+      await page.route(/\/chat-context-breakdown(?:-[^/]+\.js|\.tsx)(?:\?.*)?$/, async (route) => {
+        await breakdown.promise;
+        await route.continue();
+      });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       await gateway.waitForRequest("sessions.messages.subscribe");
       const draft = page
@@ -121,6 +126,10 @@ suite.define(() => {
       await compacting.waitFor();
       expect(await compacting.isDisabled()).toBe(true);
       expect(await draft.inputValue()).toBe("Keep this unsent draft");
+      breakdown.resolve();
+      await summary.getByText("Messages & other", { exact: true }).waitFor();
+      expect(await compactButton.getAttribute("aria-busy")).toBe("true");
+      expect(await compactButton.isDisabled()).toBe(true);
 
       const compacted = { ...session, totalTokens: 21000, updatedAt: 2 };
       await gateway.setSessionsListResponse({ sessions: [compacted] });
@@ -292,14 +301,23 @@ suite.define(() => {
       const run = summary.locator('[data-chat-usage-row="run"]');
       expect(await run.textContent()).toMatch(/Latest run\s*88\.52%\s*—/);
       expect(await total.textContent()).toMatch(/Session total\s*91\.35%\s*≥ \$3,585\.73/);
-      const cells = async (row: typeof run) =>
-        row.locator(":scope > *").evaluateAll((nodes) =>
-          nodes.map((node) => {
+      const cacheRow = summary.locator('[data-chat-usage-row="prompt-cache"]');
+      expect(await cacheRow.textContent()).toMatch(/^Prompt cache\s*warm until \S/);
+      const usage = summary.locator(".context-usage__usage");
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await waitForControlUiFrameLayout([usage]);
+      const [runCells, totalCells, cacheCells] = await usage.evaluate((element) => {
+        const cells = (selector: string) =>
+          Array.from(element.querySelector(selector)!.children, (node) => {
             const box = node.getBoundingClientRect();
             return { top: Math.round(box.top), right: Math.round(box.right), height: box.height };
-          }),
-        );
-      const [runCells, totalCells] = [await cells(run), await cells(total)];
+          });
+        return [
+          cells('[data-chat-usage-row="run"]'),
+          cells('[data-chat-session-cost="true"]'),
+          cells('[data-chat-usage-row="prompt-cache"]'),
+        ] as const;
+      });
       for (const row of [runCells, totalCells]) {
         expect(new Set(row.map((cell) => cell.top)).size).toBe(1);
         expect(Math.max(...row.map((cell) => cell.height))).toBe(24);
@@ -307,11 +325,8 @@ suite.define(() => {
       expect(runCells.slice(1).map((cell) => cell.right)).toEqual(
         totalCells.slice(1).map((cell) => cell.right),
       );
-      const cacheRow = summary.locator('[data-chat-usage-row="prompt-cache"]');
-      expect(await cacheRow.textContent()).toMatch(/^Prompt cache\s*warm until \S/);
-      const cacheCells = await cells(cacheRow);
       expect(cacheCells.at(-1)!.right).toBe(totalCells.at(-1)!.right);
-      const cacheColumnSlack = await summary.locator(".context-usage__usage").evaluate((table) => {
+      const cacheColumnSlack = await usage.evaluate((table) => {
         const column = [
           ...table.querySelectorAll(
             ".context-usage__usage-row > :nth-child(2):not(.context-usage__cache)",
@@ -613,7 +628,7 @@ suite.define(() => {
         .toContain("4k");
       await expect
         .poll(() => context.locator('[data-context-category="messages"]').textContent())
-        .toContain("37k");
+        .toContain("36.8k");
       await context.locator('[title="/workspace/AGENTS.md"]').waitFor();
       expect(
         await context.locator('[data-context-section="files"] .chat-context__entry').count(),
@@ -683,7 +698,7 @@ suite.define(() => {
       await context.locator('[data-context-details="deferred"]').click();
       await context.getByText("search_docs", { exact: true }).waitFor();
       expect(await context.locator('[data-context-category="tools"]').textContent()).toContain(
-        "3k",
+        "3.2k",
       );
       if (width > 900) {
         const draft = page.locator(

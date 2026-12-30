@@ -81,7 +81,16 @@ for (const mode of ["all", "selected"] as const) {
     it.each(["sharing", "attachment", "restricted", "incognito"] as const)(
       "rejects completed input when %s authority is lost",
       async (change) => {
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
         h.debuggerSendCommand.mockImplementationOnce(async () => {
+          entered.resolve();
+          await release.promise;
+          return {};
+        });
+        const pending = input();
+        await entered.promise;
+        try {
           if (change === "sharing") {
             if (mode === "all") {
               for (const grant of [false, true]) {
@@ -106,9 +115,10 @@ for (const mode of ["all", "selected"] as const) {
           } else {
             h.updateTab(7, { incognito: true });
           }
-          return {};
-        });
-        expect(await input()).toMatchObject({ type: "error" });
+        } finally {
+          release.resolve();
+        }
+        expect(await pending).toMatchObject({ type: "error" });
         expect(h.debuggerSendCommand).toHaveBeenCalledTimes(1);
       },
     );

@@ -52,6 +52,7 @@
 
 .agent-file-tabs {
   display: flex;
+  min-width: 0;
   align-items: flex-end;
   gap: var(--space-2);
 }
@@ -384,10 +385,6 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-.oc-dialog__header.md-preview-dialog__header {
-  grid-template-columns: minmax(0, 1fr) auto;
 }
 
 .md-preview-dialog__title {

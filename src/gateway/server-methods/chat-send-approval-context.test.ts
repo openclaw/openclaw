@@ -85,12 +85,10 @@ it("keeps a WebChat approval visible without invalidating the waiting turn or en
           ? [{ role: message.role, text: extractTextFromChatContent(message.content) }]
           : [],
     );
-    expect(messages).toEqual(
-      expect.arrayContaining([
-        { role: "user", text: command },
-        { role: "assistant", text: confirmation },
-      ]),
-    );
+    expect(messages.filter(({ text }) => text === command || text === confirmation)).toEqual([
+      { role: "user", text: command },
+      { role: "assistant", text: confirmation },
+    ]);
     const reopened = await SessionManager.openAsync(fixture.scope);
     expect.soft(reopened.buildSessionContext().messages).toEqual(originalContext);
     await expect
