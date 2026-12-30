@@ -5,7 +5,7 @@ export LC_ALL=C
 source_sha=1d192703af089e713df2414981e343d5f0578b05
 tree=400dddbe6b38058dd77f82bb2daa14cbd61b638c
 node_image=docker.io/library/node@sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d
-pw_image=mcr.microsoft.com/playwright@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea
+pw_image=mcr.microsoft.com/playwright@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
 stock="$GITHUB_WORKSPACE/source"
 assets="$GITHUB_WORKSPACE/harness/scripts/qa/chaos-claw"
 self="$assets/queue-105-ui-prep-run.sh"
@@ -102,6 +102,10 @@ if [[ "$1" == pull ]]; then
       --authfile="$root/anonymous.json" --platform=linux/amd64 "$ref" 3>&-)
     failure="$kind image ID validation"
     value=${value#sha256:}; [[ "$value" =~ ^[a-f0-9]{64}$ ]]
+    if [[ "$kind" == pw ]]; then
+      failure="pw image config identity"
+      [[ "$value" == 4a2f204daed3246485dcb89b1acf670414e59dbd51aa4e8a49471e9eebcf15bd ]]
+    fi
     failure="$kind image platform inspection"
     platform=$("${pod[@]}" image inspect --format '{{.Os}}/{{.Architecture}}' "$value" 3>&-)
     [[ "$platform" == linux/amd64 ]]
@@ -117,7 +121,8 @@ failure=source
 [[ "$(git -C "$stock" rev-parse HEAD)" == "$source_sha" && "$(git -C "$stock" rev-parse 'HEAD^{tree}')" == "$tree" ]]
 git -C "$stock" archive "$source_sha" | tar -x -C "$root/app"
 cd "$root/app"
-grep -Fqx "  \"$pw_image\";" scripts/lib/vitest-isolated.mts
+# Bind the original stock source independently of its obsolete browser image.
+printf '%s  scripts/lib/vitest-isolated.mts\n' 917dc9858d067b40aed3f58eddc3dddebcc5dc760491a328a012b3ac9b9d3f8c | sha256sum -c --status
 printf '%s  pnpm-lock.yaml\n' 4c0c3abfe7586e32156b9ba7873d37ec5a334470c7a2f3ca970502c4788f2666 | sha256sum -c --status
 # Supply only the pinned public commit and its tree, not a checkout's config, remotes or credentials.
 git init -q --template= "$root/metadata"
@@ -250,32 +255,44 @@ import { createReadStream, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 const start = Date.now();
-const ui = createRequire("/workspace/ui/package.json");
-const pw = ui("playwright");
-const core = createRequire(ui.resolve("playwright/package.json"));
-const version = ui("playwright/package.json").version;
-assert.equal(version, "1.66.0");
-assert.equal(core("playwright-core/package.json").version, version);
-const registry = core(path.join(path.dirname(core.resolve("playwright-core/package.json")), "browsers.json"));
-const expected = registry.browsers.find(x => x.name === "chromium");
-assert.match(expected.revision, /^[0-9]+$/);
-assert.match(expected.browserVersion, /^[0-9]+(?:\.[0-9]+){3}$/);
-const executable = realpathSync(pw.chromium.executablePath());
-assert.ok(executable.startsWith("/ms-playwright/chromium-" + expected.revision + "/"));
-const hash = createHash("sha256");
-for await (const chunk of createReadStream(executable)) hash.update(chunk);
-const browser = await pw.chromium.launch({ executablePath: executable, headless: true, timeout: 30_000 })
-  .catch(() => process.exit(75));
-let observed;
-try { assert.ok(browser.isConnected()); observed = browser.version(); assert.equal(observed, expected.browserVersion); }
-finally { await browser.close().catch(() => process.exit(76)); }
-if (browser.isConnected()) process.exit(76);
-writeFileSync("/evidence/browser.json", JSON.stringify({ playwright: version, chromium: observed,
-  revision: expected.revision, executableSha256: hash.digest("hex"), startedMs: start,
-  closedMs: Date.now(), closed: true }), { flag: "wx", mode: 0o600 });
+let stage = 80;
+try {
+  const ui = createRequire("/workspace/ui/package.json");
+  const pw = ui("playwright");
+  const core = createRequire(ui.resolve("playwright/package.json"));
+  stage = 81;
+  const version = ui("playwright/package.json").version;
+  assert.equal(version, "1.66.0");
+  assert.equal(core("playwright-core/package.json").version, version);
+  stage = 82;
+  const registry = core(path.join(path.dirname(core.resolve("playwright-core/package.json")), "browsers.json"));
+  const entries = registry.browsers.filter(x => x.name === "chromium");
+  assert.equal(entries.length, 1);
+  const [expected] = entries;
+  assert.equal(expected.revision, "1259");
+  assert.equal(expected.browserVersion, "160.0.8195.19");
+  stage = 83;
+  const executable = realpathSync(pw.chromium.executablePath());
+  assert.ok(executable.startsWith("/ms-playwright/chromium-" + expected.revision + "/"));
+  stage = 84;
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(executable)) hash.update(chunk);
+  const executableSha256 = hash.digest("hex");
+  stage = 75;
+  const browser = await pw.chromium.launch({ executablePath: executable, headless: true, timeout: 30_000 });
+  stage = 85;
+  let observed;
+  try { assert.ok(browser.isConnected()); observed = browser.version(); assert.equal(observed, expected.browserVersion); }
+  finally { await browser.close().catch(() => process.exit(76)); }
+  if (browser.isConnected()) process.exit(76);
+  stage = 86;
+  writeFileSync("/evidence/browser.json", JSON.stringify({ playwright: version, chromium: observed,
+    revision: expected.revision, executableSha256, startedMs: start,
+    closedMs: Date.now(), closed: true }), { flag: "wx", mode: 0o600 });
+} catch { process.exitCode = stage; }
 BROWSER
     if [ "$browser_status" -ne 0 ]; then
-      case "$browser_status" in 75|76) phase=$browser_status ;; esac
+      case "$browser_status" in 75|76|80|81|82|83|84|85|86) phase=$browser_status ;; esac
       exit 1
     fi
     phase=73
@@ -294,7 +311,11 @@ if (( offline_status != 0 )); then
   case "$offline_status" in
     70) failure=offline-isolation ;; 71) failure=offline-node-pnpm ;;
     72) failure=offline-source ;; 73) failure=offline-memory-check ;;
-    74) failure=chromium-identity-or-receipt ;; 75) failure=chromium-launch ;; 76) failure=chromium-close ;;
+    74) failure=browser-probe-process ;; 75) failure=chromium-launch ;; 76) failure=chromium-close ;;
+    80) failure=playwright-module-resolution ;; 81) failure=playwright-package-identity ;;
+    82) failure=chromium-registry-identity ;; 83) failure=chromium-executable-path ;;
+    84) failure=chromium-executable-digest ;; 85) failure=chromium-runtime-identity ;;
+    86) failure=chromium-receipt-write ;;
     77) failure=stock-runtime-build ;; 78) failure=build-observation ;;
     124|137) failure=offline-timeout-or-kill ;;
   esac

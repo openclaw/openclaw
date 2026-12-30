@@ -10,7 +10,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "queue-105-ui-prep"
-PARENT = "9149b1eade6e8beae301877cd46876670113d533"
+PARENT = "881f0b187b2dcc35ee2bf37f3cb379ef142c74f9"
+OFFLINE_FAILED_HEAD = "9149b1eade6e8beae301877cd46876670113d533"
 PULL_FAILED_HEAD = "00b69c7e2dfa05466b4094343930d78979d29782"
 AUTH_FAILED_HEAD = "1777a6ae914d5d7cbdd6ae06f0f674229701475c"
 SUCCESS_HEAD = "4790f598207023473594334e672c242fb3ecbe05"
@@ -18,7 +19,7 @@ PRODUCT = "1d192703af089e713df2414981e343d5f0578b05"
 TREE = "400dddbe6b38058dd77f82bb2daa14cbd61b638c"
 IMAGES = {
     "node": "docker.io/library/node@sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d",
-    "pw": "mcr.microsoft.com/playwright@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea",
+    "pw": "mcr.microsoft.com/playwright@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe",
 }
 
 
@@ -99,6 +100,8 @@ def verify():
     for key, pin in IMAGES.items():
         ref, iid, platform = read(root / (key + ".image"), 512).decode("ascii").split()
         need(ref == pin and matches(r"[0-9a-f]{64}", iid) and platform == "linux/amd64", "wrong image")
+        if key == "pw":
+            need(iid == "4a2f204daed3246485dcb89b1acf670414e59dbd51aa4e8a49471e9eebcf15bd", "wrong amd64 Playwright image config")
         images[key] = {"reference": ref, "id": "sha256:" + iid, "platform": platform}
 
     labels = "pullStart nodePulled pwPulled prepStart sourceReady dependenciesReady offlineStart offlineEnd".split()
@@ -111,8 +114,8 @@ def verify():
     need(0 < mono[2]-mono[0] <= 180_000, "combined image pull cap exceeded")
     browser, build = obj(out / "browser.json"), obj(out / "build.json")
     need(set(browser) == set("playwright chromium revision executableSha256 startedMs closedMs closed".split()) and
-         browser["playwright"] == "1.66.0" and matches(r"[0-9]+(?:\.[0-9]+){3}", browser["chromium"]) and
-         matches(r"[0-9]{1,12}", browser["revision"]) and matches(r"[0-9a-f]{64}", browser["executableSha256"])
+         browser["playwright"] == "1.66.0" and browser["chromium"] == "160.0.8195.19" and
+         browser["revision"] == "1259" and matches(r"[0-9a-f]{64}", browser["executableSha256"])
          and browser["closed"] is True, "invalid browser qualification")
     need(set(build) == {"node", "pnpm", "startedMs", "finishedMs"} and build["node"] == "v24.24.0" and
          build["pnpm"] == "12.15.0", "wrong offline toolchain")
@@ -173,8 +176,11 @@ def verify():
                   priorPrepFailure={"run":"52856670903", "head":PULL_FAILED_HEAD, "attempt":1,
                                     "authorizationJob":"163627595353", "qualificationJob":"163627655747",
                                     "qualificationStep":"failure", "receiptArtifacts":0},
-                  priorOfflineFailure={"run":"52859759484", "head":PARENT, "attempt":1,
+                  priorOfflineFailure={"run":"52859759484", "head":OFFLINE_FAILED_HEAD, "attempt":1,
                                        "authorizationJob":"163637992660", "qualificationJob":"163638060772",
+                                       "qualificationStep":"failure", "receiptArtifacts":0},
+                  priorBrowserFailure={"run":"52861238670", "head":PARENT, "attempt":1,
+                                       "authorizationJob":"163643035107", "qualificationJob":"163643110345",
                                        "qualificationStep":"failure", "receiptArtifacts":0},
                   workerNativeArchives=worker_inputs,
                   host={"kind":host[0], "os":host[1], "arch":host[2], "distribution":host[3],

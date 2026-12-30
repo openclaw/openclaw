@@ -286,7 +286,8 @@ jobs:
             if (process.env.CHECK_PROFILE === "queue-105-ui-prep") {
               const branch = "validation/chaos-claw-healthy-abe3dc4a";
               const file = ".github/workflows/qa-profile-evidence.yml";
-              const parent = "9149b1eade6e8beae301877cd46876670113d533";
+              const parent = "881f0b187b2dcc35ee2bf37f3cb379ef142c74f9";
+              const offlineFailedHead = "9149b1eade6e8beae301877cd46876670113d533";
               const pullFailedHead = "00b69c7e2dfa05466b4094343930d78979d29782";
               const authFailedHead = "1777a6ae914d5d7cbdd6ae06f0f674229701475c";
               const successHead = "4790f598207023473594334e672c242fb3ecbe05";
@@ -358,8 +359,9 @@ jobs:
                 }
               };
               try {
-                insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, pullFailedHead, authFailedHead, successHead]).size === 5);
-                for (const [name, sha, expected] of [["signed-child", context.sha, parent], ["signed-offline-failed", parent, pullFailedHead],
+                insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, offlineFailedHead, pullFailedHead, authFailedHead, successHead]).size === 6);
+                for (const [name, sha, expected] of [["signed-child", context.sha, parent], ["signed-browser-failed", parent, offlineFailedHead],
+                  ["signed-offline-failed", offlineFailedHead, pullFailedHead],
                   ["signed-prep-failed", pullFailedHead, authFailedHead],
                   ["signed-failed", authFailedHead, successHead],
                   ["signed-success", successHead, null]]) {
@@ -416,7 +418,8 @@ jobs:
                 }
                 for (const [tag, head, runId, authJob, prepJob] of [
                   ["failed-qualification", pullFailedHead, 52856670903, 163627595353, 163627655747],
-                  ["failed-offline-qualification", parent, 52859759484, 163637992660, 163638060772],
+                  ["failed-offline-qualification", offlineFailedHead, 52859759484, 163637992660, 163638060772],
+                  ["failed-browser-qualification", parent, 52861238670, 163643035107, 163643110345],
                 ]) {
                   const prepFailure = await onlyDispatch("unique-" + tag, head);
                   verifyRun(prepFailure, runId, head, "queue-105-ui-prep", "failure");
@@ -3455,7 +3458,7 @@ jobs:
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=9149b1eade6e8beae301877cd46876670113d533
+          parent=881f0b187b2dcc35ee2bf37f3cb379ef142c74f9
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
           changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/queue-105-ui-prep-{run.sh,verify.py})
           git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
@@ -3463,8 +3466,8 @@ jobs:
             [[ -f "$file" && ! -L "$file" ]] || exit 1
           done
           sha256sum -c --strict --status <<'SHA256'
-          b34568ce14ca0fa351757496e87fe07b0300738f4b8023a91528ecc23f5cdbd4  scripts/qa/chaos-claw/queue-105-ui-prep-run.sh
-          810516eb8ad934fa15b66a6a6596d4833a8812354c6d205810911dc255e5b02e  scripts/qa/chaos-claw/queue-105-ui-prep-verify.py
+          0fb8ca52563a5017cb9943257dba63417543a1f651a386e323ba06560b70d0f7  scripts/qa/chaos-claw/queue-105-ui-prep-run.sh
+          e0e2874f9ebe4588362937b8e8542102c66e782e8976464cf02239dab5854127  scripts/qa/chaos-claw/queue-105-ui-prep-verify.py
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
