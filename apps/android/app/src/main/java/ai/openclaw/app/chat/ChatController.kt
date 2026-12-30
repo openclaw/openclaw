@@ -397,6 +397,7 @@ class ChatController internal constructor(
     val ownerAgentId: String,
   ) {
     val settingsSnapshots = mutableMapOf<String, SessionSettingsSnapshot>()
+    var selectedHistory: ChatSessionEntry? = null
 
     fun observe(snapshot: SessionSettingsSnapshot) {
       val previous = settingsSnapshots[snapshot.entry.key]
@@ -5523,6 +5524,7 @@ class ChatController internal constructor(
         val settingsRevision =
           synchronized(gatewayScopeApplyLock) {
             refresh.settingsSnapshots.clear()
+            refresh.selectedHistory = null
             settingsMutationRevision(requestCacheScope)
           }
         val params = sessionListParams(requestAgentId, requestLimit, archived, offset = offset)
@@ -5540,8 +5542,7 @@ class ChatController internal constructor(
             }
           }
         val parsed = parseSessions(res, offset ?: 0)
-        val entries = parsed.sessions
-        val result = entries.map { session -> session.copy(ownerAgentId = requestAgentId) }
+        val result = parsed.sessions.mapTo(mutableListOf()) { session -> session.copy(ownerAgentId = requestAgentId) }
         var retainedSessionKey: String? = null
         var settingsChanged = false
         val appliedSessions =
@@ -5555,7 +5556,20 @@ class ChatController internal constructor(
               null
             } else {
               val activeSessionKey = _sessionKey.value
-              result.firstOrNull { it.key == activeSessionKey }?.let { rememberSelectedManualTitle(it, activeSessionKey, requestAgentId) }
+              val activeIndex = result.indexOfFirst { it.key == activeSessionKey }
+              if (activeIndex >= 0) {
+                refresh.selectedHistory?.takeIf { it.key == activeSessionKey }?.let { history ->
+                  result[activeIndex] =
+                    mergeChatSessionEntry(
+                      result[activeIndex],
+                      history,
+                      preserveExistingContextUsageWithoutTotal = true,
+                      replaceRunActivity = true,
+                      preserveSessionSettings = true,
+                    )
+                }
+                rememberSelectedManualTitle(result[activeIndex], activeSessionKey, requestAgentId)
+              }
               val page = if (append) mergeSessionRosterPages(_sessions.value, result, rosterNavigationOnlyKey) else result
               // Keep an off-page selection for navigation, not as part of the Gateway-ranked prefix.
               val selected =
@@ -9289,10 +9303,18 @@ class ChatController internal constructor(
       history.sessionInfo.takeIf { includeSessionInfo }?.copy(hasSessionUsageMetadata = true)
         ?: thinkingLevel?.let { ChatSessionEntry(key = history.sessionKey, updatedAtMs = null, thinkingLevel = it) }
         ?: return null
+    val entry = info.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel)
+    val hasSessionInfo = includeSessionInfo && history.sessionInfo != null
+    if (hasSessionInfo) {
+      val gatewayScope = currentCacheScope()
+      activeSessionReads.forEach { read ->
+        if (read.gatewayScope == gatewayScope && read.ownerAgentId == ownerAgentId) read.selectedHistory = entry
+      }
+    }
     return upsertSessionEntry(
-      info.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel),
+      entry,
       preserveExistingContextUsageWithoutTotal = true,
-      replaceRunActivity = includeSessionInfo && history.sessionInfo != null,
+      replaceRunActivity = hasSessionInfo,
       publishRunState = publishRunState,
       preserveSessionSettings = preserveSessionSettings,
     )

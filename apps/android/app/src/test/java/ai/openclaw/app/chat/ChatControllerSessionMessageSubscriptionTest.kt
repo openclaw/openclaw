@@ -63,10 +63,20 @@ class ChatControllerSessionMessageSubscriptionTest {
       fun rendered() = controller.messages.value.any { it.entryId == "live-custom" && it.role == "custom" }
       assertTrue("live row renders before the session list and transcript read settle", rendered())
 
-      roster.complete("""{"sessions":[]}""")
-      delta.complete("""{"kind":"delta","messages":[$event],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical-first","activeLeafEntryId":"live-custom"}}""")
+      val cursor = requests.last { it.first == "chat.history" }.second
+      val params = Json.parseToJsonElement(checkNotNull(cursor)).jsonObject
+      assertEquals("refreshed", params["cursor"]?.jsonPrimitive?.content)
+      delta.complete("""{"kind":"delta","messages":[$event],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical-first","activeLeafEntryId":"live-custom","totalTokens":200}}""")
       runCurrent()
       assertTrue("the confirming delta keeps the row", rendered())
+      val confirmed = controller.sessions.value.single { it.key == first }
+      assertEquals(200L, confirmed.totalTokens)
+
+      roster.complete("""{"sessions":[{"key":"$first","sessionId":"physical-first","totalTokens":100,"label":"Project"}]}""")
+      runCurrent()
+      val selected = controller.sessions.value.single { it.key == first }
+      assertEquals("Project", selected.label)
+      assertEquals(200L, selected.totalTokens)
     }
 
   @Test
