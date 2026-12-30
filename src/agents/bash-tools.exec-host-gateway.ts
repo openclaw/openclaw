@@ -386,37 +386,6 @@ export async function processGatewayAllowlist(
     });
     return deny(deniedReason);
   }
-  let mutableFileBinding: SystemRunMutableFileBinding | undefined;
-  const inspectionSegments = segmentsForInspection(allowlistEval.segments);
-  if (
-    policyRequiresAsk ||
-    durableApprovalRequiresBinding ||
-    (allowlistSatisfied &&
-      inspectionSegments.some((segment) => segment.shellBinding === "changed-path"))
-  ) {
-    const prepared = await prepareSystemRunMutableFileBinding({
-      command: analysisOk
-        ? { kind: "segments", segments: allowlistEval.segments }
-        : { kind: "shell", text: params.command },
-      cwd: params.workdir,
-      env: params.env,
-    });
-    if (!prepared.ok) {
-      if (policyRequiresAsk && params.nonInteractiveApproval) {
-        return denyHeadlessApproval();
-      }
-      return deny(prepared.message);
-    }
-    mutableFileBinding = prepared.binding;
-  }
-  const mutableFileApprovalRequiresOneShot =
-    mutableFileBinding?.operands.some((operand) => operand.kind === "mutable") ?? false;
-  // Saved rules and standing grants for a login-shell script were granted before its payload
-  // was pinned; they keep running. Only new prompts become one-shot for that script.
-  const savedGrantRequiresOneShot =
-    mutableFileBinding?.operands.some(
-      (operand) => operand.kind === "mutable" && (operand.executable || !operand.loginShellPayload),
-    ) ?? false;
   const cronExecutionSource =
     params.runId && params.agentId ? lookupCronRunExecSource(params.runId) : undefined;
   const cronStandingGrantEligible =
@@ -425,10 +394,44 @@ export async function processGatewayAllowlist(
     hostSecurity !== "deny" &&
     cronExecutionSource !== undefined &&
     cronExecutionSource.agentId === params.agentId &&
-    !savedGrantRequiresOneShot &&
     !requiresInlineEvalApproval &&
     !requiresHeredocApproval;
-  if (cronStandingGrantEligible) {
+  const checkExistingGrant =
+    (cronStandingGrantEligible || (!policyRequiresAsk && durableApprovalRequiresBinding)) &&
+    /[<>]/u.test(params.command);
+  const prepareBinding = (existingGrant: boolean) =>
+    prepareSystemRunMutableFileBinding({
+      existingGrant,
+      command: analysisOk
+        ? { kind: "segments", segments: allowlistEval.segments }
+        : { kind: "shell", text: params.command },
+      cwd: params.workdir,
+      env: params.env,
+    });
+  let mutableFileBinding: SystemRunMutableFileBinding | undefined;
+  const inspectionSegments = segmentsForInspection(allowlistEval.segments);
+  if (
+    policyRequiresAsk ||
+    durableApprovalRequiresBinding ||
+    (allowlistSatisfied &&
+      inspectionSegments.some((segment) => segment.shellBinding === "changed-path"))
+  ) {
+    const prepared = await prepareBinding(checkExistingGrant);
+    if (!prepared.ok) {
+      if (policyRequiresAsk && params.nonInteractiveApproval) {
+        return denyHeadlessApproval();
+      }
+      return deny(prepared.message);
+    }
+    mutableFileBinding = prepared.binding;
+  }
+  // Saved rules and standing grants for a login-shell script were granted before its payload
+  // was pinned; they keep running. Only new prompts become one-shot for that script.
+  const savedGrantRequiresOneShot =
+    mutableFileBinding?.operands.some(
+      (operand) => operand.kind === "mutable" && (operand.executable || !operand.loginShellPayload),
+    ) ?? false;
+  if (cronStandingGrantEligible && !savedGrantRequiresOneShot) {
     let consumeGrant: Awaited<ReturnType<typeof prepareCronStandingGrantConsumption>>;
     try {
       consumeGrant = await prepareCronStandingGrantConsumption(params, cronExecutionSource, {
@@ -482,6 +485,15 @@ export async function processGatewayAllowlist(
   }
   const requiresAsk =
     policyRequiresAsk || (durableApprovalRequiresBinding && savedGrantRequiresOneShot);
+  if (requiresAsk && checkExistingGrant) {
+    const prepared = await prepareBinding(false);
+    if (!prepared.ok) {
+      return params.nonInteractiveApproval ? denyHeadlessApproval() : deny(prepared.message);
+    }
+    mutableFileBinding = prepared.binding;
+  }
+  const mutableFileApprovalRequiresOneShot =
+    mutableFileBinding?.operands.some((operand) => operand.kind === "mutable") ?? false;
   const autoReviewEnforcedCommand = allowlistEval.segments.some((segment) => segment.inspection)
     ? undefined
     : plannedCommand;

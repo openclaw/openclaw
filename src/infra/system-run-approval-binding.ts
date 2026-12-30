@@ -2,6 +2,7 @@ import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken, parseEnvInvocationPrelude } from "./command-carriers.js";
+import { getBashParserForCommandExplanation } from "./command-explainer/tree-sitter-runtime.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
@@ -225,6 +226,7 @@ export function toSystemRunApprovalMismatchError(params: {
 
 export async function resolveMutableFileOperandSnapshot(params: {
   argv: string[];
+  sourceArgv?: string[];
   literalPath?: boolean;
   env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
@@ -397,6 +399,27 @@ function redirectedLoginCommand(words: string[]): string[] | null {
     : child;
 }
 
+async function redirectExpansionEnds(source: string) {
+  const parse = await getBashParserForCommandExplanation();
+  const tree = parse(source);
+  try {
+    if (tree.rootNode.hasError) {
+      return null;
+    }
+    const parts = tree.rootNode.descendantsOfType([
+      "simple_expansion",
+      "expansion",
+      "command_substitution",
+      "arithmetic_expansion",
+      "ansi_c_string",
+      "translated_string",
+    ]);
+    return new Map(parts.map((part) => [part.startIndex, part.endIndex]));
+  } finally {
+    tree.delete();
+  }
+}
+
 async function resolveCompoundLoginPayload(
   command: string,
   shellArgv: string[],
@@ -464,6 +487,7 @@ type BindingCommand = Pick<ExecCommandSegment, "argv" | "firstExpansion" | "shel
 
 async function prepareMutableFileBindingsForArgv(params: {
   commands: readonly BindingCommand[];
+  existingGrant?: boolean;
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   shellCommand?: string | null;
@@ -509,17 +533,22 @@ async function prepareMutableFileBindingsForArgv(params: {
       const expanded = (index: number) => {
         expansions.add(index);
       };
-      const redirects = /[<>]/u.test(text);
+      const redirects = !params.existingGrant && /[<>]/u.test(text);
       const operand = redirects ? resolvePosixShellOperand(shell.argv, shell.executable) : null;
       const raw = operand?.inline ? shell.argv[operand.index] : undefined;
       let redirectedLogin = false;
-      const splitPayload = (source: string) =>
+      let targetExpansion = false;
+      const splitPayload = (source: string, expansionEnds?: ReadonlyMap<number, number>) =>
         splitShellArgs(source, {
           rejectShellSyntax: true,
           allowLiteralTilde: redirects,
           fileRedirects: redirects
             ? {
                 zsh,
+                expansionEnd: (start) => {
+                  targetExpansion = true;
+                  return expansionEnds?.get(start);
+                },
                 onRedirect: () => {
                   redirectedLogin = true;
                 },
@@ -539,10 +568,19 @@ async function prepareMutableFileBindingsForArgv(params: {
         });
       const source = raw?.trim() === text ? raw : text;
       let payloadArgv = splitPayload(source);
+      if (!payloadArgv && targetExpansion && !hasUnquotedShellExpansionSource(source, zsh)) {
+        const ends = await redirectExpansionEnds(source).catch(() => null);
+        if (!ends) {
+          return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+        }
+        expansions.clear();
+        payloadArgv = splitPayload(source, ends);
+      }
       if (source !== text && !redirectedLogin) {
         expansions.clear();
         payloadArgv = splitPayload(text);
       }
+      const sourceArgv = payloadArgv ?? undefined;
       if (redirectedLogin && payloadArgv) {
         payloadArgv =
           expansions.size ||
@@ -584,6 +622,7 @@ async function prepareMutableFileBindingsForArgv(params: {
       const payload = bindingArgv.length
         ? await resolveMutableFileOperandSnapshot({
             argv: bindingArgv,
+            sourceArgv: redirectedLogin ? sourceArgv : undefined,
             literalPath: redirectedLogin,
             env: params.env,
             cwd: params.cwd,
@@ -612,6 +651,7 @@ async function prepareMutableFileBindingsForArgv(params: {
 
 async function prepareMutableFileBindingsForSegments(params: {
   segments: ExecCommandSegment[];
+  existingGrant?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   shellCommand?: boolean;
@@ -710,6 +750,7 @@ async function prepareMutableFileBindingsForSegments(params: {
   }
   const ordinary = await prepareMutableFileBindingsForArgv({
     commands: ordinaryCommands,
+    existingGrant: params.existingGrant,
     env: params.env,
     cwd: params.cwd,
   });
@@ -842,6 +883,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
 
 export async function prepareSystemRunMutableFileBinding(params: {
   command: SystemRunMutableFileBindingCommand;
+  existingGrant?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -858,6 +900,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
   if (params.command.kind === "segments") {
     return await prepareMutableFileBindingsForSegments({
       segments: params.command.segments,
+      existingGrant: params.existingGrant,
       cwd: params.cwd,
       env: params.env,
       shellCommand: params.command.shellCommand,
@@ -892,6 +935,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
     }
     return await prepareMutableFileBindingsForSegments({
       segments: analysis.segments,
+      existingGrant: params.existingGrant,
       cwd: params.cwd,
       env: params.env,
     });
@@ -922,6 +966,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
   );
   return await prepareMutableFileBindingsForSegments({
     segments,
+    existingGrant: params.existingGrant,
     cwd: params.cwd,
     env: params.env,
   });

@@ -76,7 +76,11 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
 
 type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
-  fileRedirects?: { zsh: boolean; onRedirect: () => void };
+  fileRedirects?: {
+    zsh: boolean;
+    onRedirect: () => void;
+    expansionEnd: (start: number) => number | undefined;
+  };
   allowLiteralTilde?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
   onUnquotedTilde?: (argvIndex: number, prefix: string) => void;
@@ -154,6 +158,14 @@ function splitQuotedArgs(
       }
       i += 1;
       continue;
+    }
+    if (redirectTarget && redirects && quote !== "'" && (ch === "$" || ch === "`")) {
+      const end = redirects.expansionEnd(i);
+      if (end !== undefined) {
+        wordStarted = true;
+        i = end - 1;
+        continue;
+      }
     }
     if (rejectShellSyntax && quote !== "'" && ch === "$") {
       const next = raw.charAt(i + 1);

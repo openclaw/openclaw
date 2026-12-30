@@ -697,6 +697,7 @@ export const PROGRAM_SEARCH_DENIED = {
 
 export async function resolveSystemRunMutableFileOperandTarget(params: {
   argv: string[];
+  sourceArgv?: string[];
   literalPath?: boolean;
   env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
@@ -767,7 +768,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         ? path.basename(mawk.execution.resolvedRealPath ?? "")
         : undefined,
     expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
-    sourceArgv: params.argv,
+    sourceArgv: params.sourceArgv ?? params.argv,
     env: params.env,
   });
   if (program !== null) {

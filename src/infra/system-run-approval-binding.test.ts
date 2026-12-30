@@ -492,6 +492,8 @@ describe("mutable file operand binding", () => {
     ["sed -i -e -f ./one -f ./two input.txt", false],
     ["gawk -e 1 -f rules.awk input.txt", true],
     ["AWKPATH=search gawk -f rules.awk input.txt", false],
+    ["bash -lc 'AWKPATH=search gawk -f rules.awk input.txt >out'", false],
+    ["bash -lc 'env AWKPATH=search gawk -f rules.awk input.txt >out'", false],
     ["bash -ac 'AWKPATH=search; gawk -f rules.awk input.txt'", false],
   ] as const)("refuses an unresolved program file in %s", async (text, search) => {
     await withTempDir("approval-search-", async (cwd) => {
@@ -1230,6 +1232,13 @@ describe("mutable file operand binding", () => {
           ["bash", 'sh "cost $ report.sh" >report.log', "cost $ report.sh"],
           ["zsh", 'sh report.sh "cost $ today" >report.log', "report.sh"],
           ["bash", 'sh report.sh >"cost $ today.log"', "report.sh"],
+          ["bash", 'sh report.sh >"$PWD/report.log"', "report.sh"],
+          ["bash", "sh >$PWD/report.log report.sh", "report.sh"],
+          ["bash", 'sh report.sh >"${PWD}/report.log"', "report.sh"],
+          ["bash", 'sh >"$(printf report.log)" report.sh', "report.sh"],
+          ["bash", 'sh report.sh >"`printf report.log`"', "report.sh"],
+          ["bash", "sh >$'daily log' report.sh", "report.sh"],
+          ["bash", 'sh >"$(printf "%s" daily.log)" report.sh 2>&1', "report.sh"],
           ["zsh", "sh report.sh \\\n  >report.log", "report.sh"],
           ["bash", 'sh "rep\\\nort.sh" >report.log', "report.sh"],
           ["bash", "sh 1\\\n>report.log rep\\\nort.sh", "report.sh"],
