@@ -5251,8 +5251,35 @@ it.each(
   );
 });
 
+it.each([false, true])(
+  "held spaces released with an exact live suffix: pending read=%s",
+  async (waiting) => {
+    const clock = producerClock();
+    const source = createAssistantMessageEventStream();
+    const model = makeCompletionsModel();
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      () => source,
+      callContext(model, "release"),
+    )(model, { messages: [] });
+    const delivered = waiting ? collectTextDelivery(stream) : undefined;
+    if (waiting) {
+      await nextTurn();
+    }
+    clock.mockReturnValue(start + 60);
+    source.push(
+      { type: "text_delta", contentIndex: 0, delta: "  answer", buffered: true },
+      { trackTextAppends: { held: 2, length: 8 }, snapshotAt: start + 20 },
+    );
+    clock.mockReturnValue(start + 100);
+    finishTextAt100(source, model, "  answer");
+    expect.soft(await (delivered ?? collectTextDelivery(stream))).toEqual([["  answer", false]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: "  answer" }]);
+    expect(await exportedTiming()).toEqual({ first: 60, bound: undefined, generation: 40 });
+  },
+);
+
 it.each(
-  ["queued", "immediate", "rewritten", "snapshot"].flatMap((schedule) =>
+  ["queued", "immediate", "rewritten", "snapshot", "empty first"].flatMap((schedule) =>
     [false, true].flatMap((prefix) =>
       [false, true].map((answer) => ({ schedule, prefix, answer })),
     ),
@@ -5276,6 +5303,9 @@ it.each(
     const stream = await invoke(model, { messages: [] });
     const iterator = stream[Symbol.asyncIterator]();
     const immediate = schedule === "immediate";
+    if (schedule === "empty first") {
+      source.push({ type: "text_delta", contentIndex: 0, delta: "" });
+    }
     const head = rewritten ? "header" : "  ";
     for (const [ms, delta, held] of [
       [20, head, prefix],

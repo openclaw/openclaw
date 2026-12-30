@@ -139,11 +139,17 @@ type TextArrival = {
   provisional?: true;
   snapshotsSeen?: number;
 };
-type TextRelease = { held: number; length: number; deliveryOnly?: boolean };
+type TextRelease = {
+  held: number;
+  length: number;
+  deliveryOnly?: boolean;
+  trimmedSuffix?: boolean;
+};
 type TextAppend = TextArrival & {
   end: number;
   reconstructed?: true;
   releaseEnd?: number;
+  trimmedSuffix?: boolean;
   project?: () => TextProjection;
   previous?: TextAppend;
 };
@@ -419,12 +425,8 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
   };
 }
 
-function releaseStart(append: TextAppend) {
-  let part = append;
-  while (!part.replayGroup && !part.unverifiedText && part.previous?.order === part.order) {
-    part = part.previous;
-  }
-  return part;
+function releaseStart(part: TextAppend) {
+  return part.previous?.trimmedSuffix && part.previous.order === part.order ? part.previous : part;
 }
 
 function firstVisibleAppend(event: object, times: AssistantEventTiming | undefined) {
@@ -451,7 +453,8 @@ export function getAssistantEventTimes(
   }
   const raw = resolveAssistantTiming(event);
   const visible = firstVisibleAppend(event, raw);
-  const times = raw && visible ? { ...raw, ...textArrival(visible) } : raw;
+  const times =
+    raw && visible ? { ...raw, ...textArrival(visible, Boolean(visible.buffered)) } : raw;
   if (!times?.replayGroup || !times.textAppends) {
     if (times?.pendingOutput === "text" && times.snapshotAt !== undefined && !times.provisional) {
       return { ...times, pendingSnapshotAt: times.snapshotAt, snapshotAt: undefined };
@@ -617,7 +620,13 @@ export function recordAssistantEventSnapshot(
             first: now,
             snapshotsSeen,
             end: release.length,
-            previous: { ...arrival, end: release.held, buffered: true, releaseEnd: release.length },
+            previous: {
+              ...arrival,
+              end: release.held,
+              buffered: true,
+              releaseEnd: release.length,
+              trimmedSuffix: release.trimmedSuffix,
+            },
           },
         }
       : {}),
@@ -775,6 +784,7 @@ export function updateAssistantTextPrefix(
           ...arrival,
           replayGroup: part.replayGroup,
           reconstructed: part.reconstructed,
+          trimmedSuffix: part.trimmedSuffix,
           pendingOutput,
           end: limit,
           project: projection ? () => projection : project,
@@ -1125,6 +1135,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 
     const waiter = this.waiting.shift();
     if (waiter) {
+      this.beforeDequeue?.(event);
       waiter({ value: event, done: false });
     } else {
       this.queue.push(event);
@@ -1283,14 +1294,17 @@ export class AssistantMessageEventStream
         !previous.partial &&
         previous.contentIndex === event.contentIndex
       ) {
-        const first = previous.delta ? previous : event;
+        if (!previous.delta) {
+          this.queue[this.queue.length - 1] = event;
+          return;
+        }
         const combined = { ...event, delta: previous.delta + event.delta };
-        if (first.buffered) {
+        if (previous.buffered) {
           markBuffered(combined);
         }
         this.queue[this.queue.length - 1] = combined;
         const delivery = this.delivery;
-        let start = delivery?.times ?? peekAssistantTiming(first);
+        let start = delivery?.times ?? peekAssistantTiming(previous);
         let end = peekAssistantTiming(event);
         if (delivery) {
           const tail = delivery.times.textAppends;
@@ -1310,7 +1324,7 @@ export class AssistantMessageEventStream
           (!start || !end) &&
           (start?.textAppends ||
             end?.textAppends ||
-            Boolean(first.buffered) !== Boolean(event.buffered))
+            Boolean(previous.buffered) !== Boolean(event.buffered))
         ) {
           const now = Date.now();
           const boundary = {

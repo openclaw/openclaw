@@ -764,6 +764,7 @@ function createRawOllamaStreamFn(
                     trackTextAppends: {
                       held,
                       length: delta.length,
+                      trimmedSuffix: liveSuffix !== rawDelta,
                       deliveryOnly: !trackTextAppends,
                     },
                   }

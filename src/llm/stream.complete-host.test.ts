@@ -44,6 +44,7 @@ it.each([
   "late content",
   "unstamped text",
   "passive end",
+  "queued whitespace",
   "unstamped recovery",
   "end only",
   "failed",
@@ -117,6 +118,10 @@ it.each([
             : { type: "done", reason: "stop", message },
         );
         return;
+      }
+      if (mode === "queued whitespace") {
+        message.content = [{ type: "text", text: "  configured" }];
+        output.push({ type: "text_delta", contentIndex: 0, delta: "  ", buffered: true });
       }
       clock.mockReturnValue(origin + 60);
       const before = clock.mock.calls.length;
@@ -287,6 +292,7 @@ it.each([
     }
     if (
       mode === "passive end" ||
+      mode === "queued whitespace" ||
       mode === "traced" ||
       mode === "end only" ||
       mode === "result driven" ||
