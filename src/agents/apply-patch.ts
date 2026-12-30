@@ -474,10 +474,11 @@ async function preflightPatchHunks(
     if (planned === null || (planned === undefined && (readmit || stage.startsWith(PATH_STAGE)))) {
       return;
     }
-    const exists =
-      planned === undefined
-        ? (await lstatIfExists(target.resolved)) !== undefined
-        : planned !== REMOVED;
+    const entry = planned === undefined ? await lstatIfExists(target.resolved) : undefined;
+    if (options.workspaceOnly === false && operation === "delete" && entry?.isDirectory()) {
+      throw new Error(`Cannot delete ${target.display}: expected a file, found a directory.`);
+    }
+    const exists = planned === undefined ? entry !== undefined : planned !== REMOVED;
     if (exists === (operation === "delete") || hasCaseVariant(staged, stage)) {
       return;
     }

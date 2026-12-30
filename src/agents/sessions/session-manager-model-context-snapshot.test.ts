@@ -7,6 +7,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { makeUserMessage as userMessage } from "../../../test/helpers/user-message.js";
+import { keepSqliteWorkersWarm } from "../../../test/setup-removed-databases.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resolveDefaultSessionStorePath } from "../../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
@@ -58,6 +59,7 @@ import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-ag
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
 import { createEnteredGate, waitForGate } from "../entered-gate.test-support.js";
+keepSqliteWorkersWarm();
 import {
   sessionManagerOpenTranscriptCohort,
   sessionManagerReloadTranscriptCohort,
