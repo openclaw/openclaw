@@ -250,6 +250,53 @@ it("retries failed or empty discovery and caches the catalog once it loads", asy
   expect(providerCalls()).toBe(loaded + 1);
 });
 
+it("lists a backend added to Crabbox later and survives a failed reload", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const { discover, runCommand } = fixture();
+  const original = runCommand.getMockImplementation()!;
+  let listed = [backend("aws")];
+  runCommand.mockImplementation(async (argv, options) =>
+    argv[1] === "providers"
+      ? commandResult({ stdout: JSON.stringify(listed) })
+      : original(argv, options),
+  );
+  const ids = async () => (await discover({ profiles: {} })).map(({ id }) => id);
+  expect(await ids()).toEqual(["aws"]);
+  listed = [backend("aws"), backend("hetzner")];
+  now.mockReturnValue(1_000 + 60_000);
+  expect(await ids()).toEqual(["aws", "hetzner"]);
+  now.mockReturnValue(1_000 + 120_000);
+  runCommand.mockRejectedValueOnce(new Error("CLI unavailable"));
+  expect(await ids()).toEqual(["aws", "hetzner"]);
+});
+
+it("rechecks a ready backend in the background without hiding it", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const { discover, listing, runCommand } = fixture(directConfig(["hetzner"]));
+  await discover({ profiles: {} });
+  const original = runCommand.getMockImplementation()!;
+  runCommand.mockImplementation(async (argv, options) =>
+    argv[1] === "doctor"
+      ? commandResult({
+          stdout: JSON.stringify({
+            ok: false,
+            checks: [{ status: "failed", check: "provider", message: "token expired" }],
+          }),
+          code: 1,
+        })
+      : original(argv, options),
+  );
+  now.mockReturnValue(1_000 + 5 * 60_000);
+  const [during] = await listing({ profiles: {} });
+  expect(during).toMatchObject({ id: "hetzner" });
+  expect(during).not.toHaveProperty("checking");
+  expect(during).not.toHaveProperty("unavailableReason");
+  await vi.waitFor(async () => {
+    const [after] = await listing({ profiles: {} });
+    expect(after?.unavailableReason).toBe("token expired");
+  });
+});
+
 it("retries discovery that found nothing usable, such as before sign-in", async () => {
   const { discover, runCommand } = fixture({ ...coordinatorConfig, brokerAuth: "missing" });
   expect(await discover({ profiles: {} })).toEqual([]);

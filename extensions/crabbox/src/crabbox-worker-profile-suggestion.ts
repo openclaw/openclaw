@@ -16,7 +16,9 @@ import {
 } from "./crabbox-worker-profile.js";
 import { CRABBOX_DOCTOR_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 
+const CATALOG_REUSE_MS = 60_000;
 const NOT_READY_RECHECK_MS = 60_000;
+const READY_RECHECK_MS = 5 * 60_000;
 const STANDARD_CLASSES = ["tiny", "small", "standard", "fast", "large", "beast"];
 
 type BackendSuggestion = {
@@ -104,7 +106,12 @@ function coveredBackends(profiles: ConfiguredProfiles) {
 export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
   warn: (message: string) => void;
 }): WorkerProfileSuggestionsDiscovery {
-  let cached: Promise<BackendCatalog | undefined> | undefined;
+  type CachedCatalog = {
+    result: Promise<BackendCatalog | undefined>;
+    loaded?: BackendCatalog;
+    expiresAt?: number;
+  };
+  let cached: CachedCatalog | undefined;
   type Readiness = {
     result: Promise<string | undefined>;
     settled?: { reason: string | undefined };
@@ -218,22 +225,28 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
   };
 
   const loadCatalog = (refresh: boolean | undefined) => {
-    if (!refresh && cached) {
-      return cached;
+    if (!refresh && cached && (cached.expiresAt === undefined || Date.now() < cached.expiresAt)) {
+      return cached.result;
     }
-    const current: Promise<BackendCatalog | undefined> = discover()
-      .catch((error: unknown) => {
-        dependencies.warn(`Crabbox profile discovery unavailable: ${String(error)}`);
-        return undefined;
-      })
-      .then((result) => {
-        if (!result && cached === current) {
-          cached = undefined;
-        }
-        return result;
-      });
+    const previous = refresh ? undefined : cached?.loaded;
+    const current: CachedCatalog = {
+      result: discover()
+        .catch((error: unknown) => {
+          dependencies.warn(`Crabbox profile discovery unavailable: ${String(error)}`);
+          return previous;
+        })
+        .then((loaded) => {
+          if (loaded) {
+            current.loaded = loaded;
+            current.expiresAt = Date.now() + CATALOG_REUSE_MS;
+          } else if (cached === current) {
+            cached = undefined;
+          }
+          return loaded;
+        }),
+    };
     cached = current;
-    return current;
+    return current.result;
   };
 
   const checkReadiness = (binary: string, provider: string) => {
@@ -244,11 +257,10 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
     const entry: Readiness = {
       result: checkBackend(binary, provider).then((reason) => {
         entry.settled = { reason };
-        if (reason) {
-          entry.expiresAt = Date.now() + NOT_READY_RECHECK_MS;
-        }
+        entry.expiresAt = Date.now() + (reason ? NOT_READY_RECHECK_MS : READY_RECHECK_MS);
         return reason;
       }),
+      ...(existing?.settled && !existing.settled.reason ? { settled: existing.settled } : {}),
     };
     readiness.set(provider, entry);
     return entry;
@@ -287,7 +299,8 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
           result.checking = true;
           return result;
         }
-        const unavailableReason = await check.result;
+        const unavailableReason =
+          !refresh && check.settled ? check.settled.reason : await check.result;
         if (unavailableReason) {
           result.unavailableReason = unavailableReason;
         }
