@@ -17,7 +17,7 @@ import type {
   SandboxBackendCommandResult,
   SandboxFsBridgeContext,
 } from "./backend-handle.types.js";
-import { listVerifiedDirectory } from "./directory-listing.js";
+import { listVerifiedDirectory, rethrowListingFailure } from "./directory-listing.js";
 import { SANDBOX_FILE_IDENTITY } from "./file-mutation-identity.js";
 import {
   buildPinnedMutationPlan,
@@ -140,11 +140,9 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
   async prepareDirectoryListing(
     params: Parameters<NonNullable<SandboxFsBridge["prepareDirectoryListing"]>>[0],
   ) {
-    const { target, canonicalHostPath, policyPaths } =
-      await this.pathGuard.resolveReadPolicyPathsWithTarget(
-        this.resolveResolvedPath(params),
-        params.signal,
-      );
+    const { target, canonicalHostPath, policyPaths } = await this.pathGuard
+      .resolveReadPolicyPathsWithTarget(this.resolveResolvedPath(params), params.signal, true)
+      .catch(rethrowListingFailure);
     // Host spelling can differ from the physical path the guest will pin.
     const guestPath = target.containerPath;
     if (!policyPaths.includes(guestPath)) {
@@ -160,7 +158,7 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
           guestPath,
           identityPaths: [canonicalHostPath],
           signal: params.signal,
-        }),
+        }).catch(rethrowListingFailure),
     };
   }
 

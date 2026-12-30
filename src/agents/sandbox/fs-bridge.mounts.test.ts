@@ -53,10 +53,16 @@ describe("sandbox effective filesystem mounts", () => {
         const bridge = createSandboxFsBridge({
           sandbox: mountedSandbox(workspace, { binds: [`${keys}:/workspace/cache:ro`] }),
         });
-        mockContainerCanonicalPaths({ "/workspace/alias": "/workspace/cache" });
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/cache\n"));
         const listing = await bridge.prepareDirectoryListing!({ filePath: "alias" });
         expect(listing.policyPaths).toContain("/workspace/cache");
-        expectOnlyCanonicalPathCommands();
+        const [firstCall] = mockedExecDockerRaw.mock.calls;
+        if (!firstCall) {
+          throw new Error("Expected a directory preparation command");
+        }
+        const script = getDockerScript(firstCall[0]);
+        expect(script).toContain("pwd -P");
+        expect(script).not.toContain("readlink");
         mockedExecDockerRaw.mockResolvedValueOnce({
           ...dockerExecResult(""),
           stdout: Buffer.concat([
@@ -82,14 +88,20 @@ describe("sandbox effective filesystem mounts", () => {
         const bridge = createSandboxFsBridge({
           sandbox: mountedSandbox(workspace, { binds: [`${actual}:/data:ro`] }),
         });
-        mockContainerCanonicalPaths({ "/workspace/alias": "/workspace/guest" });
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/guest\n"));
         const listing = await bridge.prepareDirectoryListing!({ filePath: "alias" });
 
         expect(listing.policyPaths).toEqual(
           expect.arrayContaining(["/workspace/actual", "/data", "/workspace/guest"]),
         );
         expect(mockedExecDockerRaw).toHaveBeenCalledTimes(1);
-        expectOnlyCanonicalPathCommands();
+        const [firstCall] = mockedExecDockerRaw.mock.calls;
+        if (!firstCall) {
+          throw new Error("Expected a directory preparation command");
+        }
+        const script = getDockerScript(firstCall[0]);
+        expect(script).toContain("pwd -P");
+        expect(script).not.toContain("readlink");
       });
     },
   );

@@ -17,7 +17,7 @@ import type {
   SandboxBackendCommandResult,
   SandboxFsBridgeContext,
 } from "./backend-handle.types.js";
-import { listVerifiedDirectory } from "./directory-listing.js";
+import { listVerifiedDirectory, rethrowListingFailure } from "./directory-listing.js";
 import { SANDBOX_FILE_IDENTITY } from "./file-mutation-identity.js";
 import {
   buildPinnedMutationArgs,
@@ -144,7 +144,14 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   async prepareDirectoryListing(
     params: Parameters<NonNullable<SandboxFsBridge["prepareDirectoryListing"]>>[0],
   ): ReturnType<NonNullable<SandboxFsBridge["prepareDirectoryListing"]>> {
-    const { guestPath, policyPaths } = await this.resolveReadPaths(params, "directory");
+    const { guestPath, policyPaths } = await this.resolveReadPaths(params, "directory").catch(
+      rethrowListingFailure,
+    );
+    // Keep the configured mount first; an ancestor symlink can give the
+    // physical guest directory a distinct name subject to an explicit deny.
+    if (!policyPaths.includes(guestPath)) {
+      policyPaths.push(guestPath);
+    }
     const requestedPath = this.resolveTarget(params).containerPath;
     return {
       policyPaths,
@@ -153,9 +160,9 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
           run: (command) => this.runtime.runRemoteShellScript(command),
           requestedPath,
           guestPath,
-          identityPaths: new Set([guestPath, ...policyPaths]),
+          identityPaths: policyPaths,
           signal: params.signal,
-        }),
+        }).catch(rethrowListingFailure),
     };
   }
 

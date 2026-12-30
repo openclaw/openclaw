@@ -6,6 +6,30 @@ import type {
 } from "./backend-handle.types.js";
 import type { AdmittedDirectoryEntry } from "./fs-bridge.types.js";
 
+// Normalize transport failures before callers interpret filesystem diagnostics.
+export function rethrowListingFailure(cause: unknown): never {
+  const message = cause instanceof Error ? cause.message : "";
+  if (
+    /Permission denied \([^)]*publickey|SSH sandbox failed to load the configured identity|Load key "/i.test(
+      message,
+    )
+  ) {
+    throw Object.assign(new Error("Sandbox SSH authentication failed", { cause }), {
+      code: "SANDBOX_SSH_AUTH",
+    });
+  }
+  if (
+    /not running|is stopped|cannot connect to the (?:docker|podman) daemon|no such container|container .* (?:paused|exited)/i.test(
+      message,
+    )
+  ) {
+    throw Object.assign(new Error("Sandbox runtime unavailable", { cause }), {
+      code: "SANDBOX_RUNTIME_UNAVAILABLE",
+    });
+  }
+  throw cause;
+}
+
 // Verify the physical cwd and enumerate "." in the same shell. A marker
 // preserves trailing newlines in the directory name across command substitution.
 const script = [

@@ -301,6 +301,27 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       socket.close();
     },
   );
+  it.each([
+    [
+      "SANDBOX_SSH_AUTH",
+      "SSH authentication failed. Check the sandbox SSH identity and authorized keys.",
+    ],
+    ["SANDBOX_RUNTIME_UNAVAILABLE", "Sandbox runtime unavailable. Start the sandbox and retry."],
+  ])("redacts backend details and preserves recovery for %s", async (code, help) => {
+    const socket = await connect({
+      prepareDirectoryListing: async () => {
+        throw Object.assign(new Error("permission denied /private/host"), { code });
+      },
+    });
+    await expect(
+      fileRpc(socket, "readDirectory", "public", {
+        sandbox: makeWorkspacePolicy({ type: "path", path: uri("private") }),
+      }),
+    ).rejects.toMatchObject({
+      message: "Cannot list sandbox directory: /workspace/public. " + help,
+    });
+    socket.close();
+  });
   it("does not use third-party copy admission to list a directory", async () => {
     const resolvePolicyPaths = vi.fn(async (): Promise<[string]> => ["/workspace/private"]);
     const socket = await connect({

@@ -153,16 +153,31 @@ export class SandboxFsPathGuard {
     return { ...opened, containerPath: resolved.target.containerPath };
   }
 
+  // Custom mounted guests need only shell built-ins for existing directories.
+  private async resolveGuestDirectory(containerPath: string, signal?: AbortSignal) {
+    const result = await this.runCommand('CDPATH= cd -P "$1" && pwd -P', {
+      args: [containerPath],
+      signal,
+    });
+    const physical = result.stdout.toString("utf8").replace(/\n$/, "");
+    if (!physical.startsWith("/") || !Buffer.from(physical + "\n").equals(result.stdout)) {
+      throw new Error("Cannot verify sandbox directory identity");
+    }
+    return normalizeContainerPathCore(physical);
+  }
+
   private async resolveCanonicalEndpoint(
     containerPath: string,
-    options?: { identity?: boolean; signal?: AbortSignal },
+    options?: { identity?: boolean; signal?: AbortSignal; directory?: boolean },
   ) {
-    const canonicalPath = await this.resolveCanonicalContainerPath({
-      containerPath,
-      allowFinalSymlinkForUnlink: false,
-      resolveIdentity: options?.identity,
-      signal: options?.signal,
-    });
+    const canonicalPath = options?.directory
+      ? await this.resolveGuestDirectory(containerPath, options.signal)
+      : await this.resolveCanonicalContainerPath({
+          containerPath,
+          allowFinalSymlinkForUnlink: false,
+          resolveIdentity: options?.identity,
+          signal: options?.signal,
+        });
     const mount = resolveSandboxFsMount(
       this.mountsByContainer,
       canonicalPath,
@@ -223,8 +238,17 @@ export class SandboxFsPathGuard {
     return (await this.resolveReadPolicyPathsWithTarget(target, signal)).policyPaths;
   }
 
-  async resolveReadPolicyPathsWithTarget(target: SandboxResolvedFsPath, signal?: AbortSignal) {
-    const resolved = await this.resolveCanonicalReadTarget(target, "authorize file reads", signal);
+  async resolveReadPolicyPathsWithTarget(
+    target: SandboxResolvedFsPath,
+    signal?: AbortSignal,
+    directory = false,
+  ) {
+    const resolved = await this.resolveCanonicalReadTarget(
+      target,
+      "authorize file reads",
+      signal,
+      directory,
+    );
     const observedPath = await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath);
     const first = this.policyPathForCanonicalHostIdentity(resolved.target, observedPath);
     const canonicalHostPath = normalizeSandboxHostPath(observedPath);
@@ -443,8 +467,12 @@ export class SandboxFsPathGuard {
     target: SandboxResolvedFsPath,
     action: string,
     signal?: AbortSignal,
+    directory = false,
   ) {
-    const resolved = await this.resolveCanonicalEndpoint(target.containerPath, { signal });
+    const resolved = await this.resolveCanonicalEndpoint(target.containerPath, {
+      signal,
+      directory,
+    });
     if (!resolved.mount || !resolved.hostPath || !resolved.canonicalHostPath) {
       throw new Error(
         `Sandbox path escapes allowed mounts; cannot ${action}: ${resolved.containerPath}`,

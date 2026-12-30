@@ -455,6 +455,32 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "includes the physical directory behind a symlinked workspace ancestor",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("team/inbox/note.txt", "ok");
+      const link = path.join(fixture.root, "linked-parent");
+      await fs.symlink(path.dirname(fixture.workspaceDir), link);
+      const configured = path.join(link, path.basename(fixture.workspaceDir));
+      const runtime = createLocalRemoteRuntime({
+        remoteWorkspaceDir: configured,
+        remoteAgentWorkspaceDir: configured,
+      }).runtime;
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: fixture.workspaceDir,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      const listing = await bridge.prepareDirectoryListing!({ filePath: "team/inbox" });
+      expect(listing.policyPaths[0]).toBe(path.join(configured, "team/inbox"));
+      expect(listing.policyPaths).toContain(await fs.realpath(fixture.at("team/inbox")));
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "returns policy paths for overlapping remote mounts",
     async () => {
       const fixture = await createFixture();

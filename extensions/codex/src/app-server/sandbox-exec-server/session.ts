@@ -574,8 +574,13 @@ export class CodexSandboxExecSession {
       if (reason.startsWith("Codex fs sandbox denied read access to ")) {
         throw new Error(`Codex fs sandbox denied read access to ${filePath}`, { cause });
       }
-      let help = "Retry after checking the sandbox directory and mirror sync.";
-      if (/ENOENT|no such file|not found|does not exist/i.test(reason)) {
+      const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
+      let help = "Check the sandbox connection and directory, then retry.";
+      if (code === "SANDBOX_SSH_AUTH") {
+        help = "SSH authentication failed. Check the sandbox SSH identity and authorized keys.";
+      } else if (code === "SANDBOX_RUNTIME_UNAVAILABLE") {
+        help = "Sandbox runtime unavailable. Start the sandbox and retry.";
+      } else if (/ENOENT|no such file|not found|does not exist/i.test(reason)) {
         help = "Directory not found. Check the path and retry.";
       } else if (/EACCES|EPERM|permission denied|operation not permitted/i.test(reason)) {
         help = "Permission denied. Check directory permissions.";
