@@ -333,3 +333,61 @@ export function objectFormOfUnion(schema: JsonSchema): JsonSchema | undefined {
   );
   return branches.length === 2 && string ? object : undefined;
 }
+
+const FORM_OMITTED_PATHS: readonly string[] = [
+  "ui.prefs.locale",
+  "session.maintenance.coldStorage.enabled",
+  "session.maintenance.coldStorage.afterDays",
+  "agents.defaults.experimental.localEmbeddings",
+  "agents.entries.*.subagents.delegateToolsWithoutOwnAllowlist",
+  "agents.entries.*.tools.exec.allowMachines",
+];
+
+function omitLeafPath(schema: JsonSchema, segments: readonly string[]): JsonSchema {
+  const [segment, ...rest] = segments;
+  if (
+    segment === "*" &&
+    schema.additionalProperties &&
+    typeof schema.additionalProperties === "object"
+  ) {
+    return { ...schema, additionalProperties: omitLeafPath(schema.additionalProperties, rest) };
+  }
+  const child = segment === undefined ? undefined : schema.properties?.[segment];
+  if (segment === undefined || !schema.properties || !child) {
+    return schema;
+  }
+  const nextProperties: Record<string, JsonSchema> = { ...schema.properties };
+  if (rest.length === 0) {
+    delete nextProperties[segment];
+  } else {
+    nextProperties[segment] = omitLeafPath(child, rest);
+  }
+  const required = schema.required?.filter((key) => Object.hasOwn(nextProperties, key));
+  return { ...schema, properties: nextProperties, ...(required ? { required } : {}) };
+}
+
+export function omitCuratedOwnedConfigLeaves(
+  schema: JsonSchema,
+  prefix = "",
+  openclawIdEnabled = false,
+): JsonSchema {
+  let next = schema;
+  const paths = openclawIdEnabled
+    ? FORM_OMITTED_PATHS
+    : [...FORM_OMITTED_PATHS, "gateway.openclawId"];
+  for (const path of paths) {
+    const relative = prefix
+      ? path.startsWith(`${prefix}.`)
+        ? path.slice(prefix.length + 1)
+        : null
+      : path;
+    if (relative) {
+      next = omitLeafPath(next, relative.split("."));
+    }
+  }
+  return next;
+}
+
+export function omitEditorOwnedConfigLeaves(schema: JsonSchema): JsonSchema {
+  return omitCuratedOwnedConfigLeaves(schema, "", true);
+}

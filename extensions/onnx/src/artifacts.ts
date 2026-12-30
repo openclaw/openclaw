@@ -8,7 +8,7 @@ import {
 } from "openclaw/plugin-sdk/file-access-runtime";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import type { ModelFile, ModelPreset } from "./catalog.js";
+import { getEmbeddingModel, type ModelFile, type ModelPreset } from "./catalog.js";
 import { OnnxWorkerError } from "./protocol.js";
 
 const ExportSchema = Type.Object(
@@ -53,10 +53,10 @@ async function withModelFile<T>(
     if (error instanceof OnnxWorkerError) {
       throw error;
     }
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
     throw new OnnxWorkerError(
-      error instanceof Error && "code" in error && error.code === "too-large"
-        ? "model-integrity"
-        : "model-missing",
+      code === "too-large" ? "model-integrity" : "model-missing",
+      code === "EACCES" || code === "EPERM" ? code : undefined,
     );
   } finally {
     await handle?.close();
@@ -108,7 +108,7 @@ export async function resolveModelFiles(root: string, model: ModelPreset): Promi
 
 function modelArtifactByteLimit(file: ModelFile): number {
   const limit = file.name === "model.onnx" ? 1_500_000_000 : 16_777_216;
-  if (file.bytes > limit) {
+  if (file.bytes > limit && !getEmbeddingModel().source.files.includes(file)) {
     throw new OnnxWorkerError("model-integrity");
   }
   return file.bytes;
@@ -116,7 +116,7 @@ function modelArtifactByteLimit(file: ModelFile): number {
 
 export async function readModelArtifact(
   root: string,
-  model: ModelPreset,
+  model: Pick<ModelPreset, "id">,
   file: ModelFile,
 ): Promise<Buffer> {
   const data = await readBounded(
@@ -134,7 +134,7 @@ export async function readModelArtifact(
 
 async function verifyModelArtifact(
   root: string,
-  model: ModelPreset,
+  model: Pick<ModelPreset, "id" | "source">,
   file: ModelFile,
 ): Promise<void> {
   const maxBytes = modelArtifactByteLimit(file);
@@ -157,7 +157,7 @@ export async function verifyModel(root: string, model: ModelPreset): Promise<voi
 
 export async function downloadModel(
   root: string,
-  model: ModelPreset,
+  model: Pick<ModelPreset, "id" | "source">,
   signal: AbortSignal,
 ): Promise<void> {
   if (model.source.kind !== "hub") {
@@ -237,5 +237,23 @@ export async function downloadModel(
     } finally {
       await directory.remove(`./${temp}`, { force: true });
     }
+  }
+}
+
+export async function downloadEmbeddingModel(root: string, signal: AbortSignal): Promise<void> {
+  try {
+    await downloadModel(root, getEmbeddingModel(), signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    const code =
+      error instanceof OnnxWorkerError
+        ? error.accessCode
+        : error instanceof Error && "code" in error
+          ? error.code
+          : undefined;
+    if (code === "EACCES" || code === "EPERM" || code === "EROFS") {
+      throw new OnnxWorkerError("permission");
+    }
+    throw error instanceof OnnxWorkerError ? error : new OnnxWorkerError("download");
   }
 }

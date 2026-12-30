@@ -2654,6 +2654,7 @@ export const registerSettingsEnglish = Object.assign(
     Object.assign(en.agents, agents);
     Object.assign(en.agents.overview, overview);
     Object.assign(en.agents.skillsPanel, skillsPanel);
+    en.labsPage.localEmbeddings ??= registerSettingsSidebarEnglish.catalog.labsPage.localEmbeddings;
     Object.assign(en.channels, enSettings.channels);
     Object.assign(en.agentTools, enSettings.agentTools);
     Object.assign(en.talkPage, enSettings.talkPage);

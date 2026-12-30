@@ -4,12 +4,15 @@ import type { ClassificationInput, ClassificationResult } from "./models/types.j
 export type WorkerRequest =
   | { kind: "init"; config: WorkerConfig }
   | { kind: "classify"; model: string; inputs: ClassificationInput[] }
+  | { kind: "prepare-embeddings" }
   | { kind: "warm"; models: string[] };
 
 export type WorkerErrorCode =
   | "unsupported-input"
   | "model-missing"
   | "model-integrity"
+  | "permission"
+  | "download"
   | "dependency-unavailable"
   | "runtime";
 
@@ -19,7 +22,10 @@ export type WorkerReply =
   | { kind: "error"; code: WorkerErrorCode };
 
 export class OnnxWorkerError extends Error {
-  constructor(readonly code: WorkerErrorCode) {
+  constructor(
+    readonly code: WorkerErrorCode,
+    readonly accessCode?: "EACCES" | "EPERM",
+  ) {
     super(`ONNX worker: ${code}`);
   }
 }

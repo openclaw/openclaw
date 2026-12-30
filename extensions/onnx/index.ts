@@ -7,7 +7,7 @@ import {
 import { findModel } from "./src/catalog.js";
 import { ConfigSchema, resolveOnnxConfig } from "./src/config.js";
 import { createPreparedOnnxProvider } from "./src/decisions.js";
-import { InferenceWorkerClient } from "./src/worker-client.js";
+import { InferenceWorkerClient, startLocalEmbeddings } from "./src/worker-client.js";
 
 function selectedModels(config: OpenClawConfig): string[] {
   const selectors = [
@@ -44,6 +44,30 @@ export default definePluginEntry({
     api.registerDecisionProvider(
       createPreparedOnnxProvider(client, (message) => api.logger.warn(message)),
     );
+    let embeddings: ReturnType<typeof startLocalEmbeddings> | undefined;
+    const stopEmbeddings = async () => {
+      await embeddings?.stop();
+      embeddings = undefined;
+    };
+    api.registerGatewayMethod(
+      "onnx.embeddings.status",
+      ({ respond }) => respond(true, { state: embeddings?.status() ?? "off" }),
+      { scope: "operator.admin" },
+    );
+    api.registerService({
+      id: "onnx-embeddings",
+      reload: { configPrefixes: ["agents.defaults.experimental.localEmbeddings"] },
+      start(context) {
+        if (context.config.agents?.defaults?.experimental?.localEmbeddings) {
+          embeddings = startLocalEmbeddings(
+            new InferenceWorkerClient({ workerUrl, config }),
+            (error) => context.serviceHealth?.reportFailure(error),
+          );
+        }
+      },
+      stop: stopEmbeddings,
+    });
+    api.lifecycle.onDispose?.(stopEmbeddings);
     api.registerService({
       id: "onnx-worker",
       async start(context) {

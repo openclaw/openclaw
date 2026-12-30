@@ -1,8 +1,10 @@
 /* @vitest-environment jsdom */
 
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { createRouter, definePage } from "@openclaw/uirouter";
 import { onSettled } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { buildCapabilityConsentErrorDetails } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigSnapshot } from "../../api/types.ts";
@@ -16,6 +18,7 @@ import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
 } from "../../test-helpers/application-context-fixtures.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -24,6 +27,7 @@ import { LabsPage } from "./labs-page.tsx";
 type RuntimeConfigState = {
   connected: boolean;
   configLoading: boolean;
+  configNeedsApply?: boolean;
   configAutoSaveStatus: ConfigAutoSaveStatus;
   configSnapshot: ConfigSnapshot | null;
   lastError: string | null;
@@ -51,13 +55,24 @@ function createRuntimeConfig(sourceConfig: Record<string, unknown>) {
   };
 }
 
-async function mountPage(sourceConfig: Record<string, unknown> = {}) {
+async function mountPage(
+  sourceConfig: Record<string, unknown> = {},
+  request = vi.fn(),
+  refresh = { ok: true, error: "" },
+) {
   const runtimeConfig = createRuntimeConfig(sourceConfig);
   const connected = createApplicationGatewaySnapshot({
-    client: {} as GatewayBrowserClient,
+    client: { request } as unknown as GatewayBrowserClient,
     phase: "connected",
   });
   const { gateway, publish } = createApplicationGateway(connected);
+  Object.assign(runtimeConfig, {
+    runExternalMutation: async (task: (client: GatewayBrowserClient) => Promise<unknown>) => ({
+      ok: true,
+      value: await task(connected.client!),
+      refresh,
+    }),
+  });
   const router = createRouter({
     routes: [
       definePage({ id: "labs", path: "/labs", component: () => ({}) }),
@@ -71,7 +86,7 @@ async function mountPage(sourceConfig: Record<string, unknown> = {}) {
     router,
   } as unknown as ApplicationContext;
   const provider = createSolidApplicationContextProvider(context);
-  const { container: page } = mountSolid(
+  const { container: page, unmount } = mountSolid(
     () => {
       onSettled(() => () => router.stop());
       return <LabsPage />;
@@ -79,7 +94,7 @@ async function mountPage(sourceConfig: Record<string, unknown> = {}) {
     { wrapper: provider.wrapper },
   );
   await waitForSolid(() => expect(page.querySelector(".settings-page")).not.toBeNull());
-  return { page, runtimeConfig, connected, publish, router };
+  return { page, runtimeConfig, connected, publish, router, unmount };
 }
 
 function labRow(page: HTMLElement, title: string) {
@@ -159,6 +174,258 @@ describe("LabsPage", () => {
       runtimeConfig,
       experimental({ composerPredictions: { enabled: true } }),
       "composerPredictions",
+    );
+  });
+
+  it("shows who can change local embeddings instead of a switch for read-only users", async () => {
+    const { page, connected, publish } = await mountPage();
+    publish({
+      ...connected,
+      hello: {
+        type: "hello-ok",
+        protocol: 1,
+        auth: { role: "operator", scopes: ["operator.read"] },
+      },
+    });
+    await waitForSolid(() =>
+      expect(labRow(page, "Local embeddings").textContent).toContain("Ask an administrator"),
+    );
+    expect(labRow(page, "Local embeddings").querySelector('[role="switch"]')).toBeNull();
+  });
+
+  it("enables local embeddings only after the official plugin is installed", async () => {
+    const install = deferred<{ plugin: { enabled: boolean }; restartRequired: boolean }>();
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ plugins: [] })
+      .mockReturnValueOnce(install.promise)
+      .mockResolvedValueOnce({ state: "off" });
+    const { page, runtimeConfig, unmount } = await mountPage({}, request);
+    changeToggle(labToggle(page, "Local embeddings"), true);
+    await waitForSolid(() =>
+      expect(request).toHaveBeenCalledWith("plugins.install", {
+        source: "official",
+        pluginId: "onnx",
+        enable: true,
+      }),
+    );
+    expect(runtimeConfig.patch).not.toHaveBeenCalled();
+    unmount();
+    install.resolve({ plugin: { enabled: true }, restartRequired: false });
+    await expectPatch(
+      runtimeConfig,
+      { agents: { defaults: { experimental: { localEmbeddings: true } } } },
+      "localEmbeddings",
+    );
+  });
+
+  it.each([
+    [true, "Restart OpenClaw"],
+    [false, "Refresh the page"],
+  ] as const)(
+    "shows the next step after installation (restart required: %s)",
+    async (restartRequired, message) => {
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce({ plugins: [] })
+        .mockResolvedValueOnce({ plugin: { enabled: true }, restartRequired });
+      const { page, runtimeConfig } = await mountPage({}, request, { ok: false, error: "timeout" });
+      changeToggle(labToggle(page, "Local embeddings"), true);
+      await waitForSolid(() =>
+        expect(page.querySelector('[role="alert"]')?.textContent).toContain(message),
+      );
+      expect(runtimeConfig.patch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      gatewayRequestError("INVALID_REQUEST", "Capability consent required", {
+        details: buildCapabilityConsentErrorDetails({ pluginId: "onnx", reviewToken: "review" }),
+      }),
+      "In Plugins, review",
+    ],
+    [gatewayRequestError("UNAVAILABLE", "Busy", { retryable: true }), "Try turning on"],
+  ] as const)("shows ONNX recovery beside the switch for %s", async (error, message) => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ plugins: [{ id: "onnx", installed: true, enabled: false }] })
+      .mockRejectedValueOnce(error);
+    const { page, runtimeConfig } = await mountPage({}, request);
+    changeToggle(labToggle(page, "Local embeddings"), true);
+    await waitForSolid(() => {
+      const row = labRow(page, "Local embeddings");
+      expect(row.querySelector('[role="alert"]')?.textContent).toContain(message);
+    });
+    expect(labToggle(page, "Local embeddings").checked).toBe(false);
+    expect(runtimeConfig.patch).not.toHaveBeenCalled();
+  });
+
+  const statusTimeout = () =>
+    new GatewayProtocolRequestTimeoutError({
+      method: "onnx.embeddings.status",
+      timeoutMs: 30_000,
+      requestSent: true,
+    });
+  it.each([
+    [new Error("Unknown method"), "Install, update or enable ONNX"],
+    [statusTimeout(), "Try turning on Local embeddings again"],
+  ] as const)(
+    "leaves the switch off and explains how to recover from %s",
+    async (error, message) => {
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce({ plugins: [{ id: "onnx", installed: true, enabled: true }] })
+        .mockRejectedValueOnce(error);
+      const { page, runtimeConfig, connected, publish } = await mountPage({}, request);
+      changeToggle(labToggle(page, "Local embeddings"), true);
+      await waitForSolid(() => expect(page.textContent).toContain(message));
+      publish({ ...connected, pluginCapabilities: { ok: true, generation: 2, descriptors: [] } });
+      flush();
+      expect(labRow(page, "Local embeddings").textContent).toContain(message);
+      if (!(error instanceof GatewayProtocolRequestTimeoutError)) {
+        expect(page.querySelector('[role="alert"] a')?.getAttribute("href")).toBe(
+          "https://docs.openclaw.ai/plugins/onnx#local-embeddings",
+        );
+      } else {
+        request.mockResolvedValue({ state: "ready" });
+        runtimeConfig.state.configSnapshot = {
+          hash: "enabled-elsewhere",
+          sourceConfig: { agents: { defaults: { experimental: { localEmbeddings: true } } } },
+        };
+        runtimeConfig.notify();
+        await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
+        runtimeConfig.state.configSnapshot = { hash: "off", sourceConfig: {} };
+        runtimeConfig.notify();
+        await waitForSolid(() => expect(page.textContent).toContain("Install the ONNX plugin"));
+      }
+      expect(runtimeConfig.patch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rechecks a remote stop after the first status read times out with an edit pending", async () => {
+    const retry = deferred<{ state: string }>();
+    const request = vi.fn().mockRejectedValueOnce(statusTimeout()).mockReturnValue(retry.promise);
+    const { page, runtimeConfig } = await mountPage(
+      { agents: { defaults: { experimental: { localEmbeddings: true } } } },
+      request,
+    );
+    runtimeConfig.state.configNeedsApply = true;
+    runtimeConfig.state.configSnapshot!.appliedConfigHash = "running";
+    runtimeConfig.notify();
+    flush();
+    expect(request).toHaveBeenCalledOnce();
+    runtimeConfig.state.configSnapshot = {
+      hash: "off",
+      appliedConfigHash: "running",
+      sourceConfig: {},
+    };
+    runtimeConfig.notify();
+    await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
+    const row = labRow(page, "Local embeddings");
+    expect(row.textContent).not.toContain("to turn off Local embeddings");
+    retry.resolve({ state: "ready" });
+    await waitForSolid(() => expect(row.textContent).toContain("to turn off Local embeddings"));
+  });
+
+  it.each(["Labs", "another session"])("keeps Apply after a stop from %s", async (source) => {
+    const previous = deferred<{ state: string }>();
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ state: "off" })
+      .mockResolvedValueOnce({ state: "off" })
+      .mockReturnValueOnce(previous.promise)
+      .mockResolvedValue({ state: "ready" });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { page, runtimeConfig, connected, unmount } = await mountPage(
+        { agents: { defaults: { experimental: { localEmbeddings: true } } } },
+        request,
+      );
+      runtimeConfig.state.configSnapshot!.appliedConfigHash = "active";
+      runtimeConfig.state.configNeedsApply = true;
+      runtimeConfig.notify();
+      await waitForSolid(() => expect(page.textContent).toContain("Apply changes"));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(request).toHaveBeenCalledOnce();
+      runtimeConfig.state.configNeedsApply = false;
+      runtimeConfig.notify();
+      await waitForSolid(() => expect(page.textContent).toContain("Preparing the model"));
+      await vi.advanceTimersByTimeAsync(3000);
+      runtimeConfig.state.configSnapshot!.appliedConfigHash = "running";
+      runtimeConfig.notify();
+      flush();
+      previous.resolve({ state: "failed" });
+      await vi.advanceTimersByTimeAsync(3000);
+      await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
+      request.mockRejectedValue(statusTimeout());
+      if (source === "Labs") {
+        changeToggle(labToggle(page, "Local embeddings"), false);
+        await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledOnce());
+      }
+      runtimeConfig.state.configSnapshot = {
+        hash: "off",
+        appliedConfigHash: "running",
+        sourceConfig: {},
+      };
+      runtimeConfig.state.configNeedsApply = true;
+      runtimeConfig.notify();
+      await waitForSolid(() => expect(page.textContent).toContain("to turn off Local embeddings"));
+      await vi.advanceTimersByTimeAsync(1000);
+      unmount();
+
+      const probe = vi.fn().mockResolvedValue({ state: "off" });
+      const reopened = await mountPage({}, probe);
+      reopened.runtimeConfig.state.configSnapshot!.appliedConfigHash = "running";
+      reopened.runtimeConfig.state.configNeedsApply = true;
+      reopened.runtimeConfig.notify();
+      reopened.publish({
+        ...reopened.connected,
+        pluginCapabilities: { ok: true, descriptors: [], methods: ["onnx.embeddings.status"] },
+      });
+      flush();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(probe).not.toHaveBeenCalled();
+
+      reopened.publish(connected);
+      flush();
+      await vi.advanceTimersByTimeAsync(1000);
+      await waitForSolid(() =>
+        expect(reopened.page.textContent).toContain("to turn off Local embeddings"),
+      );
+      reopened.runtimeConfig.state.configNeedsApply = false;
+      reopened.runtimeConfig.notify();
+      await waitForSolid(() =>
+        expect(reopened.page.textContent).toContain("Install the ONNX plugin"),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["failed", "Couldn’t prepare the model"],
+    ["damaged", "move the model folder aside"],
+    ["runtime", "Check the installation requirements"],
+    ["permission", "write access to the model folder"],
+  ])("refreshes readiness when the reloaded plugin reports %s", async (state, message) => {
+    const request = vi.fn().mockResolvedValueOnce({ state: "ready" }).mockResolvedValue({ state });
+    const { page, runtimeConfig, connected, publish } = await mountPage(
+      {
+        agents: { defaults: { experimental: { localEmbeddings: true } } },
+      },
+      request,
+    );
+    await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
+    publish({ ...connected, pluginCapabilities: { ok: true, generation: 2, descriptors: [] } });
+    await waitForSolid(() => expect(page.textContent).toContain(message));
+    changeToggle(labToggle(page, "Local embeddings"), false);
+    await expectPatch(
+      runtimeConfig,
+      {
+        agents: { defaults: { experimental: { localEmbeddings: null } } },
+      },
+      "localEmbeddings",
     );
   });
 

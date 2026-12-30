@@ -9,11 +9,26 @@ read_when:
 # Local ONNX decision models
 
 The installable **ONNX** plugin runs classifiers on the Gateway host's CPU. It
-does not send state or questions to a remote service. Models download only when
-you run the download command.
+does not send state or questions to a remote service. Download classifiers with the command below.
 
 See [Decision models](/concepts/decision-models) for the model role, rubric
 examples, and provider-neutral plugin API.
+
+## Local embeddings
+
+Turn on **Settings → Labs → Local embeddings** to prepare a model for comparing text by meaning. OpenClaw installs or enables ONNX and downloads [hs-embed-1](https://huggingface.co/hindsight-ai/hs-embed-1/tree/241c31fa81801ed1fedc5370a008b89d8ccba025) on the computer running OpenClaw. The model and tokenizer need about 187 MB in addition to the plugin.
+
+**Model ready** means the model passed a local check with sample text. This preview reads no conversations and leaves search, Knowledge and memory unchanged. The check runs in a separate process that exits as soon as it finishes. It briefly uses extra memory alongside any decision models you have loaded. Turning the switch off stops preparation when the change takes effect. Downloaded files stay available for reuse. The plugin stays available for decision models.
+
+If automatic reload is off, changing the switch in Labs restarts the Gateway. Wait for OpenClaw to reconnect. If you change the setting from the command line, select **Apply changes** or restart the Gateway.
+
+If ONNX is missing or disabled, install or enable it in **Plugins**. If an older ONNX plugin only supports classifiers, stop the Gateway, run `openclaw plugins update onnx` for a managed install, then start the Gateway again. For a linked plugin, update its source instead. Once the matching plugin is active, retry **Local embeddings** in Labs.
+
+If preparation fails, check disk space, access to Hugging Face and the [ONNX requirements](#setup). Turn the switch off and on again to retry.
+
+If OpenClaw cannot access the model, ask the administrator to check that the account running OpenClaw can read the saved files and write to `~/.openclaw/models/onnx/hs-embed-1` or the configured model directory. Once access is restored, turn **Local embeddings** off and on again.
+
+If the saved model fails its check, turn off **Local embeddings**. Move the `hs-embed-1` folder out of `~/.openclaw/models/onnx/` on the computer running OpenClaw. If you changed the state directory or `modelDir`, use your ONNX model directory instead. Keep the old folder for inspection. Turn the switch back on to download and check a fresh copy.
 
 <a id="current-development-checkout" />
 <a id="packaged-installation" />
@@ -29,8 +44,10 @@ openclaw onnx download gliclass-edge-v3.0
 openclaw onnx probe gliclass-edge-v3.0
 ```
 
-Inference needs the optional `onnxruntime-node` native package, which installs
-with the plugin on supported platforms.
+Inference needs the optional `onnxruntime-node` package. If ONNX can’t start,
+check that the computer running OpenClaw is on the [supported platforms list](https://onnxruntime.ai/docs/get-started/with-javascript/node.html).
+On a supported computer, reinstall the ONNX plugin with optional dependencies enabled,
+then turn **Local embeddings** off and on again.
 
 ### Configuration
 
@@ -56,7 +73,7 @@ Select the role globally or for one agent:
 | ----------------- | ------- | ------------------------ | -------------------------------------------- |
 | `modelDir`        | string  | `<stateDir>/models/onnx` | Directory for model files, grouped by model. |
 | `threads`         | integer | `2`                      | CPU threads for inference, from 1 to 8.      |
-| `maxLoadedModels` | integer | `2`                      | Models kept in memory, from 1 to 5.          |
+| `maxLoadedModels` | integer | `2`                      | Decision models kept in memory, from 1 to 5. |
 
 The `download`, `verify`, and `probe` commands also accept `--model-dir <path>`.
 

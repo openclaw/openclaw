@@ -15,6 +15,7 @@ agent.utilityModel.fallbacks
 agent.utilityModel.primary
 agents.defaults.decisionModel
 agents.defaults.experimental.decisionAssistance
+agents.defaults.experimental.localEmbeddings
 agents.defaults.experimental.usageRankedToolIndex
 agents.defaults.fastModeDefault
 agents.defaults.model.fallbacks

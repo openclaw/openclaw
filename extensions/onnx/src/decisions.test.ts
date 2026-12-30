@@ -1,9 +1,38 @@
 import { decisionBatchV1ToV2 } from "openclaw/plugin-sdk/decisions";
 import type { DecisionBatch, DecisionProviderContextV2 } from "openclaw/plugin-sdk/decisions";
+import type { OpenClawPluginService } from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { assert, beforeEach, expect, it, vi } from "vitest";
 import { createOnnxProvider, createPreparedOnnxProvider } from "./decisions.js";
 import { OnnxWorkerError } from "./protocol.js";
 import type { InferenceWorkerClient } from "./worker-client.js";
+
+it("starts the classifier plugin without loading model downloads in the Gateway", async () => {
+  const load = vi.fn();
+  vi.doMock("./artifacts.js", (importOriginal) => {
+    load();
+    return importOriginal<typeof import("./artifacts.js")>();
+  });
+  try {
+    const { default: plugin } = await import("../index.js");
+    const services: OpenClawPluginService[] = [];
+    const api = createTestPluginApi({
+      runtimeSource: import.meta.filename,
+      registerService(service) {
+        if (!service.apiVersion || service.apiVersion === 1) {
+          services.push(service);
+        }
+      },
+    });
+    plugin.register(api);
+    for (const service of services) {
+      await service.start({ config: {}, stateDir: ".", logger: api.logger });
+    }
+    expect(load).not.toHaveBeenCalled();
+  } finally {
+    vi.doUnmock("./artifacts.js");
+  }
+});
 
 const model = "gliclass-edge-v3.0";
 const context = () => ({

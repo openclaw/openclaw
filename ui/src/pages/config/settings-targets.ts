@@ -50,6 +50,13 @@ export type SettingsSearchTarget = {
 };
 
 export const SETTINGS_SEARCH_TARGETS = {
+  localEmbeddings: {
+    routeId: "labs",
+    labelKey: "labsPage.localEmbeddings.title",
+    hash: "#agents.defaults.experimental.localEmbeddings",
+    searchKeys: [],
+    aliases: "agents.defaults.experimental.localEmbeddings",
+  },
   codeMode: {
     routeId: "ai-agents",
     labelKey: "configView.toolWorkflows.codeMode",

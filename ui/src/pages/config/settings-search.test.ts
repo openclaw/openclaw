@@ -87,6 +87,18 @@ it.each([
     expectBlocks(search(query), { routeId: "ai-agents", hash: `#${path}` });
   }
 });
+it("routes Local embeddings setup only to Labs", () => {
+  const schema = section("agents", {
+    defaults: object({
+      experimental: object({ localEmbeddings: { type: "boolean", title: "Local embeddings" } }),
+    }),
+  });
+  expectBlocks(search("Local embeddings", { schema }), {
+    routeId: "labs",
+    hash: "#agents.defaults.experimental.localEmbeddings",
+  });
+});
+
 it("keeps target metadata cold and loads Settings English when search opens", async () => {
   const testApiKey = Symbol.for("openclaw.i18nManagerTestApi");
   const previousTestApi = Object.getOwnPropertyDescriptor(globalThis, testApiKey);
@@ -100,6 +112,7 @@ it("keeps target metadata cold and loads Settings English when search opens", as
   const sharedKeys = ["configView.adminRequired", "updates.confirm.message"];
   const sharedCopy = sharedKeys.map((key) => runtime.t(key));
   const lazyKeys = [
+    "labsPage.localEmbeddings.title",
     "configView.autoSaveSaving",
     "configPage.themeImported",
     "configView.chatPrefs.title",

@@ -28,9 +28,18 @@ type Worker = {
   resolveClosed: () => void;
 };
 
-function workerEnv(): NodeJS.ProcessEnv {
+function workerEnv(request: Operation): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const key of ["SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR"]) {
+  const keys = ["SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR"];
+  if (request.kind === "prepare-embeddings" && process.env.OPENCLAW_PROXY_ACTIVE === "1") {
+    keys.push(
+      "OPENCLAW_PROXY_ACTIVE",
+      "HTTPS_PROXY",
+      "OPENCLAW_PROXY_CA_FILE",
+      "NODE_EXTRA_CA_CERTS",
+    );
+  }
+  for (const key of keys) {
     if (process.env[key]) {
       env[key] = process.env[key];
     }
@@ -96,6 +105,10 @@ export class InferenceWorkerClient {
     return reply.results;
   }
 
+  async prepareEmbeddings(signal: AbortSignal): Promise<void> {
+    await this.enqueue({ kind: "prepare-embeddings" }, signal);
+  }
+
   async warm(models: string[], signal: AbortSignal): Promise<void> {
     await this.enqueue({ kind: "warm", models }, signal);
   }
@@ -121,7 +134,7 @@ export class InferenceWorkerClient {
     isAdmissible?: () => boolean,
   ): Promise<Extract<OperationReply, { kind: "results" }>>;
   private enqueue(
-    request: Extract<Operation, { kind: "warm" }>,
+    request: Extract<Operation, { kind: "warm" | "prepare-embeddings" }>,
     signal: AbortSignal,
   ): Promise<Extract<OperationReply, { kind: "warmed" }>>;
   private enqueue(
@@ -195,7 +208,7 @@ export class InferenceWorkerClient {
 
   private start(request: Operation): void {
     const child = spawn(process.execPath, resolveRuntimeWorkerArgv(this.workerUrl), {
-      env: resolveRuntimeWorkerEnv(this.workerUrl, workerEnv()),
+      env: resolveRuntimeWorkerEnv(this.workerUrl, workerEnv(request)),
       shell: false,
       windowsHide: true,
       stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -216,7 +229,8 @@ export class InferenceWorkerClient {
     };
     child.on("error", onFailure);
     child.once("disconnect", onFailure);
-    child.once("close", () => {
+    const completion = request.kind === "prepare-embeddings" && child.pid ? "exit" : "close";
+    child.once(completion, () => {
       if (this.worker === worker) {
         this.worker = undefined;
         const task = this.active;
@@ -284,6 +298,57 @@ export class InferenceWorkerClient {
     }
     worker.retiring = true;
     worker.failure = failure;
-    worker.child.kill("SIGKILL");
+    if (this.active?.request.kind === "prepare-embeddings" && worker.child.connected) {
+      worker.child.disconnect();
+      const forceStop = setTimeout(() => worker.child.kill("SIGKILL"), 4_000);
+      forceStop.unref();
+      void worker.closed.then(() => clearTimeout(forceStop));
+    } else {
+      worker.child.kill("SIGKILL");
+    }
   }
+}
+
+export function startLocalEmbeddings(
+  client: InferenceWorkerClient,
+  onFailure: (message: string) => void,
+) {
+  const current = new AbortController();
+  const { signal } = current;
+  let state: "off" | "preparing" | "ready" | "damaged" | "runtime" | "permission" | "failed" =
+    "preparing";
+
+  async function prepare() {
+    try {
+      await client.prepareEmbeddings(signal);
+    } finally {
+      await client.stop();
+    }
+    signal.throwIfAborted();
+    state = "ready";
+  }
+
+  const preparation = prepare().catch((error: unknown) => {
+    if (!signal.aborted) {
+      const reason = error instanceof OnnxWorkerError ? error.code : undefined;
+      if (reason === "permission") {
+        state = "permission";
+      } else if (reason === "model-integrity" || reason === "model-missing") {
+        state = "damaged";
+      } else if (reason === "dependency-unavailable" || reason === "runtime") {
+        state = "runtime";
+      } else {
+        state = "failed";
+      }
+      onFailure(`Local embedding preparation failed${reason ? ` (${reason})` : ""}.`);
+    }
+  });
+  return {
+    status: () => state,
+    async stop() {
+      current.abort();
+      await preparation;
+      state = "off";
+    },
+  };
 }

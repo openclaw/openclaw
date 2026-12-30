@@ -1,7 +1,7 @@
 import { Tokenizer } from "@huggingface/tokenizers";
 import { InferenceSession, Tensor } from "onnxruntime-node";
-import { readModelArtifact, resolveModelFiles } from "./artifacts.js";
-import { findModel } from "./catalog.js";
+import { downloadEmbeddingModel, readModelArtifact, resolveModelFiles } from "./artifacts.js";
+import { findModel, getEmbeddingModel } from "./catalog.js";
 import type { WorkerConfig } from "./config.js";
 import { encodeModelText } from "./models/tokenize.js";
 import { UnsupportedInputError, type ModelAdapter } from "./models/types.js";
@@ -25,6 +25,70 @@ function jsonObject(data: Buffer): object {
     throw new OnnxWorkerError("model-integrity");
   }
   return parsed;
+}
+
+export async function prepareEmbeddings(config: WorkerConfig, signal: AbortSignal) {
+  await downloadEmbeddingModel(config.modelDir, signal);
+  signal.throwIfAborted();
+  const model = getEmbeddingModel();
+  const read = async (name: string) => {
+    const data = await readModelArtifact(
+      config.modelDir,
+      model,
+      model.source.files.find((f) => f.name === name)!,
+    );
+    signal.throwIfAborted();
+    return data;
+  };
+  const tokenizer = new Tokenizer(jsonObject(await read("tokenizer.json")), {});
+  const { ids } = tokenizer.encode("OpenClaw");
+  const engine = await InferenceSession.create(await read("model.onnx"), {
+    executionProviders: ["cpu"],
+    intraOpNumThreads: config.threads,
+    interOpNumThreads: 1,
+    enableCpuMemArena: false,
+    enableMemPattern: false,
+    extra: { session: { disable_prepacking: "1" } },
+  });
+
+  const feeds: Record<string, Tensor> = {};
+  const outputs: Tensor[] = [];
+  try {
+    signal.throwIfAborted();
+    for (const [i, name] of engine.inputNames.entries()) {
+      const data =
+        name === "input_ids"
+          ? Int32Array.from(ids)
+          : new Int32Array(ids.length).fill(name === "attention_mask" ? 1 : 0);
+      const shape = [1, ids.length];
+      const input = engine.inputMetadata[i];
+      feeds[name] =
+        input?.isTensor && input.type === "int32"
+          ? new Tensor("int32", data, shape)
+          : new Tensor("int64", BigInt64Array.from(data, BigInt), shape);
+    }
+    const result = await engine.run(feeds);
+    outputs.push(...Object.values(result));
+    const output = result[engine.outputNames[0]!]!;
+    const width = output.dims.at(-1);
+    if (width !== 384 || !(output.data instanceof Float32Array)) {
+      throw new Error("Unexpected embedding dimensions");
+    }
+    const vector = new Float32Array(width);
+    for (let i = 0; i < output.data.length; i++) {
+      const j = i % width;
+      vector[j] = vector[j]! + output.data[i]!;
+    }
+    const norm = Math.hypot(...vector);
+    if (!Number.isFinite(norm) || !norm) {
+      throw new Error("Empty embedding");
+    }
+  } finally {
+    for (const tensor of [...outputs, ...Object.values(feeds)]) {
+      tensor.dispose();
+    }
+    await engine.release();
+  }
 }
 
 export class ModelCache {
