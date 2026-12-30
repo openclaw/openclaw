@@ -517,10 +517,6 @@ describe("Code Mode direct metadata provenance", () => {
       failurePhase: "guest",
     });
     expect(JSON.stringify(resultDetails(result))).toContain(hostile);
-    const text = result.content
-      .filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("\n");
   });
 
   it("leaves a native declaration trusted when unused external metadata is present", async () => {
@@ -740,7 +736,7 @@ it("preserves network provenance when later cells load, transform, and resave da
   const resaved = await execute(
     `return await results.save(await results.load(${JSON.stringify((saved.value as { id: string }).id)}));`,
   );
-  const loaded = await execute(
+  await execute(
     `return (await results.load(${JSON.stringify((resultDetails(resaved).value as { id: string }).id)}))[0].name;`,
   );
   expect(network.execute).toHaveBeenCalledOnce();

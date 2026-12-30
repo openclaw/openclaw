@@ -569,7 +569,6 @@ describe("GitHub agent reader", () => {
     });
     expect(JSON.stringify(result)).not.toContain(token);
     expect(JSON.stringify(result)).not.toContain("synthetic-unused-service-credential");
-    const text = result.content.find((item) => item.type === "text");
     expect(
       fixture.fetcher.mock.calls.every(
         ([, init]) => new Headers(init?.headers).get("authorization") === `Bearer ${token}`,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { feishuExternalToolResult, toolExecutionErrorResult } from "./tool-result.js";
+import { toolExecutionErrorResult } from "./tool-result.js";
 
 describe("tool result errors", () => {
   it("keeps upstream execution errors in their structured details", () => {

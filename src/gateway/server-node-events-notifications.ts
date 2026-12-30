@@ -111,6 +111,7 @@ export async function handleNodeNotificationEvent(
       ? formatAgentEnvelopeTimestamp(obj.postTimeMs, resolveEnvelopeFormatOptions(config.cfg))
       : undefined;
   const summary = `${buildHeader(postedAt)}: ${details}`;
+  const dedupeText = `${buildHeader()}: ${details}`;
 
   const assertAcceptanceCurrent = () => {
     config.assertCurrent();
@@ -134,6 +135,7 @@ export async function handleNodeNotificationEvent(
       contextKey: posted ? `notification:${hex(nodeId)}:${hex(key)}` : `notification:${key}`,
       deliveryContext: expectedTarget.deliveryContext,
       replace: posted,
+      dedupeText,
     },
     agentId,
   );

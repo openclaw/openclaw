@@ -195,7 +195,6 @@ describe("Code Mode JSON normalization", () => {
       const output = new CodeModeOutputState(1_024, budget).takeResult(
         metadata,
         { value },
-        false,
         () =>
           failure === "capacity"
             ? {

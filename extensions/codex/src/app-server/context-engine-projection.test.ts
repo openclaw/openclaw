@@ -599,7 +599,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
     (mode) => {
       const instruction = "Reply with ONLY the final codeword.";
       const request =
-        `${instruction}\n<page>\n${"b".repeat(5_000)}` + `\n</page>\nCollect results in this turn.`;
+        `${instruction}\n<page>\n${"b".repeat(5_000)}\n</page>\nCollect results in this turn.`;
       const context = `older ${"c".repeat(300)}`;
       const maxChars = 400;
       const fit = () => {
