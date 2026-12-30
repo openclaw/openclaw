@@ -283,7 +283,7 @@ describe("applyMediaUnderstanding", () => {
         attachment(name, createSafeAudioFixtureBuffer(2048), "audio/ogg");
       const ctx = mediaCtx([
         ...(direct ? [await audio("direct.ogg")] : []),
-        { ...(await audio("forward.ogg")), source: "quote", forwardedAudio: true },
+        { ...(await audio("forward.ogg")), source: "quote", forwardedMedia: true },
         { ...(await audio("quoted.ogg")), source: "quote" },
       ]);
       Object.assign(ctx, { Provider: "voicechat", From: "channel:42", AccountId: "acc1" });

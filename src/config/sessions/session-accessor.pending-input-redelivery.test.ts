@@ -755,16 +755,35 @@ it("does not promote a legacy pending video on a direct upload retry", async () 
   await settleUserTurnPendingInput(retry.recorder);
 });
 
-it.each(["unchanged", "replaced bytes", "different path"])(
-  "rechecks a reclaimed attachment when queued work resumes: %s",
-  async (variant) => {
+it.each(
+  ["current", "legacy-image", "legacy-video"].flatMap((format) =>
+    ["unchanged", "replaced bytes", "different path"].map((variant) => ({ format, variant })),
+  ),
+)(
+  "rechecks a reclaimed attachment when queued work resumes: $format $variant",
+  async ({ format, variant }) => {
     const original = await download();
-    const accepted = await failFirstAppend([original.fact]);
+    const wrap = (fact: MediaFact) =>
+      format === "legacy-video"
+        ? { ...fact, kind: "video" as const, contentType: "video/mp4", fileName: "sample.mp4" }
+        : fact;
+    if (format === "current") {
+      await failFirstAppend([original.fact]);
+    } else {
+      await failBeforeSourceTracking([wrap(original.fact)]);
+    }
+    const accepted = storedRow();
     await original.remove();
     const retry = await download();
-    const { recorder } = await answer([retry.fact]);
+    const { recorder } = await answer([
+      format === "legacy-video" ? { ...wrap(retry.fact), directUpload: true } : retry.fact,
+    ]);
     const message = recorder.getPendingInputMessage!()!;
     expect(message["__openclaw"]?.media).toMatchObject([{ path: retry.fact.path }]);
+    if (format !== "current") {
+      expect(message["__openclaw"]?.mediaSourceRecorded).toBeUndefined();
+      expect(JSON.stringify(message)).not.toContain("directUpload");
+    }
     recorder.relinquishPendingInput!();
     await recorder.waitForPendingInputSettlement!();
     const queued = { ...accepted, run_id: "ingress-attempt-2", state: "queued" };

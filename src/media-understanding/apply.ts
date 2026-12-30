@@ -185,7 +185,7 @@ export async function applyMediaUnderstanding(params: {
 
     const audioOutputs = outputs.filter((output) => output.kind === "audio.transcription");
     const includeInTranscript = (index: number) =>
-      media[index]?.source !== "quote" || media[index]?.forwardedAudio;
+      media[index]?.source !== "quote" || media[index]?.forwardedMedia;
     const prepared = ctx.MediaUnderstandingTranscriptText;
     const preflight = prepared === undefined ? ctx.Transcript?.trim() : undefined;
     if (audioOutputs.length > 0 || preflight) {
