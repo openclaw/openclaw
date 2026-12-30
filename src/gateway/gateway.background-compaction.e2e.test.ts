@@ -206,11 +206,11 @@ const chat = createChatFixture("background-compaction", {
   respond: async (body, _sessionId, response) => {
     if (primaryDown && (JSON.parse(body) as { model: string }).model !== OTHER_MODEL) {
       requests.push("refused");
-      response.writeHead(401, { "content-type": "application/json" });
+      response.writeHead(404, { "content-type": "application/json" });
       response.end(
         JSON.stringify({
           type: "error",
-          error: { type: "authentication_error", message: "invalid x-api-key" },
+          error: { type: "not_found_error", message: "model not found" },
         }),
       );
       return undefined;
@@ -2039,12 +2039,18 @@ it.each(["right after the switch", "after a reply from the new model"])(
 );
 
 const TASKS = Array.from({ length: 14 }, (_, index) => `Task number ${index + 1} of the plan`);
-const switchModel = async (key: string, model = OTHER_MODEL) => {
-  const provider = stored(key)!.modelProvider!;
-  await chat.client.request("sessions.patch", { key, model: `${provider}/${model}` });
+/** Selects the other model and returns the one that answered so far. */
+const switchModel = async (key: string) => {
+  const { modelProvider, model } = stored(key)!;
+  await chat.client.request("sessions.patch", { key, model: `${modelProvider}/${OTHER_MODEL}` });
+  return { ref: `${modelProvider}/${model}`, model };
 };
+/** The text is as large as the reported size: another model's report is not reused. */
 const fillTasks = async (key: string, size: number) => {
-  for (const task of TASKS.slice(0, -1)) {
+  answerText = "detail ".repeat(Math.floor(((size / 1.2 - 32_000) * 4) / 7));
+  await send(key, TASKS[0]!, 1_000);
+  answerText = "Short answer.";
+  for (const task of TASKS.slice(1, -1)) {
     await send(key, task, 1_000);
   }
   await send(key, TASKS.at(-1)!, size);
@@ -2074,13 +2080,12 @@ it("returns to the first model without a summary when nothing was sent in betwee
   await start();
   const key = "agent:main:switch-back";
   await fillTasks(key, 300_000);
-  const previous = stored(key)!.model;
-  await switchModel(key);
-  await switchModel(key, previous);
+  const previous = await switchModel(key);
+  await chat.client.request("sessions.patch", { key, model: previous.ref });
 
   await send(key, "Asked on the first model again", 300_000);
   expect(requests).toEqual(["answer"]);
-  expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: previous });
+  expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: previous.model });
   expect(missingTasks(answers.at(-1)!)).toEqual([]);
   expect(compactions(key)).toBe(0);
 }, 180_000);
@@ -2107,12 +2112,11 @@ it("summarizes with the previous model when the chat does not fit the new one", 
   await start();
   const key = "agent:main:switch-smaller";
   await fillTasks(key, 150_000);
-  const previous = stored(key)!.model;
-  await switchModel(key);
+  const previous = await switchModel(key);
 
   await send(key, "Asked on the new model", 20_000);
   expect(requests).toEqual(["summary", "answer"]);
-  expect(JSON.parse(summaryBodies.at(-1)!)).toMatchObject({ model: previous });
+  expect(JSON.parse(summaryBodies.at(-1)!)).toMatchObject({ model: previous.model });
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);
 }, 180_000);
@@ -2146,19 +2150,35 @@ it.each(["with a ready summary", "without one"])(
   180_000,
 );
 
+it("summarizes with a fallback that the chat does not fit", async () => {
+  contextWindow = 1_000_000;
+  otherWindow = 100_000;
+  usesFallback = true;
+  summaries = "write";
+  await start();
+  const key = "agent:main:fallback-smaller";
+  await fillTasks(key, 150_000);
+  primaryDown = true;
+
+  await send(key, "Asked while the first model is down", 20_000);
+  expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
+  expect(JSON.parse(summaryBodies.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
 it("has the previous model summarize a large chat before another model answers", async () => {
   contextWindow = 1_000_000;
   summaries = "write";
   await start();
   const key = "agent:main:switch-large";
   await fillTasks(key, 300_000);
-  const previous = stored(key)!.model;
-  await switchModel(key);
+  const previous = await switchModel(key);
   expect(requests).toEqual([]);
 
   await send(key, "Asked on the new model", 20_000);
   expect(requests).toEqual(["summary", "answer"]);
-  expect(JSON.parse(summaryBodies.at(-1)!)).toMatchObject({ model: previous });
+  expect(JSON.parse(summaryBodies.at(-1)!)).toMatchObject({ model: previous.model });
   expect(missingTasks(summaryBodies.at(-1)!)).toEqual([]);
   expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
