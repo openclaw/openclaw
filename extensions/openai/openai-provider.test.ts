@@ -348,6 +348,75 @@ describe("buildOpenAIProvider", () => {
     ]);
   });
 
+  it.each([false, true])(
+    "keeps a subscription audio denial across duplicates (grant first: %s)",
+    async (grantFirst) => {
+      const slug = "synthetic-duplicate";
+      const grant = { slug, input_modalities: ["text", "audio"] };
+      const denial = { slug, input_modalities: ["text"] };
+      const result = await runCatalogWithFetchGuard({
+        auth: {
+          mode: "oauth",
+          apiKey: `synthetic-duplicate-${grantFirst}`,
+          profileId: "openai:duplicate",
+          source: "profile",
+        },
+        fetchGuard: async ({ url }) => ({
+          response: Response.json({ models: grantFirst ? [grant, denial] : [denial, grant] }),
+          finalUrl: url,
+          release: async () => {},
+        }),
+      });
+      expect(result.outcomes).toMatchObject([{ modelAudioInput: { byModel: { [slug]: false } } }]);
+      expect(result.provider.models.map((model) => model.input)).toEqual([["text"]]);
+    },
+  );
+
+  it.each([false, true])(
+    "preserves non-chat subscription rows (non-chat first: %s)",
+    async (first) => {
+      const voice = {
+        slug: "voice-only",
+        input_modalities: ["text", "audio"],
+        output_modalities: ["audio"],
+      };
+      const weak = { slug: voice.slug, input_modalities: ["text", "audio"] };
+      const chat = {
+        ...weak,
+        slug: "chat",
+        output_modalities: ["text"],
+        capabilities: { chat: true },
+      };
+      const result = await runCatalogWithFetchGuard({
+        auth: {
+          mode: "oauth",
+          apiKey: `synthetic-nonchat-${first}`,
+          profileId: "openai:audio",
+          source: "profile",
+        },
+        fetchGuard: async ({ url }) => ({
+          response: Response.json({
+            models: [
+              ...(first ? [voice, weak] : [weak, voice]),
+              { ...voice, slug: "single" },
+              chat,
+            ],
+          }),
+          finalUrl: url,
+          release: async () => {},
+        }),
+      });
+      expect(result.provider.models).toMatchObject([
+        { id: voice.slug, inference: { chat: false }, input: ["text"] },
+        { id: "single", inference: { chat: false }, input: ["text"] },
+        { id: "chat", input: ["text", "audio"] },
+      ]);
+      expect(result.outcomes).toMatchObject([
+        { modelAudioInput: { byModel: { [voice.slug]: false, single: false, chat: true } } },
+      ]);
+    },
+  );
+
   registerOpenAIServiceTierCatalogTests({
     runCatalogWithFetchGuard,
   });
@@ -771,6 +840,82 @@ describe("buildOpenAIProvider", () => {
     expect(apiKeyRuntimeModel).toBeUndefined();
     expect(unknownModelHint).toContain("ChatGPT/Codex OAuth");
     expect(unknownModelHint).toContain("OpenAI API-key auth cannot use this model");
+  });
+
+  describe.each([
+    { route: "runtime hook", getResolver: () => buildOpenAIProvider().resolveThinkingProfile },
+    { route: "public policy", getResolver: () => resolveThinkingProfile },
+  ])("$route profile defaults", ({ getResolver }) => {
+    it.each([
+      { runtime: "openclaw", level: "low", expected: "low" },
+      { runtime: "openclaw", level: "high", expected: "high" },
+      { runtime: "openclaw", level: "high", thinkingLevelMap: { high: null } },
+      { runtime: "openclaw", level: "xhigh" },
+      { runtime: "openclaw" },
+      { runtime: "auto", level: "high" },
+      { runtime: "codex", level: "high" },
+    ] as const)(
+      "selects the prepared default only when offered on the $runtime runtime (level $level, map $thinkingLevelMap)",
+      (test) => {
+        const profile = getResolver()?.({
+          provider: "openai",
+          modelId: "configured-alias",
+          agentRuntime: test.runtime,
+          api: "openai-responses",
+          compat: { supportedReasoningEfforts: ["low", "medium", "high"] },
+          modelProfileDefaultThinkingLevel: "level" in test ? test.level : undefined,
+          thinkingLevelMap: "thinkingLevelMap" in test ? test.thinkingLevelMap : undefined,
+        });
+        expect(profile).toEqual({
+          levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+          defaultLevel: "medium",
+          ...("expected" in test ? { requestedDefaultLevel: test.expected } : {}),
+        });
+      },
+    );
+
+    it.each([
+      ["openclaw", "openai-responses", "xhigh", "xhigh"],
+      ["openclaw", "openai-responses", "max", "max"],
+      ["codex", "openai-chatgpt-responses", "xhigh", undefined],
+      ["openclaw", undefined, "xhigh", undefined],
+    ] as const)(
+      "admits mapped %s / %s / %s defaults only when the host offers the level",
+      (agentRuntime, api, level, requestedDefaultLevel) => {
+        expect(
+          getResolver()?.({
+            provider: "openai",
+            modelId: "configured-alias",
+            agentRuntime,
+            api,
+            compat: {
+              supportedReasoningEfforts: ["low", "medium", "high"],
+              reasoningEffortMap: { [level]: "high" },
+            },
+            modelProfileDefaultThinkingLevel: level,
+          }),
+        ).toEqual({
+          levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+          defaultLevel: "medium",
+          ...(requestedDefaultLevel === undefined ? {} : { requestedDefaultLevel }),
+        });
+      },
+    );
+
+    it("forwards a supported embedded default on the legacy ladder", () => {
+      expect(
+        getResolver()?.({
+          provider: "openai",
+          modelId: "configured-alias",
+          agentRuntime: "openclaw",
+          api: "openai-responses",
+          modelProfileDefaultThinkingLevel: "high",
+        }),
+      ).toEqual({
+        levels: [{ id: "off" }, { id: "minimal" }, { id: "low" }, { id: "medium" }, { id: "high" }],
+        requestedDefaultLevel: "high",
+      });
+    });
   });
 
   it("passes the selected runtime into GPT-5.6 thinking policy", () => {

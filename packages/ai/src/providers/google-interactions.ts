@@ -1,4 +1,5 @@
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
+import { recordAssistantToolSnapshot } from "@openclaw/llm-core/event-stream";
 import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalRecord,
@@ -18,10 +19,12 @@ import {
   coalesceSseReadEvents,
   decodeSseFrames,
   failTransportStream,
+  iterateModelStream,
   iterateSseEvents,
   notifyProviderHttpResponse,
   notifyProviderStreamOpened,
   parseTerminalToolCallArguments,
+  throwIfModelStreamAborted,
   transportAbortError,
 } from "../transports/transport-stream-shared.js";
 import { readProviderErrorSnippet, streamFragmentError } from "../transports/transport-utils.js";
@@ -487,8 +490,10 @@ export const streamGoogleInteractions: StreamFunction<
         options,
         cancelStream: () => reader?.cancel(),
       });
+      throwIfModelStreamAborted(options?.signal);
       stream.push({ type: "start", partial: output });
       let currentBlock: TextContent | ThinkingContent | ToolCall | null = null;
+      const toolTiming: { confirmed?: boolean } = {};
       let currentBlockIndex = -1;
       let latestThoughtSignature: string | undefined;
       const usage: Record<string, number | undefined> = {};
@@ -517,27 +522,36 @@ export const streamGoogleInteractions: StreamFunction<
         }
       };
 
-      const endCurrentBlock = () => {
+      const endCurrentBlock = (settleTiming = true) => {
         if (!currentBlock) {
           return;
         }
         if (currentBlock.type === "toolCall") {
-          if (currentBlock.partialJson?.trim()) {
-            currentBlock.arguments = parseTerminalToolCallArguments(currentBlock.partialJson);
+          try {
+            if (currentBlock.partialJson?.trim()) {
+              currentBlock.arguments = parseTerminalToolCallArguments(currentBlock.partialJson);
+            }
+            currentBlock.arguments = mapGoogleToolArguments(
+              providerContext.tools,
+              currentBlock.name,
+              currentBlock.arguments,
+              "decode",
+            );
+          } catch (error) {
+            if (settleTiming) {
+              toolTiming.confirmed = false;
+            }
+            throw error;
           }
-          currentBlock.arguments = mapGoogleToolArguments(
-            providerContext.tools,
-            currentBlock.name,
-            currentBlock.arguments,
-            "decode",
-          );
           delete currentBlock.partialJson;
-          stream.push({
-            type: "toolcall_end",
+          const completion = {
+            type: "toolcall_end" as const,
             contentIndex: currentBlockIndex,
             toolCall: currentBlock,
             partial: output,
-          });
+          };
+          recordAssistantToolSnapshot(stream, completion, toolTiming);
+          stream.push(completion);
         } else {
           if (currentBlock.type === "thinking") {
             if (!currentBlock.thinkingSignature && latestThoughtSignature) {
@@ -577,6 +591,7 @@ export const streamGoogleInteractions: StreamFunction<
             type: type === "text" ? "text_delta" : "thinking_delta",
             contentIndex: currentBlockIndex,
             delta: text,
+            buffered: true,
             partial: output,
           });
         }
@@ -617,16 +632,21 @@ export const streamGoogleInteractions: StreamFunction<
           partialJson: Object.keys(args).length > 0 ? JSON.stringify(args) : "",
         };
         output.content.push(toolCall);
-        stream.push({
-          type: "toolcall_start",
+        const start = {
+          type: "toolcall_start" as const,
           contentIndex: currentBlockIndex,
+          ...(toolCall.partialJson ? { buffered: true as const } : {}),
           partial: output,
-        });
+        };
+        if (start.buffered) {
+          recordAssistantToolSnapshot(stream, start, toolTiming);
+        }
+        stream.push(start);
         return toolCall;
       };
 
       let sawCreation = false;
-      let sawCompletion = false;
+      let terminalAt: number | undefined;
       let ambiguousInteraction = false;
       let creationModel: ReturnType<typeof readInteractionModelObservation>;
       let completionModel: ReturnType<typeof readInteractionModelObservation>;
@@ -635,7 +655,11 @@ export const streamGoogleInteractions: StreamFunction<
         isGoogleInteractionsSseTextDelta,
         mergeGoogleInteractionsSseTextDeltas,
       );
-      for await (const record of iterateSseEvents(reader.read.bind(reader), events)) {
+      for await (const record of iterateModelStream(
+        iterateSseEvents(reader.read.bind(reader), events),
+        options?.signal,
+      )) {
+        throwIfModelStreamAborted(options?.signal);
         if (!record) {
           continue;
         }
@@ -645,6 +669,7 @@ export const streamGoogleInteractions: StreamFunction<
         const { event, eventType, data: dataStr } = record;
 
         if (eventType === "error") {
+          toolTiming.confirmed = false;
           const providerError = asOptionalRecord(event.error);
           const message =
             readStringField(providerError, "message") ?? "Google Interactions stream failed";
@@ -654,7 +679,7 @@ export const streamGoogleInteractions: StreamFunction<
           });
           throw error;
         } else if (eventType === "interaction.created") {
-          ambiguousInteraction ||= sawCreation || sawCompletion;
+          ambiguousInteraction ||= sawCreation || terminalAt !== undefined;
           sawCreation = true;
           creationModel = readInteractionModelObservation(dataStr);
         } else if (eventType === "step.delta") {
@@ -718,12 +743,14 @@ export const streamGoogleInteractions: StreamFunction<
               currentBlock.id = streamedToolCallId;
             }
             currentBlock.partialJson = (currentBlock.partialJson ?? "") + argText;
-            stream.push({
-              type: "toolcall_delta",
+            const preview = {
+              type: "toolcall_delta" as const,
               contentIndex: currentBlockIndex,
               delta: argText,
               partial: output,
-            });
+            };
+            recordAssistantToolSnapshot(stream, preview, toolTiming);
+            stream.push(preview);
           }
         } else if (eventType === "step.start") {
           const step = asOptionalRecord(event.step);
@@ -745,8 +772,8 @@ export const streamGoogleInteractions: StreamFunction<
           updateUsage(asOptionalRecord(event.usage));
           endCurrentBlock();
         } else if (eventType === "interaction.completed" || eventType === "interaction.complete") {
-          ambiguousInteraction ||= sawCompletion;
-          sawCompletion = true;
+          ambiguousInteraction ||= terminalAt !== undefined;
+          terminalAt ??= Date.now();
           completionModel = readInteractionModelObservation(dataStr);
           const interaction = asOptionalRecord(event.interaction) ?? event;
           const interactionUsage = asOptionalRecord(interaction.usage);
@@ -803,20 +830,24 @@ export const streamGoogleInteractions: StreamFunction<
           }
 
           const status = typeof interaction.status === "string" ? interaction.status : "completed";
-          if (status === "incomplete") {
-            output.stopReason = "length";
-          } else if (status === "completed" || status === "requires_action") {
+          if (status === "completed" || status === "requires_action") {
             const hasToolCalls = output.content.some((b) => b.type === "toolCall");
             output.stopReason = hasToolCalls ? "toolUse" : "stop";
           } else {
-            throw new Error(`Google Interactions API completed with status: ${status}`);
+            toolTiming.confirmed = false;
+            if (status !== "incomplete") {
+              throw new Error(`Google Interactions API completed with status: ${status}`);
+            }
+            output.stopReason = "length";
           }
         }
       }
 
-      endCurrentBlock();
+      throwIfModelStreamAborted(options?.signal);
 
-      if (!sawCompletion) {
+      endCurrentBlock(terminalAt !== undefined && output.stopReason === "toolUse");
+
+      if (terminalAt === undefined) {
         throw Object.assign(new Error("Google Interactions stream ended before a terminal event"), {
           code: "STREAM_INCOMPLETE",
           type: "google_incomplete_stream",
@@ -851,11 +882,15 @@ export const streamGoogleInteractions: StreamFunction<
         throw new Error("An unknown error occurred");
       }
 
-      stream.push({
-        type: "done",
-        reason: output.stopReason,
-        message: output,
-      });
+      toolTiming.confirmed = output.stopReason === "toolUse";
+      stream.push(
+        {
+          type: "done",
+          reason: output.stopReason,
+          message: output,
+        },
+        terminalAt,
+      );
       stream.end();
     } catch (error) {
       const failure = options?.signal?.aborted ? transportAbortError(options.signal) : error;

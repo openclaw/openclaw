@@ -133,7 +133,12 @@ describe("transcript layout lifetime", () => {
     const obsolete = admitAndDispose();
     const control = new WeakRef({ unowned: true });
 
-    await collectGarbageForTest();
+    for (let pass = 0; pass < 3; pass++) {
+      await collectGarbageForTest();
+      if (!hasLiveTarget(control) && !hasLiveTarget(obsolete)) {
+        break;
+      }
+    }
     expect(hasLiveTarget(control)).toBe(false);
     expect(hasLiveTarget(obsolete)).toBe(false);
     expect(host.layout.rows).toEqual([]);

@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { finished } from "node:stream/promises";
+import { readSqlitePortAllocation } from "../infra/database-engine/port-allocation-fact.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { applyPrivateModeSync } from "../infra/private-mode.js";
 import { repairCanonicalSqliteIndexes } from "../infra/sqlite-index-schema.js";
@@ -17,6 +18,7 @@ import {
   quoteSqliteIdentifier as quoteIdentifier,
 } from "../infra/sqlite-schema-sql.js";
 import { publishVerifiedSqliteFile } from "../infra/sqlite-snapshot.js";
+import { restoreAutoincrementHighWater } from "../infra/sqlite-strict.js";
 import { decodeUtf8Chunks } from "../infra/utf8-input.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
@@ -632,6 +634,17 @@ export async function restoreGitBackupDirectory(params: {
       }
       if (actual.rows !== expected.rows) {
         throw new Error(`Git backup table row count mismatch: ${table}`);
+      }
+    }
+    if (restoreIdentity.role === "global" && manifest.tables.session_state_heads?.rows) {
+      const pruned = readSqlitePortAllocation(
+        database,
+        "session_state_heads",
+        "pruned_max_sequence",
+        false,
+      );
+      if (pruned.called) {
+        restoreAutoincrementHighWater(database, "session_state_events", pruned.value);
       }
     }
     execSchemaStatements(database, [

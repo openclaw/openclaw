@@ -10,7 +10,10 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/hook-runtime";
-import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  createMockPluginRegistry,
+  loadUserTurnTranscriptRecorderFactoryForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -37,6 +40,7 @@ import {
 } from "./transcript-history-projection.js";
 import {
   codexTranscriptMirrorRuntime,
+  createCodexAppServerUserMessagePersistenceNotifier,
   importCodexThreadHistoryToTranscript,
   mirrorPromptAtTurnStartBestEffort,
 } from "./transcript-mirror.js";
@@ -55,6 +59,7 @@ const mirrorTranscript = codexTranscriptMirrorRuntime.mirror;
 const mirrorBestEffort = codexTranscriptMirrorRuntime.mirrorBestEffort;
 
 const publishTranscript = vi.hoisted(() => vi.fn());
+const openMirrorSequence = vi.hoisted(() => vi.fn());
 
 vi.mock("openclaw/plugin-sdk/codex-session-transcript-runtime", async (importOriginal) => {
   const actual =
@@ -64,10 +69,12 @@ vi.mock("openclaw/plugin-sdk/codex-session-transcript-runtime", async (importOri
     withCodexSessionTranscriptMirrorWrite: (
       params: Parameters<typeof actual.withCodexSessionTranscriptMirrorWrite>[0],
       run: Parameters<typeof actual.withCodexSessionTranscriptMirrorWrite>[1],
-    ) =>
-      actual.withCodexSessionTranscriptMirrorWrite(params, (transcript) =>
+    ) => {
+      openMirrorSequence();
+      return actual.withCodexSessionTranscriptMirrorWrite(params, (transcript) =>
         run({ ...transcript, publishCommittedUpdate: (update) => publishTranscript({ update }) }),
-      ),
+      );
+    },
   };
 });
 
@@ -132,6 +139,7 @@ async function projectorParams(
 afterEach(() => {
   resetGlobalHookRunner();
   publishTranscript.mockReset();
+  openMirrorSequence.mockReset();
 });
 
 function mirroredUser(text: string, identity: string, timestamp = Date.now()) {
@@ -253,6 +261,84 @@ describe("mirrorTranscript", () => {
       persistedMessages.slice(1).every((message) => asOptionalRecord(message)?.display === false),
     ).toBe(true);
     expect(prepareSpy).not.toHaveBeenCalled();
+  });
+
+  it("checkpoints a batch without a mirror sequence and leaves the final mirror nothing to add", async () => {
+    const target = await createTarget("openclaw-codex-mirror-checkpoint-");
+    const messages = [
+      mirroredAssistant("first step", "turn-1:commentary:1", 1),
+      mirroredAssistant("second step", "turn-1:commentary:2", 2),
+    ];
+    const advance = vi.fn();
+    const checkpoint = { state: { tainted: false }, advance };
+    const params = { ...target, idempotencyScope: "codex-app-server:thread-1", runId: "run-1" };
+    await mirrorTranscript({ ...params, messages, checkpoint });
+    await mirrorTranscript({ ...params, messages: messages.slice(1), checkpoint });
+
+    expect(advance.mock.calls).toEqual([[2], [1]]);
+    expect(openMirrorSequence).not.toHaveBeenCalled();
+    const saved = [row("assistant", "first step"), row("assistant", "second step")];
+    expect(await readMirrorMessages(target)).toEqual(saved);
+
+    const final = await mirrorTranscript({ ...params, messages });
+    expect(final.assistantMirrorIdentitiesOwned).toHaveLength(2);
+    expect(openMirrorSequence).toHaveBeenCalledOnce();
+    expect(publishTranscript).not.toHaveBeenCalled();
+    expect(await readMirrorMessages(target)).toEqual(saved);
+  });
+
+  it.each([false, true])(
+    "keeps later checkpoints when a saved tool result changed (incognito=%s)",
+    async (incognito) => {
+      const target = await createTarget("openclaw-codex-mirror-checkpoint-changed-", { incognito });
+      const mirror = (...messages: AgentMessage[]) =>
+        mirrorTranscript({
+          ...target,
+          idempotencyScope: "codex-app-server:thread-1",
+          runId: "run-1",
+          messages,
+          checkpoint: { state: { tainted: false }, advance: vi.fn() },
+        });
+      await mirror(mirroredAssistant("preview", "turn-1:step", 1));
+      await mirror(
+        mirroredAssistant("raw output", "turn-1:step", 1),
+        mirroredAssistant("next step", "turn-1:next", 2),
+      );
+
+      expect(await readMirrorMessages(target)).toEqual([
+        row("assistant", "preview"),
+        row("assistant", "next step"),
+      ]);
+    },
+  );
+
+  it("saves a large checkpoint alone instead of in a group with other chats", async () => {
+    const target = await createTarget("openclaw-codex-mirror-checkpoint-large-");
+    const text = "x".repeat(1024 * 1024);
+    await mirrorTranscript({
+      ...target,
+      idempotencyScope: "codex-app-server:thread-1",
+      runId: "run-1",
+      messages: [mirroredAssistant(text, "turn-1:commentary:1", 1)],
+      checkpoint: { state: { tainted: false }, advance: vi.fn() },
+    });
+
+    expect(openMirrorSequence).toHaveBeenCalledOnce();
+    expect(await readMirrorMessages(target)).toEqual([row("assistant", text)]);
+  });
+
+  it("does not run a write hook again for a checkpoint that is already saved", async () => {
+    const target = await createTarget("openclaw-codex-mirror-checkpoint-hook-");
+    const hook = vi.fn();
+    beforeMessageWrite(hook);
+    const messages = [mirroredAssistant("first step", "turn-1:commentary:1", 1)];
+    const checkpoint = { state: { tainted: false }, advance: vi.fn() };
+    const params = { ...target, idempotencyScope: "codex-app-server:thread-1", runId: "run-1" };
+    await mirrorTranscript({ ...params, messages, checkpoint });
+    await mirrorTranscript({ ...params, messages, checkpoint });
+
+    expect(hook).toHaveBeenCalledOnce();
+    expect(await readMirrorMessages(target)).toEqual([row("assistant", "first step")]);
   });
 
   it("preserves mirror identity from prompt append through final snapshot", async () => {
@@ -637,6 +723,65 @@ describe("mirrorTranscript", () => {
 
   describe("projected transcript persistence", () => {
     registerCodexEventProjectorTestLifecycle();
+
+    it.each(["active", "blocked", "lost"] as const)(
+      "confirms a recording after annotation fails only if admission remains active (%s)",
+      async (admission) => {
+        const target = await createTarget("openclaw-codex-recording-annotation-");
+        const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+        const recorder = createRecorder({
+          input: { text: "recording" },
+          target: { ...target, sessionEntry: undefined },
+          message: {
+            role: "user",
+            content: "recording",
+            timestamp: 1,
+            __openclaw: {
+              chatSendRuntime: { recordingRevision: "recording" },
+              media: [
+                { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true },
+              ],
+            },
+          },
+        });
+        await recorder.persistApproved();
+        expect(recorder.getPersistedMessage?.()?.excludeFromContext).toBe(true);
+        const onUserMessagePersisted = vi.fn();
+        const annotateCurrentUserTurn = vi.fn(async () => {
+          if (admission === "blocked") {
+            recorder.markBlocked();
+          } else if (admission === "lost") {
+            vi.spyOn(recorder, "getAdmissionReceipt").mockReturnValue(undefined);
+          }
+          throw new Error("annotation unavailable");
+        });
+        const params = await projectorParams(target, {
+          userTurnTranscriptRecorder: recorder,
+          hostCapabilities: createCodexTestHostCapabilities({ annotateCurrentUserTurn }),
+          onUserMessagePersisted,
+        });
+        const notifyUserMessagePersisted =
+          createCodexAppServerUserMessagePersistenceNotifier(params);
+        await mirrorPromptAtTurnStartBestEffort({
+          ...settlementOptionsForPrompt(params),
+          notifyUserMessagePersisted,
+          upstreamUserText: "recording",
+        });
+        await recorder.waitForRuntimePersistence();
+        expect(annotateCurrentUserTurn).toHaveBeenCalledOnce();
+        if (admission === "active") {
+          await settle(params, snapshot([mirroredUser("recording", "turn-1:prompt")]), {
+            notifyUserMessagePersisted,
+          });
+        }
+        expect(onUserMessagePersisted).toHaveBeenCalledTimes(admission === "active" ? 1 : 0);
+        const messages = await readTranscriptMessages(target);
+        expect(messages).toHaveLength(1);
+        expect(asOptionalRecord(messages[0])?.excludeFromContext).toBe(
+          admission === "active" ? undefined : true,
+        );
+      },
+    );
 
     it.each([false, true])(
       "freezes receipt occurrences before continuation arrives (retry=%s)",
@@ -1144,6 +1289,7 @@ describe("coordination transcript visibility", () => {
         message: castAgentMessage({
           ...(event as { message: Record<string, unknown> }).message,
           display: true,
+          excludeFromContext: undefined,
         }),
       }));
       await mirrorPromptAtTurnStartBestEffort({
@@ -1161,8 +1307,9 @@ describe("coordination transcript visibility", () => {
       await expectHistory([
         ["user", params.prompt],
         ["assistant", "progress"],
-        ["assistant", "answer"],
+        ...(privateCompletion ? [] : [["assistant", "answer"] satisfies [string, string]]),
       ]);
+      expect((await readMirrorMessages(target)).at(-1)).toEqual(row("assistant", "answer"));
     },
   );
 });

@@ -305,7 +305,13 @@ function primaryFailureCause(
   const classified = classifyUpdateRunCause({ status: run.status, reason, facts });
   const primary = UPDATE_RUN_CAUSES.includes(classified) ? classified : "unknown";
   const recorded = run.origin.cause;
-  if (!recorded || recorded === "none" || recorded === "unknown" || recorded === primary) {
+  if (
+    !recorded ||
+    recorded === "none" ||
+    recorded === "unknown" ||
+    recorded === primary ||
+    (recorded === "state-migration-failed" && run.reason === "state-migrated-no-rollback")
+  ) {
     return primary;
   }
   const secondary = run.steps

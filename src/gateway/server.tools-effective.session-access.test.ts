@@ -1,9 +1,12 @@
-import { expect, test } from "vitest";
+import path from "node:path";
+import { expect, onTestFinished, test } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
 import type { ToolsEffectiveResult } from "../../packages/gateway-protocol/src/schema/tools-catalog.js";
 import type { UsersSelfResult } from "../../packages/gateway-protocol/src/schema/users.js";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { registerAgentHarness } from "../agents/harness/registry.js";
+import { DEFAULT_TOOL_ALLOW } from "../agents/sandbox/constants.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -51,6 +54,12 @@ test("authenticated session readers can preview only accessible sessions and los
         guest: { agents: "*", sessions: { others: "none" }, scopes: ["operator.sessions.read"] },
         viewer: { agents: "*", sessions: { others: "view" }, scopes: ["operator.sessions.read"] },
         admin: { agents: "*", sessions: { others: "write" }, scopes: ["operator.admin"] },
+        sandboxed: {
+          agents: "*",
+          sessions: { others: "none" },
+          scopes: ["operator.sessions.write"],
+          sandbox: "required",
+        },
       },
     },
   });
@@ -63,8 +72,9 @@ test("authenticated session readers can preview only accessible sessions and los
   const admin = ensureProfileForEmail("tool-preview-admin@example.test");
   setUserProfileRole(viewer.id, "viewer");
   setUserProfileRole(admin.id, "admin");
+  setUserProfileRole(ensureProfileForEmail("tool-preview-sandboxed@example.test").id, "sandboxed");
   await withGatewayServer(async ({ port }) => {
-    const connect = async (email: string, scopes: string[]) => {
+    const connect = async (email: string, scopes: string[], deviceIdentityPath?: string) => {
       const ws = await openWs(port, { ...TRUSTED_BROWSER_HEADERS, "x-forwarded-user": email });
       const connected = await connectReq(ws, {
         prePairDevice: true,
@@ -72,6 +82,7 @@ test("authenticated session readers can preview only accessible sessions and los
         browserOrigin: BROWSER_ORIGIN,
         skipDefaultAuth: true,
         scopes,
+        deviceIdentityPath,
       });
       expect(connected.ok, JSON.stringify(connected.error)).toBe(true);
       expect((connected.payload as HelloOk).auth?.scopes).toEqual(scopes);
@@ -82,6 +93,13 @@ test("authenticated session readers can preview only accessible sessions and los
     const guest = await connect("tool-preview-guest@example.test", ["operator.sessions.read"]);
     const reader = await connect("tool-preview-viewer@example.test", ["operator.sessions.read"]);
     const administrator = await connect("tool-preview-admin@example.test", ["operator.admin"]);
+    const identities = createTempDirTracker();
+    onTestFinished(identities.cleanup);
+    const sandboxed = await connect(
+      "tool-preview-sandboxed@example.test",
+      ["operator.sessions.write"],
+      path.join(identities.make("tool-preview-sandboxed-"), "client", "credentials.sqlite"),
+    );
     const ownKey = "agent:main:guest-tool-preview";
     const seed = (sessionKey: string, owner: string, visibility: "shared" | "draft") =>
       upsertSessionEntryCore(
@@ -110,6 +128,36 @@ test("authenticated session readers can preview only accessible sessions and los
     const broad = await rpcReq(administrator.ws, "tools.effective", { sessionKey: ownKey });
     expect(broad.ok, JSON.stringify(broad.error)).toBe(true);
     expect(broad.payload).toHaveProperty("toolAccess");
+    const mainKey = "agent:main:main";
+    const readMain = () =>
+      rpcReq<ToolsEffectiveResult>(administrator.ws, "tools.effective", { sessionKey: mainKey });
+    const unusedMain = await readMain();
+    expect(unusedMain.ok, JSON.stringify(unusedMain.error)).toBe(true);
+    const sandboxedMain = await rpcReq<ToolsEffectiveResult>(sandboxed.ws, "tools.effective", {
+      sessionKey: mainKey,
+    });
+    expect(sandboxedMain.ok, JSON.stringify(sandboxedMain.error)).toBe(true);
+    const toolIds = (result: typeof unusedMain.payload) =>
+      result?.groups.flatMap((group) => group.tools.map((tool) => tool.id)) ?? [];
+    const sandboxAllowed = new Set<string>(DEFAULT_TOOL_ALLOW);
+    expect(toolIds(sandboxedMain.payload).filter((id) => !sandboxAllowed.has(id))).toEqual([]);
+    expect(toolIds(unusedMain.payload).filter((id) => !sandboxAllowed.has(id))).not.toEqual([]);
+    expect(await rpcReq(guest.ws, "tools.effective", { sessionKey: mainKey })).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: expect.stringContaining("not found") },
+    });
+    expect(
+      await rpcReq(administrator.ws, "tools.effective", {
+        sessionKey: "agent:main:missing-preview",
+      }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: mainKey },
+      { sessionId: "started-main", updatedAt: 1 },
+    );
+    const startedMain = await readMain();
+    expect(startedMain.ok, JSON.stringify(startedMain.error)).toBe(true);
+    expect(unusedMain.payload?.groups).toEqual(startedMain.payload?.groups);
     for (const [ws, sessionKey] of [
       [guest.ws, sharedKey],
       [reader.ws, ownKey],

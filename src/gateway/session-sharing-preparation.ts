@@ -19,7 +19,10 @@ import {
   captureSessionStoreEnvironment,
   captureSessionStoreInventoryRouting,
 } from "../config/sessions/session-store-target-routing.js";
-import { prepareSessionStoreTargetInventoryRead } from "../config/sessions/session-store-target-runtime.js";
+import {
+  prepareSessionStorePointInventory,
+  prepareSessionStoreTargetInventoryRead,
+} from "../config/sessions/session-store-target-runtime.js";
 import { prepareSessionStoreCandidatesInWorker } from "../config/sessions/session-transcript-worker-resources.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
@@ -350,18 +353,14 @@ export async function prepareSessionMutationFacts(
       environment.env,
       () => (facts?.target === null ? missingDatabaseIdentity : undefined),
     );
-    const preparedInventory = await prepareSessionStoreCandidatesInWorker(
-      {
-        config: environment.config,
-        agentIds,
-        env: environment.serialized,
-      },
-      true,
+    const preparedInventory = await prepareSessionStorePointInventory(
+      { config: environment.config, agentIds, env: environment.serialized },
+      { reuseAdmittedStore: params.reuseAdmittedStore, pointRead: true },
     );
     assertActive();
     assertRoutingCurrent(params.cfg);
     const discoveryInventory = {
-      ...preparedInventory.inventory!,
+      ...preparedInventory,
       config: environment.config,
       env: environment.env,
       ...(isArtifactPreservingStateRead("agent") ? { preserveSourceArtifacts: true as const } : {}),
@@ -593,9 +592,12 @@ export async function prepareSessionMutationFacts(
       describeUnavailable = retained && retained.describeUnavailable.bind(retained, readScope);
       expectedPlaceholder = retained?.readCurrent(readScope)?.placeholder;
       adoptCreatedEntry = (entry, change) => {
-        retained ??= acquisition.adoptCreatedEntry(change, canonicalKey, entry);
-        describeUnavailable = retained.describeUnavailable.bind(retained, readScope);
-        retained.adoptCreatedEntry(entry);
+        if (retained) {
+          retained.adoptCreatedEntry(entry);
+        } else {
+          retained = acquisition.adoptCreatedEntry(change, canonicalKey, entry);
+          describeUnavailable = retained.describeUnavailable.bind(retained, readScope);
+        }
         facts = {
           ...facts!,
           target: {

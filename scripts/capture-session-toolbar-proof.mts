@@ -190,9 +190,8 @@ try {
       await grouped.page.waitForFunction(
         () =>
           document.querySelectorAll('[data-session-section="ungrouped"] .sidebar-recent-session')
-            .length === 3,
+            .length === 5,
       );
-      await expandCoding(grouped.page);
 
       const toolbar = grouped.page.locator(".sidebar-session-toolbar");
       await toolbar.getByText("Sessions", { exact: true }).waitFor();
@@ -215,7 +214,10 @@ try {
       await grouped.page.locator(".sidebar-session-sort-menu").waitFor({ state: "visible" });
       await capture(grouped.page, "after-toolbar-menu.png");
 
-      await grouped.page.getByRole("menuitemradio", { name: "All", exact: true }).click();
+      await grouped.page
+        .locator(".sidebar-session-sort-menu")
+        .getByText("All", { exact: true })
+        .click();
       await grouped.page.waitForFunction(
         () =>
           document
@@ -242,7 +244,10 @@ try {
       ) {
         throw new Error("Ungrouped-only state unexpectedly rendered a section header");
       }
-      await ungrouped.page.getByText("Sessions", { exact: true }).waitFor();
+      await ungrouped.page
+        .locator(".sidebar-session-toolbar")
+        .getByText("Sessions", { exact: true })
+        .waitFor();
       await capture(ungrouped.page, "after-ungrouped-only.png");
     } finally {
       await ungrouped.context.close();

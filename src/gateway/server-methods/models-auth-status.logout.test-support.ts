@@ -143,6 +143,8 @@ export function registerModelAuthLogoutTests({
           throw new Error("refresh failed");
         });
 
+        vi.stubEnv("OPENCLAW_PROFILE", undefined);
+        vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
         await logoutHandler(opts);
 
         expect(revokedAtRefresh).toBe(true);

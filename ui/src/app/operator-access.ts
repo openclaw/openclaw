@@ -118,6 +118,22 @@ export function invitedSessionAccess(
     : undefined;
 }
 
+export function sessionParticipationBlocked(
+  session: Pick<GatewaySessionRow, "sharingRole" | "visibility" | "invitedAccess">,
+): boolean {
+  const { sharingRole, visibility, invitedAccess } = session;
+  if (sharingRole === "owner" || sharingRole === "admin") {
+    return false;
+  }
+  if (invitedAccess !== undefined) {
+    return invitedAccess !== "send";
+  }
+  return (
+    visibility === "draft" ||
+    (visibility !== undefined && visibility !== "shared" && sharingRole === "viewer")
+  );
+}
+
 export function canSuggestInSession(
   snapshot: Pick<ApplicationGatewaySnapshot, "hello">,
   session: Pick<GatewaySessionRow, "sharingRole" | "visibility" | "invitedAccess"> | undefined,

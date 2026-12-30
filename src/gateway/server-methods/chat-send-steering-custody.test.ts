@@ -38,6 +38,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { assertNoRetainedSessionSharingReads } from "../../config/sessions/session-accessor.sqlite-diagnostics.test-support.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
+import { registerAgentRunContext, clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   areDiagnosticsEnabledForProcess,
   onTrustedInternalDiagnosticEvent,
@@ -515,6 +516,11 @@ describe("steering input custody", () => {
             preparation.prepareCurrent,
           ),
         );
+        if (scenario === "sandboxed same permissions across profiles") {
+          registerAgentRunContext("original-backing-run", {
+            cronRunsByJobId: new Map([["scheduled", { nextCheckEnabled: false }]]),
+          });
+        }
         operation.attachBackend({
           kind: "embedded",
           supportsTranscriptCommitWait: true,
@@ -646,6 +652,9 @@ describe("steering input custody", () => {
           expect(streamMocks.streamSimple).toHaveBeenCalledOnce();
         }
       } finally {
+        if (scenario === "sandboxed same permissions across profiles") {
+          clearAgentRunContext("original-backing-run");
+        }
         try {
           releaseProvider();
           await backingRun;

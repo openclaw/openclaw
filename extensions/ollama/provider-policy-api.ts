@@ -25,6 +25,8 @@ import {
 import { supportsOllamaCloudFullThinkingEffort } from "./src/model-reasoning.js";
 import { readProviderBaseUrl, resolveOllamaBaseUrlForRun } from "./src/provider-base-url.js";
 
+export { getOllamaLatestDedupeKey } from "./src/model-id.js";
+
 type OllamaProviderConfigDraft = Partial<ModelProviderConfig>;
 
 function isHostedRoute({

@@ -299,7 +299,7 @@ it.each([false, true])(
         const after = oversized ? await actor.read(authority) : actor.snapshot(authority);
         expect(after?.entry).toMatchObject({ label: "published patch", updatedAt: 543 });
         expect(after?.transcript).toEqual(before.transcript);
-        expect(after?.pendingInputs).toEqual(before.pendingInputs);
+        expect(after?.hasUnconsumedInputs).toBe(before.hasUnconsumedInputs);
         expect(after?.version).toEqual({
           ...before.version,
           sequence: before.version.sequence + 1,
