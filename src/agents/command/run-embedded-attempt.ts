@@ -44,6 +44,7 @@ import { resolveEffectiveModelFallbacks } from "../model-selection-config.js";
 import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
 import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
+  createAgentRunDeadlineError,
   createAgentRunRestartAbortError,
   isAgentRunRestartAbortReason,
   resolveAgentRunErrorLifecycleFields,
@@ -89,7 +90,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
   const controller = new AbortController();
   const parent = params.opts.abortSignal;
   const abortSignal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
-  const expire = () => controller.abort(new DOMException("Subagent run timed out", "TimeoutError"));
+  const expire = () => controller.abort(createAgentRunDeadlineError());
   const timer = setTimeout(expire, runTimeoutOverrideMs);
   timer.unref();
   const remaining = () => {
