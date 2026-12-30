@@ -467,14 +467,25 @@ it.each([
   { runtime: "claude-cli", login: "missing", allowed: false },
   { runtime: "claude-cli", login: "stored", allowed: false },
   { runtime: "openclaw", login: "native", allowed: false },
-  { runtime: "openclaw", login: "collision", allowed: false },
+  { runtime: "openclaw", login: "collision", allowed: true },
+  { runtime: "claude-cli", login: "collision", allowed: false },
+  { runtime: "claude-cli", login: "signed-out", allowed: false },
+  { runtime: "claude-cli", login: "setup", allowed: true },
+  { runtime: "claude-cli", login: "setup-alias", allowed: true },
 ] as const)(
-  "requires a prepared native account for the Claude CLI pin ($runtime, $login)",
+  "validates the Claude CLI profile on the selected route ($runtime, $login)",
   async ({ runtime, login, allowed }) => {
     vi.stubEnv("ANTHROPIC_API_KEY", "");
-    cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
+    const setupOnly = login === "setup" || login === "setup-alias";
+    cliBackendsTesting.setDepsForTest({
+      resolveRuntimeCliBackends: setupOnly ? () => [] : createClaudeCliBackends,
+      resolvePluginSetupCliBackend: ({ backend }) =>
+        setupOnly && backend === "claude-cli"
+          ? { pluginId: "anthropic", source: "test", backend: createClaudeCliBackends()[0]! }
+          : undefined,
+    });
     const entry: ModelCatalogEntry = {
-      provider: "anthropic",
+      provider: login === "setup-alias" ? "claude-cli" : "anthropic",
       id: "claude-fixture",
       name: "Claude Fixture",
       api: "anthropic-messages",
@@ -497,7 +508,7 @@ it.each([
                   nativeAuth: {
                     runtime: "claude-cli",
                     mode: "oauth",
-                    loginConfirmed: login === "native",
+                    loginConfirmed: login !== "unconfirmed",
                   },
                 },
               }),
@@ -506,6 +517,12 @@ it.each([
       }),
     });
     const profileId = "anthropic:claude-cli";
+    const recheckNativeLogin = vi.fn(async (options?: { force?: boolean }) => {
+      if (login === "signed-out" && options?.force) {
+        Object.assign(owner, { authModes: {} });
+      }
+    });
+    Object.assign(owner, { recheckNativeLogin });
     const key = { type: "api_key" as const, provider: "anthropic", key: "test" };
     bindPreparedModelRuntimeAuth(owner, {
       store: {
@@ -531,7 +548,7 @@ it.each([
       requiredAuthProfileId: profileId,
     });
     expect(choice.kind === "ready" && choice.validate() === undefined).toBe(allowed);
-    if (login === "unconfirmed") {
+    if (login === "unconfirmed" || login === "signed-out") {
       expect(choice).toMatchObject({
         kind: "unavailable",
         message: expect.stringMatching(/sign in|retry/i),

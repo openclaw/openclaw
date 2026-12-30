@@ -406,6 +406,10 @@ export async function preparePublishedModelRuntimeChoice(params: {
     agentId: params.agentId,
     workspaceDir: params.workspaceDir,
   };
+  const required = params.requiredAuthProfileId;
+  const native = required && resolveBundledCliBackendForNativeProfile(required);
+  const requestedNative =
+    native && (!params.runtimeId || params.runtimeId === native) ? native : undefined;
   const acquireOwner = async (allowReplacementRetry = true) => {
     const published = params.prepareNativeCatalog
       ? await params.prepareNativeCatalog(() =>
@@ -418,7 +422,11 @@ export async function preparePublishedModelRuntimeChoice(params: {
     if (!published) {
       return undefined;
     }
-    await published.recheckNativeLogin?.();
+    if (requestedNative) {
+      await published.recheckNativeLogin?.({ force: true });
+    } else {
+      await published.recheckNativeLogin?.();
+    }
     let nativeCatalog: ModelCatalogSnapshot | undefined;
     const nativeOwner = published.pluginRegistry?.agentHarnesses.find(({ harness }) =>
       isNativeModelProviderOwner(harness, params.provider),
@@ -505,27 +513,28 @@ export async function preparePublishedModelRuntimeChoice(params: {
   if (!authStore) {
     return { kind: "unavailable", message: unavailable };
   }
-  const required = params.requiredAuthProfileId;
-  const native = required && resolveBundledCliBackendForNativeProfile(required);
-  if (native) {
-    const mode = owner.authModes?.[native];
-    if (typeof mode !== "object" || mode?.source !== "native" || mode.loginConfirmed !== true) {
-      return {
-        kind: "unavailable",
-        message: `Could not confirm the ${native} sign-in. Sign in on the Gateway host and retry, or choose another account.`,
-      };
+  const unconfirmedNativeLogin = (runtimeId?: string) => {
+    if (!native || runtimeId !== native) {
+      return undefined;
     }
-  }
+    const mode = owner.authModes?.[native];
+    if (typeof mode === "object" && mode?.source === "native" && mode.loginConfirmed === true) {
+      return undefined;
+    }
+    return {
+      kind: "unavailable",
+      message: `Could not confirm the ${native} sign-in. Sign in on the Gateway host and retry, or choose another account.`,
+    } as const;
+  };
   const matchesRequiredAccount = (
     evaluation: ModelAuthAvailabilityEvaluation,
     runtimeId?: string,
   ) => {
-    if (!native) {
+    if (!native || runtimeId !== native) {
       return !required || evaluation.selectedProfileId === required;
     }
     return (
       (evaluation.selectedProfileId === undefined || evaluation.selectedProfileId === required) &&
-      runtimeId === native &&
       evaluation.runtimeAuth?.id === native &&
       evaluation.availability === true
     );
@@ -616,10 +625,14 @@ export async function preparePublishedModelRuntimeChoice(params: {
       (params.useConfiguredRuntime ? configuredRuntime(requestedEntry) : undefined) ??
       (params.preferredRuntimeId &&
       decisions
-        .runtimeChoices(requestedEntry, [requestedEntry])
+        .runtimeChoices(requestedEntry, [requestedEntry], requestedNative)
         ?.includes(params.preferredRuntimeId)
         ? params.preferredRuntimeId
         : undefined);
+    const refusal = unconfirmedNativeLogin(materializationRuntime);
+    if (refusal) {
+      return refusal;
+    }
     const selectedAuth = decisions.evaluateEntry(requestedEntry, undefined, materializationRuntime);
     if (!matchesRequiredAccount(selectedAuth, materializationRuntime)) {
       return { kind: "unavailable", message: incompatibleAccount };
@@ -709,7 +722,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
     return variants.length ? variants : [row];
   };
   const entryVariants = variantsOf(decisions.snapshot, entry);
-  const choices = decisions.runtimeChoices(entry, entryVariants);
+  const choices = decisions.runtimeChoices(entry, entryVariants, requestedNative);
   const runtimeId =
     params.runtimeId ??
     (params.useConfiguredRuntime ? configuredRuntime(entry, entryVariants) : undefined) ??
@@ -743,6 +756,10 @@ export async function preparePublishedModelRuntimeChoice(params: {
   };
   if (!supportsChat(decisions.snapshot, entry)) {
     return { kind: "unavailable", message: MODEL_CHAT_UNSUPPORTED_TEXT };
+  }
+  const refusal = unconfirmedNativeLogin(runtimeId);
+  if (refusal) {
+    return refusal;
   }
   if (!runtimeId || !choices?.includes(runtimeId)) {
     const requestedRuntimeId = params.runtimeId ?? params.preferredRuntimeId;
