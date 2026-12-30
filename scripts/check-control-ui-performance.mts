@@ -56,8 +56,8 @@ const controlUiPerformanceBudgets = {
   // Separate start-up records for shared-token tabs (#232991): +177 B gzip, measured on the PR head over main 514b6a24, which had no overage.
   // New Notifications since the last visit: +1,290 B gzip, measured on the PR head over main 017fc930 (head 1,364,713 B), including 172 B for the list of kinds a visit marks seen; the badge must be right on first paint, and the seen-state module loads after boot.
   // Conversation requested before the model list (#222859): +463 B gzip, measured in CI on the PR head over main 8d321f72 (head 1,365,460 B), which left 51 B below the ceiling; raised by the 412 B over, with no added headroom. Vyctor approved the raise (2026-12-28).
-  // Queued messages wait for the agent's final answer (#235691): +774 B gzip over main e6926c42 (head 1,365,816 B); raised by 1,000 B until #235692 removes the page's old steering code and lowers this limit again.
-  chatBootJsGzipBytes: 1_363_758 + 1_290 + 412 + 1_000,
+  // Old steering code removed (#235692): lowered to the measured size plus about 400 B, which also takes back the 1,000 B lent to #235691.
+  chatBootJsGzipBytes: 1_363_600,
   // New Notifications since the last visit on the new-session page: +1,017 B gzip, measured in CI on the PR head over main e50fec61 (head 831,690 B); the same badge code as chat boot.
   newBootJsGzipBytes: 831_030 + 1_017,
   startupCssRequests: 1,
