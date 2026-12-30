@@ -11,6 +11,7 @@ import {
   createSandboxMediaContexts,
   withSandboxMediaTempHome,
 } from "../stage-sandbox-media.test-harness.js";
+import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 import { stageSandboxMedia } from "./stage-sandbox-media.js";
 
 const CLIP = "same video bytes on every delivery";
@@ -25,9 +26,14 @@ async function createWorkspace(home: string) {
     await fs.writeFile(source, bytes);
     return { path: source, contentType: "video/mp4", kind: "video" };
   };
-  const stage = async (media: MediaFact[], abortSignal?: AbortSignal) => {
+  // Calls describe redeliveries of one inbound message unless `message` says otherwise.
+  const stage = async (
+    media: MediaFact[],
+    message: Partial<MsgContext> = {},
+    abortSignal?: AbortSignal,
+  ) => {
     const { ctx, sessionCtx } = createSandboxMediaContexts("");
-    ctx.media = media;
+    Object.assign(ctx, { MessageSid: "100", ...message, media });
     const { staged } = await stageSandboxMedia({
       ctx,
       sessionCtx,
@@ -39,8 +45,8 @@ async function createWorkspace(home: string) {
     });
     return { paths: media.map((_, index) => staged.get(index)!), media: ctx.media };
   };
-  const deliver = async (bytes = CLIP, name?: string) =>
-    (await stage([await receive(bytes, name)])).paths[0]!;
+  const deliver = async (message?: Partial<MsgContext>, name?: string, bytes = CLIP) =>
+    (await stage([await receive(bytes, name)], message)).paths[0]!;
   const copies = async () => {
     const directories = await fs.readdir(stagedRoot);
     const files = await Promise.all(
@@ -70,7 +76,7 @@ it.for(["clip", ""])(
   async (name, { workspace }) => {
     const paths = new Set<string>();
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      paths.add(await workspace.deliver(CLIP, name));
+      paths.add(await workspace.deliver({}, name));
     }
     expect(paths.size).toBe(1);
     expect(await workspace.copies()).toHaveLength(1);
@@ -78,25 +84,54 @@ it.for(["clip", ""])(
   },
 );
 
-it("keeps the name of each upload when their bytes are equal", async ({ workspace }) => {
-  const media = [await workspace.receive(CLIP, "first"), await workspace.receive(CLIP, "second")];
-  const [first, second] = (await workspace.stage(media)).paths;
-  expect(path.basename(first!)).toMatch(/^input-first---/);
-  expect(path.basename(second!)).toMatch(/^input-second---/);
-  expect(await workspace.deliver(CLIP, "second")).toBe(second);
-  expect(await workspace.deliver("other bytes", "second")).not.toBe(second);
+it.for<Partial<MsgContext>>([
+  { MessageSid: "101" },
+  { MessageSidFull: "full-100" },
+  { To: "+3000" },
+  { AccountId: "second" },
+  { MessageThreadId: 7 },
+])("keeps an edit out of another message with the same bytes: %j", async (other, { workspace }) => {
+  const first = await workspace.deliver();
+  const second = await workspace.deliver(other);
+  expect(second).not.toBe(first);
+  await fs.writeFile(second, "edited in the second turn");
+  expect(await read(first)).toBe(CLIP);
+  expect(await workspace.deliver()).toBe(first);
+});
+
+it("copies every delivery of a message without an id", async ({ workspace }) => {
+  const message = { MessageSid: "" };
+  const paths = new Set<string>();
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    paths.add(await workspace.deliver(message));
+  }
+  expect(paths.size).toBe(3);
   expect(await workspace.copies()).toHaveLength(3);
 });
 
-it("shows the model every image when one message repeats a photo", async ({ workspace }) => {
-  const source = path.join(getMediaDir(), "inbound", "photo");
+it("replaces the copy when a redelivered message carries other bytes", async ({ workspace }) => {
+  const first = await workspace.deliver();
+  const changed = await workspace.deliver({}, "clip", "other bytes");
+  expect(changed).not.toBe(first);
+  expect(await read(first)).toBe(CLIP);
+  expect(await read(changed)).toBe("other bytes");
+  expect(await workspace.deliver({}, "clip", "other bytes")).toBe(changed);
+  expect(await workspace.copies()).toHaveLength(2);
+});
+
+it("keeps both copies when one message repeats an upload", async ({ workspace }) => {
   const photo = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 });
-  const uploads = [`${source}---${randomUUID()}.png`, `${source}---${randomUUID()}.png`];
-  await Promise.all(uploads.map((file) => fs.writeFile(file, photo)));
-  const { paths, media } = await workspace.stage(
-    uploads.map((file) => ({ path: file, contentType: "image/png", kind: "image" })),
-  );
-  expect(new Set(paths).size).toBe(1);
+  const redeliver = async () => {
+    const file = path.join(getMediaDir(), "inbound", `photo---${randomUUID()}.png`);
+    await fs.writeFile(file, photo);
+    const fact: MediaFact = { path: file, contentType: "image/png", kind: "image" };
+    return await workspace.stage([fact, fact]);
+  };
+  const { paths, media } = await redeliver();
+  expect(new Set(paths).size).toBe(2);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    expect((await redeliver()).paths).toEqual(paths);
+  }
   const prompt = await detectAndLoadPromptImages({
     prompt: "Compare these",
     media,
@@ -108,11 +143,12 @@ it("shows the model every image when one message repeats a photo", async ({ work
   expect(prompt.images).toHaveLength(2);
 });
 
-it.for(["edited", "truncated", "deleted", "linked", "unowned"] as const)(
-  "replaces a staged copy that is no longer the upload: %s",
+it.for(["edited", "truncated", "deleted", "linked", "unmarked", "unowned"] as const)(
+  "settles on one replacement for a copy that is no longer the upload: %s",
   async (change, { workspace, skip }) => {
     const media = [await workspace.receive(CLIP)];
     const [original] = (await workspace.stage(media)).paths;
+    const marker = path.join(path.dirname(original!), ".gitignore");
     const edited = CLIP.toUpperCase();
     const outside = path.join(workspace.workspaceDir, "outside.txt");
     if (change === "edited") {
@@ -129,28 +165,49 @@ it.for(["edited", "truncated", "deleted", "linked", "unowned"] as const)(
       } catch (error) {
         skip(`File links are unavailable: ${String(error)}`);
       }
+    } else if (change === "unmarked") {
+      await fs.rm(marker);
     } else {
-      await fs.writeFile(path.join(path.dirname(original!), ".gitignore"), "notes\n");
+      await fs.writeFile(marker, "notes\n");
     }
 
-    const [sameSource] = (await workspace.stage(media)).paths;
-    const redelivered = await workspace.deliver();
+    const [replacement] = (await workspace.stage(media)).paths;
+    const settled = (await workspace.copies()).length;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      expect((await workspace.stage(media)).paths).toEqual([replacement]);
+      expect(await workspace.deliver()).toBe(replacement);
+    }
 
-    expect(await read(sameSource!)).toBe(CLIP);
-    expect(await read(redelivered)).toBe(CLIP);
-    expect((await fs.lstat(redelivered)).isFile()).toBe(true);
+    expect(await workspace.copies()).toHaveLength(settled);
+    expect(await read(replacement!)).toBe(CLIP);
+    expect((await fs.lstat(replacement!)).isFile()).toBe(true);
     if (change === "deleted") {
-      expect(sameSource).toBe(original);
+      expect(replacement).toBe(original);
     } else {
-      expect(sameSource).not.toBe(original);
-      expect(redelivered).not.toBe(original);
+      expect(replacement).not.toBe(original);
     }
     if (change === "edited") {
       expect(await read(original!)).toBe(edited);
-      expect(await workspace.deliver()).toBe(redelivered);
     }
   },
 );
+
+it("never overwrites edited copies once every reusable directory holds one", async ({
+  workspace,
+}) => {
+  const media = [await workspace.receive(CLIP)];
+  const edited: string[] = [];
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const [staged] = (await workspace.stage(media)).paths;
+    expect(await read(staged!)).toBe(CLIP);
+    await fs.writeFile(staged!, `edit ${attempt}`);
+    edited.push(staged!);
+  }
+  expect(new Set(edited).size).toBe(6);
+  for (const [attempt, file] of edited.entries()) {
+    expect(await read(file)).toBe(`edit ${attempt}`);
+  }
+});
 
 it("stages the same upload for concurrent turns", async ({ workspace }) => {
   const media = [await workspace.receive(CLIP)];
@@ -190,7 +247,7 @@ it("never reuses the remains of a cancelled copy", async ({ workspace }) => {
         };
       });
     const media = [await workspace.receive(CLIP)];
-    const pending = workspace.stage(media, controller.signal);
+    const pending = workspace.stage(media, {}, controller.signal);
     const [result] = await Promise.allSettled([pending]);
     if (requests < cancelAt) {
       expect(await read((await pending).paths[0]!)).toBe(CLIP);

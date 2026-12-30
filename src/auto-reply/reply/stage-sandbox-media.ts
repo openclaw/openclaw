@@ -209,7 +209,21 @@ async function stageSandboxMediaIntoWorkspace(
     return EMPTY_STAGE_RESULT;
   }
 
-  const reuseContent = Boolean(sandbox) || effectiveWorkspaceDir === workspaceDir;
+  // Only a redelivery of one message may share a writable copy, so an edit stays with its turn.
+  // MessageSid can be a process-local short id; prefer the full one where a channel has both.
+  const messageId =
+    normalizeOptionalString(ctx.MessageSidFull) ?? normalizeOptionalString(ctx.MessageSid);
+  const reuseScope =
+    messageId && (sandbox || effectiveWorkspaceDir === workspaceDir)
+      ? [
+          sessionKey,
+          ctx.OriginatingChannel ?? channel,
+          ctx.AccountId,
+          ctx.OriginatingTo ?? ctx.To ?? ctx.From,
+          ctx.MessageThreadId,
+          messageId,
+        ]
+      : undefined;
   const inputDirectory = stagedInputDirectory(crypto.randomUUID());
   const staged = new Map<number, string>();
   await using _ = {
@@ -270,7 +284,7 @@ async function stageSandboxMediaIntoWorkspace(
             sourcePath,
             destination: relativeDest,
             prepareDirectory: stagingReady ? undefined : inputDirectory,
-            reuseContent,
+            reuseKey: reuseScope && JSON.stringify([...reuseScope, entry.index]),
             maxBytes: streamedStagingMaxBytes,
           },
           { filesystem, assertHost: assertCurrent },

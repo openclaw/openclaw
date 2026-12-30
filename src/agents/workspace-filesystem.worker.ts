@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { closeSync, lstatSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -40,26 +41,22 @@ import { WorkspaceAliasRepointedError } from "./workspace-state-identity.js";
 import { resolveHostWorkspaceRoot } from "./workspace-write-scope.js";
 
 const log = createSubsystemLogger("sandbox-workspace");
-const MEDIA_STORE_ID =
-  /(?:---)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?=\.[^.]*$|$)/iu;
+const REUSABLE_INPUT_DIRECTORIES = 4;
 
 async function findStagedInput(params: {
   root: Root;
-  directory: string;
-  name: string;
+  paths: string[];
   size: number;
   digest: string;
   signal?: AbortSignal;
 }): Promise<string | undefined> {
-  const { root, directory, size, digest, signal } = params;
-  const uploadName = params.name.replace(MEDIA_STORE_ID, "");
-  for (const name of await root.list(directory)) {
-    if (name.replace(MEDIA_STORE_ID, "") !== uploadName) {
-      continue;
-    }
-    const stagedPath = `${directory}/${name}`;
+  const { root, size, digest, signal } = params;
+  for (const stagedPath of params.paths) {
     try {
-      await using staged = await root.open(stagedPath, { symlinks: "reject" });
+      await using staged = await root.open(stagedPath, {
+        symlinks: "reject",
+        hardlinks: "reject",
+      });
       if (
         staged.stat.size === size &&
         (await sha256File(staged.handle, { maxBytes: size, signal })).digest === digest
@@ -317,7 +314,7 @@ export async function executeWorkspaceFilesystemOperation(
         break;
       }
       case "stage-input": {
-        const { sourcePath, destination, prepareDirectory, reuseContent, maxBytes } = operation;
+        const { sourcePath, destination, prepareDirectory, reuseKey, maxBytes } = operation;
         let size: number;
         let digest: string | undefined;
         {
@@ -329,7 +326,7 @@ export async function executeWorkspaceFilesystemOperation(
               `file exceeds limit of ${maxBytes} bytes (got ${size})`,
             );
           }
-          if (reuseContent) {
+          if (reuseKey) {
             ({ digest } = await sha256File(source.handle, { maxBytes, signal }));
           }
         }
@@ -346,26 +343,40 @@ export async function executeWorkspaceFilesystemOperation(
           stagedPath = target;
         };
         if (digest) {
-          const directory = stagedInputDirectory(digest);
           const name = path.posix.basename(destination);
-          const owned = await ensureStagedInputDirectory(root, directory, signal).then(
-            () => true,
-            () => false,
-          );
-          signal?.throwIfAborted();
-          if (owned) {
-            stagedPath = await findStagedInput({ root, directory, name, size, digest, signal });
-            if (stagedPath) {
-              break;
+          // Sibling names are deterministic so a retry finds the fallback an earlier one made.
+          for (let attempt = 0; attempt < REUSABLE_INPUT_DIRECTORIES && !stagedPath; attempt += 1) {
+            const directory = stagedInputDirectory(
+              createHash("sha256")
+                .update(JSON.stringify([reuseKey, attempt]))
+                .digest("hex"),
+            );
+            const owned = await ensureStagedInputDirectory(root, directory, signal).then(
+              () => true,
+              () => false,
+            );
+            signal?.throwIfAborted();
+            if (!owned) {
+              continue;
+            }
+            const paths = (await root.list(directory))
+              .filter((entry) => entry !== ".gitignore")
+              .map((entry) => `${directory}/${entry}`);
+            stagedPath = await findStagedInput({ root, paths, size, digest, signal });
+            // An entry that no longer matches was edited or replaced; leave its directory alone.
+            if (stagedPath || paths.length > 0) {
+              continue;
             }
             try {
               await copyTo(`${directory}/${name}`);
-              break;
             } catch (error) {
               if (!(error instanceof FsSafeError && error.code === "already-exists")) {
                 throw error;
               }
             }
+          }
+          if (stagedPath) {
+            break;
           }
         }
         if (prepareDirectory) {
