@@ -299,7 +299,7 @@ export function createMattermostPostHandler(
       return;
     }
 
-    const mentionRegexes = core.channel.mentions.buildMentionRegexes(monitor.cfg, route.agentId);
+    const mentionRegexes = core.channel.mentions.buildMentionRegexes(cfg, route.agentId);
     const wasMentioned =
       kind !== "direct" &&
       (matchesMattermostBotMention(rawText, botUsername) ||

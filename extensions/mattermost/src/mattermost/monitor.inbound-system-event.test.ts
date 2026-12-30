@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import {
   buildChannelInboundEventContext,
+  buildMentionRegexes,
+  matchesMentionPatterns,
   type ChannelInboundTurnPlan,
 } from "openclaw/plugin-sdk/channel-inbound";
 import {
@@ -568,6 +570,10 @@ describe("mattermost inbound user posts", () => {
     const config = mattermostConfig(
       {
         allowFrom: ["*"],
+        chatmode: undefined,
+        requireMention: true,
+        groupPolicy: "allowlist",
+        groupAllowFrom: ["bob"],
         streaming: { mode: "off" },
         network: { dangerouslyAllowPrivateNetwork: true },
         baseUrl: undefined,
@@ -577,12 +583,13 @@ describe("mattermost inbound user posts", () => {
         },
       },
       {
-        agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
+        agents: { ownership: "explicit", entries: { main: {} } },
         bindings: [{ agentId: "main", match: { channel: "mattermost" } }],
       },
     );
     const core = installRuntime(config);
     Object.assign(core.channel.routing, { resolveAgentRoute });
+    Object.assign(core.channel.mentions, { buildMentionRegexes, matchesMentionPatterns });
     mockState.resolveChannelInfo.mockResolvedValue({ id: "chan-1", type: "D" });
     const receivingClient = { baseUrl: "https://receiving.example.test", token: "receiving-token" };
     mockState.createMattermostClient.mockReturnValue(receivingClient);
@@ -600,11 +607,11 @@ describe("mattermost inbound user posts", () => {
     authenticated.resolve(botUser);
     const provider = await starting;
     let sequence = 0;
-    const send = (senderId: string) =>
+    const send = (senderId: string, message = "hello") =>
       emitMattermostChannelPost(provider.socket, {
         id: `post-${++sequence}`,
         senderId,
-        message: "hello",
+        message,
       });
     try {
       await send("alice");
@@ -618,7 +625,22 @@ describe("mattermost inbound user posts", () => {
       await send("bob");
       const rebound: OpenClawConfig = {
         ...isolated,
+        agents: {
+          ownership: "explicit",
+          entries: {
+            main: {},
+            helper: { groupChat: { mentionPatterns: ["@helper"] } },
+          },
+        },
         bindings: [{ agentId: "helper", match: { channel: "mattermost" } }],
+        channels: {
+          mattermost: {
+            ...isolated.channels?.mattermost,
+            requireMention: false,
+            groupPolicy: "open",
+            groupAllowFrom: ["*"],
+          },
+        },
       };
       const lookupStarted = createDeferred<void>();
       const lookup = createDeferred<{ id: string; type: string }>();
@@ -641,6 +663,21 @@ describe("mattermost inbound user posts", () => {
         "agent:main:mattermost:direct:bob",
         "agent:helper:mattermost:direct:bob",
       ]);
+      mockState.resolveChannelInfo.mockResolvedValue(publicChannel);
+      await send("bob", "status");
+      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(5);
+      await send("bob", "@helper status");
+      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(6);
+      expect(mockState.dispatchInboundMessage.mock.calls.at(-1)![0].ctx).toMatchObject({
+        SessionKey: "agent:helper:mattermost:channel:chan-1",
+        ChatType: "channel",
+        SenderId: "bob",
+        BodyForAgent: "@helper status",
+        WasMentioned: true,
+      });
+      await send("mallory", "@helper status");
+      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(6);
+      mockState.resolveChannelInfo.mockResolvedValue({ id: "chan-1", type: "D" });
       const replacement: OpenClawConfig = {
         ...rebound,
         channels: {
