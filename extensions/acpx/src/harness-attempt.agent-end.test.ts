@@ -2804,6 +2804,19 @@ describe("runAcpHarnessAttempt native permission requests", () => {
       { name: "replies by message tool", after: [], sent: true },
       { name: "only uses the message tool", before: "", after: [], sent: true, reply: "" },
       { name: "says nothing", before: "", after: [], fails: true },
+      {
+        name: "sends a suffixed silent reply after a tool call",
+        after: [{ text: "NO_REPLY{% endraw %}", messageId: "after" }],
+        fails: true,
+      },
+      {
+        name: "sends two silent replies after a tool call",
+        after: [
+          { text: "NO_REPLY", messageId: "first" },
+          { text: "NO_REPLY", messageId: "second" },
+        ],
+        fails: true,
+      },
       { name: "stays silent", before: "", after: ["NO_REPLY"], fails: true },
       {
         name: "stays silent in a final tag",
