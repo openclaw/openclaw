@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import { createStandardRawEventIngressMonitor } from "../../plugin-sdk/channel-ingress-runtime.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import {
   createChannelIngressMonitor,
@@ -63,6 +64,33 @@ function holdClaimInspection() {
 }
 
 describe("channel ingress monitor admission", () => {
+  it("reports policy refusal separately from durable receipt", async () => {
+    const error = new Error("policy refused");
+    const monitor = createStandardRawEventIngressMonitor({
+      queue: createQueue(),
+      inspect: (id: string) => ({ eventId: id, laneKey: "lane:a" }),
+      prepareAdmission: async (id) => {
+        if (id === "refused") {
+          throw error;
+        }
+      },
+      classifyAdmissionError: () => undefined,
+      payload: {
+        serialize: (id) => id,
+        deserialize: (id) => id,
+        createClaimError: (kind) => new Error(kind),
+      },
+      deliver: vi.fn(),
+    });
+    monitor.start();
+    try {
+      await expect(monitor.receive("refused")).resolves.toEqual({ kind: "refused", error });
+      await expect(monitor.receive("accepted")).resolves.toEqual({ kind: "durable" });
+    } finally {
+      await monitor.stop();
+    }
+  });
+
   it("admits the rest of a batch when one policy refuses", async () => {
     const queue = createQueue();
     const error = new Error("policy refused");
