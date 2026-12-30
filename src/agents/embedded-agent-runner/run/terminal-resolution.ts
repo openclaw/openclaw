@@ -5,6 +5,7 @@ import {
 } from "@openclaw/llm-core/diagnostics";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
+import { detectToolCallShapedText } from "../../../../packages/tool-call-repair/src/index.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -21,6 +22,7 @@ import {
   formatProviderRefusalText,
   withToolSideEffectsNotice,
 } from "../../../shared/assistant-error-format.js";
+import { isInternalMessageChannel } from "../../../utils/message-channel.js";
 import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
@@ -108,7 +110,6 @@ const COMPACTION_CONTINUATION_RETRY_INSTRUCTION =
   "The previous attempt compacted the conversation context before producing a final user-visible answer. Continue from the compacted transcript and produce the final answer now. Do not restart from scratch, do not repeat completed work, and do not rerun tools unless the transcript clearly lacks required evidence.";
 const BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX =
   "Before accepting the previous final answer, apply this revision request and produce the revised final answer. Do not repeat completed work or rerun tools unless the request explicitly requires it.";
-
 type TerminalResolution =
   | { action: "retry" }
   | { action: "complete"; result: EmbeddedAgentRunResult };
@@ -160,10 +161,15 @@ export async function resolveEmbeddedRunTerminal(input: {
 }): Promise<TerminalResolution> {
   const { runParams, attempt, retryState, sessionPromptState } = input;
   const pendingToolName = retryState.pendingTextToolCallName;
+  const presentedPendingCallAsText =
+    Boolean(pendingToolName) &&
+    !attempt.textToolCallAttempt &&
+    detectToolCallShapedText(attempt.assistantTexts.join("\n"))?.toolName === pendingToolName;
   if (
     pendingToolName &&
     (resolveSuccessfulToolNames(attempt).includes(pendingToolName) ||
-      attempt.clientToolCalls?.some((call) => call.name === pendingToolName))
+      attempt.clientToolCalls?.some((call) => call.name === pendingToolName) ||
+      presentedPendingCallAsText)
   ) {
     retryState.pendingTextToolCallName = undefined;
   }
@@ -214,9 +220,13 @@ export async function resolveEmbeddedRunTerminal(input: {
   const continuationPending =
     hasPendingSessionToolHandoff(runParams.replyOperation) ||
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
+  const deliveredTextToolCall =
+    textToolCallAttempt &&
+    input.prepared.replyDeliveryState === "delivered" &&
+    isInternalMessageChannel(runParams.messageChannel ?? runParams.messageProvider);
   const replyRecoverySuppressed =
     continuationPending ||
-    input.prepared.replyDeliveryState !== "missing" ||
+    (input.prepared.replyDeliveryState !== "missing" && !deliveredTextToolCall) ||
     collectorResultRecorded ||
     (!authoredSilenceRequiresResult &&
       ((replyExpectation === "optional" &&
@@ -391,6 +401,7 @@ export async function resolveEmbeddedRunTerminal(input: {
       continuationPending,
       attemptReplaySafe,
       incompleteTurnText,
+      textToolCallFailure: textToolCallAttempt,
       payloadCount: terminalFacts.payloadCount,
       incompleteTurnFallbackSafe,
       terminalToolPresentation,
@@ -443,6 +454,7 @@ async function completeEmbeddedRun(
     emptyAssistantReplyIsSilent?: boolean;
     intentionalTerminalCompletion?: EmbeddedAgentRunResult["meta"]["intentionalTerminalCompletion"];
     incompleteTurnText?: string;
+    textToolCallFailure?: boolean;
     incompleteTurnFallbackSafe?: boolean;
     terminalToolPresentation?: string;
   },
@@ -458,15 +470,16 @@ async function completeEmbeddedRun(
     classifyGatewayStorageFailure(terminalFailure),
   );
   const terminalAssistant = resolveCurrentAttemptAssistant(input.attempt);
-  const notice = renderAgentHarnessPreflightUserMessage(promptError);
-  const providerRefusalText =
+  const providerRefusal =
     !terminalAborted &&
     !terminalTimedOut &&
-    !notice &&
     terminalAssistant &&
-    isProviderRefusalAssistantError(terminalAssistant)
-      ? formatProviderRefusalText(terminalAssistant)
-      : undefined;
+    isProviderRefusalAssistantError(terminalAssistant);
+  const notice =
+    renderAgentHarnessPreflightUserMessage(promptError) ??
+    (input.textToolCallFailure && !providerRefusal ? input.incompleteTurnText : undefined);
+  const providerRefusalText =
+    providerRefusal && !notice ? formatProviderRefusalText(terminalAssistant) : undefined;
   const providerRefusalMessage =
     providerRefusalText &&
     (input.replayState.hadPotentialSideEffects ||

@@ -227,7 +227,7 @@ export async function settleAgentFallbackCycle(params: {
     emitSettledLifecycleError(
       terminalError,
       embeddedError?.notice
-        ? { errorNotice: embeddedError.notice, ...deferredTerminal.metadata }
+        ? { errorNotice: embeddedError.notice, ...deferredTerminal.metadata, summaryAsTitle: true }
         : deferredTerminal.metadata,
     );
     turn.replyOperation?.fail("run_failed", terminalError);

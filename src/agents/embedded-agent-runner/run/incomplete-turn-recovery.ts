@@ -75,7 +75,7 @@ const EMPTY_RESPONSE_RETRY_INSTRUCTION =
 const REQUIRED_RESULT_RETRY_INSTRUCTION =
   "Your turn ended without a final result. Continue from the current state and produce the required result now. NO_REPLY is not allowed. Do not restart from scratch.";
 const TEXT_TOOL_CALL_RETRY_INSTRUCTION =
-  "You wrote a tool call as text, so nothing ran for that call. Continue from the current state and call the tool natively through the tool interface. Do not print tool-call JSON or markup as your answer.";
+  "You wrote a tool call as text, so nothing ran for that call. If the user's request asked for the call itself as literal text or an example rather than execution, keep the printed call as your final answer and do not invoke the tool. Otherwise continue from the current state and call the tool natively through the tool interface. Do not print tool-call JSON or markup as your answer.";
 const TOOL_USE_WITHOUT_CALL_RETRY_INSTRUCTION =
   "The previous assistant turn stopped for tool use but contained no tool call, so nothing ran. Continue from the current state: call the tool you need through the tool interface instead of writing the call as text, or produce the visible answer now. Do not restart from scratch.";
 const REJECTED_TOOL_CALL_RETRY_INSTRUCTION =

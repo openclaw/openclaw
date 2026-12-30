@@ -243,7 +243,7 @@ it("records a started harness failure's own explanation in chat history", async 
       await readSessionMessagesAsync(target, { mode: "full", reason: "started harness failure" }),
     );
     expect(history.at(-1)).toMatchObject({
-      openclawRunError: { runId: result.runId, summary: notice },
+      openclawRunError: { runId: result.runId, summary: notice, summaryAsTitle: true },
     });
   });
 });
