@@ -14,6 +14,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { listSpeechVoices } from "./tts-payload.js";
 import { isTtsProviderConfiguredAsync } from "./tts-provider-resolution.js";
+import { resolveExplicitTtsOverridesAsync } from "./tts-request.js";
 import { resolveTtsConfig } from "./tts-settings.js";
 import { streamSpeech } from "./tts-streaming.js";
 import { synthesizeSpeech, synthesizeTalkSpeech } from "./tts-synthesis.js";
@@ -156,6 +157,19 @@ describe("speech with a saved ElevenLabs key", () => {
       success: false,
     },
     { reason: "a configured fallback is pinned", fallback: true, pinned: true, success: true },
+    {
+      reason: "a reply selects a configured fallback",
+      fallback: true,
+      overrides: { provider: "elevenlabs" },
+      success: true,
+    },
+    {
+      reason: "only a configured fallback model is pinned",
+      fallback: true,
+      pinned: true,
+      modelId: "eleven_multilingual_v2",
+      success: true,
+    },
     { reason: "only the request pins ElevenLabs", pinned: true, success: false },
     {
       reason: "another provider is chosen before a pinned fallback",
@@ -166,7 +180,7 @@ describe("speech with a saved ElevenLabs key", () => {
     },
   ])(
     "preserves saved-key eligibility when $reason",
-    ({ provider, overrides, fallback, pinned, success }) =>
+    ({ provider, overrides, fallback, pinned, modelId, success }) =>
       withSpeech({ provider }, async ({ cfg, keys, state }) => {
         await saveKey(state, "synthetic-saved");
         if (fallback) {
@@ -181,7 +195,11 @@ describe("speech with a saved ElevenLabs key", () => {
           synthesizeSpeech({
             text,
             cfg,
-            overrides: pinned ? { provider: "elevenlabs" } : overrides,
+            overrides: modelId
+              ? await resolveExplicitTtsOverridesAsync({ cfg, modelId })
+              : pinned
+                ? { provider: "elevenlabs" }
+                : overrides,
             disableFallback: pinned,
           }),
         ).resolves.toMatchObject({

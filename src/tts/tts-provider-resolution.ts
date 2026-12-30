@@ -418,7 +418,8 @@ function* ttsProviderChoices(
     return;
   }
   const candidates = new Set(providers);
-  for (const ref of resolveSupportedVoiceModelRefs({ config: voiceModel, providers })) {
+  const voiceRefs = resolveSupportedVoiceModelRefs({ config: voiceModel, providers });
+  for (const ref of voiceRefs) {
     const candidate = findInventoryProvider(providers, ref.provider);
     if (candidate && candidates.delete(candidate)) {
       yield { candidate, persona: activePersona };
@@ -426,6 +427,9 @@ function* ttsProviderChoices(
   }
   for (const provider of candidates) {
     yield { candidate: provider };
+  }
+  if (voiceRefs[0]) {
+    yield { chosen: voiceRefs[0].provider };
   }
 }
 
@@ -484,7 +488,9 @@ export function resolveChosenTtsProvider(
 ): TtsProvider | undefined {
   const choice = prefs && ttsProviderChoices(config, prefs, registry).next().value;
   const chosen = choice
-    ? "chosen" in choice && choice.chosen
+    ? "chosen" in choice
+      ? choice.chosen
+      : resolveConfiguredSpeechVoiceModelRefs(config.sourceConfig, undefined, registry)[0]?.provider
     : config.providerSource === "config" && config.provider;
   return chosen
     ? (registry.canonicalizeSpeechProviderId(chosen, config.sourceConfig) ?? chosen)
