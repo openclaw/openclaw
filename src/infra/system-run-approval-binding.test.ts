@@ -1351,37 +1351,78 @@ describe("mutable file operand binding", () => {
   });
 
   it.each([
-    ["./report", "report.js"],
-    ["./app", "app/index.js"],
-    ["./app", "app/start.js"],
-  ])("rechecks redirected node %s when it selects %s", async (argument, selected) => {
-    await withTempDir("exec-node-entry-", async (root) => {
-      const cwd = fs.realpathSync(root);
-      const script = path.join(cwd, selected);
-      const manifest = path.join(cwd, "app/package.json");
-      fs.mkdirSync(path.dirname(script), { recursive: true });
-      if (selected === "app/start.js") {
-        fs.writeFileSync(manifest, JSON.stringify({ main: "./start" }));
-      }
-      const source = "console.log(1)";
-      fs.writeFileSync(script, source);
-      const command = {
-        kind: "shell",
-        text: `bash -lc 'node --no-warnings ${argument} >report.log'`,
-      } as const;
-      const binding = await bind(command, cwd);
-      expect(scriptPaths(binding)).toEqual([script]);
-      await expectRevalidation(binding, cwd);
-      fs.writeFileSync(script, "console.log(2)");
-      await expectRevalidation(binding, cwd, false);
-      fs.writeFileSync(script, source);
-      const replacement = path.join(cwd, argument === "./report" ? "report" : "app/next.js");
-      fs.writeFileSync(replacement, source);
-      if (argument === "./app") {
-        fs.writeFileSync(manifest, JSON.stringify({ main: "./next.js" }));
-      }
-      await expectRevalidation(binding, cwd, false);
-      expect(scriptPaths(await bind(command, cwd))).toEqual([replacement]);
+    ["./report", "report.js", ""],
+    ["./app", "app/index.js", ""],
+    ["./app", "app/start.js", '{"main":"./start"}'],
+    ["./app", "app/start.js", '\uFEFF{"main":"./start"}'],
+    ["./app", "app/index.js", '{"main":"./index.js/missing"}'],
+  ])(
+    "rechecks redirected node %s selecting %s with manifest %j",
+    async (argument, selected, contents) => {
+      await withTempDir("exec-node-entry-", async (root) => {
+        const cwd = fs.realpathSync(root);
+        const script = path.join(cwd, selected);
+        const manifest = path.join(cwd, "app/package.json");
+        fs.mkdirSync(path.dirname(script), { recursive: true });
+        if (contents) {
+          fs.writeFileSync(manifest, contents);
+        }
+        const source = "console.log(1)";
+        fs.writeFileSync(script, source);
+        const command = {
+          kind: "shell",
+          text: `bash -lc 'node --no-warnings ${argument} >report.log'`,
+        } as const;
+        const binding = await bind(command, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(script, "console.log(2)");
+        await expectRevalidation(binding, cwd, false);
+        fs.writeFileSync(script, source);
+        const replacement = path.join(cwd, argument === "./report" ? "report" : "app/next.js");
+        fs.writeFileSync(replacement, source);
+        if (argument === "./app") {
+          fs.writeFileSync(manifest, JSON.stringify({ main: "./next.js" }));
+        }
+        await expectRevalidation(binding, cwd, false);
+        expect(scriptPaths(await bind(command, cwd))).toEqual([replacement]);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "rechecks a retargeted Node package manifest",
+    async () => {
+      await withTempDir("exec-node-manifest-", async (root) => {
+        const cwd = fs.realpathSync(root);
+        const app = path.join(cwd, "app");
+        const manifest = path.join(app, "package.json");
+        fs.mkdirSync(app);
+        const command = { kind: "shell", text: "bash -lc 'node ./app >report.log'" } as const;
+        for (const name of ["first", "second"]) {
+          fs.writeFileSync(path.join(app, name + ".js"), "console.log(1)");
+          fs.writeFileSync(path.join(cwd, name + ".json"), JSON.stringify({ main: "./" + name }));
+        }
+        fs.symlinkSync("../first.json", manifest);
+        const binding = await bind(command, cwd);
+        expect(scriptPaths(binding)).toEqual([path.join(app, "first.js")]);
+        await expectRevalidation(binding, cwd);
+        fs.unlinkSync(manifest);
+        fs.symlinkSync("../second.json", manifest);
+        await expectRevalidation(binding, cwd, false);
+        expect(scriptPaths(await bind(command, cwd))).toEqual([path.join(app, "second.js")]);
+      });
+    },
+  );
+
+  it("rejects an unreadable Node manifest instead of assuming the index file", async () => {
+    await withTempDir("exec-node-invalid-", async (cwd) => {
+      const app = path.join(cwd, "app");
+      fs.mkdirSync(app);
+      fs.writeFileSync(path.join(app, "index.js"), "console.log(1)");
+      fs.writeFileSync(path.join(app, "package.json"), '{"main":');
+      const command = { kind: "shell", text: "bash -lc 'node ./app >report.log'" } as const;
+      expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
     });
   });
 

@@ -1,11 +1,14 @@
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { readRegularFile } from "@openclaw/fs-safe/advanced";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken, parseEnvInvocationPrelude } from "./command-carriers.js";
 import { decodeShellText } from "./command-explainer/shell-text.js";
 import { getBashParserForCommandExplanation } from "./command-explainer/tree-sitter-runtime.js";
 import { sha256Hex } from "./crypto-digest.js";
+import { isMissingPathError } from "./errno.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
   SystemRunApprovalBinding,
@@ -22,8 +25,6 @@ import {
 } from "./exec-command-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
-import { readJsonIfExists } from "./json-files.js";
-import { statIfExists } from "./path-existence.js";
 import { resolveEnvironmentValue } from "./process-env.js";
 import {
   extractShellWrapperInlineCommand,
@@ -231,10 +232,17 @@ export function toSystemRunApprovalMismatchError(params: {
 const NODE_EXTENSIONS = [".js", ".json", ".node"];
 const NODE_FILE_SUFFIXES = ["", ...NODE_EXTENSIONS];
 
+function ignoreMissingNodePath(error: unknown): undefined {
+  if (!isMissingPathError(error)) {
+    throw error;
+  }
+  return undefined;
+}
+
 async function findNodeFile(base: string, suffixes: string[]): Promise<string | undefined> {
   for (const suffix of suffixes) {
     const candidate = base + suffix;
-    const entry = await statIfExists(candidate);
+    const entry = await stat(candidate).catch(ignoreMissingNodePath);
     if (entry && !entry.isDirectory()) {
       return candidate;
     }
@@ -244,17 +252,26 @@ async function findNodeFile(base: string, suffixes: string[]): Promise<string | 
 
 async function resolveNodeEntry(filePath: string): Promise<string | undefined> {
   const file = await findNodeFile(filePath, NODE_FILE_SUFFIXES);
-  if (file || !(await statIfExists(filePath))?.isDirectory()) {
+  if (file || !(await stat(filePath).catch(ignoreMissingNodePath))?.isDirectory()) {
     return file;
   }
-  const pkg = await readJsonIfExists<{ main?: unknown }>(path.join(filePath, "package.json"));
-  if (typeof pkg?.main === "string" && pkg.main) {
-    const main = path.resolve(filePath, pkg.main);
-    const entry =
-      (await findNodeFile(main, NODE_FILE_SUFFIXES)) ??
-      (await findNodeFile(path.join(main, "index"), NODE_EXTENSIONS));
-    if (entry) {
-      return entry;
+  const manifest = await realpathForExec(path.join(filePath, "package.json")).catch(
+    ignoreMissingNodePath,
+  );
+  if (manifest) {
+    const { buffer } = await readRegularFile({ filePath: manifest });
+    const pkg: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer));
+    if (!isRecord(pkg)) {
+      return undefined;
+    }
+    if (typeof pkg.main === "string" && pkg.main) {
+      const main = path.resolve(filePath, pkg.main);
+      const entry =
+        (await findNodeFile(main, NODE_FILE_SUFFIXES)) ??
+        (await findNodeFile(path.join(main, "index"), NODE_EXTENSIONS));
+      if (entry) {
+        return entry;
+      }
     }
   }
   return findNodeFile(path.join(filePath, "index"), NODE_EXTENSIONS);
