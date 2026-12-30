@@ -385,6 +385,17 @@ describe("chunkMarkdownText", () => {
     ]);
   });
 
+  it("cuts a line of literal backticks where neither part closes the fence", () => {
+    const text = `- Run:\n\n  \`\`\`md\n  seed\n  ${"`".repeat(3_991)}x\n  \`\`\``;
+
+    expect(chunkMarkdownText(text, 4_000)).toEqual([
+      "- Run:\n",
+      "```md\nseed\n```",
+      "```md\n``\n```",
+      `\`\`\`md\n${"`".repeat(3_989)}x\n\`\`\``,
+    ]);
+  });
+
   it.each(["length", "newline"] as const)(
     "keeps a list fence after a literal HTML tag valid in %s mode",
     (mode) => {

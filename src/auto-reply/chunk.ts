@@ -432,10 +432,7 @@ function splitMarkdownRange(
             pickedNewline ? breakIdx : maxIdxIfNeedNewline,
           );
           if (!pickedNewline) {
-            breakIdx = findEnd(
-              start,
-              findCodeLineCut(text, start, breakIdx, normalizedLimit, nextFence),
-            );
+            breakIdx = findEnd(start, findCodeLineCut(text, start, breakIdx, nextFence));
           }
           const fenceAtBreak = findFenceSpanAt(spans, breakIdx);
           fenceToSplit =
@@ -536,7 +533,6 @@ function findCodeLineCut(
   text: string,
   start: number,
   end: number,
-  limit: number,
   fence: MarkdownSplitFence,
 ): number {
   if (/[\r\n]/.test(text.charAt(end))) {
@@ -549,23 +545,29 @@ function findCodeLineCut(
   const ownIndent = resolveCodePrefix(fence).replace(/.*> /, "");
   const closingLine = new RegExp(`^[ \\t]{0,3}${fence.marker}+[ \\t]*(?:\\r?\\n|$)`);
   const closesFence = (cut: number) =>
-    [text.slice(codeStart, cut), text.slice(cut, cut + limit)].some((part) =>
+    [text.slice(codeStart, cut), text.slice(cut, cut + end - start)].some((part) =>
       closingLine.test(ownIndent + part),
     );
   if (!closesFence(end)) {
     return end;
   }
-  let runStart = end;
-  for (const characters of [" \t", fence.marker, " \t"]) {
-    while (runStart > codeStart && characters.includes(text.charAt(runStart - 1))) {
-      runStart -= 1;
+  const skipBack = (from: number, characters: string) => {
+    let index = from;
+    while (index > codeStart && characters.includes(text.charAt(index - 1))) {
+      index -= 1;
     }
-  }
-  const beforeRun = runStart - 1;
+    return index;
+  };
+  const markerStart = skipBack(skipBack(end, " \t"), fence.marker);
+  const beforeRun = skipBack(markerStart, " \t") - 1;
   if (beforeRun > codeStart && !closesFence(beforeRun)) {
     return beforeRun;
   }
-  return startsInMessage ? lineStart : end;
+  if (startsInMessage) {
+    return lineStart;
+  }
+  const insideRun = markerStart + fence.marker.length - 1;
+  return insideRun < end && !closesFence(insideRun) ? insideRun : end;
 }
 
 function resolveFenceReopenLine(fence: MarkdownSplitFence, limit: number): string {
