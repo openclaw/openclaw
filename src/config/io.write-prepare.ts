@@ -634,8 +634,10 @@ function preserveUntouchedIncludes(params: {
     );
     const omitMutableSiblingValues = (value: unknown) =>
       relativeMutableSiblingPaths.reduce((current, path) => deletePathValue(current, path), value);
-    const persistedValueAt = (config: unknown) =>
-      withoutUndefinedProperties(omitMutableSiblingValues(getPathValue(config, comparisonPath)));
+    const persistedValueAt = (config: unknown) => {
+      const value = omitMutableSiblingValues(getPathValue(config, comparisonPath));
+      return containingArrayPath === undefined ? withoutUndefinedProperties(value) : value;
+    };
     const nextValue = persistedValueAt(params.nextConfig);
     const sourceValue = persistedValueAt(params.sourceConfig);
     const runtimeValue = persistedValueAt(params.runtimeConfig);

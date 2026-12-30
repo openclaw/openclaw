@@ -37,6 +37,8 @@ const tools = (allow: string[]) => roster({ main: { ...main, tools: { allow } } 
 const paths = (...values: string[]) => values.map((value) => value.split("."));
 const fallbacks = (values: unknown[]) => withDefaults({ model: { fallbacks: values } });
 const pluginPaths = (values: unknown[]) => ({ plugins: { load: { paths: values } } });
+const mainBinding = { agentId: "main", match: { channel: "discord" } };
+const opsBinding = { agentId: "ops", match: { channel: "telegram" } };
 const explicitRoster = <T>(entries: T) => ({ agents: { ownership: "explicit", entries } });
 const includedAgents = (agents: Record<string, unknown>) => ({
   agents: { $include: "./agents.json", ...agents },
@@ -352,6 +354,12 @@ const writeCases: Record<string, WriteCase> = {
     authored: pluginPaths(["/root", { $include: "./path.json5" }]),
     next: pluginPaths(["/included", "/included"]),
     error: "Config write would flatten $include-owned config at plugins.load.paths.1",
+  },
+  "rejects a new duplicate of an included array entry beside undefined keys": {
+    current: { bindings: [mainBinding, opsBinding] },
+    authored: { bindings: [mainBinding, { $include: "./binding.json5" }] },
+    next: { bindings: [opsBinding, { ...opsBinding, comment: undefined }] },
+    error: "Config write would flatten $include-owned config at bindings.1",
   },
   "preserves authored agent provider params during narrowed agent-list writes": {
     current: localGateway({
