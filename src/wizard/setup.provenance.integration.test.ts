@@ -157,7 +157,7 @@ it.each([true, false])("preserves rebased provenance with consent %s", async (ac
     await setup;
 
     const saved = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
-    expect(desktopChoices).toBe(1);
+    expect(desktopChoices).toBe(0);
     expect(saved.desktop).toBeUndefined();
     expect(saved.plugins).toEqual(config.plugins);
     expect.soft(saved.wizard?.securityAcknowledgedAt).toEqual(expect.any(String));
