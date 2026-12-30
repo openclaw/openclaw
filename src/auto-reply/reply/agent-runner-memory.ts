@@ -8,6 +8,7 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import { combineMemoryCheckpointSignal } from "../../agents/embedded-agent-runner/run/memory-checkpoint.js";
 import { emitInternalRunUsageDiagnostic } from "../../agents/internal-run-usage.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import {
   resolveCompatibleAgentRuntimeForProvider,
   resolveSessionRuntimeOverrideForProvider,
@@ -43,6 +44,7 @@ import {
   buildEmbeddedRunExecutionParams,
   buildModelResolveContext,
   buildRunEntryThinking,
+  resolveRunFastModeForFallbackCandidate,
 } from "./agent-runner-utils.js";
 import {
   buildVisibleMemoryFlushFailure,
@@ -365,6 +367,14 @@ export async function runMemoryFlushIfNeeded(
             ...maintenanceRun,
             thinkLevel: runOptions.plan.thinkLevel,
             thinkingExplicit: runOptions.plan.thinkingExplicit,
+            ...resolveRunFastModeForFallbackCandidate({
+              run: maintenanceRun,
+              config: params.cfg,
+              provider,
+              model,
+              sessionEntry: entry,
+              sessionModel: resolveSessionSpeedModelRef(params.cfg, entry, maintenanceRun.agentId),
+            }),
           },
           sessionCtx: {},
           hasRepliedRef: undefined,
