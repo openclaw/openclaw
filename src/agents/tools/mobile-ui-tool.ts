@@ -24,7 +24,7 @@ import {
 const MOBILE_UI_OBSERVE_COMMAND = "mobile.ui.observe";
 const MOBILE_UI_ACT_COMMAND = "mobile.ui.act";
 const MOBILE_UI_CAPABILITY = "mobileUI";
-const MOBILE_UI_TOOL_NAME = "mobile_ui";
+export const MOBILE_UI_TOOL_NAME = "mobile_ui";
 const MAX_WAIT_MS = 100_000;
 const MAX_SWIPE_DURATION_MS = 60_000;
 const GLOBAL_ACTION_NAMES = ["back", "home", "recents", "notifications"] as const;

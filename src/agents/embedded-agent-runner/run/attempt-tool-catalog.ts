@@ -46,7 +46,6 @@ import {
 import { selectAlwaysLoadedPluginToolNames } from "../../tool-surface-plan.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { listMessageToolBriefly } from "../../tools/message-tool-listing.js";
-import { isBuiltInMobileUiTool } from "../../tools/mobile-ui-tool.js";
 import { log } from "../logger.js";
 import {
   indexSessionTools,
@@ -171,22 +170,15 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       toolSearchControlsEnabledForRun,
       toolsEnabled,
     } = preparedToolBase;
-    const {
-      clientTools,
-      uncompactedEffectiveTools: currentTools,
-      mobileUiUnavailable,
-    } = input.bundleTools;
+    const { clientTools, uncompactedEffectiveTools: currentTools } = input.bundleTools;
     if (refreshListing && readToolPin) {
       const { names } = restorePinPlacement(currentTools);
       if (catalogRef && names) {
         catalogRef.sessionPinnedToolNames = names;
       }
     }
-    const listedTools = pinToolListing?.(currentTools, refreshListing) ?? currentTools;
     const uncompactedEffectiveTools =
-      mobileUiUnavailable && listedTools !== currentTools
-        ? listedTools.filter((tool) => !isBuiltInMobileUiTool(tool))
-        : listedTools;
+      pinToolListing?.(currentTools, refreshListing) ?? currentTools;
     const abortSignal = preparedToolBase.toolAbortSignal ?? input.abortSignal;
     let effectiveTools = attempt.toolExecutionAllow
       ? gateToolExecution(
@@ -412,7 +404,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       const sources = toolsIntentionallyDisabled
         ? explicitToolAllowlistSources.filter((source) => source.enforceWhenToolsDisabled === true)
         : explicitToolAllowlistSources;
-      if (sources.length === 0 || hasCallableTools) {
+      if (
+        sources.length === 0 ||
+        hasCallableTools ||
+        (!toolsIntentionallyDisabled && input.bundleTools.mobileUiUnavailable)
+      ) {
         return null;
       }
       const requested = sources

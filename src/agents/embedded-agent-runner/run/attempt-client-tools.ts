@@ -28,6 +28,7 @@ import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import { bindToolUsageIds } from "../../tool-usage-bindings.js";
 import { isToolUsageRecordingEnabled } from "../../tool-usage-recorder.js";
+import { isBuiltInMobileUiTool, MOBILE_UI_TOOL_NAME } from "../../tools/mobile-ui-tool.js";
 import {
   AGENT_RESERVED_TOOL_NAMES,
   CLIENT_TOOL_NAME_CONFLICT_PREFIX,
@@ -46,6 +47,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
   codeModeControlsEnabledForRun: boolean;
   deferredDirectoryToolsCallable: boolean;
   effectiveTools: AgentTool[];
+  mobileUiUnavailable?: boolean;
   pinTools?: (tools: AgentTool[]) => AgentTool[];
   readReservedMcpNames?: () => string[];
   replaySafetyOptions: Parameters<typeof isAgentToolReplaySafe>[1];
@@ -105,7 +107,10 @@ export function prepareEmbeddedAttemptClientTools(params: {
       )
     : [];
   const buildSurface = (search: ToolSearchConfig) => {
-    let effectiveTools = params.pinTools?.(params.effectiveTools) ?? params.effectiveTools;
+    const pinnedTools = params.pinTools?.(params.effectiveTools) ?? params.effectiveTools;
+    let effectiveTools = params.mobileUiUnavailable
+      ? pinnedTools.filter((tool) => !isBuiltInMobileUiTool(tool))
+      : pinnedTools;
     const builtinToolNames = new Set<string>();
     const trustedLocalMediaToolNames = new Set<string>();
     for (const tool of params.uncompactedEffectiveTools) {
@@ -146,7 +151,11 @@ export function prepareEmbeddedAttemptClientTools(params: {
       : coreBuiltinToolNames;
     const clientToolNameConflicts = findClientToolNameConflicts({
       tools: params.clientTools ?? [],
-      existingToolNames: [...clientConflictToolNames, ...AGENT_RESERVED_TOOL_NAMES],
+      existingToolNames: [
+        ...clientConflictToolNames,
+        ...AGENT_RESERVED_TOOL_NAMES,
+        ...(params.mobileUiUnavailable ? [MOBILE_UI_TOOL_NAME] : []),
+      ],
     });
     if (clientToolNameConflicts.length > 0) {
       throw new Error(`${CLIENT_TOOL_NAME_CONFLICT_PREFIX} ${clientToolNameConflicts.join(", ")}`);

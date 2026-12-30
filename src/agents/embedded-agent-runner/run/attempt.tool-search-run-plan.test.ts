@@ -40,6 +40,7 @@ async function plan(
     effectiveToolsAllow?: string[];
     sandboxed?: boolean;
     clientTools?: typeof clientTools;
+    mobileUiUnavailable?: true;
     toolSearch?: NonNullable<OpenClawConfig["tools"]>["toolSearch"];
   } = {},
 ) {
@@ -180,7 +181,11 @@ async function plan(
         }),
       }),
       preparedToolBase,
-      bundleTools: { clientTools: runClientTools, uncompactedEffectiveTools: uncompactedTools },
+      bundleTools: {
+        clientTools: runClientTools,
+        uncompactedEffectiveTools: uncompactedTools,
+        mobileUiUnavailable: options.mobileUiUnavailable,
+      },
       abortSignal: abort.signal,
       executeCodeModeTool: async () => ({ content: [], details: undefined }),
     });
@@ -412,6 +417,12 @@ async function diagnostic(options: Parameters<typeof plan>[0] = {}) {
 }
 
 describe("explicit tool allowlist diagnostics", () => {
+  it("allows a text turn when an admitted Android UI route has no paired target", async () => {
+    expect(
+      await diagnostic({ allow: ["mobile_ui"], mobileUiUnavailable: true, clientTools: [] }),
+    ).toBeNull();
+  });
+
   it.each([
     ["skill_workshop", true, false, "no registered tools matched"],
     ["query_db", true, false, "no registered tools matched"],

@@ -129,12 +129,12 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     const context = createSessionMutationTestContext(input.attempt.config ?? {});
     context.nodeRegistry = new NodeRegistry();
     using catalog = vi.spyOn(nodeCatalog, "readKnownNodeCatalog");
-    const list = () =>
+    const list = (bound = true) =>
       withGatewayToolCallerIdentity(
         {
           agentId: "main",
           sessionKey: "agent:main:mobile-catalog",
-          gatewayContextResolver: () => context,
+          ...(bound ? { gatewayContextResolver: () => context } : {}),
         },
         async () => toolNames((await prepare(input)).uncompactedEffectiveTools),
       );
@@ -171,9 +171,13 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     input.attempt.config = {
       gateway: { mode: "remote", remote: { url: "wss://remote.example.test" } },
     };
-    expect(await list()).toEqual(["nodes", "mobile_ui"]);
+    expect(await list(false)).toEqual(["nodes", "mobile_ui"]);
     expect(catalog).not.toHaveBeenCalled();
 
+    catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
+    expect(await list()).toEqual(["nodes"]);
+
+    catalog.mockClear();
     input.attempt.config = {};
     input.preparedToolBase.toolsRaw.splice(1, 1, pluginTool("mobile_ui", "fixture"));
     catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });

@@ -53,11 +53,7 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PreparedToolBase = Awaited<ReturnType<typeof prepareEmbeddedAttemptToolBase>>;
 
-async function localCatalogRulesOutMobileUi(config: EmbeddedRunAttemptParams["config"]) {
-  const gateway = config?.gateway;
-  if (gateway?.mode === "remote" || process.env.OPENCLAW_GATEWAY_URL?.trim()) {
-    return false;
-  }
+async function localCatalogRulesOutMobileUi() {
   const context = getGatewayToolCallerIdentity()?.gatewayContextResolver?.();
   if (!context || context.localEmbedded) {
     return false;
@@ -118,7 +114,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   );
   const hideMobileUi =
     tools.some((tool) => isBuiltInMobileUiTool(tool) && isAgentToolExecutionAvailable(tool)) &&
-    (await localCatalogRulesOutMobileUi(params.attempt.config));
+    (await localCatalogRulesOutMobileUi());
   phases.mark("attempt.bundle-tools.mcp-config");
   const auxiliaryToolsEnabled =
     toolsEnabled &&
