@@ -250,8 +250,9 @@ export async function retireDeadUpdateLock(
   prefix = resolvePrefix(),
 ) {
   if (lock?.dead) {
-    const { dead: _dead, ...expected } = lock;
-    const held = await acquireUpdateLock({ runId: lock.runId, deadlineMs: 0 }, prefix, expected);
+    const { runId, pid, startedAt, deadlineMs, starttime } = lock;
+    const expected = { runId, pid, startedAt, deadlineMs, starttime };
+    const held = await acquireUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
     if (held.acquired) {
       await held.release();
     }
