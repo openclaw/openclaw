@@ -553,13 +553,20 @@ function normalizeHttpDetails(
   value: unknown,
   remaining: number,
   transportStatus: number | undefined,
+  checkResponseStatus = false,
 ): unknown {
   if (remaining <= 0) {
     return undefined;
   }
   const details = Array.isArray(value) ? value : timingDetails(value);
+  const normalize = (entry: unknown) => {
+    const record = asOptionalRecord(timingDetails(entry));
+    return record
+      ? normalizeHttpRetryRecord(record, remaining, transportStatus, checkResponseStatus)
+      : entry;
+  };
   if (!Array.isArray(details)) {
-    return normalizeHttpRetryRecord(details, remaining, transportStatus) ?? details;
+    return normalize(details);
   }
   const entries = details.map(timingDetails);
   const hasType = (entry: unknown) => typeof ownDataValue(entry, "@type") === "string";
@@ -590,9 +597,7 @@ function normalizeHttpDetails(
     : entries.filter(
         (entry) => ownDataValue(entry, "@type") === GOOGLE_RETRY_INFO_TYPE || isNamedDetail(entry),
       );
-  return selected.map(
-    (entry) => normalizeHttpRetryRecord(entry, remaining, transportStatus) ?? entry,
-  );
+  return selected.map(normalize);
 }
 
 export function httpTimingStatus(record: unknown): number | undefined {
@@ -614,18 +619,36 @@ function normalizeHttpRetryRecord(
   value: unknown,
   remaining: number,
   transportStatus: number | undefined,
+  checkResponseStatus = false,
 ): Record<string, unknown> | undefined {
   const record = asOptionalRecord(timingDetails(value));
-  if (!record || remaining <= 0) {
+  if (
+    !record ||
+    remaining <= 0 ||
+    (checkResponseStatus && httpTimingStatusesConflict(transportStatus, httpTimingStatus(record)))
+  ) {
     return undefined;
   }
   const normalized = { ...record };
   for (const key of HTTP_DIAGNOSTIC_FIELDS) {
     const field = timingDetails(record[key]);
+    // Direct error envelopes inherit the response's status. The selected
+    // attempt below establishes its own status before normalizing its details.
+    const checkFieldStatus = checkResponseStatus && key === "error";
     if (Array.isArray(field)) {
-      normalized[key] = normalizeHttpDetails(field, remaining - 1, transportStatus);
+      normalized[key] = normalizeHttpDetails(
+        field,
+        remaining - 1,
+        transportStatus,
+        checkFieldStatus,
+      );
     } else if (asOptionalRecord(field)) {
-      normalized[key] = normalizeHttpRetryRecord(field, remaining - 1, transportStatus);
+      normalized[key] = normalizeHttpRetryRecord(
+        field,
+        remaining - 1,
+        transportStatus,
+        checkFieldStatus,
+      );
     }
   }
   selectHttpMessage(normalized, asOptionalRecord(normalized.error), transportStatus);
@@ -640,17 +663,12 @@ function normalizeHttpRetryRecord(
     const carrierStatus = transportStatus ?? responseStatus;
     const retain = (carrier: unknown) => {
       const decoded = timingDetails(carrier);
-      // A direct carrier belongs to its response. Recursive selection supplies
-      // a separate status only when it follows a recorded proxy attempt.
-      if (httpTimingStatusesConflict(carrierStatus, httpTimingStatus(decoded))) {
-        return undefined;
-      }
       if (typeof decoded === "string") {
         return decoded;
       }
       return Array.isArray(decoded)
-        ? normalizeHttpDetails(decoded, remaining - 1, carrierStatus)
-        : normalizeHttpRetryRecord(decoded, remaining - 1, carrierStatus);
+        ? normalizeHttpDetails(decoded, remaining - 1, carrierStatus, true)
+        : normalizeHttpRetryRecord(decoded, remaining - 1, carrierStatus, true);
     };
     normalized.response = Object.fromEntries(
       HTTP_RESPONSE_CARRIERS.map((key) => [key, retain(response[key])]),

@@ -1132,6 +1132,9 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
   );
 
   const carrierWaitMessage = "Try again in 75 seconds";
+  const nestedRetryInfo = () => ({
+    details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+  });
   it.each(
     [
       { name: "matching text", response: { status: 503, error: carrierWaitMessage }, wait: 75_000 },
@@ -1164,40 +1167,60 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
           wait: 75_000,
         },
       ]),
+      ...(["error", "body", "data"] as const).flatMap((carrier) =>
+        [
+          { status: 429, serialized: false },
+          { status: 429, serialized: true },
+          { status: 503, serialized: false },
+          { status: 503, serialized: true },
+          { status: 429, serialized: false, proxy: true },
+        ].map(({ status, serialized, proxy }) => {
+          const error = { status, ...nestedRetryInfo() };
+          const nested = proxy
+            ? { error: { status: 503, attempts: [{ status, details: { error } }] } }
+            : { error };
+          return {
+            name: proxy
+              ? `nested selected proxy 429 in response.${carrier}`
+              : `nested ${status} response.${carrier} (serialized ${serialized})`,
+            response: { status: 503, [carrier]: serialized ? JSON.stringify(nested) : nested },
+            wait: proxy || status === 503 ? 75_000 : 2_000,
+            typed: true,
+          };
+        }),
+      ),
     ].flatMap((test) => [false, true].map((managed) => Object.assign({ managed }, test))),
-  )(
-    "uses active Vertex response carrier timing ($name, managed $managed)",
-    async ({ response: carrierResponse, managed, wait }) => {
-      vi.useFakeTimers();
-      vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
-      vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
-      const body = { response: carrierResponse };
-      const started = Date.now();
-      const sentAt: number[] = [];
-      guardedFetch.mockReset().mockImplementation(async () => {
-        sentAt.push(Date.now() - started);
-        return sentAt.length === 1
-          ? Response.json(body, { status: 503, headers: { "retry-after": "2" } })
-          : response([terminal]);
-      });
-      const stream = await createGoogleVertexTransportStreamFn()(
-        makeVertexModel(),
-        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
-        { apiKey: "fixture-key", openclawProviderRetryManaged: managed, maxRetryDelayMs: 2_000 },
-      );
-      const pending = stream.result();
-      await vi.runAllTimersAsync();
-      const retryLocally = wait === 2_000 && !managed;
-      expect.soft(sentAt).toEqual(retryLocally ? [0, 2_000] : [0]);
-      const result = await pending;
-      expect(result).toMatchObject(
-        retryLocally ? completedResponse : { stopReason: "error", retryAfterMs: wait },
-      );
-      if (!retryLocally) {
-        expect(result.errorBody).toContain(carrierWaitMessage);
-      }
-    },
-  );
+  )("uses active Vertex response carrier timing ($name, managed $managed)", async (test) => {
+    const { response: carrierResponse, managed, wait } = test;
+    vi.useFakeTimers();
+    vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
+    vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
+    const body = { response: carrierResponse };
+    const started = Date.now();
+    const sentAt: number[] = [];
+    guardedFetch.mockReset().mockImplementation(async () => {
+      sentAt.push(Date.now() - started);
+      return sentAt.length === 1
+        ? Response.json(body, { status: 503, headers: { "retry-after": "2" } })
+        : response([terminal]);
+    });
+    const stream = await createGoogleVertexTransportStreamFn()(
+      makeVertexModel(),
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      { apiKey: "fixture-key", openclawProviderRetryManaged: managed, maxRetryDelayMs: 2_000 },
+    );
+    const pending = stream.result();
+    await vi.runAllTimersAsync();
+    const retryLocally = wait === 2_000 && !managed;
+    expect.soft(sentAt).toEqual(retryLocally ? [0, 2_000] : [0]);
+    const result = await pending;
+    expect(result).toMatchObject(
+      retryLocally ? completedResponse : { stopReason: "error", retryAfterMs: wait },
+    );
+    if (!retryLocally) {
+      expect(result.errorBody).toContain("typed" in test ? "75s" : carrierWaitMessage);
+    }
+  });
 
   it("retries pre-stream 503/429 when Retry-After fits within the local delay allowance", async () => {
     vi.useFakeTimers();
