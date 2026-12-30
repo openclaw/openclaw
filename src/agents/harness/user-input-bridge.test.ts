@@ -294,19 +294,29 @@ it("asks again when a fixed choice list is only partly declared", () => {
 });
 
 it.each([
-  { isOther: false, guidance: "Reply with comma-separated option numbers or text." },
+  {
+    isOther: false,
+    labels: ["Unit", "1, 2"],
+    example: 1,
+    guidance: "Reply with comma-separated option numbers or text.",
+  },
   {
     isOther: true,
+    labels: ["2", "1", "Unit"],
+    example: 3,
     guidance: "Reply with comma-separated option numbers or text, or your own answer.",
   },
-])("offers a custom multi-select answer only when allowed: $isOther", ({ isOther, guidance }) => {
-  const checks = { ...question("checks", "Checks", ["Unit", "Lint"]), isOther, multiSelect: true };
+])(
+  "shows how to answer a multi-select question (isOther=$isOther)",
+  ({ isOther, labels, example, guidance }) => {
+    const checks = { ...question("checks", "Checks", labels), isOther, multiSelect: true };
 
-  expect(promptText([checks]).endsWith(`\n${guidance}`)).toBe(true);
-  expect(promptText([checks, question("note", "Note")])).toContain(
-    "Question 1: 1, 2\nQuestion 2: your answer",
-  );
-});
+    expect(promptText([checks]).endsWith(`\n${guidance}`)).toBe(true);
+    expect(promptText([checks, question("note", "Note")])).toContain(
+      `Question 1: ${example}\nQuestion 2: your answer`,
+    );
+  },
+);
 
 it("keeps positional text for direct SDK callers", () => {
   expect(formatAgentHarnessUserInputPrompt(decision)).toContain("1. Ruling\n");

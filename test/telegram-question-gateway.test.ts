@@ -82,7 +82,8 @@ it("shows the option numbers the reader accepts", async () => {
     question: "Where should this go after these steps?\n1. Review the diff\n2. Check the tests",
     options: [
       { label: "Staging", description: "Smoke test\n2. Review logs" },
-      { label: "3. Canary\n1. Slow" },
+      { label: "Canary\n1. Slow" },
+      { label: "Canary 1. Slow" },
       { label: "Production", description: "1. Ship" },
     ],
     isOther: true,
@@ -99,12 +100,14 @@ it("shows the option numbers the reader accepts", async () => {
   const numbers = (text: string) =>
     [...markdownToTelegramHtml(text).matchAll(/^(\d+)\. /gm)].map((match) => Number(match[1]));
 
-  expect(numbers((await renderCard(single))?.text ?? "")).toEqual([1, 2, 1, 2, 3]);
-  expect(numbers(single.text)).toEqual([1, 2, 1, 2, 3]);
-  expect(numbers(grouped.text)).toEqual([1, 2, 1, 2, 3, 1, 2]);
-  expect(markdownToTelegramHtml(grouped.text)).toContain("\n3. Production - 1. Ship\n");
+  expect(numbers((await renderCard(single))?.text ?? "")).toEqual([1, 2, 1, 2, 3, 4]);
+  expect(numbers(single.text)).toEqual([1, 2, 1, 2, 3, 4]);
+  expect(numbers(grouped.text)).toEqual([1, 2, 1, 2, 3, 4, 1, 2]);
+  expect(markdownToTelegramHtml(grouped.text)).toContain(
+    "\n2. Canary ⏎ 1. Slow\n3. Canary 1. Slow\n4. Production - 1. Ship\n",
+  );
   expect(
-    buildPendingQuestionAnswers([target, note], "Question 1: 3\nQuestion 2: 2", true).answers,
+    buildPendingQuestionAnswers([target, note], "Question 1: 4\nQuestion 2: 2", true).answers,
   ).toEqual({ target: { answers: ["Production"] }, note: { answers: ["Urgent"] } });
 });
 

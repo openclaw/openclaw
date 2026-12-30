@@ -95,7 +95,7 @@ function formatUserInputPrompt(
 }
 
 function inlineText(formatText: (text: string) => string): (text: string) => string {
-  return (text) => formatText(text.trim().replace(/\s*[\r\n]+\s*/g, " "));
+  return (text) => formatText(text.trim().replace(/[ \t]*(?:\r\n?|\n)[ \t]*/g, " ⏎ "));
 }
 
 function formatOption(
@@ -245,8 +245,8 @@ export function questionReplyGuidance(questions: readonly AgentHarnessUserInputQ
       ? [
           "Use a declared option where choices are fixed. Reply with one line per question, such as:",
           ...questions.map(
-            ({ options, multiSelect }, index) =>
-              `${labelWord} ${index + 1}: ${options?.length ? (multiSelect && options.length > 1 ? "1, 2" : "1") : "your answer"}`,
+            ({ options }, index) =>
+              `${labelWord} ${index + 1}: ${options?.length ? exampleNumber(options) : "your answer"}`,
           ),
         ].join("\n")
       : "Reply by number or question id. Use a declared option where choices are fixed.";
@@ -261,6 +261,15 @@ export function questionReplyGuidance(questions: readonly AgentHarnessUserInputQ
   return question.isOther
     ? "Reply with the number, the option text, or your own answer."
     : "Reply with the number or option text.";
+}
+
+function exampleNumber(options: readonly AgentHarnessUserInputOption[]): number {
+  const isClear = (number: number) =>
+    options.every(
+      ({ label, value }, index) =>
+        index === number - 1 || ![label.trim(), value].includes(String(number)),
+    );
+  return options.map((_option, index) => index + 1).find(isClear) ?? 1;
 }
 
 export async function deliverAgentHarnessQuestionPrompt(
