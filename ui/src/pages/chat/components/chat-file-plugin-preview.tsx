@@ -1,65 +1,44 @@
 import { createMemo, createSignal, onSettled, Show, type Element } from "solid-js";
-import { isSvgImageMediaPath } from "../../../lib/media-file-extension.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
-import { useOptionalApplication } from "../../../lib/reactive/context.ts";
-import { sharedPluginsProjection } from "../../../lib/reactive/shared-application-projections.ts";
 import { PluginView } from "../../../plugins/control-ui-view.solid.tsx";
-import { AttachmentPreviewSkeleton } from "./chat-attachment-card-solid.tsx";
+import { AttachmentCardHeader, AttachmentPreviewSkeleton } from "./chat-attachment-card-solid.tsx";
 import {
   DOCUMENT_PREVIEW_MAX_BYTES,
   DOCUMENT_PREVIEW_TIMEOUT_MS,
   readDocumentPreviewBytes,
 } from "./chat-document-preview.ts";
+import { createFilePreviewRendererForName } from "./chat-file-preview-match.ts";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
-import { isHtmlDocument } from "./chat-html-preview.ts";
 import type {
   ChatDetailPanelContent,
   FilePreviewSource,
   FileSidebarContent,
 } from "./chat-sidebar-content-types.ts";
 
+export { createFilePreviewRendererForName };
+
 export function createFilePreviewRenderer(content: () => ChatDetailPanelContent | null) {
-  const plugins = useOptionalApplication()?.plugins;
-  const runtime = plugins && sharedPluginsProjection(plugins);
-  return createMemo(() => {
+  return createFilePreviewRendererForName(() => {
     const file = content();
-    let name: string;
     if (file?.kind === "file" && file.sessionFileSource) {
-      if (
-        file.mimeType === "text/markdown" ||
-        /\.(?:md|markdown|mkd)$/i.test(file.name) ||
-        isHtmlDocument(file.mimeType ?? "", file.name) ||
-        isSvgImageMediaPath(file.name, file.mimeType)
-      ) {
-        return undefined;
-      }
-      name = file.name;
-    } else if (
+      return { name: file.name, mimeType: file.mimeType ?? undefined };
+    }
+    if (
       file?.kind === "markdown" &&
       file.fileDownload &&
       file.file &&
       (file.file.sizeBytes ?? 0) <= DOCUMENT_PREVIEW_MAX_BYTES
     ) {
-      name = file.fileDownload.name;
-    } else {
-      return undefined;
+      return { name: file.fileDownload.name };
     }
-    const extension = name.match(/\.([a-z0-9_-]+)$/i)?.[1]?.toLowerCase();
-    if (!extension) {
-      return undefined;
-    }
-    const match = runtime
-      ?.read()
-      .registrations("filePreviewRenderers")
-      .find((entry) => entry.value.extensions.includes(extension));
-    return match && { key: match.key, signal: match.signal };
+    return undefined;
   });
 }
 
 export function FilePluginPreview(props: {
   renderer?: FileViewControls["filePreviewRenderer"];
   name: string;
-  source?: FilePreviewSource | FileSidebarContent;
+  source?: FilePreviewSource | FileSidebarContent | string;
   active?: boolean;
   onFailure?: () => void;
   children?: Element;
@@ -86,7 +65,7 @@ export function FilePluginPreview(props: {
           props.onFailure?.();
         };
         onSettled(() => {
-          if ("content" in file) {
+          if (typeof file !== "string" && "content" in file) {
             const encoded = new TextEncoder().encode(file.content);
             if (encoded.byteLength > DOCUMENT_PREVIEW_MAX_BYTES) {
               fail();
@@ -133,5 +112,42 @@ export function FilePluginPreview(props: {
         );
       }}
     </Show>
+  );
+}
+
+export function InlinePluginAttachmentPreview(props: {
+  renderer: NonNullable<FileViewControls["filePreviewRenderer"]>;
+  label: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  source: string;
+  downloadHref?: string;
+  onExpand?: () => void;
+  onFailure: () => void;
+  onLoaded?: () => void;
+}): Element {
+  onSettled(() => {
+    props.onLoaded?.();
+  });
+  return (
+    <div class="chat-assistant-attachment-card chat-assistant-attachment-card--document chat-assistant-attachment-card--plugin-preview">
+      <AttachmentCardHeader
+        kind="document"
+        label={props.label}
+        mimeType={props.mimeType}
+        sizeBytes={props.sizeBytes}
+        downloadHref={props.downloadHref}
+        onExpand={props.onExpand}
+        visualMode="preview-with-favicon"
+      />
+      <div class="chat-assistant-attachment-card__plugin-stage">
+        <FilePluginPreview
+          renderer={props.renderer}
+          name={props.label}
+          source={props.source}
+          onFailure={props.onFailure}
+        />
+      </div>
+    </div>
   );
 }
