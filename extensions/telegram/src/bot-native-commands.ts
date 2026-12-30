@@ -114,11 +114,12 @@ export const registerTelegramNativeCommands = async ({
   for (const issue of pluginCatalog.issues) {
     runtime.error?.(danger(issue));
   }
-  const pluginCommands = pluginCatalog.selectedCommands.map((command) => ({
-    ...command,
-    name: command.command,
-    acceptsArgs: Boolean(command.spec.acceptsArgs),
-  }));
+  const pluginCommands = pluginCatalog.selectedCommands.map((command) =>
+    Object.assign({}, command, {
+      name: command.command,
+      acceptsArgs: command.spec.acceptsArgs,
+    }),
+  );
   const mergedCommands = new Set(
     mergeNativeCommandSpecs({
       primary: nativeCommandSpecs,
