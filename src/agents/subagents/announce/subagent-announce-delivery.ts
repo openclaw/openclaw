@@ -33,7 +33,6 @@ import {
   type AgentInternalEvent,
 } from "../../internal-events.js";
 import { RUNTIME_EVENT_USER_PROMPT } from "../../internal-runtime-context.js";
-import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { admitCorrelatedSubagentSessionDelivery } from "../completion/subagent-completion-delivery.js";
 import { getSubagentDepthFromSessionStore } from "../spawn/subagent-depth.js";
 import {
@@ -194,19 +193,20 @@ async function deliverSubagentAnnouncementBound(
           ? await findTranscriptEvent(
               { ...params.preparedRequester.binding, env: queueContext.environment },
               {
-                kind: "idempotency",
-                key: `${queued.id}:generated-media-upload-failure`,
-                assistant: true,
-                deliveryMirror: true,
+                kind: "custom-entry",
+                customType: `openclaw.generated-media-upload-failure:${queued.id}`,
               },
             ).catch(() => undefined)
           : undefined;
-        const failureText = extractStoredAssistantText(asOptionalRecord(failure?.event)?.message);
+        const tooLarge =
+          asOptionalRecord(asOptionalRecord(failure?.event)?.data)?.reason === "too-large";
         internalEvents = params.internalEvents?.map((event) => ({
           ...event,
           mediaUrls: undefined,
           attachments: undefined,
-          result: failureText ?? "Automatic media delivery could not be confirmed.",
+          result: tooLarge
+            ? "Automatic media delivery failed because the generated file is too large for the destination."
+            : "Automatic media delivery could not be confirmed.",
           replyInstruction: [
             "Generation succeeded, but automatic media delivery failed. Delivery was not confirmed; some files may already have reached the chat.",
             "Do not replay the original attachments blindly. Check delivery before retrying. Only offer to resize or reshare an original if you can access it through the current tools; otherwise offer a new generation, clearly described as new.",

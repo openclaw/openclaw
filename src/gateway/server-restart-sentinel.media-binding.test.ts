@@ -18,7 +18,11 @@ import * as messageRuntime from "../channels/message/runtime.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
 import { drainPendingDeliveriesCore } from "../infra/outbound/delivery-queue-recovery.js";
@@ -214,12 +218,21 @@ describe("original requester media handoff", () => {
             outbound: { deliveryMode: "direct", sendText: vi.fn(), sendMedia },
           });
           const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
-          const callGateway = vi.fn<SubagentAnnounceDeliveryTestDeps["callGateway"]>(async () => ({
-            result: {
-              payloads: [{ text: "The video is ready, but the file is too large to upload." }],
-              deliveryStatus: { status: "sent", resultCount: 1 },
-            },
-          }));
+          const reply = rejected
+            ? "I could not upload this video because it exceeds the size limit."
+            : "Your video was delivered.";
+          const callGateway = vi.fn<SubagentAnnounceDeliveryTestDeps["callGateway"]>(async () => {
+            await appendTranscriptMessage(
+              { ...scope, sessionId: original.sessionId },
+              { message: { role: "assistant", content: [{ type: "text", text: reply }] } },
+            );
+            return {
+              result: {
+                payloads: [{ text: reply }],
+                deliveryStatus: { status: "sent", resultCount: 1 },
+              },
+            };
+          });
           setSubagentAnnounceDeliveryDepsForTest({ callGateway });
           if (legacy) {
             const enqueue = queue.enqueueClaimedSessionDelivery;
@@ -289,25 +302,18 @@ describe("original requester media handoff", () => {
                 ...scope,
                 sessionId: original.sessionId,
               });
-              const notice = events
+              const visibleReplies = events
                 .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
-                .find(
-                  (message) =>
-                    message?.idempotencyKey === `${entry.id}:generated-media-upload-failure`,
-                );
-              const visibleText = extractStoredAssistantText(notice);
-              expect(visibleText).toContain("too large");
-              expect(visibleText).not.toContain(mediaPath);
-              expect(visibleText).not.toContain("synthetic-private-key");
-              expect(visibleText).not.toContain("I still have the original files");
-              expect(visibleText).not.toContain("make a smaller copy");
-              expect(visibleText).toContain("new, smaller version");
+                .map(extractStoredAssistantText)
+                .filter(Boolean);
+              expect(visibleReplies).toEqual([reply]);
               const uploadAttempt = attempt.mock.results[0];
               assert(uploadAttempt?.type === "return");
               const rejectedUpload = await uploadAttempt.value;
               assert(rejectedUpload.status === "failed");
               assert(rejectedUpload.error instanceof Error);
-              expect(visibleText).not.toContain(rejectedUpload.error.message);
+              expect(request).not.toContain(rejectedUpload.error.message);
+              expect(request).not.toContain(mediaPath);
               expect(request).toContain("automatic media delivery failed");
               expect(request).toContain("too large");
               expect(request).not.toContain("The host sends its files");

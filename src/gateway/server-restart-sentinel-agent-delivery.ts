@@ -9,7 +9,9 @@ import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveDeliveryQueueMediaDir } from "../config/paths.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { resolveSessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.transcript-target.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { appendPreparedTranscriptEvent } from "../config/sessions/session-transcript-event.js";
 import { sessionMatchesExpectedTranscriptTurn } from "../config/sessions/session-transcript-turn-state.js";
 import { acquireTranscriptLease } from "../config/sessions/transcript-lease.js";
 import { appendAssistantMessageToSessionTranscript } from "../config/sessions/transcript.js";
@@ -464,20 +466,32 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
             { exact: "lifecycle", env: queueContext.environment },
           );
           try {
-            const appended = await appendAssistantMessageToSessionTranscript({
+            const target = await resolveSessionTranscriptRuntimeTarget({
               ...sessionGeneration,
-              assertCurrent: () => {
+              sessionId: (binding ?? expectDefined(sessionEntry, "queued media requester"))
+                .sessionId,
+              env: queueContext.environment,
+            });
+            await appendPreparedTranscriptEvent(
+              {
+                ...target,
+                env: queueContext.environment,
+                expectedLifecycleRevision:
+                  (binding ?? sessionEntry)?.lifecycleRevision ?? undefined,
+              },
+              {
+                type: "custom",
+                id: `${entry.id}:generated-media-upload-failure`,
+                customType: `openclaw.generated-media-upload-failure:${entry.id}`,
+                appendMode: "side",
+                timestamp: Date.now(),
+                data: { reason: "too-large" },
+              },
+              () => {
                 assertRequesterAdmissionCurrent();
                 transcript.assertCurrent();
               },
-              idempotencyKey: `${entry.id}:generated-media-upload-failure`,
-              text: `A generated file is too large to send to ${route.channel === "slack" ? "Slack" : "this chat"}. You can ask me to try generating a new, smaller version.`,
-            });
-            if (!appended.ok) {
-              throw new Error(
-                `Could not report generated-media upload failure: ${appended.reason}`,
-              );
-            }
+            );
           } finally {
             transcript.release();
           }
