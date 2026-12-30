@@ -354,7 +354,7 @@ it("routes audioAsVoice payloads through the Discord voice send helper", async (
   expect(messageOptions).not.toHaveProperty("mediaAccess");
 
   const mediaOptions = expectMessage("", 1);
-  expect(mediaOptions.mediaUrl).toBe("./extra.png");
+  expect(mediaOptions).toMatchObject({ mediaUrl: "./extra.png", mediaIndex: 1 });
   expectMediaAuthority(mediaOptions, media);
   expect(mediaOptions.reply).toBeUndefined();
   expect(result).toEqual(sendResult());
@@ -559,13 +559,19 @@ it("sends component payload media sequences with the component message first", a
   expect(mockCall(sendComponent)[0]).toBe("channel:123456");
   expect(mockObjectArg(sendComponent, 0, 1).text).toBe("hello");
   const componentOptions = mockObjectArg(sendComponent);
-  expect(componentOptions.mediaUrl).toBe("https://example.com/1.png");
+  expect(componentOptions).toMatchObject({
+    mediaUrl: "https://example.com/1.png",
+    mediaIndex: 0,
+  });
   expectMediaAuthority(componentOptions, media);
   expect(componentOptions.accountId).toBe("default");
   expect(componentOptions.reply).toEqual({ messageId: "reply-1", scope: "first" });
 
   const messageOptions = expectMessage("");
-  expect(messageOptions.mediaUrl).toBe("https://example.com/2.png");
+  expect(messageOptions).toMatchObject({
+    mediaUrl: "https://example.com/2.png",
+    mediaIndex: 1,
+  });
   expectMediaAuthority(messageOptions, media);
   expect(messageOptions.reply).toBeUndefined();
   expect(result).toEqual(sendResult("msg-2"));

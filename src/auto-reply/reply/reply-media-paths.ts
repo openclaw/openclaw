@@ -45,6 +45,7 @@ import { captureChannelReadAuthority } from "../../shared/channel-read-authority
 import {
   appendReplyMediaFailures,
   copyReplyPayloadMetadata,
+  getReplyMediaDeliveryOutcome,
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
   type ReplyMediaFailure,
@@ -649,6 +650,18 @@ export function applyPreparedReplyMedia(
       ? { assistantMediaFailures, assistantMediaFailureSources: failureSources }
       : {}),
   });
+}
+
+export function applyRefusedReplyMedia(payload: ReplyPayload): ReplyPayload {
+  const refused = resolveSendableOutboundReplyParts(payload).mediaUrls.flatMap((source, index) => {
+    const result = getReplyMediaDeliveryOutcome(payload, source);
+    if (result?.outcome !== "not_sent") {
+      return [];
+    }
+    const failure = createReplyMediaFailure(source, index, undefined);
+    return [{ source, outcome: { failure: { ...failure, code: result.code ?? failure.code } } }];
+  });
+  return applyPreparedReplyMedia(payload, refused);
 }
 
 export function createReplyMediaPathNormalizer(

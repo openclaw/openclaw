@@ -1,7 +1,14 @@
 import { mediaKindFromMime } from "@openclaw/media-core/constants";
 import { isAudioFileName, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
+import {
+  appendReplyMediaFailures,
+  copyReplyPayloadMetadata,
+  getReplyMediaDeliveryOutcome,
+  getReplyPayloadMetadata,
+  stripReplyMediaFailureFallback,
+  type ReplyPayload,
+} from "../auto-reply/reply-payload.js";
 import { resolveMirroredTranscriptText } from "../config/sessions/transcript-mirror.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -111,15 +118,19 @@ function toTranscriptPayload(payload: ReplyPayload): ReplyPayload {
   if (!spokenText) {
     return payload;
   }
+  const isRefused = (url: string) =>
+    getReplyMediaDeliveryOutcome(payload, url)?.outcome === "not_sent";
+  const mediaUrls = [...new Set([payload.mediaUrl ?? "", ...(payload.mediaUrls ?? [])])].filter(
+    (url) => url && (!isAudioFileName(url) || isRefused(url)),
+  );
+  const speechRefused = mediaUrls.some((url) => isAudioFileName(url));
   return copyReplyPayloadMetadata(payload, {
     ...payload,
-    text: spokenText,
+    text: speechRefused && payload.text?.trim() ? payload.text : spokenText,
     spokenText: undefined,
     audioAsVoice: undefined,
     mediaUrl: undefined,
-    mediaUrls: [payload.mediaUrl, ...(payload.mediaUrls ?? [])].filter(
-      (url): url is string => Boolean(url) && !isAudioFileName(url),
-    ),
+    mediaUrls,
   });
 }
 
@@ -131,8 +142,9 @@ async function buildResultDisplayContent(params: {
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }): Promise<Record<string, unknown>[]> {
+  const { applyRefusedReplyMedia } = await import("../auto-reply/reply/reply-media-paths.js");
   const documentReferences = new Map<string, Record<string, unknown>>();
-  const displayPayloads = params.payloads.map((payload) => {
+  const displayPayloads = params.payloads.map(applyRefusedReplyMedia).map((payload) => {
     const documentNames: string[] = [];
     const media = collectReplyMediaEntries(payload).filter(({ url, attachment }) => {
       const mimeType = attachment?.mimeType ?? mimeTypeFromFilePath(url);
@@ -157,13 +169,18 @@ async function buildResultDisplayContent(params: {
       }
       return false;
     });
-    const payloadText = resolveOutboundPayloadMirrorText(payload);
+    const failures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
+    const payloadText = resolveOutboundPayloadMirrorText({
+      ...payload,
+      text: stripReplyMediaFailureFallback(payload.text, failures),
+    });
+    const visibleText = documentNames.length
+      ? (resolveMirroredTranscriptText({ text: payloadText, mediaUrls: documentNames }) ??
+        undefined)
+      : payloadText;
     return copyReplyPayloadMetadata(payload, {
       ...payload,
-      text: documentNames.length
-        ? (resolveMirroredTranscriptText({ text: payloadText, mediaUrls: documentNames }) ??
-          undefined)
-        : payloadText,
+      text: appendReplyMediaFailures(visibleText, failures),
       mediaUrl: undefined,
       mediaUrls: media.map(({ url }) => url),
       attachments: media.map(({ attachment }) => attachment ?? {}),

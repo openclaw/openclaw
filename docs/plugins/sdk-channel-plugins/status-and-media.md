@@ -90,6 +90,25 @@ payload cannot be serialized and retried.
 Set `outbound.sendPayloadGroupsMedia: true` only when your sender groups several attachments itself.
 Otherwise each attachment is sent separately. A grouped sender must check `signal` before each send.
 
+Chat history reads the send receipt to tell which attachments arrived. By default, each part whose `kind` is
+`media` or `voice` counts as one accepted file. If one message carries more than one file or you send text in
+place of a file, list the files in `media` on that message's part. `index` is the file's 0-based position in
+`payload.mediaUrls` (always `0` in `sendMedia`):
+
+```ts
+receipt.parts[0].media = [
+  { index: 0, outcome: "sent" },
+  { index: 2, outcome: "not_sent", code: "file-too-large" },
+];
+```
+
+For `not_sent`, the optional `code` tells history which reason to show: `file-too-large`,
+`unsupported-format`, or `delivery-failed` (the default). Leave out files whose result you don't know. If you
+return only a message ID, OpenClaw doesn't assume that the files arrived.
+
+If your plugin handles the message tool's `send` action itself, return the same receipt as `receipt` in the
+tool result's `details`.
+
 When you call `sendDurableMessageBatch(...)`, pass on `onPlatformSendDispatch`,
 `assertDirectAdapterHandoff`, and `skipQueue` from the host's context:
 

@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -368,9 +370,10 @@ it.each([
 });
 
 it.each([
-  ["with a platform receipt", { ok: true, messageId: "sent-1" }, true],
-  ["without a platform receipt", { ok: true }, false],
-] as const)("mirrors an untrusted local document %s", (_name, deliveredPayload, sent) =>
+  ["with a platform receipt", { ok: true, messageId: "sent-1" }, [], true],
+  ["refused by the channel", { ok: true, messageId: "sent-1" }, [{ outcome: "not_sent" }], false],
+  ["without a platform receipt", { ok: true }, [], false],
+] as const)("mirrors an untrusted local document %s", (_name, deliveredPayload, outcomes, sent) =>
   withOpenClawTestState({ label: "source-reply-document" }, async ({ workspaceDir }) => {
     const report = path.join(workspaceDir, "report.pdf");
     await fs.writeFile(report, "%PDF-1.4\n%%EOF\n");
@@ -378,7 +381,12 @@ it.each([
       mirrorDeliveredSourceReplyToTranscript({
         ...direct,
         deliveredPayload,
-        deliveredPayloads: [{ mediaUrl: report }],
+        deliveredPayloads: [
+          setReplyPayloadMetadata(
+            { mediaUrl: report },
+            { mediaDeliveryOutcomes: new Map(outcomes.map((outcome) => [report, outcome])) },
+          ),
+        ],
         mediaAccess: { localRoots: [workspaceDir] },
       }),
     ).resolves.toBe(true);
@@ -395,5 +403,38 @@ it.each([
             attachment: { code: "delivery-failed", label: "report.pdf" },
           },
     ]);
+  }),
+);
+
+it.each([
+  [{ outcome: "sent" }, { type: "image", alt: "chart.png" }],
+  [
+    { outcome: "not_sent" },
+    { type: "attachment_error", attachment: { code: "delivery-failed", label: "chart.png" } },
+  ],
+  [
+    { outcome: "not_sent", code: "file-too-large" },
+    { type: "attachment_error", attachment: { code: "file-too-large", label: "chart.png" } },
+  ],
+] as const)("mirrors an image that the channel reported as %o", (outcome, expected) =>
+  withOpenClawTestState({ label: "source-reply-image" }, async ({ workspaceDir }) => {
+    const chart = path.join(workspaceDir, "chart.png");
+    await fs.writeFile(chart, createSolidPngBuffer(2, 2, { r: 24, g: 64, b: 128 }));
+    await expect(
+      mirrorDeliveredSourceReplyToTranscript({
+        ...direct,
+        deliveredPayload: { ok: true, messageId: "sent-1" },
+        deliveredPayloads: [
+          setReplyPayloadMetadata(
+            { mediaUrl: chart },
+            { mediaDeliveryOutcomes: new Map([[chart, outcome]]) },
+          ),
+        ],
+        mediaAccess: { localRoots: [workspaceDir] },
+      }),
+    ).resolves.toBe(true);
+
+    const prepareDisplayContent = transcriptMocks.append.mock.lastCall?.[0]?.prepareDisplayContent;
+    await expect(prepareDisplayContent?.()).resolves.toMatchObject([expected]);
   }),
 );

@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { resolveChunkMode, resolveTextChunkLimit } from "../../auto-reply/chunk.js";
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+  type ReplyMediaDeliveryOutcome,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import { payloadRequiresDurablePayloadTransport } from "../../channels/message/capabilities.js";
 import { resolveReceiptSourceId } from "../../channels/message/receipt.js";
 import { renderPresentationForDelivery } from "../../channels/plugins/outbound/presentation-delivery.js";
@@ -26,6 +32,7 @@ import {
   deliveryKindForPayload,
   maybeNotifyAfterDeliveredPayload,
   maybePinDeliveredMessage,
+  recordMediaDeliveryOutcomes,
   resolveChannelHandlerParams,
 } from "./deliver-payload.js";
 import {
@@ -73,6 +80,7 @@ export async function deliverOutboundPayloadsCore(
   const abortSignal = params.abortSignal;
   const results: OutboundDeliveryResult[] = [];
   const reportedResults = new Map<number, string>();
+  let resultsBeforeReconciling: OutboundDeliveryResult[] = [];
   let payloadEvidence: {
     placement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>;
     suppressionReason?: "adapter_returned_no_send" | "adapter_returned_no_identity";
@@ -198,6 +206,7 @@ export async function deliverOutboundPayloadsCore(
     }
     const resultIndex = results.length;
     results.push(delivery);
+    resultsBeforeReconciling.push(delivery);
     reportedResults.set(resultIndex, resultIdentityKey(delivery));
     await params.onDeliveryResult?.(delivery);
   };
@@ -451,8 +460,10 @@ export async function deliverOutboundPayloadsCore(
       const deliveryTarget = () =>
         deliveryHandler.buildTargetRef({ threadId: preparedTarget.threadId });
       const beforeCount = results.length;
+      resultsBeforeReconciling = [];
       let deliveredPayload: ReplyPayload = effectivePayload;
       let deliveredSummary = payloadSummary;
+      const mediaDeliveryOutcomes = new Map<string, ReplyMediaDeliveryOutcome>();
       let mediaMessageIds: { first?: string; last?: string } | undefined;
       if (
         deliveryHandler.sendPayload &&
@@ -474,6 +485,12 @@ export async function deliverOutboundPayloadsCore(
           );
           continue;
         }
+        recordMediaDeliveryOutcomes(
+          mediaDeliveryOutcomes,
+          payloadSummary.mediaUrls,
+          [...resultsBeforeReconciling, ...results.slice(beforeCount)],
+          deliveryHandler,
+        );
       } else if (payloadSummary.mediaUrls.length === 0) {
         if (deliveryHandler.sendFormattedText) {
           await recordIdentifiedDeliveryResults(
@@ -516,6 +533,7 @@ export async function deliverOutboundPayloadsCore(
         for (const unit of mediaUnits) {
           throwIfAborted(abortSignal);
           const resultIndex = results.length;
+          resultsBeforeReconciling = [];
           const delivery = await sendMedia(
             unit.caption ?? "",
             unit.mediaUrl,
@@ -523,6 +541,12 @@ export async function deliverOutboundPayloadsCore(
           );
           const recorded = await recordIdentifiedDeliveryResult(delivery);
           adoptSuccessfulResultsSince(resultIndex);
+          recordMediaDeliveryOutcomes(
+            mediaDeliveryOutcomes,
+            [unit.mediaUrl],
+            [...resultsBeforeReconciling, ...results.slice(resultIndex)],
+            deliveryHandler,
+          );
           if (recorded) {
             mediaMessageIds.first ??= delivery.messageId;
             mediaMessageIds.last = delivery.messageId;
@@ -541,7 +565,20 @@ export async function deliverOutboundPayloadsCore(
           reportedPlacement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
         });
         if (!incompleteReason) {
-          await recordDeliveredPayload(deliveredPayload, deliveredSummary, payloadIndex);
+          const { assistantMediaFailures, assistantMediaFailureSources } =
+            getReplyPayloadMetadata(deliveredPayload) ?? {};
+          await recordDeliveredPayload(
+            setReplyPayloadMetadata(
+              copyReplyPayloadMetadata(deliveredPayload, { ...deliveredPayload }),
+              { mediaDeliveryOutcomes },
+            ),
+            setReplyPayloadMetadata(deliveredSummary, {
+              assistantMediaFailures,
+              assistantMediaFailureSources,
+              mediaDeliveryOutcomes,
+            }),
+            payloadIndex,
+          );
         }
       } else {
         recordSuppressedPayload(

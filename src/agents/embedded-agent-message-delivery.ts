@@ -2,11 +2,12 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { isReplyMediaFailureCode } from "../auto-reply/reply-payload.js";
 import {
   listMessageReceiptSourceTargets,
   resolveMessageReceiptPrimaryId,
 } from "../channels/message/receipt.js";
-import type { MessageReceipt } from "../channels/message/types.js";
+import type { MessageReceipt, MessageReceiptPart } from "../channels/message/types.js";
 import {
   isQueuedMessageActionPayload,
   type MessageActionResult,
@@ -388,6 +389,36 @@ function readPluginDeliveryIdentity(records: readonly Record<string, unknown>[])
     ...(deliveredTargets.size ? { deliveredTargets: [...deliveredTargets] } : {}),
     createdThreadIds: [...createdThreadIds],
   };
+}
+
+function isReceiptPart(value: unknown): value is MessageReceiptPart {
+  const part = asOptionalRecord(value);
+  const isOutcome = (entry: unknown) => {
+    const media = asOptionalRecord(entry);
+    return (
+      Number.isInteger(media?.index) &&
+      (media?.outcome === "sent" ||
+        (media?.outcome === "not_sent" &&
+          (media.code === undefined || isReplyMediaFailureCode(media.code))))
+    );
+  };
+  return (
+    hasNonEmptyString(part?.platformMessageId) &&
+    hasNonEmptyString(part.kind) &&
+    (part.media === undefined || (Array.isArray(part.media) && part.media.every(isOutcome)))
+  );
+}
+
+export function readPluginReceiptParts(value: unknown): MessageReceiptPart[] {
+  const parts: unknown[] = [];
+  visitPluginEnvelope(value, (record) => {
+    const receipt = asOptionalRecord(record.receipt);
+    if (Array.isArray(receipt?.parts)) {
+      parts.push(...receipt.parts);
+    }
+    return false;
+  });
+  return parts.every(isReceiptPart) ? parts : [];
 }
 
 export function projectPluginMessageDeliveryFact(

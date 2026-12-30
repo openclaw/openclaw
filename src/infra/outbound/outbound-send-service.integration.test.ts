@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -8,12 +9,14 @@ import {
   loadTranscriptEvents,
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
+import { MEDIA_MAX_BYTES } from "../../media/store.js";
 import { sendDurableMessageBatch } from "../../plugin-sdk/channel-outbound.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
+import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -42,11 +45,15 @@ const route = {
 async function sendThroughPluginAction(
   handleAction: (cfg: OpenClawConfig) => Promise<AgentToolResult<unknown>>,
   sourceReplySessionKey?: string,
+  mediaUrl?: string,
 ): Promise<{ coreSends: number; history: unknown[] }> {
   return await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const dir = tempDirs.make("openclaw-plugin-visible-");
     const storePath = path.join(dir, "agents", "main", "sessions", "sessions.json");
-    const cfg = { session: { store: storePath } };
+    const cfg = {
+      session: { store: storePath },
+      ...(mediaUrl ? { agents: { defaults: { workspace: path.dirname(mediaUrl) } } } : {}),
+    };
     let coreSends = 0;
     const plugin = {
       ...createOutboundTestPlugin({
@@ -72,6 +79,7 @@ async function sendThroughPluginAction(
       await expect(
         executeSendAction({
           ...params,
+          mediaUrl,
           ctx: {
             cfg,
             channel: "telegram",
@@ -100,7 +108,9 @@ async function sendThroughPluginAction(
         : [];
       return {
         coreSends,
-        history: events.map(readTranscriptEventMessage).flatMap((m) => (m ? [m.content] : [])),
+        history: events
+          .map(readTranscriptEventMessage)
+          .flatMap((message) => (message ? [readAssistantDisplayContent(message)] : [])),
       };
     } finally {
       restoreActivePluginRegistrySnapshot(registry);
@@ -139,6 +149,40 @@ it("records a receipt-only plugin action in destination history once", async () 
     details: { ok: true, messageId: "native-message" },
   }));
   expect(result).toEqual({ coreSends: 0, history: [visibleRow] });
+});
+
+it.each([
+  {
+    outcome: "sent",
+    shown: {
+      type: "text",
+      text: "Attachment sent to the channel. Preview unavailable in chat history.",
+    },
+  },
+  {
+    outcome: "not_sent",
+    shown: {
+      type: "attachment_error",
+      attachment: {
+        code: "delivery-failed",
+        kind: "image",
+        label: "recording.gif",
+        mimeType: "image/gif",
+      },
+    },
+  },
+])("records a file without a preview as $outcome when the plugin's receipt says so", async (c) => {
+  const recording = path.join(tempDirs.make("openclaw-plugin-media-"), "recording.gif");
+  await fs.writeFile(recording, "GIF89a");
+  await fs.truncate(recording, MEDIA_MAX_BYTES + 1);
+  const media = [{ index: 0, outcome: c.outcome }];
+  const receipt = { parts: [{ platformMessageId: "native", kind: "media", index: 0, media }] };
+  const result = await sendThroughPluginAction(
+    async () => ({ content: [], details: { ok: true, messageId: "native", receipt } }),
+    undefined,
+    recording,
+  );
+  expect(result).toEqual({ coreSends: 0, history: [[...visibleRow, c.shown]] });
 });
 
 it.each([

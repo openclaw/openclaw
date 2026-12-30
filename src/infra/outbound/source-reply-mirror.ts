@@ -549,28 +549,19 @@ export async function mirrorDeliveredSourceReplyToTranscript(
             ? {
                 assertCurrent: () => params.abortSignal?.throwIfAborted(),
                 prepareDisplayContent: async () => {
+                  const { applyRefusedReplyMedia } =
+                    await import("../../auto-reply/reply/reply-media-paths.js");
                   const { assistantContent } = await contentRuntime.buildAssistantReplyContent({
                     sessionKey: params.sessionKey,
                     agentId: params.agentId,
-                    payloads: plan.map(({ payload }) => payload),
+                    payloads: plan.map(({ payload }) => applyRefusedReplyMedia(payload)),
                     mediaAccess: params.mediaAccess,
                     assertCurrent: () => params.abortSignal?.throwIfAborted(),
                     abortSignal: params.abortSignal,
                     includeSensitiveMedia: false,
+                    countUnreportedMediaAsSent: Boolean(deliveryFact?.primaryPlatformMessageId),
                   });
                   preparedBlocks = assistantContent ?? [];
-                  if (
-                    deliveryFact?.primaryPlatformMessageId &&
-                    assistantContent?.some((block) => block.type === "attachment_error")
-                  ) {
-                    return [
-                      ...assistantContent.filter((block) => block.type !== "attachment_error"),
-                      {
-                        type: "text",
-                        text: "Attachment sent to the channel. Preview unavailable in chat history.",
-                      },
-                    ];
-                  }
                   return assistantContent;
                 },
                 onMessageCommitted: (message, acceptCompletion) => {

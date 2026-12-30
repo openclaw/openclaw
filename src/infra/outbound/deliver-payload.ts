@@ -1,5 +1,9 @@
-import { copyReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  type ReplyMediaDeliveryOutcome,
+} from "../../auto-reply/reply-payload.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
+import type { MessageReceipt, MessageReceiptPart } from "../../channels/message/types.js";
 import type { ChannelOutboundTargetRef } from "../../channels/plugins/types.adapters.js";
 import type { ReplyPayloadDeliveryPin } from "../../interactive/payload.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -35,6 +39,44 @@ export function deliveryKindForPayload(
     return "other";
   }
   return "text";
+}
+
+export function recordMediaDeliveryOutcomes(
+  outcomes: Map<string, ReplyMediaDeliveryOutcome>,
+  mediaUrls: readonly string[],
+  results: readonly { receipt?: Pick<MessageReceipt, "parts"> }[],
+  handler: Pick<ChannelHandler, "supportsMediaPayload">,
+): void {
+  const sources = mediaUrls.map((url) => url.trim());
+  const partsById = new Map<string, Pick<MessageReceiptPart, "kind" | "media">>();
+  for (const part of results.flatMap(({ receipt }) => receipt?.parts ?? [])) {
+    const known = partsById.get(part.platformMessageId);
+    if (!known || part.media?.length || (!part.media && !known.media?.length)) {
+      partsById.set(part.platformMessageId, part);
+    }
+  }
+  const parts = [...partsById.values()];
+  const listed = parts.flatMap(({ media }) => media ?? []);
+  const unlistedSlots = new Map(sources.entries());
+  for (const { index, ...outcome } of listed) {
+    const source = sources[index];
+    unlistedSlots.delete(index);
+    if (source !== undefined && outcomes.get(source)?.outcome !== "sent") {
+      outcomes.set(source, outcome);
+    }
+  }
+  if (sources.length > 1 && !handler.supportsMediaPayload && listed.length === 0) {
+    return;
+  }
+  const unlisted = new Set(unlistedSlots.values());
+  const acceptedCount = parts.filter(
+    ({ kind, media }) => !media && (kind === "media" || kind === "voice"),
+  ).length;
+  if (acceptedCount >= unlisted.size) {
+    for (const source of unlisted) {
+      outcomes.set(source, { outcome: "sent" });
+    }
+  }
 }
 
 export function normalizeTransformedPayloadForDelivery(

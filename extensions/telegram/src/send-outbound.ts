@@ -2,6 +2,7 @@ import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runt
 import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createMessageReceiptFromOutboundResults,
+  type MessageReceiptPart,
   type MessageReceiptPartKind,
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { TelegramThreadSpec } from "./bot/helpers.js";
@@ -101,6 +102,7 @@ export function buildTelegramProviderDeliveryResult(params: {
   successfulSendThread?: TelegramThreadSpec;
   acceptedReplyToMessageId?: number | null;
   kind?: MessageReceiptPartKind;
+  media?: MessageReceiptPart["media"];
   meta?: TelegramSendResult["meta"];
 }): TelegramSendResult {
   const messageId = String(params.messageId);
@@ -122,6 +124,10 @@ export function buildTelegramProviderDeliveryResult(params: {
     for (const part of receipt.parts) {
       part.nativeReplyAbsent = true;
     }
+  }
+  const firstPart = receipt?.parts[0];
+  if (firstPart && params.media) {
+    firstPart.media = params.media;
   }
   const meta =
     params.requestedTo !== undefined

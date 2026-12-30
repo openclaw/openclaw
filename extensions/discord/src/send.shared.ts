@@ -1,6 +1,7 @@
 import { PollLayoutType } from "discord-api-types/payloads/v10";
 import type { RESTAPIPoll } from "discord-api-types/rest/v10";
 import type { APIChannel } from "discord-api-types/v10";
+import type { MessageReceiptPart } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   extensionForMime,
@@ -243,6 +244,7 @@ export type DiscordSendProgress = (
   result: { id: string; channel_id: string },
   kind: "text" | "media" | "card",
   replyToId?: string,
+  media?: MessageReceiptPart["media"],
 ) => Promise<void> | void;
 
 type DiscordTextSendParams = {
@@ -259,6 +261,7 @@ type DiscordTextSendParams = {
   silent?: boolean;
   suppressEmbeds?: boolean;
   maxChars?: number;
+  media?: MessageReceiptPart["media"];
   onResult?: DiscordSendProgress;
   onPlatformSendDispatch?: () => Promise<void>;
   assertPlatformSendAuthorized?: () => void;
@@ -328,7 +331,7 @@ async function sendDiscordChunks(
       }
       throw error;
     }
-    await params.onResult?.(result, kind, replyToId);
+    await params.onResult?.(result, kind, replyToId, isFirst ? params.media : undefined);
     if (result.id) {
       platformMessageIds.push(result.id);
     }
@@ -343,6 +346,7 @@ async function sendDiscordChunks(
 type DiscordMediaSendParams = DiscordTextSendParams &
   DiscordOutboundMediaOpts & {
     mediaUrl: string;
+    mediaIndex?: number;
     filename?: string;
     maxBytes?: number;
     onMissingFile: (error: MediaFetchError) => Promise<never>;
@@ -365,20 +369,25 @@ async function sendDiscordMedia(params: DiscordMediaSendParams) {
     media.fileName ||
     (media.contentType ? `upload${extensionForMime(media.contentType) ?? ""}` : "") ||
     "upload";
-  return sendDiscordChunks(params, {
-    files: [{ data: media.buffer, name: resolvedFileName, contentType: media.contentType }],
-    onRejected(error) {
-      if (!isDiscordUploadTooLargeError(error)) {
-        throw error;
-      }
-      return sendDiscordChunks({
-        ...params,
-        text: buildDiscordUploadTooLargeFallbackText(params.text),
-        components: undefined,
-        embeds: undefined,
-      });
+  const index = params.mediaIndex ?? 0;
+  return sendDiscordChunks(
+    { ...params, media: [{ index, outcome: "sent" }] },
+    {
+      files: [{ data: media.buffer, name: resolvedFileName, contentType: media.contentType }],
+      onRejected(error) {
+        if (!isDiscordUploadTooLargeError(error)) {
+          throw error;
+        }
+        return sendDiscordChunks({
+          ...params,
+          text: buildDiscordUploadTooLargeFallbackText(params.text),
+          components: undefined,
+          embeds: undefined,
+          media: [{ index, outcome: "not_sent", code: "file-too-large" }],
+        });
+      },
     },
-  });
+  );
 }
 
 function buildReactionIdentifier(emoji: { id?: string | null; name?: string | null }) {

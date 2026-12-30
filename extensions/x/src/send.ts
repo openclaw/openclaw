@@ -157,14 +157,19 @@ function rethrowReplyAuthorizationError(cause: unknown): never {
   throw cause;
 }
 
-function xReceipt(postIds: string[], replyToId: string, hasMedia = false) {
+function xReceipt(postIds: string[], replyToId: string, mediaCount = 0) {
   const receipt = createMessageReceiptFromOutboundResults({
     results: postIds.map((messageId) => ({ channel: "x", messageId, conversationId: replyToId })),
     kind: "text",
     replyToId,
   });
-  if (hasMedia && receipt.parts[0]) {
-    receipt.parts[0].kind = "media";
+  const [firstPost] = receipt.parts;
+  if (firstPost && mediaCount > 0) {
+    firstPost.kind = "media";
+    firstPost.media = Array.from({ length: mediaCount }, (_, index) => ({
+      index,
+      outcome: "sent",
+    }));
   }
   return receipt;
 }
@@ -455,7 +460,7 @@ export async function sendXDelivery(
   } catch (cause) {
     if (postIds.length) {
       logger.warn(`partial reply posts=${postIds.join(",")}`);
-      const receipt = xReceipt(postIds, replyToId, media.length > 0);
+      const receipt = xReceipt(postIds, replyToId, media.length);
       await params.onDeliveryResult?.({ channel: "x", messageId: postIds.at(-1) ?? "", receipt });
       throw createChannelPartialDeliveryError(
         new Error("X reply chain failed after one or more posts were sent", { cause }),
@@ -472,7 +477,7 @@ export async function sendXDelivery(
   return {
     channel: "x" as const,
     messageId: postIds.at(-1) ?? "",
-    receipt: xReceipt(postIds, replyToId, media.length > 0),
+    receipt: xReceipt(postIds, replyToId, media.length),
     content: chunks.join("\n"),
   };
 }

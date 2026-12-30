@@ -53,6 +53,10 @@ export function shouldSuppressReasoningPayload(payload: ReplyPayload): boolean {
   return payload.isReasoning === true;
 }
 
+export type ReplyMediaDeliveryOutcome =
+  | { outcome: "sent" }
+  | { outcome: "not_sent"; code?: ReplyMediaFailureCode };
+
 export type ReplyMediaFailure = {
   code: ReplyMediaFailureCode;
   kind: "image" | "audio" | "video" | "document";
@@ -140,6 +144,10 @@ export function stripReplyMediaFailureFallback(
   }
   const suffix = `\n${receipt}`;
   return text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
+}
+
+export function isReplyMediaFailureCode(value: unknown): value is ReplyMediaFailureCode {
+  return typeof value === "string" && Object.hasOwn(REPLY_MEDIA_FAILURE_MESSAGES, value);
 }
 
 function hasReplyPayloadMedia(payload: Pick<ReplyPayload, "mediaUrl" | "mediaUrls">): boolean {
@@ -283,6 +291,7 @@ export type ReplyPayloadMetadata = {
   replyMediaSelectionChanged?: true;
   assistantMediaFailures?: ReplyMediaFailure[];
   assistantMediaFailureSources?: ReadonlyMap<ReplyMediaFailure, string>;
+  mediaDeliveryOutcomes?: ReadonlyMap<string, ReplyMediaDeliveryOutcome>;
   assistantTranscriptOwned?: boolean;
   localTranscriptDeliveryConfirmed?: true;
   responsePrefix?: string;
@@ -365,6 +374,13 @@ export function setReplyPayloadMetadata<T extends object>(
 
 export function getReplyPayloadMetadata(payload: object): ReplyPayloadMetadata | undefined {
   return replyPayloadMetadata.get(payload);
+}
+
+export function getReplyMediaDeliveryOutcome(
+  payload: object,
+  source: string,
+): ReplyMediaDeliveryOutcome | undefined {
+  return getReplyPayloadMetadata(payload)?.mediaDeliveryOutcomes?.get(source.trim());
 }
 
 export function stripImplicitReplyToId(payload: ReplyPayload): ReplyPayload {

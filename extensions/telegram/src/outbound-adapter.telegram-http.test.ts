@@ -275,6 +275,29 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     },
   );
 
+  it.each(["media", "payload"] as const)(
+    "reports one plain file as accepted when sent as %s",
+    async (route) => {
+      const { receipt } =
+        route === "media"
+          ? await telegramPlugin.message!.send!.media!({
+              cfg,
+              to: "123",
+              text: "Caption",
+              mediaUrl: photoPath,
+              mediaLocalRoots: [mediaDir],
+            })
+          : await sendPayload(
+              { text: "Caption", mediaUrls: [photoPath] },
+              { mediaAccess: { localRoots: [mediaDir] } },
+            );
+      expectMethods("sendPhoto");
+      expect(receipt.parts.map(({ kind, media }) => ({ kind, media }))).toEqual([
+        { kind: "media", media: undefined },
+      ]);
+    },
+  );
+
   it.each(["host", "legacy", "album"])("keeps %s media under host custody", async (mode) => {
     await withOpenClawTestState({ prefix: "telegram-registered-media-" }, async () => {
       setActivePluginRegistry(telegramRegistry());

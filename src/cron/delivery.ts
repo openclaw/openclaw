@@ -262,8 +262,12 @@ export async function sendCronAnnouncePayloadStrict(params: {
               reachRecipient();
             }
           },
-          onDeliveredPayload: ({ hookContent, ...payload }) =>
-            deliveredPayloads.push({ ...payload, spokenText: hookContent }),
+          onDeliveredPayload: (delivered) => {
+            const { hookContent, ...payload } = delivered;
+            deliveredPayloads.push(
+              copyReplyPayloadMetadata(delivered, { ...payload, spokenText: hookContent }),
+            );
+          },
           onDeliveryResult: (deliveryResult) => {
             if (params.onDeliveryReceipt) {
               const receipt = createMessageReceiptFromOutboundResults({

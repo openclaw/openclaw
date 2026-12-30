@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { jsonResult } from "../../agents/tools/tool-results.js";
+import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
@@ -113,6 +114,12 @@ function plugin(
       : {}),
   };
 }
+let partCount = 0;
+const part = (fields: { kind: string; media?: Record<string, unknown>[] }) => ({
+  platformMessageId: `part-${partCount++}`,
+  index: 0,
+  ...fields,
+});
 function expectCall(mock: { mock: { calls: unknown[][] } }, expected: Record<string, unknown>) {
   expect(mock).toHaveBeenCalledWith(expect.objectContaining(expected));
 }
@@ -355,6 +362,91 @@ it("records plain plugin sends with fallback media under their delivery identity
     deliveryId: "idem-plugin-send-1",
     payloadIndex: 0,
   });
+});
+
+it.each([
+  {
+    name: "lists every file",
+    receipt: {
+      parts: [
+        part({ kind: "card", media: [{ index: 1, outcome: "not_sent", code: "file-too-large" }] }),
+        part({ kind: "media", media: [{ index: 0, outcome: "sent" }] }),
+      ],
+    },
+    outcomes: [
+      ["/b.gif", { outcome: "not_sent", code: "file-too-large" }],
+      ["/a.gif", { outcome: "sent" }],
+    ],
+  },
+  {
+    name: "tells two spellings of one file apart",
+    mediaUrls: ["/a.gif", "file:///a.gif"],
+    receipt: {
+      parts: [
+        part({ kind: "media", media: [{ index: 0, outcome: "sent" }] }),
+        part({ kind: "text", media: [{ index: 1, outcome: "not_sent" }] }),
+      ],
+    },
+    outcomes: [
+      ["/a.gif", { outcome: "sent" }],
+      ["file:///a.gif", { outcome: "not_sent" }],
+    ],
+  },
+  {
+    name: "refuses the second copy of a file that arrived",
+    mediaUrls: ["/a.gif", " /a.gif"],
+    receipt: {
+      parts: [
+        part({ kind: "media", media: [{ index: 0, outcome: "sent" }] }),
+        part({ kind: "text", media: [{ index: 1, outcome: "not_sent" }] }),
+      ],
+    },
+    outcomes: [["/a.gif", { outcome: "sent" }]],
+  },
+  {
+    name: "refuses the first copy and leaves out the one that arrived",
+    mediaUrls: ["/a.gif", "/a.gif"],
+    receipt: {
+      parts: [
+        part({ kind: "text", media: [{ index: 0, outcome: "not_sent" }] }),
+        part({ kind: "media" }),
+      ],
+    },
+    outcomes: [["/a.gif", { outcome: "sent" }]],
+  },
+  {
+    name: "does not say which file arrived",
+    receipt: { parts: [part({ kind: "media" }), part({ kind: "media" })] },
+  },
+  {
+    name: "leaves out the place of one file",
+    receipt: {
+      parts: [
+        part({ kind: "media", media: [{ index: 0, outcome: "sent" }] }),
+        part({ kind: "media", media: [{ outcome: "sent" }] }),
+      ],
+    },
+  },
+  {
+    name: "has an unknown outcome",
+    receipt: { parts: [part({ kind: "media", media: [{ index: 0, outcome: "lost" }] })] },
+  },
+  {
+    name: "has an unknown reason",
+    receipt: {
+      parts: [part({ kind: "text", media: [{ index: 0, outcome: "not_sent", code: "lost" }] })],
+    },
+  },
+  { name: "has no parts", receipt: { threadId: "7" } },
+])("reads the files in a plugin's receipt when it $name", async (testCase) => {
+  const { receipt, outcomes = [], mediaUrls = ["/a.gif", "/b.gif"] } = testCase;
+  mocks.dispatch.mockResolvedValue(jsonResult({ ok: true, result: { messageId: "p", receipt } }));
+  const result = await send({}, { mediaUrls });
+  const [recorded] = mocks.commit.mock.calls.map(([{ payload }]) => payload);
+  expect(result.deliveredPayloads).toEqual([recorded]);
+  for (const payload of [recorded!, ...result.deliveredPayloads!]) {
+    expect([...getReplyPayloadMetadata(payload)!.mediaDeliveryOutcomes!]).toEqual(outcomes);
+  }
 });
 
 it("keeps a confirmed plugin send when its history write fails", async () => {
