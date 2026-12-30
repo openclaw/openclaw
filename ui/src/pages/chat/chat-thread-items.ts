@@ -296,7 +296,6 @@ export function readPendingSendStatus(
   message: unknown,
   presentation?: "footer",
 ): {
-  awaitingInjection?: true;
   reconciling?: true;
   error?: string;
   id: string;
@@ -328,7 +327,6 @@ export function readPendingSendStatus(
   return {
     id,
     state,
-    ...(metadata.awaitingInjection === true ? { awaitingInjection: true } : {}),
     ...(presentation === "footer" && metadata.reconciling === true ? { reconciling: true } : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
   };
@@ -367,7 +365,6 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
     attachments: item.attachments,
     createdAt: item.createdAt,
     runId: item.sendRunId ?? item.pendingRunId,
-    displayTargetRunId: item.displayTargetRunId,
     waitingForInjection: item.waitingForInjection,
     replyToId: item.replyToId,
     sender: item.sender,

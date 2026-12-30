@@ -145,7 +145,6 @@
 }
 
 .channels-detail__footer .channels-detail__status {
-  flex: 1 1 0;
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
 }

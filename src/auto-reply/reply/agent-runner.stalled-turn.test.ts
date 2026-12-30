@@ -12,7 +12,10 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import {
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../../config/sessions/session-accessor.js";
 import { createChatSendLateFollowupDisposition } from "../../gateway/server-methods/chat-send-late-followup.js";
 import { createChatSendLateReplyFinalizer } from "../../gateway/server-methods/chat-send-source-finalization.js";
 import { createGatewayRequestContext } from "../../gateway/server-request-context.js";
@@ -110,6 +113,10 @@ type StalledRun = {
 };
 
 const queueKey = "agent:main:telegram:direct:stalled";
+const STALLED_NOTICE =
+  "⚠️ This turn was interrupted because it stopped making progress. Please try again.";
+const TIMED_OUT_NOTICE =
+  "⚠️ The request took too long. Check the conversation for any completed work before trying again.";
 const settings: QueueSettings = { mode: "followup", debounceMs: 0 };
 
 async function createStalledRun(
@@ -518,8 +525,22 @@ describe("runReplyAgent stalled turn continuation", () => {
     {
       name: "stalls",
       stop: (operation: ReplyOperation) => operation.abortForStall(),
-      errorMessage:
-        "⚠️ This turn was interrupted because it stopped making progress. Please try again.",
+      saved: ["Half an answer", STALLED_NOTICE],
+      errorMessage: STALLED_NOTICE,
+    },
+    {
+      name: "stalls with rejected CLI output",
+      stop: (operation: ReplyOperation) => operation.abortForStall(),
+      partialRejected: true,
+      saved: [STALLED_NOTICE],
+      errorMessage: STALLED_NOTICE,
+    },
+    {
+      name: "stalls after the session store changes",
+      stop: (operation: ReplyOperation) => operation.abortForStall(),
+      switchStore: true,
+      saved: [],
+      errorMessage: `${STALLED_NOTICE} Stopped, but a reply could not be saved to history. Copy any visible text before leaving this chat.`,
     },
     {
       name: "runs out of time",
@@ -528,11 +549,11 @@ describe("runReplyAgent stalled turn continuation", () => {
         await operation.watchdog.tick();
         expect(operation.recoveryClassification).toBe("execution_deadline");
       },
-      errorMessage:
-        "⚠️ The request took too long. Check the conversation for any completed work before trying again.",
+      saved: ["Half an answer", TIMED_OUT_NOTICE],
+      errorMessage: TIMED_OUT_NOTICE,
     },
   ])(
-    "sends one Web UI notice, not a second recovery, when the recovery $name",
+    "sends one Web UI notice and keeps only what belongs in history when the recovery $name",
     async (testCase) => {
       mocks.executeFollowups = true;
       const settled = createDeferred();
@@ -561,9 +582,28 @@ describe("runReplyAgent stalled turn continuation", () => {
         queuedFollowupReplyDisposition: { kind: "deliver", deliver: chatSendOwner.deliver },
       });
       await stallBeforeOutput(stalled);
-      executeAgentTurnMock.mockImplementationOnce(async ({ replyOperation }) => {
+      const replacement = {
+        ...stalled.transcriptTarget,
+        storePath: `${stalled.transcriptTarget.cwd}/replacement/sessions.json`,
+      };
+      await replaceSessionEntry(replacement, {
+        sessionId: replacement.sessionId,
+        updatedAt: 1,
+      });
+      executeAgentTurnMock.mockImplementationOnce(async ({ replyOperation, opts }) => {
+        context.chatRunState.updateBuffer(opts.runId, { itemId: "live", text: "Half an answer" });
         await testCase.stop(replyOperation);
-        return { runId: "recovery-run", outcome: { kind: "aborted", reason: "user" } };
+        if (testCase.switchStore) {
+          setRuntimeConfigSnapshot({ session: { store: replacement.storePath } });
+        }
+        return {
+          runId: opts.runId,
+          outcome: {
+            kind: "aborted",
+            reason: "user",
+            ...(testCase.partialRejected ? { partialRejected: true } : {}),
+          },
+        };
       });
 
       expect(stalled.runState.continueStalledTurn?.()).toBe(true);
@@ -583,6 +623,22 @@ describe("runReplyAgent stalled turn continuation", () => {
           errorMessage: testCase.errorMessage,
         }),
       ]);
+      const readSaved = async (target: typeof replacement) =>
+        (await loadTranscriptEvents(target)).flatMap((event) => {
+          const row = event as {
+            customType?: string;
+            content?: unknown;
+            message?: { openclawAbort?: unknown; openclawDisplayContent?: { text: string }[] };
+          };
+          if (row.customType === "run-failed-before-reply") {
+            return [row.content];
+          }
+          return row.message?.openclawAbort
+            ? (row.message.openclawDisplayContent ?? []).map(({ text }) => text)
+            : [];
+        });
+      expect(await readSaved(stalled.transcriptTarget)).toEqual(testCase.saved);
+      expect(await readSaved(replacement)).toEqual([]);
     },
   );
 

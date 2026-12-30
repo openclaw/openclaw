@@ -38,7 +38,9 @@ These flags work with both `openclaw automations add` and `openclaw automations 
 
 **Control UI hours:** **Hourly → Between hours** includes the last hour: 08:00–22:00 runs at 22:00. **Run now** works outside that range unless you enable **Only run during set hours**, which can use its own time zone.
 
-**Missed runs:** After a restart, sleep, or delayed wake, up to five overdue jobs run immediately. The rest wait for that batch, then start 5 seconds apart, so a long run can push them past their shown next-run times. Pacing happens before condition checks. At startup, missed agent turns and main-session events wait about two minutes. `openclaw automations run <job-id> --due` runs only if the job is due; both `--due` and forced runs check the condition first.
+**Missed runs:** After a restart, sleep, or delayed wake, up to five overdue jobs can run immediately. The rest wait for any commands and scripts in that batch to finish, then become eligible 5 seconds apart. They do not wait for agent turns or main-session events to finish, but they still need an available run slot. Pacing happens before condition checks.
+
+Agent turns and main-session events missed while the Gateway was offline wait about two minutes after startup. Those due during startup can run immediately. `openclaw automations run <job-id> --due` runs only if the job is due; both `--due` and forced runs check the condition first.
 
 ### Heartbeat task migration
 
