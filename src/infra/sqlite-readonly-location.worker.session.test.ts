@@ -231,6 +231,7 @@ it.each(["close", "busy", "disconnect", "replacement", "rejection"] as const)(
           id: 1,
           result: {
             ok: false,
+            diagnostic: true,
             message:
               boundary === "replacement"
                 ? "source replaced during operation"
@@ -334,7 +335,7 @@ it.each([
     const session = await openSession();
     session.events.emit("message", { id: 1, args: ["sync", "/source.sqlite"] });
     const [reply] = await session.sent;
-    expect(reply.result).toEqual({ ok: false, message });
+    expect(reply.result).toEqual({ ok: false, message, diagnostic: true });
     await session.disconnected;
   },
 );

@@ -119,6 +119,9 @@ async function expectWorkerFailure(
     ok: false,
     message,
     ...(cleanupMessages ? { cleanup: { messages: cleanupMessages } } : {}),
+    ...(typed && !cleanupMessages && !capacity && !contention && !allocationRefused
+      ? { diagnostic: true }
+      : {}),
     ...(typed && capacity ? { capacity: true } : {}),
     ...(typed && contention ? { contention: true } : {}),
     ...(typed && allocationRefused ? { allocationRefused: true } : {}),
@@ -401,3 +404,25 @@ it("preserves released allocation refusal and contention together", async () => 
     { mode: "staging-create", typed: false, refused: true },
   );
 });
+
+it.each([
+  ["SQLite snapshot capacity unavailable: ", true, false, false],
+  ["Retryable SQLite inspection contention: ", false, true, false],
+  [
+    "Retryable SQLite inspection contention: SQLite snapshot directory creation refused: ",
+    false,
+    true,
+    true,
+  ],
+] as const)(
+  "decodes an older worker's %s receipt",
+  async (prefix, capacity, contention, refused) => {
+    const stdout = JSON.stringify({ ok: false, message: prefix + "failure" });
+    expect(await readFailure(stdout, "staging-create")).toEqual({
+      capacity,
+      contention,
+      refused,
+      message: "SQLite read-only worker failure",
+    });
+  },
+);

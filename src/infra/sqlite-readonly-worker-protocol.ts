@@ -70,24 +70,32 @@ export type SqliteReadOnlyWorkerResult =
       message: string;
       errcode?: number;
       cleanup?: { messages: string[] };
+      diagnostic?: true;
       capacity?: true;
       contention?: true;
       allocationRefused?: true;
     };
 
+const capacityPrefix = "SQLite snapshot capacity unavailable: ";
+const contentionPrefix = "Retryable SQLite inspection contention: ";
+const refusalPrefix = "SQLite snapshot directory creation refused: ";
+
 export function projectSqliteReadOnlyWorkerResult(
   result: SqliteReadOnlyWorkerResult,
   typedFailures: boolean,
 ): SqliteReadOnlyWorkerResult {
-  if (result.ok || typedFailures) {
+  if (result.ok || result.cleanup) {
     return result;
   }
   const { capacity, contention, allocationRefused, ...failure } = result;
+  if (typedFailures) {
+    return capacity || contention || allocationRefused ? result : { ...failure, diagnostic: true };
+  }
   const prefix =
-    (capacity ? "SQLite snapshot capacity unavailable: " : "") +
-    (contention ? "Retryable SQLite inspection contention: " : "") +
-    (allocationRefused ? "SQLite snapshot directory creation refused: " : "");
-  return failure.cleanup ? failure : { ...failure, message: prefix + failure.message };
+    (capacity ? capacityPrefix : "") +
+    (contention ? contentionPrefix : "") +
+    (allocationRefused ? refusalPrefix : "");
+  return { ...failure, message: prefix + failure.message };
 }
 
 export class SqliteReadOnlyInspectionContentionError extends Error {}
@@ -260,6 +268,7 @@ export function isSqliteReadOnlyWorkerResult(value: unknown): value is SqliteRea
           "message",
           "errcode",
           "cleanup",
+          "diagnostic",
           "capacity",
           "contention",
           "allocationRefused",
@@ -271,6 +280,7 @@ export function isSqliteReadOnlyWorkerResult(value: unknown): value is SqliteRea
           value.errcode >= 0 &&
           value.errcode <= 0x7fff_ffff)) &&
       (!("cleanup" in value) || isCleanupFailure(value.cleanup)) &&
+      (!("diagnostic" in value) || value.diagnostic === true) &&
       (!("capacity" in value) || value.capacity === true) &&
       (!("contention" in value) || value.contention === true) &&
       (!("allocationRefused" in value) || value.allocationRefused === true)
@@ -341,6 +351,26 @@ function parseSqliteReadOnlyWorkerResult(
   }
   if (!isSqliteReadOnlyWorkerResult(message)) {
     throw createSqliteReadOnlyWorkerError("returned an invalid result", stderr);
+  }
+  // Released workers without structured failure fields used ordered prefixes.
+  if (
+    !message.ok &&
+    !message.diagnostic &&
+    !message.cleanup &&
+    !message.capacity &&
+    !message.contention &&
+    !message.allocationRefused
+  ) {
+    for (const [field, prefix] of [
+      ["capacity", capacityPrefix],
+      ["contention", contentionPrefix],
+      ["allocationRefused", refusalPrefix],
+    ] as const) {
+      if (message.message.startsWith(prefix)) {
+        message[field] = true;
+        message.message = message.message.slice(prefix.length);
+      }
+    }
   }
   return message;
 }
