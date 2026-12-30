@@ -9,10 +9,16 @@ export async function probePortalReachable(url: string): Promise<PortalReachabil
   if (!target) {
     return "unreachable";
   }
-  let blocked = false;
-  const onViolation = (event: Event) => {
-    if (URL.parse((event as SecurityPolicyViolationEvent).blockedURI)?.origin === target.origin) {
-      blocked = true;
+  const failure = Promise.withResolvers<PortalReachability>();
+  const signal = AbortSignal.timeout(PORTAL_REACHABILITY_TIMEOUT_MS);
+  const stopTimeout = listen(signal, "abort", () => failure.resolve("unreachable"));
+  const onViolation = (event: SecurityPolicyViolationEvent) => {
+    if (
+      event.disposition === "enforce" &&
+      event.effectiveDirective === "connect-src" &&
+      URL.parse(event.blockedURI)?.origin === target.origin
+    ) {
+      failure.resolve("blocked");
     }
   };
   const stopViolation =
@@ -22,15 +28,13 @@ export async function probePortalReachable(url: string): Promise<PortalReachabil
   try {
     await fetch(url, {
       mode: "no-cors",
-      signal: AbortSignal.timeout(PORTAL_REACHABILITY_TIMEOUT_MS),
+      signal,
     });
     return "reachable";
   } catch {
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
-    return blocked ? "blocked" : "unreachable";
+    return stopViolation ? await failure.promise : "unreachable";
   } finally {
     stopViolation?.();
+    stopTimeout();
   }
 }

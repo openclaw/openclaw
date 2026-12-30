@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { probePortalReachable } from "./portal-reachability.ts";
-useMockCleanup({ unstubGlobals: true });
+useMockCleanup({ unstubGlobals: true, realTimers: true });
 describe("probePortalReachable", () => {
   it("accepts any settled no-cors response", async () => {
     const fetchMock = vi.fn().mockResolvedValue({ type: "opaque" });
@@ -32,18 +32,28 @@ describe("probePortalReachable", () => {
     expect(timeoutMock).toHaveBeenCalledWith(4_000);
   });
   it.each([
-    ["http://127.0.0.1:42065", "blocked"],
-    ["inline", "unreachable"],
-  ] as const)("classifies a policy violation for %s as %s", async (blockedURI, expected) => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => {
-        document.dispatchEvent(Object.assign(new Event("securitypolicyviolation"), { blockedURI }));
-        return Promise.reject(new TypeError("Failed to fetch"));
-      }),
-    );
-    await expect(probePortalReachable("http://127.0.0.1:42065/?openclaw_portal=abc")).resolves.toBe(
-      expected,
-    );
-  });
+    ["http://127.0.0.1:42065", "connect-src", "enforce", "blocked"],
+    ["https://unrelated.example.test", "connect-src", "enforce", "unreachable"],
+    ["http://127.0.0.1:42065", "img-src", "enforce", "unreachable"],
+    ["http://127.0.0.1:42065", "connect-src", "report", "unreachable"],
+  ] as const)(
+    "classifies a delayed %s %s %s violation as %s",
+    async (blockedURI, effectiveDirective, disposition, expected) => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+      const result = probePortalReachable("http://127.0.0.1:42065/?openclaw_portal=abc");
+      await vi.runAllTimersAsync();
+      document.dispatchEvent(
+        Object.assign(new Event("securitypolicyviolation"), {
+          blockedURI,
+          effectiveDirective,
+          disposition,
+        }),
+      );
+      controller.abort(new DOMException("Timed out", "TimeoutError"));
+      await expect(result).resolves.toBe(expected);
+    },
+  );
 });
