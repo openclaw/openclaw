@@ -4,10 +4,12 @@ import { GatewayRestartPreparationError } from "../../infra/restart-intent-error
 
 const write = vi.hoisted(() => vi.fn());
 vi.mock("node:timers/promises", () => ({ setTimeout: async () => undefined }));
-vi.mock("../../commands/gateway-startup-timing.js", () => ({
+vi.mock("../../commands/gateway-startup-timing.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../commands/gateway-startup-timing.js")>()),
   resolveGatewayStartupTiming: () => ({ deadlineMs: 45_000 }),
 }));
-vi.mock("../../infra/restart-intent.js", () => ({
+vi.mock("../../infra/restart-intent.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/restart-intent.js")>()),
   clearGatewayRestartIntentSync: vi.fn(),
   prepareGatewayRestartIntentLegacyProcess: async () => undefined,
   writeGatewayRestartIntentSync: write,
