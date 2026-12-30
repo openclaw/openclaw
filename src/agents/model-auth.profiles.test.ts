@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -446,7 +447,7 @@ it.each([
   );
 });
 
-it.each<[string, OpenClawConfig]>([
+it.each<[string, OpenClawConfigWithLegacyRoster]>([
   ["an only agent with another name", { agents: { entries: { analyst: {} } } }],
   [
     "an agent next to another default agent",
