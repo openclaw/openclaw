@@ -6,6 +6,7 @@ import {
   createStreamedSteeringConfig,
   getSteeringAtCheckpoint,
   getSteeringBetweenTools,
+  isUserInput,
 } from "./agent-loop-steering.js";
 import {
   prepareToolCallExecution,
@@ -100,8 +101,6 @@ export async function runAgentLoop(
   const state = { context: { ...context, messages: [...context.messages] } };
   const promptContext = prompts.filter(isOpenClawSystemUpdateMessage);
   const inputPrompts = prompts.filter((message) => !isOpenClawSystemUpdateMessage(message));
-  const isUserInput = (message: AgentMessage) =>
-    message.role === "user" && !message.operatorMessage;
   const missingRecovery =
     !repeatState.recovery &&
     context.messages.findLast(
@@ -458,14 +457,14 @@ async function runLoop(
             const steering = getSteeringAtCheckpoint(config);
             pendingMessages = Array.isArray(steering) ? steering : await steering;
           }
-          if (!pendingMessages.some((input) => input.role === "user")) {
+          if (!pendingMessages.some(isUserInput)) {
             const followUps = await config.getFollowUpMessages?.();
             if (followUps?.length) {
               pendingMessages = [...pendingMessages, ...followUps];
             }
           }
         }
-        if (!pendingMessages.some((input) => input.role === "user")) {
+        if (!pendingMessages.some(isUserInput)) {
           hasMoreToolCalls = true;
           continue;
         }

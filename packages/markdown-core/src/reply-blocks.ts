@@ -86,11 +86,19 @@ export function replyBlockSeparator(
     return "";
   }
   const line = next.split("\n", 1)[0] ?? "";
-  const extended =
-    next.startsWith(open.markerChar) &&
-    !isMarkdownFenceOpener(line) &&
-    !scanFenceSpans(state.pendingFenceFragment + line, state.fence).state.open;
-  return extended ? "" : "\n";
+  if (
+    !line.startsWith(open.markerChar) ||
+    scanFenceSpans(state.pendingFenceFragment + line, state.fence).state.open
+  ) {
+    return "\n";
+  }
+  if (isMarkdownFenceOpener(line)) {
+    const following = scanFenceSpans(next);
+    if (following.spans.length > 1 || !following.state.open) {
+      return "\n";
+    }
+  }
+  return "";
 }
 
 export function assembleReplyBlocks(blocks: readonly string[]): readonly string[] {

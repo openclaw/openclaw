@@ -1,4 +1,5 @@
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
+import type { Message } from "@openclaw/llm-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   captureAgent,
@@ -949,27 +950,45 @@ describe("agent loop repeat guard", () => {
     },
   );
 
-  it.each([true, false])(
-    "preserves drained context when recovery runs out (follow-up=%s)",
-    async (follow) => {
+  it.each([
+    { kind: "custom", boundary: "exhausted", follow: false },
+    { kind: "custom", boundary: "exhausted", follow: true },
+    { kind: "operator", boundary: "denied", follow: false },
+    { kind: "operator", boundary: "exhausted", follow: false },
+    { kind: "operator", boundary: "exhausted", follow: true },
+  ])(
+    "preserves $kind context at $boundary without resetting recovery (follow-up=$follow)",
+    async ({ kind, boundary, follow }) => {
       const steering: AgentMessage[] = [];
       const followups: AgentMessage[] = [];
-      const context = {
-        role: "custom" as const,
-        customType: "fixture-context",
-        content: "Context",
-        display: false,
-        timestamp: 5,
-      };
+      const context: AgentMessage =
+        kind === "operator"
+          ? {
+              role: "user",
+              operatorMessage: { turnScoped: true },
+              timestamp: 5,
+              content: "Context",
+            }
+          : {
+              role: "custom" as const,
+              customType: "fixture-context",
+              content: "Context",
+              display: false,
+              timestamp: 5,
+            };
       const next = { role: "user" as const, content: "Next", timestamp: 6 };
       const executed: string[] = [];
+      const requests: Message[][] = [];
       const streamFn = vi.fn(
-        createTurnSequenceStream([
-          Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
-          [makeCall("read", "denied")],
-          [makeCall("read", "exhausted")],
-          answer,
-        ]),
+        createTurnSequenceStream(
+          [
+            Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+            [makeCall("read", "denied")],
+            [makeCall("read", "exhausted")],
+            answer,
+          ],
+          requests,
+        ),
       );
       const { run } = captureToolLoop({
         tools: [makeTool("read", executed)],
@@ -982,7 +1001,7 @@ describe("agent loop repeat guard", () => {
         onEvent: (event) => {
           if (
             event.type === "turn_end" &&
-            event.toolResults.some((row) => row.toolCallId === "exhausted")
+            event.toolResults.some((row) => row.toolCallId === boundary)
           ) {
             steering.push(context);
             if (follow) {
@@ -1000,6 +1019,7 @@ describe("agent loop repeat guard", () => {
       );
       expect(streamFn).toHaveBeenCalledTimes(follow ? 4 : 3);
       expect(executed).toHaveLength(19);
+      expect(requests[2]?.at(-1)).toMatchObject(guidance("different approach"));
     },
   );
 

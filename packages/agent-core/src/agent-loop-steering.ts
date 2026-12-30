@@ -10,6 +10,10 @@ import {
 import { isOpenClawSystemUpdateMessage, orderSystemUpdateMessages } from "./operator-messages.js";
 import type { AgentContext, AgentLoopConfig, AgentMessage } from "./types.js";
 
+export function isUserInput(message: AgentMessage): boolean {
+  return message.role === "user" && !message.operatorMessage;
+}
+
 export async function commitInputMessages(
   messages: AgentMessage[],
   context: AgentContext,
@@ -41,7 +45,7 @@ export async function commitInputMessages(
     if (config.consumeQueuedMessageCancellation?.(message)) {
       continue;
     }
-    if (message.role === "user") {
+    if (isUserInput(message)) {
       onUserMessage();
     }
     context.messages.push(message);

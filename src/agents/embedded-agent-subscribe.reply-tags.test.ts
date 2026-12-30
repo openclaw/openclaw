@@ -69,17 +69,21 @@ describe("fenced block streaming", () => {
     },
   );
 
-  it.each(["```", "~~~"])(
-    "keeps a split closing %s marker on one line with recovery off",
-    async (marker) => {
+  it.each(
+    ["```", "~~~"].flatMap((marker) =>
+      [marker.charAt(0), marker].map((extension) => ({ marker, extension })),
+    ),
+  )(
+    "keeps a split closing $marker plus $extension on one line with recovery off",
+    async ({ marker, extension }) => {
       const { emit, subscription, chunks } = fenceHarness(true);
       const code = marker + "ts\nconst n = 1;\n" + marker;
       const message = textAssistant("<final>\n" + code);
-      message.content.push({ type: "text", text: marker.charAt(0) + "\nAfter\n</final>" });
+      message.content.push({ type: "text", text: extension + "\nAfter\n</final>" });
       emit({ type: "message_start", message: { role: "assistant" } });
       emit({ type: "message_end", message });
       await subscription.waitForPendingEvents();
-      expect(chunks().join("").trim()).toBe(code + marker.charAt(0) + "\nAfter");
+      expect(chunks().join("").trim()).toBe(code + extension + "\nAfter");
     },
   );
 
