@@ -1402,6 +1402,16 @@ export async function executeUsageCostWorker(
   const lostArchives = new Map<string, string>();
   const remainingFiles: UsageCostPendingFile[] = [];
   if (operation.sessionFiles) {
+    const displaced = new Map<string, string>();
+    const defer = (sessionFile: string, file: (typeof files)[number]) => {
+      remainingFiles.push({
+        sessionFile,
+        rollupId: file.filePath,
+        ...(file.kind === "jsonl" && file.sourcePath !== sessionFile
+          ? { sourcePath: file.sourcePath }
+          : {}),
+      });
+    };
     for (const [index, sessionFile] of operation.sessionFiles.entries()) {
       const file = selectedFiles[index];
       if (!file) {
@@ -1413,28 +1423,35 @@ export async function executeUsageCostWorker(
         continue;
       }
       if (remainingPaths.has(file.filePath)) {
-        remainingFiles.push({
-          sessionFile,
-          rollupId: file.filePath,
-          ...(file.kind === "jsonl" && file.sourcePath !== sessionFile
-            ? { sourcePath: file.sourcePath }
-            : {}),
-        });
+        defer(sessionFile, file);
         continue;
       }
       const winner = filesByPath.get(file.filePath)!;
       if (unreadableRollups.has(file.filePath)) {
         unreadableSelectors.push(sessionFile);
+        if (winner.kind === "jsonl" && winner.sourcePath !== sessionFile) {
+          lostArchives.set(sessionFile, winner.sourcePath);
+        }
       } else if (
         winner.sourcePath !== sessionFile &&
         disappearedDuringScan.has(winner.sourcePath)
       ) {
-        missingTranscripts.push(sessionFile);
-      } else {
-        continue;
+        displaced.set(sessionFile, winner.sourcePath);
       }
-      if (winner.kind === "jsonl" && winner.sourcePath !== sessionFile) {
-        lostArchives.set(sessionFile, winner.sourcePath);
+    }
+    if (displaced.size) {
+      // Retention can remove the selected winner between discovery and open.
+      // Re-select the original paths together, without falling back to that winner.
+      const selectors = [...displaced.keys()];
+      const survivors = await resolveUsageCostTranscriptFiles(selectors, access);
+      for (const [index, sessionFile] of selectors.entries()) {
+        const survivor = survivors[index];
+        if (survivor && !disappearedDuringScan.has(survivor.sourcePath)) {
+          defer(sessionFile, survivor);
+        } else {
+          missingTranscripts.push(sessionFile);
+          lostArchives.set(sessionFile, displaced.get(sessionFile)!);
+        }
       }
     }
   } else {

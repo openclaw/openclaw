@@ -2,6 +2,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveSessionArchiveReadPath } from "../../test/helpers/session-archive.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
@@ -27,6 +28,7 @@ import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sql
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
 import { readSessionColdTranscript as readCold } from "../config/sessions/session-cold-storage-state.js";
 import { runSessionColdStorageMaintenance as maintainCold } from "../config/sessions/session-cold-storage.js";
+import { costRefreshLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { UNKNOWN_USAGE_CREATOR_KEY } from "../shared/usage-aggregates.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
@@ -1352,6 +1354,35 @@ describe("usage archive identity", () => {
       expect(carried[0]!.updatedAt).toBe(rows[0]!.updatedAt);
     },
   );
+
+  it("repairs a cold archive selector when retention removes its winner during refresh", async () => {
+    const { manager, sessionFile, sessionId } = await archiveFixture();
+    manager.appendMessage(assistant(29));
+    const winner = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 });
+    const opened: string[] = [];
+    const run = costRefreshLane.pool.run;
+    using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) =>
+      run(input, {
+        ...options,
+        onRequest: async (value, context) => {
+          if (isRecord(value) && value.kind === "refresh-session" && isRecord(value.input)) {
+            const source = value.input.sourcePath;
+            if (source === winner || source === sessionFile) {
+              opened.push(source);
+              if (source === winner) {
+                await fs.unlink(winner);
+              }
+            }
+          }
+          return options.onRequest!(value, context);
+        },
+      }),
+    );
+    const lookup = { ...usageLookup(sessionFile), sessionId };
+    await expect(sessionSummary(lookup)).resolves.toMatchObject({ sessionFile, totalTokens: 17 });
+    await expect(sessionSummary(lookup)).resolves.toMatchObject({ sessionFile, totalTokens: 17 });
+    expect(opened).toEqual([winner, sessionFile]);
+  });
 
   it("reports a damaged archive to the requested alias without extending backoff on reuse", async () => {
     const { manager, sessionFile: older } = await archiveFixture();
