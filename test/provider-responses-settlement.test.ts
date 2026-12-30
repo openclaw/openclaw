@@ -1875,11 +1875,19 @@ it.each([
       stream = await wrap(outer);
     }
     const seen = [];
-    for await (const event of stream) {
-      if (event.type === "thinking_delta") {
-        const times = getAssistantEventTimes(event);
-        seen.push([event.delta, times?.first, times?.last]);
+    const search = vi.spyOn(String.prototype, "search");
+    try {
+      for await (const event of stream) {
+        if (event.type === "thinking_delta") {
+          if (gap !== undefined) {
+            expect(search.mock.contexts.filter((value) => String(value) === text)).toHaveLength(0);
+          }
+          const times = getAssistantEventTimes(event);
+          seen.push([event.delta, times?.first, times?.last]);
+        }
       }
+    } finally {
+      search.mockRestore();
     }
     expect(seen).toEqual([[text, first, last]]);
     expect((await stream.result()).content).toMatchObject([{ type: "thinking", thinking: text }]);

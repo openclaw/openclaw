@@ -147,7 +147,8 @@ type AssistantEventTiming = TextArrival & {
     | (() => AssistantEventTiming)
     | { left: AssistantEventTiming; join: (left: AssistantEventTiming) => AssistantEventTiming };
 };
-const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
+type StoredTiming = AssistantEventTiming | (() => AssistantEventTiming | undefined);
+const assistantEventTimes = new WeakMap<object, StoredTiming | undefined>();
 let arrivalOrder = 0;
 
 function materializeTiming(input: AssistantEventTiming): AssistantEventTiming {
@@ -167,13 +168,22 @@ function materializeTiming(input: AssistantEventTiming): AssistantEventTiming {
   return resolved;
 }
 
-function resolveAssistantTiming(event: object) {
+function peekAssistantTiming(event: object) {
   const timing = assistantEventTimes.get(event);
-  if (!timing?.deferredText) {
-    return timing;
+  return typeof timing === "function" ? undefined : timing;
+}
+
+function readStoredTiming(timing: StoredTiming | undefined) {
+  return typeof timing === "function" ? timing() : timing;
+}
+
+function resolveAssistantTiming(event: object) {
+  const stored = assistantEventTimes.get(event);
+  const timing = readStoredTiming(stored);
+  const resolved = timing && materializeTiming(timing);
+  if (resolved !== stored) {
+    assistantEventTimes.set(event, resolved);
   }
-  const resolved = materializeTiming(timing);
-  assistantEventTimes.set(event, resolved);
   return resolved;
 }
 
@@ -392,7 +402,7 @@ export function getAssistantEventTimes(
   observeTiming = true,
 ): (AssistantEventTiming & { pendingSnapshotAt?: number }) | undefined {
   if (!observeTiming) {
-    return assistantEventTimes.get(event);
+    return peekAssistantTiming(event);
   }
   const times = resolveAssistantTiming(event);
   if (!times?.replayGroup || !times.textAppends) {
@@ -452,7 +462,7 @@ export function prepareAssistantTextProjection(
   observeTiming = true,
   defer?: (source: object) => () => object,
 ) {
-  const raw = assistantEventTimes.get(event);
+  const raw = peekAssistantTiming(event);
   const times =
     observeTiming || raw?.trackTextAppends === true ? resolveAssistantTiming(event) : raw;
   if (
@@ -479,7 +489,7 @@ export function prepareAssistantTextProjection(
       const project = defer(original);
       let resolved: AssistantEventTiming | undefined;
       deferredText = () =>
-        (resolved ??= assistantEventTimes.get(project()) ?? { ...times, deferredText: undefined });
+        (resolved ??= peekAssistantTiming(project()) ?? { ...times, deferredText: undefined });
     }
     if (mixed) {
       if (deferredText) {
@@ -578,7 +588,7 @@ export function updateAssistantTextPrefix(
     reconstructed?: boolean,
   ) => TextProjection,
 ) {
-  const times = assistantEventTimes.get(event);
+  const times = peekAssistantTiming(event);
   if (!times) {
     return;
   }
@@ -794,50 +804,37 @@ export function updateAssistantTextPrefix(
 
 const passiveArrivals = new WeakMap<
   object,
-  {
-    covered: number;
-    parts: { start: number; end: number; timing: AssistantEventTiming }[];
-  }
+  { start: number; end: number; timing: StoredTiming }[]
 >();
 const passiveQueue = {
   record(group: object, source: object, start: number, end: number) {
+    const timing = assistantEventTimes.get(source);
+    if (!timing) {
+      return;
+    }
     let ranges = passiveArrivals.get(group);
     if (!ranges) {
-      ranges = { covered: 0, parts: [] };
+      ranges = [];
       passiveArrivals.set(group, ranges);
     }
-    const timing = assistantEventTimes.get(source);
-    if (timing) {
-      ranges.covered += end - start;
-      ranges.parts.push({ start, end, timing });
-    }
+    ranges.push({ start, end, timing });
   },
 };
 
 function passiveQueueTiming(
   group: object,
   delta: string,
-  initial: AssistantEventTiming | undefined,
-): AssistantEventTiming | undefined {
+  initial: StoredTiming | undefined,
+): StoredTiming | undefined {
   const ranges = passiveArrivals.get(group);
-  if (!ranges || (!initial && !ranges.covered)) {
+  if (!ranges) {
     return undefined;
   }
-  const resolve = () => {
+  return () => {
     const index = delta.search(/\S/u);
-    return index < 0
-      ? initial
-      : ranges.parts.find((part) => part.start <= index && index < part.end)?.timing;
-  };
-  if (!initial || ranges.covered !== delta.length) {
-    return resolve();
-  }
-  if (ranges.parts.length === 1 && ranges.parts[0]?.timing === initial) {
-    return initial;
-  }
-  return {
-    ...initial,
-    deferredText: () => materializeTiming(resolve() ?? initial),
+    const first =
+      index < 0 ? initial : ranges.find((part) => part.start <= index && index < part.end)?.timing;
+    return readStoredTiming(first);
   };
 }
 
@@ -881,7 +878,9 @@ export function copyAssistantEventTimes(
   projection?: ((tool: ToolCall) => void) | { last: object; observed?: boolean },
 ): void {
   const queued = typeof projection === "object" ? projection : undefined;
-  const initial = assistantEventTimes.get(source);
+  const initial = queued?.observed
+    ? resolveAssistantTiming(source)
+    : assistantEventTimes.get(source);
   const times =
     queued?.observed === false &&
     queued.last !== source &&
@@ -902,43 +901,54 @@ export function copyAssistantEventTimes(
   ) {
     markBuffered(target);
   }
-  if (times) {
+  if (!times) {
+    return;
+  }
+  if (!queued && !buffered && typeof projection !== "function") {
+    assistantEventTimes.set(target, times);
+    return;
+  }
+  const last = queued && assistantEventTimes.get(queued.last);
+  const arrivals = queued && queuedToolArrivals.get(queued);
+  const project = (input: AssistantEventTiming): AssistantEventTiming => {
     if (queued) {
-      const last = assistantEventTimes.get(queued.last);
-      const arrivals = queuedToolArrivals.get(queued);
-      const join = (first: AssistantEventTiming): AssistantEventTiming => ({
-        ...first,
-        toolPreview: arrivals?.[0]?.timing.toolPreview ?? first.toolPreview,
-        last: last?.last ?? first.last,
-        lastOrder: last?.lastOrder ?? last?.order ?? first.lastOrder,
-        toolArrivals: arrivals && arrivals.length > 1 ? arrivals : first.toolArrivals,
-      });
-      const combined = join(times);
-      if (times.deferredText) {
-        combined.deferredText = { left: times, join };
-      }
-      assistantEventTimes.set(target, combined);
-    } else if (
-      typeof projection === "function" &&
-      (times.toolPreview || times.toolArrivals) &&
-      !buffered
-    ) {
-      const toolPreview = times.toolPreview ? { ...times.toolPreview } : times.toolPreview;
-      if (toolPreview) {
-        projection(toolPreview);
-      }
-      const toolArrivals = times.toolArrivals?.map((part) => {
-        if (!part.timing.toolPreview) {
-          return part;
-        }
-        const projected = { ...part.timing.toolPreview };
-        projection(projected);
-        return { ...part, timing: { ...part.timing, toolPreview: projected } };
-      });
-      assistantEventTimes.set(target, { ...times, toolPreview, toolArrivals });
-    } else {
-      assistantEventTimes.set(target, buffered ? replayTiming(times) : times);
+      const end = last === times ? input : readStoredTiming(last);
+      return {
+        ...input,
+        toolPreview: arrivals?.[0]?.timing.toolPreview ?? input.toolPreview,
+        last: end?.last ?? input.last,
+        lastOrder: end?.lastOrder ?? end?.order ?? input.lastOrder,
+        toolArrivals: arrivals && arrivals.length > 1 ? arrivals : input.toolArrivals,
+      };
     }
+    if (
+      typeof projection !== "function" ||
+      !(input.toolPreview || input.toolArrivals) ||
+      buffered
+    ) {
+      return buffered ? replayTiming(input) : input;
+    }
+    const toolPreview = input.toolPreview ? { ...input.toolPreview } : input.toolPreview;
+    if (toolPreview) {
+      projection(toolPreview);
+    }
+    const toolArrivals = input.toolArrivals?.map((part) => {
+      if (!part.timing.toolPreview) {
+        return part;
+      }
+      const projected = { ...part.timing.toolPreview };
+      projection(projected);
+      return { ...part, timing: { ...part.timing, toolPreview: projected } };
+    });
+    return { ...input, toolPreview, toolArrivals };
+  };
+  if (typeof times === "function") {
+    assistantEventTimes.set(target, () => {
+      const first = times();
+      return first && project(first);
+    });
+  } else {
+    assistantEventTimes.set(target, project(times));
   }
 }
 
@@ -1145,7 +1155,7 @@ export class AssistantMessageEventStream
       }
     }
     if (toolEvent && interested !== false) {
-      const observed = assistantEventTimes.get(event);
+      const observed = peekAssistantTiming(event);
       if (observed && observed.toolPreview === undefined) {
         assistantEventTimes.set(event, {
           ...observed,
@@ -1169,8 +1179,8 @@ export class AssistantMessageEventStream
         }
         this.queue[this.queue.length - 1] = combined;
         const delivery = this.delivery;
-        let start = delivery?.times ?? assistantEventTimes.get(first);
-        let end = assistantEventTimes.get(event);
+        let start = delivery?.times ?? peekAssistantTiming(first);
+        let end = peekAssistantTiming(event);
         if (delivery) {
           const tail = delivery.times.textAppends;
           if (
