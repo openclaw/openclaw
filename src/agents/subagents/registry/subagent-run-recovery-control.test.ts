@@ -11,6 +11,7 @@ import {
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import {
   checkpointActions,
+  pendingAdoptedRecovery,
   readRecoveryCheckpoint,
   undispatchedFailureState,
 } from "./subagent-run-recovery-control.js";
@@ -129,6 +130,12 @@ it("retains one original task and an unconfirmed claim across repeated SQLite op
       requesterSettleWake: { status: "pending", attemptCount: 0 },
     }),
     failed("claimed", { recovery: "retrying", recoveryAttempt: attempt }),
+    failed("next", {
+      taskRunId: "claimed",
+      generation: 2,
+      recovery: undefined,
+      recoveryAttempt: attempt,
+    }),
     failed("exhausted", { recovery: "exhausted" }),
     failed("cancelled", { endedReason: "subagent-killed" }),
     failed("unverified", { childSessionIdentity: undefined }),
@@ -144,6 +151,16 @@ it("retains one original task and an unconfirmed claim across repeated SQLite op
     expect(restored.size).toBe(rows.length);
     expect(restored.get("legacy")?.recovery).toBeUndefined();
     expect(restored.get("claimed")?.recoveryAttempt).toEqual(attempt);
+    const next = restored.get("next")!;
+    expect(pendingAdoptedRecovery(next, "next")).toEqual({
+      operation: "retry",
+      target: { taskRunId: "claimed", runId: "claimed", generation: 1, createdAt: 100 },
+    });
+    expect(pendingAdoptedRecovery(next, "unrelated")).toBeUndefined();
+    expect(pendingAdoptedRecovery({ ...next, runId: "replacement" })).toBeUndefined();
+    expect(
+      pendingAdoptedRecovery({ ...next, recoveryAttempt: { ...attempt, admission: "accepted" } }),
+    ).toBeUndefined();
     for (const row of restored.values()) {
       expect(undispatchedFailureState(row) === "settling", row.runId).toBe(
         row.runId === "settling" || row.runId === "before-cleanup",

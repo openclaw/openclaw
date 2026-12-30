@@ -273,6 +273,12 @@ it("lists a legacy global helper under the unambiguous requester without a recor
         status: "done",
       },
     );
+    const retained = await list({
+      spawnedBy: "global",
+      subagentView: "finished",
+      subagentRequesterAgentId: "research",
+    });
+    expect(retained.sessions.map((row) => row.key)).toEqual([key]);
     await addReadSubagent("legacy-run", key, "global", {
       pauseReason: "sessions_yield",
       endedAt: 3,
@@ -284,6 +290,44 @@ it("lists a legacy global helper under the unambiguous requester without a recor
       subagentView: "working",
     });
     expect(result.sessions.map((row) => row.key)).toEqual([key]);
+  });
+});
+
+it("does not infer the requester of a retained global helper from its worker", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = {
+      agents: { ownership: "explicit", entries: { research: {}, worker: {} } },
+      session: { scope: "global" },
+    };
+    setRuntimeConfigSnapshot(config);
+    const { list } = sessionReader(config);
+    const save = (agentId: string, sessionKey: string, sessionId: string, parentId?: string) =>
+      upsertSessionEntryCore(
+        { agentId, sessionKey, storePath: resolvePhysicalSessionStorePath({ agentId }, config) },
+        {
+          sessionId,
+          updatedAt: 1,
+          visibility: "shared",
+          status: "done",
+          ...(sessionKey !== "global" ? { spawnedBy: "global", spawnedBySessionId: parentId } : {}),
+        },
+      );
+    await save("research", "global", "research-parent");
+    await save("worker", "global", "worker-parent");
+    const retained = "agent:worker:subagent:retained";
+    const unknown = "agent:worker:subagent:unknown";
+    await save("worker", retained, "helper", "research-parent");
+    await save("worker", unknown, "unknown-helper");
+    const query = { spawnedBy: "global", subagentView: "finished" } as const;
+    expect(
+      (await list({ ...query, agentId: "worker" })).sessions.map((row) => row.key).sort(),
+    ).toEqual([retained, unknown]);
+    expect((await list({ ...query, subagentRequesterAgentId: "worker" })).sessions).toEqual([]);
+    expect(
+      (await list({ ...query, subagentRequesterAgentId: "research" })).sessions.map(
+        (row) => row.key,
+      ),
+    ).toEqual([retained]);
   });
 });
 

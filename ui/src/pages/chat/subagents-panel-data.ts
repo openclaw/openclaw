@@ -120,7 +120,10 @@ type RecoveryCheck = RecoveryRead & {
   outcome?: SubagentRecoveryResult;
 };
 
-function matchesRecoveryCheck(result: SubagentRecoveryResult, check: RecoveryCheck): boolean {
+function matchesRecoveryCheck(
+  result: Pick<SubagentRecoveryResult, "operation" | "target">,
+  check: RecoveryCheck,
+): boolean {
   const { target } = result;
   return (
     result.operation === check.operation &&
@@ -760,18 +763,23 @@ export class SubagentsPanelData {
       if (this.recovery !== recovery || !this.current(generation)) {
         return;
       }
+      const pending = result.status === "unconfirmed" ? result : result.pending;
       if (
+        pending?.target &&
+        pending.operation &&
+        !recovery.checks.some((entry) => matchesRecoveryCheck(pending, entry))
+      ) {
+        this.trackRecovery(recovery, pending.target, pending.operation);
+      }
+      if (result.status === "unconfirmed" && result.target && result.operation) {
+        recovery.result = undefined;
+        recovery.reason = undefined;
+      } else if (
         result.target &&
         recovery.request.lastRunId &&
         recovery.request.lastRunId !== result.target.runId
       ) {
         recovery.reason = t("chat.subagentsPanel.recovery.refused");
-      } else if (result.status === "unconfirmed" && result.target && result.operation) {
-        if (!recovery.checks.some((entry) => matchesRecoveryCheck(result, entry))) {
-          this.trackRecovery(recovery, result.target, result.operation);
-        }
-        recovery.result = undefined;
-        recovery.reason = undefined;
       } else {
         recovery.result = result;
         if (result.status === "rejected" && unsettled.length) {

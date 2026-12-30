@@ -727,6 +727,47 @@ export async function prepareSessionSearchIdentityNames(
   };
 }
 
+function createGlobalRequesterReader(
+  projection: SessionRowProjection,
+  runs: SessionListRowContext["subagentRuns"],
+) {
+  let parents: Map<string, { agentId: string; revision?: string } | undefined> | undefined;
+  const readRequester = createSubagentReadRequesterResolver(projection.state.cfg);
+  return (target: SelectionTarget) => {
+    const run = runs.latestRunsByChildSessionKey.get(target.key);
+    if (run && run.requesterSessionKey !== "global") {
+      return undefined;
+    }
+    if (run?.requesterAgentId !== undefined) {
+      return readRequester(run);
+    }
+    const { entry } = target;
+    const parentId =
+      entry.spawnedBySessionId ??
+      (entry.parentSessionKey === "global" ? entry.parentSessionId : undefined);
+    if (!parentId) {
+      return readRequester({ requesterSessionKey: "global" });
+    }
+    if (!parents) {
+      parents = new Map();
+      for (const row of projection.selectEntries({ key: "global", sortBy: null })) {
+        const id = row.entry.sessionId;
+        parents.set(
+          id,
+          parents.has(id)
+            ? undefined
+            : { agentId: row.agentId, revision: row.entry.lifecycleRevision },
+        );
+      }
+    }
+    const parent = parents.get(parentId);
+    return entry.parentSessionLifecycleRevision &&
+      parent?.revision !== entry.parentSessionLifecycleRevision
+      ? undefined
+      : parent?.agentId;
+  };
+}
+
 export function prepareProjectedSessionList(params: {
   projection: SessionRowProjection;
   opts: SessionsListParams;
@@ -768,7 +809,7 @@ export function prepareProjectedSessionList(params: {
   const globalParent = opts.subagentRequesterAgentId?.trim().toLowerCase();
   const readRequester =
     globalParent !== undefined
-      ? createSubagentReadRequesterResolver(projection.state.cfg)
+      ? createGlobalRequesterReader(projection, presentation.rowContext.subagentRuns)
       : undefined;
   const prepared = prepareSessionRowSelection(projection, opts, {
     key: exactKey,
@@ -831,15 +872,8 @@ export function prepareProjectedSessionList(params: {
           if (!isSubagentSessionKey(target.key)) {
             return undefined;
           }
-          if (readRequester) {
-            const run = presentation.rowContext.subagentRuns.latestRunsByChildSessionKey.get(
-              target.key,
-            );
-            const owner =
-              run?.requesterSessionKey === "global" ? readRequester(run) : target.agentId;
-            if (owner !== globalParent) {
-              return undefined;
-            }
+          if (readRequester && readRequester(target) !== globalParent) {
+            return undefined;
           }
           const { fields, directActive } = projectGatewaySessionRunState({
             visibleDescendantActivity: false,

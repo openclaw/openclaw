@@ -25,6 +25,7 @@ import {
   checkpointActions,
   currentRecoveryPause,
   isRecoverablePause,
+  pendingAdoptedRecovery,
   undispatchedFailureState,
   reconcileRecovery,
   readRecoveryCheckpoint,
@@ -116,14 +117,16 @@ async function recover(
   ) {
     return refused;
   }
-  const checking =
+  const requestedCheck =
     action === "inspect" && input.operation && input.target
       ? { operation: input.operation, target: input.target }
       : undefined;
   const selectRun = () =>
     getLatestLiveSubagentRunByChildSessionKey(
       key,
-      checking ? (candidate) => isSameSubagentTask(candidate, checking.target) : undefined,
+      requestedCheck
+        ? (candidate) => isSameSubagentTask(candidate, requestedCheck.target)
+        : undefined,
       agentId,
     );
   const run = selectRun();
@@ -169,6 +172,11 @@ async function recover(
   const settling = action === "inspect" && failure === "settling";
   const undispatched = failure === "ready" || settling;
   const target = recoveryTarget(run);
+  const pending =
+    action === "inspect" && !input.operation && !input.target
+      ? pendingAdoptedRecovery(run, input.lastRunId)
+      : undefined;
+  const checking = requestedCheck ?? (!run.recovery ? pending : undefined);
   if (
     !target ||
     (!checking &&
@@ -463,7 +471,7 @@ async function recover(
       expected: run,
     });
     if (action === "inspect") {
-      return { status: "available", actions, target };
+      return { status: "available", actions, target, ...(pending ? { pending } : {}) };
     }
     if (action === "takeover") {
       if (!checkpoint.acknowledgment) {

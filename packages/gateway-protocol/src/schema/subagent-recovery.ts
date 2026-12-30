@@ -42,6 +42,9 @@ export const SubagentRecoveryResultSchema = closedObject({
   ]),
   operation: Type.Optional(recoveryAction),
   actions: Type.Array(recoveryAction),
+  pending: Type.Optional(
+    closedObject({ target, operation: stringLiteralUnion(["resume", "retry"]) }),
+  ),
   target: Type.Optional(target),
   reason: Type.Optional(NonEmptyString),
 });

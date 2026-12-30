@@ -323,7 +323,9 @@ export function readRecoveryCheckpoint(
   return { acknowledgment };
 }
 
-export function recoveryTarget(run: SubagentRunRecord): Target | undefined {
+export function recoveryTarget(
+  run: Pick<SubagentRunRecord, "runId" | "taskRunId" | "generation" | "createdAt">,
+): Target | undefined {
   const { runId, taskRunId, generation, createdAt } = run;
   if (
     !taskRunId ||
@@ -336,6 +338,23 @@ export function recoveryTarget(run: SubagentRunRecord): Target | undefined {
     return undefined;
   }
   return { runId, taskRunId, generation, createdAt };
+}
+
+export function pendingAdoptedRecovery(run: SubagentRunRecord, displayedRunId?: string) {
+  const attempt = run.recoveryAttempt;
+  if (
+    !attempt ||
+    attempt.admission ||
+    attempt.successorRunId !== run.runId ||
+    attempt.runId === run.runId ||
+    !run.generation ||
+    attempt.generation >= run.generation ||
+    (displayedRunId && displayedRunId !== run.runId && displayedRunId !== attempt.runId)
+  ) {
+    return undefined;
+  }
+  const target = recoveryTarget({ ...attempt, taskRunId: run.taskRunId });
+  return target ? { target, operation: attempt.action } : undefined;
 }
 
 export function isRecoverablePause(run: SubagentRunRecord) {

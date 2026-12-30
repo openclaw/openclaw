@@ -316,12 +316,17 @@ const openSelector = (mobile?: boolean) =>
 const recoveryTarget = { taskRunId: "task-one", runId: "run-two", generation: 2, createdAt: 123 };
 const recoveryButtons = ".chat-subagents__recovery button";
 
-it.each(["resume", "retry"] as const)(
-  "lets a fresh tab check a pending %s without submitting it",
-  async (operation) => {
+it.each([
+  ["resume", recoveryTarget.runId],
+  ["retry", recoveryTarget.runId],
+  ["resume", "successor"],
+  ["retry", "successor"],
+] as const)(
+  "lets a fresh tab check a pending %s from %s without submitting it",
+  async (operation, lastRunId) => {
     const row =
       operation === "resume" ? waitingChild("selected") : finishedChild("selected", "failed");
-    const selected = { ...row, lastRunId: recoveryTarget.runId };
+    const selected = { ...row, lastRunId };
     const requests: Record<string, unknown>[] = [];
     const f = mountRows(() => [selected], false, {
       recovery: (request) => {
@@ -350,7 +355,7 @@ it.each(["resume", "retry"] as const)(
       agentId: "worker",
       parentKey,
       sessionId: selected.sessionId,
-      lastRunId: recoveryTarget.runId,
+      lastRunId,
       action: "inspect",
     };
     const check = { ...inspect, operation, target: recoveryTarget };
@@ -358,6 +363,31 @@ it.each(["resume", "retry"] as const)(
     expect(f.find(recoveryButtons)).toBeNull();
   },
 );
+
+it("checks a predecessor discovered beside a later pause without submitting either action", async () => {
+  const current = { ...recoveryTarget, runId: "next", generation: 3, createdAt: 456 };
+  const selected = { ...waitingChild("selected"), lastRunId: current.runId };
+  const pending = { operation: "resume", target: recoveryTarget };
+  const requests: Record<string, unknown>[] = [];
+  const f = mountRows(() => [selected], false, {
+    recovery: (request) => {
+      requests.push(request);
+      return request.operation
+        ? { status: "accepted", actions: [], ...pending }
+        : { status: "available", target: current, actions: ["resume"], pending };
+    },
+  });
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await f.waitForCount(recoveryButtons, 2);
+  const buttons = () => Array.from(f.panel.querySelectorAll<HTMLButtonElement>(recoveryButtons));
+  expect(buttons().map((b) => b.textContent)).toEqual(["Check again", "Resume"]);
+  buttons()[0]!.click();
+  await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+  expect(buttons().map((b) => b.textContent)).toEqual(["Resume"]);
+  expect(requests[0]).toMatchObject({ action: "inspect", lastRunId: current.runId });
+  expect(requests).toEqual([requests[0], { ...requests[0], ...pending }]);
+});
 
 it("does not offer an action for a successor ahead of the selected roster", async () => {
   const selected = { ...finishedChild("selected", "failed"), lastRunId: "old-run" };
