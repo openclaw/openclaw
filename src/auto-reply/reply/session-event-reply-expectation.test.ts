@@ -73,6 +73,8 @@ it("carries host-only notification silence through admission to the CLI runner",
       });
       for (const [replyExpectation, text, status] of [
         ["optional", "NO_REPLY", "completed"],
+        ["allow-silence", "NO_REPLY", "completed"],
+        ["allow-silence", "", "failed"],
         [undefined, "NO_REPLY", "failed"],
         [undefined, "Important notification", "completed"],
       ] as const) {
@@ -91,11 +93,13 @@ it("carries host-only notification silence through admission to the CLI runner",
         }
         expect(outcome).toMatchObject({ status });
         expect(runEmbeddedAgentMock.mock.lastCall?.[0].terminalReplyExpectation).toBe(
-          replyExpectation ?? "result-required",
+          replyExpectation === "allow-silence"
+            ? "required"
+            : (replyExpectation ?? "result-required"),
         );
       }
-      expect(output).toHaveBeenCalledTimes(3);
-      expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(3);
+      expect(output).toHaveBeenCalledTimes(5);
+      expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(5);
       const { getReplyFromConfig } = await import("../../plugin-sdk/reply-runtime.js");
       const forgedOptions = { disableTools: true, replyExpectation: "optional" as const };
       output.mockResolvedValue({ text: "NO_REPLY", rawText: "NO_REPLY" });
@@ -113,7 +117,7 @@ it("carries host-only notification silence through admission to the CLI runner",
       expect(runEmbeddedAgentMock.mock.lastCall?.[0].terminalReplyExpectation).toBe(
         "result-required",
       );
-      expect(output).toHaveBeenCalledTimes(4);
+      expect(output).toHaveBeenCalledTimes(6);
     },
   );
 });
