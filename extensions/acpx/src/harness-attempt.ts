@@ -2182,11 +2182,16 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     await toolCalls.settle();
     const emptyReply = !text.trim();
-    if (!generationFailure && emptyReply && denied) {
+    if (
+      !generationFailure &&
+      denied &&
+      (emptyReply || (toolFacts?.yieldDetected && !repliedAfterPause))
+    ) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
       if (!toolFacts?.yieldDetected) {
         throw new AgentHarnessPreflightError(message, { userMessage: message });
       }
+      text = "";
       lastToolError = {
         toolName: `${params.label} action without permission`,
         executionStarted: false,

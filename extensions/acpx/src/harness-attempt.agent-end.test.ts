@@ -2668,11 +2668,17 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(decision).toEqual({ outcome: "selected", optionId: "allow" });
   });
 
-  async function runDeniedTurn(input: ReturnType<typeof makeInput>, runtime?: CompleteAcpRuntime) {
+  async function runDeniedTurn(
+    input: ReturnType<typeof makeInput>,
+    runtime?: CompleteAcpRuntime,
+    before = "",
+  ) {
     streamMock.consume.mockImplementation(
       async (params: {
         turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+        onOutputEvent?: (event: unknown) => Promise<void>;
       }) => {
+        await params.onOutputEvent?.({ type: "text_delta", text: before });
         await params.turn.onPermissionRequest(permissionRequest, {
           signal: new AbortController().signal,
         });
@@ -2692,22 +2698,28 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
 
-  it("reports a denied request in a paused turn that says nothing", async () => {
-    toolsMock.close.mockResolvedValue({
-      ...(await loopback().close()),
-      yieldDetected: true,
-      yieldAcknowledgment: "Waiting for the helper.",
-    });
-    const result = await runDeniedTurn(withTools(), toolsRuntime());
-    expect(result).toMatchObject({
-      terminal: { kind: "ok" },
-      yieldDetected: true,
-      yieldKeepsReply: true,
-      yieldAcknowledgment: "Waiting for the helper.",
-      assistantTexts: [],
-      lastToolError: { toolName: "Fixture ACP action without permission", executionStarted: false },
-    });
-  });
+  it.each(["", "Let me start a helper."])(
+    "reports a denied request after a pause without a reply (before it: %j)",
+    async (before) => {
+      toolsMock.close.mockResolvedValue({
+        ...(await loopback().close()),
+        yieldDetected: true,
+        yieldAcknowledgment: "Waiting for the helper.",
+      });
+      const result = await runDeniedTurn(withTools(), toolsRuntime(), before);
+      expect(result).toMatchObject({
+        terminal: { kind: "ok" },
+        yieldDetected: true,
+        yieldKeepsReply: true,
+        yieldAcknowledgment: "Waiting for the helper.",
+        assistantTexts: [],
+        lastToolError: {
+          toolName: "Fixture ACP action without permission",
+          executionStarted: false,
+        },
+      });
+    },
+  );
 });
 
 describe("runAcpHarnessAttempt native elicitation", () => {
