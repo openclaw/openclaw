@@ -23,6 +23,7 @@ import {
   scenarioHistory,
   scenarioPromptDigest,
   stringifyFunctionCallOutput,
+  withoutCodeModeNotice,
 } from "./mock-openai-input.js";
 
 export function missingReadError(
@@ -42,7 +43,7 @@ export function missingReadError(
     }
   }
   let record = diagnostic.startsWith("{")
-    ? asOptionalRecord(parseToolOutputJson(diagnostic))
+    ? asOptionalRecord(parseToolOutputJson(native ? withoutCodeModeNotice(diagnostic) : diagnostic))
     : native && diagnostic.startsWith("exec failed (")
       ? parseCodeModeOutput(diagnostic)
       : undefined;

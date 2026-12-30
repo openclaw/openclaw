@@ -105,6 +105,8 @@ const compactionWriteResult = {
 } as const;
 const compactionNoChange =
   "No changes made to compaction-retry-summary.txt. The file already has identical content.";
+const subagentNotice =
+  "Subagent results: 1 queued. When ready, use sessions_yield or end this turn instead of polling to receive queued results.";
 const compactionPrompt =
   "Compaction retry mutating tool check. Current durable context marker: QA-COMPACTION-DURABLE-MARKER. Create compaction-retry-summary.txt.";
 const ferryPrompt = "Continue with the ferry timetable summary. Reply with exact marker: FERRY-OK";
@@ -1952,6 +1954,40 @@ describe("qa mock openai server", () => {
     expect(await openAiReply(server, [current])).toBe(marker);
   });
 
+  it("credits a late predecessor only for the pending replacement's identical write", async () => {
+    const server = await startMockServer();
+    for (const mode of ["late", "batch", "failed", "superseded"]) {
+      const options = { client_metadata: { session_id: "compaction-" + mode } };
+      const start = async () =>
+        findToolCall(await respondOpenAi(server, compactionPrompt, options), "write");
+      const first = await start();
+      const previous = callIdOf(first, "write");
+      const next = await start();
+      const id = callIdOf(mode === "superseded" ? await start() : next, "write");
+      expect(id).not.toBe(previous);
+      const created = toolResult(
+        previous,
+        "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+      );
+      const unchanged = toolResult(id, compactionNoChange);
+      const reply = (input: unknown) => openAiReply(server, input, options);
+      expect(await reply([unchanged])).toBe("");
+      expect(await reply([{ ...created, call_id: previous + "|other" }])).toBe("");
+      expect(await reply([{ ...first, arguments: "{}" }, created])).toBe("");
+      expect(await reply([unchanged])).toBe("");
+      if (mode === "failed") {
+        expect(await reply([{ ...created, is_error: true }])).toBe("");
+      }
+      if (mode !== "batch") {
+        expect(await reply([created])).toBe("");
+        expect(await reply([{ ...created, call_id: previous + "|" + String(first.id) }])).toBe("");
+      }
+      expect(await reply(mode === "batch" ? [created, unchanged] : [unchanged])).toBe(
+        mode === "late" || mode === "batch" ? "Protocol note: replay unsafe after write." : "",
+      );
+    }
+  });
+
   it("keeps the first write through a receipt-free resume", async () => {
     const server = await startMockServer();
     const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
@@ -2582,6 +2618,29 @@ describe("qa mock openai server", () => {
     expectNoTool(await respondOpenAi(server, [read, otherCell, wait, lateWait], options));
   });
 
+  it("accepts the predecessor's late guest wait with a queued subagent notice", async () => {
+    const server = await startMockServer();
+    const options = { tools: CODE_MODE_TOOLS };
+    const start = async () =>
+      callIdOf(
+        findToolCall(await respondOpenAi(server, compactionPrompt, options), "exec"),
+        "exec",
+      );
+    const first = await start();
+    const waiting = toolResult(first, JSON.stringify({ status: "waiting", runId: "first-run" }));
+    const wait = findToolCall(await respondOpenAi(server, [waiting], options), "wait");
+    const current = await start();
+    const result = (id: string, value: Record<string, boolean>) =>
+      toolResult(id, [textBlock(JSON.stringify(value)), textBlock(subagentNotice)]);
+    const unchanged = result(current, { changed: false });
+    expect(await openAiReply(server, [unchanged], options)).toBe("");
+    const late = result(callIdOf(wait, "wait"), compactionWriteResult.value);
+    expect(await openAiReply(server, [late], options)).toBe("");
+    expect(await openAiReply(server, [unchanged], options)).toBe(
+      "Protocol note: replay unsafe after write.",
+    );
+  });
+
   it("ignores the previous guest write and its wait when the same session writes again", async () => {
     const server = await startMockServer();
     const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "retry-write" } };
@@ -2980,6 +3039,22 @@ describe("qa mock openai server", () => {
     },
   );
 
+  it("keeps a guest read failure separate from a queued subagent notice", async () => {
+    const server = await startMockServer();
+    const options = { tools: CODE_MODE_TOOLS };
+    const prompt = "Failed tool terminal recovery QA check: read the missing file.";
+    const exec = findToolCall(await respondOpenAi(server, prompt, options), "exec");
+    const failure =
+      "exec failed (guest_error, guest phase, tools may have run): File not found: qa-failed-terminal-missing-file.txt.";
+    const result = toolResult(callIdOf(exec, "exec"), [
+      textBlock(failure),
+      textBlock(subagentNotice),
+    ]);
+    expect(await openAiReply(server, [result], options)).toBe(
+      "The requested file could not be read: ENOENT. QA-FAILED-TOOL-FINALIZED-OK",
+    );
+  });
+
   it.each(["guest", "native"])(
     "matches the pending %s replacement to the requested fixture",
     async (surface) => {
@@ -3033,7 +3108,10 @@ describe("qa mock openai server", () => {
             callIdOf(poll, "wait"),
             native
               ? "Script failed\nWall time: 0.1 seconds\nOutput:\nScript error: " + missing
-              : JSON.stringify({ status: "failed", error: missing }),
+              : [
+                  textBlock(JSON.stringify({ status: "failed", error: missing })),
+                  textBlock(subagentNotice),
+                ],
           );
           for (const failedInput of [[result], userInputs(task, result)]) {
             expect(await openAiReply(server, failedInput, target)).toBe(
@@ -4473,8 +4551,7 @@ describe("qa mock openai server", () => {
     const history = userInputs(first, prior, final(primary), alt);
     const issued = outputItem(await respondOpenAi(server, history, options));
     const execId = callIdOf(issued, "exec");
-    const notice =
-      "Subagent results: 1 queued. When ready, use sessions_yield or end this turn instead of polling to receive queued results.";
+    const notice = subagentNotice;
     const pending = native
       ? {
           type: "custom_tool_call_output",

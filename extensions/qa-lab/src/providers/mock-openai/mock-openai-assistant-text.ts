@@ -35,6 +35,7 @@ import {
   extractAllRequestTexts,
   extractCurrentImageRequest,
   parseToolOutputJson,
+  withoutCodeModeNotice,
 } from "./mock-openai-input.js";
 import {
   buildModelSwitchAnswer,
@@ -92,7 +93,7 @@ export function isCanonicalCompactionRetryWriteResult(
   confirmedPriorWrite = false,
 ): boolean {
   const guest = completion.codeModeExecSurface === "guest" && completion.hasCodeModeControlOutput;
-  const output = guest ? completion.rawToolOutput : completion.toolOutput;
+  const output = guest ? withoutCodeModeNotice(completion.rawToolOutput) : completion.toolOutput;
   if (!output || !isCompactionRetryWrite(completion)) {
     return false;
   }

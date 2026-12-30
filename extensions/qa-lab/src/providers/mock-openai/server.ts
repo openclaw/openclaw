@@ -2018,6 +2018,27 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       completion;
     const rootCallId = completion.completedToolCallId;
     const matchesWrite = rootCallId !== undefined && prior.write?.plannedToolCallId === rootCallId;
+    if (prior.pendingPriorWriteId && prior.compactionRetry === "active") {
+      const previous = readScenarioToolCompletion(
+        toolDeclarationBody,
+        input,
+        taskPrompt,
+        findPlan,
+        prior.promptDigest,
+        prior.pendingPriorWriteId,
+      );
+      if (previous.completedToolCallId === prior.pendingPriorWriteId && !previous.conflictingEcho) {
+        if (
+          previous.writeState === "completed" &&
+          isCanonicalCompactionRetryWriteResult(previous)
+        ) {
+          prior.confirmedPriorWrite = true;
+          prior.pendingPriorWriteId = undefined;
+        } else if (previous.writeState === "failed") {
+          prior.pendingPriorWriteId = undefined;
+        }
+      }
+    }
     const canonicalWrite =
       completion.writeState === "completed" &&
       isCanonicalCompactionRetryWriteResult(
@@ -2085,6 +2106,10 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           prior.write !== undefined &&
           (prior.compactionRetry === "idle" ||
             (prior.compactionRetry === "active" && newWriteAfterResult && canonicalWrite)),
+        pendingPriorWriteId:
+          compactionTask && prior.compactionRetry === "active" && !newWriteAfterResult
+            ? prior.write?.plannedToolCallId
+            : undefined,
         yields: [],
         waits: [],
       };

@@ -1079,17 +1079,20 @@ export function parseNativeCodeModeOutput(
 const CODE_MODE_FAILURE =
   /^exec failed \((\w+), (\w+) phase, (?:no tools ran|tools may have run)\): ([\s\S]*?)(?:\nOutput before the failure:\n[\s\S]*)?$/u;
 
-export function parseCodeModeOutput(toolOutput: string): Record<string, unknown> {
-  const json = parseToolOutputJson(
-    toolOutput.replace(
-      /\r?\nSubagent results: \d+ queued(?:, \d+ [a-z ]+)*\. (?:When ready, use sessions_yield|Check delivery status) [^\r\n]+\.$/u,
-      "",
-    ),
+export function withoutCodeModeNotice(toolOutput: string): string {
+  return toolOutput.replace(
+    /\r?\nSubagent results: \d+ queued(?:, \d+ [a-z ]+)*\. (?:When ready, use sessions_yield or end this turn instead of polling to receive queued results|Check delivery status instead of polling)\.$/u,
+    "",
   );
+}
+
+export function parseCodeModeOutput(toolOutput: string): Record<string, unknown> {
+  const payload = withoutCodeModeNotice(toolOutput);
+  const json = parseToolOutputJson(payload);
   if (typeof json?.status === "string") {
     return json;
   }
-  const failure = CODE_MODE_FAILURE.exec(toolOutput);
+  const failure = CODE_MODE_FAILURE.exec(payload);
   return failure
     ? { status: "failed", code: failure[1], failurePhase: failure[2], error: failure[3] }
     : { status: "completed", value: json ?? toolOutput };

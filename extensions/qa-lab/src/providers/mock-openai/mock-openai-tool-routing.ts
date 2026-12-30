@@ -665,8 +665,18 @@ export function readScenarioToolCompletion(
   allInputText: string,
   findPlan?: FindMockToolPlan,
   priorPromptDigest?: string,
+  priorWriteId?: string,
 ) {
-  const { output: latest, activeCall } = readToolTurn(input, findPlan, priorPromptDigest);
+  const { output: latest, activeCall } = priorWriteId
+    ? {
+        output: input.findLast(
+          (item) =>
+            isResponsesToolCallOutput(item) &&
+            findPlan?.(readToolOutputCallId(item))?.plannedToolCallId === priorWriteId,
+        ),
+        activeCall: undefined,
+      }
+    : readToolTurn(input, findPlan, priorPromptDigest);
   const latestId = readToolOutputCallId(latest);
   const callId = baseCallId(latestId);
   const plan = callId ? findPlan?.(callId) : undefined;

@@ -429,6 +429,7 @@ export type MockScenarioState = {
     issued: WeakMap<MockToolPlan, MockToolPlan["readReply"]>;
     compactionRetry: "idle" | "active" | "failed";
     confirmedPriorWrite?: boolean;
+    pendingPriorWriteId?: string;
     write?: MockToolPlan;
     exec?: MockToolPlan;
     yields: (MockToolPlan & { rejection?: boolean; acknowledged?: true })[];
