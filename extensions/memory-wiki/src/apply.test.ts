@@ -16,15 +16,18 @@ const synthesis = { title: "Alpha *Synthesis* #", body: "Summary.", sourceIds: [
 
 describe("applyMemoryWikiMutation", () => {
   it.each([
-    "---\r# Release handoff\r\r",
-    "---\r# Release handoff\r## Checklist\r\r",
-    "---\r\r# Release handoff\r\r",
-    "---\r# Release handoff\r\n\r\n",
-  ])("keeps status-like Markdown after %j when updating metadata", async (opening) => {
+    ["---\r# Release handoff\r", "TICKET-417"],
+    ["---\r# Release handoff\r\r", "TICKET-417"],
+    ["---\r# Release handoff\r## Checklist\r\r", "TICKET-417"],
+    ["---\r\r# Release handoff\r\r", "TICKET-417"],
+    ["---\r# Release handoff\r\n\r\n", "TICKET-417"],
+    ["---\r# Release handoff\r", "source.ticket-417"],
+    ["---\r# Release handoff\rpageType: source\r", "source.ticket-417"],
+  ])("keeps status-like Markdown after %j with %s when updating metadata", async (opening, id) => {
     const { config, write, read } = await createVault();
     const target = "sources/report.md";
     const body =
-      opening + "id: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r\r---\r";
+      opening + "id: " + id + "\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r\r---\r";
     await write(target, body);
     await mutate(config, { op: "metadata", lookup: target, status: "review" });
     const updated = parseWikiMarkdown(await read(target));

@@ -154,6 +154,12 @@ describe("wiki query page reads", () => {
   });
 
   it.each([
+    "# Release handoff\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
+    "# Imported report\rid: import-42\rtitle: Report\r\rstatus: active",
+    "# Imported\r# Metadata\rid: import-43",
+    "# Imported\r# Metadata\rid: import-43\rpageType: source",
+    "# Release handoff\rid: source.ticket-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.",
+    "\r# Metadata\r\rid: source.report\rtitle: Report\rstatus: active\r",
     "# Release handoff\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
     "# Release handoff\r## Checklist\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
     "# Release handoff\r\n\r\nid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
@@ -162,7 +168,7 @@ describe("wiki query page reads", () => {
     "\r# Notes\r\rid: source.imported\r",
     "# import\rstatus: active",
     "\r# Report\r\rtitle: Copperleaf\rstatus: ready\r",
-  ])("keeps CR sections without wiki identity in the body (%j)", async (section) => {
+  ])("keeps ambiguous CR sections in the body (%j)", async (section) => {
     const { get, targetPath, relativePath } = await createReadVault();
     const raw = "---\r" + section + "\r---\rBody";
     await fs.writeFile(targetPath, raw);
@@ -173,7 +179,6 @@ describe("wiki query page reads", () => {
 
   it.each([
     ["import-42", "id: import-42"],
-    ["import-43", "# Imported\r# Metadata\rid: import-43"],
     ["source.imported", "id: source.imported"],
     ["person.alice", "id: person.alice\rpageType: person"],
   ])("looks up a CR wiki page without a title by ID %s", async (id, header) => {
@@ -192,16 +197,19 @@ describe("wiki query page reads", () => {
     const { get, targetPath } = await createReadVault();
     await fs.writeFile(
       targetPath,
-      "---\r# Imported report\rid: import-42\rtitle: Report\r\rstatus: active\r---\rBody",
+      "---\rid: import-42\r# Imported report\rtitle: Report\r\rstatus: active\r---\rBody",
     );
     await expect(get("import-42")).resolves.toMatchObject({ title: "Report", content: "Body" });
   });
 
-  it("reads a CR wiki header with a leading YAML comment", async () => {
+  it.each(["\n", "\r\n"])("reads a wiki header with a leading YAML comment (%j)", async (eol) => {
     const { get, targetPath, relativePath } = await createReadVault();
     await fs.writeFile(
       targetPath,
-      "---\r\r# Metadata\r\rid: source.report\rtitle: Report\rstatus: active\r\r---\rBody",
+      "---\r\r# Metadata\r\rid: source.report\rtitle: Report\rstatus: active\r\r---\rBody".replaceAll(
+        "\r",
+        eol,
+      ),
     );
     await expect(get(relativePath)).resolves.toMatchObject({ title: "Report", content: "Body" });
   });
