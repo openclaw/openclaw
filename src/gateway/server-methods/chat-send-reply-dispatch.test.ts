@@ -1622,3 +1622,69 @@ it.each([
     });
   },
 );
+
+it.each([
+  {
+    label: "shared word prefix",
+    savedCaption: "Notebook ready.",
+    expected: "Note Notebook ready.\n",
+  },
+  { label: "already prefixed", savedCaption: "Note Ready.", expected: "Note Ready.\n" },
+])(
+  "restores full responsePrefix separator without skipping on $label in media reply dispatch",
+  async ({ label, savedCaption, expected }) => {
+    await withOpenClawTestState({ label: "reply-prefix-boundary" }, async (state) => {
+      await state.writeConfig({ messages: { responsePrefix: "Note" } });
+      const { dispatch, scope, userTurnRecorder, append } = await createReplyTranscriptFixture(
+        `agent:main:prefix-boundary-${label.replaceAll(" ", "-")}`,
+        true,
+      );
+      const filename = state.statePath("media", "prefix-boundary.md");
+      await mkdir(path.dirname(filename), { recursive: true });
+      await writeFile(filename, "# Prefix boundary proof\n");
+      const idempotencyKey = `cli-assistant:prefix-boundary-${label.replaceAll(" ", "-")}`;
+
+      await dispatch.runAgentMediaTranscript(admission, async () => {
+        dispatch.captureAgentTranscriptStart();
+        const capturePrompt = userTurnRecorder.captureModelPromptProjection;
+        assert(capturePrompt, "Expected the real user-turn prompt projection owner");
+        await capturePrompt("Attach the note.", () => {});
+        const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+        await append("cli-prefix-boundary", {
+          ...answerMessage([textBlock(`${savedCaption}\n\nMEDIA:${filename}`)]),
+          api: "cli",
+          provider: "claude-cli",
+          idempotencyKey,
+        });
+        dispatcher.sendFinalReply(
+          setReplyPayloadMetadata(
+            {
+              text: "Caption.",
+              mediaUrl: filename,
+              mediaUrls: [filename],
+              trustedLocalMedia: true,
+            },
+            {
+              assistantTranscriptOwned: true,
+              assistantTranscriptIdempotencyKey: idempotencyKey,
+            },
+          ),
+        );
+        dispatcher.markComplete();
+        await dispatcher.waitForIdle();
+      });
+
+      const assistants = loadTranscriptEventsSync(scope)
+        .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+        .filter((message) => message?.role === "assistant");
+      expect(assistants).toHaveLength(1);
+      const display = projectChatDisplayMessage(assistants[0]);
+      const displayContent = Array.isArray(display?.content)
+        ? display.content.map(asOptionalRecord)
+        : [];
+      expect(displayContent.map((block) => block?.type)).toEqual(["text", "attachment"]);
+      expect(displayContent[0]?.text).toBe(expected);
+      expect(JSON.stringify(display)).not.toContain("MEDIA:");
+    });
+  },
+);

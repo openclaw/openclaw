@@ -115,8 +115,7 @@ export function prependCaptionPrefix(
   const leadingWhitespace = block.text.length - block.text.trimStart().length;
   const leading = block.text.slice(0, leadingWhitespace);
   const body = block.text.slice(leadingWhitespace);
-  const trimmedPrefix = prefix.trimEnd();
-  if (body.startsWith(prefix) || (trimmedPrefix.length > 0 && body.startsWith(trimmedPrefix))) {
+  if (body.startsWith(prefix)) {
     return;
   }
   content[index] = withPreservedPhaseTextSignature(block, `${leading}${prefix}${body}`);
