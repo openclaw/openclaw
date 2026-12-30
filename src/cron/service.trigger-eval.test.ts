@@ -1884,6 +1884,18 @@ describe("cron trigger cadence", () => {
       })
       .mockResolvedValueOnce({
         status: "ok",
+        result: { outcome: "done", summary: "```\nBackup complete\n```" },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        result: { outcome: "done", summary: "```\nHEARTBEAT_OK\n```" },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        result: { outcome: "done", summary: "```json\n```" },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
         result: { outcome: "no_change", summary: "No delta" },
       })
       .mockResolvedValueOnce({
@@ -1914,7 +1926,7 @@ describe("cron trigger cadence", () => {
           payload: { kind: "script", script: "return {};" },
         }),
       );
-      for (let i = 0; i < 4; i += 1) {
+      for (let i = 0; i < 7; i += 1) {
         await h.cron.run(noneJob.id, "force");
       }
       const announcedJob = await h.cron.add(
@@ -1933,7 +1945,7 @@ describe("cron trigger cadence", () => {
           ? [h.eventContexts[index]?.completionNotification?.hasFinalOutput]
           : [],
       );
-      expect(finishedOutputs).toEqual([false, true, false, false, false, true]);
+      expect(finishedOutputs).toEqual([false, true, true, false, false, false, false, false, true]);
     } finally {
       h.cron.stop();
     }

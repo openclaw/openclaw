@@ -17,11 +17,18 @@ import type {
   WebPushNotificationPreferences,
 } from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { Icon } from "../../components/solid/icon.tsx";
-import { SettingsPage, SettingsRow, SettingsStatus } from "../../components/solid/settings-ui.tsx";
+import {
+  SettingsLoadingSkeleton,
+  SettingsPage,
+  SettingsRow,
+  SettingsStatus,
+} from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { t as errorText } from "../../lib/local-error-catalog.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { showToast } from "../../lib/toast.ts";
 import { ChatAppNotifications } from "./chat-app-notifications.tsx";
 import type { NotificationAgentCatalog } from "./notification-agents.tsx";
@@ -216,42 +223,22 @@ function toOptimisticDevicePreferences(
   return Object.keys(nextCategories).length > 0 ? { ...rest, categories: nextCategories } : rest;
 }
 
-function WebPushSection(props: {
+const PENDING_INITIAL_WEB_PUSH_READ = new Promise<never>(() => {});
+
+function WebPushLoadingPlaceholder() {
+  return (
+    <NotificationSection title={t("configView.notifications.title")}>
+      <SettingsLoadingSkeleton rows={3} />
+    </NotificationSection>
+  );
+}
+
+function WebPushStatusSection(props: {
   push: NonNullable<NotificationsSectionProps["webPush"]>;
   actions: NotificationsSectionProps;
+  busy: boolean;
+  onSubmit: (completion: Promise<void> | undefined) => Promise<void> | undefined;
 }) {
-  const read = createMemo(() => props.push.read);
-  const [preferences, setPreferences] = createOptimistic(() => props.push.preferences);
-  const [saving, setSaving] = createOptimistic(false, { equals: false });
-  const present = action(function* (
-    completion: Promise<void>,
-    edit?:
-      | { scope: "user"; value: WebPushNotificationPreferences }
-      | { scope: "device"; value: WebPushDevicePreferences },
-  ) {
-    setSaving(true);
-    if (edit) {
-      setPreferences((previous) =>
-        previous ? { ...previous, [edit.scope]: edit.value } : previous,
-      );
-    }
-    yield completion;
-    void refresh(preferences);
-  });
-  const submit = (
-    completion: Promise<void> | undefined,
-    edit?:
-      | { scope: "user"; value: WebPushNotificationPreferences }
-      | { scope: "device"; value: WebPushDevicePreferences },
-  ) => {
-    if (completion) {
-      onSettled(() => {
-        void present(completion, edit).catch(() => {});
-      });
-    }
-    return completion;
-  };
-  const busy = () => saving() || props.push.loading;
   const registered = () => props.push.subscription === "registered";
   const hasSubscription = () =>
     registered() ||
@@ -300,87 +287,188 @@ function WebPushSection(props: {
           ? "ok"
           : "accent";
   return (
-    <>
-      <NotificationSection
-        title={t("configView.notifications.title")}
-        description={
-          props.push.permission === "install-required" ? (
-            <p class="settings-section__desc">{t("configView.notifications.iosInstallRequired")}</p>
-          ) : undefined
-        }
-      >
-        <SettingsRow
-          setting="notifications.pushSubscription"
-          title={t("configView.notifications.status")}
-          description={statusHint()}
-          control={
-            <>
-              <SettingsStatus kind={statusKind()} label={statusLabel()} />
-              <Show
-                when={
-                  props.push.supported &&
-                  props.push.permission !== "denied" &&
-                  (props.push.canManage || hasSubscription())
-                }
-              >
-                {hasSubscription() ? (
-                  <>
+    <NotificationSection
+      title={t("configView.notifications.title")}
+      description={
+        props.push.permission === "install-required" ? (
+          <p class="settings-section__desc">{t("configView.notifications.iosInstallRequired")}</p>
+        ) : undefined
+      }
+    >
+      <SettingsRow
+        setting="notifications.pushSubscription"
+        title={t("configView.notifications.status")}
+        description={statusHint()}
+        control={
+          <>
+            <SettingsStatus kind={statusKind()} label={statusLabel()} />
+            <Show
+              when={
+                props.push.supported &&
+                props.push.permission !== "denied" &&
+                (props.push.canManage || hasSubscription())
+              }
+            >
+              {hasSubscription() ? (
+                <>
+                  <button
+                    class="btn"
+                    disabled={props.busy || !props.actions.connected}
+                    onClick={() => void props.onSubmit(props.actions.onWebPushUnsubscribe?.())}
+                  >
+                    <Icon name="x" /> {t("configView.notifications.unsubscribe")}
+                  </button>
+                  <Show when={registered() && props.push.canManage}>
                     <button
                       class="btn"
-                      disabled={busy() || !props.actions.connected}
-                      onClick={() => void submit(props.actions.onWebPushUnsubscribe?.())}
+                      disabled={props.busy || !props.actions.connected}
+                      onClick={() => void props.onSubmit(props.actions.onWebPushTest?.())}
                     >
-                      <Icon name="x" /> {t("configView.notifications.unsubscribe")}
-                    </button>
-                    <Show when={registered() && props.push.canManage}>
-                      <button
-                        class="btn"
-                        disabled={busy() || !props.actions.connected}
-                        onClick={() => void submit(props.actions.onWebPushTest?.())}
-                      >
-                        <Icon name="send" /> {t("configView.notifications.testAllBrowsers")}
-                      </button>
-                    </Show>
-                  </>
-                ) : (
-                  <Show when={props.push.canManage}>
-                    <button
-                      class="btn primary"
-                      disabled={busy() || !props.actions.connected}
-                      onClick={() => void submit(props.actions.onWebPushSubscribe?.())}
-                    >
-                      <Show when={busy()}>
-                        <span class="btn__spinner" aria-hidden="true" />
-                      </Show>
-                      {t(
-                        busy()
-                          ? "configView.notifications.subscribing"
-                          : "configView.notifications.enable",
-                      )}
+                      <Icon name="send" /> {t("configView.notifications.testAllBrowsers")}
                     </button>
                   </Show>
-                )}
-              </Show>
-            </>
-          }
-        />
-        <Show when={props.push.error}>
-          <div class="settings-row" data-settings-info>
-            <div class="settings-row__text">
-              <span class="cfg-field__error" role="alert">
-                {formatUiExternalText(props.push.error)}
-              </span>
-            </div>
+                </>
+              ) : (
+                <Show when={props.push.canManage}>
+                  <button
+                    class="btn primary"
+                    disabled={props.busy || !props.actions.connected}
+                    onClick={() => void props.onSubmit(props.actions.onWebPushSubscribe?.())}
+                  >
+                    <Show when={props.busy}>
+                      <span class="btn__spinner" aria-hidden="true" />
+                    </Show>
+                    {t(
+                      props.busy
+                        ? "configView.notifications.subscribing"
+                        : "configView.notifications.enable",
+                    )}
+                  </button>
+                </Show>
+              )}
+            </Show>
+          </>
+        }
+      />
+      <Show when={props.push.error}>
+        <div class="settings-row" data-settings-info>
+          <div class="settings-row__text">
+            <span class="cfg-field__error" role="alert">
+              {formatUiExternalText(props.push.error)}
+            </span>
           </div>
-        </Show>
-      </NotificationSection>
+        </div>
+      </Show>
+    </NotificationSection>
+  );
+}
+
+function WebPushSection(props: {
+  push: NonNullable<NotificationsSectionProps["webPush"]>;
+  actions: NotificationsSectionProps;
+}) {
+  const context = useOptionalApplication();
+  const gateway = context ? projectOwner(context.gateway, (owner) => owner.snapshot) : null;
+  const awaitingInitialBootstrap = createMemo(() => {
+    if (
+      !props.push.supported ||
+      props.push.subscription !== "unknown" ||
+      props.push.preferences ||
+      props.push.error ||
+      props.push.read
+    ) {
+      return false;
+    }
+    const snapshot = gateway?.read();
+    return (
+      snapshot?.phase === "connecting" ||
+      snapshot?.phase === "starting" ||
+      (snapshot?.phase === "connected" && snapshot.client !== null)
+    );
+  });
+  const read = createMemo(() =>
+    awaitingInitialBootstrap() ? PENDING_INITIAL_WEB_PUSH_READ : props.push.read,
+  );
+  const initialStatusPending = () =>
+    props.push.supported &&
+    props.push.subscription === "unknown" &&
+    !props.push.preferences &&
+    !props.push.error &&
+    (awaitingInitialBootstrap() || props.push.read !== undefined);
+  const [preferences, setPreferences] = createOptimistic(() => props.push.preferences);
+  const [saving, setSaving] = createOptimistic(false, { equals: false });
+  const present = action(function* (
+    completion: Promise<void>,
+    edit?:
+      | { scope: "user"; value: WebPushNotificationPreferences }
+      | { scope: "device"; value: WebPushDevicePreferences },
+  ) {
+    setSaving(true);
+    if (edit) {
+      setPreferences((previous) =>
+        previous ? { ...previous, [edit.scope]: edit.value } : previous,
+      );
+    }
+    yield completion;
+    void refresh(preferences);
+  });
+  const submit = (
+    completion: Promise<void> | undefined,
+    edit?:
+      | { scope: "user"; value: WebPushNotificationPreferences }
+      | { scope: "device"; value: WebPushDevicePreferences },
+  ) => {
+    if (completion) {
+      onSettled(() => {
+        void present(completion, edit).catch(() => {});
+      });
+    }
+    return completion;
+  };
+  const busy = () => saving() || props.push.loading;
+  return (
+    <>
+      <Show when={!initialStatusPending()}>
+        <WebPushStatusSection
+          push={props.push}
+          actions={props.actions}
+          busy={busy()}
+          onSubmit={(completion) => submit(completion)}
+        />
+      </Show>
       <Errored
         fallback={() => (
-          <SettingsRow info title={t("configView.notifications.preferencesUnavailable")} />
+          <>
+            <Show when={initialStatusPending()}>
+              <WebPushStatusSection
+                push={props.push}
+                actions={props.actions}
+                busy={busy()}
+                onSubmit={(completion) => submit(completion)}
+              />
+            </Show>
+            <SettingsRow info title={t("configView.notifications.preferencesUnavailable")} />
+            <ChatAppNotifications />
+          </>
         )}
       >
-        <Loading on={props.push.read} fallback={null}>
+        <Loading
+          on={props.push.read}
+          fallback={
+            <Show when={initialStatusPending()}>
+              <WebPushLoadingPlaceholder />
+            </Show>
+          }
+        >
           {(latest(read), null)}
+          <Show when={initialStatusPending()}>
+            <WebPushStatusSection
+              push={props.push}
+              actions={props.actions}
+              busy={busy()}
+              onSubmit={(completion) => submit(completion)}
+            />
+          </Show>
           <Show when={props.push.canReadPreferences && latest(preferences)}>
             {(current) => (
               <div class="settings-stack">
@@ -436,6 +524,7 @@ function WebPushSection(props: {
               </div>
             )}
           </Show>
+          <ChatAppNotifications />
         </Loading>
       </Errored>
     </>
@@ -451,29 +540,39 @@ export function NotificationsSection(props: NotificationsSectionProps) {
           <Show
             when={props.webPush}
             fallback={
-              <NotificationSection
-                title={t("configView.notifications.title")}
-                status={
-                  <SettingsStatus kind="muted" label={t("configView.notifications.unavailable")} />
-                }
-              >
-                <div class="settings-row" data-settings-info>
-                  <div class="settings-row__text">
-                    <span class="settings-row__desc">
-                      {t("configView.notifications.unavailableHint")}
-                    </span>
+              <>
+                <NotificationSection
+                  title={t("configView.notifications.title")}
+                  status={
+                    <SettingsStatus
+                      kind="muted"
+                      label={t("configView.notifications.unavailable")}
+                    />
+                  }
+                >
+                  <div class="settings-row" data-settings-info>
+                    <div class="settings-row__text">
+                      <span class="settings-row__desc">
+                        {t("configView.notifications.unavailableHint")}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              </NotificationSection>
+                </NotificationSection>
+                <ChatAppNotifications />
+              </>
             }
           >
             {(push) => <WebPushSection push={push()} actions={props} />}
           </Show>
         }
       >
-        {(native) => <NativeNotificationSection native={native()} actions={props} />}
+        {(native) => (
+          <>
+            <NativeNotificationSection native={native()} actions={props} />
+            <ChatAppNotifications />
+          </>
+        )}
       </Show>
-      <ChatAppNotifications />
     </SettingsPage>
   );
 }

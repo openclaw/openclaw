@@ -6,10 +6,16 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import type { WebPushNotificationPreferences } from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import type { ApplicationContext } from "../../app/context-types.ts";
 import { createNativeNotificationsCapability } from "../../app/native-notifications.ts";
 import type { WebPushSnapshot } from "../../app/web-push.ts";
 import "../../lib/toast-host.tsx";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import {
+  createApplicationGateway,
+  createSolidApplicationContextProvider,
+} from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { NotificationAgentsRow } from "./notification-agents.tsx";
 import { NotificationsSection } from "./notifications-section.tsx";
@@ -736,4 +742,154 @@ it("retires an unsaved selection with its page and connection lifetime", () => {
   flush();
   expect(view.queryByRole("dialog")).toBeNull();
   expect(save).not.toHaveBeenCalled();
+});
+
+it("holds initial Web Push status and Chat apps behind one loading boundary without re-skeletonizing on refresh", async () => {
+  const request = vi.fn(async (method: string) => {
+    if (method === "channels.status") {
+      return {
+        ts: 1,
+        channelOrder: ["telegram"],
+        channelLabels: { telegram: "Telegram" },
+        channels: {},
+        channelAccounts: { telegram: [{ accountId: "default", allowFrom: [] }] },
+        channelDefaultAccountId: { telegram: "default" },
+      };
+    }
+    if (method === "users.channelIdentity") {
+      return {
+        status: "ready",
+        accounts: [{ accountId: "default", available: true, senderIds: ["42"] }],
+      };
+    }
+    if (method === "users.prefs.get") {
+      return {
+        status: "ok",
+        entries: {
+          "notifications.channels.v1": {
+            accounts: { '["telegram","default","42"]': { enabled: true } },
+          },
+        },
+      };
+    }
+    return {};
+  });
+  const client = createTestGatewayClient(request);
+  const source = createApplicationGateway({
+    client: null,
+    phase: "connecting",
+    offlineStable: false,
+    hello: null,
+    canvasPluginSurfaceUrl: null,
+    assistantAgentId: "main",
+    sessionKey: "main",
+    lastError: null,
+    lastErrorCode: null,
+  });
+  const { wrapper: Provider } = createSolidApplicationContextProvider({
+    gateway: source.gateway,
+  } as unknown as ApplicationContext);
+  const [connected, setConnected] = createSignal(false);
+  const [current, setCurrent] = createSignal<WebPushSnapshot>({
+    supported: true,
+    canManage: false,
+    canReadPreferences: false,
+    permission: "granted",
+    subscription: "unknown",
+    loading: false,
+  });
+  const retired = new Promise<void>(() => {});
+  const view = mountSolid(() => (
+    <Provider>
+      <NotificationsSection
+        connected={connected()}
+        presentationRetired={() => retired}
+        webPush={current()}
+      />
+    </Provider>
+  ));
+
+  expect(
+    view.container.querySelector('.settings-loading-skeleton[aria-busy="true"]'),
+  ).not.toBeNull();
+  expect(view.container.querySelector('[id="notifications.pushSubscription"]')).toBeNull();
+  expect(view.container.textContent).not.toContain("Chat apps");
+
+  const initialRead = createDeferred();
+  source.publish({
+    ...source.gateway.snapshot,
+    phase: "connected",
+    client,
+    selfUser: { id: "profile-owner" },
+    hello: {
+      server: { connId: "conn-1" },
+      auth: { role: "operator", scopes: ["operator.admin"] },
+    },
+  } as unknown as typeof source.gateway.snapshot);
+  setConnected(true);
+  setCurrent({
+    supported: true,
+    canManage: true,
+    canReadPreferences: true,
+    permission: "granted",
+    subscription: "unknown",
+    loading: false,
+    read: initialRead.promise,
+  });
+  flush();
+
+  expect(
+    view.container.querySelector('.settings-loading-skeleton[aria-busy="true"]'),
+  ).not.toBeNull();
+  expect(view.container.querySelector('[id="notifications.pushSubscription"]')).toBeNull();
+  expect(view.container.textContent).not.toContain("Chat apps");
+
+  setCurrent({ ...webPush(), read: initialRead.promise });
+  initialRead.resolve();
+  await waitForSolid(() => {
+    expect(view.container.querySelector(".settings-loading-skeleton")).toBeNull();
+    expect(view.container.querySelector('[id="notifications.pushSubscription"]')).not.toBeNull();
+    expect(view.container.querySelector(".settings-stack")).not.toBeNull();
+    expect(view.container.textContent).toContain("Telegram · 42");
+  });
+
+  const refreshRead = createDeferred();
+  setCurrent({ ...webPush(), read: refreshRead.promise });
+  flush();
+  expect(view.container.querySelector(".settings-loading-skeleton")).toBeNull();
+  expect(view.container.querySelector('[id="notifications.pushSubscription"]')).not.toBeNull();
+  expect(view.container.querySelector(".settings-stack")).not.toBeNull();
+  expect(view.container.textContent).toContain("Telegram · 42");
+  refreshRead.resolve();
+});
+
+it("recovers from a rejected initial Web Push read instead of sticking on the loading skeleton", async () => {
+  const failedRead = createDeferred();
+  const retired = new Promise<void>(() => {});
+  const view = mountSolid(() => (
+    <NotificationsSection
+      connected={true}
+      presentationRetired={() => retired}
+      webPush={{
+        supported: true,
+        canManage: true,
+        canReadPreferences: true,
+        permission: "granted",
+        subscription: "unknown",
+        loading: false,
+        read: failedRead.promise,
+      }}
+    />
+  ));
+  expect(
+    view.container.querySelector('.settings-loading-skeleton[aria-busy="true"]'),
+  ).not.toBeNull();
+  failedRead.reject(new Error("Example bootstrap failure"));
+  await waitForSolid(() => {
+    expect(view.container.querySelector(".settings-loading-skeleton")).toBeNull();
+    expect(view.container.querySelector('[id="notifications.pushSubscription"]')).not.toBeNull();
+    expect(view.container.textContent).toContain(
+      "Couldn’t load notification preferences. Reload this page to try again.",
+    );
+  });
 });
