@@ -1,6 +1,6 @@
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { dispatchLowLevelChannelReplyFromConfig } from "../auto-reply/reply/dispatch-from-config.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
@@ -912,7 +912,10 @@ describe("prepared runtime generation admission", () => {
     }
     await expect(detachedAdmission).rejects.toThrow("plugin generation was superseded");
 
-    await expect(acquirePrevious()).rejects.toThrow("plugin generation was superseded");
+    await expect(acquirePrevious()).rejects.toMatchObject({
+      message: expect.stringContaining("plugin generation was superseded"),
+      pluginGenerationFailure: "generation_mismatch",
+    });
     expect(readSnapshot(committedInput)).toBe(committedSnapshot);
 
     await using next = await acquireRun(committedInput);
@@ -920,6 +923,20 @@ describe("prepared runtime generation admission", () => {
     expect(getPreparedModelRuntimePolicyConfigReader(next.snapshot)).toBe(
       getPreparedModelRuntimePolicyConfigReader(committedSnapshot),
     );
+  });
+  it("distinguishes an absent plugin owner from a published owner awaiting refresh", async () => {
+    const config = {};
+    await publishGateway(config);
+    const runtime = await publishedRuntime();
+    assert.isDefined(runtime);
+    const pin = { pluginGeneration: runtime.pluginGeneration };
+    await expect(acquireRun(fixture.agentInput("removed", config), pin)).rejects.toMatchObject({
+      pluginGenerationFailure: "owner_missing",
+    });
+    markStale("awaiting plugin refresh");
+    await expect(acquireRun(agentInput(config), pin)).rejects.toMatchObject({
+      pluginGenerationFailure: "refresh_required",
+    });
   });
   it("does not let a stale dynamic lease authorize a replacement generation", async () => {
     const config = {};
