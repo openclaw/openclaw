@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.REPLY_HANDOFF_TIMEOUT_MS
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -31,8 +32,6 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
-
-private const val REPLY_HANDOFF_TIMEOUT_MS = 2_000L
 
 internal class ChatReaderAnchors(
   val listState: LazyListState?,
@@ -103,7 +102,7 @@ internal class ChatReaderAnchors(
     val saved =
       history.rows.asReversed().firstNotNullOfOrNull { item ->
         val message = (item as? ChatTimelineItem.Message)?.message ?: return@firstNotNullOfOrNull null
-        item.takeIf { message.runId == run.runId && message.isAssistantAnswer(last.text) }
+        item.takeIf { message.runId == run.runId && message.isAssistantAnswer(refresh?.finalText) }
       }
     if (saved != null) {
       SideEffect {
@@ -122,8 +121,9 @@ internal class ChatReaderAnchors(
         held = null
       }
     }
-    if (last.owner == run) return last
-    val acknowledged = last.copy(owner = run)
+    val text = if (paused == null) refresh?.finalText ?: last.text else last.text
+    if (last.owner == run && text == last.text) return last
+    val acknowledged = last.copy(owner = run, text = text)
     SideEffect { held = acknowledged }
     return acknowledged
   }

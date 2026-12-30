@@ -40,6 +40,7 @@ private fun ChatPendingToolCall.presentationKey(): Pair<String, String?> = (pres
 internal fun PreparedChatHistory.projectToolActivity(
   items: List<ChatTimelineItem>,
   live: List<ChatPendingToolCall>,
+  retainedRunId: String?,
 ): List<ChatTimelineItem> {
   val groups = linkedMapOf<String, ChatTimelineItem.ToolActivity>()
   // Timeline order is reversed. Preserve invocation order within each disclosure.
@@ -56,6 +57,7 @@ internal fun PreparedChatHistory.projectToolActivity(
         )
       }
   }
+  val afterReply = retainedRunId?.let { "$toolScope:after:$it" }
   val durable = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
   live.sortedBy { it.startedAtMs }.forEach { call ->
     val scope = call.runId?.let(toolScopesByRun::get) ?: toolScope
@@ -76,7 +78,12 @@ internal fun PreparedChatHistory.projectToolActivity(
     val alert = if (call.activity != null) call.activity.status in setOf("blocked", "failed") else call.isError == true
     if (folded && !alert) return@forEach
     val hiddenOwner = if (folded) durable.singleOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } } else null
-    val liveKey = liveDisclosureKeys[scope] ?: scope
+    val liveKey =
+      if (afterReply != null && call.runId != null && call.runId != retainedRunId && call.runId !in toolScopesByRun) {
+        afterReply
+      } else {
+        liveDisclosureKeys[scope] ?: scope
+      }
     val group =
       visible ?: hiddenOwner?.let { owner ->
         groups[owner.disclosureKey] ?: owner.copy(tools = listOf(owner.tools.first { it.identity == key }))
@@ -126,10 +133,15 @@ internal fun PreparedChatHistory.projectToolActivity(
           it is ChatTimelineItem.RecoveryOutboxCommand || it is ChatTimelineItem.OutboxRecoveryHeader
       }.dropLastWhile { it is ChatTimelineItem.Thinking }
   return buildList {
-    addAll(prefix)
+    prefix.forEach { item ->
+      if (item is ChatTimelineItem.StreamingAssistant && afterReply != null && afterReply in edgeScopes) {
+        add(groups.getValue(afterReply))
+        emitted.add(afterReply)
+      }
+      add(item)
+    }
     edgeScopes.forEach { scope ->
-      add(groups.getValue(scope))
-      emitted.add(scope)
+      if (emitted.add(scope)) add(groups.getValue(scope))
     }
     items.drop(prefix.size).forEach { item ->
       if (item is ChatTimelineItem.Message) {

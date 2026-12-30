@@ -25,7 +25,8 @@ class ChatTimelineTest {
     val preamble = textMessage("work", "assistant", "Checking trains.").copy(runId = "a", toolUse = true)
     assertFalse(preamble.isAssistantAnswer(answer))
     assertTrue(preamble.copy(phase = "final_answer").isAssistantAnswer(answer))
-    assertTrue(preamble.isAssistantAnswer("Checking trains."))
+    assertFalse(preamble.isAssistantAnswer())
+    assertTrue(preamble.isAssistantAnswer(finalText = "Checking trains."))
     assertFalse(preamble.copy(phase = "commentary").isAssistantAnswer("Checking trains."))
   }
 
@@ -60,6 +61,8 @@ class ChatTimelineTest {
     val commentary = work.copy(toolUse = false, phase = "commentary")
     assertEquals(listOf("message:a", "message:old", "stream", "message:b", "message:lookup", "thinking"), order(earlier + next + commentary))
     assertEquals(listOf("message:b", "message:lookup", "stream", "thinking"), order(listOf(next, work.copy(toolUse = false, phase = "final_answer"))))
+    val divider = textMessage("divider", "system", "Compaction").copy(transcriptMarker = ChatTranscriptMarker("compaction", "saved"))
+    assertEquals(listOf("stream", "message:b", "divider:compaction:saved", "message:lookup", "thinking"), order(listOf(next, divider, work)))
     assertEquals(listOf("stream", "thinking"), order(emptyList()))
   }
 

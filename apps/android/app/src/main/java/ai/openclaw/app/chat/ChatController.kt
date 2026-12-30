@@ -88,6 +88,7 @@ import java.util.concurrent.atomic.AtomicLong
 internal const val SESSION_LIST_FETCH_LIMIT = 200
 internal const val PERSONAL_SESSION_PINS_CAPABILITY = "personal-session-pins"
 internal const val SESSION_UNREAD_ACK_CAPABILITY = "session-unread-ack-contract"
+internal const val REPLY_HANDOFF_TIMEOUT_MS = 2_000L
 internal const val CHAT_HISTORY_TRUNCATION_SUFFIX = "\n...(truncated)..."
 
 // chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
@@ -529,9 +530,10 @@ class ChatController internal constructor(
     val readerKey: String? = owner?.runId,
   )
 
-  internal data class ReplyRefresh(
+  internal class ReplyRefresh(
     val run: ChatRunOwner,
     val readerKey: String,
+    val finalText: String? = null,
   )
 
   private data class RunLifecycleOwner(
@@ -7121,12 +7123,11 @@ class ChatController internal constructor(
         }
 
         "final", "aborted", "error" -> {
-          if (state == "final") {
+          val terminalMessage = if (state == "final") payload["message"].asObjectOrNull()?.let { parseMessage(it) } else null
+          if (terminalMessage != null) {
             val privateMessage =
-              payload["message"]
-                .asObjectOrNull()
-                ?.let { parseMessage(it) }
-                ?.takeIf { it.privateCommandRedactedContent != null }
+              terminalMessage
+                .takeIf { it.privateCommandRedactedContent != null }
                 ?.let { it.copy(runId = it.runId ?: runId) }
             if (privateMessage != null) {
               _messages.value = mergeHistoryMessages(_messages.value, listOf(privateMessage))
@@ -7186,13 +7187,24 @@ class ChatController internal constructor(
           if (state == "error" && (isPending || ownsDiagnostic)) {
             updateLocalizedErrorText(payload["errorMessage"].asStringOrNull()?.let(::verbatimText) ?: nativeText("Chat failed"))
           }
+          val run = liveRunOwner(runId)
           val finalReply =
-            if (terminalHasAssistantMessage && runId != null) {
-              liveRunOwner(runId)?.let { ReplyRefresh(it, localRunKey(runId)) }
+            if (terminalHasAssistantMessage && runId != null && run != null) {
+              val text =
+                terminalMessage
+                  ?.takeUnless { it.privateCommandRedactedContent != null || it.toolUse || it.phase == "commentary" }
+                  ?.content
+                  ?.singleOrNull()
+                  ?.takeIf { it.type == "text" }
+                  ?.text
+                  ?.takeIf { it.isNotBlank() }
+              ReplyRefresh(run, localRunKey(runId), text)
             } else {
               null
             }
-          if (finalReply != null) refreshingRepliesState.update { it + finalReply }
+          if (run != null) {
+            refreshingRepliesState.update { replies -> replies.filterNot { it.run == run } + listOfNotNull(finalReply) }
+          }
           if (runId != null && !isPending) {
             clearLiveRunUi(runId)
             if (resolvesWithoutReply) terminalWithoutReplyRunIds.add(runId)
@@ -7568,6 +7580,16 @@ class ChatController internal constructor(
             }
           if (!accepted) return
           if (isLocallyOwnedRun(lifecycleRunId)) {
+            val stream = streamingAssistantState.value
+            val owner = stream?.owner
+            if (phase == "end" && owner != null && owner.runId == lifecycleRunId && owner.owner == currentChatComposerRoutingOwner()) {
+              val pending = ReplyRefresh(owner, stream.readerKey ?: localRunKey(lifecycleRunId))
+              refreshingRepliesState.update { it + pending }
+              scope.launch {
+                delay(REPLY_HANDOFF_TIMEOUT_MS)
+                refreshingRepliesState.update { it - pending }
+              }
+            }
             clearPendingRun(lifecycleRunId)
           } else {
             publishRunPresentation()

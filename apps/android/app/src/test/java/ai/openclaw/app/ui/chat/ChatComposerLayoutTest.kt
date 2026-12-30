@@ -1048,14 +1048,20 @@ class ChatComposerLayoutTest {
   @Test
   fun finishedReplyLeavesTheHelperWaitVisible() = checkFollowingReply(ReplyOverlap.Helper)
 
-  private enum class ReplyOverlap { None, Blank, Prompt, ToolPreamble, Saved, FollowUp, Helper }
+  @Test
+  fun lifecycleEndKeepsReplyUntilFinalHistory() = checkFollowingReply(ReplyOverlap.Lifecycle)
+
+  @Test
+  fun matchingToolPreambleCannotReplaceLongerFinalText() = checkFollowingReply(ReplyOverlap.Matching)
+
+  private enum class ReplyOverlap { None, Lifecycle, Matching, Blank, Prompt, ToolPreamble, Saved, FollowUp, Helper }
 
   private fun checkFollowingReply(overlap: ReplyOverlap = ReplyOverlap.None) {
     selectReaderGateway()
     val prompt = "When is the last ferry?"
     val reply = "The last ferry leaves at sunset."
     val saved = "$reply Meet at pier four."
-    val cursor = overlap == ReplyOverlap.Prompt || overlap == ReplyOverlap.ToolPreamble
+    val cursor = overlap == ReplyOverlap.Prompt || overlap == ReplyOverlap.ToolPreamble || overlap == ReplyOverlap.Matching
     val finished = AtomicReference<String?>()
     val delayed = CompletableDeferred<JsonObject>()
     val release = CompletableDeferred<Unit>()
@@ -1103,6 +1109,14 @@ class ChatComposerLayoutTest {
       preview.assertIsDisplayed()
       waiting.assertDoesNotExist()
       var seq = 2
+      if (overlap == ReplyOverlap.Lifecycle) {
+        composeRule.runOnIdle {
+          controller.handleGatewayEvent("agent", """{"sessionKey":"$session","runId":"$run","seq":2,"stream":"lifecycle","data":{"phase":"end"}}""")
+        }
+        composeRule.waitForIdle()
+        assertEquals(null, model.chatStreamingAssistant.value)
+        preview.assertIsDisplayed()
+      }
       if (overlap == ReplyOverlap.Blank) {
         composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, seq++, "", "")) }
         preview.assertDoesNotExist()
@@ -1115,7 +1129,7 @@ class ChatComposerLayoutTest {
             if (overlap == ReplyOverlap.Prompt) {
               """{"role":"user","idempotencyKey":"$run:user","content":"$prompt","__openclaw":{"id":"$entryId","runId":"$run"}}"""
             } else {
-              """{"role":"assistant","stopReason":"toolUse","content":[{"type":"text","text":"Checking the timetable."}],"__openclaw":{"id":"$entryId","runId":"$run"}}"""
+              """{"role":"assistant","stopReason":"toolUse","content":[{"type":"text","text":"${if (overlap == ReplyOverlap.Matching) reply else "Checking the timetable."}"}],"__openclaw":{"id":"$entryId","runId":"$run"}}"""
             }
           withTranscriptHistory("""{"sessionId":"reader-history","kind":"delta","deltaCursor":"reader-next","messages":[]}""") {
             composeRule.runOnIdle {
@@ -1129,18 +1143,22 @@ class ChatComposerLayoutTest {
             val canonical = model.chatMessages.value.single { it.idempotencyKey == local.idempotencyKey }
             assertTrue("The saved prompt replaced the local row", canonical.id != local.id)
           }
-          preview.assertIsDisplayed()
+          if (overlap != ReplyOverlap.Matching) preview.assertIsDisplayed()
         }
         composeRule.runOnIdle {
           finished.set(run)
-          controller.handleGatewayEvent("chat", chatTerminalPayload(session, run, seq, assistantText = reply))
+          controller.handleGatewayEvent("chat", chatTerminalPayload(session, run, seq, assistantText = if (overlap == ReplyOverlap.Matching) saved else reply))
         }
         composeRule.waitUntil(timeoutMillis = 5_000) {
           composeRule.runOnIdle { delayed.isCompleted && model.chatStreamingAssistant.value == null && model.chatRefreshingReplies.value.any { it.run.runId == run } }
         }
         composeRule.mainClock.advanceTimeBy(3_000)
         when (overlap) {
-          ReplyOverlap.None, ReplyOverlap.Blank, ReplyOverlap.Prompt, ReplyOverlap.ToolPreamble -> {
+          ReplyOverlap.Matching -> {
+            composeRule.onNodeWithText(saved, useUnmergedTree = true).assertIsDisplayed()
+          }
+
+          ReplyOverlap.None, ReplyOverlap.Lifecycle, ReplyOverlap.Blank, ReplyOverlap.Prompt, ReplyOverlap.ToolPreamble -> {
             preview.assertIsDisplayed()
           }
 

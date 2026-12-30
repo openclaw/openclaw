@@ -234,7 +234,7 @@ internal fun PreparedChatHistory.buildTimeline(
         add(finishedReplyIndex(historyStart, replyPrompt, replyRunId), ChatTimelineItem.StreamingAssistant(stream))
       }
     }
-  val items = projectToolActivity(sourceItems, pendingToolCalls)
+  val items = projectToolActivity(sourceItems, pendingToolCalls, retainedRunId = if (stream != null && !streamLive) replyRunId else null)
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
@@ -264,11 +264,11 @@ internal fun PreparedChatHistory.buildTimeline(
   )
 }
 
-internal fun ChatMessage.isAssistantAnswer(preview: String? = null): Boolean {
+internal fun ChatMessage.isAssistantAnswer(finalText: String? = null): Boolean {
   if (role != "assistant" || isSyntheticDisplay || isForwardedBoundary() || phase == "commentary") return false
   if (phase == "final_answer") return true
   if (content.any { it.toolActivity != null }) return false
-  return !toolUse || (preview != null && content.singleOrNull()?.text?.trim() == preview.trim())
+  return !toolUse || (finalText != null && content.singleOrNull()?.text?.trim() == finalText.trim())
 }
 
 private fun List<ChatTimelineItem>.finishedReplyIndex(
@@ -284,12 +284,13 @@ private fun List<ChatTimelineItem>.finishedReplyIndex(
     val item = this[index]
     if (runId != null && item.continuesRun(runId)) return endOfTurn
     val startsTurn = item.startsTurn()
+    val compaction = item is ChatTimelineItem.SystemDivider && item.kind == SystemDividerKind.Compaction
     val message = (item as? ChatTimelineItem.Message)?.message
     if (message?.role == "user") {
       val sameSend = sendKey != null && message.idempotencyKey?.trim() == sendKey
       if (unanswered) fallback = index + 1
       if (message.id == prompt?.id || sameSend) fallback = endOfTurn
-    } else if (startsTurn || message?.isAssistantAnswer() == true) {
+    } else if (message?.isAssistantAnswer() == true || (startsTurn && !compaction)) {
       unanswered = false
     }
     if (startsTurn) endOfTurn = index + 1
