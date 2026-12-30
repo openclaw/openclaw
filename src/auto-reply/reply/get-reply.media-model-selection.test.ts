@@ -63,6 +63,12 @@ const pinnedEntry: SessionEntry = {
   providerOverride: "lmstudio",
   modelOverride: "video-model",
 };
+const legacyPinEntry: SessionEntry = {
+  sessionId: "session-legacy-pin",
+  updatedAt: 1,
+  providerOverride: "lmstudio",
+  modelOverride: "video-model",
+};
 
 function videoCtx(overrides: Partial<MsgContext> = {}): ReturnType<typeof buildGetReplyCtx> {
   return buildGetReplyCtx({
@@ -168,6 +174,40 @@ describe("getReplyFromConfig media model selection", () => {
   it("keeps the default model for an auto-sourced override (only user pins redirect native video)", async () => {
     mocks.resolveReplySessionPreprocessingState.mockReturnValue(
       preprocessingStateWith({ ...pinnedEntry, modelOverrideSource: "auto" }),
+    );
+
+    await getReplyFromConfig(videoCtx(), undefined, withFastReplyConfig({}));
+
+    expect(mocks.applyMediaUnderstanding).toHaveBeenCalledWith(
+      expect.objectContaining({
+        activeModel: defaultActiveModel,
+        nativeCapabilityModel: defaultActiveModel,
+      }),
+    );
+  });
+
+  it("judges native video support against a legacy user pin stored without a source tag", async () => {
+    mocks.resolveReplySessionPreprocessingState.mockReturnValue(
+      preprocessingStateWith(legacyPinEntry),
+    );
+
+    await getReplyFromConfig(videoCtx(), undefined, withFastReplyConfig({}));
+
+    expect(mocks.applyMediaUnderstanding).toHaveBeenCalledWith(
+      expect.objectContaining({
+        activeModel: defaultActiveModel,
+        nativeCapabilityModel: pinnedActiveModel,
+      }),
+    );
+  });
+
+  it("keeps the default model for a legacy automatic fallback without a source tag", async () => {
+    mocks.resolveReplySessionPreprocessingState.mockReturnValue(
+      preprocessingStateWith({
+        ...legacyPinEntry,
+        modelOverrideFallbackOriginProvider: "openai",
+        modelOverrideFallbackOriginModel: "gpt-4o-mini",
+      }),
     );
 
     await getReplyFromConfig(videoCtx(), undefined, withFastReplyConfig({}));

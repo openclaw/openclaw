@@ -421,7 +421,8 @@ async function resolveReplyFromConfig(
       let nativeMediaProvider = provider;
       let nativeMediaModel = model;
       if (
-        preprocessingState?.sessionEntry?.modelOverrideSource === "user" &&
+        preprocessingState?.sessionEntry &&
+        resolveSessionModelOverrideSource(preprocessingState.sessionEntry) === "user" &&
         !hasResolvedTurnModelOverride &&
         !utilityModelSelectionLocked
       ) {
