@@ -122,11 +122,20 @@ const separateGateway = [
   "This CLI may reach a different Gateway, which reads its own settings. Set up the channel where that Gateway runs, then check it there, using the same --profile or --container as that Gateway:",
   "openclaw channels status --probe",
 ];
+const separateSettingsCheck = [
+  "If that Gateway reads separate settings, set up the channel where it runs, then check it there, using the same --profile or --container as that Gateway:",
+  "openclaw channels status --probe",
+];
+const localCheck = (probe: string) =>
+  [
+    "If the Gateway this CLI reaches reads the settings you just saved, check the channel from here:",
+    probe,
+    ...separateSettingsCheck,
+  ].join("\n");
 const overrideCheck = [
   "OPENCLAW_GATEWAY_URL is set, so this CLI uses that address. If that Gateway reads the settings you just saved, check the channel from here. The check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD:",
   "openclaw --profile work channels status --probe",
-  "If that Gateway reads separate settings, set up the channel where it runs, then check it there, using the same --profile or --container as that Gateway:",
-  "openclaw channels status --probe",
+  ...separateSettingsCheck,
 ];
 
 async function runTerminalSetup(config: OpenClawConfig, prompter = createTerminalPrompter()) {
@@ -155,7 +164,7 @@ it.each(["work", "default", "customer-support-production-environment-main"])(
       const prompter = await runTerminalSetup({});
 
       expect(prompter.plain).toHaveBeenCalledWith(
-        `To check that the channel connects, run:\nopenclaw --profile ${profile} channels status --probe`,
+        localCheck(`openclaw --profile ${profile} channels status --probe`),
       );
       expect(JSON.stringify(vi.mocked(prompter.note).mock.calls)).not.toContain("channels status");
       expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved.");
@@ -169,9 +178,7 @@ it("logs the connection check when the prompter has no plain output", async () =
   const log = vi.spyOn(runtime, "log").mockImplementation(() => {});
   try {
     await runTerminalSetup({}, createWizardPrompter({ confirm: vi.fn(async () => true) }));
-    expect(log).toHaveBeenCalledWith(
-      "To check that the channel connects, run:\nopenclaw channels status --probe",
-    );
+    expect(log).toHaveBeenCalledWith(localCheck("openclaw channels status --probe"));
   } finally {
     log.mockRestore();
   }
@@ -221,37 +228,43 @@ it.each([
   },
 );
 
-it.each([
-  {
-    source: "gateway.remote.url",
-    config: { gateway: { mode: "remote", remote: { url: "ws://gateway.example.test:18789" } } },
-    env: {},
-  },
-  {
-    source: "gateway.remote.url",
-    config: { gateway: { mode: "remote", remote: { url: "gateway.example.test:18789" } } },
-    env: {},
-  },
-  {
-    source: "OPENCLAW_GATEWAY_URL",
-    config: { gateway: { mode: "local", port: 19555 } },
-    env: { OPENCLAW_GATEWAY_URL: "ws://gateway.example.test:18789" },
-  },
-] as const)(
-  "names $source and the recovery guide, without a credential hint, when its address is refused",
-  async ({ source, config, env }) => {
+it.each(["ws://gateway.example.test:18789", "gateway.example.test:18789"])(
+  "names gateway.remote.url and the recovery guide, without a credential hint, when %s is refused",
+  async (url) => {
     vi.stubEnv("OPENCLAW_PROFILE", "work");
     vi.stubEnv("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", "");
-    for (const [key, value] of Object.entries(env)) {
-      vi.stubEnv(key, value);
-    }
+    const config: OpenClawConfig = { gateway: { mode: "remote", remote: { url } } };
     try {
       const prompter = await runTerminalSetup(config);
 
       expect(prompter.plain).toHaveBeenCalledWith(
         [
-          `This CLI could not use the Gateway address in ${source}. Correct it first; see https://docs.openclaw.ai/gateway/remote.`,
+          "This CLI could not use the Gateway address in gateway.remote.url. Correct it first; see https://docs.openclaw.ai/gateway/remote.",
           ...separateGateway,
+        ].join("\n"),
+      );
+      expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it.each(["ws://gateway.example.test:18789", "127.0.0.1:19555"])(
+  "offers the profile check once a refused OPENCLAW_GATEWAY_URL %s is corrected",
+  async (url) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", "");
+    vi.stubEnv("OPENCLAW_GATEWAY_URL", url);
+    try {
+      const prompter = await runTerminalSetup({ gateway: { mode: "local", port: 19555 } });
+
+      expect(prompter.plain).toHaveBeenCalledWith(
+        [
+          "This CLI could not use the Gateway address in OPENCLAW_GATEWAY_URL. Correct it first; see https://docs.openclaw.ai/gateway/remote.",
+          "Once the address is corrected, if that Gateway reads the settings you just saved, check the channel from here. The check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD:",
+          "openclaw --profile work channels status --probe",
+          ...separateSettingsCheck,
         ].join("\n"),
       );
       expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
