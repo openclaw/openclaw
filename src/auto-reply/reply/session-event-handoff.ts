@@ -1069,6 +1069,28 @@ export function enqueueSessionEventForHost(
           onFailed: (error) => {
             failure ??= error instanceof Error ? error : String(error);
           },
+          shouldSuppressFailureNotice: (error) => {
+            if (
+              !(error instanceof SessionWorkStartChangedError) ||
+              !admissionPolicy.changed ||
+              signal.aborted ||
+              operation?.abortSignal.aborted ||
+              abandoned ||
+              startedAtMs !== undefined ||
+              previouslyCommitted ||
+              conversationResultCommitted ||
+              delivery.delivered ||
+              delivery.deliveryAttempted ||
+              delivery.deliveryAmbiguous ||
+              isDeletionBlocked?.()
+            ) {
+              return false;
+            }
+            if (options.execResultStored === true) {
+              return !inputRecorder?.isPendingInputConsumed?.();
+            }
+            return admissionPolicy.canReadmit(retry.configAttempt);
+          },
           onSuppressed: (reason) => {
             deliverySuppressionReason = reason === "silent" ? "silent" : undefined;
             if (reason === "aborted") {

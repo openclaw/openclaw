@@ -175,7 +175,8 @@ export async function handleAgentExecutionError(params: {
     deferPendingExec = false,
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
     const suppressErrorNotice =
-      deferPendingExec && suppressPendingExecFailureNotice(turn, params.runId);
+      (deferPendingExec && suppressPendingExecFailureNotice(turn, params.runId)) ||
+      run.internalEventExecution?.shouldSuppressFailureNotice?.(err) === true;
     const visibleReplyDelivered =
       isGenericRunnerFailure &&
       currentExpectation() === "optional" &&

@@ -1,0 +1,161 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { nodeCommand } from "../agents/bash-tools.lifecycle.test-support.js";
+import * as embeddedAgentModule from "../agents/embedded-agent.js";
+import {
+  extractAssistantPhaseText,
+  isSilentAssistantTranscriptMessage,
+} from "../shared/chat-message-content.js";
+import { readModelFallbackNotice } from "../shared/model-fallback-notice.js";
+import { readRunFailureNotice } from "../shared/run-failure-notice.js";
+import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
+import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+
+it(
+  "leaves no failure notice when a skills edit lands while a command wake starts",
+  { timeout: 120_000 },
+  async () => {
+    let workspace = "";
+    let calls = 0;
+    let patchedDuringWake = false;
+    const failureFrames: Array<{ runId?: string; suppressErrorNotice?: boolean }> = [];
+    const visibleAnswer = (value: unknown) => {
+      const message =
+        value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
+      if (
+        message?.role !== "assistant" ||
+        message.display === false ||
+        readModelFallbackNotice(message) ||
+        readRunFailureNotice(message) !== undefined ||
+        isSilentAssistantTranscriptMessage(message)
+      ) {
+        return undefined;
+      }
+      return extractAssistantPhaseText(message)?.trim() || undefined;
+    };
+
+    const fixture = createChatFixture("exec-wake-readmission", {
+      onEvent: ({ event, payload }) => {
+        if (event === "chat" && payload && typeof payload === "object" && "state" in payload) {
+          const frame = payload as {
+            state?: string;
+            runId?: string;
+            suppressErrorNotice?: boolean;
+          };
+          if (frame.state === "error") {
+            failureFrames.push({
+              runId: frame.runId,
+              suppressErrorNotice: frame.suppressErrorNotice,
+            });
+          }
+        }
+      },
+      configure: (config) => {
+        workspace = config.agents?.defaults?.workspace ?? "";
+        return {
+          ...config,
+          plugins: { slots: { memory: "none" } },
+          tools: {
+            allow: ["exec", "process"],
+            codeMode: false,
+            toolSearch: false,
+            exec: { host: "gateway", security: "full", ask: "off", notifyOnExit: true },
+          },
+        };
+      },
+      respond: async (body, _session, response) => {
+        if (!body.includes('"tools"') || body.includes("conversationLabelSource")) {
+          return "Wake readmission";
+        }
+        switch (++calls) {
+          case 1:
+            writeToolCall(response, "exec", {
+              command: nodeCommand(`const fs = require("node:fs");
+              const timer = setInterval(() => {
+                if (fs.existsSync("release")) { clearInterval(timer); console.log("job finished"); }
+              }, 50);`),
+              yieldMs: 10,
+              timeoutSeconds: 30,
+            });
+            return undefined;
+          case 2:
+            expect(body).toContain("Command still running");
+            return "Waiting for the job.";
+          default:
+            expect(body).toContain("Exec completed (");
+            return "Background job completed cleanly.";
+        }
+      },
+    });
+
+    const originalRunEmbeddedAgent = embeddedAgentModule.runEmbeddedAgent;
+    const runSpy = vi
+      .spyOn(embeddedAgentModule, "runEmbeddedAgent")
+      .mockImplementation(async (params) => {
+        if (!patchedDuringWake && params.prompt?.includes("Exec completed (")) {
+          patchedDuringWake = true;
+          const current = await fixture.client.request<{ hash: string }>("config.get", {});
+          await fixture.client.request("config.patch", {
+            baseHash: current.hash,
+            raw: JSON.stringify({ skills: { load: { watch: true } } }),
+          });
+        }
+        return await originalRunEmbeddedAgent(params);
+      });
+
+    try {
+      await runQaGatewayFixture(
+        async () => {
+          await fixture.start();
+          // Prime the config snapshot before the job starts so the fixture's own first write
+          // does not trigger the refusal ahead of the wake attempt.
+          const initialConfig = await fixture.client.request<{ hash: string }>("config.get", {});
+          await fixture.client.request("config.patch", {
+            baseHash: initialConfig.hash,
+            raw: JSON.stringify({ skills: { load: { watch: false } } }),
+          });
+
+          const { key: sessionKey } = await fixture.client.request<{ key: string }>(
+            "sessions.create",
+            { agentId: "main" },
+          );
+          await sendChatAndWait(fixture.client, sessionKey, "Run the job and report back.");
+          expect(workspace).toBeTruthy();
+          await fs.writeFile(path.join(workspace, "release"), "");
+
+          await expect
+            .poll(
+              async () => {
+                const history = await fixture.client.request<{ messages: unknown[] }>(
+                  "chat.history",
+                  { sessionKey },
+                );
+                return history.messages.some(
+                  (message) => visibleAnswer(message) === "Background job completed cleanly.",
+                );
+              },
+              { timeout: 30_000 },
+            )
+            .toBe(true);
+
+          expect(patchedDuringWake).toBe(true);
+          expect(failureFrames.filter((frame) => frame.suppressErrorNotice !== true)).toEqual([]);
+
+          const history = await fixture.client.request<{ messages: unknown[] }>("chat.history", {
+            sessionKey,
+          });
+          expect(
+            history.messages
+              .map((message) => readRunFailureNotice(message, { audience: "desktop" }))
+              .filter(Boolean),
+          ).toEqual([]);
+        },
+        () => fixture.close(),
+      );
+    } finally {
+      runSpy.mockRestore();
+    }
+  },
+);

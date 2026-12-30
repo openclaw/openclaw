@@ -267,6 +267,8 @@ export type SessionEventExecution = {
   beforeScheduledStart?: (runId: string) => Promise<void>;
   onCliLaunch?: () => void;
   onFailed?: (error: unknown) => void;
+  /** Suppresses visible failure notices when a pre-start config refusal will be retried. */
+  shouldSuppressFailureNotice?: (error: unknown) => boolean;
   onSuppressed?: (
     reason: "send-policy" | "room-event" | "silent" | "message-tool-only" | "aborted",
   ) => void;

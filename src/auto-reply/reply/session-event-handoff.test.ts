@@ -32,6 +32,7 @@ import {
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import * as sessionReplacement from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import * as sessionEntryRead from "../../config/sessions/session-entry-read-runtime.js";
+import { SessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
@@ -1639,5 +1640,82 @@ describe("session event requester origin", () => {
     expect(read([unattested, a1])).toEqual(defaultAlice);
     expect(eligible([unattested, a1])).toBeUndefined();
     expect(eligible([a1, unattested])).toBeUndefined();
+  });
+
+  it("suppresses failure notices only for retryable pre-start config refusals", async ({
+    receiptState: { env },
+    signal,
+  }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    const observations: Array<{
+      onConfigRefusal: boolean;
+      onOtherError: boolean;
+      afterStart: boolean;
+    }> = [];
+    dispatch.mockReset();
+    dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+      const execution = replyOptions!.internalEventExecution!;
+      const configError = new SessionWorkStartChangedError(
+        "Session event configuration changed; inspect the run before retrying",
+      );
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        tools: { deny: ["exec"] },
+      });
+      try {
+        execution.assertCurrent!();
+      } catch (error) {
+        const onConfigRefusal = execution.shouldSuppressFailureNotice?.(error) ?? false;
+        const onOtherError = execution.shouldSuppressFailureNotice?.(new Error("boom")) ?? false;
+        observations.push({ onConfigRefusal, onOtherError, afterStart: false });
+        try {
+          execution.onStarted("run-after-refusal");
+          observations[0]!.afterStart =
+            execution.shouldSuppressFailureNotice?.(configError) ?? false;
+        } catch {
+          // Ignore if ownership/state rejects start after refusal in mock dispatch.
+        }
+        throw error;
+      }
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    });
+
+    const receipt = enqueueCompletion(target, { execResultStored: true });
+    await withinTest(receipt.settled, signal);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(observations).toEqual([
+      { onConfigRefusal: true, onOtherError: false, afterStart: false },
+    ]);
+  });
+
+  it("stops suppressing failure notices once config readmission retries are exhausted", async ({
+    receiptState: { env },
+    signal,
+  }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    const suppressedOnAttempt: boolean[] = [];
+    dispatch.mockImplementation(async ({ replyOptions }) => {
+      const execution = replyOptions!.internalEventExecution!;
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        tools: { deny: suppressedOnAttempt.length % 2 === 0 ? ["write"] : ["edit"] },
+      });
+      try {
+        execution.assertCurrent!();
+      } catch (error) {
+        suppressedOnAttempt.push(execution.shouldSuppressFailureNotice?.(error) ?? false);
+        throw error;
+      }
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    });
+
+    const receipt = enqueueEvent("Wake event", {
+      agentId: "main",
+      sessionKey,
+      source: "exec",
+      expectedTarget: target,
+    });
+    await withinTest(receipt.settled, signal);
+    expect(suppressedOnAttempt).toEqual([true, true, false]);
   });
 });

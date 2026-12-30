@@ -4,6 +4,7 @@ import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { buildSourceReplyPayloadState } from "../../agents/embedded-agent-runner/run/source-reply-payloads.js";
 import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
+import { SessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import type { CronAgentExecutionPhaseUpdate } from "../../cron/types.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
@@ -1111,5 +1112,61 @@ describe("ordinary session event execution", () => {
       "completed",
       completionEvidence,
     );
+  });
+
+  it("suppresses error notice and payload when shouldSuppressFailureNotice returns true", async () => {
+    const terminalEvents: Array<{ phase?: string; suppressErrorNotice?: boolean }> = [];
+    const event = createEventExecution();
+    event.onTerminalEvent = (evt) => {
+      terminalEvents.push({
+        phase: evt.data.phase as string | undefined,
+        suppressErrorNotice: evt.data.suppressErrorNotice as boolean | undefined,
+      });
+    };
+    event.shouldSuppressFailureNotice = (err) => err instanceof SessionWorkStartChangedError;
+    const followupRun = createFollowupRun();
+    followupRun.run.internalEventExecution = event;
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new SessionWorkStartChangedError(
+        "Session event configuration changed; inspect the run before retrying",
+      ),
+    );
+    const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+    expect(result.outcome.kind).toBe("rejected");
+    if (result.outcome.kind === "rejected") {
+      expect(result.outcome.payload).toEqual({});
+    }
+    expect(terminalEvents).toContainEqual({
+      phase: "error",
+      suppressErrorNotice: true,
+    });
+  });
+
+  it("keeps failure notice when shouldSuppressFailureNotice returns false", async () => {
+    const terminalEvents: Array<{ phase?: string; suppressErrorNotice?: boolean }> = [];
+    const event = createEventExecution();
+    event.onTerminalEvent = (evt) => {
+      terminalEvents.push({
+        phase: evt.data.phase as string | undefined,
+        suppressErrorNotice: evt.data.suppressErrorNotice as boolean | undefined,
+      });
+    };
+    event.shouldSuppressFailureNotice = () => false;
+    const followupRun = createFollowupRun();
+    followupRun.run.internalEventExecution = event;
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new SessionWorkStartChangedError(
+        "Session event configuration changed; inspect the run before retrying",
+      ),
+    );
+    const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+    expect(result.outcome.kind).toBe("rejected");
+    if (result.outcome.kind === "rejected") {
+      expect(result.outcome.payload.text).toBeTruthy();
+    }
+    expect(terminalEvents).toContainEqual({
+      phase: "error",
+      suppressErrorNotice: undefined,
+    });
   });
 });
