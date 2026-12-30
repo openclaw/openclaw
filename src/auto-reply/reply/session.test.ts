@@ -3278,6 +3278,69 @@ describe("initSessionState internal channel routing preservation", () => {
       },
     );
 
+    it("routes a handoff to the new Matrix recipient even when the thread is unchanged", async () => {
+      const { resolveInboundConversation } = await loadBundledPluginFacade<{
+        resolveInboundConversation: NonNullable<
+          ChannelPlugin["messaging"]
+        >["resolveInboundConversation"];
+      }>({ pluginId: "matrix", artifactBasename: "thread-binding-api.ts" });
+      setActivePluginRegistry(
+        createTestRegistry([
+          {
+            pluginId: "matrix",
+            plugin: {
+              ...createChannelTestPluginBase({ id: "matrix", label: "Matrix" }),
+              messaging: { resolveInboundConversation },
+            },
+            source: "test",
+          },
+        ]),
+      );
+      onTestFinished(() => resetPluginRuntimeStateForTest());
+      const key = "agent:main:matrix:direct:@first:example.org";
+      const storePath = await makeStorePath("matrix-rollover-");
+      const threadId = "$shared";
+      const to = "user:@second:example.org";
+      await seedSession(storePath, key, {
+        sessionId: "matrix-direct",
+        updatedAt: Date.now(),
+        route: {
+          channel: "matrix",
+          target: { to: "user:@first:example.org" },
+          accountId: "default",
+          thread: { id: threadId, source: "turn" },
+        },
+      });
+      const result = await initSessionState({
+        ctx: {
+          ...webchatTurn,
+          SessionKey: key,
+          Body: "/reset",
+          OriginatingChannel: "matrix",
+          OriginatingTo: to,
+          AccountId: "default",
+          MessageThreadId: threadId,
+          ExplicitDeliverRoute: true,
+        },
+        cfg: { session: { store: storePath } },
+      });
+      expect(result.isNewSession).toBe(true);
+      const entry = loadSessionEntry({ storePath, sessionKey: key });
+      expect(entry?.delivery).toMatchObject({
+        route: { target: { to } },
+        context: { to, threadId },
+      });
+      const handoff = resolveEffectiveReplyRoute({
+        ctx: {
+          Provider: "webchat",
+          InputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+        },
+        entry,
+      });
+      expect(handoff).toMatchObject({ channel: "matrix", to, accountId: "default" });
+      expect(handoff.threadId).toBeUndefined();
+    });
+
     it("still takes the route from a Telegram turn", async () => {
       const { storePath } = await seedTelegramTopic("retired");
       const result = await initSessionState({

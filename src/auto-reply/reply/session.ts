@@ -184,6 +184,14 @@ function matchesStoredDeliveryRoute(
   if (!requested?.target?.to || stored.accountId !== requested.accountId) {
     return false;
   }
+  if (stored.target.to !== requested.target.to && (stored.thread || requested.thread)) {
+    const resolveRecipient = (to: string) =>
+      plugin?.messaging?.resolveInboundConversation?.({ to, conversationId: to, isGroup: true })
+        ?.conversationId;
+    if (!resolveRecipient(stored.target.to) || !resolveRecipient(requested.target.to)) {
+      return false;
+    }
+  }
   const comparisonRoute = (to: string, threadId?: string | number) => {
     const thread = stringifyRouteThreadId(threadId);
     const encodedThread = thread
