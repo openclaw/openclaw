@@ -1,5 +1,6 @@
 import {
   consumeJsonish,
+  protectClosedReasoning,
   type DowngradedToolCallScan,
   scanDowngradedToolCalls,
   scanLegacyBracketToolCallBlocks,
@@ -8,10 +9,7 @@ import {
 } from "./assistant-text-transforms.js";
 import { isInAssistantTraceLine } from "./assistant-trace-lines.js";
 import { isInsideMarkdownCodeRegion as isInsideCode } from "./markdown-code-regions.js";
-import {
-  findMarkdownCodeRegions as findCodeRegions,
-  scanReasoningTags,
-} from "./reasoning-tag-parser.js";
+import { findMarkdownCodeRegions as findCodeRegions } from "./reasoning-tag-parser.js";
 import { stripToolCallXmlTagsInternal } from "./tool-call-xml-transform.js";
 import { trimTextPreservingCode } from "./trim-code-text.js";
 
@@ -172,20 +170,7 @@ export function stripBlockToolResults(
   );
   scanLegacyBracketToolCallBlocks(source, regions, true, protect);
   scanDowngradedToolCalls(source, regions, protect);
-  let depth = 0;
-  let reasoningStart = 0;
-  for (const tag of scanReasoningTags(source).tags) {
-    if (tag.isSelfClosing || isInsideCode(tag.index, regions)) {
-      continue;
-    }
-    if (!tag.isClose) {
-      if (depth++ === 0) {
-        reasoningStart = tag.index;
-      }
-    } else if (depth > 0 && --depth === 0) {
-      protect(reasoningStart, tag.index + tag.text.length);
-    }
-  }
+  protectClosedReasoning(source, regions);
   let offset = 0;
   const ends = blocks.map((block, index) => {
     offset += (gaps[index]?.length ?? 0) + block.length;

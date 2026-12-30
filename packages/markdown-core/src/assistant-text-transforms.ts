@@ -119,6 +119,26 @@ export type LegacyBracketBlockScan = {
   pending: boolean;
 };
 
+export function protectClosedReasoning(
+  source: string,
+  regions: ReturnType<typeof findCodeRegions>,
+) {
+  let depth = 0;
+  let reasoningStart = 0;
+  for (const tag of scanReasoningTags(source).tags) {
+    if (tag.isSelfClosing || isInsideCode(tag.index, regions)) {
+      continue;
+    }
+    if (!tag.isClose) {
+      if (depth++ === 0) {
+        reasoningStart = tag.index;
+      }
+    } else if (depth > 0 && --depth === 0) {
+      regions.push({ start: reasoningStart, end: tag.index + tag.text.length, block: false });
+    }
+  }
+}
+
 export function scanLegacyBracketToolCallBlocks(
   text: string,
   codeRegions: ReturnType<typeof findCodeRegions>,
@@ -127,16 +147,18 @@ export function scanLegacyBracketToolCallBlocks(
 ): LegacyBracketBlockScan {
   let result = "";
   let cursor = 0;
-  const xml: Array<{ start: number; end: number }> = [];
+  let protectedOpeners = codeRegions;
   if (text.includes("<") && LEGACY_BRACKET_TOOL_BLOCK_QUICK_RE.test(text)) {
+    protectedOpeners = codeRegions.slice();
     stripToolCallXmlTagsInternal(
       text,
       { stripFunctionCallsXmlPayloads: true },
       false,
       () => codeRegions,
       undefined,
-      (start, end) => xml.push({ start, end }),
+      (start, end) => protectedOpeners.push({ start, end, block: false }),
     );
+    protectClosedReasoning(text, protectedOpeners);
   }
   const pendingStart = text.lastIndexOf("[");
   const pendingTail =
@@ -151,8 +173,7 @@ export function scanLegacyBracketToolCallBlocks(
     const openStart = openMatch.index;
     if (
       openStart < cursor ||
-      isInsideCode(openStart, codeRegions) ||
-      isInsideCode(openStart, xml) ||
+      isInsideCode(openStart, protectedOpeners) ||
       isInAssistantTraceLine(text, openStart)
     ) {
       continue;
@@ -168,8 +189,14 @@ export function scanLegacyBracketToolCallBlocks(
     closeRe.lastIndex = payloadStart;
     let closeMatch = closeRe.exec(text);
     while (closeMatch) {
-      if (!quoted?.(closeMatch.index) && !isInsideCode(closeMatch.index, codeRegions)) {
-        break;
+      if (!quoted?.(closeMatch.index)) {
+        if (!isInsideCode(closeMatch.index, codeRegions)) {
+          break;
+        }
+        const value = text.slice(payloadStart, closeMatch.index).trim();
+        if (/^[{["]/.test(value) && consumeJsonish(value, 0) === value.length) {
+          break;
+        }
       }
       closeMatch = closeRe.exec(text);
     }

@@ -1359,6 +1359,11 @@ it.each<{
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
   {
+    text: '[TOOL_RESULT] {"output":"found `"} [/TOOL_RESULT]\n<final>Use `counter`.</final>',
+    recover: false,
+    delivered: ["Use `counter`."],
+  },
+  {
     text: '[TOOL_RESULT] "<final>internal output</final>" [/TOOL_RESULT]',
     recover: true,
     delivered: [answer],
@@ -1736,6 +1741,7 @@ it.each<{
       "<final>Counter B.</final>",
     ],
     "Tool result: <think>\n<final>Counter B.</final>",
+    "<think>I saw [TOOL_RESULT] {}</think><final>Counter B.</final>[TOOL_RESULT] {} [/TOOL_RESULT]",
     '<tool_call>{"query":"[TOOL_RESULT] output: pending"}</tool_call><final>Counter B.</final>[TOOL_RESULT] output: ok [/TOOL_RESULT]',
     '[Tool Result for ID lookup]\n{"output":"<final>~~~text"}\n<final>Counter B.</final>',
     "[TOOL_RESULT] output: <tool_call>{} [/TOOL_RESULT]\n<final>Counter B.</final>\n<tool_call>{}</tool_call>",
