@@ -40,14 +40,18 @@ export {
 
 export function runOtelBackgroundCompletion(
   purpose: "session-observer" | "session-activity-summary" | "conversation-label" | "skill-diet",
+  beforeBackup?: () => Promise<void>,
 ) {
-  const run = () => runAttempts(purpose);
+  const run = () => runAttempts(purpose, beforeBackup);
   return purpose === "conversation-label" || purpose === "skill-diet"
     ? runWithBackgroundCompletionTrace(purpose, run)
     : run();
 }
 
-function runAttempts(purpose: Parameters<typeof runOtelBackgroundCompletion>[0]) {
+function runAttempts(
+  purpose: Parameters<typeof runOtelBackgroundCompletion>[0],
+  beforeBackup?: () => Promise<void>,
+) {
   const config = {
     agents: {
       defaults: { utilityModel: { primary: "local/primary", fallbacks: ["local/backup"] } },
@@ -68,6 +72,9 @@ function runAttempts(purpose: Parameters<typeof runOtelBackgroundCompletion>[0])
         model === "primary" ? { message: "invalid JSON", code: "invalid_response" } : undefined,
     },
     async ({ provider, model, purpose: attemptPurpose }) => {
+      if (model === "backup") {
+        await beforeBackup?.();
+      }
       const result = {
         provider,
         model,

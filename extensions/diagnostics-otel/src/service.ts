@@ -680,7 +680,7 @@ export function createDiagnosticsOtelService(
         active.unregisterTracePropagationBridge =
           ctx.internalDiagnostics?.registerTracePropagationBridge?.({
             resolveTurnContext: diagnosticsTrace.resolveTurnContext,
-            startBackgroundCompletion(context, purpose) {
+            startBackgroundCompletion(context, purpose, dispatch) {
               const { spanId } = context;
               if (!spanId) {
                 return undefined;
@@ -701,7 +701,7 @@ export function createDiagnosticsOtelService(
                     : {}),
                 },
                 undefined,
-                { parentContext: ROOT_CONTEXT },
+                { parentContext: dispatchSpans.parentContext(dispatch) ?? ROOT_CONTEXT },
               );
               diagnosticsTrace.activeTrustedSpans.set(spanId, span);
               if (purpose === "skill-workshop-review") {

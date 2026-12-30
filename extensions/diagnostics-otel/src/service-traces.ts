@@ -297,6 +297,14 @@ export function createDiagnosticsTraceRuntime(
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
   ) => {
+    if (evt.type === "message.dispatch.started" || evt.type === "message.processed") {
+      const dispatch = runtimeOptions.dispatchSpans.parentContext(
+        internalOrTrustedTraceContext(evt, metadata),
+      );
+      if (dispatch) {
+        return dispatch;
+      }
+    }
     const parent = exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT);
     return parent === null
       ? (internalOrTrustedExplicitParentContext(evt, metadata) ?? null)

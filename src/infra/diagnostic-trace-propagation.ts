@@ -52,6 +52,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
   startBackgroundCompletion?: (
     trace: DiagnosticTraceContext,
     purpose: BackgroundOperation,
+    dispatch?: DiagnosticTraceContext,
   ) => ((failed: boolean) => void) | undefined;
   startGatewayHttpSpan?: (
     trace: DiagnosticTraceContext,
@@ -91,10 +92,15 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
   }),
 );
 
-type DashboardTurn = { runId: string; harness?: DiagnosticTraceContext };
+type DashboardTurn = {
+  runId: string;
+  dispatch?: DiagnosticTraceContext;
+  harness?: DiagnosticTraceContext;
+};
 const dashboardTurn = new AsyncContext<DashboardTurn>(Symbol.for("openclaw.dashboardTurnTrace"));
 
 export function runWithDashboardTurnTrace<T>(turn: DashboardTurn, run: () => T): T {
+  turn.dispatch = getActiveDiagnosticTraceContext();
   return dashboardTurn.run(turn, run);
 }
 
@@ -130,7 +136,11 @@ export function runWithBackgroundCompletionTrace<T>(
   return runWithDiagnosticTraceContext(trace, async () => {
     let end: ((failed: boolean) => void) | undefined;
     try {
-      end = tracePropagationState.activeBridge?.startBackgroundCompletion?.(trace, purpose);
+      const bridge = tracePropagationState.activeBridge;
+      const dispatch = purpose === "conversation-label" && dashboardTurn.getStore()?.dispatch;
+      end = dispatch
+        ? bridge?.startBackgroundCompletion?.(trace, purpose, dispatch)
+        : bridge?.startBackgroundCompletion?.(trace, purpose);
     } catch {}
     let failed = true;
     try {
