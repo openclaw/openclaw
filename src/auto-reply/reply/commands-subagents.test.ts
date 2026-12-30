@@ -541,7 +541,16 @@ describe("subagents info", () => {
       "settled",
       "marked consumed",
     ],
+    ["pending", "pending", { state: "waiting" }, "pending", "waiting"],
     ["waiting", "in_progress", { state: "waiting" }, "in_progress", "waiting"],
+    ["discarded wait", "discarded", { state: "waiting" }, "discarded", undefined],
+    [
+      "discarded after consumption",
+      "discarded",
+      { state: "consumed", runId: "recipient" },
+      "discarded",
+      "marked consumed",
+    ],
   ] as const)(
     "reports only recorded completion and input state for %s",
     async (id, status, requesterDelivery, handling, input) => {

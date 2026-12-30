@@ -125,7 +125,7 @@ export async function handleSubagentsInfoAction(
           : undefined,
         delivery?.requesterDelivery?.state === "consumed"
           ? "Parent input: marked consumed"
-          : delivery?.requesterDelivery?.state === "waiting"
+          : delivery?.requesterDelivery?.state === "waiting" && delivery.status !== "discarded"
             ? "Parent input: waiting"
             : undefined,
         delivery?.discardReason ? `Delivery disposition: ${delivery.discardReason}` : undefined,
