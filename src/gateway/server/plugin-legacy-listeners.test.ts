@@ -9,6 +9,7 @@ import {
 import { text } from "node:stream/consumers";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getWebhookLegacyListener } from "../../plugin-sdk/webhook-ingress.js";
 import { readRequestBodyWithLimit } from "../../plugin-sdk/webhook-request-guards.js";
@@ -302,6 +303,35 @@ describe("legacy channel webhook ports", () => {
     await expectReply(send(1), { status: 503 });
     await retire(server, handoff.release);
     expect(httpServers).toEqual([gatewayServer]);
+  });
+
+  it("labels pathname matches but not port-only fallback during delivery and restart", async () => {
+    const ends = vi.fn();
+    cleanups.push(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startGatewayHttpSpan: (_trace, _method, _scheme, route) => (status) =>
+          ends(status, route.template),
+      }),
+    );
+    const lease = createPluginRuntimeCapabilityLease("webhook-owner");
+    withPluginHttpRouteRegistry(registry, () => register(), lease);
+    register({ path: "/declined", handler: () => false });
+    await listening();
+    const post = (path: string) => send(1, path, { method: "POST" });
+    await expectReply(post("/webhook"));
+    await expectReply(post("/other"), { status: 404, body: "" });
+    await expectReply(post("/declined"), { status: 404, body: "" });
+    park(lease);
+    await expectReply(post("/webhook"), { status: 503 });
+    await expectReply(post("/other"), { status: 503 });
+    expect(ends.mock.calls).toEqual([
+      [200, "/{pluginRoute}"],
+      [404, undefined],
+      [404, undefined],
+      [503, "/{pluginRoute}"],
+      [503, undefined],
+    ]);
   });
 
   it("delivers absolute-form callback targets unchanged to their legacy handler", async () => {

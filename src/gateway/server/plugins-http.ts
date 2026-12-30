@@ -310,6 +310,7 @@ export function createGatewayPluginRequestHandler(params: {
               grant.match === route.match,
           )),
     );
+    const pathMatchCount = matchedRoutes.length;
     if (legacyRequest) {
       for (const route of routes) {
         if (permitsLegacyPluginRoute(req, route) && !matchedRoutes.includes(route)) {
@@ -378,7 +379,7 @@ export function createGatewayPluginRequestHandler(params: {
       }
     }
 
-    for (const route of matchedRoutes) {
+    for (const [index, route] of matchedRoutes.entries()) {
       if (
         controlUiPluginGrant &&
         route.auth === "gateway" &&
@@ -409,7 +410,9 @@ export function createGatewayPluginRequestHandler(params: {
             )) !== false
           );
         };
-        setGatewayPluginRoute(res, route.match);
+        if (index < pathMatchCount) {
+          setGatewayPluginRoute(res, route.match);
+        }
         const handled = canRunPluginHttpRouteWithoutAdmission(route)
           ? await runRoute()
           : await runWithGatewayHttpWorkAdmission(res, runRoute);
