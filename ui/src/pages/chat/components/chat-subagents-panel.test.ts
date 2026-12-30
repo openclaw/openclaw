@@ -648,90 +648,192 @@ it.each(["account", "session"])("drops the old receipt on a change of %s", async
   expect(f.panel.querySelector(".chat-subagents__recovery")).toBeNull();
 });
 
-it("checks each outstanding request for the selected child once even when replies arrive in reverse", async () => {
-  const first = waitingChild("selected");
-  let selected = first;
-  const other = waitingChild("other");
-  const second = { ...recoveryTarget, runId: "later", generation: 3, createdAt: 456 };
-  const a = createDeferred<unknown>();
-  const b = createDeferred<unknown>();
-  onTestFinished(() => {
-    a.resolve({ status: "unconfirmed", actions: [] });
-    b.resolve({ status: "unconfirmed", actions: [] });
-  });
-  let confirm = false;
-  const calls: Record<string, unknown>[] = [];
-  const f = mountRows(() => [selected, other], false, {
-    recovery: (request) => {
-      calls.push(request);
-      if (request.key === other.key) {
-        return { status: "inspect-only", actions: [] };
+it.each(["status first", "availability first"])(
+  "restores same-run Retry after the exact Resume rejection (%s)",
+  async (order) => {
+    let row = waitingChild("selected");
+    const rejected = createDeferred<unknown>();
+    const availability = createDeferred<unknown>();
+    onTestFinished(() => {
+      rejected.resolve({ status: "unconfirmed", actions: [] });
+      availability.resolve({ status: "inspect-only", actions: [] });
+    });
+    const calls: Record<string, unknown>[] = [];
+    const f = mountRows(() => [row], false, {
+      recovery: (request) => {
+        calls.push(request);
+        if (calls.length === 1) {
+          return { status: "available", actions: ["resume"], target: recoveryTarget };
+        }
+        if (request.action === "retry") {
+          return { status: "accepted", actions: [], target: recoveryTarget, operation: "retry" };
+        }
+        if (!row.endedAt) {
+          return { status: "unconfirmed", actions: [] };
+        }
+        return request.operation ? rejected.promise : availability.promise;
+      },
+    });
+    await f.waitForCount(openSelector(false), 1);
+    f.find(openSelector(false))!.click();
+    await f.waitForCount(recoveryButtons, 1);
+    f.find(recoveryButtons)!.click();
+    await waitForSolid(() => expect(calls).toHaveLength(3));
+    row = { ...row, endedAt: 2, updatedAt: 2 };
+    f.connection.publish({ phase: "reconnecting" });
+    f.connection.publish({ phase: "connected" });
+    await waitForSolid(() => expect(calls).toHaveLength(5));
+    const decline = () =>
+      rejected.resolve({
+        status: "rejected",
+        operation: "resume",
+        target: recoveryTarget,
+        actions: [],
+        reason: "Resume did not start.",
+      });
+    const offer = () =>
+      availability.resolve({ status: "available", target: recoveryTarget, actions: ["retry"] });
+    if (order === "availability first") {
+      offer();
+      await nextFrame();
+      expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
+      expect(f.panel.textContent).not.toContain("Retry");
+      decline();
+    } else {
+      decline();
+      await nextFrame();
+      offer();
+    }
+    await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Retry"));
+    expect(f.panel.textContent).toContain("Resume did not start.");
+    f.find(recoveryButtons)!.click();
+    await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+    const read = calls[0];
+    const check = { ...read, operation: "resume", target: recoveryTarget };
+    expect(calls).toEqual([
+      read,
+      { ...read, action: "resume", target: recoveryTarget },
+      check,
+      check,
+      read,
+      { ...read, action: "retry", target: recoveryTarget },
+    ]);
+  },
+);
+
+it.each(["switch child", "older rejected first", "older rejected last"])(
+  "checks each outstanding operation once (%s)",
+  async (order) => {
+    const first = waitingChild("selected");
+    let selected = first;
+    const other = waitingChild("other");
+    const second = { ...recoveryTarget, runId: "later", generation: 3, createdAt: 456 };
+    const a = createDeferred<unknown>();
+    const b = createDeferred<unknown>();
+    onTestFinished(() => {
+      a.resolve({ status: "unconfirmed", actions: [] });
+      b.resolve({ status: "unconfirmed", actions: [] });
+    });
+    let confirm = false;
+    const calls: Record<string, unknown>[] = [];
+    const f = mountRows(() => [selected, other], false, {
+      recovery: (request) => {
+        calls.push(request);
+        if (request.key === other.key) {
+          return { status: "inspect-only", actions: [] };
+        }
+        if (request.operation && confirm) {
+          return request.operation === "resume" ? a.promise : b.promise;
+        }
+        if (request.target) {
+          return { status: "unconfirmed", actions: [] };
+        }
+        return selected === first
+          ? { status: "available", actions: ["resume"], target: recoveryTarget }
+          : { status: "available", actions: ["takeover"], target: second };
+      },
+    });
+    const select = async (key: string) => {
+      await f.waitForCount(openSelector(false), 2);
+      f.find('[data-session-key="' + key + '"] ' + openSelector(false))!.click();
+    };
+    await select(selected.key);
+    await f.waitForCount(recoveryButtons, 1);
+    f.find(recoveryButtons)!.click();
+    await waitForSolid(() => expect(calls).toHaveLength(3));
+    selected = { ...first, endedAt: 2, updatedAt: 2 };
+    await f.sessions.refreshList({
+      ...childSessionListQuery(parentKey, 100),
+      subagentView: "working",
+      force: true,
+    });
+    await f.waitForCount(recoveryButtons, 2);
+    const takeover = f.panel.querySelectorAll<HTMLButtonElement>(recoveryButtons)[1]!;
+    expect(takeover.textContent).toBe("Parent takeover");
+    takeover.click();
+    takeover.click();
+    await waitForSolid(() => expect(calls).toHaveLength(6));
+    await f.waitForCount(recoveryButtons, 1);
+    expect(f.panel.textContent).toContain("2 recovery requests");
+    confirm = true;
+    const check = f.find(recoveryButtons)!;
+    expect(check.textContent).toBe("Check again");
+    check.click();
+    check.click();
+    await waitForSolid(() => expect(check.disabled).toBe(true));
+    const inspect = calls[0];
+    const lookupA = { ...inspect, operation: "resume", target: recoveryTarget };
+    const lookupB = { ...inspect, operation: "takeover", target: second };
+    expect(calls).toEqual([
+      inspect,
+      { ...inspect, action: "resume", target: recoveryTarget },
+      lookupA,
+      inspect,
+      { ...inspect, action: "takeover", target: second },
+      lookupB,
+      lookupA,
+      lookupB,
+    ]);
+    const rejectResume = () =>
+      a.resolve({
+        status: "rejected",
+        actions: [],
+        operation: "resume",
+        target: recoveryTarget,
+        reason: "The recovery did not start.",
+      });
+    const acceptTakeover = () =>
+      b.resolve({ status: "accepted", actions: [], operation: "takeover", target: second });
+    if (order === "older rejected first") {
+      rejectResume();
+    } else {
+      acceptTakeover();
+    }
+    await nextFrame();
+    expect(f.panel.textContent).toContain("wasn’t repeated");
+    expect(f.panel.textContent).not.toContain("Recovery request accepted");
+    expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
+    if (order !== "switch child") {
+      if (order === "older rejected first") {
+        acceptTakeover();
+      } else {
+        rejectResume();
       }
-      if (request.operation && confirm) {
-        return request.operation === "resume" ? a.promise : b.promise;
-      }
-      if (request.target) {
-        return { status: "unconfirmed", actions: [] };
-      }
-      return selected === first
-        ? { status: "available", actions: ["resume"], target: recoveryTarget }
-        : { status: "available", actions: ["takeover"], target: second };
-    },
-  });
-  const select = async (key: string) => {
-    await f.waitForCount(openSelector(false), 2);
-    f.find('[data-session-key="' + key + '"] ' + openSelector(false))!.click();
-  };
-  await select(selected.key);
-  await f.waitForCount(recoveryButtons, 1);
-  f.find(recoveryButtons)!.click();
-  await waitForSolid(() => expect(calls).toHaveLength(3));
-  selected = { ...first, endedAt: 2, updatedAt: 2 };
-  await f.sessions.refreshList({
-    ...childSessionListQuery(parentKey, 100),
-    subagentView: "working",
-    force: true,
-  });
-  await f.waitForCount(recoveryButtons, 2);
-  const takeover = f.panel.querySelectorAll<HTMLButtonElement>(recoveryButtons)[1]!;
-  expect(takeover.textContent).toBe("Parent takeover");
-  takeover.click();
-  takeover.click();
-  await waitForSolid(() => expect(calls).toHaveLength(6));
-  await f.waitForCount(recoveryButtons, 1);
-  expect(f.panel.textContent).toContain("2 recovery requests");
-  confirm = true;
-  const check = f.find(recoveryButtons)!;
-  expect(check.textContent).toBe("Check again");
-  check.click();
-  check.click();
-  await waitForSolid(() => expect(check.disabled).toBe(true));
-  const inspect = calls[0];
-  const lookupA = { ...inspect, operation: "resume", target: recoveryTarget };
-  const lookupB = { ...inspect, operation: "takeover", target: second };
-  expect(calls).toEqual([
-    inspect,
-    { ...inspect, action: "resume", target: recoveryTarget },
-    lookupA,
-    inspect,
-    { ...inspect, action: "takeover", target: second },
-    lookupB,
-    lookupA,
-    lookupB,
-  ]);
-  b.resolve({ status: "accepted", actions: [], operation: "takeover", target: second });
-  await nextFrame();
-  expect(f.panel.textContent).toContain("wasn’t repeated");
-  expect(f.panel.textContent).not.toContain("Recovery request accepted");
-  expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
-  f.panel.querySelector("openclaw-chat-pane")!.subagentReader?.onBack();
-  await select(other.key);
-  await waitForSolid(() => expect(calls.at(-1)?.key).toBe(other.key));
-  a.resolve({ status: "accepted", actions: [], operation: "resume", target: recoveryTarget });
-  await nextFrame();
-  expect(f.panel.querySelector(".chat-subagents__recovery")).toBeNull();
-  expect(calls.slice(8)).toEqual([{ ...inspect, key: other.key, sessionId: other.sessionId }]);
-});
+      await waitForSolid(() => expect(f.find(recoveryButtons)).toBeNull());
+      expect(f.panel.textContent).toContain("Resume (run 2): The recovery did not start.");
+      expect(f.panel.textContent).toContain("Parent takeover (run 3): Recovery request accepted.");
+      expect(calls).toHaveLength(8);
+      return;
+    }
+    f.panel.querySelector("openclaw-chat-pane")!.subagentReader?.onBack();
+    await select(other.key);
+    await waitForSolid(() => expect(calls.at(-1)?.key).toBe(other.key));
+    a.resolve({ status: "accepted", actions: [], operation: "resume", target: recoveryTarget });
+    await nextFrame();
+    expect(f.panel.querySelector(".chat-subagents__recovery")).toBeNull();
+    expect(calls.slice(8)).toEqual([{ ...inspect, key: other.key, sessionId: other.sessionId }]);
+  },
+);
 
 it.each(["failed", "conflicting", "delayed", "accepted", "refused", "both failed"])(
   "checks the next message wait without a roster run ID (reconnect: %s)",

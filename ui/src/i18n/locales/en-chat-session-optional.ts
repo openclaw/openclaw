@@ -297,6 +297,7 @@ const catalog = {
         takeover: "Parent takeover",
         forChild: "{action}: {name}",
         accepted: "Recovery request accepted.",
+        outcome: "{action} (run {generation}): {message}",
         refused: "This run can’t be recovered.",
         uncertain: "Couldn’t confirm recovery. The request wasn’t repeated.",
         unconfirmedCount: "Couldn’t confirm {count} recovery requests. None were repeated.",

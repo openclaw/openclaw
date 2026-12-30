@@ -106,7 +106,7 @@ type Recovery = RecoveryRead & {
   version: string;
   result?: SubagentRecoveryResult;
   pending?: boolean;
-  outcome?: SubagentRecoveryResult;
+  checks: RecoveryCheck[];
   reason?: string;
 };
 
@@ -117,6 +117,7 @@ type RecoveryCheck = RecoveryRead & {
   operation: SubagentRecoveryAction;
   target: NonNullable<SubagentRecoveryResult["target"]>;
   pending?: { scope: SessionConnectionScope; offer: SubagentRecoveryResult };
+  outcome?: SubagentRecoveryResult;
 };
 
 function matchesRecoveryReceipt(result: SubagentRecoveryResult, check: RecoveryCheck): boolean {
@@ -554,14 +555,19 @@ export class SubagentsPanelData {
     if (previous?.version === version) {
       return;
     }
-    const recovery: Recovery = { owner, request, version };
-    this.recovery = recovery;
     for (const check of this.unresolved) {
       if (check.request.key === request.key && check.owner !== owner) {
         this.unresolved.delete(check);
       }
     }
     const checks = this.checksFor(owner);
+    const recovery: Recovery = {
+      owner,
+      request,
+      version,
+      checks: previous?.owner === owner && checks.length ? previous.checks : checks,
+    };
+    this.recovery = recovery;
     for (const check of checks) {
       if (check.pending && !this.context.sessions.isConnectionScopeCurrent(check.pending.scope)) {
         check.pending = undefined;
@@ -590,15 +596,46 @@ export class SubagentsPanelData {
     return [...this.unresolved].filter((check) => check.owner === owner);
   }
 
+  get recoveryOffer() {
+    const recovery = this.recovery;
+    const result = recovery?.result;
+    if (!recovery || result?.status !== "available" || !result.target || !result.actions.length) {
+      return undefined;
+    }
+    const blocked = recovery.checks.some(
+      (check) =>
+        check.target.runId === result.target?.runId &&
+        (!check.outcome || check.outcome.status === "accepted"),
+    );
+    return recovery.pending || !blocked ? result : undefined;
+  }
+
   get recoveryFeedback() {
     const recovery = this.recovery;
     if (!recovery) {
       return undefined;
     }
-    const checks = this.checksFor(recovery.owner).filter((check) => !check.pending);
+    const checks = recovery.checks.filter((check) => !check.pending && !check.outcome);
     const unavailable = recovery.unavailable || checks.some((check) => check.unavailable);
     const retry = Boolean(recovery.readError || recovery.result?.status === "unconfirmed");
+    const messages = recovery.checks.flatMap(({ operation, target, outcome }) => {
+      if (!outcome || (outcome.status === "accepted" && checks.length)) {
+        return [];
+      }
+      const message =
+        outcome.status === "accepted"
+          ? t("chat.subagentsPanel.recovery.accepted")
+          : formatUiExternalText(outcome.reason, t("chat.subagentsPanel.recovery.refused"));
+      return recovery.checks.length === 1
+        ? message
+        : t("chat.subagentsPanel.recovery.outcome", {
+            action: t(`chat.subagentsPanel.recovery.${operation}`),
+            generation: String(target.generation),
+            message,
+          });
+    });
     return {
+      messages,
       uncertain: checks.length,
       error: unavailable
         ? t("sessionsView.actionUnavailable")
@@ -616,6 +653,7 @@ export class SubagentsPanelData {
     if (!this.unresolved.delete(check)) {
       return;
     }
+    check.outcome = result;
     const current = this.recovery;
     if (!current || current.owner !== check.owner || !this.current(this.generation)) {
       return;
@@ -626,11 +664,9 @@ export class SubagentsPanelData {
       current.pending = false;
       current.result = undefined;
     }
-    if (!current.outcome || same) {
-      current.outcome = result;
-    }
     if (
       same &&
+      !current.result?.target &&
       (result.status === "stale" ||
         (result.status === "rejected" && (result.target || submitted !== current)))
     ) {
@@ -652,7 +688,7 @@ export class SubagentsPanelData {
     read.reading = scope;
     read.unavailable = false;
     read.readError = undefined;
-    const blocked = check ? [] : this.checksFor(recovery.owner);
+    const hasChecks = recovery.checks.length > 0;
     try {
       const result = await scope.client.request<SubagentRecoveryResult>(
         "sessions.subagentRecovery",
@@ -682,17 +718,9 @@ export class SubagentsPanelData {
         recovery.request.lastRunId !== result.target.runId
       ) {
         recovery.reason = t("chat.subagentsPanel.recovery.refused");
-      } else if (
-        !blocked.some(
-          (entry) =>
-            entry.target.runId === result.target?.runId &&
-            (this.unresolved.has(entry) ||
-              recovery.outcome?.status !== "rejected" ||
-              !matchesRecoveryReceipt(recovery.outcome, entry)),
-        )
-      ) {
+      } else {
         recovery.result = result;
-        if (result.status === "rejected" && blocked.length) {
+        if (result.status === "rejected" && hasChecks) {
           recovery.readError = formatUiExternalText(
             result.reason,
             t("chat.subagentsPanel.recovery.refused"),
@@ -719,7 +747,7 @@ export class SubagentsPanelData {
         read.unavailable = true;
       } else if (
         check ||
-        blocked.length ||
+        hasChecks ||
         !(error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN")
       ) {
         read.readError = formatUiError(error);
@@ -759,10 +787,8 @@ export class SubagentsPanelData {
       this.selection.selectedSession?.sessionId !== recovery.request.sessionId ||
       this.selection.selectedParentKey !== recovery.request.parentKey ||
       recovery.pending ||
-      recovery.result !== offer ||
-      offer.status !== "available" ||
+      this.recoveryOffer !== offer ||
       !offer.target ||
-      this.checksFor(recovery.owner).some((check) => check.target.runId === offer.target?.runId) ||
       !offer.actions.includes(action)
     ) {
       return;
@@ -778,7 +804,7 @@ export class SubagentsPanelData {
     this.unresolved.add(check);
     recovery.pending = true;
     recovery.reason = undefined;
-    recovery.outcome = undefined;
+    recovery.checks = this.checksFor(recovery.owner);
     this.changed();
     let response: SubagentRecoveryResult | undefined;
     try {

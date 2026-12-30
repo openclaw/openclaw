@@ -9,7 +9,7 @@ import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { formatDurationCompact } from "../../../lib/format-duration.ts";
-import { formatUiError, formatUiExternalText } from "../../../lib/format-error.ts";
+import { formatUiError } from "../../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
@@ -312,29 +312,14 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
           : "chat.subagentsPanel.showMoreFinished",
       );
     const RecoveryControls = () => {
-      const offer = () => {
-        const result = data().recovery?.result;
-        return result?.status === "available" && result.target && result.actions.length
-          ? result
-          : undefined;
-      };
+      const offer = () => data().recoveryOffer;
       const feedback = createMemo(() => data().recoveryFeedback);
-      const message = () => {
-        const state = data().recovery;
-        const outcome = state?.outcome;
-        if (outcome?.status === "accepted") {
-          return !feedback()?.uncertain && t("chat.subagentsPanel.recovery.accepted");
-        }
-        return outcome
-          ? formatUiExternalText(outcome.reason, t("chat.subagentsPanel.recovery.refused"))
-          : undefined;
-      };
       return (
         <Show
           when={
             props.presented &&
             (offer() ||
-              message() ||
+              feedback()?.messages.length ||
               data().recovery?.reason ||
               feedback()?.uncertain ||
               feedback()?.error)
@@ -344,7 +329,9 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
             class="chat-subagents__recovery filters muted"
             aria-busy={data().recovery?.pending ? "true" : "false"}
           >
-            <Show when={message()}>{(notice) => <span role="status">{notice()}</span>}</Show>
+            <For each={feedback()?.messages}>
+              {(message) => <span role="status">{message}</span>}
+            </For>
             <Show when={feedback()?.uncertain}>
               {(count) => (
                 <span role="status">
