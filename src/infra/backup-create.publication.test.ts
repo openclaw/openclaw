@@ -192,6 +192,41 @@ describe("backup traversal", () => {
     },
   );
 
+  it.runIf(process.platform === "linux")(
+    "keeps skipping temporary files with non-UTF-8 names",
+    async () => {
+      await withBackupFixture({}, async (state) => {
+        await state.writeConfig({});
+        const temporary = Buffer.concat([
+          Buffer.from(path.join(state.stateDir, "caf")),
+          Buffer.of(0xe9),
+          Buffer.from(".tmp.123"),
+        ]);
+        await fs.writeFile(temporary, "temporary");
+
+        const result = await createVerifiedBackup(state);
+        expect(result.verified).toBe(true);
+        expect(result.skipped).toContainEqual(
+          expect.objectContaining({ sourcePath: temporary.toString(), reason: "volatile" }),
+        );
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "refuses to publish a backup that would change a symbolic link target",
+    async () => {
+      await withBackupFixture({}, async (state) => {
+        await state.writeConfig({});
+        const target = Buffer.concat([Buffer.from("caf"), Buffer.of(0xe9)]);
+        await fs.symlink(target, path.join(state.stateDir, "shortcut"));
+
+        await expect(createVerifiedBackup(state)).rejects.toThrow(/shortcut.*invalid UTF-8/u);
+        await expectAbsent(state.path("backup.tar.gz"));
+      });
+    },
+  );
+
   it.each(["lstat", "open"] as const)(
     "records a file vanishing before %s and restores survivors",
     async (operation) => {

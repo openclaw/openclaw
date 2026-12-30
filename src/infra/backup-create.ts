@@ -70,12 +70,14 @@ import {
 } from "./backup-sqlite-discovery-retry.js";
 import {
   classifyBackupSqliteSource,
+  isInBackupSqliteScope,
   prepareBackupSqliteHeaderLookup,
   stripSqliteSidecarSuffix,
 } from "./backup-sqlite-discovery.js";
 import { createBackupSqliteSnapshotPlan } from "./backup-sqlite-snapshot.js";
 import { writeTarArchiveWithRetry } from "./backup-tar-retry.js";
 import { walkBackupTar } from "./backup-tar-walk.js";
+import { isTransientSqliteBackupPath } from "./backup-volatile-filter.js";
 import { withDatabaseEngineSelection } from "./database-engine/context.js";
 import { listDatabaseEngineStores } from "./database-engine/registry.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
@@ -622,16 +624,27 @@ async function createBackupArchiveAttempt(
                 tar,
                 signal,
                 paths: [...requiredSourcePaths],
-                skip: (sourcePath) => {
-                  if (clientDirectories.has(sourcePath)) {
+                skip: (sourcePath, invalidName) => {
+                  if (!invalidName && clientDirectories.has(sourcePath)) {
                     if (visitedClientDirectories.has(sourcePath)) {
                       return true;
                     }
                     visitedClientDirectories.add(sourcePath);
                   }
-                  if (!requiredSourcePaths.has(sourcePath) && inventory.isVolatile(sourcePath)) {
+                  if (
+                    (invalidName || !requiredSourcePaths.has(sourcePath)) &&
+                    inventory.isVolatile(sourcePath)
+                  ) {
                     skippedEntries.set(sourcePath, "volatile");
                     return true;
+                  }
+                  if (invalidName) {
+                    // The decoded path can name a different entry. Never use it for exact matches.
+                    return (
+                      !inventory.isIncluded(path.dirname(sourcePath)) ||
+                      (isTransientSqliteBackupPath(sourcePath) &&
+                        isInBackupSqliteScope(sourcePath, inventory))
+                    );
                   }
                   return (
                     skippedStateSourcePaths.has(sourcePath) ||

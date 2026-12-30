@@ -12,7 +12,7 @@ export async function* walkBackupTar(params: {
   tar: Pick<typeof import("tar/raw"), "Header" | "Pax">;
   paths: readonly string[];
   signal?: AbortSignal;
-  skip: (sourcePath: string) => boolean;
+  skip: (sourcePath: string, invalidName: boolean) => boolean;
   filter: (sourcePath: string, identity: BigIntStats) => boolean;
   onEntry: (sourcePath: string, header: HeaderData) => void;
   onVanished: (sourcePath: string) => void;
@@ -29,10 +29,14 @@ export async function* walkBackupTar(params: {
       throw new Error(`Backup directory changed during traversal: ${sourcePath}`);
     }
   };
-  async function* visit(sourcePath: string, parent?: Directory): AsyncGenerator<Buffer> {
+  async function* visit(
+    sourcePath: string,
+    parent?: Directory,
+    invalidName?: Buffer,
+  ): AsyncGenerator<Buffer> {
     params.signal?.throwIfAborted();
     params.onProgress(sourcePath);
-    if (params.skip(sourcePath)) {
+    if (params.skip(sourcePath, invalidName !== undefined)) {
       return;
     }
     let handle: FileHandle | undefined;
@@ -44,9 +48,21 @@ export async function* walkBackupTar(params: {
     let linkpath: string | undefined;
     try {
       try {
-        identity = await fs.lstat(sourcePath, { bigint: true });
+        const statPath =
+          parent && invalidName
+            ? Buffer.concat([Buffer.from(parent.sourcePath + path.sep), invalidName])
+            : sourcePath;
+        identity = await fs.lstat(statPath, { bigint: true });
         if (parent) {
           await assertDirectory(parent);
+          if (invalidName) {
+            if (identity.isFile() || identity.isDirectory() || identity.isSymbolicLink()) {
+              throw new Error(
+                `Backup cannot store a filename with invalid UTF-8 in ${parent.sourcePath} (hex: ${invalidName.toString("hex")}). Rename the entry and retry.`,
+              );
+            }
+            return;
+          }
         }
         if (!params.filter(sourcePath, identity)) {
           return;
@@ -58,7 +74,13 @@ export async function* walkBackupTar(params: {
         } else if (identity.isSymbolicLink()) {
           // Keep Node's numeric Stats timestamp rounding for link and file headers.
           ({ mode, mtime } = await fs.lstat(sourcePath));
-          linkpath = await fs.readlink(sourcePath);
+          const target = await fs.readlink(sourcePath, { encoding: "buffer" });
+          if (!isUtf8(target)) {
+            throw new Error(
+              `Symbolic link ${sourcePath} has a target with invalid UTF-8. Recreate the link with a UTF-8 target and retry.`,
+            );
+          }
+          linkpath = target.toString();
           if (process.platform === "win32") {
             linkpath = linkpath.replaceAll("\\", "/");
           }
@@ -155,12 +177,11 @@ export async function* walkBackupTar(params: {
       await handle?.close();
     }
     for (const name of names ?? []) {
-      if (!isUtf8(name)) {
-        throw new Error(
-          `Backup cannot store a filename with invalid UTF-8 in ${sourcePath} (hex: ${name.toString("hex")}). Rename the entry and retry.`,
-        );
-      }
-      yield* visit(path.join(sourcePath, name.toString()), { sourcePath, identity });
+      yield* visit(
+        path.join(sourcePath, name.toString()),
+        { sourcePath, identity },
+        isUtf8(name) ? undefined : name,
+      );
     }
     if (names && !parent) {
       await assertDirectory({ sourcePath, identity });

@@ -21,19 +21,24 @@ export function stripSqliteSidecarSuffix(sourcePath: string): string {
   return suffix ? sourcePath.slice(0, -suffix.length) : sourcePath;
 }
 
+export function isInBackupSqliteScope(
+  resolved: string,
+  inventory: BackupResourceInventory,
+): boolean {
+  return (
+    (isPathInside(inventory.stateDir, resolved) ||
+      inventory.agentRoots.some(({ sourcePath }) => isPathInside(sourcePath, resolved))) &&
+    !inventory.isPackageContent(resolved)
+  );
+}
+
 export function classifyBackupSqliteSource(
   sourcePath: string,
   inventory: BackupResourceInventory,
   hasSqliteHeader: (databasePath: string) => boolean,
 ): "excluded" | "sqlite" | "opaque" | "opaque-skip" | undefined {
   const resolved = path.resolve(sourcePath);
-  if (
-    (!isPathInside(inventory.stateDir, resolved) &&
-      !inventory.agentRoots.some(({ sourcePath: agentRoot }) =>
-        isPathInside(agentRoot, resolved),
-      )) ||
-    inventory.isPackageContent(resolved)
-  ) {
+  if (!isInBackupSqliteScope(resolved, inventory)) {
     return undefined;
   }
   const databasePath = stripSqliteSidecarSuffix(resolved);
