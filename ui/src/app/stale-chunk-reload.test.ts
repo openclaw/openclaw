@@ -302,6 +302,54 @@ describe("document reload ownership", () => {
 });
 
 describe("scheduleStaleChunkReload", () => {
+  it("keeps an immediate retry available when an edit blocks a pending probe", async () => {
+    const storage = memoryStorage();
+    const probe = deferred<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockReturnValueOnce(probe.promise).mockResolvedValue(new Response()),
+    );
+    const reload = vi.fn();
+    const attempt = () => scheduleStaleChunkReload({ storage, reload, buildId: "new" });
+    const pending = attempt();
+    const release = registerControlUiReloadGuard(() => false, vi.fn());
+    try {
+      probe.resolve(new Response());
+      await expect(pending).resolves.toBe(false);
+      expect(storage.getItem(GUARD_KEY)).toBeNull();
+    } finally {
+      release();
+    }
+    await expect(attempt()).resolves.toBe(true);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("allows only the required replacement past an editable draft", async () => {
+    stubDocumentFetch(new Response());
+    const release = registerControlUiReloadGuard(() => false, vi.fn(), { draft: true });
+    const opts = { storage: memoryStorage(), reload: vi.fn(), buildId: "new" };
+    try {
+      await expect(scheduleStaleChunkReload(opts)).resolves.toBe(false);
+      await expect(
+        scheduleStaleChunkReload({ ...opts, reason: "refused-handshake" }),
+      ).resolves.toBe(false);
+      const stop = registerControlUiReloadGuard(() => false, vi.fn());
+      try {
+        await expect(
+          scheduleStaleChunkReload({ ...opts, reason: "required-update" }),
+        ).resolves.toBe(false);
+      } finally {
+        stop();
+      }
+      await expect(scheduleStaleChunkReload({ ...opts, reason: "required-update" })).resolves.toBe(
+        true,
+      );
+      expect(opts.reload).toHaveBeenCalledOnce();
+    } finally {
+      release();
+    }
+  });
+
   it.each([{ draw: 0.25, delayMs: 500 }])(
     "spreads build recovery once per target: %j",
     async ({ draw, delayMs }) => {
