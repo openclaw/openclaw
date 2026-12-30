@@ -360,6 +360,9 @@ function pluginScribeRow(ui: Page, { job, status }: PluginScribe) {
     el("span", job.name?.replace(/^Knowledge scribe · /u, ""), "scribe-title"),
     el("span", scheduleText(job.schedule), "scribe-meta"),
   );
+  if (status === "failing" && job.state.lastError) {
+    copy.append(el("span", ui.errorText(job.state.lastError), "scribe-meta"));
+  }
   const buttons = el("span", undefined, "scribe-actions");
   buttons.append(statusChip(status));
   const key = job.sessionKey;

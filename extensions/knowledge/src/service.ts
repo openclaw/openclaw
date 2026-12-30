@@ -162,13 +162,12 @@ function checkScribeSource(readings: Set<string>, source?: { text: string; attri
       }
       const fields: [string, unknown][] = Object.entries(item);
       const identifiers = recordIdentifiers(fields);
-      if (
-        !identifiers.length &&
-        "metadata" in item &&
-        item.metadata &&
-        typeof item.metadata === "object"
-      ) {
-        identifiers.push(...recordIdentifiers(Object.entries(item.metadata)));
+      if (!identifiers.length) {
+        for (const [name, field] of fields) {
+          if ((name === "metadata" || name === "fields") && field && typeof field === "object") {
+            identifiers.push(...recordIdentifiers(Object.entries(field)));
+          }
+        }
       }
       const matches = identifiers.length ? identifiers.includes(source.attribution) : cited;
       found ||= matches;

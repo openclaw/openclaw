@@ -559,16 +559,12 @@ export function trackPluginCorrection(run: PluginCorrections, input: unknown) {
   const reference = typeof args.correctionRef === "string" ? args.correctionRef : args.id;
   const refValue = typeof reference === "string" ? reference : "";
   const full = run.refs.get(refValue);
-  const target = (full ?? refValue).split(":")[0];
-  if (
-    !full &&
-    isRecord(args.replacement) &&
-    ![...run.refs.values()].some((known) => known.startsWith(`${target}:`))
-  ) {
-    run.pending.add(replacementKey(args.replacement));
+  const target = (full ?? refValue).split(":")[0]!;
+  if (full || [...run.refs.values()].some((known) => known.startsWith(`${target}:`))) {
+    run.pending.add(target);
     return;
   }
-  run.pending.add(target || "unknown");
+  run.pending.add(isRecord(args.replacement) ? replacementKey(args.replacement) : "unknown");
 }
 
 function project<I, O, L>(
@@ -676,8 +672,8 @@ export function leanToolResults(
         return h.correct(input, context);
       }
       const run = pluginCorrections(context.tool.toolBindings);
+      const replacement: unknown = input.replacement;
       if (run) {
-        const replacement: unknown = input.replacement;
         requireScribeEvidence(run, isRecord(replacement) && replacement.evidence);
       }
       const full = input.correctionRef && run?.refs.get(input.correctionRef);
@@ -686,8 +682,13 @@ export function leanToolResults(
       }
       const published = await h.correct(full ? { ...input, correctionRef: full } : input, context);
       if (run && published.state === "published" && published.targetId) {
+        run.pending.delete("unknown");
         run.pending.delete(published.targetId);
-        run.pending.delete(replacementKey(input.replacement));
+        run.pending.delete(replacementKey(replacement));
+        if (isRecord(replacement) && replacement.kind === "claim") {
+          const { kind, body, due_at, evidence } = replacement;
+          run.pending.delete(replacementKey({ kind, body, due_at, evidence }));
+        }
       }
       return leanReceipt(published, true);
     },

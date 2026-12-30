@@ -167,6 +167,7 @@ it("keeps a connected Scribe from citing a changed passage or writing to another
           related: [
             { id: "P-108", text: "Due October 22." },
             { metadata: { id: "P-111" }, text: "Due October 24." },
+            { text: "Due October 25.", fields: { id: "P-112" } },
           ],
         },
         { id: "P-109", text: "Due October 23." },
@@ -185,6 +186,8 @@ it("keeps a connected Scribe from citing a changed passage or writing to another
   await expect(save("Due October 23.")).rejects.toThrow(/exact passage/);
   await expect(save("Due October 24.")).rejects.toThrow(/exact passage/);
   await expect(save("Due October 24.", "P-111")).resolves.toHaveProperty("id");
+  await expect(save("Due October 25.")).rejects.toThrow(/exact passage/);
+  await expect(save("Due October 25.", "P-112")).resolves.toHaveProperty("id");
   await expect(save(source.text, "P-110")).rejects.toThrow(/No item matched source.attribution/);
   await expect(save(source.text)).resolves.toHaveProperty("id");
   run.readings.clear();
@@ -259,7 +262,7 @@ it("keeps a rejected Scribe correction from inserting a second active deadline",
     return {
       attribution: { source, start_line, end_line },
       excerpt: text,
-      items: [{ kind: "commitment", text, subject, due_at: due }],
+      items: [{ kind: "commitment", text, subject, about: subject, due_at: due }],
     };
   };
   const original = await note(subject, "Isla Tran will deliver Alder on October 14.", "2027-10-14");
@@ -292,9 +295,6 @@ it("keeps a rejected Scribe correction from inserting a second active deadline",
   await expect(tool("knowledge_correct", { ...change, correctionRef: priorRef })).rejects.toThrow(
     /correctionRef/,
   );
-  await expect(
-    tool("knowledge_correct", { ...change, correctionRef: `${hit.correctionRef}0` }),
-  ).rejects.toThrow(/correctionRef/);
   await expect(tool("knowledge_remember", update)).rejects.toThrow(/knowledge_correct/);
   const correct = registeredTools().find((entry) => entry.name === "knowledge_correct")!;
   const incomplete = {
@@ -343,7 +343,18 @@ it("keeps a rejected Scribe correction from inserting a second active deadline",
       replacement: { ...change.replacement, evidence: [original.attribution] },
     }),
   ).rejects.toThrow(/evidence from this run/);
-  const receipt = await tool("knowledge_correct", change);
+  await expect(tool("knowledge_correct", change)).rejects.toThrow(/subject_hint/);
+  await expect(tool("knowledge_remember", update)).rejects.toThrow(/knowledge_correct/);
+  await expect(tool("knowledge_correct", { reason: change.reason })).rejects.toThrow(
+    /correctionRef/,
+  );
+  await expect(
+    tool("knowledge_correct", { ...change, correctionRef: `${hit.correctionRef}0` }),
+  ).rejects.toThrow(/correctionRef/);
+  const receipt = await tool("knowledge_correct", {
+    ...change,
+    replacement: { ...change.replacement, subject_hint: subject },
+  });
   expect(pending.size).toBe(0);
   expect((await detail(hit.id)).lifecycle).toBe("superseded");
   expect(await current()).toEqual(new Set([receipt.id, other.items[0].id]));

@@ -2059,6 +2059,10 @@ it("offers a connected source and schedules only its readers after confirmation"
   await flush();
   expect(page.textContent).toContain("Needs attention");
   expect(page.textContent).not.toContain("Learn from Boards?");
+  const lastError = "The Scribe couldn’t read the app. Check the connection and try again.";
+  jobs[0] = { ...job, id: "boards", state: { lastRunAtMs: 20, lastRunStatus: "error", lastError } };
+  await render();
+  expect(page.textContent).toContain(lastError);
   ui.s.expectedVault = "fresh-vault";
   session.archived = true;
   await render();
