@@ -1454,7 +1454,7 @@ class GatewaySwitchFixture(GatewayFixture):
         record("restart recovers a deleted first launcher beside a working fallback")
 
         # XDG can report a deleted ID while GIO skips the next missing
-        # command too. A refresh can then sort a different router first.
+        # command too. Repair should preserve the surviving routers' order.
         alternate_router.write_bytes(router.read_bytes())
         generated.write_text(old_entry)
         cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{generated.name};{router.name};{alternate_router.name};\n")
@@ -1466,17 +1466,25 @@ class GatewaySwitchFixture(GatewayFixture):
         if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
             raise RuntimeError("Repair lost the original cache order or wrote a default")
         if f"{router.name};{alternate_router.name};" not in cache.read_text():
-            raise RuntimeError("Reindexing reordered two surviving routers")
-        # Neither router is indexed yet. A rebuild discovers both.
+            raise RuntimeError("Registration reordered two surviving routers")
+        # A directory rebuild would discard the recovered system-only
+        # backup on the other scheme. Keep both its slot and saved list.
         generated.write_text(old_entry)
-        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{generated.name};\n")
+        test_type = "x-scheme-handler/openclaw-aot"
+        saved_test = f"[Default Applications]\n{test_type}={generated.name};system-backup.desktop;\n".encode()
+        test_row = f"{test_type}=system-backup.desktop;openclaw-desktop-aot-test-handler.desktop;"
+        preferences.write_bytes(saved_test)
+        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{generated.name};\n{test_row}\n")
         if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
             raise RuntimeError("An unindexed router unexpectedly handled the URL")
         app = restart_for_registration()
         expect_current_handler()
-        if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
-            raise RuntimeError("A newly indexed router displaced the moved app")
-        record("restart keeps an earlier cached command ahead of newly discovered routers")
+        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("The moved app did not reclaim its slot")
+        if preferences.read_bytes() != saved_test or test_row not in cache.read_text().splitlines():
+            raise RuntimeError("Ordinary registration changed the test profile's saved backup")
+        preferences.unlink()
+        record("restart repairs the ordinary command and preserves the test profile backup")
         # XFCE selects the app, but the shared cache lists only the router.
         os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
         desktop = preferences.with_name("xfce-mimeapps.list")

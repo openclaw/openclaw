@@ -467,32 +467,11 @@ fn cached_before(cache: &[String], handler: &str, other: &str) -> Option<usize> 
 }
 
 #[cfg(target_os = "linux")]
-fn refresh_association(
-    dir: &Path,
-    mime: &str,
-    handler: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    match Command::new("update-desktop-database").arg(dir).status() {
-        Ok(status) if status.success() => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => update_cached_handler(
-            &dir.join("mimeinfo.cache"),
-            mime,
-            handler,
-            Some(0),
-            &[],
-            None,
-        ),
-        result => Err(format!("update-desktop-database failed: {}", result?).into()),
-    }
-}
-
-#[cfg(target_os = "linux")]
 fn update_cached_handler(
     path: &Path,
     mime: &str,
     handler: &str,
     position: Option<usize>,
-    prior_order: &[String],
     unindexed: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gtk::gio::{
@@ -533,16 +512,6 @@ fn update_cached_handler(
         // index. Retain XDG's choice unless another writer filled the row.
         if ids.is_empty() {
             ids.extend(unindexed);
-        }
-        // A rebuild can sort fallbacks by filename. Preserve the order of
-        // survivors and leave any newly discovered handlers after them.
-        if !prior_order.is_empty() {
-            ids.sort_by_cached_key(|id| {
-                prior_order
-                    .iter()
-                    .position(|old| old == *id)
-                    .unwrap_or(usize::MAX)
-            });
         }
         ids.insert(index.min(ids.len()), handler);
     }
@@ -963,9 +932,17 @@ fn named_backup(
             return false;
         }
     }
-    // A higher defaults.list can name a launcher installed below it.
-    // Stop at the first launcher so a shadow cannot inherit a lower index.
-    let mut matched = false;
+    // XDG resolves the desktop ID and its launcher in separate searches.
+    // Either can be in a higher root. Never inherit a shadowed command.
+    let leader = roots.iter().find_map(|dir| {
+        std::iter::once(prefix)
+            .chain((!prefix.is_empty()).then_some(""))
+            .find_map(|menu| menu_leader(dir, menu, mime))
+    });
+    if leader.as_deref().map_or(indexed, |first| first != id) {
+        return false;
+    }
+    let mut launcher = None;
     for dir in roots {
         let Ok(path) = generic_desktop(&dir, id) else {
             return false;
@@ -973,22 +950,16 @@ fn named_backup(
         if has_other_entry(&dir, id, path.as_deref()).unwrap_or(true) {
             return false;
         }
-        if !matched {
-            if let Some(leader) = std::iter::once(prefix)
-                .chain((!prefix.is_empty()).then_some(""))
-                .find_map(|menu| menu_leader(&dir, menu, mime))
-            {
-                if leader != id {
-                    return false;
-                }
-                matched = true;
-            }
-        }
         if let Some(path) = path {
-            return (!indexed || matched) && backup_declares(&path, mime);
+            if launcher.as_ref().is_some_and(|found| found != &path) {
+                return false;
+            }
+            launcher = Some(path);
         }
     }
-    false
+    launcher
+        .as_deref()
+        .is_some_and(|path| backup_declares(path, mime))
 }
 
 #[cfg(target_os = "linux")]
@@ -1800,7 +1771,6 @@ fn register_handler(
             &mime,
             &launcher,
             position,
-            &[],
             None,
         );
     }
@@ -1816,7 +1786,6 @@ fn register_handler(
             &mime,
             &generated,
             position,
-            &[],
             unindexed,
         )
     };
@@ -2142,9 +2111,8 @@ fn register_handler(
         return Ok(());
     }
     if offer {
-        // A full rebuild can sort us ahead of the user's existing router.
         if !cached {
-            set_position(Some(prior_order.len()))?;
+            set_position(Some(usize::MAX))?;
         }
         return Ok(());
     }
@@ -2158,58 +2126,18 @@ fn register_handler(
         }
         return Ok(());
     }
-    let refresh = !cached || recover_xdg;
-    if refresh {
-        // A test-profile launch must not rebuild and reorder production
-        // associations. Update only the test scheme in the shared index.
-        if profile.is_some() {
-            set_position(Some(if recover_xdg { 0 } else { usize::MAX }))?;
-            if !drops_url {
-                return Ok(());
-            }
-        } else {
-            begin_write()?;
-            refresh_association(&applications, &mime, &generated)?;
-        }
-    }
-    let old_package_wins = drops_url && current_id.as_deref() == Some(launcher.as_str());
-    let promote_to = match action {
-        // Generic xdg-open tries only the first cached ID. An offline
-        // first entry blocks delivery even if GIO can skip it.
-        Registration::RecoverXdg => Some(0),
-        _ if refresh && !prior_order.is_empty() => {
-            // A legacy package can win from the system index. Only its
-            // own slot in the user index can displace earlier routers.
-            let rebuilt = cached_handlers(&applications, &mime).unwrap_or_default();
-            Some(
-                prior_order
-                    .iter()
-                    .take_while(|id| *id != &generated && !(old_package_wins && *id == &launcher))
-                    .filter(|id| rebuilt.contains(id))
-                    .count(),
-            )
-        }
-        _ => None,
+    // A directory rebuild drops system-only fallbacks from other schemes.
+    // Edit just our row, leaving earlier routers ahead of a broken package.
+    let position = if recover_xdg {
+        Some(0)
+    } else if drops_url {
+        cached_before(&prior_order, &launcher, &generated)
+            .filter(|index| *index == 0 || current_id.as_deref() == Some(launcher.as_str()))
+    } else {
+        None
     };
-    // GIO can skip an offline router and land on a package that drops
-    // the URL. Keep that router ahead of us for when it returns.
-    let position = promote_to.or_else(|| {
-        if !drops_url {
-            return None;
-        }
-        let cache = cached_handlers(&applications, &mime)?;
-        cached_before(&cache, &launcher, &generated).filter(|index| *index == 0 || old_package_wins)
-    });
-    if position.is_some() {
-        begin_write()?;
-        update_cached_handler(
-            &applications.join("mimeinfo.cache"),
-            &mime,
-            &generated,
-            position,
-            &prior_order,
-            None,
-        )?;
+    if let Some(index) = position.or((!cached).then_some(usize::MAX)) {
+        set_position(Some(index))?;
     }
     Ok(())
 }
@@ -2605,7 +2533,9 @@ mod tests {
         assert!(named());
         std::fs::write(user.join(backup), &desktop).unwrap();
         assert!(!named());
-        std::fs::remove_file(user.join(backup)).unwrap();
+        std::fs::remove_file(system.join(backup)).unwrap();
+        assert!(named());
+        std::fs::rename(user.join(backup), system.join(backup)).unwrap();
         std::fs::write(
             &file,
             contents.replace(backup, "other.desktop;backup.desktop"),
@@ -2685,7 +2615,6 @@ mod tests {
             mime,
             isolated,
             Some(usize::MAX),
-            &[],
             choice,
         )
         .unwrap();
@@ -2703,7 +2632,7 @@ mod tests {
         let mime = "x-scheme-handler/openclaw";
         let id = "current.desktop";
         let update = |advertised: bool| {
-            update_cached_handler(&file, mime, id, advertised.then_some(0), &[], None)
+            update_cached_handler(&file, mime, id, advertised.then_some(0), None)
         };
         update(true).unwrap();
         assert_eq!(cache_position(&dir, mime, id), Some(0));
@@ -2731,13 +2660,13 @@ mod tests {
         std::fs::write(&path, format!("{desktop}Hidden=true\n")).unwrap();
         assert!(!named(mime, backup));
         std::fs::remove_file(path).unwrap();
-        update_cached_handler(&file, mime, id, Some(usize::MAX), &[], Some(backup)).unwrap();
+        update_cached_handler(&file, mime, id, Some(usize::MAX), Some(backup)).unwrap();
         assert_eq!(cached_handlers(&dir, mime).unwrap(), [backup, id]);
 
         let other =
             format!("[MIME Cache]\ntext/plain=editor.desktop;\n{mime}=one.desktop;two.desktop;\n");
         std::fs::write(&file, &other).unwrap();
-        update_cached_handler(&file, mime, id, Some(1), &[], Some(backup)).unwrap();
+        update_cached_handler(&file, mime, id, Some(1), Some(backup)).unwrap();
         let cache = cached_handlers(&dir, mime).unwrap();
         assert_eq!(cached_before(&cache, id, "two.desktop"), Some(1));
         assert_eq!(cached_before(&cache, id, "one.desktop"), None);
@@ -2749,18 +2678,17 @@ mod tests {
             .ends_with("current.desktop;one.desktop;two.desktop;\n"));
         update(false).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
-        update_cached_handler(
-            &file,
-            mime,
-            id,
-            Some(0),
-            &["gone.desktop".into(), "two.desktop".into()],
-            None,
-        )
-        .unwrap();
-        assert!(std::fs::read_to_string(&file)
-            .unwrap()
-            .ends_with("current.desktop;two.desktop;one.desktop;\n"));
+        let test = "x-scheme-handler/openclaw-aot";
+        update_cached_handler(&file, test, "test.desktop", Some(usize::MAX), Some(backup)).unwrap();
+        update(true).unwrap();
+        assert_eq!(
+            cached_handlers(&dir, test).unwrap(),
+            [backup, "test.desktop"]
+        );
+        assert_eq!(
+            cached_handlers(&dir, mime).unwrap(),
+            [id, "one.desktop", "two.desktop"]
+        );
         std::fs::write(&file, "invalid").unwrap();
         assert!(update(true).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "invalid");
