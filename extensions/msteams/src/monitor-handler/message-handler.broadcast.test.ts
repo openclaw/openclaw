@@ -4,7 +4,6 @@ import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { legacyConfigRules, normalizeCompatibilityConfig } from "../../config-doctor-api.js";
 import type { OpenClawConfig } from "../../runtime-api.js";
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import "./message-handler-mock-support.test-support.js";
 import { createMSTeamsMessageHandler } from "./message-handler.js";
@@ -14,8 +13,6 @@ const chatId = "19:Room-A@thread.v2";
 
 type Turn = { agentId: string | undefined; sessionKey: string | undefined };
 
-// Runs real Teams inbound preparation, then real core dispatch (including the
-// broadcast group-thread fan-out); only the agent reply is stubbed.
 async function sendGroupMessage(broadcast?: OpenClawConfig["broadcast"]) {
   return sendMessage(broadcast, { id: chatId, conversationType: "groupChat" });
 }
@@ -84,7 +81,6 @@ describe("Teams group chat broadcast routing", () => {
     const ordinaryKey = ordinary.turns[0]?.sessionKey;
     expect(ordinaryKey).toBe(`agent:main:msteams:group:${chatId.toLowerCase()}`);
 
-    // Documented `<channel>:<peerId>` key form with the bare Teams conversation id.
     const fanOut = await sendGroupMessage({ [`msteams:${chatId}`]: ["main", "helper"] });
     expect(
       fanOut.turns.map((turn) => turn.agentId ?? "").toSorted((a, b) => a.localeCompare(b)),

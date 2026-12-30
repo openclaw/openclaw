@@ -24,16 +24,12 @@ const streamingAliasMigration = defineChannelAliasMigration({
   streaming: { defaultMode: "partial" },
 });
 
-// Before #190740 Teams group chats only matched broadcast keys that carried the
-// `conversation:` target prefix; the documented form is the bare conversation id.
 const LEGACY_BROADCAST_PREFIX = "msteams:conversation:";
 
 function listLegacyBroadcastKeys(broadcast: unknown): string[] {
   if (!broadcast || typeof broadcast !== "object" || Array.isArray(broadcast)) {
     return [];
   }
-  // Only group chats (`19:…@thread.v2`) moved to the bare id; DMs and channels
-  // still resolve through their previous broadcast identity.
   return Object.keys(broadcast).filter((key) => {
     const id = key.slice(LEGACY_BROADCAST_PREFIX.length);
     return key.startsWith(LEGACY_BROADCAST_PREFIX) && /^19:.+@thread\.v2$/i.test(id);
@@ -62,7 +58,6 @@ export function normalizeLegacyBroadcastKeys({
   for (const legacyKey of legacyKeys) {
     const canonicalKey = `msteams:${legacyKey.slice(LEGACY_BROADCAST_PREFIX.length)}`;
     if (Object.hasOwn(broadcast, canonicalKey)) {
-      // The canonical entry already wins at runtime; drop the superseded key.
       const differs =
         JSON.stringify(broadcast[canonicalKey]) !== JSON.stringify(broadcast[legacyKey]);
       delete broadcast[legacyKey];
