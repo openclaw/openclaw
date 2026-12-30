@@ -62,8 +62,6 @@ it.runIf(process.platform !== "win32")(
               if (!temporaryDirectory) {
                 return await executeGitCommandBuffered(cwd, args, options);
               }
-              // Exercise the real buffered adapter after snapshot ownership exists.
-              // The child itself causes the native uncertain result; no result is injected.
               const output = await runCommandBuffered(
                 [process.execPath, "-e", "process.kill(process.pid, 'SIGTERM')"],
                 { ...options, cwd, input: undefined },
@@ -103,7 +101,6 @@ it.runIf(process.platform !== "win32")(
       abort.abort();
       held.release();
       await pending;
-      // This fixture child exited without descendants; release only its retained directory.
       if (temporaryDirectory) {
         await fs.rm(temporaryDirectory, { recursive: true, force: true });
       }

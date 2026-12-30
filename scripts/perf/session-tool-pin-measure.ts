@@ -1,10 +1,3 @@
-/**
- * Owner benchmark: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/session-tool-pin-measure.ts [--iterations 2000] [--samples 5]
- * Run the same script against base and candidate. Each operation pins 40 tools;
- * fixtures/publications/restoration stay outside measurement. Timing is untraced;
- * allocation sampling is a separate pass retaining collected minor/major objects.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

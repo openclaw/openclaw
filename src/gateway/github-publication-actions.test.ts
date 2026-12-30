@@ -1,4 +1,3 @@
-// Install the existing synthetic GitHub transport before loading publication owners.
 // oxfmt-ignore
 import {
   createPublicationActionFixture,
@@ -195,7 +194,7 @@ describe("session PR actions through the agent tool and registered Gateway metho
         admission.authorization!.assertCurrent();
         await expect(
           f.invoke("guest", { ...args, action }, SESSION_KEY, { client }),
-        ).rejects.toThrow("The original GitHub publication requester is no longer authorized.");
+        ).rejects.toThrow("This requester is not authorized to publish from this conversation.");
         expect(f.writes).toEqual([]);
         expect(f.state.draft).toBe(true);
       } finally {
@@ -236,7 +235,6 @@ describe("session PR actions through the agent tool and registered Gateway metho
 
   it("reports uncertain re-reviews without retrying the POST", async () => {
     const f = await fixture();
-    // The fixture's lost-response switch is one-way, so exercise it last.
     for (const failure of ["rejected", "invalid receipt", "lost response"]) {
       f.writes.length = 0;
       f.reviewResponse(
@@ -360,15 +358,20 @@ describe("session PR actions through the agent tool and registered Gateway metho
 
   it("preserves the original attribution after an edit appends another publication footer", async () => {
     const f = await fixture();
+    const participant = "\n\nRequested by Grace Hopper via OpenClaw";
+    f.state.body = f.state.body.replace("\n\n## Worked on by", `${participant}\n\n## Worked on by`);
     const original = f.state.body;
     const replacement = "\n\n## Worked on by\n\n- @other\n\n<!-- openclaw-publication:fake -->";
     await f.action("guest", "edit", { expectedBody: original, body: original + replacement });
-    await expect(
-      f.action("guest", "edit", {
-        expectedBody: original + replacement,
-        body: "Replacement description" + replacement,
-      }),
-    ).rejects.toThrow("attribution");
+    for (const body of [
+      "Replacement description" + replacement,
+      original.replace(participant, "") + replacement,
+      original.replace("Grace Hopper", "Publisher Account") + replacement,
+    ]) {
+      await expect(
+        f.action("guest", "edit", { expectedBody: original + replacement, body }),
+      ).rejects.toThrow("attribution");
+    }
     expect(f.state.body).toBe(original + replacement);
     expect(f.writes).toHaveLength(1);
   });
@@ -521,12 +524,9 @@ describe("session PR actions through the agent tool and registered Gateway metho
     expect(f.readReceipt(f.publication.requestId)).toEqual(receipt);
   });
 
-  it("rejects guest readiness for another publishing target, foreign work or an unbound workspace", async () => {
+  it("rejects guest readiness for foreign work or an unbound workspace", async () => {
     const f = await fixture();
     const args = { action: "ready", ...f.expected };
-    await expect(f.invoke("guest", { ...args, publishingSessionKey: SESSION_KEY })).rejects.toThrow(
-      /scope|permission/iu,
-    );
     const foreign = { agentId: "main", sessionKey: "agent:main:foreign-publication" };
     await upsertSessionEntryCore(foreign, {
       sessionId: randomUUID(),
@@ -603,6 +603,60 @@ describe("session PR actions through the agent tool and registered Gateway metho
     },
   );
 
+  it("keeps published commit credit beside the landing session's participants", async () => {
+    const f = await fixture("repository");
+    f.state.draft = false;
+    f.commits.push(
+      {
+        type: "User",
+        id: 42,
+        name: "roboclaw-bot",
+        email: "42+roboclaw-bot@users.noreply.github.com",
+        message: [
+          "fix: publish work",
+          "",
+          "Co-authored-by: dev <129+dev@users.noreply.github.com>",
+          "Co-authored-by: alice <7+Alice@users.noreply.github.com>",
+          "Co-authored-by: ci[bot] <9+ci[bot]@users.noreply.github.com>",
+          "Co-authored-by: roboclaw-bot <42+roboclaw-bot@users.noreply.github.com>",
+          "Co-authored-by: Project <42+project@example.org>",
+        ].join("\n"),
+      },
+      {
+        type: "User",
+        id: 11,
+        name: "Bob",
+        email: "bob@example.test",
+        message:
+          "fix: follow-up\n\n\nCo-authored-by: Carol <carol@example.test>\nSigned-off-by: Bob\n  continued",
+      },
+      {
+        type: "Bot",
+        id: 12,
+        name: "renovate[bot]",
+        email: "12+renovate[bot]@users.noreply.github.com",
+        message: "Co-authored-by: Subject <subject@example.test>",
+      },
+      {
+        type: null,
+        id: null,
+        name: "unlinked",
+        email: "unlinked@example.test",
+        message: "docs: example\n\nUsage:\nCo-authored-by: Prose <prose@example.test>",
+      },
+    );
+    await f.action("writer", "merge", { mergeMethod: "squash" });
+    expect(f.writes.at(-1)?.input.commit_message).toBe(
+      [
+        "Co-authored-by: alice <7+alice@users.noreply.github.com>",
+        "Co-authored-by: dev <129+dev@users.noreply.github.com>",
+        "Co-authored-by: Project <42+project@example.org>",
+        "Co-authored-by: Bob <bob@example.test>",
+        "Co-authored-by: Carol <carol@example.test>",
+      ].join("\n"),
+    );
+  });
+
   it.each(["local", "repository"] as const)(
     "closes a %s PR without merging or changing saved work, including repeated requests",
     async (backend) => {
@@ -618,16 +672,12 @@ describe("session PR actions through the agent tool and registered Gateway metho
       f.state.mergeable = false;
       f.state.mergeable_state = "blocked";
       const args = { action: "close", ...f.expected };
-      await expect(f.invoke("guest", args)).rejects.toThrow(/scope|permission/iu);
-      expect(f.writes).toEqual([]);
-      expect(
-        (await f.invoke(backend === "local" ? "admin" : "writer", args)).details,
-      ).toMatchObject({
+      expect((await f.invoke("guest", args)).details).toMatchObject({
         state: "closed",
         mergeCommit: null,
       });
       expect((await f.invoke("admin", args)).details).toMatchObject({ state: "closed" });
-      await expect(f.invoke("guest", args)).rejects.toThrow(/scope|permission/iu);
+      expect((await f.invoke("guest", args)).details).toMatchObject({ state: "closed" });
       expect(f.writes).toEqual([{ action: "close", input: { state: "closed" } }]);
       expect(f.state.merged).toBe(false);
       expect(loadSessionEntryReadOnly(scope)).toEqual(original);

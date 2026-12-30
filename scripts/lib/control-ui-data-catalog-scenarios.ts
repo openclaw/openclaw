@@ -14,6 +14,7 @@ import {
   waitForControlUiRoute,
 } from "../../ui/src/test-helpers/control-ui-e2e.ts";
 import {
+  frames,
   openNavigationDrawer,
   prepareInteractionNavigation,
 } from "./control-ui-interaction-navigation.ts";
@@ -30,6 +31,15 @@ const toolsPerGroup = 25;
 const catalogPageSize = 100;
 const pluginQuery = "Data plugin 09";
 const skillQuery = "Data skill 0999";
+const cardContent =
+  "# Data skill 0999 instructions\n\nCheck the local skill requirements before use.\n";
+export const dataCatalogSkillCard = {
+  schema: "openclaw.skills.skill-card.v1",
+  skillKey: "data-skill-0999",
+  path: "/synthetic/skills/data-skill-0999/skill-card.md",
+  sizeBytes: Buffer.byteLength(cardContent),
+  content: cardContent,
+} as const;
 const skillScrollRowSelector =
   "css:light=.agent-skills-group:last-child .agent-skill-row:last-child";
 
@@ -51,7 +61,6 @@ function createDataCatalogInventory(revision = 1) {
     state: "enabled",
     removable: true,
   }));
-  // Browsing hides installed plugins; keep discovery separate from the Settings inventory.
   const entries: PluginDiscoveryEntry[] = plugins.map((plugin, index) => ({
     id: `data-catalog-${suffix(index)}`,
     catalog: {
@@ -219,6 +228,15 @@ function createDataCatalogFixture(revision = 1): InteractionFixtureOverrides {
             bundled: index % 4 === 0,
             primaryEnv: undefined,
             description: `Synthetic skill ${index} with availability diagnostics.`,
+            ...(index === 999
+              ? {
+                  skillCard: {
+                    present: true,
+                    path: dataCatalogSkillCard.path,
+                    sizeBytes: dataCatalogSkillCard.sizeBytes,
+                  },
+                }
+              : {}),
             missing: { bins: ["synthetic-tool"], anyBins: [], env: [], config: [], os: [] },
             eligible: false,
           }),
@@ -226,15 +244,6 @@ function createDataCatalogFixture(revision = 1): InteractionFixtureOverrides {
       },
     },
   };
-}
-
-async function frames(page: Page) {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      }),
-  );
 }
 
 async function countRows(page: Page, selector: string, expected: number) {
@@ -325,7 +334,6 @@ async function agentRowCounts(page: Page) {
 async function revealAgentOption(page: Page, agentId: string) {
   const picker = page.locator(".settings-sidebar__agent openclaw-agent-select");
   if (agentId === "data-agent-0299") {
-    // End edits a focused search field; the list's own surface jumps to the last row.
     await picker.locator('[role="listbox"]').focus();
     await page.keyboard.press("End");
     await waitForAgentOptions(page);
@@ -340,7 +348,6 @@ async function revealAgentOption(page: Page, agentId: string) {
       );
     }, agentId);
   } else {
-    // Bundles with a collapsed header search expose a Search action first.
     const toggle = picker.locator(".header-search__toggle");
     if (await toggle.count()) {
       await toggle.click();
@@ -394,7 +401,6 @@ function agentSelectionScenario(roundTripMs: 0 | 100): InteractionScenario {
     rowSelector: "[data-agent-option]",
     createRequestHandlers: () => ({
       "agent.identity.get": async (params) => {
-        // Simulate only this RPC's 100 ms round trip, not asset or Internet latency.
         if (roundTripMs) {
           await new Promise<void>((resolve) => {
             setTimeout(resolve, roundTripMs);
@@ -596,7 +602,6 @@ const agentSelectionRetentionScenario: InteractionScenario = {
   expected: "Repeated selections reach agents across the 300-agent catalog and return to main.",
   prepare: async (page) => {
     await prepareAgentSelector(page);
-    // Pay each visited agent's first-use cost before the first retained-heap checkpoint.
     await cycleRetentionSelections(page);
   },
   run: async (page, gateway) => {
@@ -785,7 +790,6 @@ function catalogEntryScenario(roundTripMs: 0 | 100): InteractionScenario {
             throw new Error("Expected only the initial all-catalog request");
           }
           if (roundTripMs) {
-            // Delay only this browse response; category and asset reads stay local.
             await new Promise<void>((resolve) => {
               setTimeout(resolve, roundTripMs);
             });
@@ -860,12 +864,10 @@ function catalogScenario(
                 ? params.category === "tools" && params.cursor === "catalog:900"
                 : params.query === pluginQuery;
               if (delayed) {
-                // Only the measured catalog RPC waits; setup reads and assets stay local.
                 await new Promise<void>((resolve) => {
                   setTimeout(resolve, roundTripMs);
                 });
               }
-              // A handler owns every browse response, including undelayed setup pages.
               const offset =
                 typeof params.cursor === "string"
                   ? Number(params.cursor.slice("catalog:".length))

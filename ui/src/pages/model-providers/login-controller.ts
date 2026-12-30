@@ -1,10 +1,7 @@
 import { createSignal, onSettled } from "solid-js";
-import type {
-  ModelAuthStatusResult,
-  ModelCatalogEntry,
-  SystemAgentSetupDetectResult,
-} from "../../api/types.ts";
+import type { ModelAuthStatusResult, ModelCatalogEntry } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import type { OpenClawModalDialog } from "../../components/modal-dialog.tsx";
 import { createWizardLogin } from "../../components/wizard-login-controller.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
@@ -18,10 +15,12 @@ import { projectSource } from "../../lib/reactive/projection.ts";
 import type { ModelSetupWizardCompletion } from "../model-setup/wizard-runner.ts";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import type { ModelProviderCard } from "./data.ts";
+import { createProviderModelSelection, verifiedStarterModel } from "./login-completion-models.ts";
 import { createLoginSavingPresentation } from "./login-presentation.ts";
 import {
   buildLoginProviders,
   directEntry,
+  filterLoginProviders,
   providerAccounts,
   resolveLoginSelection,
   type LoginChoice,
@@ -37,6 +36,7 @@ export function createModelProviderLogin(options: {
     context: ApplicationContext;
     agentId: string | null;
     connectionEpoch: number;
+    firstRun: boolean;
     authStatus?: ModelAuthStatusResult | null;
   };
   canStart: () => boolean;
@@ -44,8 +44,6 @@ export function createModelProviderLogin(options: {
   refresh: (providerId?: string) => Promise<unknown>;
   onDiscover?: () => void;
   onApiKey?: (provider: string) => void;
-  getManualProviders?: () => SystemAgentSetupDetectResult["manualProviders"];
-  onManualProvider?: (authChoice: string) => void;
 }) {
   let publish: (() => void) | undefined;
   const notify = () => publish?.();
@@ -53,6 +51,8 @@ export function createModelProviderLogin(options: {
   const [providerSelection, setProvider] = createSignal("");
   let currentPicker: {
     providers?: string[];
+    pluginId?: string;
+    signInAs?: string;
     allowSetup: boolean;
     isCurrent: () => boolean;
     inventory: { value: ModelAuthStatusResult | Promise<ModelAuthStatusResult | null> };
@@ -67,6 +67,7 @@ export function createModelProviderLogin(options: {
   let methodChoices: HTMLDivElement | undefined;
   let apiKeyChoice: HTMLButtonElement | undefined;
   let focusPicker: "search" | "method" | null = null;
+  let returnFocusTarget: HTMLElement | undefined;
   let generation = 0;
   let mutationActive = false;
   let presentationReady: (() => void) | undefined;
@@ -86,7 +87,9 @@ export function createModelProviderLogin(options: {
     requestFailedMessage: () => t("modelProviders.requestFailed"),
     sessionExpiredMessage: () => t("modelProviders.login.sessionExpired"),
     recovery: {
-      onRetry: () => signIn.restart(),
+      get onRetry() {
+        return signIn.restart;
+      },
       onOpenSettings: () => {
         reset();
         options.getScope().context.navigate("connection");
@@ -99,26 +102,24 @@ export function createModelProviderLogin(options: {
     run,
     reset,
     synchronizePresentation: () => presentation.synchronize(),
-    allowSetup: () => Boolean(options.onManualProvider) || !selection().modelRef,
+    allowSetup: () => !selection().modelRef,
     loginProviders,
   });
+  const modelSelection = createProviderModelSelection({
+    canChoose: () => !chat.busy && runner.state.phase === "done" && options.canContinue(),
+    getModel: () => completionModel,
+    setModel: (model) => (completionModel = model),
+    notify,
+  });
   const completionCatalog = new ModelCatalogReader(notify, {
-    onResult: (catalog) => {
-      const available = (model: ModelCatalogEntry) =>
-        canonicalModelAuthProviderId(model.provider) === signIn.authProviderId &&
-        model.available === true &&
-        model.manualSelectionAllowed !== false;
-      const selected = completionModel;
-      completionModel = selected
-        ? (catalog.models.find(
-            (model) => model.provider === selected.provider && model.id === selected.id,
-          ) ?? selected)
-        : (catalog.models.find((model) => available(model) && model.recommended === true) ??
-          catalog.models.find(
-            (model) => available(model) && `${model.provider}/${model.id}` === verifiedModelRef,
-          ));
-      notify();
-    },
+    onResult: (catalog) =>
+      modelSelection.updateCatalog(
+        catalog.models,
+        signIn.authProviderId,
+        signIn.mode === "activate",
+        verifiedModelRef,
+        signIn.free,
+      ),
   });
   const view = projectSource(null, {
     read: () => null,
@@ -187,16 +188,12 @@ export function createModelProviderLogin(options: {
     if (!options.canStart() || mutationActive || selection().missing?.model !== modelRef) {
       return;
     }
-    // Keep the unavailable pin until the existing activation owner verifies and
-    // commits the explicit replacement; clearing it could select another account.
     currentPicker = null;
     signIn.mode = "activate";
     message = undefined;
     refreshWarning = null;
     const kind = `saved-auth:${encodeURIComponent(profileId)}` as const;
     await run(() => {
-      // Config writes may settle while activation waits for the mutation owner.
-      // Do not restore a selection that changed after the operator clicked Use.
       if (selection().modelRef !== previousModel) {
         throw new Error(t("modelProviders.login.selectionChanged"));
       }
@@ -207,19 +204,31 @@ export function createModelProviderLogin(options: {
   function loginProviders(
     providers?: string[],
     authStatus = options.getScope().authStatus,
-    allowSetup = false,
+    filter?: { pluginId?: string; signInAs?: string },
   ) {
     return buildLoginProviders({
       providers,
+      pluginId: filter?.pluginId,
+      oauthOnly: filter?.signInAs !== undefined,
       authStatus,
       allowQuickApiKey: Boolean(options.onApiKey),
-      manualProviders:
-        allowSetup && options.onManualProvider ? options.getManualProviders?.() : undefined,
     });
   }
 
-  /** Opens the picker; `select` starts on that provider's methods instead of the catalog. */
-  async function open(providers?: string[], select?: string): Promise<void> {
+  async function open(
+    providers?: string[],
+    {
+      pluginId,
+      select,
+      signInAs,
+      returnTarget,
+    }: {
+      pluginId?: string;
+      select?: string;
+      signInAs?: string;
+      returnTarget?: HTMLElement;
+    } = {},
+  ): Promise<void> {
     if (!options.canStart() || busy()) {
       return;
     }
@@ -228,16 +237,14 @@ export function createModelProviderLogin(options: {
     if (!client || !scope.agentId) {
       return;
     }
-    // Setup always chooses a model; elsewhere a sign-in only chooses one for an
-    // agent without a configured primary, never replacing the operator's choice.
-    const allowSetup = Boolean(options.onManualProvider) || !selection().modelRef;
+    returnFocusTarget = returnTarget;
+    const allowSetup = signInAs === undefined && !pluginId && !selection().modelRef;
     const currentGeneration = ++generation;
     const request = {
       controller: new AbortController(),
       result: Promise.withResolvers<ModelAuthStatusResult | null>(),
     };
     inventoryRequest = request;
-    // Cancellation can retire a rejected receipt before Solid observes it.
     void request.result.promise.catch(() => {});
     const isCurrent = () => {
       const current = options.getScope();
@@ -250,6 +257,8 @@ export function createModelProviderLogin(options: {
     };
     const picker = {
       providers,
+      pluginId,
+      signInAs,
       isCurrent,
       allowSetup,
       inventory: { value: scope.authStatus ?? request.result.promise },
@@ -268,11 +277,11 @@ export function createModelProviderLogin(options: {
           signal: request.controller.signal,
         }));
       if (inventoryRequest === request && isCurrent()) {
-        const available = loginProviders(providers, authStatus, allowSetup);
-        const only = providers && available.length === 1 ? available[0]!.id : undefined;
+        const available = loginProviders(providers, authStatus, picker);
+        const only =
+          (providers || pluginId) && available.length === 1 ? available[0]?.id : undefined;
         const provider = available.find((group) => group.id === (select ?? only));
         setProvider(provider?.id ?? "");
-        // An awaited inventory mounts the modal before its inputs exist.
         if (!scope.authStatus) {
           focusPicker = provider ? "method" : "search";
         }
@@ -302,16 +311,15 @@ export function createModelProviderLogin(options: {
   }
 
   function reset(): void {
-    // Release presentation before publishing replacement scope or dialog state.
     presentation.reset();
     generation += 1;
     chat.reset();
     inventoryRequest?.controller.abort();
-    // An ignored transport abort must not keep the retired read unresolved.
     inventoryRequest?.result.resolve(null);
     inventoryRequest = undefined;
     currentPicker = null;
     focusPicker = null;
+    returnFocusTarget = undefined;
     searchInput = undefined;
     methodChoices = undefined;
     apiKeyChoice = undefined;
@@ -319,19 +327,23 @@ export function createModelProviderLogin(options: {
     presentationReady = undefined;
     refreshWarning = null;
     message = undefined;
+    modelSelection.clear();
     completionModel = undefined;
     verifiedModelRef = undefined;
     completionCatalog.clear();
-    // Cleanup addresses the original connection and wizard only. Late replies
-    // cannot publish credentials or errors into another agent's view.
     wizard.reset();
     signIn.forget();
     notify();
   }
 
+  function setDialog(element: OpenClawModalDialog): void {
+    if (returnFocusTarget) {
+      element.setReturnFocusTarget(returnFocusTarget);
+    }
+  }
+
   function focusPickerTarget() {
     if (focusPicker && currentPicker) {
-      // The method group contains only current choice buttons; quick-key-only groups use the fallback.
       const target =
         focusPicker === "search" ? searchInput : (methodChoices?.firstElementChild ?? apiKeyChoice);
       if (target instanceof HTMLElement) {
@@ -341,7 +353,6 @@ export function createModelProviderLogin(options: {
     }
   }
   onSettled(() => {
-    // A suspended or recorded sign-in continues once config admits it again.
     const stopConfig = options.getScope().context.runtimeConfig.subscribe(signIn.synchronize);
     return () => {
       stopConfig();
@@ -357,13 +368,16 @@ export function createModelProviderLogin(options: {
 
   function doneAction() {
     view.read();
-    return completionModel
-      ? {
-          label: t("modelProviders.login.startChat", { model: completionModel.name }),
-          disabled: presentation.chatSaving() || chat.busy,
-          onClick: () => void startChat(),
-        }
-      : undefined;
+    return (
+      modelSelection.action() ??
+      (completionModel
+        ? {
+            label: t("modelProviders.login.startChat", { model: completionModel.name }),
+            disabled: presentation.chatSaving() || chat.busy,
+            onClick: () => void startChat(),
+          }
+        : undefined)
+    );
   }
 
   function pickerView(authStatus?: ModelAuthStatusResult | null) {
@@ -373,26 +387,17 @@ export function createModelProviderLogin(options: {
       return null;
     }
     const canSelect = () => currentPicker === picker && Boolean(authStatus) && picker.isCurrent();
-    const groups = authStatus
-      ? loginProviders(picker.providers, authStatus, picker.allowSetup)
-      : [];
+    const groups = authStatus ? loginProviders(picker.providers, authStatus, picker) : [];
     const provider = groups.find((group) => group.id === providerSelection());
-    const accounts = provider ? providerAccounts(provider, authStatus) : [];
+    const accounts =
+      provider && picker.signInAs === undefined ? providerAccounts(provider, authStatus) : [];
     const docsUrl =
       provider?.choices.find((choice) => choice.docsUrl)?.docsUrl ??
       "https://docs.openclaw.ai/concepts/model-providers";
     const missing = selection().missing;
     const recovery =
       missing && accounts.some((card) => card.id === missing.provider) ? missing : null;
-    const search = query().trim().toLocaleLowerCase().normalize("NFC");
-    const matches = groups.filter((group) =>
-      [
-        group.id,
-        group.label,
-        ...(group.apiKeyProvider ? [t("modelProviders.status.apiKey")] : []),
-        ...group.choices.flatMap((choice) => [choice.label, choice.hint ?? ""]),
-      ].some((text) => text.toLocaleLowerCase().normalize("NFC").includes(search)),
-    );
+    const matches = filterLoginProviders(groups, query());
 
     return {
       inventory: picker.inventory,
@@ -405,25 +410,30 @@ export function createModelProviderLogin(options: {
       matches,
       disabled: !authStatus || !picker.isCurrent(),
       canStart: options.canStart(),
-      showDiscover: !picker.providers && Boolean(options.onDiscover),
-      // Back returns to the dialog's own catalog, so it shows only when the dialog opened there.
+      showDiscover: !picker.providers && !picker.pluginId && Boolean(options.onDiscover),
       showBack: !picker.providers,
       discoverDisabled: !picker.isCurrent(),
-      description: recovery
-        ? t("modelProviders.login.useAccountDescription", { model: recovery.model })
-        : picker.allowSetup
-          ? t("modelProviders.login.setupDescription")
-          : provider?.choices.some((choice) => choice.requiresSetup)
-            ? t("modelProviders.login.nativeDescription")
-            : t("modelProviders.login.description"),
+      description:
+        picker.signInAs !== undefined
+          ? t("modelProviders.profiles.signInAgainFor", { account: picker.signInAs })
+          : recovery
+            ? t("modelProviders.login.useAccountDescription", { model: recovery.model })
+            : picker.allowSetup
+              ? t("modelProviders.login.setupDescription")
+              : provider?.choices.some((choice) => choice.requiresSetup)
+                ? t("modelProviders.login.nativeDescription")
+                : t("modelProviders.login.description"),
       onClose: () => reset(),
       onQuery: (value: string) => {
         setQuery(value);
       },
       onProvider: (providerId: string) => {
         const selected = groups.find((group) => group.id === providerId);
-        // In the picker only a lone key skips ahead; a sign-in method keeps its method step.
-        if (!canSelect() || !selected || (selected.apiKeyProvider && enter(selected, authStatus))) {
+        if (
+          !canSelect() ||
+          !selected ||
+          (selected.apiKeyProviders.length && enter(selected, authStatus))
+        ) {
           return;
         }
         setProvider(providerId);
@@ -432,12 +442,12 @@ export function createModelProviderLogin(options: {
         onSettled(focusPickerTarget);
       },
       onChoice: (selected: LoginChoice) => canSelect() && startChoice(selected, picker.allowSetup),
-      onApiKey: () => {
-        if (!canSelect() || !provider?.apiKeyProvider) {
+      onApiKey: (apiKeyProvider: string) => {
+        if (!canSelect() || !provider?.apiKeyProviders.includes(apiKeyProvider)) {
           return;
         }
         reset();
-        options.onApiKey?.(provider.apiKeyProvider);
+        options.onApiKey?.(apiKeyProvider);
       },
       onUseProfile: (profileId: string) => {
         if (recovery && currentPicker === picker && picker.isCurrent()) {
@@ -456,6 +466,7 @@ export function createModelProviderLogin(options: {
           return;
         }
         picker.providers = undefined;
+        picker.pluginId = undefined;
         setProvider("");
         focusPicker = "search";
         notify();
@@ -464,23 +475,16 @@ export function createModelProviderLogin(options: {
     };
   }
 
-  /** Starts one sign-in method; the picker, if any, closes as the wizard takes over. */
   function startChoice(selected: LoginChoice, allowSetup: boolean): void {
-    if (selected.kind === "setup-secret") {
-      reset();
-      options.onManualProvider?.(selected.id);
-      return;
-    }
     currentPicker = null;
     refreshWarning = null;
     signIn.choose(selected, allowSetup);
   }
 
-  /** Starts a provider's only way in; false when it has a method step. */
   function enter(
     group: LoginProvider,
     authStatus = options.getScope().authStatus,
-    allowSetup = Boolean(options.onManualProvider) || !selection().modelRef,
+    allowSetup = !selection().modelRef,
   ): boolean {
     const entry = directEntry(group, authStatus);
     if (entry && "choice" in entry) {
@@ -498,31 +502,21 @@ export function createModelProviderLogin(options: {
       return;
     }
     const { context, agentId } = options.getScope();
-    const catalog = readAgentModelCatalog(context.gateway.snapshot.client, agentId);
-    const slash = modelRef.indexOf("/");
-    const provider = modelRef.slice(0, slash);
-    const id = modelRef.slice(slash + 1);
-    const known = catalog.models.find((model) => model.provider === provider && model.id === id);
     verifiedModelRef = modelRef;
-    const recommended =
-      !catalog.retired &&
-      catalog.models.find(
-        (model) =>
-          canonicalModelAuthProviderId(model.provider) === signIn.authProviderId &&
-          model.available === true &&
-          model.manualSelectionAllowed !== false &&
-          model.recommended === true,
-      );
-    const name = completion.modelActivation?.modelName ?? known?.name;
-    completionModel = recommended
-      ? { provider: recommended.provider, id: recommended.id, name: recommended.name }
-      : name
-        ? { provider, id, name }
-        : undefined;
+    completionModel = verifiedStarterModel(
+      readAgentModelCatalog(context.gateway.snapshot.client, agentId),
+      modelRef,
+      signIn.authProviderId,
+      completion.modelActivation?.modelName,
+      signIn.free,
+    );
     notify();
   }
 
-  async function complete(completion: ModelSetupWizardCompletion): Promise<void> {
+  async function complete(
+    completion: ModelSetupWizardCompletion,
+    refreshing: Promise<string | null>,
+  ): Promise<void> {
     const { context, agentId } = options.getScope();
     const client = context.gateway.snapshot.client;
     const currentGeneration = generation;
@@ -560,16 +554,13 @@ export function createModelProviderLogin(options: {
           .join("\n") || undefined,
     };
     notify();
-    try {
-      await options.refresh(providerId);
-    } catch (error) {
-      if (currentGeneration === generation) {
-        refreshWarning = formatUiError(error, t("modelProviders.requestFailed"));
-        notify();
-      }
-    }
+    const error = await refreshing;
     if (currentGeneration !== generation || context.gateway.snapshot.client !== client) {
       return;
+    }
+    if (error) {
+      refreshWarning = error;
+      notify();
     }
     if (client && agentId && providerId) {
       completionCatalog.bind(context.gateway, { agentId });
@@ -613,8 +604,6 @@ export function createModelProviderLogin(options: {
     const checkpoint = Promise.withResolvers<void>();
     presentationReady = checkpoint.resolve;
     const operation = settleRun();
-    // The runner owns continued work once its starting/step state is visible.
-    // Release the presentation hold while it awaits the next wizard response.
     void presentation.run(
       "wizard",
       operation,
@@ -634,17 +623,19 @@ export function createModelProviderLogin(options: {
               throw new Error(t("modelProviders.requestFailed"));
             }
             const completion = await task();
-            if (completion) {
-              invalidateModelAuthStatusRequests(mutationClient);
-              if (
-                currentGeneration === generation &&
-                options.getScope().context.gateway.snapshot.client === mutationClient &&
-                completion.isCurrent?.() !== false
-              ) {
-                showVerifiedStarter(completion);
-              }
+            if (!completion) {
+              return null;
             }
-            return completion;
+            invalidateModelAuthStatusRequests(mutationClient);
+            if (!isCurrent() || completion.isCurrent?.() === false) {
+              return null;
+            }
+            showVerifiedStarter(completion);
+            const refreshing = options.refresh(signIn.authProviderId).then(
+              () => null,
+              (error: unknown) => formatUiError(error, t("modelProviders.requestFailed")),
+            );
+            return { completion, refreshing };
           },
           {
             canDispatch: () =>
@@ -662,8 +653,8 @@ export function createModelProviderLogin(options: {
           return;
         }
         refreshWarning = mutation.refresh.ok ? null : mutation.refresh.error;
-        if (mutation.value && mutation.value.isCurrent?.() !== false) {
-          await complete(mutation.value);
+        if (mutation.value && mutation.value.completion.isCurrent?.() !== false) {
+          await complete(mutation.value.completion, mutation.value.refreshing);
         }
       } catch (error) {
         if (currentGeneration === generation) {
@@ -690,43 +681,52 @@ export function createModelProviderLogin(options: {
       return {
         canMutate: options.canStart(),
         loginBusy: busy(),
+        canSignInAgain: (provider: string, signInAs: string) =>
+          loginProviders([provider], undefined, { signInAs }).length > 0,
+        onSignInAgain: (provider: string, signInAs: string) => open([provider], { signInAs }),
         onConnect: (card: ModelProviderCard) => open([card.id, ...card.credentialProviderIds]),
-        canConnect: (card: ModelProviderCard) =>
-          loginProviders([card.id, ...card.credentialProviderIds]).length > 0,
       };
     },
-    get pageActions() {
+    get loginMessage() {
       view.read();
-      return {
-        onConnect: () => open(),
-        connectDisabled: !options.canStart() || busy(),
-        loginMessage: message,
-      };
+      return message;
     },
     get wizardViewProps() {
       view.read();
+      const connectedLabel = signIn.authProviderLabel ?? runner.state.authLabel;
       const current = wizard.viewProps({
         mode: signIn.mode === "access" ? "auth" : signIn.mode,
         busy: mutationActive,
         refreshWarning,
-        doneMessage: runner.state.authLabel
-          ? t("modelSetup.providerConnected", { provider: runner.state.authLabel })
+        doneMessage: connectedLabel
+          ? t("modelSetup.providerConnected", { provider: connectedLabel })
           : t("modelSetup.wizard.connected"),
-        doneDescription: completionModel
-          ? t("modelProviders.login.modelReady", { model: completionModel.name })
-          : undefined,
+        doneDescription: `${signIn.signedInEmail ?? ""}\n${
+          completionModel && !modelSelection.choosing
+            ? t("modelProviders.login.modelReady", { model: completionModel.name })
+            : ""
+        }`.trim(),
       });
       return {
         ...current,
-        // Config admission can precede the runner's committed presentation.
+        onDialogRef: setDialog,
         admissionPending: mutationActive && current.state.phase === "idle",
       };
     },
     saving: presentation.wizardSaving,
     doneAction,
+    completionPickerRequested: () => modelSelection.requested,
+    completionModelPicker: () => {
+      view.read();
+      return modelSelection.picker();
+    },
     synchronize: signIn.synchronize,
     recoveryView,
     pickerView,
+    setDialog,
+    setReturnFocusTarget(target: HTMLElement) {
+      returnFocusTarget = target;
+    },
     setSearchInput(element: HTMLInputElement) {
       searchInput = element;
     },
@@ -738,6 +738,7 @@ export function createModelProviderLogin(options: {
     },
     open,
     enter,
+    startChoice,
     invalidateInventory,
     reset: () => (signIn.active ? signIn.synchronize() : reset()),
   };

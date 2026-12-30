@@ -17,7 +17,6 @@ it("preserves the runtime argv prefix through primary and child lazy profile dis
     const runtimeRoot = path.join(directory, "runtime");
     fs.mkdirSync(runtimeRoot, { recursive: true });
     const runtimeBootstrap = path.join(directory, "bootstrap.mjs");
-    // Model Bun's argv prefix independently of the Node process executing this fixture.
     fs.writeFileSync(
       runtimeBootstrap,
       `process.argv[0] = "bun"; Object.defineProperty(process, "execPath", { value: ${JSON.stringify(path.join(directory, "openclaw"))} });`,

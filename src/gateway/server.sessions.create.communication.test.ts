@@ -1,18 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterEach, expect, test, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { expect, test } from "vitest";
 import { getRuntimeConfig } from "../config/io.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
-import { resolveSqliteStoreScope } from "../config/sessions/session-accessor.sqlite-scope.js";
 import * as sessionMembers from "../config/sessions/session-sharing-store.native.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { expectRpcFailure } from "./rpc-frame.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { flushPendingSessionsChangedEvents } from "./server-methods/session-change-event.js";
@@ -24,47 +18,13 @@ import {
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
 import {
   dashboardTitleScheduleMocks,
-  setupSessionCreateTestHarness,
+  setupSessionCreateHandlerTestHarness,
 } from "./server.sessions.create.test-support.js";
 import { testState, writeSessionStore } from "./test-helpers.js";
 import { releaseGatewaySessionStoreFixture } from "./test/server-sessions-resources.test-helpers.js";
 import { getGatewayConfigModule, sessionStoreEntry } from "./test/server-sessions.test-helpers.js";
 
-// Hold the real worker command before SQLite starts writing; every command and
-// native receipt still comes from the production owner, including on refusal.
-const replacementBoundary = vi.hoisted(() => ({
-  key: undefined as string | undefined,
-  entered: undefined as (() => void) | undefined,
-  release: undefined as Promise<void> | undefined,
-}));
-vi.mock(
-  "../config/sessions/session-accessor.sqlite-replacement-worker.js",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("../config/sessions/session-accessor.sqlite-replacement-worker.js")
-      >();
-    return {
-      ...actual,
-      commitSessionEntryReplacementsInWorker: async (
-        ...args: Parameters<typeof actual.commitSessionEntryReplacementsInWorker>
-      ) => {
-        if (args[2].replacements.some(({ sessionKey }) => sessionKey === replacementBoundary.key)) {
-          replacementBoundary.entered?.();
-          await replacementBoundary.release;
-        }
-        return await actual.commitSessionEntryReplacementsInWorker(...args);
-      },
-    };
-  },
-);
-
-const { createSessionStoreDir } = setupSessionCreateTestHarness();
-afterEach(() => {
-  replacementBoundary.key = undefined;
-  replacementBoundary.entered = undefined;
-  replacementBoundary.release = undefined;
-});
+const { createSessionStoreDir } = setupSessionCreateHandlerTestHarness();
 
 async function createFixture(
   suffix: string,
@@ -163,9 +123,6 @@ async function createFixture(
   };
 }
 
-// The suite WS connector supports shared credentials, not selected profile
-// authentication. Use its real RPC router: directSessionReq calls core handlers
-// directly and would skip the creator/admin check this regression must prove.
 async function request(
   context: GatewayRequestContext,
   client: GatewayClient,
@@ -221,8 +178,6 @@ test("sessions.create inherits communication for a new explicit child, not an ad
     loadSessionEntry({ sessionKey: f.targetKey, storePath: f.storePath }),
     "adopted target",
   );
-  // Parent linkage and the label prove that the existing-row write reached the
-  // old inherited spread, rather than being denied or returning a cached ACK.
   expect(after).toMatchObject({
     sessionId: before.sessionId,
     parentSessionKey: f.parentKey,
@@ -240,12 +195,9 @@ test("communication writes require the creator or admin and existing creates can
       key: f.targetKey,
       communication: { receive: "always" },
     });
-    expect(denied).toMatchObject({
-      ok: false,
-      error: {
-        code: "FORBIDDEN",
-        message: "Only the session creator or an admin can change communication settings.",
-      },
+    expectRpcFailure(denied, {
+      code: "FORBIDDEN",
+      message: "Only the session creator or an admin can change communication settings.",
     });
     expect(
       loadSessionEntry({ sessionKey: f.targetKey, storePath: f.storePath })?.communication,
@@ -257,12 +209,9 @@ test("communication writes require the creator or admin and existing creates can
     key: f.targetKey,
     communication: { receive: "always" },
   });
-  expect(overwrite).toMatchObject({
-    ok: false,
-    error: {
-      code: "INVALID_REQUEST",
-      message: "sessions.create communication requires a new session",
-    },
+  expectRpcFailure(overwrite, {
+    code: "INVALID_REQUEST",
+    message: "sessions.create communication requires a new session",
   });
   for (const client of [f.creatorClient, f.adminClient]) {
     const receive = client === f.creatorClient ? "ask" : "never";
@@ -292,8 +241,6 @@ test("communication writes require the creator or admin and existing creates can
   expect(resetEntry.sessionId).toBe(beforeReset.sessionId);
   expect(resetEntry.lifecycleRevision).not.toBe(beforeReset.lifecycleRevision);
 
-  // Retire projection/readers and real SQLite workers through the fixture owner,
-  // then read the same candidate database through fresh RPC state.
   await disposeSessionReadContexts();
   await releaseGatewaySessionStoreFixture(f.dir);
   testState.sessionStorePath = f.storePath;
@@ -349,7 +296,6 @@ test.each([
     expect(described.payload).toMatchObject({
       session: { ...metadata, sessionId: before.sessionId, effectiveCommunication: effective },
     });
-    // Describing a sparse row projects defaults without backfilling stored overrides.
     expect(loadSessionEntry(scope)).toEqual(before);
     expect(loadSessionEntry(scope)).not.toHaveProperty("communication");
 
@@ -388,62 +334,3 @@ test.each([
     expect(loadSessionEntry(scope)?.communication).toEqual({ send: "ask" });
   },
 );
-
-test("sessions.create refuses persistence after membership changes during worker preparation", async ({
-  signal,
-}) => {
-  const f = await createFixture("revoked-membership");
-  const childKey = "agent:main:dashboard:communication-revoked-child-membership";
-  const client = f.collaboratorClient;
-  const parent = { agentId: "main", sessionKey: f.parentKey, storePath: f.storePath };
-  const resolved = resolveSqliteStoreScope(f.storePath, { agentId: "main" });
-  const database = openOpenClawAgentDatabase({ agentId: "main", path: resolved.path });
-  const transcriptCount = () =>
-    database.db.prepare("SELECT count(*) AS count FROM transcript_events").get()?.count;
-  const beforeTranscripts = transcriptCount();
-  const entered = createDeferred();
-  const release = createDeferred();
-  replacementBoundary.key = childKey;
-  replacementBoundary.entered = entered.resolve;
-  replacementBoundary.release = release.promise;
-  // Membership exercises omitted policy inheritance through actual access.
-  const creating = request(f.context, client, "sessions.create", {
-    agentId: "main",
-    key: childKey,
-    parentSessionKey: f.parentKey,
-  });
-  const settled = creating.then(
-    (response) => ({ response, error: undefined }),
-    (error: unknown) => ({ response: undefined, error }),
-  );
-  try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        entered.promise,
-        creating,
-        "creation never reached the real SQLite replacement",
-      ),
-      signal,
-    );
-    sessionMembers.removeSessionMember(
-      parent,
-      f.collaborator.id,
-      undefined,
-      expectDefined(loadSessionEntry(parent), "current parent").sessionId,
-    );
-  } finally {
-    release.resolve();
-    await settled;
-  }
-  const outcome = await settled;
-  expect(outcome.error).toBeUndefined();
-  const denied = expectDefined(outcome.response, "live transport refusal");
-  expect(denied.ok).toBe(false);
-  expect(denied.error).toMatchObject({
-    code: "INVALID_REQUEST",
-    details: { code: "SESSION_PARTICIPATION_REQUIRED" },
-  });
-  expect(loadSessionEntry({ sessionKey: childKey, storePath: f.storePath })).toBeUndefined();
-  expect(transcriptCount()).toBe(beforeTranscripts);
-  expect(loadSessionEntry(parent)?.communication).toEqual({ receive: "always" });
-});

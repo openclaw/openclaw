@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChannelParticipantAdmissionEvidence } from "../../../test/helpers/channel-admission-evidence.js";
+import { resolveRequesterConversationToolPolicy } from "../../agents/requester-tool-policy.js";
 import * as policy from "../../agents/tool-policy.js";
 import * as identity from "../../audit/execution-identity-admission.js";
 import * as admission from "../../channels/message-access/admission-evidence.js";
@@ -8,11 +9,7 @@ import { applyRunHydrationSuppression, readPersistedMediaFacts } from "../../med
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
-import {
-  bindCommandOwnerAuthority,
-  captureCommandOwnerAssertion,
-  getCommandOwnerAuthority,
-} from "../command-owner-authority.js";
+import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { runActiveReplySteer } from "./agent-runner-steer-adoption.js";
 import { createSteerParams } from "./agent-runner-steer-adoption.test-support.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
@@ -29,7 +26,7 @@ import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
 const evidenceCleanups = new Set<() => void>();
 function trackedQueue(...args: Parameters<typeof createQueueCase>) {
   const q = createQueueCase(...args);
-  evidenceCleanups.add(() => clearFollowupQueue(q.key));
+  evidenceCleanups.add(() => clearFollowupQueue(q.key, "reset"));
   return q;
 }
 const image = (data: string, mimeType: string) => ({ type: "image" as const, data, mimeType });
@@ -257,20 +254,18 @@ it.each(["same", "mixed"] as const)("preserves deferred %s-participant facts", a
       ...requesterOrigin,
       ...(mixed ? { senderId: undefined, senderE164: undefined } : {}),
     });
-    const assertOwner = captureCommandOwnerAssertion(run.run);
-    expect(assertOwner).toBeDefined();
     if (mixed) {
       expect(getCommandOwnerAuthority(run.run)).toMatchObject({
         channelPrincipal: undefined,
         recoveryReference: undefined,
       });
-      expect(assertOwner).toThrow("Channel operator authority changed");
+      expect(getCommandOwnerAuthority(run.run)?.isCurrent()).toBe(false);
     } else {
       expect(getCommandOwnerAuthority(run.run)).toMatchObject({
         channelPrincipal: owner.channelPrincipal,
         recoveryReference: owner.recoveryReference,
       });
-      expect(assertOwner).not.toThrow();
+      expect(getCommandOwnerAuthority(run.run)?.isCurrent()).toBe(true);
     }
     if (mixed) {
       expect(run.run).toMatchObject({
@@ -300,6 +295,62 @@ it.each(["same", "mixed"] as const)("preserves deferred %s-participant facts", a
   );
 });
 
+it("keeps the last sender's alias tool exception out of a mixed-participant Signal batch", async () => {
+  const audit = admission.createChannelAdmissionAudit({ enabled: true });
+  evidenceCleanups.add(() => audit.close());
+  const q = trackedQueue({ mode: "collect", debounceMs: 0 });
+  const config = {
+    channels: {
+      signal: {
+        groups: {
+          g1: {
+            toolsBySender: { "id:uuid:trusted": { allow: ["exec"] }, "*": { deny: ["exec"] } },
+          },
+        },
+      },
+    },
+  };
+  // Collect batches only one transport sender; distinct verified participants make it mixed.
+  const senderId = "+15550001111";
+  for (const [participantId, senderAliases] of [
+    ["guest", undefined],
+    ["trusted", ["uuid:trusted"]],
+  ] as const) {
+    const run = createQueueTestRun(
+      { prompt: `from ${participantId}`, originatingChannel: "signal", originatingTo: "group:g1" },
+      {
+        senderId,
+        senderE164: senderId,
+        requesterOrigin: {
+          sessionKey: "agent:main:signal:group:g1",
+          messageProvider: "signal",
+          chatType: "group",
+          groupId: "g1",
+          senderId,
+          senderE164: senderId,
+          senderAliases,
+        },
+      },
+    );
+    run.channelAdmissionEvidence = createChannelParticipantAdmissionEvidence({
+      audit,
+      channelId: "signal",
+      participantId,
+    });
+    q.add(run);
+  }
+  await q.drain();
+
+  expect(q.calls).toHaveLength(1);
+  expect(q.calls[0]!.prompt).toContain("from guest");
+  expect(q.calls[0]!.prompt).toContain("from trusted");
+  const requesterOrigin = q.calls[0]!.run.requesterOrigin;
+  expect(requesterOrigin?.senderAliases).toBeUndefined();
+  expect(resolveRequesterConversationToolPolicy({ config, requesterOrigin })?.deny).toEqual([
+    "exec",
+  ]);
+});
+
 it.each([
   { name: "trace", first: { traceLevelOverride: "off" }, second: { traceLevelOverride: "raw" } },
   { name: "thinking", first: { thinkLevel: "low" }, second: { thinkLevel: "high" } },
@@ -327,7 +378,6 @@ it.each([
 it("pairs each collected source's run-only image skip with the transcript facts", async () => {
   const q = trackedQueue();
   const shared = { path: "/tmp/shared.png", contentType: "image/png" };
-  // Same path in both sources: only the second one could not be read this turn.
   for (const [prompt, skipped] of [
     ["one", false],
     ["two", true],

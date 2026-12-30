@@ -11,7 +11,6 @@ export function createSessionDiffBaselineCaptureClaim(): SessionDiffBaselineCapt
   return { version: 1, captureId: randomUUID(), status: "pending" };
 }
 
-/** New-row fields; an operator conversation also claims its pre-session diff baseline. */
 export function buildNewSessionCreationFields(
   params: Parameters<typeof buildSessionCreationStamp>[0],
 ) {

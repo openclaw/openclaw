@@ -11,13 +11,13 @@ import {
   insertProjectRegistryInDatabase,
   removeProjectCheckoutReferenceInDatabase,
   removeProjectRegistryInDatabase,
+  renameProjectRegistryInDatabase,
   resolveProjectCloneRefreshOwnerInDatabase,
   resolveRecordedProjectByRootInDatabase,
   resolveProjectRegistryInDatabase,
 } from "./project-registry.kernel.js";
 import type { ProjectRegistryInsert } from "./project-registry.types.js";
 
-// Registry writes are admitted only under the checkout lease for the same repo root.
 function checkoutTransaction<Project extends { repoRoot: string }, Output>(
   operationLabel: string,
   operation: (db: EngineConnection, project: Project) => Output,
@@ -67,6 +67,10 @@ export const projectRegistryOperations = {
   "projects.remove": checkoutTransaction(
     "projects.registry.remove",
     removeProjectRegistryInDatabase,
+  ),
+  "projects.rename": checkoutTransaction(
+    "projects.registry.rename",
+    renameProjectRegistryInDatabase,
   ),
   "projects.resolveRefreshOwner": checkoutTransaction(
     "projects.registry.refresh-owner.resolve",

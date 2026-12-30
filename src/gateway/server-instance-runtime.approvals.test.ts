@@ -144,7 +144,11 @@ function createFixture(
               agentId: "main",
               sessionKey: "agent:main:synthetic",
               operationalRunInstance: { instanceId: "synthetic-instance", runId: "synthetic-run" },
-              receiptAuthority: isCurrent,
+              receiptAuthority: () => {
+                if (!isCurrent()) {
+                  throw new Error("agent tool caller authority is no longer active");
+                }
+              },
               gatewayContextResolver: () => (current ? context : undefined),
             },
             () =>
@@ -231,7 +235,6 @@ it.each([
     if (request.stage === "transaction") {
       transaction++;
     }
-    // The first transaction reads the approval; the second commits its decision.
     if (request.stage === "commit" && transaction === 2) {
       if (scenario === "account-disabled") {
         cfg = teamsConfig({
@@ -239,7 +242,6 @@ it.each([
         });
         revokedBeforeCommit = true;
       } else if (scenario === "channel-disabled" || scenario === "account-removed") {
-        // Root approvers must not authorize a named account that no longer exists.
         cfg = teamsConfig({
           enabled: scenario !== "channel-disabled",
           accounts: scenario === "account-removed" ? { sales: accounts.sales } : accounts,
@@ -252,7 +254,6 @@ it.each([
     }
     return admit(request, grant);
   });
-  // Both accounts authorize this actor before submission; only support owns the request.
   await expect(
     msteamsPlugin.approvalCapability?.authorizeActorActionAsync?.({
       cfg,
@@ -416,29 +417,22 @@ it("mints a cron standing grant with the internal approval verdict in the worker
   );
 });
 
-it.each(["channel"] as const)(
-  "refuses %s approval after its owner retires before commit",
-  async (route) => {
-    await using fixture = createFixture();
-    const { record } = await fixture.register(`internal-revoked-${route}`);
-    let current = true;
-    let transaction = 0;
-    probe.admission(workerAdmission, (request, grant, admit) => {
-      if (request.stage === "transaction") {
-        transaction++;
-      }
-      if (request.stage === "commit" && transaction === (route === "channel" ? 2 : 1)) {
-        current = false;
-        if (route === "channel") {
-          fixture.revoke();
-        }
-      }
-      return admit(request, grant);
-    });
-    await expect(fixture.resolve(record.id, route, () => current)).rejects.toThrow();
-    expect(transaction).toBe(route === "channel" ? 2 : 1);
-    expect(fixture.read(record.id)).toMatchObject({ status: "pending", decision: null });
-    expect(record.resolvedAtMs).toBeUndefined();
-    expect(fixture.context.approvalEvents?.publishResolved).not.toHaveBeenCalled();
-  },
-);
+it("refuses channel approval after its owner retires before commit", async () => {
+  await using fixture = createFixture();
+  const { record } = await fixture.register("internal-revoked-channel");
+  let transaction = 0;
+  probe.admission(workerAdmission, (request, grant, admit) => {
+    if (request.stage === "transaction") {
+      transaction++;
+    }
+    if (request.stage === "commit" && transaction === 2) {
+      fixture.revoke();
+    }
+    return admit(request, grant);
+  });
+  await expect(fixture.resolve(record.id, "channel")).rejects.toThrow();
+  expect(transaction).toBe(2);
+  expect(fixture.read(record.id)).toMatchObject({ status: "pending", decision: null });
+  expect(record.resolvedAtMs).toBeUndefined();
+  expect(fixture.context.approvalEvents?.publishResolved).not.toHaveBeenCalled();
+});

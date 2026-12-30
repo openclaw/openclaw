@@ -126,7 +126,6 @@ describe("OpenClaw shell document title", () => {
     const context = createContext({ phase: "connecting", approvalCount: 2 });
     const shell = createShell(context);
     shell.routeState = { routeId: "chat" };
-    // Slow initial handshakes are still loading, even after the offline grace period.
     context.gateway.snapshot.offlineStable = true;
 
     shell.syncDocumentTitle();

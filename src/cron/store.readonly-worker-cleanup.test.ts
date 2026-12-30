@@ -19,7 +19,6 @@ it.each(["worker", "snapshot"] as const)(
       "cron-readonly-cleanup",
       async (state) => {
         await state.createDatabase();
-        // Fault the dedicated cron reader after its separate binding selection.
         await resolveCronStoreKeyAsync(state.storePath, state.env);
         const failure = new Error("controlled worker retirement failure");
         const fault =
@@ -40,7 +39,6 @@ it.each(["worker", "snapshot"] as const)(
             return worker;
           });
         const closeSpy = vi.spyOn(WorkerTaskPool.prototype, "close");
-        // Test cleanup must also reclaim the intentionally leaked pre-fix resources.
         const retainSpy = vi.spyOn(snapshots, "retainSnapshotTempDirectory");
         try {
           const reading = state.read(true);

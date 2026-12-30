@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -38,8 +38,8 @@ if [[ "${OPENCLAW_GATEWAY_CONCURRENCY_DIAGNOSTICS_TIMELINE:-1}" == "0" ]]; then
   BENCH_ARGS+=(--no-diagnostics-timeline)
 fi
 
-# Only test-owned harness files cross into the container; the Gateway itself
-# always executes the exact packaged /app/dist entrypoint from the image.
+
+
 docker_e2e_run_with_harness \
   -v "$ROOT_DIR/scripts/bench-gateway-concurrency.ts:/app/scripts/bench-gateway-concurrency.ts:ro" \
   -v "$ARTIFACT_DIR:/artifacts" \

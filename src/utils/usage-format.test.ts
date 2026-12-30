@@ -8,6 +8,7 @@ import { normalizeUsage } from "../agents/usage.js";
 import {
   formatCostUsageCachePrefix,
   formatUsd,
+  formatUsageCostTotal,
   estimateAggregateUsageCost,
   estimateUsageCost,
   type ModelCostConfig,
@@ -24,6 +25,21 @@ function accumulate(...usages: Parameters<typeof mergeUsageIntoAccumulator>[1][]
 const inputRates = (input: number) => ({ input, output: 0, cacheRead: 0, cacheWrite: 0 });
 
 describe("usage-format", () => {
+  it("distinguishes measured zero, unpriced usage and a partial subtotal", () => {
+    expect(formatUsageCostTotal({ totalCost: 0, missingCostEntries: 0 })).toBe("$0.0000");
+    expect(formatUsageCostTotal({ totalCost: 0, missingCostEntries: 1 })).toBe("Unpriced");
+    expect(formatUsageCostTotal({ totalCost: 1, missingCostEntries: 1 })).toBe("≥ $1.00 (partial)");
+  });
+
+  it.each([
+    [0.00499432, "≥ $0.0049 (partial)"],
+    [0.278, "≥ $0.27 (partial)"],
+    [0.29, "≥ $0.29 (partial)"],
+    [0.7 * 3, "≥ $2.10 (partial)"],
+  ])("never rounds the %d subtotal above what was spent", (totalCost, expected) => {
+    expect(formatUsageCostTotal({ totalCost, missingCostEntries: 1 })).toBe(expected);
+  });
+
   it("formats USD values", () => {
     expect([1.234, 0.5, 0.0042].map(formatUsd)).toEqual(["$1.23", "$0.50", "$0.0042"]);
   });
@@ -37,13 +53,6 @@ describe("usage-format", () => {
     ).toBe(expected);
   });
 });
-
-const unpriced = {
-  provider: "unpriced-fixture",
-  model: "unpriced",
-  config: {},
-  allowPluginNormalization: false,
-};
 
 describe("usage cost estimation", () => {
   it("never reprices an incomplete mixed-model total after another aggregation", () => {
@@ -89,7 +98,6 @@ describe("usage cost estimation", () => {
     expect(
       estimateAggregateUsageCost({
         usage: { input: 1_000, output: 500, cost: { total: 0, totalOrigin: "provider-billed" } },
-        ...unpriced,
       }),
     ).toBe(0);
   });
@@ -97,7 +105,7 @@ describe("usage cost estimation", () => {
   it("keeps recorded zero components through nested sums without covering an unpriced call", () => {
     const recorded = normalizeUsage({ input: 1_000, cost: { total: 0, input: 0.25 } });
     const run = accumulate(toNormalizedUsage(accumulate(recorded)));
-    const total = () => estimateAggregateUsageCost({ ...unpriced, usage: toNormalizedUsage(run) });
+    const total = () => estimateAggregateUsageCost({ usage: toNormalizedUsage(run) });
     expect(total()).toBe(0);
     expect(toNormalizedUsage(run)?.cost?.totalOrigin).toBeUndefined();
     mergeUsageIntoAccumulator(run, normalizeUsage({ input: 1_000, cost: { total: 0 } }));

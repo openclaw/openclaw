@@ -1,5 +1,6 @@
-import { getEnvironmentData } from "node:worker_threads";
 import { describe, expect, it } from "vitest";
+import { runNodeScript } from "../../test/helpers/run-node-script.js";
+import { createNodeEvalArgs } from "../test-utils/node-process.js";
 import type { GatewayResourceProfile } from "./gateway-resource-profile.js";
 import { createWorkerMemoryBudget } from "./worker-memory-budget-ledger.js";
 import {
@@ -50,12 +51,10 @@ function setup(options: {
 
 describe("worker memory budget", () => {
   it("admits growth only while usage, pending reservations and the estimate fit", () => {
-    // Transcript estimate 38 MiB; its unstarted floor is pending: 700 + 38 + 38 < 850.
     const { budget, setUsage } = setup({ usageMiB: 700 });
     const pool = budget.registerPool({}, transcriptUrl, 2);
     expect(pool.floor).toBe(1);
     expect(pool.admitGrowth()).toBe(true);
-    // The admitted growth is pending as well: 760 + 38 + 38 + 38 >= 850.
     setUsage(760);
     expect(pool.admitGrowth()).toBe(false);
     pool.releaseGrowth(1);
@@ -72,7 +71,6 @@ describe("worker memory budget", () => {
     const owner = {};
     const { budget, live } = setup({ usageMiB: 790 });
     const pool = budget.registerPool(owner, transcriptUrl, 2);
-    // Floor not yet running: 790 + 38 + 38 >= 850.
     expect(pool.admitGrowth()).toBe(false);
     live.pools.set(1, 1);
     expect(budget.snapshot().pendingBytes).toBe(0);
@@ -129,7 +127,6 @@ describe("worker memory budget", () => {
   it("reserves direct family floors once seen, minus carriers the shared host claims", () => {
     const direct = new Map([["sqlite-store.worker.js", 1]]);
     const unhosted = setup({ usageMiB: 0, live: { direct } }).budget.snapshot();
-    // Two agent carriers plus shared state, one running.
     expect(unhosted).toMatchObject({ floorBytes: 3 * 61 * MiB, pendingBytes: 2 * 61 * MiB });
     const hosted = setup({ usageMiB: 0, live: { direct }, hosted: () => true }).budget.snapshot();
     expect(hosted).toMatchObject({ floorBytes: (61 + 90) * MiB, pendingBytes: 90 * MiB });
@@ -190,7 +187,6 @@ describe("worker memory budget", () => {
     const pools = owners.map((owner, index) =>
       budget.registerPool(owner, new URL(`file:///runtime/plugin-${index}.worker.js`), 2),
     );
-    // 15 x 62 MiB floors > 850 MiB budget, all running, and nothing pending.
     expect(budget.snapshot()).toMatchObject({ floorsExceedBudget: true, pendingBytes: 0 });
     expect(pools[0]!.admitGrowth()).toBe(false);
   });
@@ -218,13 +214,40 @@ describe("worker memory budget", () => {
     cpus: 8,
   });
 
-  it("retires the previous Gateway's policy and inherited flag when standard is selected", () => {
-    initializeWorkerMemoryBudget(profile("lean"), undefined);
-    expect(getEnvironmentData("openclaw.workerMemoryBudget.floorOnly")).toBe(true);
-    expect(getWorkerMemoryBudgetSnapshot()).toBeDefined();
-    initializeWorkerMemoryBudget(profile("standard"), undefined);
-    expect(getEnvironmentData("openclaw.workerMemoryBudget.floorOnly")).toBeUndefined();
-    expect(getWorkerMemoryBudgetSnapshot()).toBeUndefined();
+  it("retires the previous Gateway's policy and inherited flag when standard is selected", async ({
+    signal,
+  }) => {
+    const result = await runNodeScript(
+      createNodeEvalArgs(
+        `
+          import assert from "node:assert/strict";
+          import { getEnvironmentData, isMainThread } from "node:worker_threads";
+          import {
+            createWorkerPoolMemoryBudget,
+            getWorkerMemoryBudgetSnapshot,
+            initializeWorkerMemoryBudget,
+          } from ${JSON.stringify(new URL("./worker-memory-budget.ts", import.meta.url).href)};
+          assert.equal(isMainThread, true);
+          initializeWorkerMemoryBudget(${JSON.stringify(profile("lean"))}, undefined);
+          assert.equal(getEnvironmentData("openclaw.workerMemoryBudget.floorOnly"), true);
+          assert.notEqual(getWorkerMemoryBudgetSnapshot(), undefined);
+          const previousPool = createWorkerPoolMemoryBudget({}, new URL(${JSON.stringify(transcriptUrl.href)}), 2);
+          assert.equal(previousPool?.isCurrent(), true);
+          initializeWorkerMemoryBudget(${JSON.stringify(profile("standard"))}, undefined);
+          assert.equal(previousPool.isCurrent(), false);
+          assert.equal(getEnvironmentData("openclaw.workerMemoryBudget.floorOnly"), undefined);
+          assert.equal(getWorkerMemoryBudgetSnapshot(), undefined);
+          console.log("retired");
+        `,
+        { imports: [new URL("../../scripts/tsx.mjs", import.meta.url).href] },
+      ),
+      { ...process.env, NODE_OPTIONS: "" },
+      undefined,
+      { signal, maxBuffer: 64 * 1024, requireProcessTreeExit: process.platform !== "win32" },
+    );
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n").at(-1)).toBe("retired");
   });
 
   it.each([
@@ -242,7 +265,6 @@ describe("worker memory budget", () => {
   );
 
   it("counts the measured startup baseline with the floors", () => {
-    // 700 MiB baseline + one 38 MiB transcript floor + 150 MiB of unmeasured kinds > 850 MiB.
     const { budget } = setup({ usageMiB: 0, baselineMiB: 700 });
     budget.registerPool({}, transcriptUrl, 2);
     expect(budget.snapshot()).toMatchObject({

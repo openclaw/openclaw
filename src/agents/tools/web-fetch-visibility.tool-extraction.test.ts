@@ -30,7 +30,7 @@ function markdown(path: string, body: string, expected = body, mode: "text" | "m
 }
 
 const MARKDOWN_CODE =
-  '# Example\n\n- Read [the guide](https://example.com), \\![important](note.md), \\\\![diagram](image.png), and ![icon](icon.png).\n\n```text\n# comment\n- literal\n1. literal\n[label](https://example.com)\n![alt](image.png)\n`value`\n    if enabled:\n        print("two  spaces")\n\n\n\treturn True\n```';
+  '# Example\n\n- Read [the guide](https://example.com), \\![important](note.md), \\\\![diagram](image.png), and ![icon](icon.png).\n\n```text\n# comment\n- literal\n1. literal\n[label](https://example.com)\n![alt](image.png)\n`value`\nfence = "```"\n    if enabled:\n        print("two  spaces")\n\n\n\treturn True\n```';
 const UNCLOSED_CODE =
   '# literal\n- literal\n    if enabled:\n        print("two  spaces")\n\n\n\treturn True';
 const INLINE_FENCE = "Use ``` to start a code block.\nNext paragraph.";
@@ -59,7 +59,7 @@ const RESPONSES = [
   markdown(
     "/markdown-code-text",
     MARKDOWN_CODE,
-    'Example\n\nRead the guide, !important, \\, and .\n\n# comment\n- literal\n1. literal\n[label](https://example.com)\n![alt](image.png)\n`value`\n    if enabled:\n        print("two  spaces")\n\n\n\treturn True',
+    'Example\n\nRead the guide, !important, \\, and .\n\n# comment\n- literal\n1. literal\n[label](https://example.com)\n![alt](image.png)\n`value`\nfence = "```"\n    if enabled:\n        print("two  spaces")\n\n\n\treturn True',
   ),
   markdown("/markdown-unclosed", `\`\`\`text\n${UNCLOSED_CODE}`, UNCLOSED_CODE),
   markdown("/markdown-inline-fence-prose", INLINE_FENCE),
@@ -109,15 +109,13 @@ describe("web_fetch content fidelity through the real tool execute path", () => 
   it.each(RESPONSES)(
     "preserves source literals from $path",
     async ({ path, body, extractor, patterns, extractMode, excludes }) => {
-      const { envelope, text } = await extract(path, extractMode, 1_200);
-      expect(envelope).toMatchObject({
+      const { details, text } = await extract(path, extractMode, 1_200);
+      expect(details).toMatchObject({
         status: 200,
         extractor,
         truncated: path === "/oversized",
       });
       for (const pattern of patterns) {
-        // This JSON fixture has no whitespace inside strings; compare its source
-        // tokens without parsing (which would round the expected numeric values).
         expect(
           extractor === "json" && typeof pattern === "string" ? text.replace(/\s+/gu, "") : text,
         ).toEqual(
@@ -130,7 +128,7 @@ describe("web_fetch content fidelity through the real tool execute path", () => 
         expect(text).not.toContain(hidden);
       }
       if (path === "/ordinary" || path === "/oversized") {
-        expect(envelope.rawLength).toBe(JSON.stringify(JSON.parse(body), null, 2).length);
+        expect(details.rawLength).toBe(JSON.stringify(JSON.parse(body), null, 2).length);
       }
     },
   );
@@ -141,7 +139,6 @@ describe("web_fetch content fidelity through the real tool execute path", () => 
     maxChars?: number,
   ) {
     const fetch = { cacheTtlMinutes: 0, ssrfPolicy: { allowedHostnames: ["127.0.0.1"] } };
-    // Force basic extraction through the real tool, without plugin extractors.
     const tool = expectDefined(
       createWebFetchTool({
         config: { plugins: { enabled: false }, tools: { web: { fetch } } },
@@ -153,12 +150,13 @@ describe("web_fetch content fidelity through the real tool execute path", () => 
       result.content.find((block) => block.type === "text"),
       "text result",
     );
-    // Decode only the envelope; parsing its source document would round the oracle too.
     const envelope: unknown = JSON.parse(textBlock.text);
     assert(isRecord(envelope) && typeof envelope.text === "string", "wrapped source document");
     if (isRecord(envelope.spill) && typeof envelope.spill.path === "string") {
       spillPaths.add(envelope.spill.path);
     }
-    return { envelope, text: envelope.text };
+    assert(isRecord(result.details), "structured details");
+    expect(envelope).not.toHaveProperty("rawLength");
+    return { details: result.details, text: envelope.text };
   }
 });

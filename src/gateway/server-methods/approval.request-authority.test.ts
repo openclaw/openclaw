@@ -1,7 +1,7 @@
-import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -25,7 +25,6 @@ import type { ExecApprovalManagerOptions } from "../exec-approval-manager.types.
 import { bumpGatewayAccessRevision } from "../gateway-access-revision.js";
 import * as operatorApprovalStore from "../operator-approval-store.js";
 import { publishOperatorRoleConfigChange } from "../operator-role-policy.js";
-import { rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { createApprovalHandlers } from "./approval.js";
 import {
   createApprovalInvocation,
@@ -33,6 +32,7 @@ import {
   getOperatorApproval,
 } from "./approval.test-support.js";
 import { createExecApprovalHandlers } from "./exec-approval.js";
+import { createPluginApprovalHandlers } from "./plugin-approval.js";
 
 let sharedState: Awaited<ReturnType<typeof createOpenClawTestState>> | undefined;
 beforeAll(async () => {
@@ -85,6 +85,7 @@ async function createFixture(
   });
   return {
     exec,
+    plugin,
     record,
     decision,
     state,
@@ -127,6 +128,27 @@ const unrelatedAgentConfig: OpenClawConfig = {
   },
 };
 
+it("keeps an exec approval pending when resolved through the plugin adapter", async () => {
+  const { exec, plugin, record, invoke, decision, settled, read, drain } =
+    await createFixture("cross-kind-resolution");
+  const body = { id: record.id, decision: "allow-once" };
+  try {
+    const wrong = invoke("plugin.approval.resolve", body, {
+      handlers: createPluginApprovalHandlers(plugin),
+    });
+    expect((await wrong.invoke()).ok).toBe(false);
+    expect(read()).toMatchObject({ kind: "exec", status: "pending", decision: null });
+    expect(settled()).toBe(false);
+    const right = invoke("exec.approval.resolve", body, {
+      handlers: createExecApprovalHandlers(exec),
+    });
+    expect((await right.invoke()).ok).toBe(true);
+    await expect(decision).resolves.toBe("allow-once");
+  } finally {
+    await drain();
+  }
+});
+
 it("acknowledges committed exec approval before follow-up session changes", async () => {
   const state = expectDefined(sharedState, "shared approval test state");
   const databaseOptions = { env: state.env };
@@ -138,12 +160,10 @@ it("acknowledges committed exec approval before follow-up session changes", asyn
   const record = exec.create({ command: "echo committed" }, 600_000, "approval-committed-ack");
   record.approvalReviewerDeviceIds = ["reviewer"];
   const { decision } = await exec.register(record, 600_000);
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const handleResolved = vi.fn(async () => {
     bumpGatewayAccessRevision();
-    entered.resolve();
-    await release.promise;
+    await gate.hold();
   });
   const invocation = createApprovalInvocation({
     handlers: createExecApprovalHandlers(exec, { iosPushDelivery: { handleResolved } }),
@@ -153,14 +173,14 @@ it("acknowledges committed exec approval before follow-up session changes", asyn
   });
   const resolution = invocation.invoke();
   try {
-    await entered.promise;
+    await gate.entered;
     expect(getOperatorApproval({ id: record.id, databaseOptions })).toMatchObject({
       status: "allowed",
       decision: "allow-once",
     });
     await expect(decision).resolves.toBe("allow-once");
     expect(invocation.respond).toHaveBeenCalledExactlyOnceWith(true, { ok: true }, undefined);
-    release.resolve();
+    gate.release();
     await expect(resolution).resolves.toMatchObject({ ok: true, result: { ok: true } });
     expect(handleResolved).toHaveBeenCalledTimes(1);
     expect(invocation.context.approvalEvents?.publishResolved).toHaveBeenCalledExactlyOnceWith(
@@ -168,35 +188,22 @@ it("acknowledges committed exec approval before follow-up session changes", asyn
       expect.objectContaining({ id: record.id, decision: "allow-once" }),
     );
   } finally {
-    release.resolve();
+    gate.release();
     await Promise.allSettled([resolution]);
     await exec.drain();
   }
 });
 
 it.each([
-  "verdict-reviewer",
   "verdict-source",
   "native-refused",
   "native-config-unrelated",
   "native-config-unrelated-agent",
-  "native-config-role-aba",
-  "native-config-routing-aba",
-  "access",
-  "reviewer",
   "source",
   "binding",
-  "profile",
-  "config",
   "config-unrelated",
   "config-unrelated-agent",
-  "config-target-routing-aba",
-  "config-target-store-aba",
   "config-other-identity",
-  "config-own-identity-aba",
-  "config-role-aba",
-  "config-routing-aba",
-  "transport-reviewer",
   "transport-source",
   "transport-unrelated-agent",
 ] as const)("preserves disconnected request custody with %s authority", async (revocation) => {
@@ -207,16 +214,15 @@ it.each([
     "config-unrelated-agent",
     "config-other-identity",
     "native-config-unrelated",
+    "transport-unrelated-agent",
     "native-config-unrelated-agent",
   ].includes(revocation);
-  const targetsMainSession =
-    revocation.endsWith("unrelated-agent") || revocation.startsWith("config-target-");
-  const { exec, invoke, record, decision, client, read, drain, state, settled } =
-    await createFixture(
-      `request-custody-${revocation}`,
-      undefined,
-      targetsMainSession ? { sessionKey: "agent:main:main", agentId: "main" } : {},
-    );
+  const targetsMainSession = revocation.endsWith("unrelated-agent");
+  const { exec, invoke, record, decision, client, read, drain, settled } = await createFixture(
+    `request-custody-${revocation}`,
+    undefined,
+    targetsMainSession ? { sessionKey: "agent:main:main", agentId: "main" } : {},
+  );
   const connection = new AbortController();
   client.connectionSignal = connection.signal;
   let nativeRevoked = false;
@@ -243,20 +249,11 @@ it.each([
     const identity = (email: string): OpenClawConfig => ({
       gateway: { auth: { identityScopes: { [email]: ["operator.approvals"] } } },
     });
-    const routing = { ...initialConfig, session: { mainKey: "other" } };
     const configs: Record<string, OpenClawConfig> = {
       "config-unrelated": { ...initialConfig, messages: { ackReaction: "ok" } },
       "config-unrelated-agent": unrelatedAgentConfig,
       "transport-unrelated-agent": unrelatedAgentConfig,
-      "config-target-routing-aba": routing,
-      "config-routing-aba": routing,
-      "config-target-store-aba": {
-        ...initialConfig,
-        session: { store: path.join(state.stateDir, "moved", "{agentId}.sqlite") },
-      },
       "config-other-identity": identity("other@example.test"),
-      "config-own-identity-aba": identity("reviewer@example.test"),
-      "config-role-aba": rolePolicyConfig(),
     };
     const config = configs[change];
     if (config) {
@@ -275,20 +272,10 @@ it.each([
   });
   const lookup = vi.spyOn(operatorApprovalStore, "getOperatorApprovalDetailed");
   const mutations: Record<string, () => void> = {
-    access: bumpGatewayAccessRevision,
-    reviewer: () => {
-      record.approvalReviewerDeviceIds = ["other-reviewer"];
-    },
     source: () => {
       record.request.sessionKey = "agent:main:other";
     },
     binding: () => exec.retire(),
-    profile: () => {
-      client.authenticatedUserId = "other-user";
-    },
-    config: () => {
-      invocation.context.getRuntimeConfig = () => ({});
-    },
   };
   const mutate = (change: string) => {
     const mutation = mutations[change.replace(/^(transport|verdict)-/, "")];

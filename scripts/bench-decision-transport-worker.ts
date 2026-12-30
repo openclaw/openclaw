@@ -9,11 +9,11 @@ import type { ProviderDecisionOutcomeV2 } from "../src/decisions/provider-outcom
 import type { DecisionProviderV2 } from "../src/decisions/provider-types.js";
 import type { DecisionBatchV2 } from "../src/decisions/types-v2.js";
 import type { DecisionBatch, DecisionBatchResult } from "../src/decisions/types.js";
+import { decideTurnGrant } from "../src/gateway/operator-admission.js";
 import type { OpenClawPluginApi } from "../src/plugins/types.js";
 import { parseBenchmarkInteger, runBenchmarkEntrypoint } from "./lib/benchmark-harness.mts";
+import { listenOnLoopback } from "./lib/loopback-listen.ts";
 
-// Builds and selected-case imports precede measurement. The first evaluation and total
-// CPU include lazy client/validator initialization; warm timings exclude it.
 export async function benchmarkDecisionTransport(requests: number) {
   parseBenchmarkInteger(String(requests), "requests", 2, 1000);
   const [{ default: plugin }, { default: manifest }, { closeProviderTransportDispatcherPool }] =
@@ -73,17 +73,13 @@ export async function benchmarkDecisionTransport(requests: number) {
       response.writeHead(500).end();
     });
   });
-  // Idle expiry must not make a broken pool close look like lifecycle cleanup.
   server.keepAliveTimeout = 30_000;
   server.on("connection", (socket) => {
     connections++;
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  await listenOnLoopback(server);
   let result: Record<string, unknown> | undefined;
   let active = true;
   try {
@@ -111,11 +107,8 @@ export async function benchmarkDecisionTransport(requests: number) {
       runtime: { config: Pick<OpenClawPluginApi["runtime"]["config"], "current"> };
       registerDecisionProvider: OpenClawPluginApi["registerDecisionProvider"];
     };
-    // This fixture supplies only the host surfaces used by TypeSafe registration.
     plugin.register(fixtureApi as unknown as OpenClawPluginApi);
     assert(provider);
-    // Prepare component facts before measurement through the actual manifest and
-    // registered hooks; do not invent a local credential or measure Gateway startup.
     const catalog = normalizeModelCatalog(manifest.modelCatalog, {
       ownedProviders: new Set(manifest.providers),
     });
@@ -196,8 +189,6 @@ export async function benchmarkDecisionTransport(requests: number) {
     };
   } finally {
     active = false;
-    // Idle sockets are deliberate reuse, not leaks. Exercise the lifecycle owner
-    // before closing the fixture so server teardown cannot hide client leaks.
     const closed = [...sockets].map((socket) => once(socket, "close"));
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
@@ -215,7 +206,6 @@ export async function benchmarkDecisionTransport(requests: number) {
       }
     } finally {
       clearTimeout(timer);
-      // Failure cleanup happens only after the measured teardown has failed.
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
@@ -296,7 +286,6 @@ async function benchmarkDecisionConversion(evaluations: number) {
   const cpuBefore = process.cpuUsage();
   let peakRssBytes = memoryBefore.rss;
   let validatedOutputs = 0;
-  // Setup never calls a converter or validator: index zero is the cold first entry.
   for (let index = 0; index < evaluations; index++) {
     const started = performance.now();
     const converted = decisionResultV1ToV2(batch, reported);
@@ -385,8 +374,8 @@ async function benchmarkRegisteredV1(evaluations: number, fixture: string, mode:
     canonicalIdentity: null,
     profileId: "benchmark-operator",
     scopes: ["operator.write"],
+    grant: decideTurnGrant(["operator.write"]),
     signal: lifetime.signal,
-    assertCurrent: () => lifetime.signal.throwIfAborted(),
     modelPolicy: prepareOperatorModelPolicy({
       cfg: config,
       policy: { sourceAgent: "main", allow: ["fixture/fixture-v1"] },
@@ -421,7 +410,6 @@ async function benchmarkRegisteredV1(evaluations: number, fixture: string, mode:
           assert(isRecord(input.state));
           assert.equal(input.state.evidence, state.evidence);
           assert.deepEqual(input.questions, { truth: { type: "boolean" } });
-          // Mutating the submitted copy must not change caller data or result validation.
           assert(Reflect.set(input.state, "evidence", "provider mutation"));
           assert(
             Reflect.set(input.questions, "truth", { type: "choice", criteria: { other: "other" } }),
@@ -443,7 +431,6 @@ async function benchmarkRegisteredV1(evaluations: number, fixture: string, mode:
   let coldClones: typeof clones | undefined;
   let admittedBatch: unknown;
   let admittedQuestions: unknown;
-  // Only the known fixture and its native-cloned result are inspected by reference.
   function observeClone<T>(...args: [T, StructuredSerializeOptions?]): T {
     clones.calls++;
     if (args[0] === batch || (admittedBatch !== undefined && args[0] === admittedBatch)) {
@@ -483,7 +470,7 @@ async function benchmarkRegisteredV1(evaluations: number, fixture: string, mode:
               rubricVersion: "1",
               timeoutMs: 10_000,
               signal: lifetime.signal,
-              assertCurrent: authority.assertCurrent,
+              assertCurrent: () => lifetime.signal.throwIfAborted(),
             },
             builder.registry,
             config,

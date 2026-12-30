@@ -11,7 +11,14 @@ import { wrapToolDefinition } from "../agents/sessions/tools/tool-definition-wra
 import { decodePostgresError } from "../infra/postgres-sync/protocol.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
-import { Agent, type AgentEvent } from "./agent-core.js";
+import {
+  Agent,
+  compact,
+  DEFAULT_COMPACTION_SETTINGS,
+  generateSummary,
+  shouldCompact,
+  type AgentEvent,
+} from "./agent-core.js";
 
 const admissionFailurePhases = [
   "prepare-throw",
@@ -291,3 +298,11 @@ it.each(["before-provider", "after-provider-abort"] as const)(
     expect(agent.state.isStreaming).toBe(false);
   },
 );
+
+it("keeps the shipped compaction exports loadable and rejects the removed summarizer by code", () => {
+  for (const retired of [compact, generateSummary]) {
+    expect(() => retired()).toThrow(expect.objectContaining({ code: "PLUGIN_CAPABILITY_REMOVED" }));
+  }
+  expect(shouldCompact(190_000, 200_000, DEFAULT_COMPACTION_SETTINGS)).toBe(true);
+  expect(shouldCompact(10_000, 200_000, DEFAULT_COMPACTION_SETTINGS)).toBe(false);
+});

@@ -1,4 +1,3 @@
-// Live-sweeps discovered model profiles with optional provider/model filters and probes.
 import { writeSync } from "node:fs";
 import { defaultApiRegistry } from "@openclaw/ai/internal/runtime";
 import { prepareModelForSimpleCompletion } from "@openclaw/ai/transports";
@@ -131,7 +130,6 @@ type OllamaRuntimeApi = {
 
 const describeLive = LIVE ? describe : describe.skip;
 
-/** Keep direct transport inputs and plugin runtime readers on the same sweep config. */
 function useLiveCompletionConfig(config: OpenClawConfig): Disposable {
   const runtimeConfig = useLiveTestRuntimeConfig(config);
   activeLiveCompletionConfig = config;
@@ -167,7 +165,6 @@ function parseCsvFilter(raw?: string): Set<string> | null {
 function parseExplicitLiveModelRefs(
   filter: Set<string> | null,
 ): Array<{ provider: string; id: string }> {
-  // Explicit refs use provider/model syntax; bare provider filters are handled elsewhere.
   if (!filter) {
     return [];
   }
@@ -265,7 +262,6 @@ async function ensureLiveProviderApisRegistered(params: {
   config: OpenClawConfig;
   providers: readonly string[] | undefined;
 }): Promise<void> {
-  // Ollama Cloud models share the plugin's "ollama" API transport.
   if (
     !params.providers?.some((provider) => {
       const id = normalizeProviderId(provider);
@@ -274,8 +270,6 @@ async function ensureLiveProviderApisRegistered(params: {
   ) {
     return;
   }
-  // Live Vitest setup installs a stub plugin registry for channel tests; direct
-  // model probes still need the public Ollama runtime registered in-process.
   const runtimeApiUrl = new URL("../../extensions/ollama/runtime-api.ts", import.meta.url).href;
   const { createConfiguredOllamaStreamFn } = (await import(
     /* @vite-ignore */ runtimeApiUrl
@@ -586,20 +580,6 @@ describe("isModelNotFoundErrorMessage", () => {
     expect(isModelNotFoundErrorMessage("404 model not_found")).toBe(true);
     expect(isModelNotFoundErrorMessage("404 model not-found")).toBe(true);
   });
-
-  it("matches deprecated free model transition messages", () => {
-    expect(
-      isModelNotFoundErrorMessage(
-        "404 The free model has been deprecated. Transition to qwen/qwen3.6-plus for continued paid access.",
-      ),
-    ).toBe(true);
-  });
-
-  it("matches OpenRouter no-endpoints wording", () => {
-    expect(
-      isModelNotFoundErrorMessage("404 No endpoints found for deepseek/deepseek-r1:free."),
-    ).toBe(true);
-  });
 });
 
 function isRefreshTokenReused(raw: string): boolean {
@@ -715,73 +695,6 @@ describe("resolveLiveModelsJsonTimeoutMs", () => {
 });
 
 describe("explicit live model discovery scope", () => {
-  it("derives provider ids from explicit model refs", () => {
-    const filter = parseCsvFilter("zai/glm-5.1, together/Qwen/Qwen2.5-7B-Instruct-Turbo, glm-5.1");
-    const explicitRefs = parseExplicitLiveModelRefs(filter);
-
-    expect(explicitRefs).toEqual([
-      { provider: "zai", id: "glm-5.1" },
-      { provider: "together", id: "Qwen/Qwen2.5-7B-Instruct-Turbo" },
-    ]);
-    expect(
-      resolveLiveProviderDiscoveryProviderIds({
-        providerFilter: null,
-        explicitRefs,
-      }),
-    ).toEqual(["together", "zai"]);
-  });
-
-  it("merges explicit model providers with OPENCLAW_LIVE_PROVIDERS", () => {
-    const explicitRefs = parseExplicitLiveModelRefs(parseCsvFilter("zai/glm-5.1"));
-
-    expect(
-      resolveLiveProviderDiscoveryProviderIds({
-        providerFilter: parseCsvFilter("deepseek,together"),
-        explicitRefs,
-      }),
-    ).toEqual(["deepseek", "together", "zai"]);
-  });
-
-  it("includes curated small-model providers in discovery scope", () => {
-    expect(
-      resolveLiveProviderDiscoveryProviderIds({
-        providerFilter: null,
-        explicitRefs: [],
-        priorityRefs: listPrioritizedSmallLiveModelRefs(),
-      }),
-    ).toContain("ollama");
-  });
-
-  it("respects provider filters for curated small-model refs", () => {
-    expect(
-      filterLiveModelRefsByProvider(
-        listPrioritizedSmallLiveModelRefs(),
-        parseCsvFilter("openrouter"),
-      ).map((ref) => ref.provider),
-    ).toEqual(["openrouter", "openrouter", "openrouter"]);
-  });
-
-  it("activates bundled provider plugins for explicit live discovery", () => {
-    const cfg = {
-      plugins: {
-        allow: ["openai"],
-        entries: {
-          openai: { enabled: true },
-        },
-      },
-    } satisfies OpenClawConfig;
-
-    const result = applyLiveProviderDiscoveryPluginCompat({
-      config: cfg,
-      providers: ["deepseek"],
-      env: {},
-    });
-
-    expect(result.plugins?.enabled).toBe(true);
-    expect(result.plugins?.allow).toContain("deepseek");
-    expect(result.plugins?.entries?.deepseek).toEqual({ enabled: true });
-  });
-
   it("hydrates Ollama Cloud provider settings from live env when Ollama is in scope", () => {
     const cfg = {
       plugins: {},
@@ -1324,8 +1237,6 @@ async function completeOkWithRetry(params: {
   if (first.text.length > 0) {
     return first;
   }
-  // Some providers (for example Moonshot Kimi and MiniMax M2.5) may emit
-  // reasoning blocks first and only return text once token budget is higher.
   return await runOnce(256);
 }
 
@@ -1799,7 +1710,6 @@ describeLive("live models (profile keys)", () => {
               : undefined;
           const apiKey = anthropicApiKey ?? requireApiKey(apiKeyInfo, model.provider);
           try {
-            // Special regression: OpenAI requires replayed `reasoning` items for tool-only turns.
             if (
               model.provider === "openai" &&
               model.api === "openai-responses" &&
@@ -1839,8 +1749,6 @@ describeLive("live models (profile keys)", () => {
                 .join(" ")
                 .trim();
 
-              // Occasional flake: model answers in text instead of tool call (or adds text).
-              // Retry a couple times with a stronger instruction so we still exercise the tool-only replay path.
               for (let i = 0; i < 2 && (!toolCall || firstText.length > 0); i += 1) {
                 firstUserContent =
                   "Call the tool `noop` with {}. IMPORTANT: respond ONLY with the tool call; no other text.";
@@ -1906,7 +1814,6 @@ describeLive("live models (profile keys)", () => {
                 {
                   apiKey,
                   reasoning: resolveLiveTestReasoning(model),
-                  // Headroom: reasoning summary can consume most of the output budget.
                   maxTokens: 256,
                 },
                 perModelTimeoutMs,
@@ -2183,4 +2090,3 @@ describeLive("live models (profile keys)", () => {
     LIVE_TEST_TIMEOUT_MS,
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

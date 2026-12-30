@@ -1,5 +1,3 @@
-// Serves a workspace directory's own project icon so the Control UI can render
-// real project identity instead of a generic folder glyph.
 import { close } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
@@ -26,17 +24,12 @@ import {
   authorizeControlUiReadRequestOrReply,
   authorizeControlUiSessionOwnerReadRequestOrReply,
 } from "./http-utils.js";
-import { resolveRequesterProject } from "./project-access.js";
+import { projectRequesterForProfile, resolveRequesterProject } from "./project-access.js";
 import { withReadySessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { resolveSessionStoreIdentity } from "./session-store-key.js";
 import { resolveSessionWorkspaceRoots } from "./session-workspace-roots.js";
 
-/**
- * Conventional project icon locations in deterministic product precedence.
- * Resolution stops at the first valid hit, so this fixed list is the whole
- * filesystem cost of opening a workspace and never becomes a recursive scan.
- */
 const WORKSPACE_ICON_RELATIVE_PATHS = [
   "favicon.svg",
   "favicon.ico",
@@ -69,15 +62,12 @@ const WORKSPACE_ICON_RELATIVE_PATHS = [
   "assets/logo.png",
 ] as const;
 
-/** Icons are small by construction; anything larger is not a favicon. */
 export const WORKSPACE_ICON_MAX_BYTES = HTTP_IMAGE_MAX_BYTES;
-/** Vector icons are markup the renderer must parse, so they get a tighter cap. */
 export const SVG_ICON_MAX_BYTES = HTTP_SVG_MAX_BYTES;
 const WORKSPACE_ICON_CACHE_MAX_ENTRIES = 32;
 const closeFileDescriptor = promisify(close);
 type WorkspaceIcon = HttpImageRepresentation;
 
-/** `null` records a resolved absence so a workspace without an icon never re-scans. */
 type WorkspaceIconResolution = WorkspaceIcon | null;
 
 const workspaceIconCache = new LruCache<Promise<WorkspaceIconResolution>>(
@@ -112,11 +102,6 @@ async function scanWorkspaceIcon(workspaceRoot: string): Promise<WorkspaceIconRe
   return null;
 }
 
-/**
- * Reuses immutable icon bytes while the workspace remains in the bounded cache.
- * Only cold/evicted roots scan the fixed candidate list; ordinary requests never
- * freshness-poll project files.
- */
 export function resolveWorkspaceIcon(workspaceRoot: string): Promise<WorkspaceIconResolution> {
   const cacheKey = path.resolve(workspaceRoot);
   const cached = workspaceIconCache.get(cacheKey);
@@ -128,7 +113,6 @@ export function resolveWorkspaceIcon(workspaceRoot: string): Promise<WorkspaceIc
   return pending;
 }
 
-/** A root served by a remote workspace owner must never expose a coincident local path. */
 function localWorkspaceRoot(root: string | undefined): string | undefined {
   if (!root) {
     return undefined;
@@ -150,11 +134,6 @@ function respondWorkspaceIconUnavailable(res: ServerResponse) {
   res.end("workspace icon snapshot is not ready");
 }
 
-/**
- * Resolve cold and evicted icons through the existing prepared session-row owner.
- * Store reads stay in its worker; bounded filesystem reads are asynchronous and
- * the current session/root and request authority fence publication of the bytes.
- */
 export async function handleWorkspaceIconHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -206,7 +185,6 @@ export async function handleWorkspaceIconHttpRequest(
         ? resolveSessionWorkspaceRoots(read.state.cfg, row.agentId, entry).root
         : undefined;
     const localRoot = localWorkspaceRoot(root);
-    // An unknown session stays an ordinary miss; a known one must be visible to the profile.
     const visible = entry ? requestAuth.canReadSession(query.key, entry) : true;
     return {
       generation: row?.generation,
@@ -239,11 +217,6 @@ export async function handleWorkspaceIconHttpRequest(
   return true;
 }
 
-/**
- * Serves a registered project's icon to callers that may list projects. The
- * route resolves the checkout root from the registry, so a caller names only a
- * project id it can already discover and never a host path.
- */
 export async function handleProjectIconHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -269,10 +242,15 @@ export async function handleProjectIconHttpRequest(
     return true;
   }
   const project = parsed.value
-    ? await resolveRequesterProject(opts.config, parsed.value, {
-        kind: "operator",
-        scopes: auth.operatorScopes,
-      })
+    ? await resolveRequesterProject(
+        opts.config,
+        parsed.value,
+        projectRequesterForProfile(
+          opts.config,
+          auth.operatorScopes,
+          auth.authenticatedUserProfile?.profileId,
+        ),
+      )
     : undefined;
   const root = localWorkspaceRoot(project?.repoRoot);
   const icon = root ? await resolveWorkspaceIcon(root) : null;

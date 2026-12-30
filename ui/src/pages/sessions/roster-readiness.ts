@@ -14,7 +14,6 @@ export function createSessionsRosterReadiness(state: {
     settledError = null;
     pending = createDeferredCore<null>();
     state.roster = pending.promise;
-    // The owner can publish before the native error boundary starts observing.
     void state.roster.catch(() => undefined);
   }
 

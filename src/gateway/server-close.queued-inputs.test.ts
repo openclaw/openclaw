@@ -1,9 +1,6 @@
 import { assert, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -24,11 +21,9 @@ import { createGatewayMetadataCloseFixture } from "./server-close.metadata.test-
 import type { GatewayRequestOptions } from "./server-methods/types.js";
 import * as restartResume from "./session-restart-resume.js";
 
-// Grant revocation applies when queued work next starts, so restart keeps the accepted input.
 it("preserves accepted ingress input through real Gateway restart", async ({ signal }) => {
   const fixture = await createGatewayMetadataCloseFixture("gateway-queued-ingress-close");
-  const markerEntered = createDeferred();
-  const releaseMarker = createDeferred();
+  const markerGate = createEnteredGate();
   let closing: Promise<unknown> | undefined;
   let pending: Awaited<ReturnType<typeof stageSessionPendingInput>> | undefined;
   let retained: Awaited<ReturnType<typeof retainGatewayOperatorRun>> | undefined;
@@ -38,8 +33,7 @@ it("preserves accepted ingress input through real Gateway restart", async ({ sig
   const markers = vi
     .spyOn(restartResume, "persistRunningSessionsForRestart")
     .mockImplementation(async (params) => {
-      markerEntered.resolve();
-      await releaseMarker.promise;
+      await markerGate.hold();
       await persistMarkers(params);
     });
   let restoreRegistry: (() => void) | undefined;
@@ -114,7 +108,7 @@ it("preserves accepted ingress input through real Gateway restart", async ({ sig
             runId,
             message,
             recoverySource: source,
-            assertCurrent: retained.authority.assertCurrent,
+            assertCurrent: () => retained?.authority?.signal?.throwIfAborted(),
           });
           assert(pending);
           registration.entry.adapter.onSettled = async () => {
@@ -163,16 +157,13 @@ it("preserves accepted ingress input through real Gateway restart", async ({ sig
     const inputId = pending.inputId;
     const authority = retained.authority;
     closing = server.close({ reason: "gateway restarting", restartExpectedMs: 1_500 });
-    await withinTest(
-      awaitGateBeforeSettlement(markerEntered.promise, closing, "Gateway skipped restart markers"),
-      signal,
-    );
-    expect(() => authority.assertCurrent()).not.toThrow();
+    await markerGate.waitForEntry(closing, "Gateway skipped restart markers", signal);
+    expect(authority.signal?.aborted).not.toBe(true);
     await expect(binding.request(method, {})).rejects.toMatchObject({ name: "AbortError" });
     await expect(factory.bindPrincipal(principal)).rejects.toMatchObject({
       name: "AbortError",
     });
-    releaseMarker.resolve();
+    markerGate.release();
     await withinTest(closing, signal);
     const [session] = readClosedDatabase(
       databasePath,
@@ -180,7 +171,9 @@ it("preserves accepted ingress input through real Gateway restart", async ({ sig
       sessionKey,
     );
     const marker = JSON.parse(String(session?.entry_json)).resumeAfterRestart;
-    expect(marker).toEqual({});
+    expect(marker).toEqual({
+      operatorSource: { kind: "unavailable", reason: "no-source" },
+    });
     const [stored] = readClosedDatabase(
       databasePath,
       "SELECT state, message_json, run_id, origin_source_json FROM session_pending_inputs WHERE input_id = ?",
@@ -201,7 +194,7 @@ it("preserves accepted ingress input through real Gateway restart", async ({ sig
     });
     expect(JSON.parse(String(stored?.message_json))).toMatchObject(message);
   } finally {
-    releaseMarker.resolve();
+    markerGate.release();
     operation?.complete();
     await Promise.allSettled([closing]);
     retained?.release();

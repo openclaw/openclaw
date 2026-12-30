@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import type {
   ModelAuthStatusProvider,
@@ -430,6 +431,9 @@ it("reads string and object defaults and preserves disabled utility", () => {
   });
   expect(read({ model: "openai/main" }).defaults).toEqual(modelSelection("openai/main"));
   expect(read({ utilityModel: "" }).defaults.utilityModel).toBe("");
+  expect(read({ subagents: { model: "openai/runner" } }).defaults.subagentModel).toBe(
+    "openai/runner",
+  );
 });
 
 it("offers only unconfigured providers with quick API-key setup", () => {
@@ -491,6 +495,37 @@ it("uses Gateway presentation ahead of auth and usage labels, retaining provider
   });
 });
 
+it("prefers the selected key’s presentation over the first model and first config", () => {
+  const configProviders = [
+    { key: "anthropic", hasApiKey: false, providerName: "First config" },
+    { key: "claude-cli", hasApiKey: true, providerName: "Second config" },
+  ];
+  const models = [
+    model("first", { provider: "claude-cli", providerName: "First model" }),
+    model("second", { provider: "anthropic", providerName: "Second model" }),
+  ];
+  const providerPresentations = {
+    anthropic: { providerName: "Canonical" },
+    "claude-cli": { providerName: "Selected" },
+  };
+  expect(build([], { configProviders, models, providerPresentations })).toMatchObject([
+    { id: "anthropic", configKey: "claude-cli", displayName: "Selected" },
+  ]);
+  expect(build([], { configProviders, models })).toMatchObject([{ displayName: "First model" }]);
+  expect(build([], { configProviders })).toMatchObject([{ displayName: "First config" }]);
+});
+
+it("keeps the auth label when the first model has no presentation", () => {
+  const providerIcon = { source: "asset", url: "/provider-icon/later" } as const;
+  const cards = build([provider("openai", { displayName: "Auth label" })], {
+    models: [model("first"), model("second", { providerName: "Later", providerIcon })],
+    configProviders: [{ key: "openai", hasApiKey: false, providerName: "Config", providerIcon }],
+  });
+  const card = expectDefined(cards[0], "Expected the OpenAI provider card");
+  expect(card.displayName).toBe("Auth label");
+  expect(card.providerIcon).toBeUndefined();
+});
+
 it("lists agents with their own utility model or fallbacks and what they select", () => {
   const config = {
     agents: {
@@ -508,4 +543,42 @@ it("lists agents with their own utility model or fallbacks and what they select"
     { agentId: "quiet", label: "quiet", model: "", fallbacks: [] },
     { agentId: "backup", label: "backup", model: undefined, fallbacks: ["a/b", "c/d"] },
   ]);
+});
+
+it("scans authored keys once per roster and respects the first matching entry", () => {
+  let scans = 0;
+  const entries = new Proxy<Record<string, unknown>>(
+    {
+      Forge: { utilityModel: "a/b" },
+      forge: { utilityModel: "shadowed" },
+      Scout: null,
+      scout: { utilityModel: "also shadowed" },
+      " helper ": { utilityModel: "invalid key" },
+      Constructor: { utilityModel: "blocked" },
+      get unused() {
+        throw new Error("Unrequested config entry");
+      },
+      backup: { utilityModel: { fallbacks: ["c/d"] } },
+    },
+    {
+      ownKeys(target) {
+        scans++;
+        return Reflect.ownKeys(target);
+      },
+    },
+  );
+  const config = { agents: { entries } };
+  const agents = ["backup", "scout", "helper", "constructor", " FORGE "].map((id) => ({ id }));
+  expect(listAgentUtilityOverrides(config, agents)).toEqual([
+    { agentId: "backup", label: "backup", model: undefined, fallbacks: ["c/d"] },
+    { agentId: " FORGE ", label: " FORGE ", model: "a/b", fallbacks: [] },
+  ]);
+  expect(scans).toBe(1);
+
+  delete entries.Forge;
+  expect(listAgentUtilityOverrides(config, agents).map((entry) => entry.model)).toEqual([
+    undefined,
+    "shadowed",
+  ]);
+  expect(scans).toBe(2);
 });

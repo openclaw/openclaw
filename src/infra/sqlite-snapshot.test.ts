@@ -5,6 +5,7 @@ import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { assert, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as hostMemory from "./host-memory.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import {
   createPrivateSqliteDirectory,
@@ -45,7 +46,10 @@ vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => {
   };
 });
 
-import { createVerifiedSqliteSnapshot } from "./sqlite-snapshot.js";
+import {
+  configureSqliteSnapshotReadCache,
+  createVerifiedSqliteSnapshot,
+} from "./sqlite-snapshot.js";
 
 function isDirectoryOpen(flags: string | number | undefined): boolean {
   return (
@@ -295,7 +299,6 @@ describe("createVerifiedSqliteSnapshot", () => {
         ? { sourceAcquisition: { mode: "isolated-process", stagingRoot: tempDir } as const }
         : {}),
       transform: (database) => {
-        // Refuse SQLite's unnamed temporary database at the native allocation boundary.
         database.setAuthorizer((action, file) =>
           action === sqlite.constants.SQLITE_ATTACH && file === ""
             ? sqlite.constants.SQLITE_DENY
@@ -359,9 +362,23 @@ describe("createVerifiedSqliteSnapshot", () => {
         sourcePath,
         targetPath,
         onStage: (stage, phase) => stages.push(`${stage}:${phase}`),
+        captureSource: {
+          stage: async () => {
+            stages.push("trajectory:stage");
+          },
+          validate: async () => {
+            stages.push("trajectory:validate");
+          },
+          captureSource: async (begin) => {
+            stages.push("trajectory:cut");
+            begin();
+          },
+        },
       });
       expect(stages).toContain("source-acquisition:start");
       expect(stages).toContain("source-acquisition:done");
+      expect(stages).toContain("trajectory:stage");
+      expect(stages).toContain("trajectory:validate");
       expect(hidJournal).toBe(hideJournal);
       assert(sourceBefore.equals(await fs.readFile(sourcePath)), "source");
       assert(journalBefore.equals(await fs.readFile(`${sourcePath}-journal`)), "journal");
@@ -390,6 +407,43 @@ describe("createVerifiedSqliteSnapshot", () => {
       assert(journalBefore.equals(await fs.readFile(`${sourcePath}-journal`)), "journal");
       await expect(fs.readFile(superJournalPath)).resolves.toEqual(superJournalBefore);
       await expect(fs.access(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rejects log drift during hot rollback source preparation",
+    async () => {
+      createHotRollbackJournal(sourcePath);
+      const log = path.join(tempDir, "trajectory.log");
+      await fs.writeFile(log, "before\n");
+      const sourceBefore = await fs.readFile(sourcePath);
+      const journalBefore = await fs.readFile(`${sourcePath}-journal`);
+      let staged = "";
+      let mutated = false;
+      await expectSnapshotFailureWithoutTarget(/Trajectory files changed during backup capture/u, {
+        captureSource: {
+          stage: async () => {
+            staged = await fs.readFile(log, "utf8");
+          },
+          validate: async () => {
+            if ((await fs.readFile(log, "utf8")) !== staged) {
+              throw new Error("Trajectory files changed during backup capture");
+            }
+          },
+          captureSource: async (begin) => begin(),
+        },
+        onStage: (stage, phase) => {
+          if (stage === "source-acquisition" && phase === "start") {
+            queueMicrotask(() => {
+              fsSync.appendFileSync(log, "later\n");
+              mutated = true;
+            });
+          }
+        },
+      });
+      expect(mutated).toBe(true);
+      expect(await fs.readFile(sourcePath)).toEqual(sourceBefore);
+      expect(await fs.readFile(`${sourcePath}-journal`)).toEqual(journalBefore);
     },
   );
 
@@ -581,22 +635,18 @@ describe("createVerifiedSqliteSnapshot", () => {
   });
 
   it("rejects a same-size user_version change after validation", async () => {
-    let stagedReadCount = 0;
-    interceptOpen(
-      (file, flags) =>
-        flags === "r" &&
-        path.basename(file) === "database.sqlite.partial" &&
-        path.basename(path.dirname(file)).startsWith(".sqlite-snapshot-"),
-      async (file) => {
-        if (++stagedReadCount === 2) {
-          const bytes = await fs.readFile(file);
-          bytes.writeUInt32BE(8, 60);
-          await fs.writeFile(file, bytes);
-        }
-      },
-    );
+    let changed = false;
+    durabilityTestState.publish = async (options, publish) => {
+      const published = await publish(options);
+      const bytes = await fs.readFile(options.targetPath);
+      bytes.writeUInt32BE(8, 60);
+      await fs.writeFile(options.targetPath, bytes);
+      changed = true;
+      return published;
+    };
 
     await expectSnapshotFailureWithoutTarget(/size mismatch|hash mismatch/u);
+    expect(changed).toBe(true);
   });
 
   it.each(["beforePublish", "afterPublish"] as const)(
@@ -653,8 +703,6 @@ describe("createVerifiedSqliteSnapshot", () => {
           typeof identity.ino === "number" &&
           path.resolve(String(filePath)) === targetPath
         ) {
-          // Keep bigint observations native so the dependency can preserve the
-          // replacement even when the caller sees lossy or unknown numeric IDs.
           return Object.assign(identity, {
             dev: identityObservation === "windows-zero" ? 0 : Number(createdIdentity.dev),
             ino: identityObservation === "windows-zero" ? 0 : Number(createdIdentity.ino),
@@ -730,7 +778,6 @@ describe("createVerifiedSqliteSnapshot", () => {
           replacementBytes = await fs.readFile(options.sourcePath);
         };
         if (phase === "before") {
-          // Keep the retired inode live so replacement guarantees a different identity.
           const originalSource = await fs.open(options.sourcePath, "r");
           try {
             await replaceStaging();
@@ -868,6 +915,56 @@ describe("createVerifiedSqliteSnapshot", () => {
     },
   );
 
+  it("reserves more index pages only after repeated disk reads on a large snapshot", () => {
+    const mib = 1024 ** 2;
+    const memory = vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+      availableBytes: 1024 * mib,
+      limitBytes: Infinity,
+    });
+    const image = {
+      sourceBytes: 512 * mib,
+      publishedBytes: 512 * mib,
+      sourceDiskReadBytes: 1024 * mib,
+    };
+    execSource("CREATE TABLE records(value TEXT);");
+    using reader = new sqlite.DatabaseSync(sourcePath, { readOnly: true });
+    using ordinary = new sqlite.DatabaseSync(sourcePath, { readOnly: true });
+    const cacheSize = () => reader.prepare("PRAGMA cache_size").get()?.cache_size;
+    configureSqliteSnapshotReadCache(reader, image);
+    configureSqliteSnapshotReadCache(ordinary);
+    expect(ordinary.prepare("PRAGMA cache_size").get()?.cache_size).toBe(-16384);
+    expect(cacheSize()).toBe(-65536);
+    const mapping = ordinary.prepare("PRAGMA mmap_size").get()?.mmap_size;
+    if (mapping !== undefined) {
+      expect(reader.prepare("PRAGMA mmap_size").get()?.mmap_size).toBe(
+        Math.min(Number(mapping), 192 * mib),
+      );
+    }
+    for (const sample of [
+      undefined,
+      { ...image, sourceBytes: 256 * mib },
+      { ...image, publishedBytes: 256 * mib },
+      { ...image, sourceDiskReadBytes: image.sourceDiskReadBytes - 1 },
+    ]) {
+      configureSqliteSnapshotReadCache(reader, sample);
+      expect(cacheSize()).toBe(-16384);
+    }
+    expect(memory).toHaveBeenCalledTimes(1);
+    memory.mockReturnValue({ availableBytes: 1024 * mib, limitBytes: 2 ** 64 });
+    configureSqliteSnapshotReadCache(reader, image);
+    expect(cacheSize()).toBe(-65536);
+    for (const sample of [
+      { availableBytes: undefined, limitBytes: Infinity },
+      { availableBytes: 512 * mib, limitBytes: Infinity },
+      { availableBytes: 4096 * mib, limitBytes: 512 * mib },
+      { availableBytes: 4096 * mib, limitBytes: 0 },
+    ]) {
+      memory.mockReturnValue(sample);
+      configureSqliteSnapshotReadCache(reader, image);
+      expect(cacheSize()).toBe(-16384);
+    }
+  });
+
   it("validates source and transformed isolated snapshot", async () => {
     const removedValue = `removed-secret-${"x".repeat(256)}`;
     const source = new sqlite.DatabaseSync(sourcePath);
@@ -883,6 +980,7 @@ describe("createVerifiedSqliteSnapshot", () => {
         database.prepare("INSERT INTO records VALUES (?)").run("new");
       },
       validate: (database, label) => {
+        expect(database.prepare("PRAGMA cache_size").get()?.cache_size).toBe(-16384);
         validatedValues.set(label, database.prepare("SELECT value FROM records").get()?.value);
       },
     });

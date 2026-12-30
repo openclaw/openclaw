@@ -1,11 +1,3 @@
-/**
- * Prepare once with --prepare, then measure:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/shared-skills-measure.ts <fixture-dir> [--sample-allocations] [--team-config]
- * --team-config uses 40 synthetic plugin configurations and 2,000 fresh snapshots.
- * Add --long-window for 10,000 snapshots when short GC windows are inconclusive.
- * Alternate base/candidate timing and separate allocation runs at least five times.
- * The production selection/projection owner is measured; discovery setup is untimed.
- */
 import fs from "node:fs/promises";
 import inspector from "node:inspector/promises";
 import os from "node:os";

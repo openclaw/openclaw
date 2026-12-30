@@ -8,6 +8,7 @@ import { resetGlobalSingletonLifecycleState } from "../shared/global-singleton.j
 import {
   getGatewayResourceProfile,
   initializeGatewayResourceProfile,
+  predictGatewayResourceProfile,
 } from "./gateway-resource-profile.js";
 
 vi.mock("node:fs", async (importOriginal) => ({
@@ -74,7 +75,6 @@ it.each([
 ])("auto resolves memory=%i CPUs=%i to %s", (memory, cpus, profile, reason) => {
   files.set("/sys/fs/cgroup/service/memory.max", String(memory));
   files.set("/sys/fs/cgroup/service/gateway/memory.max", "max");
-  // memory.high is a reclaim trigger, not the hard profile limit.
   files.set("/sys/fs/cgroup/service/memory.high", "1");
   vi.mocked(os.availableParallelism).mockReturnValue(cpus);
   expect(initializeGatewayResourceProfile(undefined)).toEqual({
@@ -97,6 +97,24 @@ it.each(["max", "invalid", undefined])(
       profile: "standard",
       memoryLimitBytes: 16 * GiB,
       memoryLimitSource: "host",
+    });
+  },
+);
+
+it.each([
+  [0.75, 12, "lean"],
+  [12, 0.75, "standard"],
+] as const)(
+  "uses the delegated service's %i GiB limit despite a %i GiB sibling",
+  (limit, sibling, profile) => {
+    files.set("/proc/self/cgroup", "0::/pod/service/gateway\n");
+    files.set("/proc/self/mountinfo", "31 1 0:27 /pod /sys/fs/cgroup rw - cgroup2 cgroup rw\n");
+    files.set("/sys/fs/cgroup/service/memory.max", String(limit * GiB));
+    files.set("/sys/fs/cgroup/pod/service/memory.max", String(sibling * GiB));
+    expect(initializeGatewayResourceProfile(undefined)).toMatchObject({
+      profile,
+      memoryLimitBytes: limit * GiB,
+      memoryLimitSource: "cgroup-v2",
     });
   },
 );
@@ -140,6 +158,24 @@ it("explicit profiles win and readers retain the startup decision until restart"
   await resetGlobalSingletonLifecycleState(Symbol.for("openclaw.gatewayResourceProfile"));
   expect(getGatewayResourceProfile()).toBeUndefined();
 });
+
+it.each([
+  [undefined, 1.5 * GiB, "lean"],
+  ["auto", 4 * GiB, "lean"],
+  ["auto", 8 * GiB, "standard"],
+  ["lean", 16 * GiB, "lean"],
+  ["standard", 1.5 * GiB, "standard"],
+] as const)(
+  "predicts %s at %i bytes as startup will resolve it (%s)",
+  (configured, memory, profile) => {
+    files.set("/sys/fs/cgroup/service/gateway/memory.max", String(memory));
+    expect(predictGatewayResourceProfile(configured)).toBe(profile);
+    expect(getGatewayResourceProfile()).toBeUndefined();
+    expect(
+      initializeGatewayResourceProfile(configured ? { profile: configured } : undefined).profile,
+    ).toBe(profile);
+  },
+);
 
 it("uses host RAM off Linux and accepts only the documented config values", () => {
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");

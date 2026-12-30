@@ -9,10 +9,6 @@ const refuseStorage = (): never => {
   throw new Error("A transcript lease cannot be stored; store the chat key.");
 };
 
-/**
- * A live writer's hold on one transcript; `lifecycle` holds one scheduled occurrence's
- * incarnation across compaction. The pin stays private and the lease never serialises.
- */
 export async function acquireTranscriptLease(
   chat: ChatRef,
   pin: TranscriptPin,
@@ -42,7 +38,6 @@ export async function acquireTranscriptLease(
   };
 }
 
-/** Stable cron roots retain their admitted run; exact-run keys already name one transcript. */
 export async function acquireCronRootTranscriptLease(
   chat: ChatRef,
   pin: TranscriptPin,

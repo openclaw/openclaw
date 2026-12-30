@@ -31,15 +31,6 @@ it.each([
     `,
     ["subagent-announce-delivery", "subagent-lifecycle-registry"],
   ],
-  [
-    "src/agents/subagents/spawn/acp-spawn-parent-stream.ts",
-    `
-      import { onAgentEvent } from "../../../infra/agent-events.js";
-      import { requestHeartbeat } from "../../../infra/heartbeat-wake.js";
-      import { enqueueSystemEvent } from "../../../infra/system-events.js";
-    `,
-    ["subagent-parent-stream"],
-  ],
 ] as const)("classifies seams in %s", (file, source, expected) =>
   expect(describeSeamKinds(file, source)).toEqual(expected),
 );

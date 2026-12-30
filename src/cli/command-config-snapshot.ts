@@ -1,9 +1,7 @@
-// CLI-owned config reads publish one complete metadata generation for later command consumers.
 import { readConfigFileSnapshotWithPluginMetadata } from "../config/config.js";
 import { adoptCurrentPluginMetadataSnapshotIfAbsent } from "../plugins/current-plugin-metadata-snapshot.js";
 import { completePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 
-/** Reads full command config and adopts its metadata without replacing an existing owner. */
 export async function readCommandConfigSnapshot(options?: {
   observe?: boolean;
   skipPluginValidation?: boolean;

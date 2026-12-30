@@ -1,7 +1,3 @@
-/* Provider usage panels own provider-usage.css; structural surfaces come from
-   settings.css and shared brand icons from components.css. */
-
-/* Discovery is silent until there is an error to read and retry. Don't reserve an action slot. */
 .settings-section__actions:has(> .model-providers__catalog-feedback:empty) {
   display: none;
 }
@@ -97,7 +93,6 @@
   font-size: var(--control-ui-text-xs);
 }
 
-/* A credential: its identity, then only the word and actions it actually has. */
 .model-providers__profile {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -136,7 +131,6 @@
   cursor: default;
 }
 
-/* The icon sits on the row's end, in line with the values; the target grows inward. */
 .model-providers__profile-logout {
   place-items: center end;
 }
@@ -145,6 +139,19 @@
 .model-providers__profile-logout svg {
   width: 15px;
   height: 15px;
+}
+
+.model-providers__profile-account-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding-block-end: var(--space-2);
+}
+
+.model-providers__profile-manage {
+  font-size: var(--control-ui-text-xs);
 }
 
 .model-providers__profile-grip {
@@ -164,7 +171,6 @@
   border-radius: var(--radius-sm);
 }
 
-/* The lifted row can extend beyond its provider card while capture owns the gesture. */
 .model-providers__provider-list > .settings-group:has(.model-providers__profile--dragging) {
   position: relative;
   z-index: 8;
@@ -180,7 +186,6 @@
     0 16px 36px rgb(0 0 0 / 20%),
     0 0 0 1px var(--border);
   transform: scale(1.01);
-  /* Keep the row under the pointer while hit-testing the drop target beneath it. */
   pointer-events: none;
 }
 
@@ -212,7 +217,6 @@
   color: var(--danger);
 }
 
-/* Narrow rows keep an account's problem under its name so the name keeps its width. */
 @container provider-profiles (max-width: 480px) {
   .model-providers__profile-status:not(:empty) {
     grid-area: 2 / 1;
@@ -234,7 +238,6 @@
   }
 }
 
-/* One line where it fits: the field takes what its actions leave. */
 .provider-row__footer,
 .model-providers__inline-form {
   justify-content: flex-end;
@@ -243,6 +246,75 @@
 .model-providers__inline-form > .field {
   flex: 1 1 16rem;
   min-width: 0;
+}
+
+.settings-row--stacked .model-providers__inline-form {
+  flex: 1 1 100%;
+}
+
+.settings-row--stacked .model-providers__inline-form > .field {
+  flex-basis: 20rem;
+}
+
+.model-pull-search {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.model-pull-search__results {
+  block-size: 10rem;
+  overflow-y: auto;
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+}
+
+.model-pull-search__note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-block-size: 2.25rem;
+  gap: var(--space-2);
+  font-size: var(--control-ui-text-sm);
+}
+
+.model-pull-search__row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.model-pull-search__row:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.model-pull-search__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  font-size: var(--control-ui-text-xs);
+  > :empty {
+    display: none;
+  }
+  > [data-fit="ok"] {
+    color: var(--ok);
+  }
+  > [data-fit="tight"] {
+    color: var(--warn);
+  }
+  > [data-fit="high"] {
+    color: var(--danger);
+  }
 }
 
 .model-providers__probe {
@@ -268,27 +340,6 @@
   color: var(--muted);
 }
 
-.model-providers__label-with-help {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: fit-content;
-}
-
-.model-providers__help-button {
-  border-radius: 0;
-}
-
-.model-providers__help-button:hover,
-.model-providers__help-button:focus-visible {
-  color: var(--text);
-}
-
-.model-providers__help-button:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
 .settings-section > .settings-group:has(> .model-providers__provider-list) {
   overflow: visible;
   border: 0;
@@ -304,59 +355,6 @@
   margin-bottom: var(--space-3);
 }
 
-.model-providers__defaults {
-  .settings-row__control:where(:not(.settings-row--nav > *)) {
-    flex: 0 1 auto;
-    width: 340px;
-  }
-
-  .model-picker,
-  .settings-segmented {
-    width: 100%;
-  }
-
-  .model-picker .picker-select__option {
-    /* Access metadata belongs to the option list, beside the model name. */
-    .picker-select__copy {
-      display: flex;
-      flex: 1;
-      align-items: center;
-      gap: var(--space-2);
-    }
-
-    .picker-select__label {
-      flex: 1;
-      white-space: nowrap;
-    }
-
-    .picker-select__description {
-      max-width: 50%;
-      color: var(--muted);
-      text-align: end;
-      white-space: nowrap;
-    }
-  }
-
-  .settings-segmented > .settings-segmented__btn {
-    flex: 1 1 auto;
-    white-space: normal;
-  }
-
-  @media (max-width: 640px) {
-    .settings-row:not(.settings-row--nav) {
-      flex-direction: column;
-      align-items: stretch;
-      gap: var(--space-2);
-    }
-
-    .settings-row__control:where(:not(.settings-row--nav > *)) {
-      width: 100%;
-      max-width: none;
-    }
-  }
-}
-
-/* One equal-width slot per subscription. The fill is the allowance left on that login. */
 .model-providers__usage-bars {
   display: grid;
   gap: var(--space-2);
@@ -365,9 +363,9 @@
   margin-inline-start: calc(-1 * var(--provider-detail-indent));
   font-size: var(--control-ui-text-xs);
   font-variant-numeric: tabular-nums;
-}
-.model-providers__usage-bars > * {
-  grid-column: 1 / -1;
+  > * {
+    grid-column: 1 / -1;
+  }
 }
 .model-providers__usage-window {
   display: grid;
@@ -381,39 +379,44 @@
   display: grid;
   grid: auto / auto-flow minmax(0, 1fr);
   gap: var(--space-1);
+  > [data-movable] {
+    cursor: grab;
+    touch-action: pan-y;
+  }
+  > [data-grabbed] {
+    position: relative;
+    z-index: 1;
+    cursor: grabbing;
+    border-radius: var(--radius-sm);
+    background: var(--card);
+    box-shadow: var(--shadow-md);
+  }
 }
-[data-account-segment] {
+.model-providers__usage-segment {
+  min-height: max(36px, var(--settings-control-height));
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
   position: relative;
   z-index: 0;
   overflow: hidden;
   display: grid;
   place-items: center;
   padding: var(--space-1) var(--space-2);
-  min-height: 36px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-hover);
+  &[data-known="false"] {
+    border-style: dashed;
+  }
+  &[data-tone="warning"] {
+    --segment-tone: var(--warn);
+  }
+  &[data-tone="error"] {
+    --segment-tone: var(--danger);
+    color: var(--segment-tone);
+  }
 }
-.model-providers__usage-track > [data-movable] {
-  cursor: grab;
-  touch-action: pan-y;
-}
-/* Row and column reordering use the same motion; the lifted item follows the pointer. */
 .model-providers__profiles--sorting [role="listitem"]:not(.model-providers__profile--dragging),
 [data-sorting] .model-providers__usage-track > :not([data-grabbed]) {
-  /* base.css disables transition durations for reduced motion. */
   transition: translate 100ms ease-out;
-}
-.model-providers__usage-track > [data-grabbed] {
-  position: relative;
-  z-index: 1;
-  cursor: grabbing;
-  border-radius: var(--radius-sm);
-  background-color: var(--card);
-  box-shadow: var(--shadow-md);
-}
-[data-account-segment][data-known="false"] {
-  border-style: dashed;
 }
 .model-providers__segment-fill {
   position: absolute;
@@ -421,14 +424,14 @@
   z-index: -1;
   background: color-mix(in srgb, var(--segment-tone, var(--ok)) 32%, transparent);
 }
-[data-account-segment][data-tone="warning"] {
-  --segment-tone: var(--warn);
-}
-[data-account-segment][data-tone="error"] {
-  --segment-tone: var(--danger);
-  color: var(--segment-tone);
-}
 .model-providers__credit {
+  > :empty {
+    display: inline-block;
+    width: 3ch;
+    height: 0.65em;
+    background: var(--bg-hover);
+    border-radius: var(--radius-sm);
+  }
   text-align: center;
   font-size: var(--control-ui-text-sm);
 }
@@ -440,7 +443,6 @@
   font-weight: 600;
   padding: var(--space-1) 0;
 }
-/* Codex limits belong to their account: they start under its name and run to the row's end. */
 .model-providers__account-limits {
   grid-column: 1 / -1;
   display: grid;
@@ -470,9 +472,7 @@
   }
 }
 
-/* Agent-scoped provider connection picker; the secure wizard keeps its own layout. */
 .model-provider-login--catalog .oc-dialog__body {
-  /* Filtering must not resize the dialog under the field being typed in. */
   height: min(480px, 60dvh);
   padding-block-start: 0;
 }
@@ -493,7 +493,6 @@
   margin: 0 calc(-1 * var(--space-2));
 }
 
-/* Catalog rows reach past the column so their text lines up with the title and field. */
 [data-models-login-provider] {
   display: flex;
   align-items: center;
@@ -524,7 +523,6 @@
   font-weight: 500;
 }
 
-/* Connection methods stay cards, so each way in reads as one choice. */
 .model-provider-login__option {
   gap: var(--space-3);
   width: 100%;
@@ -547,7 +545,6 @@
   gap: var(--space-1);
 }
 
-/* The empty state and key sources read at the description's size, under their heading. */
 .model-provider-login h3,
 .model-provider-login__accounts > p {
   margin: 0;
@@ -581,12 +578,6 @@
   margin-inline-end: auto;
 }
 
-.model-provider-login .model-providers__icon,
-[data-models-key-dialog] .model-providers__icon {
-  flex: none;
-}
-
-/* "Show all" stays a quiet text action under the catalog rows. */
 .model-providers__catalog-more {
   justify-self: center;
 }
@@ -606,8 +597,6 @@
   margin: 0 var(--space-4) var(--space-3);
 }
 
-/* Provider access: one master list. Each connected provider is a dense summary
- * row that expands in place; providers without credentials sit below, quieter. */
 .provider-list,
 .model-provider-login__providers {
   display: grid;
@@ -701,7 +690,6 @@ button.provider-row__summary:hover {
   transform: rotate(180deg);
 }
 
-/* The open provider hangs off its name: credentials, what they allow, then its actions. */
 .provider-row__detail {
   display: grid;
   gap: var(--space-4);
@@ -709,7 +697,6 @@ button.provider-row__summary:hover {
     calc(var(--space-4) + var(--provider-detail-indent));
 }
 
-/* Rows touch and carry their own spacing: dragging reads their slots as one column. */
 .provider-row__accounts {
   display: grid;
   min-width: 0;
@@ -720,7 +707,6 @@ button.provider-row__summary:hover {
   padding-block: var(--space-2);
 }
 
-/* Text on the detail's left edge, not a button shape floating beside it. */
 .provider-row__footer .provider-row__remove {
   margin-inline-end: auto;
   padding-inline: 0;
@@ -747,25 +733,21 @@ button.provider-row__summary:hover {
 }
 
 @media (max-width: 640px) {
-  /* An expanded provider stays inside the card: tracks shrink, and long text wraps. */
   .provider-list,
   .provider-row__detail {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* A phone has no width to spare for hanging the detail off the name. */
   .provider-row {
     --provider-detail-indent: 0px;
   }
 
-  /* Routine actions keep their line; removing a provider takes the one under it. */
   .provider-row__footer .provider-row__remove {
     flex-basis: 100%;
     order: 1;
     justify-content: flex-start;
   }
 
-  /* Status takes its own line so it never squeezes the provider's meta into an ellipsis. */
   button.provider-row__summary {
     grid-template-columns: 22px minmax(0, 1fr) auto;
     row-gap: 2px;

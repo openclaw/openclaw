@@ -1,4 +1,3 @@
-// Deepinfra tests cover video generation provider plugin behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   getProviderHttpMocks,
@@ -266,7 +265,6 @@ describe("deepinfra video generation provider", () => {
           models: {
             providers: {
               deepinfra: {
-                // Assemble the fixture URL at runtime to avoid scanner false positives.
                 baseUrl: ["https://user", "password@gw.example.com/v1/inference?token=secret"].join(
                   ":",
                 ),
@@ -282,8 +280,6 @@ describe("deepinfra video generation provider", () => {
 
     expect(error?.message).toMatch(/retired native \/v1\/inference surface/u);
     expect(error?.message).toContain("openclaw doctor --fix");
-    // Fail-closed means no submit request and no configured-URL echo (it may
-    // carry credentials).
     expect(postJsonRequestMock).not.toHaveBeenCalled();
     expect(error?.message).not.toMatch(/password|secret|gw\.example\.com/u);
   });

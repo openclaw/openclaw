@@ -95,35 +95,24 @@ type StandardNativeApprovalRouting = Pick<
 };
 
 type ApproverRestrictedNativeApprovalRoutedParams = {
-  /** Standard forwarding-backed native routing assembled inside the capability factory. */
   routing: StandardNativeApprovalRoutingParams;
-  /** Channel-owned authorization, including any implicit same-chat fallback marker. */
   authorizeActorAction: NonNullable<ChannelApprovalCapability["authorizeActorAction"]>;
-  /** Builds native runtime hooks after the shared routing policy exists. */
   createNativeRuntime?: (
     routing: StandardNativeApprovalRouting,
   ) => ChannelApprovalCapability["nativeRuntime"];
-  /** Render hooks for pending and resolved approval payloads. */
   render?: ChannelApprovalCapability["render"];
 };
 
 type StandardNativeApprovalRoutingParams = {
-  /** Default forwarding mode when top-level approval config omits one. */
   defaultForwardingMode: "session" | "targets" | "both";
-  /** Whether the channel transport is available for an account. */
   isTransportEnabled: (params: { cfg: OpenClawConfig; accountId?: string | null }) => boolean;
-  /** Lists channel account ids for route and DM availability checks. */
   listAccountIds: (cfg: OpenClawConfig) => readonly string[];
-  /** Resolves the channel's default account id. */
   resolveDefaultAccountId: (cfg: OpenClawConfig) => string;
-  /** Normalizes a channel-local messaging destination. */
   normalizeTo: (to: string) => string | null | undefined;
-  /** Resolves configured native approval recipients. */
   resolveApprovers: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
   }) => readonly string[];
-  /** Optional origin safety gate, such as requiring approvers for group conversations. */
   isOriginTargetAllowed?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
@@ -131,9 +120,7 @@ type StandardNativeApprovalRoutingParams = {
     request: NativeApprovalRequest;
     target: NativeApprovalTarget;
   }) => boolean;
-  /** Whether explicit target forwarding participates in exact-match fallback suppression. */
   suppressExplicitTargetFallback?: boolean;
-  /** Whether DM-only native delivery should also notify the origin channel. */
   notifyOriginWhenDmOnly?: boolean;
 };
 
@@ -331,8 +318,6 @@ export function createApproverRestrictedNativeApprovalCapability(
         }),
       shouldSuppressForwardingFallback: (input: DeliverySuppressionParams) => {
         const prepared = prepareApproverRestrictedSuppression(params, input);
-        // Suppress generic forwarding only when this channel's native route can
-        // handle the same account; otherwise the fallback is the only delivery path.
         return prepared ? params.isNativeDeliveryEnabled(prepared) : false;
       },
     },
@@ -356,7 +341,6 @@ export function createApproverRestrictedNativeApprovalCapability(
   });
 }
 
-/** Build approver-restricted native delivery using worker-owned account eligibility. */
 export function createApproverRestrictedNativeApprovalCapabilityAsync(
   params: ApproverRestrictedNativeApprovalCommonParams &
     ApproverRestrictedNativeApprovalAsyncParams,
@@ -440,38 +424,26 @@ export function createApproverRestrictedNativeApprovalCapabilityAsync(
   });
 }
 
-/** Build the split approval adapter shape for approver-restricted native channels. */
 export function createApproverRestrictedNativeApprovalAdapter(
   params: ApproverRestrictedNativeApprovalCommonParams & ApproverRestrictedNativeApprovalFlatParams,
 ) {
   return splitChannelApprovalCapability(createApproverRestrictedNativeApprovalCapability(params));
 }
 
-/** Assemble a channel approval capability from its auth, delivery, render, and native surfaces. */
 export function createChannelApprovalCapability(params: {
-  /** Authorizes actors attempting approval actions. */
   authorizeActorAction?: ChannelApprovalCapability["authorizeActorAction"];
   authorizeActorActionAsync?: ChannelApprovalCapability["authorizeActorActionAsync"];
-  /** Reports whether approval actions are generally available. */
   getActionAvailabilityState?: ChannelApprovalCapability["getActionAvailabilityState"];
   getActionAvailabilityStateAsync?: ChannelApprovalCapability["getActionAvailabilityStateAsync"];
-  /** Reports whether exec approvals can start from the initiating surface. */
   getExecInitiatingSurfaceState?: ChannelApprovalCapability["getExecInitiatingSurfaceState"];
   getExecInitiatingSurfaceStateAsync?: ChannelApprovalCapability["getExecInitiatingSurfaceStateAsync"];
-  /** Optional command behavior override for approval replies. */
   resolveApproveCommandBehavior?: ChannelApprovalCapability["resolveApproveCommandBehavior"];
-  /** Optional setup copy for unavailable exec approval paths. */
   describeExecApprovalSetup?: ChannelApprovalCapability["describeExecApprovalSetup"];
-  /** Optional setup copy for unavailable plugin approval paths. */
   describePluginApprovalSetup?: ChannelApprovalCapability["describePluginApprovalSetup"];
-  /** Delivery fallback and DM-route helpers. */
   delivery?: ChannelApprovalCapability["delivery"];
-  /** Native runtime hooks for channel-specific approval delivery. */
   nativeRuntime?: ChannelApprovalCapability["nativeRuntime"];
   nativeRuntimeAsync?: ChannelApprovalCapability["nativeRuntimeAsync"];
-  /** Render hooks for pending/resolved approval payloads. */
   render?: ChannelApprovalCapability["render"];
-  /** Native target/capability discovery hooks. */
   native?: ChannelApprovalCapability["native"];
   nativeAsync?: ChannelApprovalCapability["nativeAsync"];
 }): ChannelApprovalCapability {
@@ -495,7 +467,6 @@ export function createChannelApprovalCapability(params: {
   };
 }
 
-/** Split the canonical approval capability into the adapter shape older channel loaders consume. */
 export function splitChannelApprovalCapability(capability: ChannelApprovalCapability): {
   auth: {
     authorizeActorAction?: ChannelApprovalCapability["authorizeActorAction"];
@@ -664,10 +635,10 @@ function createStandardNativeApprovalRoutingAsync(
   };
 }
 
-/** Build forwarding routes with worker-owned session and account resolution. */
 export function createApproverRestrictedNativeApprovalCapabilityFromForwardingRoutesAsync(
   params: ApproverRestrictedNativeApprovalCommonParams &
     Omit<ApproverRestrictedNativeApprovalRoutedParams, "createNativeRuntime"> & {
+      authorizeActorActionAsync?: ChannelApprovalCapability["authorizeActorActionAsync"];
       createNativeRuntime?: (
         routing: StandardNativeApprovalRoutingAsync,
       ) => ChannelApprovalCapability["nativeRuntimeAsync"];
@@ -677,6 +648,7 @@ export function createApproverRestrictedNativeApprovalCapabilityFromForwardingRo
   return {
     capability: createChannelApprovalCapability({
       authorizeActorAction: params.authorizeActorAction,
+      authorizeActorActionAsync: params.authorizeActorActionAsync,
       getActionAvailabilityState: routing.getActionAvailabilityState,
       getExecInitiatingSurfaceState: routing.getExecInitiatingSurfaceState,
       describeExecApprovalSetup: params.describeExecApprovalSetup,

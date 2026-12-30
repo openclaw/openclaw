@@ -11,7 +11,6 @@ export type SessionTranscriptSummaryResult =
 
 type TranscriptVisit = (visit: (message: unknown) => void) => void;
 
-/** Load domain policy before opening the snapshot; only compact facts cross the worker boundary. */
 export async function prepareSessionTranscriptSummaryReader(
   query: SessionTranscriptSummaryQuery,
 ): Promise<(visit: TranscriptVisit) => SessionTranscriptSummaryResult> {

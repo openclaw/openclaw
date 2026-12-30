@@ -186,7 +186,6 @@ describe("image custom provider auth regression", () => {
   });
 
   it("executes deferred fallback discovery with config-backed auth and runtime key resolution", async () => {
-    // Deferred execution resolves credentials stored in config after registration.
     const cfg = createUserReportedConfig();
     expect(hasProviderAuthForTool({ provider: USER_PROVIDER, cfg })).toBe(true);
     const auth = await getApiKeyForModelCore({
@@ -281,7 +280,6 @@ describe("image tool provider loading", () => {
     resolveProvider.mockReset();
     testing.setProviderDepsForTest({
       buildProviderRegistry: (overrides, cfg, preparedProviders) => {
-        // An unrelated plugin must not block the selected provider during discovery.
         if (preparedProviders === undefined) {
           throw new Error("unrelated media plugin failed to initialize");
         }
@@ -319,6 +317,7 @@ describe("image tool provider loading", () => {
     ]);
     expect(result.content).toEqual([
       { type: "text", text: "Image 1:\nimage\n\nImage 2:\nimage-two" },
+      { type: "text", text: "Image model: selected/vision" },
     ]);
     expect(genericDescribe).not.toHaveBeenCalled();
     expect(resolveProvider).not.toHaveBeenCalled();
@@ -331,7 +330,10 @@ describe("image tool provider loading", () => {
       providerId === "selected" ? primary : makeProvider(providerId),
     );
     const result = await executeImage({ fallbacks: ["fallback/vision", "unused/vision"] });
-    expect(result.content).toEqual([{ type: "text", text: "fallback" }]);
+    expect(result.content).toEqual([
+      { type: "text", text: "fallback" },
+      { type: "text", text: "Image model: fallback/vision" },
+    ]);
     expect(resolveProvider.mock.calls.map(([params]) => params.providerId)).toEqual([
       "selected",
       "fallback",
@@ -340,7 +342,10 @@ describe("image tool provider loading", () => {
 
   it("keeps config-backed generic image dispatch with an empty prepared family", async () => {
     const result = await executeImage({ configuredProvider: "selected", preparedProviders: [] });
-    expect(result.content).toEqual([{ type: "text", text: "generic image" }]);
+    expect(result.content).toEqual([
+      { type: "text", text: "generic image" },
+      { type: "text", text: "Image model: selected/vision" },
+    ]);
     expect(genericDescribe).toHaveBeenCalledWith(expect.objectContaining({ provider: "selected" }));
     expect(resolveProvider).not.toHaveBeenCalled();
   });

@@ -236,7 +236,7 @@ describe("persistUserTurnTranscript", () => {
     expect(persisted).not.toHaveProperty("__openclaw.workContext");
   });
 
-  it("keeps the human-addressed marker when a write hook replaces metadata", async () => {
+  it("keeps the human-addressed marker and reply recipient when a write hook replaces metadata", async () => {
     const recorder = makeRecorder({
       input: {
         text: "@Bob some of the stickers are cool",
@@ -244,8 +244,8 @@ describe("persistUserTurnTranscript", () => {
         idempotencyKey: "addressed:user",
         mentions: [{ profileId: "bob", start: 0, end: 4 }],
         humanAddressed: true,
+        replyRecipient: { agentId: "main", sessionKey: "agent:main:dashboard:review" },
       },
-      // A rewrite drops the selections with the text, never the admitted dispatch decision.
       beforeMessageWrite: ({ message }) => ({
         ...message,
         content: "[redacted]",
@@ -256,7 +256,10 @@ describe("persistUserTurnTranscript", () => {
     const persisted = await readMessage();
     expect(persisted).toMatchObject({
       content: "[redacted]",
-      __openclaw: { humanAddressed: true },
+      __openclaw: {
+        humanAddressed: true,
+        replyRecipient: { agentId: "main", sessionKey: "agent:main:dashboard:review" },
+      },
     });
     expect(persisted).not.toHaveProperty("__openclaw.humanMentions");
   });
@@ -322,6 +325,23 @@ describe("persistUserTurnTranscript", () => {
         key,
         String(value),
       ]),
+    },
+    {
+      name: "the approver as sender with suggestion credit for its author",
+      input: {
+        text: "why you no answer",
+        timestamp: 1_700_000_000_000,
+        sender: { id: "josh", name: "Josh", identity: { type: "profile" as const, id: "josh" } },
+        suggestedBy: { id: "jason", name: "Jason" },
+      },
+      metadata: {
+        senderId: "josh",
+        senderName: "Josh",
+        senderIdentity: { type: "profile", id: "josh" },
+        suggestedBy: { id: "jason", name: "Jason" },
+      },
+      config: undefined,
+      forbidden: [],
     },
   ])("round-trips $name", async ({ input, metadata, config, forbidden }) => {
     const expected = userMessage(input.text, { timestamp: input.timestamp, __openclaw: metadata });

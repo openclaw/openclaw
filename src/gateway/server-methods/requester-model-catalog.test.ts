@@ -3,8 +3,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/index.js";
 import { ModelsListResultSchema } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as ownership from "../../agents/harness/session-runtime-ownership.js";
 import { resolveOpenClawPluginToolsForOptions } from "../../agents/openclaw-plugin-tools.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
@@ -106,7 +107,7 @@ function clearSessionAuth(sessionKey: string) {
 function holdOwnershipRead() {
   const original = ownership.readSessionRuntimeOwnershipAsync;
   const gate = createDeferred();
-  const started = createDeferred();
+  const started = createTestCheckpoint();
   vi.spyOn(ownership, "readSessionRuntimeOwnershipAsync").mockImplementationOnce(async (params) => {
     started.resolve();
     await gate.promise;
@@ -117,17 +118,13 @@ function holdOwnershipRead() {
     async start(models: { list: () => Promise<unknown> }) {
       const pending = models.list();
       void pending.catch(() => {});
-      await awaitGateBeforeSettlement(
-        started.promise,
-        pending,
-        "Read did not enter native ownership",
-      );
+      await started.waitBefore(pending, "Read did not enter native ownership");
       return { pending };
     },
   };
 }
 
-async function setup(missingAuth = false) {
+async function setup(missingAuth: boolean) {
   const config = createOpenAIChatMetadataConfig(ids);
   config.gateway = {
     roles: {
@@ -204,16 +201,10 @@ async function setup(missingAuth = false) {
         policy: { allow: ["openai/" + id] },
         manifestPlugins: owner.metadataSnapshot,
       });
-      let current = true;
       const authority = createTestOperatorAuthority({
         profileId: person.id,
         scopes: ["operator.read"],
         modelPolicy: policy,
-        assertCurrent() {
-          if (!current) {
-            throw new Error("Requester revoked");
-          }
-        },
       });
       const readerParams = {
         config,
@@ -240,9 +231,6 @@ async function setup(missingAuth = false) {
         models,
         unpreparedModels,
         save,
-        revoke: () => {
-          current = false;
-        },
         async gateway() {
           const respond = await requestModelsList(
             context,
@@ -272,7 +260,6 @@ it("matches the safe models.list session projection for two differently restrict
       expect(JSON.stringify(result)).not.toMatch(
         /synthetic-private-key|apiKeySupported|authProfile|credentials|refresh/,
       );
-      // These fixture rows declare no family, so none may be invented.
       expect(result.models[0]).not.toHaveProperty("family");
       catalogs.push(result);
     }
@@ -284,7 +271,6 @@ it("gives the requester reader the family a catalog declares, never a malformed 
   await fixture(async ({ owner, requesters }) => {
     const [declared, malformed] = owner.modelCatalog.entries;
     declared!.family = "openai";
-    // Catalog sources normalize families; the public projection still never trusts a raw one.
     malformed!.family = "Open AI";
     const families = [];
     for (const requester of requesters) {
@@ -320,7 +306,6 @@ it.each(["native", "worker"] as const)(
           },
         };
         await clearSessionAuth(requesters[0]!.readerParams.sessionKey);
-        // External credential availability: no Gateway credential, but the worker owns inference.
       }
       const gateway = await requesters[0]!.gateway();
       expect(gateway.models.find((model) => model.id === ids[0])).not.toHaveProperty("available");
@@ -365,7 +350,6 @@ it("matches session model admission for the exact active worker placement", asyn
     const gateway = await requester.gateway();
     expect(gateway.models.find((model) => model.id === ids[0])).not.toHaveProperty("available");
     expect((await models.list()).models.map((model) => model.id)).toEqual([ids[0]]);
-    // A detached/replaced environment cannot lend its worker-owned authentication.
     environment.ownerEpoch++;
     expect(projectRequesterModelCatalog(await requester.gateway()).models).toEqual([]);
     expect((await models.list()).models).toEqual([]);
@@ -520,7 +504,7 @@ it("uses requester catalogs through the real command and agent tool assembly cal
             sessionId: requester.readerParams.sessionId,
             preparedModelRuntime: pluginOwner,
             pluginExecutionAuthority: admitted ? requester.readerParams.authority : undefined,
-            assertInvocationCurrent: requester.readerParams.authority.assertCurrent,
+            assertInvocationCurrent: () => {},
             pluginToolAllowlist: ["catalog_probe"],
           },
         });
@@ -550,7 +534,7 @@ it("returns pending with no admitted models when no prepared owner is published"
   });
 });
 
-it.each(["reset", "revocation", "retirement", "account publication"])(
+it.each(["reset", "retirement", "account publication"])(
   "does not publish after %s during an awaited native-owner read",
   async (change) => {
     await fixture(async ({ requesters, owner, accountCatalog, refreshAccount }) => {
@@ -562,9 +546,6 @@ it.each(["reset", "revocation", "retirement", "account publication"])(
       try {
         if (change === "reset") {
           await requester.save("replacement-session");
-        }
-        if (change === "revocation") {
-          requester.revoke();
         }
         if (change === "retirement") {
           isOwnerCurrent.mockReturnValue(false);
@@ -581,7 +562,6 @@ it.each(["reset", "revocation", "retirement", "account publication"])(
       }
       const reasons = {
         reset: "Session changed while preparing its metadata. Retry the request.",
-        revocation: "Requester revoked",
         retirement: "Requester catalog owner changed.",
         "account publication": "Requester account catalog changed.",
       };

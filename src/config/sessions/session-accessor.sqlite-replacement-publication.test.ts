@@ -6,6 +6,7 @@ import { isSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import * as logging from "../../logging/logger.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import * as communication from "../../sessions/communication-admission.js";
 import {
   onSessionIdentityMutation,
   type SessionIdentityMutation,
@@ -24,6 +25,7 @@ import { retainConversationBindingFacts } from "./conversation-binding-facts.js"
 import { buildConversationIdentity } from "./conversation-identity.js";
 import { captureConversationBindingFacts } from "./conversation-registry.js";
 import { conversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
+import { recordCommittedSessionEntryPublication } from "./session-accessor.sqlite-entry-cache-publication-state.js";
 import { readPreparedSessionEntryChange } from "./session-accessor.sqlite-entry-cache-publication.js";
 import {
   projectSessionSharingEntry,
@@ -31,6 +33,7 @@ import {
   retainPreparedSessionSharingFacts,
   retainSessionEntryWorkerPublication,
 } from "./session-accessor.sqlite-entry-cache.js";
+import * as sharingFacts from "./session-accessor.sqlite-entry-cache.types.js";
 import {
   readExactSessionEntryRow,
   writeSessionEntry,
@@ -121,16 +124,29 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("publishes full replacement snapshots without returning unused historical rows", async () => {
+it("publishes full replacement snapshots without copying sharing facts or returning historical rows", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const { scope, write, read } = setup("replacement-reply-payload");
     const skillsSnapshot = { prompt: "synthetic saved instructions ".repeat(1024), skills: [] };
     write(makeEntry("replacement-reply-payload", { label: "before", skillsSnapshot }));
+    using projections = vi.spyOn(sharingFacts, "projectSessionSharingEntry");
+    using bindings = vi.spyOn(communication, "communicationEntryBinding");
+    const reads: unknown[] = [];
     const replies: unknown[] = [];
     const publications: Array<ReturnType<typeof readPreparedSessionEntryChange>> = [];
     const stop = sessionChanges.subscribeFacts((change) => {
       if ("sessionKey" in change && change.sessionKey === scope.sessionKey) {
         publications.push(readPreparedSessionEntryChange(change, scope.sessionKey));
+        const before = bindings.mock.calls.length;
+        const invalidated = change.factsInvalidated;
+        const checkCalls = bindings.mock.calls.length - before;
+        const facts = change.facts;
+        reads.push({
+          invalidated,
+          checkCalls,
+          facts,
+          totalCalls: bindings.mock.calls.length - before,
+        });
       }
     });
     delivery.afterResult = (result) => {
@@ -148,6 +164,18 @@ it("publishes full replacement snapshots without returning unused historical row
         }),
       });
       expect(result).toBe("replacement result");
+      expect(projections).not.toHaveBeenCalled();
+      expect(reads).toEqual([
+        {
+          invalidated: undefined,
+          checkCalls: 0,
+          facts: expect.objectContaining({
+            kind: "replacement",
+            communicationBinding: communication.communicationEntryBinding(publications[0]?.entry),
+          }),
+          totalCalls: 1,
+        },
+      ]);
       expect(read()).toMatchObject({ label: "after", skillsSnapshot });
       expect(publications).toEqual([
         expect.objectContaining({
@@ -161,6 +189,55 @@ it("publishes full replacement snapshots without returning unused historical row
     } finally {
       delivery.afterResult = undefined;
       stop();
+    }
+  });
+});
+
+it("snapshots worker rows before notifications and identities after a successor write", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { database, scope } = setup("snapshot-order");
+    const source = readOpenClawAgentDatabaseIdentity(database);
+    const keys = ["z", "early", "late", "unavailable", "a"];
+    const current = new Map(keys.map((key) => [key, makeEntry(key, {})]));
+    const previous = new Map(current);
+    const publication = retainSessionEntryWorkerPublication({
+      ...scope,
+      databaseIdentity: source.identity,
+    });
+    using pairs = vi.spyOn(current, Symbol.iterator);
+    const stop = sessionChanges.subscribe((change) => {
+      if ("sessionKey" in change && change.sessionKey === "z") {
+        recordCommittedSessionEntryPublication(source.identity, "late");
+      }
+    });
+    try {
+      publication.begin(keys, []);
+      recordCommittedSessionEntryPublication(source.identity, "early");
+      const result = publication.settle(
+        {
+          kind: "session-entry-replacements",
+          source,
+          previous,
+          current,
+          changedKeys: keys,
+          unavailableParticipantKeys: ["unavailable"],
+          membershipInvalidatedKeys: [],
+          sharingUnchangedKeys: [],
+          generationUnchangedKeys: [],
+          ageChanges: [],
+          pendingArchiveRecovery: false,
+        },
+        false,
+      );
+      expect(pairs).not.toHaveBeenCalled();
+      previous.clear();
+      current.clear();
+      expect([...(result?.prepared?.entries.keys() ?? [])]).toEqual(["z", "late", "a"]);
+      expect([...(result?.previous.keys() ?? [])]).toEqual(["z", "unavailable", "a"]);
+      expect([...(result?.current.keys() ?? [])]).toEqual(["z", "unavailable", "a"]);
+    } finally {
+      stop();
+      publication.settle(undefined, false);
     }
   });
 });
@@ -449,7 +526,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
           !scheduled
         ) {
           scheduled = true;
-          // Subscribe after this notification: listeners added during it see the live Set.
           queueMicrotask(() => {
             acquired = retainConversationBindingFacts([conversationRef], scope.storePath);
             acquired.acknowledge(snapshot);
@@ -479,7 +555,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
               request,
               request.stage === "commit" && boundary === "rollback"
                 ? () => {
-                    // The real owner has begun publication; refusal makes its native writer roll back.
                     throw failure;
                   }
                 : grant,
@@ -492,7 +567,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
         delivered++;
         expect(acquired).toBeDefined();
         withoutSql(() => {
-          // Real COMMIT has finished; the publication owner has not installed its receipt yet.
           expect(() => acquired!.currentSessionKey(conversationRef)).toThrow(
             "Conversation binding publication is unavailable",
           );
@@ -500,7 +574,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
         if (boundary === "unknown") {
           const owned = nativeAdmission!;
           expect(owned.committed).toBeDefined();
-          // Withhold real receipt/result delivery; do not invent a committed postimage.
           vi.spyOn(owned, "committed", "get").mockReturnValue(undefined);
           vi.spyOn(owned, "settlement", "get").mockReturnValue({ kind: "completed" });
           throw failure;
@@ -523,7 +596,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
           if (boundary === "commit") {
             expect(acquired!.currentSessionKey(conversationRef)).toBe(scope.sessionKey);
           } else {
-            // No received COMMIT receipt retires the old view even after confirmed native rollback.
             expect(() => acquired!.currentSessionKey(conversationRef)).toThrow(
               "Conversation binding publication is unavailable",
             );

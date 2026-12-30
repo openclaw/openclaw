@@ -1,5 +1,5 @@
 import OpenAI, { AzureOpenAI } from "openai";
-import { getAiTransportHost } from "../host.js";
+import type { ModelFetchOptions } from "../host.js";
 import { buildGuardedModelFetch } from "../transports/host-policy.js";
 import { resolveAzureOpenAIApiVersion } from "../transports/openai-responses-replay-internal.js";
 import { buildOpenAISdkClientOptions } from "../transports/openai-transport-params.js";
@@ -17,8 +17,8 @@ export function createOpenAIProviderClient(
   headers: ModelRequestHeaders,
   optionsHeaders?: ModelRequestHeaders,
   onResponse?: StreamOptions["onResponse"],
+  fetchOptions?: ModelFetchOptions,
 ): OpenAI {
-  // Merge options headers last so they can override defaults
   if (optionsHeaders) {
     Object.assign(headers, optionsHeaders);
   }
@@ -41,9 +41,8 @@ export function createOpenAIProviderClient(
     dangerouslyAllowBrowser: true,
     defaultHeaders,
     maxRetries: 0,
-    // OpenAI supports custom fetch, so sentinels stay opaque until guarded egress.
     fetch: withOpenAIErrorResponseHook(
-      getAiTransportHost().buildModelFetch(model) ?? globalThis.fetch,
+      buildGuardedModelFetch(model, undefined, fetchOptions),
       onResponse,
       model,
     ),

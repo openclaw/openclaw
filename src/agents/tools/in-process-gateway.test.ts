@@ -309,6 +309,23 @@ describe("trusted in-process Gateway session creation", () => {
     );
   });
 
+  it("retains an explicit owner scope through local and transport dispatch", async () => {
+    const params = { port: 3000 };
+    const options = { scopes: ["operator.admin" as const] };
+    await callInProcessGatewayTool("portal.open", params, options);
+    expectDispatch(
+      "portal.open",
+      params,
+      expect.objectContaining({
+        syntheticScopeMode: "exact",
+        syntheticScopes: options.scopes,
+      }),
+    );
+    mocks.hasContext = false;
+    await callInProcessGatewayTool("portal.open", params, options);
+    expect(mocks.callGatewayTool).toHaveBeenCalledWith("portal.open", {}, params, options);
+  });
+
   it("refuses creation transport before forwarding admitted operator authority", async () => {
     mocks.hasContext = false;
     await expect(
@@ -317,7 +334,6 @@ describe("trusted in-process Gateway session creation", () => {
           operatorAuthority: createTestOperatorAuthority({
             profileId: "operator",
             scopes: ["operator.write"],
-            assertCurrent: () => {},
           }),
         },
         () =>
@@ -411,7 +427,14 @@ describe("request-shaped in-process Gateway dispatch", () => {
         {
           ...(replaced ? mainCaller : foregroundCaller),
           ...(!replaced
-            ? { receiptAuthority: () => currentCaller, approvalSignals: [controller.signal] }
+            ? {
+                receiptAuthority: () => {
+                  if (!currentCaller) {
+                    throw new Error("agent tool caller authority is no longer active");
+                  }
+                },
+                approvalSignals: [controller.signal],
+              }
             : {}),
           gatewayContextResolver: gateway.resolve,
         },
@@ -605,8 +628,16 @@ function createCaller(request: Parameters<typeof callAgentToolGatewayRequest>[0]
       current = false;
     },
     invoke: () =>
-      asCaller({ ...foregroundCaller, receiptAuthority: () => current }, () =>
-        callAgentToolGatewayRequest(request),
+      asCaller(
+        {
+          ...foregroundCaller,
+          receiptAuthority: () => {
+            if (!current) {
+              throw new Error("agent tool caller authority is no longer active");
+            }
+          },
+        },
+        () => callAgentToolGatewayRequest(request),
       ),
   };
 }

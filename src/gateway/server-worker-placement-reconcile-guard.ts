@@ -28,7 +28,6 @@ export function installWorkerPlacementReconcileGuard(params: {
         return;
       }
       if (owner && params.dispatch.isPlacementOperationInFlight(owner.sessionId)) {
-        // The live dispatch owns provisioning and its cancellation cleanup.
         return;
       }
       const environment = params.environments.get(environmentId);

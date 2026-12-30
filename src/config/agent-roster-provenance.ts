@@ -38,15 +38,6 @@ function readRosterValue(raw: unknown): unknown {
   return Object.hasOwn(raw.agents, "list") ? raw.agents.list : undefined;
 }
 
-/**
- * Roster include ownership decision table:
- * - Include-owned: an include contributes membership or default metadata at agents.entries/list,
- *   an entry object, an id/default field, a nested entries/list $include, or an ambiguous
- *   byte-identical roster contribution.
- * - Locally owned: ancestor includes contribute only unrelated config, or an include is nested
- *   inside entry-internal identity/model/etc. fields that cannot change membership or default;
- *   canonical roster writes preserve those entry-internal authored include nodes in place.
- */
 export function includeContributionOwnsAgentRoster(event: {
   path: readonly string[];
   value: unknown;
@@ -82,12 +73,10 @@ export function includeContributionOwnsBindings(event: {
   return event.path[0] === "bindings";
 }
 
-/** Whether include/env resolution produced a non-empty roster before raw migrations. */
 export function hasResolvedRosterBeforeMigrations(snapshot: ConfigFileSnapshot): boolean {
   return listAgentEntries(snapshot.sourceConfigBeforeMigrations ?? {}).length > 0;
 }
 
-/** Whether an include, rather than the authored root, owns agents.entries. */
 export function configIncludeOwnsAgentRosterValues(params: {
   parsed: unknown;
   sourceConfigBeforeMigrations: unknown;
@@ -104,7 +93,6 @@ export function configIncludeOwnsAgentRosterValues(params: {
   return params.includeContributesRoster === true;
 }
 
-/** Whether an include, rather than the authored root, owns agents.entries. */
 export function configIncludeOwnsAgentRoster(snapshot: ConfigFileSnapshot): boolean {
   return configIncludeOwnsAgentRosterValues({
     parsed: snapshot.parsed,

@@ -1,7 +1,6 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
-// Gateway Protocol schema module defines ephemeral follow-up task suggestions.
 import { stringLiteralUnion } from "./string-literal-union.js";
 
 const TaskIdSchema = Type.String({ minLength: 1, maxLength: 128 });
@@ -21,7 +20,6 @@ const TaskSuggestionAcceptanceModeSchema = Type.Enum(
   { type: "string" },
 );
 
-/** One model-proposed follow-up task waiting for operator action. */
 export const TaskSuggestionSchema = closedObject({
   id: TaskIdSchema,
   title: TaskTitleSchema,
@@ -33,7 +31,6 @@ export const TaskSuggestionSchema = closedObject({
   createdAt: Type.Integer({ minimum: 0 }),
 });
 
-/** Lists pending suggestions, optionally narrowed to one source session. */
 export const TaskSuggestionsListParamsSchema = closedObject({
   sessionKey: Type.Optional(TaskSessionKeySchema),
   agentId: Type.Optional(TaskAgentIdSchema),
@@ -43,7 +40,6 @@ export const TaskSuggestionsListResultSchema = closedObject({
   suggestions: Type.Array(TaskSuggestionSchema),
 });
 
-/** Creates a pending suggestion without starting any work. */
 export const TaskSuggestionsCreateParamsSchema = closedObject({
   title: TaskTitleSchema,
   prompt: TaskPromptSchema,
@@ -64,12 +60,10 @@ export const TaskSuggestionResolutionSchema = stringLiteralUnion([
   "expired",
 ]);
 
-/** Atomically claims a pending suggestion and starts it in the requested execution mode. */
 export const TaskSuggestionsAcceptParamsSchema = closedObject({
   taskId: TaskIdSchema,
   mode: Type.Optional(TaskSuggestionAcceptanceModeSchema),
   cloudProfileId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
-  /** Explicit repository correction when starting a new worktree. */
   cwd: Type.Optional(TaskCwdSchema),
 });
 
@@ -78,7 +72,6 @@ export const TaskSuggestionsAcceptResultSchema = closedObject({
   key: TaskSessionKeySchema,
 });
 
-/** Removes a pending suggestion without starting work. */
 export const TaskSuggestionsDismissParamsSchema = closedObject({
   taskId: TaskIdSchema,
   reason: Type.Optional(Type.String({ maxLength: 1_024 })),
@@ -89,7 +82,6 @@ export const TaskSuggestionsDismissResultSchema = closedObject({
   dismissed: Type.Boolean(),
 });
 
-/** Live update emitted when a pending suggestion is created or resolved. */
 export const TaskSuggestionEventSchema = Type.Union([
   closedObject({ action: Type.Literal("created"), suggestion: TaskSuggestionSchema }),
   closedObject({
@@ -99,8 +91,6 @@ export const TaskSuggestionEventSchema = Type.Union([
   }),
 ]);
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type TaskSuggestion = Static<typeof TaskSuggestionSchema>;
 export type TaskSuggestionEvent = Static<typeof TaskSuggestionEventSchema>;
 export type TaskSuggestionResolution = Static<typeof TaskSuggestionResolutionSchema>;

@@ -22,7 +22,6 @@ import {
 } from "./run-state.js";
 import { resolveEmbeddedRunCompactionSteeringRejection } from "./runs.probes.js";
 
-/** Sessionless input belongs to its exact native registration, never a session scheduler. */
 export function queueDetachedEmbeddedAgentMessage(
   sessionId: string,
   text: string,
@@ -77,7 +76,6 @@ export function queueDetachedEmbeddedAgentMessage(
     const { toolAuthorityOverlay, ...preparedOptions } = options ?? { steeringMode: "all" };
     backendOptions = preparedOptions;
     if (toolAuthorityOverlay) {
-      // Caller evidence cannot replace projection by this native registration's authority.
       backendOptions.toolAuthorityFingerprint =
         registration.toolAuthority?.project(toolAuthorityOverlay);
       if (!backendOptions.toolAuthorityFingerprint) {

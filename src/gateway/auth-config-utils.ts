@@ -48,8 +48,6 @@ function shouldResolveGatewayAuthSecretRef(
   if (params.mode === "token" || params.mode === "password" || params.mode === "none") {
     return false;
   }
-  // With implicit mode, resolve the side that does not already have a concrete
-  // competing credential so token and password defaults do not both get materialized.
   return isTokenPath
     ? !(params.hasPasswordOverride || params.hasPasswordFallback)
     : !(params.hasTokenOverride || params.hasTokenFallback);
@@ -90,6 +88,7 @@ async function resolveGatewayAuthSecretRefValue(
     env: params.env,
     value: readGatewaySecretInputValue(params.cfg, path),
     path,
+    unresolvedReasonStyle: "detailed",
   });
   return value || undefined;
 }
@@ -115,8 +114,6 @@ async function resolveGatewayAuthSecretRef(
   if (!value) {
     return cfg;
   }
-  // Mutate a clone so startup validation can materialize secrets without
-  // altering the caller's raw config object.
   const nextConfig = structuredClone(cfg);
   nextConfig.gateway ??= {};
   nextConfig.gateway.auth ??= {};

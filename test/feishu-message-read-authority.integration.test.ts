@@ -75,7 +75,6 @@ function createOriginatingRun(currentChat = CURRENT) {
     toolContext,
   });
   return {
-    // Runtime admission does not replace the caller's live turn fence.
     assert: () => {
       if (
         !resolveMessageActionTurnCapability({
@@ -105,7 +104,11 @@ function createOriginatingRun(currentChat = CURRENT) {
           agentId: "main",
           sessionKey,
           operationalRunInstance,
-          receiptAuthority: () => validateAgentRunDelegatedAuthority(delegatedAuthority),
+          receiptAuthority: () => {
+            if (!validateAgentRunDelegatedAuthority(delegatedAuthority)) {
+              throw new Error("agent tool caller authority is no longer active");
+            }
+          },
         },
       ),
     dispose: () => {
@@ -144,7 +147,6 @@ function expectResult(result: ActionResult | null, details: Record<string, unkno
 }
 
 beforeAll(async () => {
-  // TLS trust is fixture-owned; the real SDK can connect only to this loopback host.
   transport.agent = new Agent({ rejectUnauthorized: false });
   const connect = transport.agent.createConnection.bind(transport.agent);
   transport.agent.createConnection = (options, callback) => {
@@ -326,7 +328,6 @@ function createFixture(
     runtime: {} as PluginRuntime,
     activateGlobalSideEffects: false,
   });
-  // Registrar trust is a fixture; the prerequisite owns installer provenance proof.
   const record = createPluginRecord({
     id: "feishu",
     origin: options.bundled ? "bundled" : "global",
@@ -338,7 +339,6 @@ function createFixture(
       ...feishuPlugin.actions!,
       handleAction: async (ctx) => {
         const result = await feishuPlugin.actions!.handleAction!(ctx);
-        // Revoke at the registered handler's return boundary after a real local consumer.
         afterProviderResult?.(result);
         return result;
       },
@@ -477,7 +477,7 @@ it("stops live peer pagination when the plugin retires between pages", async () 
 
   await expect(
     fixture.dispatch("channel-list", { scope: "peers", query: "Other", limit: 1 }),
-  ).rejects.toThrow("no longer active");
+  ).rejects.toThrow("Plugin feishu was reloaded during the read. Retry the action.");
   expect(contentRequests()).toEqual([PEERS_PATH]);
 });
 
@@ -579,7 +579,9 @@ it.each([
     }
   };
   await expect(fixture.dispatch("list-pins", { chatId: ALLOWED })).rejects.toThrow(
-    "no longer active",
+    owner === "plugin"
+      ? "Plugin feishu was reloaded during the read. Retry the action."
+      : "Message-read turn authority is no longer active",
   );
   expect(contentRequests()).toEqual(phase === "metadata" ? [CHAT_PATH] : [CHAT_PATH, PINS_PATH]);
 });
@@ -599,7 +601,11 @@ it.each(["channel-list", "member-info"] as const)(
     };
     await expect(
       fixture.dispatch(action, action === "member-info" ? { chatId: DIRECT } : {}),
-    ).rejects.toThrow("no longer active");
+    ).rejects.toThrow(
+      action === "channel-list"
+        ? "Plugin feishu was reloaded during the read. Retry the action."
+        : "Message-read turn authority is no longer active",
+    );
     if (action === "channel-list") {
       expectResult(observed ?? null, { groups: [{ id: ALLOWED }], peers: [{ id: SELF }] });
     } else {
@@ -634,7 +640,7 @@ it.each(["allowed", "turn"] as const)("uses the normal local message tool (%s)",
   if (mode === "allowed") {
     expectResult(await result, { message: { messageId: MESSAGE, content: "allowed context" } });
   } else {
-    await expect(result).rejects.toThrow("no longer active");
+    await expect(result).rejects.toThrow("message action turn capability is no longer active");
   }
   expect(contentRequests()).toEqual([MESSAGE_PATH, CHAT_PATH]);
 });

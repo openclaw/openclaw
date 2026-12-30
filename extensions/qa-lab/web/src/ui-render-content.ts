@@ -9,7 +9,7 @@ import {
   messageConversationSelectionKey,
   threadConversationSelectionKey,
 } from "./ui-conversation-key.js";
-import { findScenarioOutcome } from "./ui-render-scenario.js";
+import type { ScenarioOutcomeLookup } from "./ui-render-scenario.js";
 import { badgeHtml, esc, formatIso, formatTime } from "./ui-render-utils.js";
 import type { SeedScenario, UiState } from "./ui-types.js";
 
@@ -107,8 +107,6 @@ export function renderChatView(state: UiState): string {
     if (selectedThread) {
       return message.threadId === selectedThread;
     }
-    // External thread ids have no sidebar record, even when the conversation
-    // also owns navigable threads, so keep their messages in the root view.
     return !message.threadId || !selectedConversationThreadIds.has(message.threadId);
   });
 
@@ -210,9 +208,9 @@ export function renderChatView(state: UiState): string {
 
 function messageAvatar(m: QaBusMessage): { emoji: string; bg: string; role: string } {
   if (m.direction === "outbound") {
-    return { emoji: "\uD83E\uDD80", bg: "#7c6cff", role: "Claw" }; // 🦀
+    return { emoji: "\uD83E\uDD80", bg: "#7c6cff", role: "Claw" };
   }
-  return { emoji: "\uD83E\uDD9E", bg: "#d97706", role: "Clawfather" }; // 🦞
+  return { emoji: "\uD83E\uDD9E", bg: "#d97706", role: "Clawfather" };
 }
 
 function renderMessage(m: QaBusMessage): string {
@@ -300,7 +298,7 @@ function renderInspectorLiveTranscript(state: UiState): string {
     </aside>`;
 }
 
-export function renderResultsView(state: UiState): string {
+export function renderResultsView(state: UiState, findOutcome: ScenarioOutcomeLookup): string {
   const scenarios = state.bootstrap?.scenarios ?? [];
   const selected = scenarios.find((s) => s.id === state.selectedScenarioId) ?? scenarios[0] ?? null;
 
@@ -310,7 +308,7 @@ export function renderResultsView(state: UiState): string {
         ${scenarios.length === 0 ? '<div class="empty-state">No scenarios loaded.</div>' : ""}
         ${scenarios
           .map((s) => {
-            const outcome = findScenarioOutcome(state, s);
+            const outcome = findOutcome(s);
             const status = outcome?.status ?? "pending";
             const isSelected = s.id === (selected?.id ?? null);
             return `
@@ -326,13 +324,17 @@ export function renderResultsView(state: UiState): string {
           .join("")}
       </div>
       <div class="results-inspector">
-        ${selected ? renderInspector(state, selected) : '<div class="inspector-empty">Select a scenario</div>'}
+        ${selected ? renderInspector(state, selected, findOutcome) : '<div class="inspector-empty">Select a scenario</div>'}
       </div>
     </div>`;
 }
 
-function renderInspector(state: UiState, scenario: SeedScenario): string {
-  const outcome = findScenarioOutcome(state, scenario);
+function renderInspector(
+  state: UiState,
+  scenario: SeedScenario,
+  findOutcome: ScenarioOutcomeLookup,
+): string {
+  const outcome = findOutcome(scenario);
   const evidencePath = state.bootstrap?.runner.artifacts?.evidencePath ?? null;
 
   return `

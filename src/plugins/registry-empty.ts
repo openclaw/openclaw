@@ -1,6 +1,5 @@
 import type { PluginRegistry } from "./registry-types.js";
 
-// Array and Map contributions share one inventory for initialization and projection.
 export const pluginArrays = [
   "tools",
   "hooks",
@@ -24,7 +23,6 @@ export const pluginArrays = [
   "webFetchProviders",
   "webSearchProviders",
   "migrationProviders",
-  "agentToolResultMiddlewareOwners",
   "agentToolResultMiddlewares",
   "agentHarnesses",
   "legacyInternalHooks",
@@ -80,7 +78,6 @@ export function createEmptyPluginRegistry(): PluginRegistry {
     httpRoutes: [],
     plugins: [],
     pluginRuntimeArtifacts: new Map(),
-    compactionProviders: [],
     contextEngines: new Map(),
     gatewayHandlers: {},
     gatewayMethodDescriptors: [],

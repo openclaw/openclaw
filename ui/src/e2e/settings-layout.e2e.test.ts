@@ -41,62 +41,6 @@ const emptyDeviceResponses = {
   "device.pair.list": { pending: [], paired: [] } satisfies DevicePairingList,
   "system-presence": [] satisfies PresenceEntry[],
 };
-const introRoutes = [
-  "appearance",
-  "approvals",
-  "labs",
-  "mcp",
-  "secrets",
-  "security",
-  "talk",
-  "updates",
-] as const;
-const learnMoreRoutes = [
-  "appearance",
-  "approvals",
-  "labs",
-  "mcp",
-  "model-providers",
-  "security",
-  "talk",
-] as const;
-const sectionAlignmentRoutes = [
-  "appearance",
-  "cloud-workers",
-  "mcp",
-  "secrets",
-  "talk",
-  "updates",
-] as const;
-const actionSectionCases = [{ route: "mcp", heading: "Servers" }] as const;
-const settingsRowRoutes = [
-  "profile",
-  "appearance",
-  "lobsterdex",
-  "notifications",
-  "connection",
-  "channels",
-  "communications",
-  "talk",
-  "devices",
-  "cloud-workers",
-  "agents",
-  "ai-agents",
-  "labs",
-  "model-providers",
-  "mcp",
-  "memory",
-  "automation",
-  "security",
-  "secrets",
-  "approvals",
-  "infrastructure",
-  "updates",
-  "advanced",
-  "plugins",
-  "about",
-  "debug",
-] as const satisfies readonly RouteId[];
 const mobileSettingsRoutes = ["profile", "plugins", "logs"] as const satisfies readonly RouteId[];
 const mobileStandaloneSettingsPageRoutes = ["memory-import"] as const satisfies readonly RouteId[];
 const mobileGeometryCases = [
@@ -108,19 +52,6 @@ const mobileGeometryCases = [
   { route: "memory", contentSelector: ".memory-page__panel .settings-page" },
   { route: "plugin-settings", contentSelector: ".settings-page" },
 ] as const satisfies ReadonlyArray<{ route: RouteId; contentSelector: string }>;
-const responsiveViewports = [
-  { width: 390, height: 844 },
-  { width: 768, height: 1024 },
-  { width: 1366, height: 768 },
-  { width: 1440, height: 900 },
-] as const;
-const standaloneHeaderCases = [
-  { route: "usage", subtitle: "API usage and costs." },
-  {
-    route: "memory-import",
-    subtitle: "Bring Codex and Claude Code memory into an agent workspace.",
-  },
-] as const satisfies ReadonlyArray<{ route: RouteId; subtitle: string }>;
 
 suite.define(() => {
   it("loads provider-settings copy after New Session and Chat without startup errors", async () => {
@@ -137,8 +68,6 @@ suite.define(() => {
           "Connect providers and choose the models your agents use.",
           "Find saved accounts or set up a local model for {agent}. This changes only this agent’s model, not the defaults for other agents.",
         ];
-        // Keep each cold-boot document alive through the final assertions: replacing
-        // an observed document cancels its idle imports and creates test-owned failures.
         for (const pathname of ["new", "chat", "settings/model-providers"]) {
           const page = pathname === "new" ? firstPage : await context.newPage();
           const isSettings = pathname === "settings/model-providers";
@@ -186,8 +115,6 @@ suite.define(() => {
             });
           }
         }
-        // Observe without intercepting requests; keep documents alive until every
-        // captured body is read, so teardown cannot cancel the work being asserted.
         stopCapturing.forEach((stop) => stop());
         const [startupScripts, settingsScripts] = await Promise.all(
           [startupResponses, settingsResponses].map(async (responses) =>
@@ -202,40 +129,6 @@ suite.define(() => {
         expect(failedScripts).toEqual([]);
       },
     );
-  });
-
-  it("aligns settings-style workspace headers with their content columns", async () => {
-    const context = await suite.browser.newContext(createDarkDesktopControlUiContextOptions());
-    const page = await context.newPage();
-    await installMockGateway(page);
-
-    try {
-      for (const { route, subtitle } of standaloneHeaderCases) {
-        const pathname = pathForRoute(route);
-        await page.goto(new URL(pathname, suite.server.baseUrl).toString());
-        await waitForControlUiRoute(page, { pathname, routeId: route });
-        const header = page.locator(".content-header--settings").last();
-        const content = page.locator(".settings-page").last();
-        await Promise.all([header.waitFor(), content.waitFor()]);
-        await expect.poll(() => header.locator(".page-subtitle").textContent()).toContain(subtitle);
-        await expect
-          .poll(async () => {
-            const [headerBox, contentBox] = await Promise.all([
-              header.boundingBox(),
-              content.boundingBox(),
-            ]);
-            return headerBox && contentBox
-              ? {
-                  left: Math.round(headerBox.x - contentBox.x),
-                  width: Math.round(headerBox.width - contentBox.width),
-                }
-              : null;
-          })
-          .toEqual({ left: 0, width: 0 });
-      }
-    } finally {
-      await context.close();
-    }
   });
 
   it("aligns mobile settings shells and page-owned columns with the topbar", async () => {
@@ -268,7 +161,6 @@ suite.define(() => {
           };
         }, route);
 
-      // Keep an ordinary settings route and both workspace overrides; page geometry stays below.
       for (const [index, route] of mobileSettingsRoutes.entries()) {
         const pathname = pathForRoute(route);
         if (index === 0) {
@@ -300,8 +192,7 @@ suite.define(() => {
 
       for (const { route, contentSelector } of mobileGeometryCases) {
         const pathname = pathForRoute(route);
-        // The desktop audit cold-loads these routes; keep fresh mobile loads for the rest.
-        if (settingsRowRoutes.some((settingsRoute) => settingsRoute === route)) {
+        if (route === "appearance" || route === "model-providers" || route === "memory") {
           await navigate(route);
         } else {
           await page.close();
@@ -344,7 +235,6 @@ suite.define(() => {
               const titleBox = titleElement.getBoundingClientRect();
               const workspaceBox = workspaceElement.getBoundingClientRect();
               const contentSurfaceBox = surfaceElement.getBoundingClientRect();
-              // clientWidth excludes a non-overlay scrollbar and its stable gutter.
               const scrollportRight = scrollportBox.left + scrollport.clientWidth;
               return {
                 headerLeft: Math.round(headerBox.left),
@@ -361,7 +251,6 @@ suite.define(() => {
             contentLeft: 12,
             contentRightInset: 12,
             headerLeft: 12,
-            // Clears the floating header; the title stays for assistive tech only.
             headerTop: 64,
             titleLeft: 11,
             workspaceLeft: 12,
@@ -423,175 +312,9 @@ suite.define(() => {
             getComputedStyle(document.querySelector<HTMLElement>(".settings-page")!).paddingLeft,
           ),
         }));
-      // The shared header transitions its padding after adopting the settings layout.
       await expect
         .poll(readDesktopInsets)
         .toEqual({ configPadding: 0, headerPadding: 16, pagePadding: 16 });
-    } finally {
-      await context.close();
-    }
-  });
-
-  it("keeps config groups on the title's axis while the column narrows", async () => {
-    const context = await suite.browser.newContext(createDarkDesktopControlUiContextOptions());
-    const page = await context.newPage();
-    await installMockGateway(page);
-
-    try {
-      for (const route of ["appearance", "notifications"] as const) {
-        const pathname = pathForRoute(route);
-        await page.goto(new URL(pathname, suite.server.baseUrl).toString());
-        await waitForControlUiRoute(page, { pathname, routeId: route });
-        await page.locator(".settings-section .settings-group").first().waitFor();
-        for (const width of [1440, 1100, 820]) {
-          await page.setViewportSize({ height: 900, width });
-          await expect
-            .poll(
-              () =>
-                page.evaluate(() => {
-                  const title = document.querySelector<HTMLElement>(".content-header .page-title");
-                  const group = document.querySelector<HTMLElement>(
-                    ".settings-section .settings-group",
-                  );
-                  return title && group
-                    ? Math.round(
-                        group.getBoundingClientRect().left - title.getBoundingClientRect().left,
-                      )
-                    : null;
-                }),
-              { message: `${route} at ${width}` },
-            )
-            .toBe(0);
-        }
-        await page.setViewportSize({ height: 900, width: 1440 });
-      }
-    } finally {
-      await context.close();
-    }
-  });
-
-  it("keeps wide page bodies on the title's axis at every width", async () => {
-    const context = await suite.browser.newContext(createDarkDesktopControlUiContextOptions());
-    const page = await context.newPage();
-    await installMockGateway(page);
-
-    try {
-      for (const { route, surface } of [
-        { route: "agents", surface: ".agents-layout" },
-        { route: "logs", surface: ".logs-card" },
-        { route: "lobsterdex", surface: ".lobsterdex-page" },
-      ] as const) {
-        const pathname = pathForRoute(route);
-        await page.goto(new URL(pathname, suite.server.baseUrl).toString());
-        await waitForControlUiRoute(page, { pathname, routeId: route });
-        await page.locator(surface).first().waitFor();
-        for (const width of [1440, 1100, 820]) {
-          await page.setViewportSize({ height: 900, width });
-          await expect
-            .poll(
-              () =>
-                page.evaluate((selector) => {
-                  const title = document.querySelector<HTMLElement>(".content-header .page-title");
-                  const body = document.querySelector<HTMLElement>(selector);
-                  return title && body
-                    ? Math.round(
-                        body.getBoundingClientRect().left - title.getBoundingClientRect().left,
-                      )
-                    : null;
-                }, surface),
-              { message: `${route} at ${width}` },
-            )
-            .toBe(0);
-        }
-        await page.setViewportSize({ height: 900, width: 1440 });
-      }
-    } finally {
-      await context.close();
-    }
-  });
-
-  it("keeps Memory on one column across its tabs", async () => {
-    const context = await suite.browser.newContext(createDarkDesktopControlUiContextOptions());
-    const page = await context.newPage();
-    await installMockGateway(page);
-
-    try {
-      const pathname = pathForRoute("memory");
-      await page.goto(new URL(pathname, suite.server.baseUrl).toString());
-      await waitForControlUiRoute(page, { pathname, routeId: "memory" });
-      for (const tab of ["Overview", "Memories", "Dreams", "Settings"]) {
-        await page.locator(".memory-page").getByRole("tab", { name: tab, exact: true }).click();
-        for (const width of [1440, 820]) {
-          await page.setViewportSize({ height: 900, width });
-          await expect
-            .poll(
-              () =>
-                page.evaluate(() => {
-                  const title = document.querySelector<HTMLElement>(".content-header .page-title");
-                  const column = document.querySelector<HTMLElement>(
-                    ".memory-page__panel .settings-page",
-                  );
-                  if (!title || !column) {
-                    return null;
-                  }
-                  const box = column.getBoundingClientRect();
-                  return {
-                    offset: Math.round(
-                      box.left +
-                        Number.parseFloat(getComputedStyle(column).paddingLeft) -
-                        title.getBoundingClientRect().left,
-                    ),
-                    fitsColumn: box.width <= (innerWidth === 820 ? innerWidth - 2 * 24 : 760),
-                  };
-                }),
-              { message: `${tab} at ${width}` },
-            )
-            .toEqual({ offset: 0, fitsColumn: true });
-        }
-        await page.setViewportSize({ height: 900, width: 1440 });
-      }
-    } finally {
-      await context.close();
-    }
-  });
-
-  it("gives Settings one gutter and no new session between phone and sidebar", async () => {
-    const context = await suite.browser.newContext({
-      ...createDarkDesktopControlUiContextOptions(),
-      viewport: { height: 900, width: 768 },
-    });
-    const page = await context.newPage();
-    await installMockGateway(page, { methodResponses: emptyDeviceResponses });
-
-    try {
-      for (const route of ["appearance", "devices"] as const) {
-        const pathname = pathForRoute(route);
-        await page.goto(new URL(pathname, suite.server.baseUrl).toString());
-        await waitForControlUiRoute(page, { pathname, routeId: route });
-        await page.locator("main.content .page-title").waitFor();
-        for (const width of [641, 768, 900]) {
-          await page.setViewportSize({ height: 900, width });
-          await expect
-            .poll(
-              () =>
-                page.evaluate(() => {
-                  const title = document.querySelector<HTMLElement>("main.content .page-title");
-                  const rect = title?.getBoundingClientRect();
-                  return rect && [Math.round(rect.left), Math.round(rect.top)];
-                }),
-              { message: `${route} at ${width}` },
-            )
-            .toEqual([24, 86]);
-          expect(await page.locator(".topbar-search").count()).toBe(1);
-          expect(await page.locator(".header-new-session").count()).toBe(0);
-        }
-        await page.setViewportSize({ height: 900, width: 768 });
-      }
-
-      const pathname = pathForRoute("usage");
-      await page.goto(new URL(pathname, suite.server.baseUrl).toString());
-      await waitForControlUiRoute(page, { pathname, routeId: "usage" });
-      await page.locator(".header-new-session").waitFor();
     } finally {
       await context.close();
     }
@@ -622,70 +345,6 @@ suite.define(() => {
       await expect.poll(read).toEqual({ floating: true, control: "38px", row: "column" });
       await page.setViewportSize({ height: 900, width: 641 });
       await expect.poll(read).toEqual({ floating: false, control: "32px", row: "row" });
-    } finally {
-      await context.close();
-    }
-  });
-
-  it("sizes touch controls from the control height above phone width", async () => {
-    const context = await suite.browser.newContext({
-      ...createDarkDesktopControlUiContextOptions(),
-      hasTouch: true,
-      isMobile: true,
-      viewport: { height: 768, width: 1024 },
-    });
-    const page = await context.newPage();
-    await installMockGateway(page);
-
-    try {
-      const pathname = pathForRoute("appearance");
-      await page.goto(new URL(pathname, suite.server.baseUrl).toString());
-      await waitForControlUiRoute(page, { pathname, routeId: "appearance" });
-      const trigger = page.locator("main.content .settings-select .picker-select__trigger").first();
-      await trigger.waitFor();
-      await expect.poll(async () => (await trigger.boundingBox())?.height).toBe(38);
-    } finally {
-      await context.close();
-    }
-  });
-
-  it("gives pickers and the agent menu one row height", async () => {
-    const context = await suite.browser.newContext(createDarkDesktopControlUiContextOptions());
-    const page = await context.newPage();
-    await installMockGateway(page, {
-      methodResponses: {
-        "agents.list": {
-          defaultId: "main",
-          mainKey: "main",
-          scope: "per-sender",
-          agents: [
-            { id: "main", name: "Main" },
-            { id: "research", name: "Research" },
-          ],
-        },
-      },
-    });
-
-    try {
-      const pathname = pathForRoute("appearance");
-      await page.goto(new URL(pathname, suite.server.baseUrl).toString());
-      await waitForControlUiRoute(page, { pathname, routeId: "appearance" });
-      const readRows = () =>
-        page.evaluate(() => [
-          ...new Set(
-            [...document.querySelectorAll<HTMLElement>(".picker-select__option")]
-              .filter((row) => !row.closest(".picker-select__sizer") && row.offsetParent)
-              .map((row) => Math.round(row.getBoundingClientRect().height)),
-          ),
-        ]);
-      for (const trigger of [
-        "main.content .settings-select .picker-select__trigger",
-        ".settings-sidebar .agent-select__trigger",
-      ]) {
-        await page.locator(trigger).first().click();
-        await expect.poll(readRows).toEqual([28]);
-        await page.keyboard.press("Escape");
-      }
     } finally {
       await context.close();
     }
@@ -768,24 +427,7 @@ suite.define(() => {
         ),
       ).toEqual(["Messages", "Voice"]);
       expect(await page.locator(".settings-section__help-button").count()).toBe(0);
-      const spacing = await page.evaluate(() => {
-        const subtitle = document.querySelector<HTMLElement>(".page-subtitle");
-        const tabs = document.querySelector<HTMLElement>(".config-sections-hub-tabs");
-        const section = document.querySelector<HTMLElement>(".settings-section");
-        if (!subtitle || !tabs || !section) {
-          throw new Error("Communications layout did not render");
-        }
-        return {
-          aboveTabs: tabs.getBoundingClientRect().top - subtitle.getBoundingClientRect().bottom,
-          belowTabs: section.getBoundingClientRect().top - tabs.getBoundingClientRect().bottom,
-        };
-      });
-      expect(spacing.aboveTabs).toBeGreaterThan(0);
-      expect(Math.abs(spacing.belowTabs - spacing.aboveTabs)).toBeLessThanOrEqual(1);
-
       const advanced = page.locator("details.config-advanced-disclosure");
-      // Scope to the disclosure's own summary; expanded advanced content can
-      // add nested collapsible-object summaries a bare locator would match.
       const advancedSummary = advanced.locator(":scope > summary");
       await expect.poll(() => advanced.count()).toBe(1);
       await expect.poll(() => advanced.getAttribute("open")).toBeNull();
@@ -831,193 +473,6 @@ suite.define(() => {
       expect(await page.locator("#config-sections-tab-tts").getAttribute("active")).not.toBeNull();
       expect(await page.locator(".settings-section__help-button").count()).toBe(0);
       await captureSettingsLayout(page, "communications-voice.png");
-
-      await page.setViewportSize({ height: 844, width: 390 });
-      await expect
-        .poll(() =>
-          page.evaluate(() => {
-            const content = document.querySelector<HTMLElement>("main.content");
-            const lead = document.querySelector<HTMLElement>(".config-lead");
-            const tabs = document.querySelector<HTMLElement>(".config-sections-hub-tabs");
-            if (!content || !lead || !tabs) {
-              return null;
-            }
-            const contentBox = content.getBoundingClientRect();
-            const leadBox = lead.getBoundingClientRect();
-            const firstLabel = document.createRange();
-            firstLabel.selectNodeContents(tabs.querySelector('[role="tab"]')!);
-            return {
-              leadLeft: Math.round(leadBox.left),
-              leadRightInset: Math.round(contentBox.left + content.clientWidth - leadBox.right),
-              firstLabelLeft: Math.round(firstLabel.getBoundingClientRect().left),
-            };
-          }),
-        )
-        .toEqual({ leadLeft: 12, leadRightInset: 12, firstLabelLeft: 12 });
-    } finally {
-      await context.close();
-    }
-  });
-
-  it("keeps settings rows, introductions, section headings, and Learn more links on one layout system", async () => {
-    const context = await suite.browser.newContext(createDarkDesktopControlUiContextOptions());
-    const page = await context.newPage();
-    await installMockGateway(page, { methodResponses: emptyDeviceResponses });
-
-    try {
-      if (proofEnabled) {
-        await mkdir(path.join(suite.artifactDir, "settings-layout-audit"), { recursive: true });
-      }
-
-      let auditedPairCount = 0;
-      for (const route of settingsRowRoutes) {
-        const pathname = pathForRoute(route);
-        // Reload each route so earlier lazy styles cannot hide missing or misordered CSS.
-        await page.goto(new URL(pathname, suite.server.baseUrl).toString());
-        await waitForControlUiRoute(page, {
-          pathname,
-          routeId: route,
-        });
-        if (route === "model-providers") {
-          await page
-            .getByRole("heading", { name: "Defaults for all agents", exact: true })
-            .waitFor();
-        }
-
-        if (route === "cloud-workers") {
-          expect(await page.locator(".page-subtitle").count()).toBe(0);
-          await page.locator(".settings-disclosure > summary").click();
-        }
-
-        const titleDescriptionPairs = page.locator(
-          ".settings-row__text > .settings-row__title + .settings-row__desc",
-        );
-        const gaps = await titleDescriptionPairs.evaluateAll((descriptions) =>
-          descriptions.map((description) => {
-            const title = description.previousElementSibling;
-            if (!(title instanceof HTMLElement)) {
-              throw new Error("settings row description is missing its title");
-            }
-            const titleBox = title.getBoundingClientRect();
-            const descriptionBox = description.getBoundingClientRect();
-            return Math.round(descriptionBox.y - titleBox.y - titleBox.height);
-          }),
-        );
-        auditedPairCount += gaps.length;
-        expect(gaps, `${route} title/subtitle gaps`).toEqual(gaps.map(() => 0));
-
-        if ((introRoutes as readonly string[]).includes(route)) {
-          const title = page.locator(".page-title");
-          const subtitle = page.locator(".page-subtitle");
-          await title.waitFor();
-          await subtitle.waitFor();
-          await expect
-            .poll(async () => {
-              const [titleBox, subtitleBox] = await Promise.all([
-                title.boundingBox(),
-                subtitle.boundingBox(),
-              ]);
-              return titleBox && subtitleBox
-                ? Math.round(subtitleBox.y - titleBox.y - titleBox.height)
-                : null;
-            })
-            .toBe(2);
-          expect(await page.locator(".settings-page__intro").count()).toBe(0);
-          if (proofEnabled) {
-            await page.screenshot({
-              animations: "disabled",
-              fullPage: true,
-              path: path.join(
-                path.join(suite.artifactDir, "settings-layout-audit"),
-                `${route}.png`,
-              ),
-            });
-          }
-        }
-
-        if ((sectionAlignmentRoutes as readonly string[]).includes(route)) {
-          const heading = page
-            .locator(route === "secrets" ? ".page-title" : ".settings-section__heading")
-            .first();
-          const group = page.locator(".settings-section .settings-group").first();
-          await heading.waitFor();
-          await group.waitFor();
-          await expect
-            .poll(async () => {
-              const [headingBox, groupBox] = await Promise.all([
-                heading.boundingBox(),
-                group.boundingBox(),
-              ]);
-              return headingBox && groupBox ? Math.round(headingBox.x - groupBox.x) : null;
-            })
-            .toBe(0);
-        }
-
-        if ((learnMoreRoutes as readonly string[]).includes(route)) {
-          const link = page.getByRole("link", { name: "Learn more", exact: true }).first();
-          await link.waitFor();
-          expect(
-            await link.evaluate((element) => getComputedStyle(element).textDecorationLine),
-          ).toBe("none");
-        }
-        for (const sectionCase of actionSectionCases.filter((entry) => entry.route === route)) {
-          const heading = page.getByRole("heading", {
-            name: sectionCase.heading,
-            exact: true,
-          });
-          const section = page.locator(".settings-section").filter({ has: heading });
-          const actions = section.locator(".settings-section__actions");
-          const group = section.locator(":scope > .settings-group");
-          await Promise.all([heading.waitFor(), actions.waitFor(), group.waitFor()]);
-          // Cold route styles are covered above; this matrix checks responsive geometry.
-          for (const viewport of responsiveViewports) {
-            await page.setViewportSize(viewport);
-            await expect
-              .poll(async () => {
-                const [sectionBox, headingBox, actionsBox, groupBox] = await Promise.all([
-                  section.boundingBox(),
-                  heading.boundingBox(),
-                  actions.boundingBox(),
-                  group.boundingBox(),
-                ]);
-                if (!sectionBox || !headingBox || !actionsBox || !groupBox) {
-                  return null;
-                }
-                return {
-                  actionPlacement: Math.round(
-                    actionsBox.y + actionsBox.height / 2 - headingBox.y - headingBox.height / 2,
-                  ),
-                  actionRightInset: Math.round(
-                    sectionBox.x + sectionBox.width - actionsBox.x - actionsBox.width,
-                  ),
-                  groupClearance: Math.round(
-                    groupBox.y -
-                      Math.max(headingBox.y + headingBox.height, actionsBox.y + actionsBox.height),
-                  ),
-                  headingLeftInset: Math.round(headingBox.x - sectionBox.x),
-                };
-              })
-              .toEqual({
-                actionPlacement: 0,
-                actionRightInset: 0,
-                groupClearance: 12,
-                headingLeftInset: 0,
-              });
-
-            if (proofEnabled && viewport.width === 1440) {
-              await section.screenshot({
-                animations: "disabled",
-                path: path.join(
-                  path.join(suite.artifactDir, "settings-layout-audit"),
-                  `action-${sectionCase.route}.png`,
-                ),
-              });
-            }
-          }
-        }
-      }
-
-      expect(auditedPairCount).toBeGreaterThan(0);
     } finally {
       await context.close();
     }

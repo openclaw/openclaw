@@ -156,7 +156,6 @@ it.each(["run_settled", "subagent_ended"] as const)(
           getLifecycleGeneration: getAgentEventLifecycleGeneration,
           resolveTerminationFields: () => ({}),
         });
-        // A failed candidate can still be replaced before the owner publishes settlement.
         terminal.capture("error", new Error("retryable candidate"));
         terminal.replaceAttemptTerminal();
         terminal.emit("end", { meta: {} });
@@ -279,7 +278,6 @@ it.each(["run_settled", "subagent_ended"] as const)(
       expect(enqueue).toHaveBeenCalledOnce();
       await settled;
       expect(executeJob).toHaveBeenCalledOnce();
-      // The sibling terminal event for the same card shares the service's debounce owner.
       await runSettled();
       expect(enqueue).toHaveBeenCalledOnce();
       expect(warn).not.toHaveBeenCalled();
