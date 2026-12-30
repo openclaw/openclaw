@@ -548,6 +548,20 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("XDG failed to discover the unindexed package")
         if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
             raise RuntimeError("GIO unexpectedly found the unindexed package")
+        # A saved removal looks just like a missing index to GIO. Generic
+        # XDG can still name the installed package while that removal holds.
+        system_index = launcher.with_name("mimeinfo.cache")
+        system_index.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
+        for preference in (preferences, launcher.with_name("mimeapps.list")):
+            preference.write_text(f"[Removed Associations]\n{mime}={launcher.name};\n")
+            saved = {p: p.read_bytes() for p in (preference, launcher, system_index)}
+            app = restart_for_registration()
+            if generated.exists() or cache.exists() or any(p.read_bytes() != v for p, v in saved.items()):
+                raise RuntimeError("Registration replaced a removed package under another ID")
+            if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
+                raise RuntimeError("The removed package returned in GIO")
+            preference.unlink()
+        system_index.unlink()
         app = restart_for_registration()
         expect_current_handler()
         if preferences.exists():
@@ -966,8 +980,14 @@ class GatewaySwitchFixture(GatewayFixture):
             if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("A stale index masked the returning backup on first launch")
             if index == "user":
-                if f"{mime}={generated.name};deleted.desktop;next.desktop;" not in cache.read_text().splitlines():
-                    raise RuntimeError("Repairing a named backup changed unrelated cache order")
+                if f"{mime}={generated.name};next.desktop;" not in cache.read_text().splitlines():
+                    raise RuntimeError("Repairing a named backup lost the surviving fallback")
+                preferences.write_bytes(removed)
+                app = restart_for_registration()
+                expect_handler(implicit.name)
+                for opener in (("xdg-open",), ("gio", "open")):
+                    if self.chrome.command(*opener, "openclaw://dashboard") != "other openclaw://dashboard":
+                        raise RuntimeError("The surviving named fallback missed the URL after opt-out")
                 implicit.unlink()
             if index == "lower":
                 if lower.read_bytes() != fallback:
@@ -1496,6 +1516,9 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("The moved app did not reclaim its slot")
         if preferences.read_bytes() != saved_test or test_row not in cache.read_text().splitlines():
             raise RuntimeError("Ordinary registration changed the test profile's saved backup")
+        generated.write_text(old_entry)
+        if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+            raise RuntimeError("An offline launcher hid the local GIO fallback after recovery")
         preferences.unlink()
         record("restart repairs the ordinary command and preserves the test profile backup")
         # XFCE selects the app, but the shared cache lists only the router.

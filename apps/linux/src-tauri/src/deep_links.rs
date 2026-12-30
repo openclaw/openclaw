@@ -470,7 +470,11 @@ fn cached_before(cache: &[String], handler: &str, other: &str) -> Option<usize> 
 #[derive(Clone, Copy)]
 enum CacheAdjustment<'a> {
     Preserve(&'a str),
-    DiscardMissing(&'a [String]),
+    Repair {
+        missing: &'a [String],
+        local: &'a [String],
+        expose: bool,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -534,17 +538,19 @@ fn update_cached_handler(
     if cache.has_group(GROUP) && cache.has_key(GROUP, mime)? {
         previous = cache.value(GROUP, mime)?;
         let entries = previous.split_terminator(';');
-        let skip = match adjustment {
-            Some(CacheAdjustment::DiscardMissing(prefix))
-                if entries
-                    .clone()
-                    .take(prefix.len())
-                    .eq(prefix.iter().map(String::as_str)) =>
+        let mut skip = 0;
+        if let Some(CacheAdjustment::Repair { missing, local, .. }) = adjustment {
+            if entries
+                .clone()
+                .take(missing.len())
+                .eq(missing.iter().map(String::as_str))
             {
-                prefix.len()
+                skip = missing.len();
+                if position == Some(0) && entries.clone().count() == skip {
+                    ids.extend(local.iter().map(String::as_str));
+                }
             }
-            _ => 0,
-        };
+        }
         ids.extend(
             entries
                 .skip(skip)
@@ -598,6 +604,7 @@ fn update_cached_handler(
         }
         let key = row
             .as_ref()
+            .filter(|_| !matches!(adjustment, Some(CacheAdjustment::Repair { expose: true, .. }) if position == Some(0)))
             .and_then(|range| data[range.clone()].split_once('='))
             .map_or(mime, |(key, _)| key);
         replacement.push_str(&format!("{key}={};\n", ids.join(";")));
@@ -616,7 +623,7 @@ fn update_cached_handler(
 #[cfg(target_os = "linux")]
 enum PackageLauncher {
     DropsUrl,
-    ForwardsUrl,
+    ForwardsUrl(PathBuf),
     UserEntry { advertises: bool },
     Missing,
     Other,
@@ -704,7 +711,35 @@ fn generic_route(id: &str) -> std::io::Result<bool> {
             return Ok(true);
         }
     }
-    Ok(false)
+    nested_launcher(application_directories(), id)
+}
+
+#[cfg(target_os = "linux")]
+fn nested_launcher(roots: impl Iterator<Item = PathBuf>, id: &str) -> std::io::Result<bool> {
+    // Both generic openers retry the same filename (or vendor/file)
+    // beneath every child directory. A stale-looking ID can still work.
+    if !id.ends_with(".desktop") || id.contains('/') {
+        return Ok(false);
+    }
+    let vendor = id
+        .split_once('-')
+        .filter(|(prefix, _)| !matches!(*prefix, "" | "." | ".."))
+        .map(|(dir, file)| Path::new(dir).join(file));
+    any_desktop_file(roots, |root, path, index| {
+        let child = path
+            .strip_prefix(root)
+            .expect("entry below application directory");
+        let nested = |name: &Path| child != name && child.ends_with(name);
+        Ok(!index && (nested(Path::new(id)) || vendor.as_deref().is_some_and(nested)))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn missing_launcher(id: &str) -> bool {
+    id.ends_with(".desktop")
+        && !id.contains(['/', ';', '\\', '\n', '\r'])
+        && application_directories().all(|dir| matches!(has_other_entry(&dir, id, None), Ok(false)))
+        && matches!(nested_launcher(application_directories(), id), Ok(false))
 }
 
 #[cfg(target_os = "linux")]
@@ -810,20 +845,16 @@ fn backup_conflict(roots: impl Iterator<Item = PathBuf>, mime: &str, exclude: &[
 }
 
 #[cfg(target_os = "linux")]
-fn declared_backup(
+fn any_desktop_file(
     roots: impl Iterator<Item = PathBuf>,
-    mime: &str,
-    candidate: impl Fn(&str) -> bool,
+    mut visit: impl FnMut(&Path, &Path, bool) -> std::io::Result<bool>,
 ) -> std::io::Result<bool> {
     use std::{collections::HashSet, os::unix::fs::MetadataExt};
 
     // Generic xdg-mime searches desktop files recursively when there is
     // no index. GIO omits even valid declarations while Exec is offline.
     // Limit traversal and defer a new offer on incomplete evidence.
-    let mut remaining = 16 * 1024 * 1024;
-    let token = format!("{mime};");
     let mut count = 0;
-    let mut bytes = Vec::new();
     let mut visited = HashSet::new();
     for root in roots {
         let mut directories = vec![root.clone()];
@@ -864,68 +895,74 @@ fn declared_backup(
                 if (!index && path.extension() != Some(OsStr::new("desktop"))) || !path.is_file() {
                     continue;
                 }
-                let id = path
-                    .strip_prefix(&root)
-                    .expect("entry below application directory")
-                    .to_string_lossy()
-                    .replace('/', "-");
-                if !index && !candidate(&id) {
-                    continue;
-                }
-                let limit = remaining.min(1024 * 1024);
-                if !read_desktop(&path, &mut bytes, limit)? {
-                    return Ok(true);
-                }
-                remaining -= bytes.len() as u64;
-                // The cacheless grep includes the delimiter. A final
-                // bare value cannot deliver until indexed.
-                if !index && !String::from_utf8_lossy(&bytes).contains(&token) {
-                    continue;
-                }
-                let entry = KeyFile::new();
-                if let Err(error) =
-                    entry.load_from_bytes(&glib::Bytes::from(bytes.as_slice()), KeyFileFlags::NONE)
-                {
-                    if !index && error.matches(glib::KeyFileError::Parse) {
-                        // Generic XDG greps for the type and extracts Exec
-                        // even if a different line is invalid for GIO.
-                        if generic_program(&String::from_utf8_lossy(&bytes)).is_some() {
-                            return Ok(true);
-                        }
-                        continue;
-                    }
-                    return Err(std::io::Error::other(error));
-                }
-                if index {
-                    if entry.string_list("MIME Cache", mime).is_ok_and(|ids| {
-                        ids.iter().any(|id| {
-                            id.ends_with(".desktop") && !id.contains('/') && candidate(id)
-                        })
-                    }) {
-                        return Ok(true);
-                    }
-                    continue;
-                }
-                let group = "Desktop Entry";
-                // A missing command can return. A declaration without
-                // any launch mechanism cannot receive a URL.
-                let launchable = entry
-                    .value(group, "Exec")
-                    .is_ok_and(|s| !s.trim().is_empty())
-                    || entry.boolean(group, "DBusActivatable").unwrap_or(false);
-                if launchable
-                    && entry.value(group, "MimeType").is_ok_and(|types| {
-                        types
-                            .split_inclusive(';')
-                            .any(|ty| ty.trim_start() == token)
-                    })
-                {
+                if visit(&root, &path, index)? {
                     return Ok(true);
                 }
             }
         }
     }
     Ok(false)
+}
+
+#[cfg(target_os = "linux")]
+fn declared_backup(
+    roots: impl Iterator<Item = PathBuf>,
+    mime: &str,
+    candidate: impl Fn(&str) -> bool,
+) -> std::io::Result<bool> {
+    let mut remaining = 16 * 1024 * 1024;
+    let token = format!("{mime};");
+    let mut bytes = Vec::new();
+    any_desktop_file(roots, |root, path, index| {
+        let id = path
+            .strip_prefix(root)
+            .expect("entry below application directory")
+            .to_string_lossy()
+            .replace('/', "-");
+        if !index && !candidate(&id) {
+            return Ok(false);
+        }
+        let limit = remaining.min(1024 * 1024);
+        if !read_desktop(path, &mut bytes, limit)? {
+            return Ok(true);
+        }
+        remaining -= bytes.len() as u64;
+        // The cacheless grep includes the delimiter. A final
+        // bare value cannot deliver until indexed.
+        if !index && !String::from_utf8_lossy(&bytes).contains(&token) {
+            return Ok(false);
+        }
+        let entry = KeyFile::new();
+        if let Err(error) =
+            entry.load_from_bytes(&glib::Bytes::from(bytes.as_slice()), KeyFileFlags::NONE)
+        {
+            if !index && error.matches(glib::KeyFileError::Parse) {
+                // Generic XDG greps for the type and extracts Exec
+                // even if a different line is invalid for GIO.
+                return Ok(generic_program(&String::from_utf8_lossy(&bytes)).is_some());
+            }
+            return Err(std::io::Error::other(error));
+        }
+        if index {
+            return Ok(entry.string_list("MIME Cache", mime).is_ok_and(|ids| {
+                ids.iter()
+                    .any(|id| id.ends_with(".desktop") && !id.contains('/') && candidate(id))
+            }));
+        }
+        let group = "Desktop Entry";
+        // A missing command can return. A declaration without
+        // any launch mechanism cannot receive a URL.
+        let launchable = entry
+            .value(group, "Exec")
+            .is_ok_and(|s| !s.trim().is_empty())
+            || entry.boolean(group, "DBusActivatable").unwrap_or(false);
+        Ok(launchable
+            && entry.value(group, "MimeType").is_ok_and(|types| {
+                types
+                    .split_inclusive(';')
+                    .any(|ty| ty.trim_start() == token)
+            }))
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -1022,7 +1059,11 @@ fn named_backup(
             .chain((!prefix.is_empty()).then_some(""))
             .find_map(|menu| menu_leader(dir, menu, mime))
     });
-    if leader.as_deref().map_or(indexed, |first| first != id) {
+    if leader.as_deref().map_or(indexed, |first| first != id)
+        || (prefix.is_empty()
+            && leader.is_none()
+            && backup_conflict(roots.iter().cloned(), mime, &[id, retired, generated]))
+    {
         return false;
     }
     let mut launcher = None;
@@ -1158,7 +1199,8 @@ fn saved_registration(
         && user_cache.is_empty()
         && gio.is_empty()
         && (xdg == package || query_failed);
-    let mut check_package = cached_package || index_package;
+    let mut check_package = user_package || matches!(launcher, PackageLauncher::ForwardsUrl(_));
+    let mut package_removed = false;
     let mut added = false;
     let mut removed = false;
     let mut desktop_router = false;
@@ -1206,6 +1248,7 @@ fn saved_registration(
                         return Ok(Registration::PackageIndex(None));
                     }
                     index_package = false;
+                    package_removed = true;
                     check_package = false;
                 }
             }
@@ -1337,7 +1380,11 @@ fn saved_registration(
                         && rest.iter().any(|id| id.as_str() == xdg)
                     {
                         repair = if user_cache.first().is_some_and(|id| id == xdg) {
-                            Registration::Repair
+                            if stale_index && missing_launcher(xdg) {
+                                Registration::RecoverXdg
+                            } else {
+                                Registration::Repair
+                            }
                         } else if user_cache.is_empty()
                             && named_backup(
                                 application_directories(),
@@ -1391,13 +1438,16 @@ fn saved_registration(
                 others.clear();
             }
         }
-        // The first applications directory is the user's. Lower data
-        // directories cannot remove this association.
+        // Each desktop ID stops inheriting removals at its own directory.
+        // A system package can sit below our generated user launcher.
         if legacy.is_some() {
             if check_package && cached_package && !declared_package {
                 return Ok(Registration::PackageIndex(None));
             }
-            check_package = false;
+            if !matches!(launcher, PackageLauncher::ForwardsUrl(path) if path.parent() != Some(dir.as_path()))
+            {
+                check_package = false;
+            }
             check_association = false;
         }
         if settled(&selected)
@@ -1456,6 +1506,12 @@ fn saved_registration(
         }
         return Ok(action);
     }
+    // GIO can have no handler precisely because the user removed the
+    // package. Registering the same binary under a new ID undoes that
+    // decision. The generated ID can still have its own explicit choice.
+    if package_removed && !added {
+        return Ok(Registration::Keep);
+    }
     // A menu can still name an offline command returned by XDG. Creating
     // a user entry would take over even after the command comes back.
     let leader = if matches!(repair, Registration::BehindBackup) {
@@ -1487,7 +1543,7 @@ fn saved_registration(
         return Ok(Registration::PackageIndex(Some(0)));
     }
     let unindexed_package =
-        gio.is_empty() && xdg == package && matches!(launcher, PackageLauncher::ForwardsUrl);
+        gio.is_empty() && xdg == package && matches!(launcher, PackageLauncher::ForwardsUrl(_));
     // After a failed query the first index can displace a cacheless
     // router even if our launcher file survived a partial installation.
     // The offline stock test entry is the one being recovered.
@@ -1678,6 +1734,14 @@ pub(crate) fn register_linux(
 }
 
 #[cfg(target_os = "linux")]
+fn desktop_filename(info: &gtk::gio::AppInfo) -> Option<PathBuf> {
+    use gtk::glib::prelude::ObjectExt;
+    info.find_property("filename")
+        .filter(|spec| spec.flags().contains(glib::ParamFlags::READABLE))
+        .and_then(|_| info.property_value("filename").get::<PathBuf>().ok())
+}
+
+#[cfg(target_os = "linux")]
 fn register_handler(
     app: &tauri::AppHandle,
     scheme: &str,
@@ -1685,7 +1749,6 @@ fn register_handler(
     begin_write: &dyn Fn() -> std::io::Result<()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gtk::gio::{prelude::AppInfoExt, AppInfo};
-    use gtk::glib::prelude::ObjectExt;
     use tauri::Manager;
 
     // Tauri sets the default unconditionally. Its is_registered() cannot
@@ -1722,10 +1785,7 @@ fn register_handler(
                 let Some(info) = current.as_ref() else {
                     return Ok(false);
                 };
-                let resolved = info
-                    .find_property("filename")
-                    .filter(|spec| spec.flags().contains(glib::ParamFlags::READABLE))
-                    .and_then(|_| info.property_value("filename").get::<PathBuf>().ok());
+                let resolved = desktop_filename(info);
                 return Ok(path.is_some()
                     && resolved.as_deref() == path
                     && info.commandline().as_deref().map(Path::as_os_str) == command);
@@ -1766,7 +1826,9 @@ fn register_handler(
             // A bare PATH command can work even when the resolved path
             // needs quoting. Keep the working package in that case too.
             let binary = glib::find_program_in_path(name);
-            if binary.is_some() && path == applications.join(&launcher) && !path.is_symlink() {
+            if binary.is_none() {
+                PackageLauncher::Missing
+            } else if path == applications.join(&launcher) && !path.is_symlink() {
                 PackageLauncher::UserEntry {
                     advertises: lists_handler(&entry, "Desktop Entry", "MimeType", &mime),
                 }
@@ -1777,7 +1839,7 @@ fn register_handler(
             }) {
                 PackageLauncher::Other
             } else {
-                PackageLauncher::ForwardsUrl
+                PackageLauncher::ForwardsUrl(path)
             }
         } else {
             PackageLauncher::Other
@@ -1859,26 +1921,49 @@ fn register_handler(
         );
     }
     let mut cached = prior_order.contains(&generated);
+    let mut local = Vec::new();
     let adjustment = match action {
         Registration::BehindBackup => default.as_deref().ok().map(CacheAdjustment::Preserve),
         // Moving a deleted leader behind us breaks XDG again on opt-out.
         // An offline command still has a launcher and keeps its priority.
         Registration::RecoverXdg
-            if prior_order
-                .first()
-                .is_some_and(|id| default.as_deref().ok() == Some(id.as_str())) =>
-        {
+        | Registration::Removed { .. }
+        | Registration::Selected {
+            shared_fallback: true,
+            ..
+        } if default.is_ok() => {
             let missing = prior_order
                 .iter()
-                .take_while(|id| {
-                    *id == &generated
-                        || (id.ends_with(".desktop")
-                            && !id.contains(['/', ';', '\\', '\n', '\r'])
-                            && application_directories()
-                                .all(|dir| matches!(has_other_entry(&dir, id, None), Ok(false))))
-                })
+                .take_while(|id| *id == &generated || missing_launcher(id))
                 .count();
-            Some(CacheAdjustment::DiscardMissing(&prior_order[..missing]))
+            let expose = matches!(action, Registration::RecoverXdg);
+            // A stale row can predate another local installation. Retain
+            // GIO's same-scheme fallbacks without reindexing other profiles.
+            if expose && cached && missing == prior_order.len() {
+                for info in AppInfo::all() {
+                    let Some(id) = info.id() else { continue };
+                    if id.as_str() != generated
+                        && id.as_str() != launcher
+                        && id.ends_with(".desktop")
+                        && !id.contains(['/', ';', '\\', '\n', '\r'])
+                        && info
+                            .supported_types()
+                            .iter()
+                            .any(|kind| kind.as_str() == mime)
+                        && desktop_filename(&info)
+                            .is_some_and(|path| path.starts_with(&applications))
+                    {
+                        local.push(id.to_string());
+                    }
+                }
+                local.sort_unstable();
+                local.dedup();
+            }
+            Some(CacheAdjustment::Repair {
+                missing: &prior_order[..missing],
+                local: &local,
+                expose,
+            })
         }
         _ => None,
     };
@@ -2559,6 +2644,9 @@ mod tests {
         std::fs::write(&backup, format!("{generic}invalid line\n")).unwrap();
         let works = |id| generic_handler(&applications, id).unwrap();
         assert!(works("vendor-backup.desktop"));
+        let nested = |id| nested_launcher(std::iter::once(applications.clone()), id).unwrap();
+        assert!(nested("backup.desktop"));
+        assert!(!nested("vendor-backup.desktop"));
         assert!(!works("../elsewhere/backup.desktop"));
         assert!(!works("..-backup.desktop"));
         std::fs::write(
@@ -2767,6 +2855,10 @@ mod tests {
             )
         };
         assert!(named(mime, backup));
+        let router = dir.join("router.desktop");
+        std::fs::write(&router, &desktop).unwrap();
+        assert!(!named(mime, backup));
+        std::fs::remove_file(router).unwrap();
         assert!(!named("text/plain", backup));
         assert!(!named(mime, "../backup.desktop"));
         std::fs::write(&path, format!("{desktop}Hidden=true\n")).unwrap();
