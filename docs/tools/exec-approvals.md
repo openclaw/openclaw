@@ -665,7 +665,7 @@ This is separate from `approvals.exec`, which forwards prompts to other chats. S
 | Discord     | `channels.discord.execApprovals.*`                                                                    |
 | Slack       | `channels.slack.execApprovals.*`                                                                      |
 | Telegram    | `channels.telegram.execApprovals.*`                                                                   |
-| QQ bot      | `channels.qqbot.execApprovals.*`                                                                      |
+| QQ bot      | `channels.qqbot.allowFrom`                                                                            |
 | Google Chat | Approvers from `channels.googlechat.allowFrom` (also DM allowlist) or `channels.googlechat.defaultTo` |
 | WhatsApp    | Route prompts with `approvals.exec` and `approvals.plugin`                                            |
 | Signal      | Route prompts with `approvals.exec` and `approvals.plugin`                                            |

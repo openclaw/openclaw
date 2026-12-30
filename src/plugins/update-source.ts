@@ -11,6 +11,7 @@ import { unscopedPackageName } from "../infra/install-safe-path.js";
 import { resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
 import {
   compareOpenClawReleaseVersions,
+  compareSemverStrings,
   isExactSemverVersion,
   isPrereleaseSemverVersion,
   isPrereleaseResolutionAllowed,
@@ -446,6 +447,21 @@ function resolveUnpinnedOfficialReleaseSpec(params: {
   return order !== null && order <= 0 ? official.raw : undefined;
 }
 
+function resolveReplacedOfficialSpec(
+  recordSpec: string | undefined,
+  official?: { npmSpec: string; replacedNpmVersions?: string[] },
+): string | undefined {
+  const recorded = resolveExactNpmSpecVersion(recordSpec);
+  const target = resolveExactNpmSpecVersion(official?.npmSpec);
+  return recorded &&
+    target &&
+    official?.replacedNpmVersions?.includes(recorded) &&
+    resolveNpmSpecPackageName(recordSpec) === resolveNpmSpecPackageName(official.npmSpec) &&
+    compareSemverStrings(recorded, target) === -1
+    ? official.npmSpec
+    : undefined;
+}
+
 export function resolveNpmUpdateTarget(params: {
   record: PluginInstallRecord;
   trustedOfficialInstall?: ReturnType<
@@ -471,6 +487,7 @@ export function resolveNpmUpdateTarget(params: {
     params.specOverride ??
     stableSpec ??
     (official?.replacementPluginId || official?.replaceNpmPackage ? official.npmSpec : undefined) ??
+    resolveReplacedOfficialSpec(params.record.spec, official) ??
     resolveUnpinnedOfficialReleaseSpec({
       spec: params.record.spec,
       officialSpec: official?.npmSpec,

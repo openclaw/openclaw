@@ -48,6 +48,7 @@ export type PluginPackageInstall = {
   defaultChoice?: "clawhub" | "npm" | "local";
   minHostVersion?: string;
   expectedIntegrity?: string;
+  replacedNpmVersions?: string[];
   allowInvalidConfigRecovery?: boolean;
   requiredPlatformPackages?: string[];
 };

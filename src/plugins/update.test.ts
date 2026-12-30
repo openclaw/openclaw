@@ -174,6 +174,7 @@ vi.mock("./package-entry-resolution.js", async (importOriginal) => {
 });
 
 const { syncPluginsForUpdateChannel, updateNpmInstalledPlugins } = await import("./update.js");
+const { resolveNpmUpdateTarget } = await import("./update-source.js");
 
 function createSuccessfulNpmUpdateResult(params?: {
   pluginId?: string;
@@ -508,7 +509,7 @@ function expectNpmUpdateCall(params: {
 }
 
 const QQBOT_EXPECTED_INTEGRITY =
-  "sha512-yngu/2cPeZjJfIfHWCXWB2/6KlDHrb9vpOUjKLdQxePLSp6wCn3CFOALcBIVq/9o6jlYz9WTU9idW6nfX1xpFA==";
+  "sha512-5+86FN7ddFIGgKSxJj5M9nqmvupUDQm3FgAU0atDLFpWEh8f/BWL3/BiSpXLxpfxYp40dtiyTiM+lQm9dANFJw==";
 
 function createBundledSource(pluginId = "feishu", localPath = appBundledPluginRoot(pluginId)) {
   return { pluginId, localPath, npmSpec: `@openclaw/${pluginId}` };
@@ -1312,6 +1313,57 @@ describe("updateNpmInstalledPlugins", () => {
           expect(result.outcomes[0]?.status).toBe("error");
         }
       }
+    },
+  );
+
+  it.each([
+    { recorded: "2.0.1", target: "2.0.5" },
+    { recorded: "2.0.4", target: "2.0.5" },
+    { recorded: "2.0.0", target: "2.0.0" },
+    { recorded: "2.0.6", target: "2.0.6" },
+  ])(
+    "moves a recorded $recorded only when the catalog replaces it",
+    async ({ recorded, target }) => {
+      const packageName = "@tencent-connect/openclaw-qqbot";
+      const { config } = createNpmUpdateFixture({
+        pluginId: "openclaw-qqbot",
+        packageName,
+        installedVersion: recorded,
+        spec: `${packageName}@${recorded}`,
+        integrity: "sha512-old",
+        registryVersion: target,
+        registryIntegrity: "sha512-new",
+        installerVersion: target,
+        installerResolvedSpec: `${packageName}@${target}`,
+      });
+      const result = await updatePlugin(config, "openclaw-qqbot", {
+        syncOfficialPluginInstalls: true,
+        coreVersion: "2027.2.1",
+      });
+      expectNpmUpdateCall({
+        spec: `${packageName}@${target}`,
+        expectedIntegrity: target === "2.0.5" ? QQBOT_EXPECTED_INTEGRITY : "sha512-old",
+      });
+      expect(result.config.plugins?.installs?.["openclaw-qqbot"]?.spec).toBe(
+        `${packageName}@${target}`,
+      );
+    },
+  );
+
+  it.each(["2.0.3", "2.0.4"])(
+    "keeps a recorded 2.0.4 when the catalog offers %s",
+    (catalogVersion) => {
+      const packageName = "@tencent-connect/openclaw-qqbot";
+      expect(
+        resolveNpmUpdateTarget({
+          record: { source: "npm", spec: `${packageName}@2.0.4` },
+          trustedOfficialInstall: {
+            pluginId: "openclaw-qqbot",
+            npmSpec: `${packageName}@${catalogVersion}`,
+            replacedNpmVersions: ["2.0.4"],
+          },
+        }).target?.spec,
+      ).toBe(`${packageName}@2.0.4`);
     },
   );
 
@@ -2591,7 +2643,7 @@ describe("updateNpmInstalledPlugins", () => {
     const installPath = createInstalledPackageDir("@openclaw/qqbot", "1.9.0");
     mockNpmViewMetadata({
       name: "@tencent-connect/openclaw-qqbot",
-      version: "2.0.3",
+      version: "2.0.5",
       integrity: "sha512-republished",
     });
     installPluginFromNpmSpecMock.mockImplementation(
@@ -2606,15 +2658,15 @@ describe("updateNpmInstalledPlugins", () => {
           actualIntegrity: "sha512-republished",
           resolution: {
             integrity: "sha512-republished",
-            resolvedSpec: "@tencent-connect/openclaw-qqbot@2.0.3",
-            version: "2.0.3",
+            resolvedSpec: "@tencent-connect/openclaw-qqbot@2.0.5",
+            version: "2.0.5",
           },
         });
         return proceed === false
           ? {
               ok: false as const,
               error:
-                "aborted: npm package integrity drift detected for @tencent-connect/openclaw-qqbot@2.0.3",
+                "aborted: npm package integrity drift detected for @tencent-connect/openclaw-qqbot@2.0.5",
             }
           : createSuccessfulNpmUpdateResult();
       },
@@ -2629,13 +2681,13 @@ describe("updateNpmInstalledPlugins", () => {
     const result = await updatePlugin(config, "qqbot", { logger: { warn } });
 
     expectNpmUpdateCall({
-      spec: "@tencent-connect/openclaw-qqbot@2.0.3",
+      spec: "@tencent-connect/openclaw-qqbot@2.0.5",
       expectedIntegrity: QQBOT_EXPECTED_INTEGRITY,
       expectedPluginId: "qqbot",
     });
     expect(npmInstallCall()?.expectedReplacementPluginId).toBe("openclaw-qqbot");
     expect(warn).toHaveBeenCalledWith(
-      `Integrity drift for "qqbot" (@tencent-connect/openclaw-qqbot@2.0.3): expected ${QQBOT_EXPECTED_INTEGRITY}, got sha512-republished`,
+      `Integrity drift for "qqbot" (@tencent-connect/openclaw-qqbot@2.0.5): expected ${QQBOT_EXPECTED_INTEGRITY}, got sha512-republished`,
     );
     expect(result.changed).toBe(false);
     expect(result.config).toBe(config);
@@ -2643,7 +2695,7 @@ describe("updateNpmInstalledPlugins", () => {
       pluginId: "qqbot",
       status: "error",
       message:
-        "Failed to update qqbot: aborted: npm package integrity drift detected for @tencent-connect/openclaw-qqbot@2.0.3",
+        "Failed to update qqbot: aborted: npm package integrity drift detected for @tencent-connect/openclaw-qqbot@2.0.5",
     });
   });
 
@@ -2692,7 +2744,7 @@ describe("updateNpmInstalledPlugins", () => {
         : ["updated", "runnable", "corrupt"].includes(outcome)
           ? createInstalledPackageDir(
               "@tencent-connect/openclaw-qqbot",
-              outcome === "updated" ? "2.0.0" : "2.0.1",
+              outcome === "updated" ? "2.0.0" : "2.0.6",
               {
                 runnable: outcome !== "corrupt",
               },
@@ -2707,9 +2759,9 @@ describe("updateNpmInstalledPlugins", () => {
     } satisfies PluginInstallRecord;
     const canonical = {
       source: "npm",
-      spec: "@tencent-connect/openclaw-qqbot@2.0.1",
+      spec: "@tencent-connect/openclaw-qqbot@2.0.6",
       resolvedName: "@tencent-connect/openclaw-qqbot",
-      resolvedSpec: "@tencent-connect/openclaw-qqbot@2.0.1",
+      resolvedSpec: "@tencent-connect/openclaw-qqbot@2.0.6",
       installPath: canonicalInstallPath ?? "/tmp/openclaw-qqbot-canonical",
     } satisfies PluginInstallRecord;
     const plugins: NonNullable<OpenClawConfig["plugins"]> = {
@@ -2719,11 +2771,11 @@ describe("updateNpmInstalledPlugins", () => {
     const config: OpenClawConfig = { plugins };
     if (outcome === "updated") {
       plugins.slots = { contextEngine: "qqbot" };
-      mockNpmViewMetadata({ name: "@tencent-connect/openclaw-qqbot", version: "2.0.1" });
+      mockNpmViewMetadata({ name: "@tencent-connect/openclaw-qqbot", version: "2.0.6" });
       mockSuccessfulNpmUpdate({
         pluginId: "openclaw-qqbot",
         targetDir: canonicalInstallPath,
-        version: "2.0.1",
+        version: "2.0.6",
         packageName: "@tencent-connect/openclaw-qqbot",
       });
     } else if (outcome === "failed") {
@@ -2776,7 +2828,7 @@ describe("updateNpmInstalledPlugins", () => {
     } else if (outcome === "updated") {
       expect(result.config.plugins?.slots?.contextEngine).toBe("openclaw-qqbot");
       expectNpmUpdateCall({
-        spec: "@tencent-connect/openclaw-qqbot@2.0.1",
+        spec: "@tencent-connect/openclaw-qqbot@2.0.6",
         expectedPluginId: "openclaw-qqbot",
       });
       expect(result.outcomes).toEqual(
@@ -2792,9 +2844,9 @@ describe("updateNpmInstalledPlugins", () => {
       expect(result.config.plugins?.installs?.qqbot).toBeUndefined();
       expectRecordFields(result.config.plugins?.installs?.["openclaw-qqbot"], {
         source: "npm",
-        spec: "@tencent-connect/openclaw-qqbot@2.0.1",
+        spec: "@tencent-connect/openclaw-qqbot@2.0.6",
         installPath: canonicalInstallPath,
-        version: "2.0.1",
+        version: "2.0.6",
       });
       expect(resolvePluginInstallOwnerMigrations(result)).toEqual({ qqbot: "openclaw-qqbot" });
     } else {
