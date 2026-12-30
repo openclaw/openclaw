@@ -58,19 +58,21 @@ export function isProviderRefusalAssistantError(
 
 const RETRY_AFTER_HEADER_DIAGNOSTIC = "provider_retry_after_header";
 
-export function recordRetryAfterHeader(message: AssistantMessage): void {
+export function recordRetryAfterHeader(message: AssistantMessage, retryAfterMs: number): void {
   appendAssistantMessageDiagnostic(message, {
     type: RETRY_AFTER_HEADER_DIAGNOSTIC,
     timestamp: Date.now(),
+    details: { retryAfterMs },
   });
 }
 
-export function hasRetryAfterHeader(message: {
+export function readRetryAfterHeaderMs(message: {
   diagnostics?: AssistantMessageDiagnostic[];
-}): boolean {
-  return Boolean(
-    message.diagnostics?.some((diagnostic) => diagnostic.type === RETRY_AFTER_HEADER_DIAGNOSTIC),
-  );
+}): number | undefined {
+  const value = message.diagnostics?.findLast(
+    (diagnostic) => diagnostic.type === RETRY_AFTER_HEADER_DIAGNOSTIC,
+  )?.details?.retryAfterMs;
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
 export function formatThrownValue(value: unknown): string {

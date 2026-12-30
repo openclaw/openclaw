@@ -3,8 +3,8 @@ import {
   WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE,
 } from "@openclaw/ai/diagnostics";
 import {
-  hasRetryAfterHeader,
   isProviderRefusalAssistantError,
+  readRetryAfterHeaderMs,
   REASONING_DISABLED_ERROR_CODE,
 } from "@openclaw/llm-core/diagnostics";
 import { TOOL_REPEAT_LIMIT_CODE } from "../../../packages/agent-core/src/tool-repeat-guard.js";
@@ -77,7 +77,7 @@ export function isRetryableAssistantError(message: AssistantHistoryMessage): boo
     provider: message.provider,
     code: message.errorCode,
     errorType: message.errorType,
-    providerSentRetryAfter: hasRetryAfterHeader(message),
+    headerRetryAfterMs: readRetryAfterHeaderMs(message),
     details: extractFailoverSignalDetails(message.errorBody),
     ...(status === undefined ? {} : { status }),
   };

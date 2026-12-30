@@ -107,12 +107,16 @@ describe("failover classification", () => {
       status: 503,
       errorType: catalogMiss.type,
       code: catalogMiss.code,
-      providerSentRetryAfter: true,
+      headerRetryAfterMs: 15_000,
       message: catalogMiss.message,
       details,
     };
     const classification = classifyFailoverSignal(signal, noPlugin);
-    expect(classification).toEqual({ kind: "reason", reason });
+    expect(classification).toEqual({
+      kind: "reason",
+      reason,
+      ...(reason === "server_error" && { retryAfterMs: 15_000 }),
+    });
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(reason === "server_error");
   });
 
@@ -194,8 +198,27 @@ describe("failover classification", () => {
     const signal = buildAssistantFailoverSignal(recorded);
     expect(signal).toMatchObject({ code: catalogMiss.code, retryAfterMs: 15_000 });
     const classification = classifyFailoverSignal(signal, noPlugin);
-    expect(classification).toEqual({ kind: "reason", reason: "server_error" });
+    expect(classification).toEqual({
+      kind: "reason",
+      reason: "server_error",
+      retryAfterMs: 15_000,
+    });
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+  });
+
+  it("keeps a validation code in the headline terminal when the body names an outage", () => {
+    const headline = JSON.stringify({ error: { ...catalogMiss, code: validation.code } });
+    const recorded = recordProviderFailure({
+      status: 503,
+      message: `503 ${headline}`,
+      headers: new Headers({ "retry-after": "15" }),
+      error: catalogMiss,
+    });
+    const signal = buildAssistantFailoverSignal(recorded);
+    expect(signal.code).toBe(catalogMiss.code);
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "format" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
   });
 
   const generic = validation.errorType;
@@ -353,6 +376,7 @@ describe("failover classification", () => {
     expect(classifyFailoverSignal(signal, noPlugin)).toEqual({
       kind: "reason",
       reason: lifted ? "server_error" : mainReason,
+      ...(lifted && { retryAfterMs: 15_000 }),
     });
   });
 

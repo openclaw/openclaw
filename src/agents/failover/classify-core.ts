@@ -260,15 +260,18 @@ function isOutageTypedAsInvalidRequest(signal: FailoverSignal, status: number): 
   const { code, type, message, ...rest }: Record<string, unknown> =
     safeParseJsonRecord(signal.details?.[0] ?? "") ?? {};
   return (
-    signal.providerSentRetryAfter === true &&
+    signal.headerRetryAfterMs !== undefined &&
     OUTAGE_CODE_RE.test(signal.code ?? "") &&
     code === signal.code &&
     type === "invalid_request_error" &&
     typeof message === "string" &&
     Object.values(rest).every((value) => value === null) &&
-    failoverReasonFromClassification(
-      classifyFailoverDetailCandidates([message], signal.provider, status, true),
-    ) !== "format"
+    [signal.message ?? "", message].every(
+      (text) =>
+        failoverReasonFromClassification(
+          classifyFailoverDetailCandidates([text], signal.provider, status, true),
+        ) !== "format",
+    )
   );
 }
 
@@ -423,13 +426,16 @@ export function classifyFailoverSignalCore(
     classification.reason === "format" &&
     isOutageTypedAsInvalidRequest(signal, inferredStatus)
   ) {
-    return classifyFailoverClassificationFromHttpStatus(
+    const outage = classifyFailoverClassificationFromHttpStatus(
       inferredStatus,
       signal.message,
       null,
       signal.status,
       signal.provider,
     );
+    return outage?.kind === "reason"
+      ? { ...outage, retryAfterMs: signal.headerRetryAfterMs }
+      : outage;
   }
   if (
     !providerPluginReason &&

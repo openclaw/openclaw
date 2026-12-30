@@ -659,11 +659,13 @@ export function assignTransportErrorDetails(
       createAssistantMessageDiagnostic(LOCAL_SERVICE_ERROR_CODE, projection.errorMessage),
     );
   }
+  const retryAfterHeaderSeconds = parseRetryAfterErrorTiming(error)?.explicitSeconds;
   if (
     projection.stopReason === "error" &&
-    Number.isFinite(parseRetryAfterErrorTiming(error)?.explicitSeconds)
+    retryAfterHeaderSeconds !== undefined &&
+    Number.isFinite(retryAfterHeaderSeconds)
   ) {
-    recordRetryAfterHeader(output);
+    recordRetryAfterHeader(output, Math.ceil(retryAfterHeaderSeconds * 1000));
   }
   if (
     output.usage.usageReport?.state !== "available" &&

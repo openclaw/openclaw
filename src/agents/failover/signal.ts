@@ -40,7 +40,7 @@ export function normalizeProviderFailoverReason(
 export type FailoverSignal = {
   status?: number;
   retryAfterMs?: number;
-  providerSentRetryAfter?: boolean;
+  headerRetryAfterMs?: number;
   code?: string;
   errorType?: string;
   message?: string;
@@ -53,6 +53,7 @@ export type FailoverClassification =
       reason: FailoverReason;
       sameModelRetry?: false;
       retryDelaysMs?: readonly number[];
+      retryAfterMs?: number;
     }
   | {
       kind: "context_overflow";

@@ -5,6 +5,7 @@ import { WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE } from "@openclaw/ai/diagnosti
 import { APIError } from "openai/core/error";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { assignTransportErrorDetails } from "../../../../packages/ai/src/transports/transport-stream-shared.js";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
 import { createTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
@@ -707,6 +708,26 @@ describe("recoverEmbeddedRunAttempt", () => {
       ).rejects.toThrow("overflow compaction requested");
     },
   );
+
+  it.each([
+    [15, "retry in 120 seconds"],
+    [15, 'scheduler hint: {"retryDelay":"120s"}'],
+    [40, "retry in 15 seconds"],
+  ])("paces a named outage by its %i s Retry-After header, not by: %s", async (header, text) => {
+    const error = {
+      type: "invalid_request_error",
+      code: "model_temporarily_unavailable",
+      message: `Model is not in its catalog right now; ${text}`,
+    };
+    const assistant = buildEmbeddedRunnerAssistant({ content: [] });
+    assignTransportErrorDetails(
+      assistant,
+      new APIError(503, error, undefined, new Headers({ "retry-after": String(header) })),
+    );
+    const fixture = await recoverAfterTransportDrop({ assistant, noTools: true });
+    expect(fixture.recovery.action).toBe("retry");
+    expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(header * 1000, undefined);
+  });
 
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
   it.each<[number, TransportDropScenario, boolean?]>([

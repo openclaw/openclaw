@@ -54,7 +54,11 @@ describe("isRetryableAssistantError", () => {
   );
 
   it.each([
-    ["a Retry-After header", [{ type: "provider_retry_after_header", timestamp: 0 }], true],
+    [
+      "a Retry-After header",
+      [{ type: "provider_retry_after_header", timestamp: 0, details: { retryAfterMs: 15_000 } }],
+      true,
+    ],
     ["a delay from the body", undefined, false],
   ])("retries a named outage only with %s", (_name, diagnostics, retry) => {
     const error = {
