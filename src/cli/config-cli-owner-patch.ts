@@ -2,10 +2,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { ReadConfigFileSnapshotWithPluginMetadataResult } from "../config/io.types.js";
 import { prepareConfigWriteTopology } from "../config/io.write-topology.js";
-import { applyMergePatch, createMergePatch } from "../config/merge-patch.js";
+import { applyMergePatch, createMergePatch, isIdKeyedArray } from "../config/merge-patch.js";
 import {
   collectBaseArrayPaths,
   formatConfigPatchPath,
+  isMergePatchObjectKeyAllowed,
   normalizeConfigPatchReplacePaths,
 } from "../config/patch-replace-paths.js";
 import { resolveConfigPath } from "../config/paths.js";
@@ -141,17 +142,22 @@ function* listsTouchedByPatch(
   path = "",
   keys: string[] | null = [],
 ): Generator<ChangedList> {
+  if (isDeepStrictEqual(base, patch)) {
+    return;
+  }
   if (Array.isArray(base)) {
     yield { path, keys };
-    if (Array.isArray(patch)) {
-      for (const entry of base.filter(isPlainObject)) {
-        yield* listsTouchedByPatch(entry, entry, `${path}[]`, null);
+    if (Array.isArray(patch) && isIdKeyedArray(base)) {
+      for (const entry of patch.filter(isPlainObject)) {
+        for (const baseEntry of base.filter(({ id }) => id === entry.id)) {
+          yield* listsTouchedByPatch(baseEntry, entry, `${path}[]`, null);
+        }
       }
     }
   } else if (isPlainObject(base)) {
     const removed = !isPlainObject(patch);
     for (const [key, value] of Object.entries(base)) {
-      if (removed || Object.hasOwn(patch, key)) {
+      if (isMergePatchObjectKeyAllowed(key, path) && (removed || Object.hasOwn(patch, key))) {
         yield* listsTouchedByPatch(
           value,
           removed ? null : patch[key],
@@ -221,17 +227,30 @@ function buildConfigOwnerPatch(
       everyListNamed.set(path, named && everyListNamed.get(path) !== false);
     }
   }
-  const confirmed = normalizeConfigPatchReplacePaths(replacePaths);
+  const sentPathByReading = new Map<string, string>();
+  for (const path of replacePaths) {
+    for (const reading of normalizeConfigPatchReplacePaths([path])) {
+      const useful = !everyListNamed.get(path) || everyListNamed.has(reading);
+      if (useful && !sentPathByReading.has(reading)) {
+        sentPathByReading.set(reading, path);
+      }
+    }
+  }
   for (const [path, named] of everyListNamed) {
     const encodedPath = [path, `${path}[]`].find((candidate) =>
       normalizeConfigPatchReplacePaths([candidate]).has(path),
     );
-    if (named && encodedPath && !confirmed.has(path) && replacePaths.length < MAX_REPLACE_PATHS) {
-      replacePaths.push(encodedPath);
+    if (
+      named &&
+      encodedPath &&
+      !sentPathByReading.has(path) &&
+      sentPathByReading.size < MAX_REPLACE_PATHS
+    ) {
+      sentPathByReading.set(path, encodedPath);
     }
   }
   if (
-    replacePaths.length > MAX_REPLACE_PATHS ||
+    sentPathByReading.size > MAX_REPLACE_PATHS ||
     !isDeepStrictEqual(apply(change.previous), change.next)
   ) {
     throw new Error(
@@ -241,7 +260,7 @@ function buildConfigOwnerPatch(
   return {
     raw: JSON.stringify(patch),
     ...(typeof owner.hash === "string" ? { baseHash: owner.hash } : {}),
-    ...(replacePaths.length > 0 ? { replacePaths } : {}),
+    ...(sentPathByReading.size > 0 ? { replacePaths: [...sentPathByReading.values()] } : {}),
   };
 }
 

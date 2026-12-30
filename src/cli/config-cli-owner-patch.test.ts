@@ -261,6 +261,63 @@ describe("bindConfigOwner", () => {
     expect(await confirmed([])).not.toContain(path);
   });
 
+  it.each([
+    { name: "entries without IDs", entry: { v: 1 }, next: { v: 2 }, confirmed: true },
+    {
+      name: "an unchanged list",
+      entry: { id: "one", v: 1 },
+      next: { id: "one", v: 2 },
+      confirmed: true,
+    },
+    {
+      name: "a changed list",
+      entry: { id: "one" },
+      next: { id: "one", rules: ["y"] },
+      confirmed: false,
+    },
+  ])(
+    "counts a list inside a list entry only when the patch reaches it: $name",
+    async (testCase) => {
+      const base = ["agents", "entries", "main", "params"];
+      const cfg = (rules: unknown, entry: Record<string, unknown>): OpenClawConfig => ({
+        agents: {
+          entries: {
+            main: {
+              params: { group: { "list[]": { rules }, list: [{ rules: ["x"], ...entry }] } },
+            },
+          },
+        },
+      });
+      const request = await commitThroughOwner(
+        { previous: cfg(["x"], testCase.entry), next: cfg({ mode: "all" }, testCase.next) },
+        {},
+        {},
+        [[...base, "group"]],
+      );
+      const paths = [...normalizeConfigPatchReplacePaths(request.replacePaths)];
+      expect(paths.includes("agents.entries.main.params.group.list[].rules")).toBe(
+        testCase.confirmed,
+      );
+    },
+  );
+
+  it("sends one path for each list whose key the Gateway rewrites", async () => {
+    const keys = Array.from({ length: 128 }, (_, i) => [`k${i}`, `k${i}[]`]).flat();
+    const cfg = (group: Record<string, unknown>): OpenClawConfig => ({
+      agents: { entries: { main: { params: { group } } } },
+    });
+    const request = await commitThroughOwner(
+      { previous: cfg(Object.fromEntries(keys.map((key) => [key, ["x"]]))), next: cfg({}) },
+      {},
+      {},
+      [["agents", "entries", "main", "params", "group"]],
+    );
+    expect(request.replacePaths).toHaveLength(256);
+    expect([...normalizeConfigPatchReplacePaths(request.replacePaths)].toSorted()).toEqual(
+      keys.map((key) => `agents.entries.main.params.group.${key}`).toSorted(),
+    );
+  });
+
   it("does not let an inferred confirmation push a request over the path limit", async () => {
     const cfg = (rules: unknown, lists: Record<string, unknown> = {}): OpenClawConfig => ({
       agents: { entries: { main: { params: { group: { rules, ...lists } } } } },
