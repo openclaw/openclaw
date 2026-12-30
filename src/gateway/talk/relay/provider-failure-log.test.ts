@@ -20,9 +20,10 @@ describe("realtime relay provider failure record", () => {
   const createRelay = useRelayFixtures();
 
   async function failRelay(params: {
-    phase: "connect" | "stream" | "create";
+    phase: "connect" | "stream" | "create" | "create-throw";
     opaque: boolean;
     error: Error;
+    reported?: Error;
   }) {
     let request: RealtimeVoiceBridgeCreateRequest | undefined;
     const provider: RealtimeVoiceProviderPlugin = {
@@ -31,9 +32,18 @@ describe("realtime relay provider failure record", () => {
         if (params.phase === "create") {
           input.onError?.(params.error);
         }
+        if (params.phase === "create-throw") {
+          if (params.reported) {
+            input.onError?.(params.reported);
+          }
+          throw params.error;
+        }
         return makeRelayTransport({
           connect: vi.fn(async () => {
             if (params.phase === "connect") {
+              if (params.reported) {
+                input.onError?.(params.reported);
+              }
               throw params.error;
             }
           }),
@@ -55,8 +65,8 @@ describe("realtime relay provider failure record", () => {
     const { events, context, warn } = createRelayEventRecorder();
     const model = params.opaque ? PRIVATE_MODEL : "gpt-realtime-test-public";
     const created = createRelay({ context, provider, providerConfig: { model }, model });
-    if (params.phase === "create") {
-      await expect(created).rejects.toThrow();
+    if (params.phase === "create" || params.phase === "create-throw") {
+      await expect(created).rejects.toThrow("Realtime provider error");
     } else {
       await created;
       await Promise.resolve();
@@ -72,6 +82,7 @@ describe("realtime relay provider failure record", () => {
     ["connect", false],
     ["stream", true],
     ["create", true],
+    ["create-throw", true],
   ] as const)(
     "records a %s failure by its provider identifiers, never its message (opaque=%s)",
     async (phase, opaque) => {
@@ -89,6 +100,33 @@ describe("realtime relay provider failure record", () => {
         ],
       ]);
       expect(JSON.stringify(events)).not.toContain("usage_check_failed");
+    },
+  );
+
+  it.each(["connect", "create-throw"] as const)(
+    "records one %s failure once when the provider also reports the same Error",
+    async (phase) => {
+      const error = providerError({ type: "invalid_request_error", code: "model_not_found" });
+      const { warn } = await failRelay({ phase, opaque: true, error, reported: error });
+
+      expect(warn).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["connect", "create-throw"] as const)(
+    "records two different Errors of a %s failure separately",
+    async (phase) => {
+      const { warn } = await failRelay({
+        phase,
+        opaque: true,
+        error: providerError({ type: "server_error" }),
+        reported: providerError({ type: "invalid_request_error", code: "model_not_found" }),
+      });
+
+      expect(warn.mock.calls.map(([line]) => /type=.*(?=\))/.exec(line)?.[0])).toEqual([
+        "type=invalid_request_error, code=model_not_found",
+        "type=server_error",
+      ]);
     },
   );
 

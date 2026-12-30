@@ -118,6 +118,17 @@ export function createTalkRealtimeRelaySession(
   });
   const emitError = (issue: { message: string }) =>
     emit({ type: "error", ...issue }, { type: "session.error", payload: issue, final: true });
+  const loggedProviderFailures = new WeakSet<Error>();
+  const logProviderFailure = (error: unknown, phase: "connect" | "stream") => {
+    // A transport can hand one Error to both onError and its connect rejection.
+    if (error instanceof Error) {
+      if (loggedProviderFailures.has(error)) {
+        return;
+      }
+      loggedProviderFailures.add(error);
+    }
+    params.context.logGateway.warn(describeProviderFailure(error, phase));
+  };
   let currentOutputItemId: string | undefined;
   let playbackTurnId: string | undefined;
   let ready = false;
@@ -559,7 +570,7 @@ export function createTalkRealtimeRelaySession(
         return;
       }
       const phase = ready ? "stream" : "connect";
-      params.context.logGateway.warn(describeProviderFailure(error, phase));
+      logProviderFailure(error, phase);
       const issue = realtimeRelayIssue(publicError(error).message, phase);
       failureEmitted = true;
       emitError(issue);
@@ -586,6 +597,11 @@ export function createTalkRealtimeRelaySession(
     bridge = harness.createBridge(bridgeRequest);
   } catch (error) {
     transcriptReadiness.close();
+    const reported = constructionTerminal.current;
+    if (reported?.kind === "error") {
+      logProviderFailure(reported.error, "connect");
+    }
+    logProviderFailure(error, "connect");
     throw publicError(error);
   }
   bridgeRef.current = bridge;
@@ -603,7 +619,7 @@ export function createTalkRealtimeRelaySession(
       reportCloseFailure();
     }
     if (earlyTerminal.kind === "error") {
-      params.context.logGateway.warn(describeProviderFailure(earlyTerminal.error, "connect"));
+      logProviderFailure(earlyTerminal.error, "connect");
       throw publicError(earlyTerminal.error);
     }
     throw new Error(`Realtime provider closed during session creation: ${earlyTerminal.reason}`);
@@ -672,7 +688,7 @@ export function createTalkRealtimeRelaySession(
     if (active !== relay) {
       return;
     }
-    params.context.logGateway.warn(describeProviderFailure(error, "connect"));
+    logProviderFailure(error, "connect");
     const issue = realtimeRelayIssue(publicError(error).message, "connect");
     failureEmitted = true;
     emitError(issue);
