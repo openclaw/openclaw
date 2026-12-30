@@ -104,6 +104,8 @@ export const activeFirstEventWatchdog = new AsyncLocalStorage<{
   /** Monotonic remaining first-event window for elapsed-time enforcement. */
   get remainingMs(): number | undefined;
   capacityWaitMs: number;
+  /** Unspent capacity recovery allowance shared across transport encodings. */
+  get remainingCapacityWaitMs(): number;
   deferDeadlineBy(ms: number): void;
 }>();
 
@@ -338,7 +340,6 @@ async function recordProviderPrompt(params: {
   model: Model;
   payload: unknown;
   signal?: AbortSignal;
-  getTurnDeadlineAtMs?: () => number | undefined;
   getRunAbortRemainingMs?: () => number | undefined;
   effectiveContextTokenBudget: number;
   encode?: boolean;
@@ -361,7 +362,7 @@ async function recordProviderPrompt(params: {
     if (watchdog === undefined) {
       return 0;
     }
-    const allowance = watchdog.capacityWaitMs;
+    const allowance = watchdog.remainingCapacityWaitMs;
     const remainingMs = watchdog.remainingMs;
     if (!(allowance > 0) || remainingMs === undefined) {
       return 0;
@@ -552,7 +553,6 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
     options: Parameters<StreamFn>[2],
   ) => Promise<unknown>;
   finalizePayload?: (payload: Record<string, unknown>) => void;
-  getRunAbortDeadlineAtMs?: () => number | undefined;
   getRunAbortRemainingMs?: () => number | undefined;
 }): (...args: Parameters<StreamFn>) => Promise<T> {
   return async (model, context, options) => {
@@ -618,8 +618,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
           payload: finalPayload,
           preparedRequest,
           signal: options?.signal,
-          getTurnDeadlineAtMs: params.getRunAbortDeadlineAtMs,
-          getRunAbortRemainingMs: params.getRunAbortRemainingMs,
+                    getRunAbortRemainingMs: params.getRunAbortRemainingMs,
           effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         });
         return finalPayload;
@@ -686,8 +685,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
         payload: wirePayload,
         preparedRequest,
         signal: options?.signal,
-        getTurnDeadlineAtMs: params.getRunAbortDeadlineAtMs,
-          getRunAbortRemainingMs: params.getRunAbortRemainingMs,
+                  getRunAbortRemainingMs: params.getRunAbortRemainingMs,
         effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         encode: true,
         thinking,

@@ -787,7 +787,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
         ),
       ),
-      getRunAbortDeadlineAtMs: () => attempt.getRunAbortDeadlineAtMs?.(),
       getRunAbortRemainingMs: () => attempt.getRunAbortRemainingMs?.(),
       ...(trajectoryRecorder ? { recordEvent: trajectoryRecorder.recordEvent } : {}),
     },

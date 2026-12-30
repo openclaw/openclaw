@@ -8,6 +8,7 @@ import {
   resolveAgentRunAbortLifecycleFields,
 } from "../../agents/run-termination.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { attachAbortRemainingBudgetMs } from "../../shared/abort-deadline-budget.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
@@ -474,6 +475,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
         },
       },
     };
+    if (watchdog) {
+      attachAbortRemainingBudgetMs(runAbortController.signal, () => watchdog.remainingTimeoutMs());
+    }
     watchdog?.start();
     const learning: LearningProgress | undefined = keepsLearning(job) ? {} : undefined;
     const execute = () => executeJobCore(state, job, runAbortController.signal, coreOptions);

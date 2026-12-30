@@ -2,7 +2,6 @@ import { getGatewayShutdownCleanupSignal } from "../process/gateway-work-admissi
 import { isWorkerTaskError, WorkerTaskError } from "./worker-task-pool.js";
 
 export const SESSION_READ_CAPACITY_WAIT_MS = 2_000;
-export const SESSION_READ_CAPACITY_WAIT_TURN_FLOOR_MS = 20_000;
 
 export async function runSessionReadWithCapacityWait<T>(
   run: () => Promise<T>,

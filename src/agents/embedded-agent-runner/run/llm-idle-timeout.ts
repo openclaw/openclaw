@@ -334,6 +334,12 @@ export function streamWithIdleTimeout(
             // that shorter response window.
             return iterationWatchdogActive ? 0 : firstEventCapacityWaitMs;
           },
+          get remainingCapacityWaitMs() {
+            // One shared allowance across all encodings under this watchdog.
+            return iterationWatchdogActive
+              ? 0
+              : Math.max(0, firstEventCapacityWaitMs - refundedCapacityWaitMs);
+          },
           deferDeadlineBy: deferFirstEventDeadline,
         },
         () =>

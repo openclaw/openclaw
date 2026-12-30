@@ -13,6 +13,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../../packages/ai/src/transports/model-request-body.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
+import { attachAbortRemainingBudgetMs } from "../../shared/abort-deadline-budget.js";
+import {
+  optionalHistoryCapacityWaitMs,
+} from "./run/attempt-prompt-submit.js";
 import { SESSION_READ_CAPACITY_WAIT_MS } from "../../infra/worker-task-capacity-wait.js";
 import {
   DEFAULT_WORKER_PENDING_BYTES,
@@ -843,6 +847,7 @@ describe("provider prompt worker capacity handling", () => {
           : 0);
     let firstEventDeadlineAtMs =
       opts?.firstEventTimeoutMs === undefined ? undefined : Date.now() + opts.firstEventTimeoutMs;
+    let refundedCapacityWaitMs = 0;
     return activeFirstEventWatchdog.run(
       {
         get deadlineAtMs() {
@@ -854,7 +859,11 @@ describe("provider prompt worker capacity handling", () => {
             : Math.max(0, firstEventDeadlineAtMs - Date.now());
         },
         capacityWaitMs,
+        get remainingCapacityWaitMs() {
+          return Math.max(0, capacityWaitMs - refundedCapacityWaitMs);
+        },
         deferDeadlineBy(ms) {
+          refundedCapacityWaitMs += ms;
           if (firstEventDeadlineAtMs !== undefined) {
             firstEventDeadlineAtMs += ms;
           }
@@ -1444,6 +1453,86 @@ describe("provider prompt worker capacity handling", () => {
       expect(worker.mock.calls[1]?.[1]?.timeoutMs).toBeGreaterThan(0);
       expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
       expect(state.lastAttempt?.digest).toBe(expected.digest);
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds history recovery by the earlier cron job remaining time", () => {
+    const controller = new AbortController();
+    attachAbortRemainingBudgetMs(controller.signal, () => 60_400);
+    expect(
+      optionalHistoryCapacityWaitMs({
+        attemptRemainingMs: 61_900,
+        responseWindowMs: 60_000,
+        trigger: "cron",
+        signal: controller.signal,
+      }),
+    ).toBe(150);
+    expect(
+      optionalHistoryCapacityWaitMs({
+        attemptRemainingMs: 61_900,
+        responseWindowMs: 60_000,
+        trigger: "cron",
+        signal: new AbortController().signal,
+      }),
+    ).toBe(0);
+    expect(
+      optionalHistoryCapacityWaitMs({
+        attemptRemainingMs: 30_000,
+        responseWindowMs: 20_000,
+        trigger: "user",
+        signal: new AbortController().signal,
+      }),
+    ).toBe(SESSION_READ_CAPACITY_WAIT_MS);
+  });
+
+  it("shares one provider recovery allowance across transport encodings under the same watchdog", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const payload = { input: "shared recovery allowance", model: model.id };
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+    const guarded = streamWithIdleTimeout((_m, _c, options) => {
+      const response = createAssistantMessageEventStream();
+      const prepared = observe(state, async (_m2, _c2, innerOptions) => {
+        await innerOptions?.onPayload?.(payload, model);
+        await innerOptions?.onPayload?.(payload, model);
+        return createResultStream("stop");
+      })(model, context, options);
+      void prepared.then(async () => {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 19_000);
+        });
+        endResultStream(response, "stop");
+      });
+      return response;
+    }, 20_000);
+
+    try {
+      const startedAt = performance.now();
+      let completedAt: number | undefined;
+      const stream = guarded(model, context, {
+        firstEventTimeoutMs: 20_000,
+      } as unknown as Parameters<typeof guarded>[2]) as ReturnType<
+        typeof createAssistantMessageEventStream
+      >;
+      const iterator = stream[Symbol.asyncIterator]();
+      const next = iterator.next().then((result) => {
+        completedAt = performance.now() - startedAt;
+        return result;
+      });
+      void next.catch(() => {});
+      await vi.advanceTimersByTimeAsync(25_000);
+      const result = await next;
+
+      expect(result.done).toBe(true);
+      expect(completedAt).toBe(21_000);
+      expect(worker).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(2);
     } finally {
       capacity.resolve();
       worker.mockRestore();
@@ -2530,6 +2619,9 @@ describe("shared worker pool saturation integration", () => {
               return 30_000;
             },
             capacityWaitMs: SESSION_READ_CAPACITY_WAIT_MS,
+            get remainingCapacityWaitMs() {
+              return SESSION_READ_CAPACITY_WAIT_MS;
+            },
             deferDeadlineBy() {},
           },
           () =>
