@@ -166,6 +166,8 @@ type PendingDispatchLifecycleError = {
   startedAt: number;
 };
 
+const UNCONFIRMED_DISK_FULL_NOTICE = `⚠️ ${UNCONFIRMED_DISK_FULL_MESSAGE}`;
+
 function resolveChatSendErrorNotices(error: unknown) {
   const causes = collectNestedErrorCandidates(error);
   // Rollover wraps the preemption error. Record the reset cause before source completion
@@ -185,7 +187,7 @@ function resolveChatSendErrorNotices(error: unknown) {
     };
   }
   if (resolveChatSendStorageErrorMessage(error) === UNCONFIRMED_DISK_FULL_MESSAGE) {
-    return { notice: `⚠️ ${UNCONFIRMED_DISK_FULL_MESSAGE}` };
+    return { notice: UNCONFIRMED_DISK_FULL_NOTICE };
   }
   return {
     notice: error instanceof ProjectCloneError ? error.message : undefined,
@@ -739,9 +741,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
       errorKind: resolveStateContentionPresentation(failure.error)?.errorKind,
       ...unstarted,
       notice:
-        unstarted?.desktopNotice && !unstarted.summaryAsTitle
-          ? (failure.notice ?? unstarted.notice)
-          : (unstarted?.notice ?? failure.notice),
+        unstarted?.summaryAsTitle || unstarted?.notice === UNCONFIRMED_DISK_FULL_NOTICE
+          ? unstarted.notice
+          : (failure.notice ?? unstarted?.notice),
       sessionId: getRpcSourceIdentity(activeRunAbort.entry).sessionId,
       lifecycleRevision:
         session.entry?.lifecycleRevision ?? admission.initialSessionEntry?.lifecycleRevision,
