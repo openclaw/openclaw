@@ -1,3 +1,4 @@
+import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { preparedSessionTargetRelation } from "../config/sessions/prepared-session-store.js";
 import type { captureSessionModelContextView } from "../config/sessions/session-model-context-view.js";
 import { readCommittedTranscriptPrefix } from "../config/sessions/session-transcript-authority.js";
@@ -16,6 +17,13 @@ import type { CompactionResult } from "./runtime/index.js";
 export const MAX_WARM_TTL_MS = 60 * 60_000;
 /** The shortest lifetime the scheduler's first wake after a settled turn can still warm. */
 export const MIN_WARM_TTL_MS = 5 * 60_000;
+
+export type ServedAccount = { authProfileId?: string; keyHash?: string };
+export type ServedRoute = {
+  provider: string;
+  model: string;
+  fastMode?: Exclude<FastMode, "auto">;
+} & ServedAccount;
 
 export type PromptCacheKeepWarmCandidate = {
   agentId: string;
@@ -51,10 +59,14 @@ export type PromptCacheIdleCompaction = SummarizedPrefix & {
 /** One summary request at the provider: the history it covers and when it ended. */
 type SummaryRequest = {
   throughEntryId: string;
+  firstKeptEntryId: string;
   tokensBefore: number;
   ended: Promise<void>;
   end: () => void;
 };
+
+/** The history a summary request replaces: its size, and the first message kept beside it. */
+export type SummaryCut = Pick<SummaryRequest, "firstKeptEntryId" | "tokensBefore">;
 
 /** A summary being written in the background for one chat. */
 export type BackgroundSummary = {
@@ -71,7 +83,7 @@ export type BackgroundSummary = {
   awaited?: true;
   signal: AbortSignal;
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
-  onAttempt: (throughEntryId: string, tokensBefore?: number) => void;
+  onAttempt: (throughEntryId: string, cut?: SummaryCut) => void;
   onProgress: () => void;
   /** Ends one writer; the summary is done once neither is left. */
   end: (writer: "idle" | "early") => void;
@@ -84,7 +96,7 @@ export type BackgroundSummary = {
 /** Records that a summary request reached the provider, or without one that the last one ended. */
 export function trackSummaryRequest(
   owner: { sent?: SummaryRequest },
-  request?: Pick<SummaryRequest, "throughEntryId" | "tokensBefore">,
+  request?: SummaryCut & Pick<SummaryRequest, "throughEntryId">,
 ) {
   const previous = owner.sent;
   if (request) {
@@ -315,7 +327,9 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     summaries: new Map<string, BackgroundSummary>(),
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
+    nearHistoryGuard: new Set<string>(),
     notedSkips: new Map<string, string>(),
+    served: new Map<string, { route: ServedRoute; at: number }>(),
     recoverAtMs: 0,
     recoverUntilMs: 0,
     unreadStores: new Set<{ agentId: string; storePath: string }>(),
@@ -328,6 +342,16 @@ export function cancelSummaries(): void {
   }
 }
 
+export function noteServedRoute(key: string, route: ServedRoute, now: number): void {
+  const { served } = promptCacheKeepWarmState;
+  for (const [other, { at }] of served) {
+    if (now - at > MAX_WARM_TTL_MS) {
+      served.delete(other);
+    }
+  }
+  served.set(key, { route, at: now });
+}
+
 export function clearPromptCacheKeepWarmState(): void {
   cancelSummaries();
   for (const [key, candidate] of promptCacheKeepWarmState.candidates) {
@@ -336,7 +360,9 @@ export function clearPromptCacheKeepWarmState(): void {
     }
   }
   promptCacheKeepWarmState.held.clear();
+  promptCacheKeepWarmState.nearHistoryGuard.clear();
   promptCacheKeepWarmState.notedSkips.clear();
+  promptCacheKeepWarmState.served.clear();
   promptCacheKeepWarmState.recoverAtMs = 0;
 }
 

@@ -273,7 +273,7 @@ it.each(["server", "session", "second session"])(
       );
       expect(texts(".chat-group.user .chat-bubble").join("\n")).not.toContain(correction.content);
     };
-    expectInListOnly();
+    await waitForSolid(expectInListOnly);
     if (source !== "server") {
       const acknowledged = nativeMessage("user", correction.content, 3, {
         kind: "pending-send",

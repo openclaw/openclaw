@@ -64,14 +64,18 @@ export function collectUnreadSteers(
     (input) => input.runId !== opener || unread.has(input.runId ?? ""),
   );
   const accepted = new Set(inputs.map((input) => input.runId));
+  let latestAcceptedAt = Math.max(0, ...inputs.map((input) => input.acceptedAt));
   for (const [runId, message] of unread) {
     if (!accepted.has(runId)) {
       const record = asNullableRecord(message);
       const followUp = asNullableRecord(record?.["__openclaw"])?.followUp === true;
+      if (typeof record?.timestamp === "number") {
+        latestAcceptedAt = Math.max(latestAcceptedAt, record.timestamp);
+      }
       steers.push({
         id: runId,
         runId,
-        acceptedAt: typeof record?.timestamp === "number" ? record.timestamp : 0,
+        acceptedAt: latestAcceptedAt,
         state: "queued",
         unconfirmed: true,
         message,

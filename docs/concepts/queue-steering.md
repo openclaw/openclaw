@@ -34,7 +34,7 @@ This page covers ordinary messages in `steer` mode. For the explicit command, se
 The agent reads a steer between steps, not in the middle of one:
 
 - The current model response finishes normally.
-- A tool that is already running finishes. In the Control UI, **Steer** ends a wait for subagents or a background process, but lets a foreground command finish. Other clients and channels can also end the wait for a foreground command; the command continues in the background.
+- A tool that is already running finishes. In the Control UI, **Steer** ends a wait for subagents or a background process. A foreground command can finish first. If a [Code Mode](/tools/code-mode) script waits for its command (`awaitResults`), that wait ends after 3 seconds and the command continues in the background. To change the 3 seconds, set `code-mode.steered-command` in the [timeout map](/gateway/configuration-reference#operation-timeouts). Other Code Mode scripts keep their own time limit, and a command run without Code Mode finishes first. Other clients and channels end the wait for a foreground command at once.
 - Tool calls that have not started can be skipped. The first tool call of a response always runs, and a steer never skips tools that were started in parallel before it arrived.
 - The model then sees the tool results and your message together, before it decides what to do next.
 

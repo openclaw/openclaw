@@ -184,6 +184,11 @@ struct RootTabs: View {
         self.rootPresentation(
             self.rootLifecycle(
                 self.rootOverlays(self.sidebarSplitContent)))
+            .onChange(of: self.completionLaunchResult, initial: true) { _, result in
+                guard let result else { return }
+                if result != .ready { self.showSidebarDestination(.sessions) }
+                self.appModel.finishCompletionLaunch(result)
+            }
             .overlay(alignment: .topLeading) {
                 self.uiTestReadinessMarker
             }
@@ -205,6 +210,10 @@ struct RootTabs: View {
             }
             // Pages that can't reach the Gateway, sheets included, offer the same recovery as the chat.
             .environment(\.gatewayPageRecovery, self.gatewayPageRecovery)
+    }
+
+    private var completionLaunchResult: NodeAppModel.CompletionLaunchResult? {
+        self.appModel.completionLaunch.flatMap { self.appModel.completionLaunchResult(for: $0) }
     }
 
     private var chatOwnerTaskIdentity: ChatOwnerTaskIdentity {
@@ -977,6 +986,11 @@ extension RootTabs {
             self.showSettings(path: path)
             return
         }
+        self.appModel.cancelCompletionLaunch()
+        self.showSidebarDestination(destination)
+    }
+
+    private func showSidebarDestination(_ destination: SidebarDestination) {
         self.sidebarNavigationPath.removeAll()
         self.selectedSidebarDestination = destination
         if destination != .chat { self.artifactStage.close() }
@@ -986,7 +1000,7 @@ extension RootTabs {
 
     private func handleOpenChatRequest(_ requestID: Int) {
         guard self.appModel.consumeOpenChatRequest(requestID) else { return }
-        self.selectSidebarDestination(.chat)
+        self.showSidebarDestination(.chat)
     }
 
     private func handleLiveVoiceStartRequest() {
