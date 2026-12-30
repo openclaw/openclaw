@@ -7,6 +7,7 @@
  * A turn that fails before it reads the row changes nothing; the loop tries again later.
  * Nothing here is saved. After a restart, startup hands the stored rows back to wakeForOwed.
  */
+import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -164,8 +165,10 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
       standIn,
       parts: [part],
       // Stop saves its decision at once; the loop may be asleep and only tidies up afterwards.
-      releaseRequest: holdExecRequestOwners(requestOwners, () =>
-        withhold(wake.owed, stopCause(requestOwners)),
+      releaseRequest: holdExecRequestOwners(
+        requestOwners,
+        () => withhold(wake.owed, stopCause(requestOwners)),
+        gateway,
       ),
     });
   }
@@ -243,6 +246,9 @@ async function wakeOnce(
     }
     if (isStopped(head)) {
       return await end(waiting, head, stopCause(ownersOf(head)));
+    }
+    if (gateway.aborted) {
+      return finish(waiting, head, false);
     }
     const turn = runTurn(head, target);
     // From here on the turn counts as work itself.
@@ -466,12 +472,13 @@ const ownersOf = ({ standIn, options }: Waiting): readonly ExecRequestOwner[] =>
 
 const isWithdrawn = (item: Waiting) => item.parts.every((part) => part.withdrawn);
 
-const isStopped = (item: Waiting) =>
-  isWithdrawn(item) || ownersOf(item).some((owner) => owner.signal.aborted);
+const isStoppedOwner = ({ signal }: ExecRequestOwner) =>
+  signal.aborted && !isAgentRunRestartAbortReason(signal.reason);
+
+const isStopped = (item: Waiting) => isWithdrawn(item) || ownersOf(item).some(isStoppedOwner);
 
 const stopCause = (owners: readonly ExecRequestOwner[]) =>
-  resolveStoppedResultEndCause(owners.find((owner) => owner.signal.aborted)?.signal.reason) ??
-  "user-stop";
+  resolveStoppedResultEndCause(owners.find(isStoppedOwner)?.signal.reason) ?? "user-stop";
 
 async function end(
   waiting: Waiting[],

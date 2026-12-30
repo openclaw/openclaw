@@ -5,6 +5,7 @@ import {
   logCodeModeDiagnostic,
 } from "../../../logging/code-mode-diagnostic.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
@@ -44,6 +45,7 @@ import {
 } from "../../tool-search.js";
 import { selectAlwaysLoadedPluginToolNames } from "../../tool-surface-plan.js";
 import type { AnyAgentTool } from "../../tools/common.js";
+import { listMessageToolBriefly } from "../../tools/message-tool-listing.js";
 import { log } from "../logger.js";
 import {
   indexSessionTools,
@@ -204,7 +206,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     });
     const providerTools = normalizeAgentRuntimeTools({
       runtimePlan: attempt.runtimePlan,
-      tools: compacted.tools,
+      tools: listMessageToolBriefly(
+        compacted.tools,
+        catalogRef,
+        readAdmittedRunOperatorAuthority(attempt.admittedRunContext)?.participationCeiling,
+      ),
       provider: attempt.provider,
       config: attempt.config,
       workspaceDir: input.setup.effectiveWorkspace,

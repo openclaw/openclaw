@@ -52,7 +52,7 @@ function mergePolicyAllowlist<TPolicy extends ToolPolicyLike>(
   return mergeAlsoAllowPolicy(policy, alsoAllow);
 }
 
-function withSourceBoundCompletionMessage(
+export function withSourceBoundCompletionMessage(
   policy: ToolPolicyLike | undefined,
 ): ToolPolicyLike | undefined {
   const allow = policy?.allow;
