@@ -25,13 +25,24 @@ export function readAssistantThinkingAppend(
   return append?.before === previous && append.after === block.thinking ? append.delta : undefined;
 }
 
-const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
-const streamInterest = new WeakMap<object, { enabled?: boolean }>();
 type StreamTimingContext = () => { observeOutputTiming?: boolean } | undefined;
-let readTimingContext: StreamTimingContext | undefined;
+const streamStateKey = Symbol.for("openclaw.llmCore.streamTiming");
+function createStreamState(readTimingContext?: StreamTimingContext) {
+  return {
+    eventStreamCompletions: new WeakMap<object, Promise<unknown>>(),
+    streamInterest: new WeakMap<object, { enabled?: boolean }>(),
+    assistantEventTimes: new WeakMap<object, StoredTiming | undefined>(),
+    readTimingContext,
+    arrivalOrder: 0,
+  };
+}
+const scope: typeof globalThis & { [streamStateKey]?: ReturnType<typeof createStreamState> } =
+  globalThis;
+const streamState = (scope[streamStateKey] ??= createStreamState());
+const { eventStreamCompletions, streamInterest, assistantEventTimes } = streamState;
 
 export function bindStreamTimingContext(read: StreamTimingContext) {
-  readTimingContext = read;
+  streamState.readTimingContext = read;
 }
 
 function streamTimingState(stream: object) {
@@ -48,7 +59,9 @@ export function setStreamTimingInterest(stream: object, enabled: boolean) {
 }
 
 export function getStreamTimingInterest(stream: object) {
-  return streamInterest.get(stream)?.enabled ?? readTimingContext?.()?.observeOutputTiming;
+  return (
+    streamInterest.get(stream)?.enabled ?? streamState.readTimingContext?.()?.observeOutputTiming
+  );
 }
 
 export function shareStreamTimingInterest(source: object, target: object) {
@@ -148,8 +161,6 @@ type AssistantEventTiming = TextArrival & {
     | { left: AssistantEventTiming; join: (left: AssistantEventTiming) => AssistantEventTiming };
 };
 type StoredTiming = AssistantEventTiming | (() => AssistantEventTiming | undefined);
-const assistantEventTimes = new WeakMap<object, StoredTiming | undefined>();
-let arrivalOrder = 0;
 
 function materializeTiming(input: AssistantEventTiming): AssistantEventTiming {
   if (!input.deferredText) {
@@ -546,7 +557,7 @@ export function recordAssistantEventSnapshot(
   trackTextAppends: boolean | TextRelease | "deferred" = false,
 ): void {
   const now = Date.now();
-  const order = ++arrivalOrder;
+  const order = ++streamState.arrivalOrder;
   const arrival: TextArrival = {
     order,
     first: now,
@@ -1141,7 +1152,7 @@ export class AssistantMessageEventStream
         const now = typeof timing === "number" ? timing : Date.now();
         const snapshot = typeof timing === "object" && "snapshotAt" in timing ? timing : undefined;
         assistantEventTimes.set(event, {
-          order: ++arrivalOrder,
+          order: ++streamState.arrivalOrder,
           toolPreview: toolEvent && !interested ? null : undefined,
           first: now,
           last: now,
@@ -1205,7 +1216,7 @@ export class AssistantMessageEventStream
           const boundary = {
             first: now,
             last: now,
-            order: ++arrivalOrder,
+            order: ++streamState.arrivalOrder,
             unverifiedText: true as const,
           };
           start ??= boundary;
@@ -1278,7 +1289,7 @@ export class AssistantMessageEventStream
         throw new Error("Unexpected event type for final result");
       },
     );
-    const interest = readTimingContext?.()?.observeOutputTiming;
+    const interest = streamState.readTimingContext?.()?.observeOutputTiming;
     if (interest !== undefined) {
       setStreamTimingInterest(this, interest);
     }

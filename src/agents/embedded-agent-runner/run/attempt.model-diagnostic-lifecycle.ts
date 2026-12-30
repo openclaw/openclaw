@@ -4,11 +4,7 @@ import {
 } from "@openclaw/ai/internal/model-request-body";
 import { providerRequestObservation } from "@openclaw/ai/internal/shared";
 import { withProviderAcceptanceObserver } from "@openclaw/ai/transports";
-import {
-  getStreamTimingInterest,
-  setStreamTimingInterest,
-  bindStreamTimingContext,
-} from "@openclaw/llm-core/event-stream";
+import { getStreamTimingInterest, setStreamTimingInterest } from "@openclaw/llm-core/event-stream";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -54,10 +50,7 @@ import {
   emitDiagnosticsTimelineEvent,
   modelUsageTimelineAttributes,
 } from "../../../infra/diagnostics-timeline.js";
-import {
-  getModelTransportContext,
-  withModelTransportContext,
-} from "../../../llm/model-transport-context.js";
+import { withModelTransportContext } from "../../../llm/model-transport-context.js";
 import type { HistoryUsage, ModelRequestHeaders } from "../../../llm/types.js";
 import { createModelCallStreamProgressReporter } from "../../../logging/diagnostic-model-stream-progress.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
@@ -78,8 +71,6 @@ import type {
   createModelObserver,
   ModelCallEventBase,
 } from "./attempt.model-diagnostic-observation.js";
-
-bindStreamTimingContext(getModelTransportContext);
 
 export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "callId"> & {
   config?: OpenClawConfig;
@@ -618,6 +609,7 @@ export function createModelLifecycle(params: {
       transportContext.onBufferedResponse = undefined;
       observer.request.onEndpoint = undefined;
       observer.request.onDispatch = undefined;
+      observer.request.onCompletionChunk = undefined;
       clearWait();
       signal?.removeEventListener("abort", clearWait);
       params.ctx.onFinished?.(callId);

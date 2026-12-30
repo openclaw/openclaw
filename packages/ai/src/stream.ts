@@ -21,6 +21,7 @@ import {
   supportsScopedAiTransportHosts,
   type AiTransportHost,
 } from "./host.js";
+import { providerRequestObservation } from "./provider-options.js";
 import { cleanupSessionResources as cleanupRegisteredSessionResources } from "./session-resources.js";
 
 function retainUnscopedStreamLifetime(
@@ -207,7 +208,14 @@ function createRuntime(registry: ApiRegistry, transportHost?: Partial<AiTranspor
     context: Context,
     options?: SimpleStreamOptions,
   ): Promise<AssistantMessage> {
-    return streamSimple(model, context, options).result();
+    const response = streamSimple(model, context, options);
+    const observe = providerRequestObservation.get(options)?.onCompletionChunk;
+    if (observe && getEventStreamCompletion(response)) {
+      for await (const chunk of response) {
+        observe(chunk);
+      }
+    }
+    return response.result();
   }
 
   function cleanupSessionResources(sessionId?: string): void {

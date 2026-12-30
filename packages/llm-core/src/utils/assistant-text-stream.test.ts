@@ -4,6 +4,7 @@ import type { AssistantMessageEvent } from "../types.js";
 import {
   copyAssistantEventTimes,
   getAssistantEventTimes,
+  getEventStreamCompletion,
   setStreamTimingInterest,
 } from "./event-stream.js";
 import { assistantStream } from "./stream.test-support.js";
@@ -19,6 +20,25 @@ function fixture() {
 }
 
 describe("queued assistant text appends", () => {
+  it("retains completion and producer times across runtime module copies", async () => {
+    const duplicate: typeof import("./event-stream.js") = await import(
+      /* @vite-ignore */ new URL("./event-stream.ts?provider-instance", import.meta.url).href
+    );
+    const { message } = fixture();
+    const provider = duplicate.createAssistantMessageEventStream();
+    expect(duplicate.getEventStreamCompletion).not.toBe(getEventStreamCompletion);
+    const event = { type: "text_delta" as const, contentIndex: 0, delta: "Hello world" };
+    provider.push(event, 60);
+    provider.push({ type: "done", reason: "stop", message }, 100);
+    expect.soft(getEventStreamCompletion(provider)).toBe(provider.result());
+    expect.soft(getAssistantEventTimes(event)?.first).toBe(60);
+    const off = duplicate.createAssistantMessageEventStream();
+    setStreamTimingInterest(off, false);
+    const copy = { ...event };
+    off.push(copy, 60);
+    off.end(message);
+    expect(duplicate.getAssistantEventTimes(copy)).toBeUndefined();
+  });
   it.each(["live", "buffered", "empty last"])(
     "keeps the latest plugin payload and first private timing: %s",
     async (mode) => {

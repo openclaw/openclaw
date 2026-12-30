@@ -9,7 +9,7 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createLazyPromise } from "../shared/lazy-promise.js";
 import { configureAiTransportBaseHost } from "./ai-transport-host.js";
 import { getModelLlmRuntime } from "./model-runtime-binding.js";
-import { getModelTransportContext } from "./model-transport-context.js";
+import { getModelTransportContext, withResultOnlyTiming } from "./model-transport-context.js";
 import { createProviderRateLimitRequest } from "./provider-rate-limit.js";
 import type {
   Api,
@@ -122,7 +122,7 @@ export async function complete<TApi extends Api>(
   assertProviderAuthAuthority(model);
   options?.signal?.throwIfAborted();
   const result = await admission.runWithSendLimit((admittedOptions) =>
-    resolveRuntime(model).complete(model, context, admittedOptions),
+    withResultOnlyTiming(() => resolveRuntime(model).complete(model, context, admittedOptions)),
   );
   admission.observe?.(result);
   return result;
@@ -154,7 +154,9 @@ export async function completeSimple<TApi extends Api>(
   assertProviderAuthAuthority(model);
   options?.signal?.throwIfAborted();
   const result = await admission.runWithSendLimit((admittedOptions) =>
-    resolveRuntime(model).completeSimple(model, context, admittedOptions),
+    withResultOnlyTiming(() =>
+      resolveRuntime(model).completeSimple(model, context, admittedOptions),
+    ),
   );
   admission.observe?.(result);
   return result;

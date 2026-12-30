@@ -23,6 +23,135 @@ import { createAssistantMessageEventStream } from "./utils/event-stream.js";
 afterEach(() => vi.useRealTimers());
 const emptyContext: Context = { messages: [] };
 
+it.each(["off", "metrics", "traced", "buffered", "result only", "failed"] as const)(
+  "isolated completion timing: %s",
+  async (mode) => {
+    const { model, message, providerStream } = createCompletionRuntime();
+    const { completeWithPreparedSimpleCompletionModel } =
+      await import("../agents/simple-completion-execution.js");
+    const {
+      onTrustedInternalDiagnosticEvent,
+      resetDiagnosticEventsForTest,
+      setDiagnosticsEnabledForProcess,
+      waitForDiagnosticEventsDrained,
+    } = await import("../infra/diagnostic-events.js");
+    const origin = 1_800_000_000_000;
+    const calls: unknown[] = [];
+    const failed = mode === "failed";
+    const final = failed
+      ? { ...message, stopReason: "error" as const, errorMessage: "provider failed" }
+      : message;
+    const enabled = mode !== "off";
+    resetDiagnosticEventsForTest();
+    setDiagnosticsEnabledForProcess(enabled);
+    const stop = enabled
+      ? onTrustedInternalDiagnosticEvent(
+          (event) => {
+            if (event.type === "model.call.completed" || event.type === "model.call.error") {
+              calls.push(event);
+            }
+          },
+          {
+            include: ["model.call.completed", "model.call.error"],
+            includeOutputTiming: mode !== "metrics",
+          },
+        )
+      : undefined;
+    using clock = vi.spyOn(Date, "now").mockReturnValue(origin);
+    let clockReads = 0;
+    let timingWrites = 0;
+    providerStream.mockImplementationOnce(() => {
+      const output = createAssistantMessageEventStream();
+      if (mode !== "result only") {
+        clock.mockReturnValue(origin + 20);
+        output.push({ type: "start", partial: message });
+        clock.mockReturnValue(origin + 60);
+        const before = clock.mock.calls.length;
+        const writes = vi.spyOn(WeakMap.prototype, "set");
+        try {
+          for (const delta of "configured") {
+            output.push({
+              type: "text_delta",
+              contentIndex: 0,
+              delta,
+              ...(mode === "buffered" ? { buffered: true as const } : {}),
+            });
+          }
+          clockReads = clock.mock.calls.length - before;
+          timingWrites = writes.mock.calls.filter(
+            ([event]) =>
+              typeof event === "object" && "type" in event && event.type === "text_delta",
+          ).length;
+        } finally {
+          writes.mockRestore();
+        }
+        clock.mockReturnValue(origin + 100);
+        output.push(
+          failed
+            ? { type: "error", reason: "error", error: final }
+            : { type: "done", reason: "stop", message },
+        );
+      }
+      output.end(final);
+      const result = output.result.bind(output);
+      output.result = async () => {
+        clock.mockReturnValue(origin + 750);
+        return result();
+      };
+      return output;
+    });
+    try {
+      const result = await completeWithPreparedSimpleCompletionModel({
+        model,
+        auth: { apiKey: "synthetic", source: "test", mode: "api-key" },
+        context: emptyContext,
+        purpose: "session-activity-summary",
+      });
+      expect(result).toBe(final);
+      expect(providerStream).toHaveBeenCalledTimes(1);
+      await waitForDiagnosticEventsDrained();
+      if (!enabled || mode === "metrics") {
+        expect({ clockReads, timingWrites }).toEqual({ clockReads: 0, timingWrites: 0 });
+        if (enabled) {
+          expect(calls).toMatchObject([
+            {
+              type: "model.call.completed",
+              timeToFirstByteMs: 750,
+              responseStreamBytes: expect.any(Number),
+            },
+          ]);
+          expect(calls[0]).not.toHaveProperty("timeToFirstTokenMs");
+        }
+        return;
+      }
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({
+        type: failed ? "model.call.error" : "model.call.completed",
+        durationMs: 750,
+        purpose: "session-activity-summary",
+      });
+      if (mode === "result only" || mode === "buffered") {
+        expect(calls[0]).toHaveProperty(
+          "timeToFirstTokenUpperBoundMs",
+          mode === "buffered" ? 60 : 750,
+        );
+        expect(calls[0]).not.toHaveProperty("timeToFirstTokenMs");
+      } else {
+        expect(calls[0]).toHaveProperty("timeToFirstTokenMs", 60);
+        expect(calls[0]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+      }
+      if (mode === "traced") {
+        expect(calls[0]).toHaveProperty("generationDurationMs", 40);
+      } else {
+        expect(calls[0]).not.toHaveProperty("generationDurationMs");
+      }
+    } finally {
+      stop?.();
+      resetDiagnosticEventsForTest();
+    }
+  },
+);
+
 function responseStream(message: AssistantMessage, emit = true) {
   const output = createAssistantMessageEventStream();
   if (emit) {

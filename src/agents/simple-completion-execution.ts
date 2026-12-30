@@ -185,6 +185,9 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
     if (strictReasoningTags) {
       reasoningTagTextPolicy.markStrict(lifecycle.propagatedOptions);
     }
+    if (lifecycle.observer.request.observeOutputTiming) {
+      lifecycle.observer.request.onCompletionChunk = (chunk) => lifecycle.observeChunk(chunk);
+    }
     const result = await lifecycle.runInTransportContext(() =>
       complete(completionModel, params.context, lifecycle.propagatedOptions),
     );
