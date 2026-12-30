@@ -222,7 +222,12 @@ Run the [Gateway desktop](#gateway-desktop) commands and check the Gateway logs 
 
 On Linux, the driver uses X11. Its native Wayland support is off unless the node host's environment contains `CUA_DRIVER_RS_ENABLE_WAYLAND=1`.
 
-With that setting, `screen.snapshot` can fail with `xdg-desktop-portal Screenshot denied` or `xdg-desktop-portal Screenshot not granted`. The desktop refused the screenshot. Allow screenshots for the node host in the desktop's privacy settings, then take the screenshot again. You do not need to restart the node host.
+With that setting, `screen.snapshot` needs the desktop's permission:
+
+- `xdg-desktop-portal Screenshot denied`: the desktop refused. Allow screenshots for the node host in the desktop's privacy settings.
+- `xdg-desktop-portal Screenshot not granted`: the desktop ended the request and gave no reason. Check the logs of its portal service and the screenshot permission.
+
+Then take the screenshot again. You do not need to restart the node host.
 
 <a id="desktop-stream-troubleshooting" />
 
