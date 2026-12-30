@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { z } from "zod";
 import { getBlockedNetworkModeReason } from "../agents/sandbox/network-mode.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { ExecAsk, ExecMode, ExecSecurity } from "../infra/exec-approvals-core.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { LEGACY_WEB_SEARCH_PROVIDER_CONFIG_KEYS } from "./web-search-legacy-provider-keys.js";
@@ -266,7 +267,7 @@ function addExecPolicyModeConflictIssue(
   ctx.addIssue({
     code: z.ZodIssueCode.custom,
     path: ["mode"],
-    message: `mode cannot be combined with security or ask in the same exec object. Update the deploy script, template, or patch at this scope. Remove security/ask and keep mode="${value.mode}". Doctor migrates supported legacy policies to mode; run "openclaw doctor --fix" only when the saved file still needs migration.`,
+    message: `mode cannot be combined with security or ask in the same exec object. Update the deploy script, template, or patch at this scope. Remove security/ask and keep mode="${value.mode}". Doctor migrates supported legacy policies to mode; run "${formatRecoveryCommand("openclaw doctor --fix")}" only when the saved file still needs migration.`,
   });
 }
 

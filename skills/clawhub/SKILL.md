@@ -25,14 +25,23 @@ unavailable, use the CLI:
 openclaw plugins search "notion"
 ```
 
-## Offer an install
+## Installs and updates
 
-Never install a plugin or skill yourself, with a tool or a shell command. When
-the user requests a specific release, an external install-only reference, or a
-skill shared by all agents (even the latest version), follow the exact handoff
-below instead of offering a card for the current agent.
-Otherwise, offer it with the `message` tool and let them install it. Omit
-channel and target:
+Use the target Gateway host and profile for previews, updates and handoffs.
+Preserve settings and get approval for new capabilities.
+
+For requested updates, keep [skills](#manage-installed-skills) in their original
+scope. Check the plugin's saved spec with `openclaw plugins inspect <id> --json`
+and preview with `openclaw plugins update <id> --dry-run`. Ask before changing
+or removing a pin. For an applicable update, have the operator stop that Gateway,
+rerun without `--dry-run`, then restart it. If the preview skips the source,
+check the plugin’s documented update procedure. Get owner approval before
+changing the source or accepting new permissions.
+
+For reinstalls, specific releases, external install-only references and shared
+skill installs, give the owner the [exact handoff](#exact-handoff) to review and
+run. For other installs, offer a card with `message` for the user to review and
+install. Omit `channel` and `target`:
 
 - A named app: `message(action: "send", clawhub: {query: "Gmail", kind: "app"})`.
   Pass the app name, not the whole request.
@@ -42,20 +51,16 @@ channel and target:
 - A skill: `clawhub: {query: "postgres backups", kind: "skill"}`, or
   `clawhub: {skill: "@owner/slug"}` for an exact reference.
 
-Control UI chat shows cards. Other channels get links to the Control UI, where
-an administrator installs. The outcome goes to the chat. Omit `message` unless
-you have other information to share; don't guess or repeat the lookup result.
+Control UI chat shows cards and results. Other channels get Control UI links
+for an administrator. Add `message` text only for context.
 
-Official packages come first. Community packages appear only when nothing
-official matches or the user names one, with a note to review before
-installing. For an app, a plugin is offered only when its **title** names the
-app: “Gmail for OpenClaw” qualifies, but a different plugin that mentions Gmail
-only in its description doesn't. Don't substitute a broad search hit or guess a
-package name.
+Prefer official packages. Offer community packages only when the user names one
+or no official package matches. Ask the user to review them before installing.
+Use verified package names. For an app, match its name in the plugin **title**
+(“Gmail for OpenClaw”), not just the description.
 
-If an installed plugin needs its own sign-in, use the existing plugin card in this chat.
-If there is no card, show that plugin's exact package card once. Do not ask for app
-consent before provider sign-in succeeds.
+For plugin sign-in, reuse its card in this chat or show the exact package card
+once. Ask for app consent only after provider sign-in succeeds.
 
 ## Discover skills (explicit requests)
 
@@ -77,29 +82,24 @@ openclaw skills verify @owner/my-skill --version 1.2.3
 
 ### Exact handoff
 
-A card doesn't pin a release. Keep the same registry, publisher, package,
-version and scope from verification through install. Before suggesting a CLI
-command, tell the operator to run it on the Gateway host using the Gateway's
-profile. Skill commands write to the local workspace or shared skills directory.
-Have the operator confirm their CLI uses the Gateway's ClawHub registry.
-Don't print private registry settings. If they can't confirm a match, stop.
-Give the user the matching command to review and run themselves; never run it
-for them. For example:
+For ClawHub, first have the operator privately confirm the CLI and Gateway
+both use the registry verified for this package. Give them the command to
+review and run with the verified source, publisher, package, version and scope.
+
+Warn that `--force` can discard local edits. For approved replacements, include
+`--force` and, for plugins, `--no-enable` to preserve enablement.
 
 - After `openclaw skills verify @owner/my-skill --version 1.2.3 --agent research`,
   give the user `openclaw skills install @owner/my-skill --version 1.2.3 --agent research`.
-- For all agents, use `--global` for both verification and the user-run install,
-  even without a version: `openclaw skills install @owner/my-skill --global`.
-  Never substitute an agent workspace for a shared request.
-- For an install-only source, keep the entire reference, e.g.
-  `openclaw skills install skills-sh:owner/repo/slug --agent research`. Don't
-  substitute a native skill. Use the requesting agent ID for both commands,
-  or `--global` instead of `--agent` only for an explicitly shared install.
-- For a pinned plugin, give the user `openclaw plugins install clawhub:@scope/name@1.2.3`
-  with the requested package and release. Don't substitute the latest version.
+- For shared skills, use `--global` for both commands. Pin the verified release
+  on reinstall: `openclaw skills install @owner/my-skill --version 1.2.3 --global --force`.
+- Keep the full external reference and target scope, e.g.
+  `openclaw skills install skills-sh:owner/repo/slug --agent research`.
+- For a pinned plugin, use the requested package and release:
+  `openclaw plugins install clawhub:@scope/name@1.2.3`.
 
-Without a version, native skill verification defaults to the installed release
-if present, otherwise the latest release, which can change before installation.
+Unversioned verification checks the installed release if present. An unpinned
+install resolves the latest release.
 
 ## Discover and add Templates
 
@@ -118,10 +118,9 @@ categories and representative entries with package names and short descriptions;
 distinguish category filters from categories with published entries. Discovery
 is read-only; the `plugins` tool searches plugins, not Templates.
 
-Never add a Template yourself. For a named Template, link the exact published
-package. For a search, show only official matches if any exist. Otherwise say
-there was no official match and label community results. Ask the user to review
-any community package before adding it.
+Link the exact named Template for the user to review and add. For searches,
+show only official matches when available. Otherwise, say no official package
+matched and label community results for review.
 
 In Control UI chat, encode the full package name as one path segment. For an
 unpinned request link the preview, e.g. `[Peterbot](/templates/packages/%40steipete%2Fpeterbot)`.
@@ -148,14 +147,15 @@ for review and give the user the [Template review and Add instructions](https://
 
 ## Manage installed skills
 
-```bash
-openclaw skills list
-openclaw skills check
-openclaw skills update my-skill
-openclaw skills update --all
-```
+`list` and `check` target an agent. For `verify` and `update`, choose the
+skill's scope: `--agent <id>` for a workspace or `--global` for shared skills.
 
-For skills shared by all local agents, use `--global` with `verify` and `update`.
+```bash
+openclaw skills list --agent research
+openclaw skills check --agent research
+openclaw skills update @owner/my-skill --agent research
+openclaw skills update @owner/my-skill --global
+```
 
 ## Remove an installed skill
 

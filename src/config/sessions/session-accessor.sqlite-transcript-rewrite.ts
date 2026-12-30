@@ -7,6 +7,7 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import { carryVisibleBoundaryCountAcrossRewrite } from "./session-accessor.sqlite-history-projection.js";
 import { preparePriorWorkspaceRewriteInTransaction } from "./session-accessor.sqlite-prior-workspace.js";
 import { readTranscriptEventId } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
@@ -197,6 +198,12 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
           { previous: previousGeneration, next: generation },
           rewrites,
         );
+      }
+      if (generation && previousGeneration && projectionUnchanged) {
+        carryVisibleBoundaryCountAcrossRewrite(database.db, resolved.sessionId, {
+          previous: previousGeneration,
+          next: generation,
+        });
       }
       if (
         priorWorkspace &&

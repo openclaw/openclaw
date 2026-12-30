@@ -104,7 +104,7 @@ export function peopleError(
   const code = errorCode(error);
   const fallback =
     action === "load"
-      ? "Could not load people. Refresh this page to try again."
+      ? "Could not load remote access."
       : action === "approve"
         ? "Could not confirm whether access was approved. Refresh this page and check the person's access before approving again."
         : "Could not confirm the access update. Refresh this page and check who has access before making another change.";

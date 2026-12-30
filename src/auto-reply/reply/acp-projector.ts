@@ -96,6 +96,8 @@ export function createAcpReplyProjector(params: {
   let lastVisibleOutputTail: string | undefined;
   let pendingHiddenBoundary = false;
   let bufferedText = "";
+  let projectedSource = "";
+  const toolBoundaries: number[] = [];
   let liveIdleTimer: NodeJS.Timeout | undefined;
   const pendingToolDeliveries: BufferedToolDelivery[] = [];
   const toolLifecycleById = new Map<string, ToolLifecycleState>();
@@ -105,11 +107,41 @@ export function createAcpReplyProjector(params: {
     liveIdleTimer = undefined;
   };
 
+  const resolveSourceRange = (
+    chunk: string,
+    { sourceStart, sourceEnd }: { sourceStart: number; sourceEnd: number },
+  ) => {
+    const source = projectedSource.slice(sourceStart, sourceEnd);
+    const content = chunk.trim();
+    if (!content || source.trim() !== content) {
+      return undefined;
+    }
+    const start = sourceStart + source.length - source.trimStart().length;
+    const preceding = projectedSource.slice(0, start);
+    const separator = preceding.slice(preceding.trimEnd().length);
+    const separatorStart = start - separator.length;
+    while ((toolBoundaries[0] ?? separatorStart) < separatorStart) {
+      toolBoundaries.shift();
+    }
+    const crossesTool = (toolBoundaries[0] ?? Infinity) <= start;
+    return { content, start, ...(crossesTool ? {} : { separator }) };
+  };
+
+  const markTranscriptToolBoundary = () => {
+    if (isLive && toolBoundaries.at(-1) !== projectedSource.length) {
+      toolBoundaries.push(projectedSource.length);
+    }
+  };
+
   const drainChunker = () => {
     chunker.drain({
       force: true,
-      emit: (chunk) => {
-        blockReplyPipeline.enqueue({ text: chunk });
+      emit: (chunk, metadata) => {
+        const payload = { text: chunk };
+        const acpSourceRange = metadata && resolveSourceRange(chunk, metadata);
+        blockReplyPipeline.enqueue(
+          acpSourceRange ? setReplyPayloadMetadata(payload, { acpSourceRange }) : payload,
+        );
       },
     });
   };
@@ -197,7 +229,10 @@ export function createAcpReplyProjector(params: {
       return;
     }
     const isTerminal = resolveAcpToolTerminalOutcome(event.status) !== undefined;
-    pendingHiddenBoundary = pendingHiddenBoundary || event.tag === "tool_call" || isTerminal;
+    if (event.tag === "tool_call" || isTerminal) {
+      pendingHiddenBoundary = true;
+      markTranscriptToolBoundary();
+    }
   };
 
   const emitToolSummary = async (event: Extract<AcpRuntimeEvent, { type: "tool_call" }>) => {
@@ -252,6 +287,7 @@ export function createAcpReplyProjector(params: {
       ...(toolCallId ? { toolCallId } : {}),
       allowEdit: Boolean(toolCallId && event.tag === "tool_call_update"),
     };
+    markTranscriptToolBoundary();
     await deliverTool(toolSummary, deliveryMeta);
     if (!isLive) {
       markHiddenToolBoundary(event);
@@ -302,6 +338,7 @@ export function createAcpReplyProjector(params: {
         const safeText = filterConversationContext(accepted);
         lastVisibleOutputTail = safeText.slice(-1) || lastVisibleOutputTail;
         bufferedText += safeText;
+        projectedSource += safeText;
         if (isLive) {
           if (
             bufferedText.length >= ACP_LIVE_HARD_FLUSH_CHARS ||

@@ -177,6 +177,10 @@ export async function runPreparedEmbeddedLoop(
       sessionKey,
       params.pluginRuntimeRefreshUserPrompt ?? params.prompt,
       config?.agents?.defaults?.userTimezone,
+      undefined,
+      typeof params.toolBindings?.knowledge_scribe_started_at === "number"
+        ? params.toolBindings.knowledge_scribe_started_at
+        : undefined,
     );
     work.conversationScribe?.resumeAfterRefresh();
     terminalRetryState.completionCheck.conversationScribe = work.conversationScribe;

@@ -70,7 +70,9 @@ import {
   copyMutableSessionEntry,
   getSessionEntryAsync,
   projectPluginSessionEntry,
+  projectPluginSessionEntryInsert,
   projectPluginSessionEntryPatch,
+  type SessionEntryWrite,
   type SessionStoreEntrySummary,
   type SessionStoreReadParams,
   toSessionAccessScope,
@@ -102,16 +104,16 @@ export type SessionStoreTranscriptEvent = SessionTranscriptEvent;
 
 type SessionStoreEntryUpdate = (
   entry: SessionEntry,
-) => Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null;
+) => Promise<Partial<SessionEntryWrite> | null> | Partial<SessionEntryWrite> | null;
 
 type SessionStoreEntryPatch = (
   entry: SessionEntry,
   context: { existingEntry?: SessionEntry },
-) => Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null;
+) => Promise<Partial<SessionEntryWrite> | null> | Partial<SessionEntryWrite> | null;
 
 type PatchSessionEntryParams = SessionStoreReadParams & {
   assertCommitAllowed?: () => void;
-  fallbackEntry?: SessionEntry;
+  fallbackEntry?: SessionEntryWrite;
   maintenanceConfig?: ResolvedSessionMaintenanceConfigInput;
   preserveActivity?: boolean;
   requireWriteSuccess?: boolean;
@@ -132,7 +134,7 @@ export type PrepareSessionEntryPatchParams = Omit<
 };
 
 export type ApplySessionEntryPatchParams = Omit<PrepareSessionEntryPatchParams, "prepare"> & {
-  patch: Partial<SessionEntry>;
+  patch: Partial<SessionEntryWrite>;
   expected?:
     | (Pick<SessionEntry, "sessionId"> & Partial<Pick<SessionEntry, "lifecycleRevision">>)
     | null;
@@ -147,7 +149,7 @@ type UpdateSessionStoreEntryParams = {
   requireWriteSuccess?: boolean;
 };
 
-type UpsertSessionEntryParams = SessionStoreReadParams & { entry: SessionEntry };
+type UpsertSessionEntryParams = SessionStoreReadParams & { entry: SessionEntryWrite };
 
 type ReadAmbientTranscriptWatermarkParams = SessionStoreReadParams & {
   key: string;
@@ -433,7 +435,7 @@ export async function applySessionEntryPatch(
 function sessionEntryPatchFields(params: Omit<PatchSessionEntryParams, "update">) {
   return {
     fallbackEntry: params.fallbackEntry
-      ? projectPluginSessionEntry(params.fallbackEntry)
+      ? projectPluginSessionEntryInsert(params.fallbackEntry)
       : undefined,
     maintenanceConfig:
       params.maintenanceConfig !== undefined
@@ -532,7 +534,7 @@ export async function updateSessionStoreEntry(
 }
 
 export async function upsertSessionEntry(params: UpsertSessionEntryParams): Promise<void> {
-  const publicEntry = projectPluginSessionEntry(params.entry);
+  const publicEntry = projectPluginSessionEntryInsert(params.entry);
   await applySessionEntryOperation(
     toSessionAccessScope(params),
     { kind: "public-fields", patch: publicEntry },

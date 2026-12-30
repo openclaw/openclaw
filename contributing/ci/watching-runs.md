@@ -17,10 +17,12 @@ exit code, or repeated attempts on one PR do not count. Use the links to confirm
 on main: independent branches can still change the same behavior. This report
 never changes a PR gate or reruns CI.
 
-To inspect a past window with read-only GitHub access, pass its UTC bounds:
+To inspect a past window locally, authenticate `gh` with read-only GitHub access
+and put Info-ZIP `unzip` on your path. Use Node.js 24.16 or later in the 24.x
+line, or Node.js 26.1 or later. Pass the UTC bounds:
 
 ```bash
-python3 scripts/ci-failure-clusters.py 2026-12-01T00:00:00Z 2026-12-01T04:00:00Z
+node scripts/ci-failure-clusters.mjs 2026-12-01T00:00:00Z 2026-12-01T04:00:00Z
 ```
 
 By default it scans up to 100 failed PR CI runs created in the last four hours.

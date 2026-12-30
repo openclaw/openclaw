@@ -167,6 +167,7 @@ packages/normalization-core/src/string-coerce.ts
 packages/normalization-core/src/string-normalization.ts
 packages/normalization-core/src/stringified-error.ts
 packages/normalization-core/src/text-decoding.ts
+packages/normalization-core/src/timeout-defaults.ts
 packages/normalization-core/src/utf16-slice.ts
 packages/openclaw-id-protocol/src/bytes.ts
 packages/openclaw-id-protocol/src/crypto.ts
@@ -278,6 +279,7 @@ scripts/lib/tsgo-core-test-shards.mts
 scripts/lib/tsx-cli-shim.mjs
 scripts/lib/vitest-build-prerequisites.mts
 scripts/lib/vitest-cache-slots.mts
+scripts/lib/vitest-child-env.mts
 scripts/lib/vitest-cli-mode.mts
 scripts/lib/vitest-cli.mts
 scripts/lib/vitest-home-selection.mts
@@ -552,6 +554,7 @@ src/config/sessions/session-actor-executor.ts
 src/config/sessions/session-actor-sqlite.ts
 src/config/sessions/session-actor-transaction.ts
 src/infra/sqlite-database-write-receipts.ts
+src/sessions/reply-recipient.ts
 src/state/openclaw-agent-db-schema-extension.worker.ts
 src/state/openclaw-agent-transcript-v2-schema.ts
 src/sessions/session-controller.watchdog-error.ts
@@ -942,8 +945,10 @@ src/config/shell-env-expected-keys.ts
 src/config/skill-library-tool-split-migration.ts
 src/config/skill-workshop-plugin-migration.ts
 src/config/source-value-projection.ts
+src/config/ssh-machine-credentials.ts
 src/config/state-dir.ts
 src/config/talk.ts
+src/config/timeout-defaults.ts
 src/config/types.models.ts
 src/config/types.secrets.ts
 src/config/types.tools.ts
@@ -1341,6 +1346,7 @@ src/infra/process-clock.ts
 src/infra/process-env.ts
 src/infra/process-exit-cleanup.ts
 src/infra/prototype-keys.ts
+src/infra/realpath-or-undefined.ts
 src/infra/request-header-secrets.ts
 src/infra/resolve-system-bin.ts
 src/infra/restart-stale-pids.ts

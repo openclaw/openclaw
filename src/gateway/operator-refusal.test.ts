@@ -79,10 +79,14 @@ const SENTENCES = {
     "OpenClaw did not start this request. This turn has limited access to automations. If you can normally do this in this chat, ask again when the chat is idle. Otherwise, use the Automations page if you have access.",
   "automation-account-missing":
     "OpenClaw did not start this request. Its pinned inference account no longer exists. Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
+  "automation-channel-and-gateway":
+    'OpenClaw did not start this request. This automation has no recorded creator channel. Chat access alone can\'t renew its original Gateway authorization. To run under the channel account, pause the original on the Automations page. Then recreate it in the original chat with the same tools and toolsAllowMode set to "exact".',
   "automation-owner-unrecorded":
     "OpenClaw did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
   "automation-edit-chat-unrecorded":
     "OpenClaw did not start this request. This automation isn’t linked to a chat for editing. To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
+  "automation-owner-account-run":
+    "OpenClaw did not start this request. This automation runs on its owner's personal account. Ask its owner or an administrator to run it.",
   "automation-owner-catalog-unavailable":
     "OpenClaw did not start this request. The automation's human owner could not be checked because the profile catalog is not ready. Retry when the Gateway is ready.",
   "automation-owner-removed":

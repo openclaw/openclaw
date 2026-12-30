@@ -5,7 +5,13 @@ import type { AgentEvent } from "../runtime/index.js";
 import type { SessionManager } from "./session-manager.js";
 import type { PrivateTempFileOptions } from "./tools/private-temp-file.js";
 
-type BoundableToolResult = { content: unknown[]; details?: unknown };
+type BoundableToolResult = {
+  content: unknown[];
+  details?: unknown;
+  isError?: boolean;
+  toolName?: string;
+  toolCallId?: string;
+};
 type ToolResultPreparation = {
   bound: <T extends BoundableToolResult>(result: T, spill?: PrivateTempFileOptions) => Promise<T>;
   spill?: PrivateTempFileOptions;

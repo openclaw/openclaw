@@ -309,8 +309,12 @@ async function runTemplatesAddFromSource(
     request.mode === "preview" ? { observe: false } : undefined,
   );
   if (!listedMcpServers.ok) {
-    runtime.error(listedMcpServers.error);
-    runtime.exit(1);
+    emitTemplateFailure(opts.json, sanitizeTerminalText(listedMcpServers.error), {
+      schemaVersion: TEMPLATE_ADD_PLAN_SCHEMA_VERSION,
+      stability: TEMPLATE_OUTPUT_STABILITY,
+      ok: false,
+      error: { code: "config_unavailable", message: listedMcpServers.error },
+    });
     return;
   }
   const existingAgentIds = listAgentIds(config);

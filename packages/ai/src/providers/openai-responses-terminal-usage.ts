@@ -103,9 +103,12 @@ export function applyResponsesCacheWritePricing(
     return;
   }
   const details = reported?.input_tokens_details?.cache_write_tokens_details;
-  const shortWrites = readReportedCount(details?.ttl_30m_tokens);
-  const longWrites = readReportedCount(details?.ttl_12h_tokens);
+  const rawShort = details?.ttl_30m_tokens;
+  const rawLong = details?.ttl_12h_tokens;
+  const shortWrites = rawShort == null ? 0 : readReportedCount(rawShort);
+  const longWrites = rawLong == null ? 0 : readReportedCount(rawLong);
   const extendedWrites =
+    (rawShort != null || rawLong != null) &&
     shortWrites !== undefined &&
     longWrites !== undefined &&
     shortWrites + longWrites === usage.cacheWrite

@@ -22,24 +22,28 @@ import {
   hydrateSqliteParentForkEvent,
   planSqliteParentForkSource,
 } from "./session-accessor.sqlite-parent-plan.js";
+import {
+  forkSessionEntryFromParentTargetWithPatch,
+  resolveSessionParentForkDecision,
+} from "./session-accessor.sqlite-parent-session.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
 import { maintenanceConfig, setTranscriptActivity } from "./session-cold-storage.test-support.js";
 import { readParentForkSource } from "./session-parent-fork.worker.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
-import type { SessionEntry } from "./types.js";
+import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "./types.js";
 
 const dirs = useSessionStoreTempDirs(afterAll, "openclaw-parent-fork-tail-");
 const timestamp = "2026-09-15T00:00:00Z";
 type Row = Record<string, unknown>;
 type ForkFrom = "last-completed" | undefined;
 
-async function seed(sessionId: string, rows: Row[], storePath: string) {
+async function seed(sessionId: string, rows: Row[], storePath: string, entry?: SessionEntry) {
   const sessionKey = `agent:main:${sessionId}`;
   const scope = { agentId: "main", path: storePath };
   await replaceSessionEntry(
     { agentId: "main", sessionKey, storePath },
-    { sessionId, updatedAt: 1 },
+    entry ?? { sessionId, updatedAt: 1 },
   );
   runOpenClawAgentWriteTransaction((database) => {
     appendTranscriptEventsInTransaction(database, { ...scope, sessionKey, sessionId }, [
@@ -51,6 +55,19 @@ async function seed(sessionId: string, rows: Row[], storePath: string) {
   return openOpenClawAgentDatabase(scope);
 }
 type Database = Awaited<ReturnType<typeof seed>>;
+
+function makeOlderRowUnreadable(storePath: string, sessionId: string, seq: number) {
+  const result = runOpenClawAgentWriteTransaction(
+    ({ db }) =>
+      db
+        .prepare(
+          "UPDATE transcript_events SET event_json = '{', event_zstd = NULL WHERE session_id = ? AND seq = ?",
+        )
+        .run(sessionId, seq),
+    { agentId: "main", path: storePath },
+  );
+  expect(result.changes).toBe(1);
+}
 
 const decide = (
   database: Database,
@@ -86,6 +103,139 @@ function chain() {
   };
   return { rows, add, say, tool, moveTo: (id: string) => (parentId = id) };
 }
+
+it("rechecks the selected Side Chat history after native compaction but keeps automatic fork limits", async () => {
+  const storePath = path.join(dirs.make(), "native.sqlite");
+  const id = "codex-context-compaction:thread:turn:item";
+  const notice = {
+    role: "custom",
+    customType: "openclaw.context-compaction",
+    content: "Context compacted",
+    display: true,
+    excludeFromContext: true,
+    idempotencyKey: id,
+    details: {
+      kind: "context_compaction",
+      backend: "codex-app-server",
+      threadId: "thread",
+      turnId: "turn",
+      itemId: "item",
+    },
+    usage: { contextUsage: { state: "available", promptTokens: 70_267, totalTokens: 70_267 } },
+  };
+  for (const [sessionId, message, totalTokens, fresh, expected] of [
+    ["confirmed", notice, 70_267, true, 70_267],
+    ["oversized", notice, 70_267, true, "oversized"],
+    ["pruned", notice, 70_267, true, 70_267],
+    ["newer", notice, 70_267, true, "newer"],
+    ["stale", notice, 70_267, false, 205_916],
+    ["mismatch", notice, 60_000, true, 205_916],
+    ["unrelated", { ...notice, customType: "other" }, 70_267, true, 205_916],
+    ["unconfirmed", { ...notice, idempotencyKey: "other" }, 70_267, true, 205_916],
+    [
+      "wrong-item",
+      { ...notice, details: { ...notice.details, itemId: "other" } },
+      70_267,
+      true,
+      205_916,
+    ],
+    ["missing", { ...notice, usage: undefined }, 70_267, true, 205_916],
+    [
+      "unavailable",
+      { ...notice, usage: { contextUsage: { state: "unavailable" } } },
+      70_267,
+      true,
+      205_916,
+    ],
+  ] as const) {
+    const history = chain();
+    history.say("user", sessionId === "oversized" || sessionId === "pruned" ? 420_000 : 20);
+    if (sessionId === "pruned") {
+      const firstKeptEntryId = history.say("user", 20);
+      history.add({
+        type: "compaction",
+        summary: "short",
+        firstKeptEntryId,
+        tokensBefore: 205_916,
+      });
+    }
+    history.say("assistant", 20, {
+      stopReason: "stop",
+      usage: { contextUsage: { state: "available", totalTokens: 205_916 } },
+    });
+    history.add({ type: "message", id, message });
+    if (sessionId === "newer") {
+      history.add({ type: "message", parentId: id, message: { role: "user", content: "next" } });
+    }
+    const parentEntry: SessionEntry = {
+      sessionId,
+      updatedAt: 1,
+      compactionCount: 1,
+      totalTokens,
+      totalTokensFresh: fresh,
+      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+    };
+    const database = await seed(sessionId, history.rows, storePath, parentEntry);
+    const parentSessionKey = `agent:main:${sessionId}`;
+    const sessionKey = `${parentSessionKey}-child`;
+    const prepare = (maxTokens = 100_000, forkFrom?: ForkFrom) =>
+      prepareSessionForkFromParent({
+        agentId: "main",
+        storePath,
+        parentEntry,
+        parentSessionKey,
+        sessionKey,
+        enforceTokenLimit: true,
+        contextOnly: true,
+        maxTokens,
+        forkFrom,
+      });
+    using parse = expected === "oversized" ? vi.spyOn(JSON, "parse") : undefined;
+    const side = await prepare();
+    expect.soft(side.status, sessionId).toBe(expected === 70_267 ? "prepared" : "too-large");
+    if (side.status === "too-large") {
+      if (expected === "oversized") {
+        expect(side.decision.parentTokens).toBeGreaterThan(105_000);
+        expect(parse?.mock.calls.some(([json]) => json.includes("x".repeat(4096)))).toBe(false);
+      } else if (expected === "newer") {
+        expect(side.decision.parentTokens).toBeGreaterThan(205_916);
+      } else {
+        expect.soft(side.decision.parentTokens, sessionId).toBe(expected);
+      }
+    }
+    if (sessionId !== "confirmed") {
+      continue;
+    }
+    expect.soft(await prepare(100_000, "last-completed")).toMatchObject({
+      status: "too-large",
+      decision: { parentTokens: 205_916 },
+    });
+    const refused = { status: "skip", parentTokens: 205_916 };
+    expect.soft(decide(database, parentEntry)).toMatchObject(refused);
+    expect
+      .soft(await resolveSessionParentForkDecision({ storePath, parentEntry }))
+      .toMatchObject(refused);
+    const automatic = await forkSessionEntryFromParentTargetWithPatch({
+      agentId: "main",
+      storePath,
+      contextOnly: true,
+      parentTarget: { canonicalKey: parentSessionKey, storeKeys: [parentSessionKey] },
+      sessionTarget: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+      fallbackEntry: { sessionId: "isolated", updatedAt: 1 },
+    });
+    expect.soft(automatic).toMatchObject({
+      status: "skipped",
+      reason: "decision-skip",
+      decision: refused,
+      sessionEntry: { sessionId: "isolated" },
+    });
+    makeOlderRowUnreadable(storePath, sessionId, 2);
+    expect(await prepare(70_266)).toMatchObject({
+      status: "too-large",
+      decision: { parentTokens: 70_267 },
+    });
+  }
+});
 
 it("reads the same few rows however long the parent is", async () => {
   const storePath = path.join(dirs.make(), "long.sqlite");
@@ -366,16 +516,7 @@ it("refuses through both product entry points without reading the older rows", a
   history.say("assistant", 20, { stopReason: "stop", usage: { input: 104_990, output: 10 } });
   const sessionId = "entry-points";
   await seed(sessionId, history.rows, storePath);
-  // A full read fails on this row, so an answer proves that nothing read it.
-  runOpenClawAgentWriteTransaction(
-    ({ db }) =>
-      db
-        .prepare(
-          "UPDATE transcript_events SET event_json = '{', event_zstd = NULL WHERE session_id = ? AND seq = 5",
-        )
-        .run(sessionId),
-    { agentId: "main", path: storePath },
-  );
+  makeOlderRowUnreadable(storePath, sessionId, 5);
   const parent = {
     agentId: "main",
     parentEntry: { sessionId, updatedAt: 1 },
@@ -421,16 +562,7 @@ it.each([
     expect(decide(database, parentEntry)).toBeUndefined();
     const full = planParentForkDecision(parentEntry, readFull(database, sessionId));
     expect(full.status).toBe(status);
-    // A full read fails on this row, so an answer proves that nothing read it.
-    runOpenClawAgentWriteTransaction(
-      ({ db }) =>
-        db
-          .prepare(
-            "UPDATE transcript_events SET event_json = '{', event_zstd = NULL WHERE session_id = ? AND seq = 5",
-          )
-          .run(sessionId),
-      { agentId: "main", path: storePath },
-    );
+    makeOlderRowUnreadable(storePath, sessionId, 5);
     expect(
       await resolveParentForkDecision({
         agentId: "main",

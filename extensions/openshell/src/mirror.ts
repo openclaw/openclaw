@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { BigIntStats, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isHardlinkFallbackError, publishFileExclusive } from "@openclaw/fs-safe/durability";
@@ -17,13 +18,57 @@ const NESTED_GIT_EXCLUDE_DIRS = [".git"] as const;
 const COPY_TREE_FS_CONCURRENCY = 16;
 type PreservedEntry = "none" | "other" | "metadata";
 
-async function isOwnedMirrorStage(directory: string): Promise<boolean> {
+export async function isOwnedMirrorStage(directory: string): Promise<boolean> {
   const owner = path.join(directory, MIRROR_OWNER_DIR);
   if (!(await lstatIfExists(owner, "ENOENT"))?.isDirectory()) {
     return false;
   }
   const marker = await lstatIfExists(path.join(owner, ".git"), "ENOENT");
   return marker?.isFile() === true && marker.size === 0;
+}
+
+async function lstatBufferIfExists(pathBuffer: Buffer): Promise<Stats | undefined> {
+  try {
+    return await fs.lstat(pathBuffer);
+  } catch (error) {
+    if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+async function isOwnedMirrorStageBuffer(directoryPath: Buffer): Promise<boolean> {
+  const owner = Buffer.concat([directoryPath, Buffer.from(`${path.sep}${MIRROR_OWNER_DIR}`)]);
+  const ownerStats = await lstatBufferIfExists(owner);
+  if (!ownerStats?.isDirectory()) {
+    return false;
+  }
+  const marker = await lstatBufferIfExists(Buffer.concat([owner, Buffer.from(`${path.sep}.git`)]));
+  return marker?.isFile() === true && marker.size === 0;
+}
+
+function normalizeMirrorExcludedName(name: string, literalNames: boolean): string {
+  return literalNames ? name.toLowerCase() : normalizeLowercaseStringOrEmpty(name);
+}
+
+const MIRROR_ALIAS_FOLD_IGNORED = /[\u200B-\u200D\uFEFF]/gu;
+
+export const MIRROR_ALIAS_LOOKUP_INCONCLUSIVE =
+  "OpenShell mirror creation alias lookup was inconclusive; choose a different destination name or use remote mode";
+
+function mirrorAliasFold(name: string): string {
+  return name.normalize("NFC").replace(MIRROR_ALIAS_FOLD_IGNORED, "").toUpperCase();
+}
+
+function hasKnownMirrorIdentity(
+  left: { dev: bigint | number; ino: bigint | number },
+  right: { dev: bigint | number; ino: bigint | number },
+): boolean {
+  return (
+    process.platform !== "win32" ||
+    (left.dev !== 0n && left.ino !== 0n && right.dev !== 0n && right.ino !== 0n)
+  );
 }
 
 function createExcludeMatcher(
@@ -35,7 +80,7 @@ function createExcludeMatcher(
   const excluded = new Set((excludeDirs ?? []).map((d) => normalizeLowercaseStringOrEmpty(d)));
   let aliases: Promise<ShadowMatcher> | undefined;
   return async (name: string) => {
-    if (excluded.has(literalNames ? name.toLowerCase() : normalizeLowercaseStringOrEmpty(name))) {
+    if (excluded.has(normalizeMirrorExcludedName(name, literalNames))) {
       return true;
     }
     if (
@@ -56,6 +101,397 @@ function nestedMirrorExclusions(excludeDirs?: readonly string[]) {
   return excludeDirs?.some((entry) => normalizeLowercaseStringOrEmpty(entry) === ".git")
     ? NESTED_GIT_EXCLUDE_DIRS
     : undefined;
+}
+
+type MirrorResolvedEntry = {
+  name: string;
+  stats: BigIntStats;
+};
+type MirrorDirectoryNameCacheEntry = {
+  names: string[];
+  nameSet: Set<string>;
+  dev: bigint;
+  ino: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+};
+
+const MIRROR_DIRECTORY_NAME_CACHE_LIMIT = 128;
+const mirrorDirectoryNameCache = new Map<string, MirrorDirectoryNameCacheEntry>();
+
+function cacheMirrorDirectoryNames(parentDir: string, entry: MirrorDirectoryNameCacheEntry) {
+  mirrorDirectoryNameCache.set(parentDir, entry);
+  while (mirrorDirectoryNameCache.size > MIRROR_DIRECTORY_NAME_CACHE_LIMIT) {
+    const oldest = mirrorDirectoryNameCache.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    mirrorDirectoryNameCache.delete(oldest);
+  }
+}
+
+async function mirrorReadDirectoryNames(
+  parentDir: string,
+  refresh = false,
+): Promise<{ names: string[]; nameSet: Set<string> }> {
+  try {
+    const stats = await fs.lstat(parentDir, { bigint: true });
+    const cached = refresh ? undefined : mirrorDirectoryNameCache.get(parentDir);
+    if (
+      cached &&
+      cached.dev === stats.dev &&
+      cached.ino === stats.ino &&
+      cached.mtimeNs === stats.mtimeNs &&
+      cached.ctimeNs === stats.ctimeNs
+    ) {
+      return cached;
+    }
+    const names = await fs.readdir(parentDir);
+    cacheMirrorDirectoryNames(parentDir, {
+      names,
+      nameSet: new Set(names),
+      dev: stats.dev,
+      ino: stats.ino,
+      mtimeNs: stats.mtimeNs,
+      ctimeNs: stats.ctimeNs,
+    });
+    return { names, nameSet: new Set(names) };
+  } catch (error) {
+    mirrorDirectoryNameCache.delete(parentDir);
+    throw error;
+  }
+}
+
+async function mirrorReadDirectoryNamesStrict(
+  parentDir: string,
+  directoryRemotePath: string,
+  publishedNames?: ReadonlySet<string>,
+): Promise<string[]> {
+  const bufferNames = await fs.readdir(parentDir, { encoding: "buffer" });
+  const names: string[] = [];
+  const parentPrefix = parentDir.endsWith(path.sep)
+    ? Buffer.from(parentDir)
+    : Buffer.from(`${parentDir}${path.sep}`);
+  for (const nameBuffer of bufferNames) {
+    const name = nameBuffer.toString("utf8");
+    if (publishedNames && !publishedNames.has(name)) {
+      continue;
+    }
+    if (Buffer.from(name, "utf8").equals(nameBuffer)) {
+      names.push(name);
+      continue;
+    }
+    if (publishedNames) {
+      continue;
+    }
+    const entryPath = Buffer.concat([parentPrefix, nameBuffer]);
+    let stats: Stats;
+    try {
+      stats = await fs.lstat(entryPath);
+    } catch (error) {
+      if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
+        continue;
+      }
+      throw error;
+    }
+    if (!stats.isFile() && !stats.isDirectory()) {
+      continue;
+    }
+    if (stats.isDirectory() && (await isOwnedMirrorStageBuffer(entryPath))) {
+      continue;
+    }
+    throw new Error(
+      `Sandbox copy listing failed (invalid UTF-8 name): cannot list ${directoryRemotePath}. Remove or rename the entry and retry.`,
+    );
+  }
+  return names;
+}
+
+async function mirrorFindEntryByIdentity(
+  parentDir: string,
+  entries: readonly string[],
+  requestedStats: BigIntStats,
+): Promise<MirrorResolvedEntry | undefined> {
+  for (const entry of entries) {
+    let entryStats: BigIntStats;
+    try {
+      entryStats = await fs.lstat(path.join(parentDir, entry), { bigint: true });
+    } catch (error) {
+      if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
+        continue;
+      }
+      throw error;
+    }
+    if (sameFileIdentity(requestedStats, entryStats)) {
+      return { name: entry, stats: entryStats };
+    }
+  }
+  return undefined;
+}
+
+async function mirrorResolveEntry(
+  parentDir: string,
+  requestedName: string,
+): Promise<MirrorResolvedEntry | undefined> {
+  const requestedPath = path.join(parentDir, requestedName);
+  let requestedStats: BigIntStats;
+  try {
+    requestedStats = await fs.lstat(requestedPath, { bigint: true });
+  } catch (error) {
+    if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
+      return undefined;
+    }
+    throw error;
+  }
+  let entries: { names: string[]; nameSet: Set<string> };
+  try {
+    entries = await mirrorReadDirectoryNames(parentDir);
+  } catch (error) {
+    if (hasNodeErrorCode(error, "EACCES") || hasNodeErrorCode(error, "EPERM")) {
+      return { name: requestedName, stats: requestedStats };
+    }
+    throw error;
+  }
+  if (entries.nameSet.has(requestedName)) {
+    return { name: requestedName, stats: requestedStats };
+  }
+  const matched = await mirrorFindEntryByIdentity(parentDir, entries.names, requestedStats);
+  if (matched) {
+    return matched;
+  }
+  let refreshed: { names: string[]; nameSet: Set<string> };
+  try {
+    refreshed = await mirrorReadDirectoryNames(parentDir, true);
+  } catch (error) {
+    if (hasNodeErrorCode(error, "EACCES") || hasNodeErrorCode(error, "EPERM")) {
+      return { name: requestedName, stats: requestedStats };
+    }
+    throw error;
+  }
+  if (refreshed.nameSet.has(requestedName)) {
+    return { name: requestedName, stats: requestedStats };
+  }
+  return (
+    (await mirrorFindEntryByIdentity(parentDir, refreshed.names, requestedStats)) ?? {
+      name: requestedName,
+      stats: requestedStats,
+    }
+  );
+}
+
+async function mirrorRemovedShadowPrefixes(
+  hostRoot: string,
+  shadowPaths: readonly string[],
+): Promise<string[]> {
+  const removed: string[] = [];
+  for (const shadow of shadowPaths) {
+    const parts = shadow.split("/").filter(Boolean);
+    let cursor = hostRoot;
+    const actualParts: string[] = [];
+    for (const [index, part] of parts.entries()) {
+      const entry = await mirrorResolveEntry(cursor, part);
+      if (!entry) {
+        break;
+      }
+      actualParts.push(entry.name);
+      if (
+        index === parts.length - 1 ||
+        entry.stats.isSymbolicLink() ||
+        !entry.stats.isDirectory()
+      ) {
+        removed.push(actualParts.join("/"));
+        break;
+      }
+      cursor = path.join(cursor, entry.name);
+    }
+  }
+  return removed;
+}
+
+async function mirrorStoredRelativeDir(hostRoot: string, relativeDir: string): Promise<string> {
+  const parts = relativeDir.split("/").filter((part) => part && part !== ".");
+  if (parts.length === 0) {
+    return "";
+  }
+  let cursor = hostRoot;
+  const actualParts: string[] = [];
+  for (const part of parts) {
+    const entry = await mirrorResolveEntry(cursor, part);
+    if (!entry) {
+      return relativeDir;
+    }
+    actualParts.push(entry.name);
+    cursor = path.join(cursor, entry.name);
+  }
+  return actualParts.join("/");
+}
+
+export async function statMirrorWorkspaceRoot(root: string): Promise<Stats | undefined> {
+  try {
+    return await fs.stat(root);
+  } catch (error) {
+    if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+export async function isMirrorPublishedPath(params: {
+  hostRoot: string;
+  hostPath: string;
+  shadowPaths?: readonly string[];
+}): Promise<boolean> {
+  const relative = path.relative(params.hostRoot, params.hostPath);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    return false;
+  }
+  const rootStats = await statMirrorWorkspaceRoot(params.hostRoot);
+  if (!rootStats?.isDirectory()) {
+    return false;
+  }
+  if (await isOwnedMirrorStage(params.hostRoot)) {
+    return false;
+  }
+  const removedShadowPrefixes = params.shadowPaths
+    ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
+    : [];
+  const segments = relative.split(path.sep).filter(Boolean);
+  let currentPath = params.hostRoot;
+  const actualParts: string[] = [];
+  for (const [index, segment] of segments.entries()) {
+    const entry = await mirrorResolveEntry(currentPath, segment);
+    if (!entry) {
+      return false;
+    }
+    if (await matchesMirrorExcludedComponent(currentPath, entry.name, index)) {
+      return false;
+    }
+    actualParts.push(entry.name);
+    const actualRelative = actualParts.join("/");
+    if (
+      removedShadowPrefixes.some(
+        (prefix) => actualRelative === prefix || actualRelative.startsWith(`${prefix}/`),
+      )
+    ) {
+      return false;
+    }
+    if (entry.stats.isSymbolicLink()) {
+      return false;
+    }
+    const entryPath = path.join(currentPath, entry.name);
+    if (index === segments.length - 1) {
+      if (entry.stats.isDirectory()) {
+        return !(await isOwnedMirrorStage(entryPath));
+      }
+      return entry.stats.isFile();
+    }
+    if (!entry.stats.isDirectory() || (await isOwnedMirrorStage(entryPath))) {
+      return false;
+    }
+    currentPath = entryPath;
+  }
+  return true;
+}
+
+export type MirrorAdmittedDirectoryEntry = {
+  name: string;
+  isDirectory: boolean;
+  isFile: boolean;
+};
+
+export function mirrorExcludedNames(relativeDir: string) {
+  return relativeDir ? NESTED_GIT_EXCLUDE_DIRS : DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS;
+}
+
+export function mirrorPublicationExcludes(hostRoot: string, relativeDir: string) {
+  const parent = path.resolve(hostRoot, relativeDir);
+  return (name: string) => matchesMirrorExcludedComponent(parent, name, relativeDir ? 1 : 0);
+}
+
+export async function listMirrorAdmittedDirectory(params: {
+  publishedNames?: ReadonlySet<string>;
+  hostRoot: string;
+  relativeDir: string;
+  rootDirectory: boolean;
+  directoryPath: string;
+  directoryRemotePath: string;
+  publishedRoots: readonly string[];
+  shadowPaths?: readonly string[];
+  hostDirectoryMissing?: boolean;
+  mirrorDepthOffset?: number;
+}): Promise<MirrorAdmittedDirectoryEntry[]> {
+  const entries: MirrorAdmittedDirectoryEntry[] = [];
+  if (!params.hostDirectoryMissing) {
+    const relativeDirPosix = await mirrorStoredRelativeDir(params.hostRoot, params.relativeDir);
+    const depth = (params.mirrorDepthOffset ?? 0) + (relativeDirPosix ? 1 : 0);
+    const removedShadowPrefixes = params.shadowPaths
+      ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
+      : [];
+    for (const name of (
+      await mirrorReadDirectoryNamesStrict(
+        params.directoryPath,
+        params.directoryRemotePath,
+        params.publishedNames,
+      )
+    ).toSorted()) {
+      if (await matchesMirrorExcludedComponent(params.directoryPath, name, depth)) {
+        continue;
+      }
+      const childRelativePosix = relativeDirPosix ? `${relativeDirPosix}/${name}` : name;
+      if (
+        removedShadowPrefixes.some(
+          (prefix) => childRelativePosix === prefix || childRelativePosix.startsWith(`${prefix}/`),
+        )
+      ) {
+        continue;
+      }
+      const entryPath = path.join(params.directoryPath, name);
+      const stats = await lstatIfExists(entryPath, "ENOENT");
+      if (!stats) {
+        continue;
+      }
+      if (stats.isDirectory()) {
+        if (await isOwnedMirrorStage(entryPath)) {
+          continue;
+        }
+        entries.push({ name, isDirectory: true, isFile: false });
+      } else if (stats.isFile()) {
+        entries.push({ name, isDirectory: false, isFile: true });
+      }
+    }
+  }
+  const nestedNames = new Set<string>();
+  for (const root of params.publishedRoots) {
+    if (root === params.directoryRemotePath) {
+      continue;
+    }
+    const relative = path.posix.relative(params.directoryRemotePath, root);
+    if (
+      !relative ||
+      relative === ".." ||
+      relative.startsWith("../") ||
+      path.posix.isAbsolute(relative)
+    ) {
+      continue;
+    }
+    nestedNames.add(relative.split("/")[0]!);
+  }
+  for (const name of [...nestedNames].toSorted()) {
+    if (params.publishedNames && !params.publishedNames.has(name)) {
+      continue;
+    }
+    const existing = entries.find((entry) => entry.name === name);
+    if (existing) {
+      if (!existing.isDirectory) {
+        existing.isDirectory = true;
+        existing.isFile = false;
+      }
+    } else {
+      entries.push({ name, isDirectory: true, isFile: false });
+    }
+  }
+  return entries.toSorted((left, right) => left.name.localeCompare(right.name));
 }
 
 export async function isMirrorWorkdir(
@@ -87,6 +523,286 @@ export async function isMirrorWorkdir(
   return true;
 }
 
+const DEFAULT_MIRROR_EXCLUDE_SET = new Set(
+  DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS.map((entry) => normalizeLowercaseStringOrEmpty(entry)),
+);
+const NESTED_MIRROR_EXCLUDE_SET = new Set(
+  NESTED_GIT_EXCLUDE_DIRS.map((entry) => normalizeLowercaseStringOrEmpty(entry)),
+);
+export async function isMirrorHostOnlyPath(
+  hostRoot: string,
+  parts: readonly string[],
+  depthOffset = 0,
+  refuseAmbiguousAlias = false,
+): Promise<boolean> {
+  return (await inspectMirrorHostOnlyPath(hostRoot, parts, depthOffset, refuseAmbiguousAlias))
+    .hostOnly;
+}
+
+export type MirrorPathInspection = {
+  hostOnly: boolean;
+  directory?: string;
+  blockedByNonDirectory?: "file" | "symlink" | "other";
+};
+
+export async function inspectMirrorHostOnlyPath(
+  hostRoot: string,
+  parts: readonly string[],
+  depthOffset: number,
+  refuseAmbiguousAlias: boolean,
+): Promise<MirrorPathInspection> {
+  if (parts.some((part) => !part || part === "." || part === "..")) {
+    return { hostOnly: true };
+  }
+  const resolvedRoot = await resolveMirrorInspectionRoot(hostRoot);
+  if (!resolvedRoot) {
+    return { hostOnly: false };
+  }
+  let parentDirectory = resolvedRoot;
+  if (await isMirrorOwnedRecoveryDirectory(parentDirectory)) {
+    return { hostOnly: true };
+  }
+  if (!(await lstatIfExists(parentDirectory, "ENOENT_OR_ENOTDIR"))?.isDirectory()) {
+    return { hostOnly: false };
+  }
+  for (const [index, part] of parts.entries()) {
+    const candidatePath = path.join(parentDirectory, part);
+    if (
+      await matchesMirrorExcludedComponent(
+        parentDirectory,
+        part,
+        depthOffset + index,
+        refuseAmbiguousAlias,
+      )
+    ) {
+      return { hostOnly: true };
+    }
+    if (await isMirrorOwnedRecoveryDirectory(candidatePath)) {
+      return { hostOnly: true };
+    }
+    const candidateStats = await lstatIfExists(candidatePath, "ENOENT_OR_ENOTDIR");
+    if (!candidateStats?.isDirectory()) {
+      const isSymlink = candidateStats?.isSymbolicLink() === true;
+      if (!isSymlink) {
+        for (const [tailIndex, tailPart] of parts.slice(index + 1).entries()) {
+          const tailDepth = depthOffset + index + tailIndex + 1;
+          if (isLiteralMirrorExcludedName(tailPart, tailDepth)) {
+            return { hostOnly: true };
+          }
+          if (refuseAmbiguousAlias && isAmbiguousMirrorAliasName(tailPart, tailDepth)) {
+            throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
+          }
+        }
+      }
+      if (candidateStats && !isSymlink && index + 1 < parts.length) {
+        return {
+          hostOnly: false,
+          blockedByNonDirectory: candidateStats.isFile() ? "file" : "other",
+        };
+      }
+      return { hostOnly: false };
+    }
+    parentDirectory = candidatePath;
+  }
+  return { hostOnly: false, directory: parentDirectory };
+}
+
+async function resolveMirrorInspectionRoot(hostRoot: string): Promise<string | undefined> {
+  try {
+    return await fs.realpath(hostRoot);
+  } catch (error) {
+    if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+export async function containsMirrorHostOnlyPath(
+  hostRoot: string,
+  parts: readonly string[],
+  depthOffset = 0,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  signal?.throwIfAborted();
+  const walk = await inspectMirrorHostOnlyPath(hostRoot, parts, depthOffset, false);
+  if (walk.hostOnly) {
+    return true;
+  }
+  if (!walk.directory) {
+    return false;
+  }
+  return await directoryContainsMirrorHostOnlyPath(
+    walk.directory,
+    depthOffset + parts.length,
+    signal,
+  );
+}
+
+async function isMirrorOwnedRecoveryDirectory(directory: string): Promise<boolean> {
+  const stats = await lstatIfExists(directory, "ENOENT_OR_ENOTDIR");
+  return stats?.isDirectory() === true && (await isOwnedMirrorStage(directory));
+}
+
+export async function isMirrorHostOnlyChild(
+  parentDirectory: string,
+  name: string,
+  depth: number,
+): Promise<boolean> {
+  const candidatePath = path.join(parentDirectory, name);
+  if (await isMirrorOwnedRecoveryDirectory(candidatePath)) {
+    return true;
+  }
+  return await matchesMirrorExcludedComponent(parentDirectory, name, depth, false);
+}
+
+async function observedMirrorEntry(
+  parent: string,
+  listed: string[],
+  name: string,
+  candidate: NonNullable<Awaited<ReturnType<typeof statMirrorEntry>>>,
+): Promise<string | undefined> {
+  if (listed.includes(name)) {
+    return name;
+  }
+  if (!candidate.isFile() || candidate.nlink < 2n) {
+    return undefined;
+  }
+  // Folding can group distinct files. Only count entries with the lookup's
+  // identity, and refuse ambiguity if any candidate cannot be inspected.
+  const key = mirrorAliasFold(name);
+  let match: string | undefined;
+  for (const entry of listed) {
+    if (mirrorAliasFold(entry) !== key) {
+      continue;
+    }
+    const stats = await statMirrorEntry(path.join(parent, entry)).catch(() => undefined);
+    if (!stats || !hasKnownMirrorIdentity(candidate, stats)) {
+      return undefined;
+    }
+    if (!sameFileIdentity(candidate, stats)) {
+      continue;
+    }
+    if (match !== undefined) {
+      return undefined;
+    }
+    match = entry;
+  }
+  return match;
+}
+
+async function matchesMirrorExcludedComponent(
+  parentDirectory: string,
+  name: string,
+  depth: number,
+  refuseAmbiguousAlias = false,
+): Promise<boolean> {
+  if (isLiteralMirrorExcludedName(name, depth)) {
+    return true;
+  }
+  const candidatePath = path.join(parentDirectory, name);
+  const candidateStats = await statMirrorEntry(candidatePath);
+  if (!candidateStats) {
+    if (refuseAmbiguousAlias && isAmbiguousMirrorAliasName(name, depth)) {
+      throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
+    }
+    return false;
+  }
+  const excludeDirs =
+    depth === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS;
+  for (const excluded of excludeDirs) {
+    const excludedStats = await statMirrorEntry(path.join(parentDirectory, excluded));
+    if (!excludedStats || !sameFileIdentity(candidateStats, excludedStats)) {
+      continue;
+    }
+    if (!hasKnownMirrorIdentity(candidateStats, excludedStats)) {
+      continue;
+    }
+    let listed: string[];
+    try {
+      listed = await fs.readdir(parentDirectory);
+    } catch {
+      return true;
+    }
+    const observedName = await observedMirrorEntry(parentDirectory, listed, name, candidateStats);
+    if (!observedName) {
+      return true;
+    }
+    let separateEntry = false;
+    for (const entry of listed) {
+      if (entry === observedName || mirrorAliasFold(entry) !== mirrorAliasFold(excluded)) {
+        continue;
+      }
+      const entryStats = await statMirrorEntry(path.join(parentDirectory, entry)).catch(
+        () => undefined,
+      );
+      if (
+        entryStats &&
+        sameFileIdentity(candidateStats, entryStats) &&
+        hasKnownMirrorIdentity(candidateStats, entryStats)
+      ) {
+        separateEntry = true;
+        break;
+      }
+    }
+    if (separateEntry) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function isLiteralMirrorExcludedName(name: string, depth: number): boolean {
+  const excludeSet = depth === 0 ? DEFAULT_MIRROR_EXCLUDE_SET : NESTED_MIRROR_EXCLUDE_SET;
+  return excludeSet.has(normalizeMirrorExcludedName(name, depth !== 0));
+}
+
+function isAmbiguousMirrorAliasName(name: string, depth: number): boolean {
+  const excludeDirs =
+    depth === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS;
+  const foldedName = mirrorAliasFold(name);
+  return excludeDirs.some((excluded) => mirrorAliasFold(excluded) === foldedName);
+}
+
+async function directoryContainsMirrorHostOnlyPath(
+  directory: string,
+  depth: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  signal?.throwIfAborted();
+  let names: Buffer[];
+  try {
+    names = await fs.readdir(directory, { encoding: "buffer" });
+  } catch (error) {
+    if (hasNodeErrorCode(error, "ENOENT")) {
+      return false;
+    }
+    throw error;
+  }
+  for (const bytes of names) {
+    signal?.throwIfAborted();
+    const name = bytes.toString("utf8");
+    if (!Buffer.from(name, "utf8").equals(bytes)) {
+      throw new Error(
+        "OpenShell cannot inspect a directory entry with an invalid UTF-8 name. Rename the entry on the host and retry.",
+      );
+    }
+    const candidatePath = path.join(directory, name);
+    if (await isMirrorHostOnlyChild(directory, name, depth)) {
+      return true;
+    }
+    const child = await lstatIfExists(candidatePath, "ENOENT");
+    if (
+      child?.isDirectory() &&
+      (await directoryContainsMirrorHostOnlyPath(candidatePath, depth + 1, signal))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const runLimitedFs = pLimit(COPY_TREE_FS_CONCURRENCY);
 
 async function regularFileSignature(file: string, mode: number): Promise<string> {
@@ -104,6 +820,17 @@ async function statShadowEntry(file: string) {
       throw error;
     }
     return undefined;
+  }
+}
+
+async function statMirrorEntry(file: string) {
+  try {
+    return await fs.lstat(file, { bigint: true });
+  } catch (error) {
+    if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
+      return undefined;
+    }
+    throw error;
   }
 }
 
@@ -155,9 +882,7 @@ export async function createMirrorShadowMatcher(
             if (!left || !right || !sameFileIdentity(left, right)) {
               continue nextShadow;
             }
-            const knownIdentity =
-              process.platform !== "win32" ||
-              (left.dev !== 0n && left.ino !== 0n && right.dev !== 0n && right.ino !== 0n);
+            const knownIdentity = hasKnownMirrorIdentity(left, right);
             if (knownIdentity && (left.isDirectory() || left.nlink === 1n)) {
               continue;
             }
@@ -250,8 +975,9 @@ async function hostFileSignature(file: string): Promise<string | undefined> {
   return stat.isFile() ? await regularFileSignature(file, stat.mode) : "other";
 }
 
-async function publishMirrorFile(params: {
-  source: string;
+async function publishMirrorEntry(params: {
+  source?: string;
+  directory?: boolean;
   target: string;
   base: string | undefined;
   remote: string | undefined;
@@ -281,7 +1007,11 @@ async function publishMirrorFile(params: {
     const owner = path.join(stage, MIRROR_OWNER_DIR);
     await fs.mkdir(owner);
     await fs.writeFile(path.join(owner, ".git"), "", { flag: "wx" });
-    await runLimitedFs(fs.copyFile, params.source, incoming);
+    if (params.source) {
+      await runLimitedFs(fs.copyFile, params.source, incoming);
+    } else {
+      await runLimitedFs(fs.writeFile, incoming, "", { flag: "wx" });
+    }
     try {
       await install(incoming, ready);
     } catch (error) {
@@ -319,6 +1049,24 @@ async function publishMirrorFile(params: {
     const keepHost = local !== params.base;
     if (keepHost && !restore) {
       return local === params.remote ? "none" : "conflict";
+    }
+    if (!keepHost && !params.source) {
+      if (params.directory) {
+        try {
+          await runLimitedFs(() => fs.mkdir(params.target));
+        } catch (error) {
+          if (!hasNodeErrorCode(error, "EEXIST")) {
+            throw error;
+          }
+          restore = false;
+          return "conflict";
+        }
+      } else if (restore && (await lstatIfExists(params.target, "ENOENT"))) {
+        restore = false;
+        return "conflict";
+      }
+      restore = false;
+      return "none";
     }
     const installed = await installIfAbsent(keepHost ? previous : ready);
     restore = false;
@@ -386,6 +1134,7 @@ async function reconcileMirrorPath(params: {
   sourcePath?: string;
   isShadow?: ShadowMatcher;
   merge?: MirrorMerge;
+  parentCompared: boolean;
   targetPath: string;
   relativePath: string;
   replace: boolean;
@@ -425,7 +1174,7 @@ async function reconcileMirrorPath(params: {
     if (remote === base) {
       return "other";
     }
-    if (preserveHost || !sourceFile) {
+    if (preserveHost || (!sourceFile && !params.parentCompared)) {
       const local = preserveHost
         ? "other"
         : await mirrorSignature(params.targetPath, params.relativePath, params.excludeDirs, {
@@ -450,16 +1199,46 @@ async function reconcileMirrorPath(params: {
     return "other";
   }
   let prepareDirectory: (() => Promise<PreservedEntry | "conflict">) | undefined;
+  const publishEntry = async ({ recoveryRoot }: MirrorMerge): Promise<PreservedEntry> => {
+    let failure: Error | undefined;
+    try {
+      const result = await publishMirrorEntry({
+        source: sourceFile,
+        directory: sourceDir !== undefined,
+        target: params.targetPath,
+        base: targetStats?.isDirectory() ? undefined : base,
+        remote,
+        prepareDirectory,
+      });
+      if (result !== "conflict") {
+        return result;
+      }
+    } catch (error) {
+      failure = error instanceof Error ? error : new Error(String(error));
+    }
+    return await reportMirrorFailure(
+      recoveryRoot,
+      params.relativePath,
+      sourceFile,
+      sourceDir,
+      params.excludeDirs,
+      failure,
+    );
+  };
   if (sourceDir || targetStats?.isDirectory()) {
     const reconcileDirectoryEntry = async (): Promise<PreservedEntry> => {
       if (targetStats && !targetStats.isDirectory()) {
-        await runLimitedFs(fs.rm, params.targetPath, { force: true });
+        if (merge) {
+          await publishEntry(merge);
+        } else {
+          await runLimitedFs(fs.rm, params.targetPath, { force: true });
+        }
       }
       const preservedEntries = await reconcileMirrorDirectory({
         hostRoot: params.hostRoot,
         sourceDir,
         targetDir: params.targetPath,
-        merge: sourceDir ? merge : undefined,
+        merge,
         isShadow: params.isShadow,
         relativePath: params.relativePath,
         replace: params.replace,
@@ -495,34 +1274,13 @@ async function reconcileMirrorPath(params: {
         return kept;
       }
     }
-  } else if (targetStats && !(merge && sourceFile)) {
+  } else if (targetStats && !merge) {
     await runLimitedFs(fs.rm, params.targetPath, { force: true });
   }
-  if (sourceFile && merge) {
-    let failure: Error | undefined;
-    try {
-      const result = await publishMirrorFile({
-        source: sourceFile,
-        target: params.targetPath,
-        base: targetStats?.isDirectory() ? undefined : base,
-        remote,
-        prepareDirectory,
-      });
-      if (result !== "conflict") {
-        return result;
-      }
-    } catch (error) {
-      failure = error instanceof Error ? error : new Error(String(error));
-    }
-    await reportMirrorFailure(
-      merge.recoveryRoot,
-      params.relativePath,
-      sourceFile,
-      undefined,
-      params.excludeDirs,
-      failure,
-    );
-  } else if (sourceFile) {
+  if (merge && (sourceFile || targetStats?.isFile())) {
+    return await publishEntry(merge);
+  }
+  if (sourceFile) {
     await runLimitedFs(fs.copyFile, sourceFile, params.targetPath);
   }
   return "none";
@@ -560,6 +1318,7 @@ async function reconcileMirrorDirectory(params: {
         reconcileMirrorPath({
           hostRoot: params.hostRoot,
           merge: params.merge,
+          parentCompared: !sourceDir,
           isShadow: params.isShadow,
           sourcePath:
             sourceDir && sourceEntries.has(entry) ? path.join(sourceDir, entry) : undefined,

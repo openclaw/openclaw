@@ -35,6 +35,7 @@ export type {
 export { PersistentResponsesTurn } from "../transports/openai-responses-continuation.js";
 export {
   readResponsesInputReplayState,
+  isEmptyFailedReply,
   restoreCompactedResponsesDeadline,
 } from "../transports/openai-responses-input-replay.js";
 export { responsesRequestLifecycle } from "../transports/openai-responses-request-lifecycle.js";

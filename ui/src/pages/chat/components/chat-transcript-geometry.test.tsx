@@ -436,6 +436,30 @@ it("reveals measured opening rows after one frame even when compact history is s
   }
 });
 
+it("counts restored rows as placed while their history is still loading", async () => {
+  const frame = stubAnimationFrames();
+  transcriptDomState.measuredRowHeight = 90;
+  const rows = contentRows(2, "restored:", "Saved message");
+  const transcript = createChatTranscript(() => "restored");
+  transcript.renderSession("agent:main:restored", (session) => {
+    session.layout.configureRows(
+      threadProps("restored", "agent:main:restored", [], { loading: true, restoring: true }),
+      "gutter",
+      false,
+    );
+  });
+  const mounting = mountTestTranscript("restored", rows, transcript);
+  try {
+    frame();
+    await waitForSolid(() => expect(transcript.isFramePlaced).toBe(true));
+    expect(transcript.isPositionSettled).toBe(false);
+  } finally {
+    transcript.scrollToEnd();
+    await mounting;
+    transcript.dispose();
+  }
+});
+
 it.each([false, true])(
   "coalesces end geometry across commits and retires disconnected work=%s",
   async (disconnect) => {

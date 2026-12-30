@@ -65,9 +65,6 @@ function sendGoogleInputPcm(session: Session, pcm: Buffer): void {
 }
 
 function convertMulaw8kToPcm16k(muLaw: Buffer): Buffer {
-  if (muLaw.length === 0) {
-    return Buffer.alloc(0);
-  }
   const pcm = Buffer.alloc(muLaw.length * 4);
   for (let i = 0; i < muLaw.length; i += 1) {
     const current = MULAW_LINEAR_SAMPLES[muLaw[i] ?? 0] ?? 0;

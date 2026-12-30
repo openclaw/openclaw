@@ -126,6 +126,21 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     expect(host.fallbackStatus).toBeNull();
   });
 
+  it("records a background wake from its start event only for the open chat", () => {
+    const host = createTimedHost({ chatRunId: null });
+    const start = { phase: "start", continuation: { source: "exec" } };
+    emitEvent(host, "other", 1, "lifecycle", start, "agent:other:main");
+    emitEvent(host, "prompt", 1, "lifecycle", { phase: "start" });
+    expect(host.chatRunContinuation ?? null).toBeNull();
+    emitEvent(host, "wake", 1, "lifecycle", start);
+    const wake = { runId: "wake", source: "exec", startedAt: TOOL_STREAM_TEST_NOW };
+    expect(host.chatRunContinuation).toEqual(wake);
+    emitEvent(host, "wake", 2, "lifecycle", { phase: "start" });
+    expect(host.chatRunContinuation).toEqual(wake);
+    emitEvent(host, "next", 1, "lifecycle", { phase: "start" });
+    expect(host.chatRunContinuation).toBeNull();
+  });
+
   it("keeps a run's live context handoff until a failed run or a session reset retires it", () => {
     const host = createTimedHost({ chatRunId: "run-1" });
     const handoff = { previousModel: "fixture/a", omitted: 3 };
@@ -139,13 +154,15 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     emitEvent(host, "run-2", 1, "lifecycle", { phase: "end", aborted: true });
     emitEvent(host, "run-1", 2, "lifecycle", { phase: "end" });
     expect(host.chatContextHandoff).toMatchObject({ runId: "run-1" });
-    const owner = {
+    const owner: Parameters<typeof reduceChatSessionProjection>[0] = {
       sessionKey: host.sessionKey,
       chatMessages: [],
       chatContextHandoff: host.chatContextHandoff,
+      chatRunContinuation: { runId: "wake", source: "exec", startedAt: 0 },
     };
     reduceChatSessionProjection(owner, { type: "sessionReset" });
     expect(owner.chatContextHandoff).toBeNull();
+    expect(owner.chatRunContinuation).toBeNull();
     emitEvent(host, "run-1", 3, "lifecycle", sent);
     emitEvent(host, "run-1", 4, "lifecycle", { phase: "end", aborted: true });
     expect(host.chatContextHandoff).toBeNull();
@@ -243,6 +260,36 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     });
     expect(host.chatContextHandoff?.reason).toBe("rate_limit");
     expect(host.fallbackStatus).toBeNull();
+  });
+
+  it("retires only the failed attempt's live handoff when the run falls back", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    const sent = {
+      phase: "model",
+      provider: "fixture",
+      model: "small",
+      contextHandoff: { previousModel: "fixture/first", omitted: 4 },
+    };
+    const step = {
+      phase: "fallback_step",
+      fallbackStepFinalOutcome: "next_fallback",
+      fallbackStepFromModel: "fixture/small",
+      fallbackStepToModel: "fixture/large",
+    };
+    emitEvent(host, "run-1", 1, "lifecycle", sent);
+    emitEvent(host, "run-2", 1, "lifecycle", step);
+    emitEvent(host, "run-1", 2, "lifecycle", step, "agent:other:main");
+    expect(host.chatContextHandoff?.route).toBe("fixture/small");
+
+    // A backup that gets the whole history sends no replacement handoff.
+    emitEvent(host, "run-1", 3, "lifecycle", step);
+    expect(host.chatContextHandoff).toBeNull();
+
+    emitEvent(host, "run-1", 4, "lifecycle", { ...sent, model: "large" });
+    emitEvent(host, "run-1", 5, "lifecycle", step);
+    emitEvent(host, "run-1", 6, "lifecycle", { ...step, fallbackStepFinalOutcome: "succeeded" });
+    emitEvent(host, "run-1", 7, "lifecycle", { phase: "end" });
+    expect(host.chatContextHandoff?.route).toBe("fixture/large");
   });
 
   it("keeps the running backup model until the call advances, even without a fallback step", () => {
