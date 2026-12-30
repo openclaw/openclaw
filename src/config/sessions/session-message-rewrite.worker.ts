@@ -1,5 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { runWithSqliteBusyTimeout } from "../../infra/sqlite-busy-timeout.js";
+import { retryBusyWorkerBegin } from "../../infra/sqlite-worker-admission-retry.js";
 import type { SqliteWorkerBackend } from "../../infra/sqlite-worker-contract.js";
 import {
   readSessionTranscriptRunId,
@@ -279,12 +282,32 @@ function prepareLockedTranscriptAppend(
   };
 }
 
+function writeLockedTranscript<T>(
+  context: AgentWorkerOperationContext,
+  write: (database: OpenClawAgentDatabase) => T,
+): T {
+  const database = context.open();
+  return retryBusyWorkerBegin(database, write, (operation, busyTimeoutMs) => {
+    const run = (callback: typeof operation) =>
+      context.writeTransaction("session.transcript.locked-write", "Locked transcript", callback);
+    if (busyTimeoutMs === undefined || isPostgresSqlConnection(database.db)) {
+      return run(operation);
+    }
+    return runWithSqliteBusyTimeout(database.db, busyTimeoutMs, (restore) =>
+      run((current) => {
+        restore();
+        return operation(current);
+      }),
+    );
+  });
+}
+
 function commitLockedTranscript(
   input: LockedTranscriptMutation,
   context: AgentWorkerOperationContext,
 ) {
   return withLockedCustody(input, context, () =>
-    context.writeTransaction("session.transcript.locked-write", "Locked transcript", (database) => {
+    writeLockedTranscript(context, (database) => {
       const assertSources = (fresh: boolean, sources: SessionSourcePredicate[]) =>
         context.admit("transaction", {
           kind: "session-transcript-lock-source",

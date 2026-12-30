@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { MessageChannel } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
@@ -10,6 +11,8 @@ import {
   enrichAssistantTranscriptMediaForRun,
   publishAssistantTranscriptRewrite,
 } from "../../gateway/server-methods/chat-transcript-persistence.js";
+import { readSqliteBusyTimeout, setSqliteBusyTimeout } from "../../infra/sqlite-busy-timeout.js";
+import { transactionLog } from "../../infra/sqlite-transaction-diagnostics.js";
 import { withSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import { runWithSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import { createSqliteWorkerTransferCollector } from "../../infra/sqlite-worker-transfer.js";
@@ -95,12 +98,17 @@ function fixture(agentId = "main", storePath?: string) {
   };
 }
 
-it("refreshes a locked append snapshot without rereading its unchanged prefix", async () => {
+const lockedAppend = it.each(["none", "begin", "persistent", "injected COMMIT busy"] as const);
+lockedAppend("refreshes a locked append without rereading its prefix (%s)", async (busyAt) => {
+  const originalNow = Date.now;
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const f = fixture();
     const scope = resolveSqliteTranscriptScope(f.scope);
     const before = f.rows();
     const beforeDigest = readTranscriptEventRowsDigest(f.database, scope.sessionId);
+    const db = requireNativeSqliteDatabase(f.database.db);
+    const steps: string[] = [];
+    const mutationTimeouts: number[] = [];
     let committed: LockedTranscriptCommitted | undefined;
     let collector = createSqliteWorkerTransferCollector("patch", (value) => {
       assert(isRecord(value) && value.kind === "session-transcript-locked");
@@ -118,6 +126,16 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
               restriction?.({ stage, facts: {} }, ({ facts }) => {
                 assert(isRecord(facts));
                 const publication = facts.publication;
+                if (stage === "transaction" && !db.isTransaction) {
+                  steps.push("admit");
+                }
+                if (
+                  isRecord(publication) &&
+                  publication.kind === "session-transcript-lock-source" &&
+                  !publication.fresh
+                ) {
+                  mutationTimeouts.push(readSqliteBusyTimeout(db));
+                }
                 if (isRecord(publication) && publication.transfer) {
                   collector.accept(publication.transfer);
                 }
@@ -144,23 +162,106 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
       },
       preparedMessageJson: JSON.stringify(message),
     };
-    const sql = trackSqliteStatementExecutions(
-      requireNativeSqliteDatabase(f.database.db),
-      ["payload"],
-      (query) =>
-        query.startsWith(
-          'select "event_json", "event_zstd", "event_utf8_bytes", "seq" from "transcript_events"',
-        )
-          ? "payload"
-          : null,
+    const sql = trackSqliteStatementExecutions(db, ["payload"], (query) =>
+      query.startsWith(
+        'select "event_json", "event_zstd", "event_utf8_bytes", "seq" from "transcript_events"',
+      )
+        ? "payload"
+        : null,
     );
+    using blocker = new DatabaseSync(f.database.path);
+    if (busyAt === "begin" || busyAt === "persistent") {
+      blocker.exec("BEGIN IMMEDIATE");
+    }
+    const exec = db.exec.bind(db);
+    const originalTimeout = readSqliteBusyTimeout(db);
+    const initialTimeout = 37;
+    setSqliteBusyTimeout(db, initialTimeout);
+    using clock = vi.spyOn(Date, "now").mockReturnValue(0);
+    using warn = vi.spyOn(transactionLog, "warn").mockImplementation(() => {});
+    const beginTimeouts: number[] = [];
+    const commitTimeouts: number[] = [];
+    const injectedCommitBusy =
+      busyAt === "injected COMMIT busy"
+        ? Object.assign(new Error("database is locked"), {
+            code: "ERR_SQLITE_ERROR",
+            errcode: 5,
+            errstr: "database is locked",
+          })
+        : undefined;
+    using execution = vi.spyOn(db, "exec");
+    execution.mockImplementation((query) => {
+      if (query === "BEGIN IMMEDIATE") {
+        steps.push("begin");
+        beginTimeouts.push(readSqliteBusyTimeout(db));
+        if (beginTimeouts.length === 2) {
+          clock.mockReturnValue(Date.now() + 250);
+        }
+      }
+      if (query === "COMMIT") {
+        commitTimeouts.push(readSqliteBusyTimeout(db));
+        clock.mockReturnValue(Date.now() + initialTimeout);
+        if (injectedCommitBusy && commitTimeouts.length === 1) {
+          throw injectedCommitBusy;
+        }
+      }
+      if (query === "BEGIN IMMEDIATE" && blocker.isTransaction) {
+        try {
+          return exec(query);
+        } finally {
+          if (busyAt === "begin") {
+            blocker.exec("ROLLBACK");
+          }
+        }
+      }
+      exec(query);
+    });
     try {
-      withSqliteWorkerOperationAdmission({ port: port1 }, () =>
-        backend.execute({
-          type: "session.transcript.lock.commit",
-          input,
-        }),
+      const commit = () =>
+        withSqliteWorkerOperationAdmission({ port: port1 }, () =>
+          backend.execute({ type: "session.transcript.lock.commit", input }),
+        );
+      const failed = injectedCommitBusy !== undefined || busyAt === "persistent";
+      if (failed) {
+        assert.throws(commit, (error: unknown) => {
+          expect(error).toMatchObject({ errcode: 5 });
+          if (injectedCommitBusy) {
+            expect(error).toBe(injectedCommitBusy);
+          }
+          return true;
+        });
+        expect(db.isTransaction).toBe(false);
+        if (injectedCommitBusy) {
+          expect(execution).toHaveBeenCalledWith("ROLLBACK");
+        }
+      } else {
+        commit();
+      }
+      const retried = busyAt === "begin" || busyAt === "persistent";
+      expect(steps).toEqual(retried ? ["admit", "begin", "admit", "begin"] : ["admit", "begin"]);
+      expect(beginTimeouts).toEqual(retried ? [initialTimeout, 250] : [initialTimeout]);
+      expect(readSqliteBusyTimeout(db)).toBe(initialTimeout);
+      const writes = busyAt === "persistent" ? [] : [initialTimeout];
+      expect.soft(mutationTimeouts).toEqual(writes);
+      expect.soft(commitTimeouts).toEqual(writes);
+      const warnings = warn.mock.calls.flatMap(([, fields]) =>
+        isRecord(fields) && fields.operation === "session.transcript.locked-write"
+          ? [[fields.step, fields.busyTimeoutMs, fields.sqliteErrcode]]
+          : [],
       );
+      expect(warnings).toEqual([
+        ...(retried
+          ? [
+              ["begin", initialTimeout, 5],
+              ["begin", 250, failed ? 5 : undefined],
+            ]
+          : []),
+        ...writes.map((timeout) => ["commit", timeout, failed ? 5 : undefined]),
+      ]);
+      if (failed) {
+        expect(f.rows()).toEqual(before);
+        return;
+      }
       expect(sql.rowCounts.payload).toBe(before.length + 1);
       expect(committed?.snapshot).toEqual({
         kind: "current",
@@ -182,12 +283,17 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
       expect(committed?.result?.appended).toBe(false);
       expect(committed?.snapshot).toEqual(snapshot);
     } finally {
+      if (blocker.isTransaction) {
+        blocker.exec("ROLLBACK");
+      }
+      setSqliteBusyTimeout(db, originalTimeout);
       sql.restore();
       await backend.close();
       port1.close();
       port2.close();
     }
   });
+  expect(Date.now).toBe(originalNow);
 });
 
 it("commits the exact prepared rewrite without rereading its payload or generation", async () => {
