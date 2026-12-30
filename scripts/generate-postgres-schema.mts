@@ -256,8 +256,6 @@ export async function generatePostgresSchemas(
   for (const name of ["state", "agent"]) {
     const db = new DatabaseSync(":memory:");
     try {
-      // SQLite permits same-version additive columns/indexes; PostgreSQL v42 seals exact catalogs.
-      // Adopt subagent_runs.maintenance_protected and its partial index with the next state migration.
       const rawSchemaSql = fs.readFileSync(
         path.join(root, `src/state/openclaw-${name}-schema.sql`),
         "utf8",

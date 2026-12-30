@@ -139,3 +139,63 @@ it("keeps PostgreSQL port facts aligned with the separate v41 approval and v42 p
     );
   }
 });
+
+it("takes a database at the withdrawn v43 back to v42 on a normal open, also after a refused commit", async () => {
+  const options = { env: { OPENCLAW_STATE_DIR: directories.make("state-withdrawn-v43-") } };
+  const { path: pathname } = openOpenClawStateDatabase(options);
+  await closeOpenClawStateDatabaseAsync();
+  const startedAt = "2026-01-01T00:00:00Z";
+  const markers = (db: DatabaseSync) => ({
+    user: db.prepare("PRAGMA user_version").get()?.user_version,
+    meta: db.prepare("SELECT schema_version FROM schema_meta").get()?.schema_version,
+    content: readStateSchemaContentVersion(db),
+    index: db
+      .prepare("SELECT sql FROM sqlite_schema WHERE name = 'idx_meeting_transcript_sessions_id'")
+      .get()?.sql,
+  });
+  const rows = (db: DatabaseSync) => ({
+    meetings: db.prepare("SELECT * FROM meeting_transcript_sessions").all(),
+    leases: db.prepare("SELECT * FROM state_leases WHERE scope = 'fixture'").all(),
+  });
+  let before;
+  {
+    using db = new DatabaseSync(pathname);
+    db.prepare(`INSERT INTO meeting_transcript_sessions
+      (session_id, started_at, selector, export_key, session_slug, provider_id, source_json, created_at_ms, updated_at_ms)
+      VALUES ('kept', ?, 'kept', 'kept', 'kept', 'example', '{"providerId":"example"}', 1, 1)`).run(
+      startedAt,
+    );
+    db.exec(`INSERT INTO state_leases (scope, lease_key, owner, created_at, updated_at)
+        VALUES ('fixture', 'kept', 'fixture-owner', 1, 1);
+      DROP INDEX idx_meeting_transcript_sessions_id;
+      UPDATE schema_meta SET schema_version = 43;
+      INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
+        VALUES ('state.schema.contentVersion', '43', 1)
+        ON CONFLICT (state_key) DO UPDATE SET value_json = excluded.value_json;
+      PRAGMA user_version = 43;`);
+    before = rows(db);
+    const withdrawn = markers(db);
+    expect(withdrawn).toEqual({ user: 43, meta: 43, content: 43, index: undefined });
+    const refused = new Error("v43 withdrawal commit refused");
+    const withCommit = () => {
+      throw refused;
+    };
+    expect(() =>
+      runStateSchemaMigrationTransaction(db, pathname, () => undefined, { withCommit }),
+    ).toThrow(refused);
+    expect(markers(db)).toEqual(withdrawn);
+    expect(rows(db)).toEqual(before);
+  }
+  try {
+    const { db } = openOpenClawStateDatabase(options);
+    expect(markers(db)).toEqual({
+      user: 42,
+      meta: 42,
+      content: 42,
+      index: expect.stringContaining("meeting_transcript_sessions(session_id, started_at DESC)"),
+    });
+    expect(rows(db)).toEqual(before);
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+  }
+});
