@@ -11,7 +11,6 @@ type GitSourceFailure = {
   stderr: string;
 } & Partial<Pick<SpawnResult, "code" | "signal" | "termination">>;
 
-/** Names a timeout or kill; undefined when Git exited on its own. */
 function describeGitStop(
   result: Partial<Pick<SpawnResult, "signal" | "termination">>,
 ): string | undefined {
@@ -24,7 +23,6 @@ function describeGitStop(
   return undefined;
 }
 
-/** Git always prints its "Cloning into" banner, so output alone cannot show a timeout or kill. */
 function describeGitFailure(failure: GitSourceFailure): string {
   const output = failure.stderr.trim() || failure.stdout.trim();
   const stopped = describeGitStop(failure);
@@ -115,7 +113,6 @@ export async function acquireGitSource(params: {
           ["git", "rev-parse", "--verify", "--quiet", `${candidate}^{commit}`],
           params.repoDir,
         );
-        // A stopped probe says nothing about whether the ref exists.
         if (describeGitStop(resolved)) {
           return await failure({ action: "resolve ref", ...resolved });
         }
