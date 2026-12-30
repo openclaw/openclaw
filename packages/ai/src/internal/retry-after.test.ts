@@ -471,6 +471,24 @@ describe("resolveHttpResponseRetryAdvice", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps typed metadata with a selected nested headline (help: %s)",
+    (withHelp) => {
+      const message = [
+        { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" },
+        ...(withHelp ? [{ "@type": "type.googleapis.com/google.rpc.Help", links: [] }] : []),
+      ];
+      const bodyText = JSON.stringify({
+        message: JSON.stringify(message),
+        error: { message: "Unavailable. Retry after 2s" },
+      });
+      expect(
+        resolveHttpResponseRetryAdvice({ status: 503, headers: { "retry-after": "2" }, bodyText })
+          .floorSeconds,
+      ).toBe(75);
+    },
+  );
+
   it.each(["body", "data"])("keeps typed retry metadata under response.%s", (carrier) => {
     const bodyText = JSON.stringify({ response: { [carrier]: JSON.parse(retryInfo("75s")) } });
     expect(

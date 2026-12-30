@@ -199,6 +199,34 @@ describe("projectProviderError", () => {
       expect(JSON.stringify(projection)).not.toContain("synthetic-credential");
     },
   );
+  it.each([
+    [429, 75_000],
+    [503, 2_000],
+  ])(
+    "uses matching retry metadata across SDK carriers (response.data.status %i)",
+    (dataStatus, expected) => {
+      const message = "Resource exhausted";
+      const error = {
+        status: 429,
+        headers: { "retry-after": "2" },
+        errorBody: message,
+        ...(dataStatus === 429 && {
+          error: { message, details: [{ "@type": "type.googleapis.com/google.rpc.Help" }] },
+        }),
+        response: {
+          data: {
+            status: dataStatus,
+            error: {
+              message,
+              details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+            },
+          },
+        },
+      };
+      expect(projectProviderError(error).retryAfterMs).toBe(expected);
+    },
+  );
+
   it("reserves room for retry timing after truncating a long SDK message", () => {
     const error = new APIError(
       429,

@@ -16,43 +16,54 @@ describe("Vercel Token Pass failover", () => {
     provider = await registerSingleProviderPlugin(plugin);
   });
 
-  it.each([
-    {
-      message: "Your Vercel Token Pass credits are used up until your next billing cycle.",
-      reason: "billing",
-    },
-    {
-      message:
-        "This API key is scoped to Vercel Token Pass and can only be used with Token Pass models.",
-      reason: "model_not_found",
-    },
-  ] as const)("classifies $reason from the native transport body", ({ message, reason }) => {
-    const assistant = makeAssistantMessageFixture({
-      provider: "vercel-ai-gateway",
-      errorMessage: "403 status code (no body)",
-      errorType: "no_providers_available",
-      errorBody: JSON.stringify({ error: { type: "no_providers_available", message } }),
-    });
-    const diagnostics: string[] = [];
-    expect(
-      classifyAssistantFailoverReason(assistant, {
-        providerOwner: {
-          ...provider,
-          classifyFailoverReason(context) {
-            diagnostics.push(context.errorMessage);
-            return provider.classifyFailoverReason?.(context);
+  it.each(
+    [
+      {
+        message: "Your Vercel Token Pass credits are used up until your next billing cycle.",
+        reason: "billing",
+      },
+      {
+        message:
+          "This API key is scoped to Vercel Token Pass and can only be used with Token Pass models.",
+        reason: "model_not_found",
+      },
+    ].flatMap(({ message, reason }) =>
+      ["403 status code (no body)", "403 Forbidden", "403"].map((headline) => ({
+        message,
+        reason,
+        headline,
+      })),
+    ),
+  )(
+    "classifies $reason from the transport body with headline $headline",
+    ({ message, reason, headline }) => {
+      const assistant = makeAssistantMessageFixture({
+        provider: "vercel-ai-gateway",
+        errorMessage: headline,
+        errorType: "no_providers_available",
+        errorBody: JSON.stringify({ error: { type: "no_providers_available", message } }),
+      });
+      const diagnostics: string[] = [];
+      expect(
+        classifyAssistantFailoverReason(assistant, {
+          providerOwner: {
+            ...provider,
+            classifyFailoverReason(context) {
+              diagnostics.push(context.errorMessage);
+              return provider.classifyFailoverReason?.(context);
+            },
           },
-        },
-      }),
-    ).toBe(reason);
-    expect(diagnostics).toEqual([assistant.errorBody]);
-    expect(
-      classifyFailoverSignal(
-        { provider: provider.id, status: 403, message },
-        { providerPlugin: provider },
-      ),
-    ).toEqual({ kind: "reason", reason });
-  });
+        }),
+      ).toBe(reason);
+      expect(diagnostics).toEqual([assistant.errorBody]);
+      expect(
+        classifyFailoverSignal(
+          { provider: provider.id, status: 403, message },
+          { providerPlugin: provider },
+        ),
+      ).toEqual({ kind: "reason", reason });
+    },
+  );
 
   it.each([
     "Forbidden",

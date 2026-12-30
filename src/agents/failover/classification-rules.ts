@@ -1,3 +1,4 @@
+import { STATUS_CODES } from "node:http";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { isTransientNetworkError } from "../../infra/retryable-network-errors.js";
 import {
@@ -50,7 +51,7 @@ export function isRefusedProviderRoute(
   );
 }
 
-export function isExplicitNoBodyHttpMessage(raw: string | undefined, status: number): boolean {
+function isExplicitNoBodyHttpMessage(raw: string | undefined, status: number): boolean {
   const trimmed = raw?.trim();
   if (!trimmed) {
     return false;
@@ -62,6 +63,20 @@ export function isExplicitNoBodyHttpMessage(raw: string | undefined, status: num
     NO_BODY_HTTP_WRAPPER_RE.test(leadingStatus?.rest ?? candidate)
   );
 }
+export function isGenericHttpHeadline(raw: string, status: number): boolean {
+  const candidate = stripErrorPrefix(raw);
+  const leading = extractLeadingHttpStatus(candidate);
+  if (leading && leading.code !== status) {
+    return false;
+  }
+  const headline = (leading?.rest ?? candidate).toLowerCase();
+  return (
+    !headline ||
+    headline === STATUS_CODES[status]?.toLowerCase() ||
+    NO_BODY_HTTP_WRAPPER_RE.test(headline)
+  );
+}
+
 export function isUnclassifiedNoBodyHttpSignal(signal: FailoverSignal): boolean {
   const status = inferSignalStatus(signal);
   if (status !== 400 && status !== 422) {

@@ -511,7 +511,16 @@ function selectHttpMessage(
   const namedError = hasHttpDiagnosticLabels(active);
   for (const field of ["message", "error_description"] as const) {
     if (hasMessage || hasProse(active[field]) || (namedError && asOptionalRecord(record[field]))) {
-      delete record[field];
+      // The selected headline supersedes prose. A typed RetryInfo on the same response still sets a floor.
+      const previous = record[field];
+      const retryInfo = (Array.isArray(previous) ? previous : [previous]).filter(
+        (entry) => ownDataValue(entry, "@type") === GOOGLE_RETRY_INFO_TYPE,
+      );
+      if (retryInfo.length) {
+        record[field] = retryInfo;
+      } else {
+        delete record[field];
+      }
     }
   }
 }

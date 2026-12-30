@@ -568,6 +568,18 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         expected: 12000,
       },
       {
+        body: {
+          message: JSON.stringify([
+            ...attempt("75s").details.error.details,
+            { "@type": "type.googleapis.com/google.rpc.Help", links: [] },
+          ]),
+          error: { message: "Retry after 2s" },
+        },
+        status: 503,
+        header: "2",
+        expected: 75000,
+      },
+      {
         body: { message: "Retry after 75s", error: { message: "Retry after 2s" } },
         status: 503,
         header: "2",

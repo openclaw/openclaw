@@ -147,14 +147,12 @@ export function providerTimingBody(snapshot: unknown) {
   const { error, response, bodyValue } = projectionSource(snapshot);
   const preview = asOptionalRecord(timingDetails(bodyValue));
   const body = preview ?? bodyValue ?? snapshot;
-  const sdkRecords = [
-    asOptionalRecord(error?.error),
-    asOptionalRecord(response?.error),
-    ...[response?.body, response?.data].map((value) => {
-      const record = asOptionalRecord(timingDetails(value));
-      return record && selectedTimingRecord(record).record;
-    }),
-  ];
+  const sdkCarriers = [
+    [error?.error, undefined],
+    [response?.error, response],
+    [response?.body, response],
+    [response?.data, response],
+  ] as const;
   const { record, payload, selectedAttempt } = selectedTimingRecord(
     preview ?? { message: bodyValue },
   );
@@ -177,36 +175,52 @@ export function providerTimingBody(snapshot: unknown) {
       ])
       .filter((value): value is string => Boolean(value));
   const selected = statuses([record, payload, selectedAttempt]);
-  const companion = sdkRecords.find((sdk) => {
-    if (!sdk || sdk === bodyValue || !Array.isArray(sdk.details)) {
-      return false;
+  // A matching carrier may only contain Help. Reconcile every matching detail list.
+  const companionDetails = sdkCarriers.flatMap(([carrier, transport]) => {
+    const envelope = asOptionalRecord(timingDetails(carrier));
+    if (!envelope || carrier === bodyValue) {
+      return [];
+    }
+    const {
+      record: sdk,
+      payload: sdkPayload,
+      selectedAttempt: sdkAttempt,
+    } = selectedTimingRecord(envelope);
+    if (!Array.isArray(sdk.details)) {
+      return [];
     }
     const message = readProviderErrorField(sdk, "message");
     if (!message || identity("message") !== message) {
-      return false;
+      return [];
     }
     for (const keys of [["param"], ["code"], ["type"], ["requestId", "request_id"]]) {
       const value = identity(...keys);
       const other = keys.map((key) => readProviderErrorField(sdk, key)).find(Boolean);
       if (value && other && value !== other) {
-        return false;
+        return [];
       }
     }
-    const other = statuses([sdk]);
+    const other = statuses([
+      sdk,
+      sdkPayload,
+      sdkAttempt,
+      // Keep the enclosing response status for a direct carrier. A proxy wrapper
+      // can legitimately report a different status than its selected attempt.
+      sdkAttempt ? undefined : transport,
+    ]);
     for (const numeric of [true, false]) {
       const sameKind = (value: string) => /^[1-5]\d{2}$/u.test(value) === numeric;
       // Only a direct response owns the transport status. A proxy can wrap a different upstream status.
       const left =
         selected.find(sameKind) ??
         (numeric && !selectedAttempt ? rejectionStatus(error)?.toString() : undefined);
-      const right = other.find(sameKind);
-      if (left && right && left !== right) {
-        return false;
+      if (left && other.some((value) => sameKind(value) && left !== value)) {
+        return [];
       }
     }
-    return true;
+    return [sdk.details];
   });
-  return companion ? [body, companion.details] : body;
+  return companionDetails.length ? [body, ...companionDetails] : body;
 }
 
 function buildProjection(snapshot: unknown, signal?: AbortSignal) {

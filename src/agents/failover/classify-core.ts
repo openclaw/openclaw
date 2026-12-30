@@ -41,7 +41,7 @@ import {
   classifyFailoverReasonFromCode,
   failoverReasonFromClassification,
   inferSignalStatus,
-  isExplicitNoBodyHttpMessage,
+  isGenericHttpHeadline,
   isRefusedProviderRoute,
   isClaudeCliAuthError,
   isExactUnknownNoDetailsError,
@@ -527,7 +527,7 @@ export function classifyFailoverSignalCore(
   const useDetail =
     firstDetail !== undefined &&
     (!input.message ||
-      (inferredStatus !== undefined && isExplicitNoBodyHttpMessage(input.message, inferredStatus)));
+      (inferredStatus !== undefined && isGenericHttpHeadline(input.message, inferredStatus)));
   const rawDiagnostic = (useDetail ? firstDetail : input.message) ?? "";
   const hasProviderHookSignal = Boolean(
     rawDiagnostic || signal.code || signal.errorType || inferredStatus !== undefined,
