@@ -338,6 +338,16 @@ describe("setOcPath", () => {
       "    1 // describes 1\n    ,",
       " /* describes 2\n       more */ // and more",
     ],
+    [
+      "a second block comment starts where a spanning one ends",
+      "    1 /* about 1\n    continued */ /* still about 1 */,",
+      " // describes 2",
+    ],
+    [
+      "a line comment follows a spanning block comment before the separator",
+      "    1 /* about 1\n    continued */ // still about 1\n    ,",
+      " // describes 2",
+    ],
   ] as const)(
     "keeps the comments after a separator on a later line with the next entry when %s",
     (_name, before, after) => {

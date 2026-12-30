@@ -137,21 +137,22 @@ function findSeparator(raw: string, from: number): { index: number; lineBreak: b
   const comments = new Map(commentRanges(raw, from));
   let index = from;
   let lineBreak = false;
+  let gapBreak = false;
   for (;;) {
     const char = raw[index];
     if (char === ",") {
-      return { index, lineBreak };
+      return { index, lineBreak: lineBreak || gapBreak };
     }
     if (char === " " || char === "\t" || char === "\r" || char === "\n") {
-      lineBreak ||= char === "\n";
+      gapBreak ||= char === "\n";
       index += 1;
       continue;
     }
     const end = comments.get(index);
-    if (end === undefined || lineBreak) {
+    if (end === undefined || gapBreak) {
       return null;
     }
-    lineBreak = raw.slice(index, end).includes("\n");
+    lineBreak ||= raw.slice(index, end).includes("\n");
     index = end;
   }
 }
