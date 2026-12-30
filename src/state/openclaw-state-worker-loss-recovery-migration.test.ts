@@ -1,7 +1,10 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
+import { createSqliteAcpEventLedger } from "../acp/event-ledger.js";
 import { hasPostgresCatalogColumn } from "../infra/database-engine/postgres-catalog.js";
 import { loadStatePortDescriptor } from "../infra/database-engine/state-port-descriptor.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
@@ -235,5 +238,67 @@ it("takes a database at the withdrawn v43 back to v42 on a normal or managed nod
     expect(rows(db)).toEqual(before);
   } finally {
     await closeOpenClawStateDatabaseAsync();
+  }
+});
+
+it("lets a managed node write at the withdrawn v43 while a Gateway in another process owns the database", async () => {
+  const source = openOpenClawStateDatabase({
+    env: { OPENCLAW_STATE_DIR: directories.make("state-withdrawn-source-") },
+  });
+  await closeOpenClawStateDatabaseAsync();
+  const pathname = resolveOpenClawStateSqlitePath({
+    OPENCLAW_STATE_DIR: directories.make("state-withdrawn-owned-"),
+  });
+  mkdirSync(path.dirname(pathname), { recursive: true });
+  copyFileSync(source.path, pathname);
+  {
+    using db = new DatabaseSync(pathname);
+    db.exec(`DROP INDEX idx_meeting_transcript_sessions_id;
+      UPDATE schema_meta SET schema_version = 43;
+      INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
+        VALUES ('state.schema.contentVersion', '43', 1)
+        ON CONFLICT (state_key) DO UPDATE SET value_json = excluded.value_json;
+      PRAGMA user_version = 43;`);
+  }
+  const moduleUrl = (file: string) => JSON.stringify(new URL(file, import.meta.url).href);
+  const gateway = spawn(
+    process.execPath,
+    [
+      ...(process.versions.bun ? [] : ["--import", import.meta.resolve("tsx")]),
+      "--input-type=module",
+      "-e",
+      `const { acquireGatewayStateOwner } = await import(${moduleUrl("../infra/gateway-state-owner.ts")});
+      const { readGatewayLockProcessNamespace } = await import(${moduleUrl("../infra/gateway-lock-payload.ts")});
+      acquireGatewayStateOwner({
+        databasePath: ${JSON.stringify(pathname)},
+        payload: {
+          pid: process.pid,
+          createdAt: new Date().toISOString(),
+          configPath: ${JSON.stringify(path.join(path.dirname(pathname), "openclaw.json"))},
+          role: "gateway",
+          processNamespace: readGatewayLockProcessNamespace(),
+        },
+      });
+      console.log("owned");
+      setInterval(() => {}, 1000);`,
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const exited = once(gateway, "exit");
+  try {
+    const owned = await Promise.race([once(gateway.stdout, "data"), exited]);
+    expect(String(owned[0])).toContain("owned");
+    await withExistingOpenClawStateSchema({ path: pathname }, async () => {
+      const { db } = openOpenClawStateDatabase({ path: pathname });
+      const ledger = createSqliteAcpEventLedger({ path: pathname });
+      const session = { sessionId: "kept", sessionKey: "agent:main:kept" };
+      await ledger.startSession({ ...session, cwd: path.dirname(pathname), complete: true });
+      expect(await ledger.readSessionBinding({ sessionId: "kept" })).toEqual(session);
+      expect(readStateSchemaContentVersion(db)).toBe(43);
+    });
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+    gateway.kill("SIGKILL");
+    await exited;
   }
 });

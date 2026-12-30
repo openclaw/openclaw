@@ -96,7 +96,7 @@ export function ensureOpenClawStateRuntimeSchema(
     getSqliteWorkerStateIntegrityAdmission() ??
     (isMainThread ? captureOpenClawStateIntegrityAdmission(pathname) : undefined);
   if (isExistingOpenClawStateSchema(pathname, db)) {
-    if (readStateSchemaContentVersion(db) === WITHDRAWN_STATE_SCHEMA_VERSION) {
+    if (isMainThread && readStateSchemaContentVersion(db) === WITHDRAWN_STATE_SCHEMA_VERSION) {
       try {
         withStateDatabaseSchemaMaintenance({ databasePath: pathname, busyTimeoutMs }, () =>
           runStateSchemaMigrationTransaction(
