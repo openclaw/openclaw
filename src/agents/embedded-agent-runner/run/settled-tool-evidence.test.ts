@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { makeMissingToolResult } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { makeEmbeddedRunnerAttempt as makeAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
@@ -260,6 +261,22 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     });
 
     expect(instruction).toBeNull();
+  });
+
+  it("does not finalize a mixed batch from a repaired result for an interrupted write", () => {
+    const assistant = toolAssistant(["read-id", "read"], ["write-id", "write"]);
+    const attempt = makeAttempt({
+      lastAssistant: assistant,
+      currentAttemptAssistant: assistant,
+      itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+      toolMetas: [{ toolName: "read", toolCallId: "read-id", replaySafe: true }],
+      messagesSnapshot: [
+        assistant,
+        makeTextToolResult("read-id", "read", "Receipt found", false, 1),
+        makeMissingToolResult({ toolCallId: "write-id", toolName: "write", timestamp: 2 }),
+      ],
+    });
+    expect(continuation(attempt)).toBeNull();
   });
 
   it("does not use a settled prior-turn batch to authorize idle-timeout finalization", () => {

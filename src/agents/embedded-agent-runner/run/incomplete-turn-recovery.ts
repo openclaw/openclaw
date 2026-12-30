@@ -5,6 +5,7 @@ import {
   isReasoningOnlyLengthAssistantTurn,
 } from "@openclaw/ai/internal/shared";
 import { REPETITIVE_OUTPUT_STOPPED_TEXT } from "../../../../packages/agent-core/src/errors.js";
+import { isSyntheticMissingToolResult } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE,
@@ -421,7 +422,8 @@ export function resolveSettledToolBatchEvidence(
     (assistantIndex >= 0 ? snapshot.slice(assistantIndex + 1) : []).flatMap((message) => {
       return message.role === "toolResult" &&
         typeof message.toolCallId === "string" &&
-        typeof message.toolName === "string"
+        typeof message.toolName === "string" &&
+        !isSyntheticMissingToolResult(message)
         ? [[message.toolCallId, message] as const]
         : [];
     }),
