@@ -63,7 +63,7 @@ it("does not rewrite built-in patterns again while custom patterns follow the cu
 
 it("keeps each output's masking when a custom pattern repeats a built-in after regex cache eviction", () => {
   const assignment = getDefaultRedactPatterns().find(
-    (pattern) =>
+    (pattern): pattern is string =>
       typeof pattern === "string" &&
       pattern.startsWith("(^|") &&
       new RegExp(pattern, "gi").test("token=value"),
