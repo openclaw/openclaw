@@ -321,7 +321,7 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
       (id) => id !== "*" && id !== APPROVALS_DISABLED_SENTINEL && !operators?.includes(id),
     );
     if (moved && !operators.includes("*") && extra.length > 0) {
-      const text = `These people can use the QQBot admin commands, including approvals, although commands.allowFrom doesn't name them: ${extra.join(", ")}. To stop that, remove them from ${entryPath}.allowFrom, and if that leaves no one, put "openclaw:approval-disabled" there instead. They can still chat where dmPolicy or groupPolicy is "open".`;
+      const text = `These people can use the QQBot admin commands, including approvals, although commands.allowFrom doesn't name them: ${extra.join(", ")}. To stop that, remove them from ${entryPath}.allowFrom and, if they're listed there, commands.ownerAllowFrom. If that leaves no one in allowFrom, put "openclaw:approval-disabled" there instead. They can still chat where dmPolicy or groupPolicy is "open".`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
     const groups = normalizeLegacyAllowFrom(entry.groupAllowFrom);

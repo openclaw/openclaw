@@ -1,7 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { expandAllowFromWithAccessGroups } from "../../plugin-sdk/access-groups.js";
-import { resolveChannelAccountEntry } from "../../routing/account-lookup.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../../routing/session-key.js";
 import { createCommandTurnContext, resolveCommandTurnContext } from "../command-turn-context.js";
 import type { FinalizedMsgContext } from "../templating.js";
@@ -10,6 +9,10 @@ type ChannelSettings = {
   accounts?: Record<string, ChannelSettings>;
   groupSenderAllowFrom?: unknown;
 };
+
+function hasSenderList(account: ChannelSettings): boolean {
+  return Object.hasOwn(account, "groupSenderAllowFrom");
+}
 
 function includesSender(senderId: string, allowed: unknown[]): boolean {
   return allowed.some(
@@ -27,26 +30,32 @@ export async function admitGroupSender(
     return true;
   }
   const accountId = normalizeAccountId(ctx.AccountId);
-  const account = resolveChannelAccountEntry(root.accounts, accountId, channel);
-  const settings = accountId === DEFAULT_ACCOUNT_ID ? { ...root, ...account } : account;
-  if (!settings || !Object.hasOwn(settings, "groupSenderAllowFrom")) {
+  const accounts = Object.entries(root.accounts ?? {}).flatMap(([id, account]) =>
+    normalizeAccountId(id) === accountId ? [account] : [],
+  );
+  if (accountId === DEFAULT_ACCOUNT_ID && !accounts.some(hasSenderList)) {
+    accounts.push(root);
+  }
+  const lists = accounts.filter(hasSenderList).map((account) => account.groupSenderAllowFrom);
+  if (lists.length === 0) {
     return true;
   }
-  const allowed = settings.groupSenderAllowFrom;
   const sender = normalizeLowercaseStringOrEmpty(ctx.SenderId);
-  if (!sender || !Array.isArray(allowed)) {
-    return false;
-  }
-  const people = await expandAllowFromWithAccessGroups({
-    cfg,
-    allowFrom: allowed.filter((id) => typeof id === "string"),
-    channel,
-    accountId,
-    senderId: sender,
-    isSenderAllowed: includesSender,
-  });
-  if (!includesSender(sender, people)) {
-    return false;
+  for (const allowed of lists) {
+    if (!sender || !Array.isArray(allowed)) {
+      return false;
+    }
+    const people = await expandAllowFromWithAccessGroups({
+      cfg,
+      allowFrom: allowed.filter((id) => typeof id === "string"),
+      channel,
+      accountId,
+      senderId: sender,
+      isSenderAllowed: includesSender,
+    });
+    if (!includesSender(sender, people)) {
+      return false;
+    }
   }
   ctx.agentText = ctx.rawText?.trimStart().startsWith("/") ? ctx.rawText : ctx.Body;
   ctx.BodyForAgent = ctx.agentText;

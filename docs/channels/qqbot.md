@@ -391,7 +391,8 @@ explicit non-wildcard `allowFrom` list, also in groups. A wildcard
 `allowFrom: ["*"]` permits chat but not these commands.
 
 Native exec approvals are enabled by default, and approval buttons follow the same
-allowlist. Everyone it names can approve and use these commands.
+allowlist. Everyone it names can approve and use these commands, and so can
+everyone in `commands.ownerAllowFrom`.
 
 ## Media and storage
 
