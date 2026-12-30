@@ -751,6 +751,46 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
       expect(progressOnlyNone.status).toBe("ok");
       expect(progressOnlyNone.hasFinalOutput).toBe(false);
       expect(progressOnlyNone.finalMessageToolSentTo).toEqual([]);
+
+      const { dispatchCronDelivery: realDispatchCronDelivery } =
+        await vi.importActual<typeof import("./delivery-dispatch.js")>("./delivery-dispatch.js");
+      h.resolveCronDeliveryPlanMock.mockReturnValue({
+        requested: true,
+        mode: "announce",
+        channel: "messagechat",
+        to: "123",
+      });
+      h.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "NO_REPLY" }],
+        didSendViaMessagingTool: true,
+        messagingToolSentTargets: [{ tool: "message", provider: "telegram", to: "42" }],
+        meta: {
+          agentMeta: { usage },
+          terminalReply: { disposition: "silent", rawText: "NO_REPLY", text: "" },
+        },
+      });
+      h.resolveCronPayloadOutcomeMock.mockReturnValueOnce({
+        summary: undefined,
+        outputText: undefined,
+        synthesizedText: undefined,
+        deliveryPayload: undefined,
+        deliveryPayloads: [{ text: "NO_REPLY" }],
+        deliveryDisposition: { kind: "silent" },
+        deliveryPayloadHasStructuredContent: false,
+        hasFatalErrorPayload: false,
+        hasFatalStructuredErrorPayload: false,
+      });
+      h.dispatchCronDeliveryMock.mockImplementationOnce((deliveryParams) =>
+        realDispatchCronDelivery(deliveryParams),
+      );
+      const finalOutsideAnnounce = await runJob(announce);
+      expect(finalOutsideAnnounce.status).toBe("ok");
+      expect(finalOutsideAnnounce.deliverySuppressionReason).toBe("silent");
+      expect(finalOutsideAnnounce.delivered).toBe(false);
+      expect(finalOutsideAnnounce.hasFinalOutput).toBe(true);
+      expect(finalOutsideAnnounce.finalMessageToolSentTo).toEqual([
+        { channel: "telegram", to: "42" },
+      ]);
     });
   });
 });

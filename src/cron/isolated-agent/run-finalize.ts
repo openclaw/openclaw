@@ -386,6 +386,7 @@ export async function finalizeCronRun(params: {
           hasOutboundReplyContent({ ...payload, text: undefined }, { trimText: true }),
         ));
     const deliveredFinalResult =
+      !announcesNoticeOnly &&
       result?.deliveryState?.status === "delivered" &&
       (!sourceDeliveryOutcome.verifiedMessageToolDelivery ||
         sourceDeliveryOutcome.satisfiesSourceDelivery ||
@@ -393,12 +394,12 @@ export async function finalizeCronRun(params: {
         hasVisibleSettledOutput);
     const hasFinalOutput =
       finalStatus === "ok" &&
-      disposition?.kind !== "suppressed" &&
-      result?.deliverySuppressionReason === undefined &&
       resolvedResult?.outcome !== "no_change" &&
       (hasFinalMessageToolReport ||
-        deliveredFinalResult ||
-        ((spawnOnlyHandoff || replyDisposition !== "silent") && hasVisibleSettledOutput));
+        (disposition?.kind !== "suppressed" &&
+          result?.deliverySuppressionReason === undefined &&
+          (deliveredFinalResult ||
+            ((spawnOnlyHandoff || replyDisposition !== "silent") && hasVisibleSettledOutput))));
     return finishRun({
       status: finalStatus,
       ...(useRunFailure &&

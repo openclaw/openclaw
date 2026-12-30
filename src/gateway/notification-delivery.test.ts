@@ -244,6 +244,75 @@ describe("notification intents", () => {
       },
     )!;
 
+    const outsideAnnounceFinalReport = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        completionStatus: "succeeded",
+        delivered: false,
+        deliveryStatus: "not-delivered",
+        deliverySuppressionReason: "silent",
+        jobId: "outside-report",
+        runId: "run-outside-1",
+        job: { name: "Outside Route Report", agentId: "ops" },
+      },
+      {
+        agentId: "ops",
+        sessionKeys: ["agent:ops:main"],
+        cronNotification: {
+          hasOutput: true,
+          replyOrigins: [{ channel: "telegram", accountId: "default", to: "42" }],
+        },
+      },
+    )!;
+    expect(outsideAnnounceFinalReport).toMatchObject({
+      category: "scheduled-task-finished",
+      tag: "openclaw-cron-finished-outside-report-run-outside-1",
+      replyOrigins: [{ channel: "telegram", accountId: "default", to: "42" }],
+    });
+    expect(
+      resolveEventNotificationIntent(
+        "cron",
+        {
+          action: "finished",
+          status: "ok",
+          completionStatus: "succeeded",
+          delivered: false,
+          deliveryStatus: "not-delivered",
+          deliveryError: "channel unreachable",
+          jobId: "failed-best-effort",
+          runId: "run-fail-1",
+          job: { name: "Failed Best Effort", agentId: "ops" },
+        },
+        {
+          agentId: "ops",
+          sessionKeys: ["agent:ops:main"],
+          cronNotification: { hasOutput: true },
+        },
+      ),
+    ).toBeNull();
+    expect(
+      resolveEventNotificationIntent(
+        "cron",
+        {
+          action: "finished",
+          status: "ok",
+          completionStatus: "succeeded",
+          delivered: true,
+          deliveryStatus: "delivered",
+          jobId: "conflict-notice-only",
+          runId: "run-notice-1",
+          job: { name: "Conflict Notice Only", agentId: "ops" },
+        },
+        {
+          agentId: "ops",
+          sessionKeys: ["agent:ops:main"],
+          cronNotification: { suppressed: true },
+        },
+      ),
+    ).toBeNull();
+
     expect(first).toMatchObject({
       category: "scheduled-task-finished",
       tag: "openclaw-cron-finished-briefing-run-1",

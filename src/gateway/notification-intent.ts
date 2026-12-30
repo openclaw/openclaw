@@ -549,15 +549,19 @@ export function resolveEventNotificationIntent(
     };
   }
   if (event === "cron" && value.action === "finished" && value.status === "ok") {
+    const suppressedAnnouncementWithFinalOutput =
+      opts?.cronNotification?.hasOutput === true &&
+      value.deliveryStatus === "not-delivered" &&
+      value.deliverySuppressionReason !== undefined;
     if (
       opts?.cronNotification?.runNotStarted === true ||
       opts?.cronNotification?.suppressed === true ||
       value.triggerFired === false ||
       value.completionStatus === "failed" ||
       value.completionStatus === "unknown" ||
-      value.deliveryStatus === "not-delivered" ||
       value.deliveryStatus === "unknown" ||
-      value.deliverySuppressionReason !== undefined
+      (!suppressedAnnouncementWithFinalOutput &&
+        (value.deliveryStatus === "not-delivered" || value.deliverySuppressionReason !== undefined))
     ) {
       return null;
     }

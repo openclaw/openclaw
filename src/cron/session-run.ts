@@ -466,17 +466,18 @@ export async function runCronSessionTurn(
           resolvedDelivery: delivery.resolvedDelivery,
         })
       : undefined;
+    const hasFinalMessageToolReport = (finalMessageToolSentTo?.length ?? 0) > 0;
     const finalSuppressionReason = result.deliverySuppressionReason ?? deliverySuppressionReason;
     const hasFinalOutput =
       !result.admissionDeferred &&
       result.status === "completed" &&
       result.executionStarted !== false &&
-      finalSuppressionReason === undefined &&
       result.automationResult?.result?.outcome !== "no_change" &&
-      ((finalMessageToolSentTo?.length ?? 0) > 0 ||
-        (finalDeliveredRoutes?.length ?? 0) > 0 ||
-        conversationDelivered ||
-        normalizeCronCompletionText(result.summary) !== undefined);
+      (hasFinalMessageToolReport ||
+        (finalSuppressionReason === undefined &&
+          ((finalDeliveredRoutes?.length ?? 0) > 0 ||
+            conversationDelivered ||
+            normalizeCronCompletionText(result.summary) !== undefined)));
     return {
       ...result.automationResult,
       ...(unsubmittedNoticeAtMs !== undefined && { unsubmittedNoticeAtMs }),

@@ -494,7 +494,10 @@ describe("bound Web Push handlers", () => {
       expect(setCanonicalUserPreferences).toHaveBeenCalledWith(
         "profile-owner",
         { "notifications.web.v1": normalized },
-        { assertCurrent: expect.any(Function) },
+        {
+          assertCurrent: expect.any(Function),
+          expectedEntries: { "notifications.web.v1": null },
+        },
       );
       expectSuccess(respond, { scope: "user", preferences: normalized });
     },
@@ -551,24 +554,29 @@ describe("bound Web Push handlers", () => {
     vi.mocked(findBoundWebPushSubscriptionByEndpoint).mockResolvedValue(
       boundSubscription("profile-owner"),
     );
+    const storedEnabled = {
+      categories: {
+        approvalRequested: true,
+        agentFinished: false,
+        agentQuestion: false,
+        humanMentioned: false,
+        scheduledTaskFinished: true,
+        scheduledTaskFailed: false,
+        accountSecurity: true,
+      },
+      detailLevel: "private",
+      sessionScope: "involving-me",
+      quietHours: { enabled: false, startMinute: 1320, endMinute: 420, timeZone: "UTC" },
+      agentIds: [],
+    };
+    const storedDisabled = {
+      ...storedEnabled,
+      categories: { ...storedEnabled.categories, scheduledTaskFinished: false },
+    };
     vi.mocked(getCanonicalUserPreferences).mockResolvedValueOnce({
       profileId: "profile-owner",
       entries: {
-        "notifications.web.v1": {
-          categories: {
-            approvalRequested: true,
-            agentFinished: false,
-            agentQuestion: false,
-            humanMentioned: false,
-            scheduledTaskFinished: true,
-            scheduledTaskFailed: false,
-            accountSecurity: true,
-          },
-          detailLevel: "private",
-          sessionScope: "involving-me",
-          quietHours: { enabled: false, startMinute: 1320, endMinute: 420, timeZone: "UTC" },
-          agentIds: [],
-        },
+        "notifications.web.v1": storedEnabled,
       },
     });
     const olderWrite = {
@@ -595,6 +603,82 @@ describe("bound Web Push handlers", () => {
           ...olderWrite.categories,
           humanMentioned: false,
           scheduledTaskFinished: true,
+          accountSecurity: true,
+        },
+        sessionScope: "involving-me",
+      },
+    });
+    expect(vi.mocked(setCanonicalUserPreferences)).toHaveBeenLastCalledWith(
+      "profile-owner",
+      expect.any(Object),
+      expect.objectContaining({
+        expectedEntries: { "notifications.web.v1": storedEnabled },
+      }),
+    );
+
+    vi.mocked(getCanonicalUserPreferences)
+      .mockResolvedValueOnce({
+        profileId: "profile-owner",
+        entries: { "notifications.web.v1": storedDisabled },
+      })
+      .mockResolvedValueOnce({
+        profileId: "profile-owner",
+        entries: { "notifications.web.v1": storedEnabled },
+      });
+    vi.mocked(setCanonicalUserPreferences)
+      .mockResolvedValueOnce({ ok: false, error: { code: "conflict" } })
+      .mockResolvedValueOnce({ ok: true, value: { profileId: "profile-owner" } });
+    const retryEnableRespond = await boundRequest(
+      "push.web.preferences.set",
+      {
+        scope: "user",
+        preferences: {
+          ...olderWrite,
+          quietHours: { enabled: true, startMinute: 1320, endMinute: 420, timeZone: "UTC" },
+        },
+      },
+      { userProfileId: "profile-owner" },
+    );
+    expectSuccess(retryEnableRespond, {
+      scope: "user",
+      preferences: {
+        ...olderWrite,
+        quietHours: { enabled: true, startMinute: 1320, endMinute: 420, timeZone: "UTC" },
+        categories: {
+          ...olderWrite.categories,
+          humanMentioned: false,
+          scheduledTaskFinished: true,
+          accountSecurity: true,
+        },
+        sessionScope: "involving-me",
+      },
+    });
+
+    vi.mocked(getCanonicalUserPreferences)
+      .mockResolvedValueOnce({
+        profileId: "profile-owner",
+        entries: { "notifications.web.v1": storedEnabled },
+      })
+      .mockResolvedValueOnce({
+        profileId: "profile-owner",
+        entries: { "notifications.web.v1": storedDisabled },
+      });
+    vi.mocked(setCanonicalUserPreferences)
+      .mockResolvedValueOnce({ ok: false, error: { code: "conflict" } })
+      .mockResolvedValueOnce({ ok: true, value: { profileId: "profile-owner" } });
+    const retryDisableRespond = await boundRequest(
+      "push.web.preferences.set",
+      { scope: "user", preferences: olderWrite },
+      { userProfileId: "profile-owner" },
+    );
+    expectSuccess(retryDisableRespond, {
+      scope: "user",
+      preferences: {
+        ...olderWrite,
+        categories: {
+          ...olderWrite.categories,
+          humanMentioned: false,
+          scheduledTaskFinished: false,
           accountSecurity: true,
         },
         sessionScope: "involving-me",

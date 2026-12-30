@@ -96,7 +96,20 @@ describe("isolated automation result settlement", () => {
       payloads: [notice],
       meta: { ...meta, workspaceConflictNotice: notice.text },
     });
-    await runCronIsolatedAgentTurn(
+    if (delivered) {
+      h.dispatchCronDeliveryMock.mockResolvedValueOnce({
+        delivered: true,
+        deliveryAttempted: true,
+        deliveryState: {
+          status: "delivered",
+          delivered: true,
+          failureNotification: { status: "not-requested" },
+        },
+        deliveryReceipts: [{ channel: "slack", to: "U1", messageId: "notice-1" }],
+        deliveryPayloads: [notice],
+      });
+    }
+    const result = await runCronIsolatedAgentTurn(
       makeIsolatedAgentParamsFixture({
         job: makeIsolatedAgentJobFixture({ delivery: { mode: "announce" } }),
       }),
@@ -108,6 +121,7 @@ describe("isolated automation result settlement", () => {
         skipDelivery,
       }),
     );
+    expect(result.hasFinalOutput).toBe(false);
   });
 
   it.each([
