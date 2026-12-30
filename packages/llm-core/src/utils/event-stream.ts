@@ -85,23 +85,20 @@ export function captureStreamToolTiming(stream: object, requested: boolean | und
   if (requested !== undefined) {
     setStreamTimingInterest(stream, requested);
   }
-  return () => {
-    const interest = getStreamTimingInterest(stream);
-    return interest === undefined ? passiveQueue : interest ? queueToolTiming : undefined;
+  return {
+    projectEventTiming: copyAssistantEventTimes,
+    captureQueuedEvent: (source: Record<string, unknown>) =>
+      createQueueCapture(source, getStreamTimingInterest(stream)),
   };
 }
 
 function captureToolPreview(
-  event: AssistantMessageEvent,
+  event: Extract<
+    AssistantMessageEvent,
+    { type: "toolcall_start" | "toolcall_delta" | "toolcall_end" }
+  >,
   identityOnly: boolean,
-): ToolCall | null | undefined {
-  if (
-    event.type !== "toolcall_start" &&
-    event.type !== "toolcall_delta" &&
-    event.type !== "toolcall_end"
-  ) {
-    return undefined;
-  }
+): ToolCall | null {
   try {
     const block =
       event.type === "toolcall_end" ? event.toolCall : event.partial.content[event.contentIndex];
@@ -203,14 +200,21 @@ function readStoredTiming(timing: StoredTiming | undefined) {
   return typeof timing === "function" ? timing() : timing;
 }
 
-function resolveAssistantTiming(event: object) {
-  const stored = assistantEventTimes.get(event);
+function resolveAssistantTiming(event: object, stored = assistantEventTimes.get(event)) {
   const timing = readStoredTiming(stored);
   const resolved = timing && materializeTiming(timing);
   if (resolved !== stored) {
     assistantEventTimes.set(event, resolved);
   }
   return resolved;
+}
+
+function orderedAppends(tail: TextAppend | undefined): TextAppend[] {
+  const parts: TextAppend[] = [];
+  for (let part = tail; part; part = part.previous) {
+    parts.push(part);
+  }
+  return parts.toReversed();
 }
 
 function combineTextTiming(
@@ -271,13 +275,8 @@ function combineTextTiming(
       end.trackTextAppends === true ? undefined : true,
     );
     if (end.textAppends || end.firstTextLength) {
-      const additions: TextAppend[] = [];
       const incoming = end.textAppends ?? textArrivals(end, suffixLength, suffixBuffered);
-      for (let part: TextAppend | undefined = incoming; part; part = part.previous) {
-        additions.push(part);
-      }
-
-      for (const part of additions.toReversed()) {
+      for (const part of orderedAppends(incoming)) {
         const project = part.project;
         textAppends = {
           ...part,
@@ -410,12 +409,8 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
   const replayGroup = {};
   const first = times.last;
   const order = times.lastOrder ?? times.order;
-  const arrivals: TextAppend[] = [];
-  for (let part = times.textAppends; part; part = part.previous) {
-    arrivals.push(part);
-  }
   let textAppends: TextAppend | undefined;
-  for (const part of arrivals.toReversed()) {
+  for (const part of orderedAppends(times.textAppends)) {
     const project = part.project;
     textAppends = {
       ...part,
@@ -564,74 +559,57 @@ export function getAssistantEventTimes(
   };
 }
 
-export function prepareAssistantTextProjection(
+function prepareAssistantTextProjection(
   event: Record<string, unknown>,
-  observeTiming = true,
-  defer?: (source: object) => () => object,
-) {
-  const raw = peekAssistantTiming(event);
-  const times =
-    observeTiming || raw?.trackTextAppends === true ? resolveAssistantTiming(event) : raw;
-  if (
-    !times ||
-    (times.firstTextLength === undefined && !times.deferredText) ||
-    typeof event.delta !== "string"
-  ) {
-    return undefined;
+  times: AssistantEventTiming,
+  observeTiming: boolean,
+  defer: (source: object) => () => object,
+): AssistantEventTiming {
+  const delta = event.delta;
+  if ((times.firstTextLength === undefined && !times.deferredText) || typeof delta !== "string") {
+    return times;
   }
   if (!observeTiming && times.trackTextAppends !== true) {
-    let mixed = false;
-    for (let part = times.textAppends; part; part = part.previous) {
-      mixed ||=
-        Boolean(part.buffered) !== Boolean(event.buffered) ||
-        part.pendingOutput !== times.pendingOutput;
-      if (mixed) {
-        break;
-      }
-    }
     let deferredText: AssistantEventTiming["deferredText"];
-    if (defer && (times.deferredText || (times.firstTextLength ?? 0) < event.delta.length)) {
-      const original = { type: "text_delta", delta: event.delta };
+    if (times.deferredText || (times.firstTextLength ?? 0) < delta.length) {
+      const original = { type: "text_delta", delta };
       copyAssistantEventTimes(event, original);
       const project = defer(original);
       let resolved: AssistantEventTiming | undefined;
       deferredText = () =>
         (resolved ??= peekAssistantTiming(project()) ?? { ...times, deferredText: undefined });
     }
-    if (mixed) {
-      if (deferredText) {
-        assistantEventTimes.set(event, { ...times, deferredText });
+    for (let part = times.textAppends; part; part = part.previous) {
+      if (
+        Boolean(part.buffered) !== Boolean(event.buffered) ||
+        part.pendingOutput !== times.pendingOutput
+      ) {
+        return deferredText ? { ...times, deferredText } : times;
       }
-      return times;
     }
     const arrival =
-      (times.firstTextLength ?? 0) < event.delta.length
-        ? unverifiedArrival(times)
-        : textArrival(times);
-    assistantEventTimes.set(event, {
+      (times.firstTextLength ?? 0) < delta.length ? unverifiedArrival(times) : textArrival(times);
+    return {
       ...arrival,
       last: times.last,
       lastOrder: times.lastOrder,
       pendingOutput: times.pendingOutput,
       deferredText,
-    });
-    return undefined;
+    };
   }
   if (
     times.textAppends ||
     !times.firstTextLength ||
     times.pendingOutput ||
-    times.firstTextLength >= event.delta.length
+    times.firstTextLength >= delta.length
   ) {
     return times;
   }
-  const tracked = {
+  return {
     ...times,
     firstTextLength: 0,
-    textAppends: textArrivals(times, event.delta.length, event.buffered === true),
+    textAppends: textArrivals(times, delta.length, event.buffered === true),
   };
-  assistantEventTimes.set(event, tracked);
-  return tracked;
 }
 
 export function recordAssistantToolSnapshot(
@@ -691,22 +669,52 @@ export function recordAssistantEventSnapshot(
   });
 }
 
-export function updateAssistantTextPrefix(
+type PrefixProjection = (
+  sourceEnd: number,
+  outputStart: number,
+  sourceStart: number,
+  standalone?: string,
+  reconstructed?: boolean,
+) => TextProjection;
+
+export function assistantTextProjection(
   event: Record<string, unknown>,
-  length: number,
-  slices?: AssistantTextSlice[],
-  projectPrefix?: (
-    sourceEnd: number,
-    outputStart: number,
-    sourceStart: number,
-    standalone?: string,
-    reconstructed?: boolean,
-  ) => TextProjection,
+  observeTiming: boolean,
+  defer: (source: object) => () => object,
 ) {
-  const times = peekAssistantTiming(event);
-  if (!times) {
-    return;
+  const stored = assistantEventTimes.get(event);
+  if (!stored) {
+    return undefined;
   }
+  const raw = typeof stored === "function" ? undefined : stored;
+  const input =
+    observeTiming || raw?.trackTextAppends === true ? resolveAssistantTiming(event, stored) : raw;
+  if (!input) {
+    return undefined;
+  }
+  const timing = prepareAssistantTextProjection(event, input, observeTiming, defer);
+  if (timing !== input) {
+    assistantEventTimes.set(event, timing);
+  }
+  const originals = timing.textAppends && orderedAppends(timing.textAppends);
+  return {
+    length: timing.firstTextLength,
+    detailed: observeTiming || timing.trackTextAppends === true,
+    arrivals: originals?.map(({ end }, owner) => ({ end, owner })),
+    finish(length: number, slices?: AssistantTextSlice[], project?: PrefixProjection) {
+      updateAssistantTextPrefix(event, timing, length, originals, slices, project);
+    },
+  };
+}
+
+function updateAssistantTextPrefix(
+  event: Record<string, unknown>,
+  times: AssistantEventTiming,
+  length: number,
+  originals?: TextAppend[],
+  slices?: AssistantTextSlice[],
+  projectPrefix?: PrefixProjection,
+) {
   if (event.delta === "") {
     assistantEventTimes.set(event, { ...unverifiedArrival(times), last: times.last });
     return;
@@ -714,16 +722,14 @@ export function updateAssistantTextPrefix(
   if (times.firstTextLength === undefined) {
     return;
   }
-  if (times.textAppends && slices) {
-    const originals: TextAppend[] = [];
+  if (originals && slices) {
     const nextLive: number[] = [];
-    let liveIndex = -1;
-    for (let next: TextAppend | undefined = times.textAppends; next; next = next.previous) {
-      nextLive.push(liveIndex);
-      if (!next.pendingOutput) {
-        liveIndex = originals.length;
+    let liveIndex = Infinity;
+    for (let i = originals.length - 1; i >= 0; i--) {
+      nextLive[i] = liveIndex;
+      if (!originals[i]?.pendingOutput) {
+        liveIndex = i;
       }
-      originals.push(next);
     }
 
     const delta = typeof event.delta === "string" ? event.delta : "";
@@ -732,19 +738,17 @@ export function updateAssistantTextPrefix(
     let first: TextAppend | undefined;
     let foundLive = false;
     for (const [i, { end, owner, available, requiredFrom, requiredTo }] of slices.entries()) {
-      const inputIndex = originals.length - 1 - owner;
-      const part = originals[inputIndex];
+      const part = originals[owner];
       const start = slices[i - 1]?.end ?? 0;
       if (!part || end <= start) {
         continue;
       }
       const sourceStart = part.previous?.end ?? times.firstTextLength;
       const includesLive =
-        part.pendingOutput === "text" &&
-        (nextLive[inputIndex] ?? -1) >= originals.length - 1 - (requiredTo ?? owner);
+        part.pendingOutput === "text" && (nextLive[owner] ?? Infinity) <= (requiredTo ?? owner);
       const availableBy = (index: number, firstAt: number) => {
         for (let j = requiredFrom ?? owner; j < index; j++) {
-          const prerequisite = originals[originals.length - 1 - j];
+          const prerequisite = originals[j];
           if (prerequisite && prerequisite.first > firstAt) {
             return false;
           }
@@ -778,7 +782,7 @@ export function updateAssistantTextPrefix(
           return undefined;
         }
         for (const index of available) {
-          const completed = originals[originals.length - 1 - index];
+          const completed = originals[index];
           if (!completed || completed.pendingOutput) {
             continue;
           }
@@ -869,9 +873,9 @@ export function updateAssistantTextPrefix(
         arrival = unverifiedArrival(times, part.buffered);
         proof = { text: event.delta, end: event.delta.length };
         if (part.replayGroup && projectThrough && part.first < times.last) {
-          let last = inputIndex;
-          while (last > 0 && originals[last - 1]?.replayGroup === part.replayGroup) {
-            last--;
+          let last = owner;
+          while (originals[last + 1]?.replayGroup === part.replayGroup) {
+            last++;
           }
           const boundary = originals[last];
           if (boundary && boundary !== part) {
@@ -928,34 +932,86 @@ export function updateAssistantTextPrefix(
   }
 }
 
-const passiveArrivals = new WeakMap<
-  object,
-  { start: number; end: number; timing: StoredTiming }[]
->();
-const passiveQueue = {
-  record(group: object, source: object, start: number, end: number) {
-    const timing = assistantEventTimes.get(source);
-    if (!timing) {
-      return;
-    }
-    let ranges = passiveArrivals.get(group);
-    if (!ranges) {
-      ranges = [];
-      passiveArrivals.set(group, ranges);
-    }
-    ranges.push({ start, end, timing });
-  },
-};
+type PassiveRange = { start: number; end: number; timing: StoredTiming };
+function createQueueCapture(initial: Record<string, unknown>, interest: boolean | undefined) {
+  let first = initial;
+  let passive: PassiveRange[] | undefined;
+  let arrivals: ToolArrival[] | undefined;
+  let last = first;
+  let firstVisible = interest === true ? false : undefined;
+  return {
+    project(target: Record<string, unknown>) {
+      const delta = target.delta;
+      const times =
+        interest === true
+          ? resolveAssistantTiming(first)
+          : last !== first && typeof delta === "string" && delta
+            ? passive && passiveQueueTiming(passive, delta, assistantEventTimes.get(first))
+            : assistantEventTimes.get(first);
+      const final = times && assistantEventTimes.get(last);
+      transferEventTiming(
+        first,
+        target,
+        "queue",
+        times,
+        times &&
+          ((input) => {
+            const end = final === times ? input : readStoredTiming(final);
+            return {
+              ...input,
+              toolPreview: arrivals?.[0]?.timing.toolPreview ?? input.toolPreview,
+              last: end?.last ?? input.last,
+              lastOrder: end?.lastOrder ?? end?.order ?? input.lastOrder,
+              toolArrivals: arrivals && arrivals.length > 1 ? arrivals : input.toolArrivals,
+            };
+          }),
+      );
+    },
+    append(source: Record<string, unknown>, merged: Record<string, unknown>) {
+      last = source;
+      if (
+        (source.type !== "toolcall_delta" && source.type !== "thinking_delta") ||
+        typeof source.delta !== "string" ||
+        typeof merged.delta !== "string"
+      ) {
+        return;
+      }
+      const delta = source.delta;
+      const end = merged.delta.length;
+      const start = end - delta.length;
+      if (firstVisible === undefined && Boolean(first.buffered) !== Boolean(source.buffered)) {
+        firstVisible = /\S/u.test(merged.delta.slice(0, start));
+      }
+      const visible =
+        (firstVisible === false || (interest === true && source.type === "toolcall_delta")) &&
+        /\S/u.test(delta);
+      if (firstVisible === false && visible) {
+        first = source;
+        firstVisible = true;
+      }
+      if (!delta || interest === false) {
+        return;
+      }
+      if (interest === true && source.type === "toolcall_delta") {
+        const timing = resolveAssistantTiming(source);
+        if (timing) {
+          queueToolTiming((arrivals ??= []), timing, source.buffered === true, visible, start, end);
+        }
+      } else if (interest === undefined) {
+        const timing = assistantEventTimes.get(source);
+        if (timing) {
+          (passive ??= []).push({ start, end, timing });
+        }
+      }
+    },
+  };
+}
 
 function passiveQueueTiming(
-  group: object,
+  ranges: PassiveRange[],
   delta: string,
   initial: StoredTiming | undefined,
-): StoredTiming | undefined {
-  const ranges = passiveArrivals.get(group);
-  if (!ranges) {
-    return undefined;
-  }
+) {
   return () => {
     const index = delta.search(/\S/u);
     const first =
@@ -964,18 +1020,15 @@ function passiveQueueTiming(
   };
 }
 
-const queuedToolArrivals = new WeakMap<object, ToolArrival[]>();
-
-function queueToolTiming(group: object, source: object, start: number, end: number) {
-  const timing = resolveAssistantTiming(source);
-  if (!timing) {
-    return;
-  }
-  const ranges = queuedToolArrivals.get(group) ?? [];
+function queueToolTiming(
+  ranges: ToolArrival[],
+  timing: AssistantEventTiming,
+  buffered: boolean,
+  visible: boolean,
+  start: number,
+  end: number,
+) {
   const previous = ranges.at(-1);
-  const buffered = "buffered" in source && source.buffered === true;
-  const visible =
-    "delta" in source && typeof source.delta === "string" && source.delta.trim().length > 0;
   if (
     previous &&
     previous.visible &&
@@ -992,90 +1045,78 @@ function queueToolTiming(group: object, source: object, start: number, end: numb
     return;
   }
   ranges.push({ start, end, timing, buffered, visible });
-  if (!previous) {
-    queuedToolArrivals.set(group, ranges);
-  }
 }
 
-export function copyAssistantEventTimes(
+function transferEventTiming(
   source: object,
   target: Record<string, unknown>,
-  replayed = false,
-  projection?: ((tool: ToolCall) => void) | { last: object; observed?: boolean },
-): void {
-  const queued = typeof projection === "object" ? projection : undefined;
-  const initial = queued?.observed
-    ? resolveAssistantTiming(source)
-    : assistantEventTimes.get(source);
-  const times =
-    queued?.observed === false &&
-    queued.last !== source &&
-    typeof target.delta === "string" &&
-    target.delta.length > 0
-      ? passiveQueueTiming(queued, target.delta, initial)
-      : initial;
-  const buffered = replayed && typeof target.delta === "string";
+  delivery: "copy" | "queue" | "replay",
+  times: StoredTiming | undefined,
+  project?: (input: AssistantEventTiming) => AssistantEventTiming,
+) {
   if (
-    buffered ||
-    (!queued && target.buffered === true) ||
+    delivery === "replay" ||
+    (delivery === "copy" && target.buffered === true) ||
     ("buffered" in source &&
       source.buffered === true &&
       "type" in source &&
       source.type === target.type)
   ) {
     markBuffered(target);
-  } else if (queued && target.buffered === true) {
+  } else if (delivery === "queue" && target.buffered === true) {
     delete target.buffered;
   }
   if (!times) {
     return;
   }
-  if (!queued && !buffered && typeof projection !== "function") {
-    assistantEventTimes.set(target, times);
-    return;
+  const transform = delivery === "replay" ? replayTiming : project;
+  assistantEventTimes.set(
+    target,
+    !transform
+      ? times
+      : typeof times === "function"
+        ? () => {
+            const input = times();
+            return input && transform(input);
+          }
+        : transform(times),
+  );
+}
+
+function projectToolPreviews(input: AssistantEventTiming, projection: (tool: ToolCall) => void) {
+  if (!(input.toolPreview || input.toolArrivals)) {
+    return input;
   }
-  const last = queued && assistantEventTimes.get(queued.last);
-  const arrivals = queued && queuedToolArrivals.get(queued);
-  const project = (input: AssistantEventTiming): AssistantEventTiming => {
-    if (queued) {
-      const end = last === times ? input : readStoredTiming(last);
-      return {
-        ...input,
-        toolPreview: arrivals?.[0]?.timing.toolPreview ?? input.toolPreview,
-        last: end?.last ?? input.last,
-        lastOrder: end?.lastOrder ?? end?.order ?? input.lastOrder,
-        toolArrivals: arrivals && arrivals.length > 1 ? arrivals : input.toolArrivals,
-      };
-    }
-    if (
-      typeof projection !== "function" ||
-      !(input.toolPreview || input.toolArrivals) ||
-      buffered
-    ) {
-      return buffered ? replayTiming(input) : input;
-    }
-    const toolPreview = input.toolPreview ? { ...input.toolPreview } : input.toolPreview;
-    if (toolPreview) {
-      projection(toolPreview);
-    }
-    const toolArrivals = input.toolArrivals?.map((part) => {
-      if (!part.timing.toolPreview) {
-        return part;
-      }
-      const projected = { ...part.timing.toolPreview };
-      projection(projected);
-      return { ...part, timing: { ...part.timing, toolPreview: projected } };
-    });
-    return { ...input, toolPreview, toolArrivals };
+  const apply = (tool: ToolCall) => {
+    const copy = { ...tool };
+    projection(copy);
+    return copy;
   };
-  if (typeof times === "function") {
-    assistantEventTimes.set(target, () => {
-      const first = times();
-      return first && project(first);
-    });
-  } else {
-    assistantEventTimes.set(target, project(times));
-  }
+  return {
+    ...input,
+    toolPreview: input.toolPreview ? apply(input.toolPreview) : input.toolPreview,
+    toolArrivals: input.toolArrivals?.map((part) =>
+      part.timing.toolPreview
+        ? { ...part, timing: { ...part.timing, toolPreview: apply(part.timing.toolPreview) } }
+        : part,
+    ),
+  };
+}
+
+export function copyAssistantEventTimes(
+  source: object,
+  target: Record<string, unknown>,
+  replayed = false,
+  projection?: (tool: ToolCall) => void,
+): void {
+  const times = assistantEventTimes.get(source);
+  transferEventTiming(
+    source,
+    target,
+    replayed && typeof target.delta === "string" ? "replay" : "copy",
+    times,
+    times && projection && ((input) => projectToolPreviews(input, projection)),
+  );
 }
 
 export function getEventStreamCompletion(stream: object): Promise<unknown> | undefined {
@@ -1101,7 +1142,7 @@ export function observeCompletionStream(
         (event.type === "text_delta" ||
           event.type === "thinking_delta" ||
           event.type === "toolcall_delta") &&
-        !getAssistantEventTimes(event)
+        !resolveAssistantTiming(event)
       ) {
         observe({ ...event, buffered: true });
       } else {
@@ -1306,7 +1347,9 @@ export class AssistantMessageEventStream
       !this.done &&
       (event.type === "toolcall_start" ||
         event.type === "toolcall_delta" ||
-        event.type === "toolcall_end");
+        event.type === "toolcall_end")
+        ? event
+        : undefined;
     const interested = getStreamTimingInterest(this);
     const deliveryOnly =
       typeof timing === "object" &&
@@ -1345,7 +1388,7 @@ export class AssistantMessageEventStream
         assistantEventTimes.set(event, {
           ...observed,
           toolPreview: interested
-            ? captureToolPreview(event, typeof observed.pendingOutput === "object")
+            ? captureToolPreview(toolEvent, typeof observed.pendingOutput === "object")
             : null,
         });
       }

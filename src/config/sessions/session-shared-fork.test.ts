@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterAll, afterEach, assert, expect, it } from "vitest";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { confirmPersistedRecording } from "../../sessions/user-turn-transcript-updates.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptV2Database } from "../../state/openclaw-agent-transcript-v2-schema.js";
@@ -18,10 +19,12 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
 import { appendTranscriptEvent } from "./session-accessor.sqlite-transcript-write.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import { searchSessionTranscripts } from "./session-transcript-search.js";
 import { createExactAssistantMessage, messageEvent } from "./transcript-message.test-support.js";
+import { transcriptRowOwner } from "./transcript-v2-ranges.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "./types.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "shared-fork-intent-");
@@ -206,6 +209,53 @@ it("prepares a bounded same-store V2 fork without inherited event bodies and pub
   });
   expect(await loadSessionTranscriptEvents(parent)).toEqual(events);
 });
+
+it.each(["v1", "v2"] as const)(
+  "confirms only the fork's recording from a %s source",
+  async (format) => {
+    const { parent, child, request } = await fixture(format, 1);
+    const held = {
+      role: "user",
+      content: "",
+      excludeFromContext: true,
+      __openclaw: { chatSendRuntime: { recordingRevision: "audio" } },
+    };
+    await appendTranscriptMessage(parent, { eventId: "clip", message: held });
+    const prepared = await prepareSessionForkTranscript(request);
+    assert(prepared.status === "prepared");
+    expect(Boolean(prepared.sharedFork)).toBe(format === "v2");
+    expect(
+      await createSessionEntryWithTranscript(child, () => ({
+        ok: true,
+        entry: { sessionId: child.sessionId, updatedAt: Date.now() },
+        transcriptEvents: prepared.events,
+        sharedFork: prepared.sharedFork,
+      })),
+    ).toMatchObject({ ok: true });
+    const anchor = readActiveTranscriptEntryAnchor({ ...child, entryId: "clip" });
+    assert(anchor);
+    const { db } = openOpenClawAgentDatabase(
+      toDatabaseOptions(resolveSqliteTranscriptScope(child)),
+    );
+    const owner = (seq: number) => transcriptRowOwner(db, child.sessionId, seq);
+    const original = format === "v2" ? parent.sessionId : child.sessionId;
+    expect(owner(anchor.rawSeq)).toBe(original);
+    expect(
+      await confirmPersistedRecording({ ...anchor, logicalTurnId: "clip", role: "user" }, "audio"),
+    ).toBeDefined();
+    expect(owner(anchor.rawSeq)).toBe(child.sessionId);
+    expect(owner(anchor.rawSeq - 1)).toBe(original);
+    const eligibility = db.prepare(
+      "SELECT context_eligible FROM session_transcript_active_events WHERE session_id = ? AND event_seq = ?",
+    );
+    expect(eligibility.get(parent.sessionId, anchor.rawSeq)).toEqual({ context_eligible: 0 });
+    expect(eligibility.get(child.sessionId, anchor.rawSeq)).toEqual({ context_eligible: 1 });
+    expect((await loadSessionTranscriptEvents(parent)).at(-1)).toMatchObject({ message: held });
+    expect((await loadSessionTranscriptEvents(child)).at(-1)).not.toHaveProperty(
+      "message.excludeFromContext",
+    );
+  },
+);
 
 it("keeps the independent-copy path for V1 sources even when creation opts into V2", async () => {
   const { request, events } = await fixture("v1");
