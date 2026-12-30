@@ -322,6 +322,25 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     });
     socket.close();
   });
+  it("preserves a matching glob denial on the original directory URI before preparation", async () => {
+    const prepare = vi.fn(async () => ({
+      policyPaths: ["/workspace/reports"] as [string],
+      readEntries: async () => [],
+    }));
+    const socket = await connect({ prepareDirectoryListing: prepare });
+    const sandbox = codexFsSandboxContext({
+      entries: [
+        { path: { type: "path", path: uri("reports/") }, access: "read" },
+        { path: globPath("/workspace/reports/*"), access: "deny" },
+      ],
+    });
+    await expect(fileRpc(socket, "readDirectory", "reports/", { sandbox })).rejects.toThrow(
+      "denied read access",
+    );
+    expect(prepare).not.toHaveBeenCalled();
+    socket.close();
+  });
+
   it.each(["grant", "primary", "alternate"] as const)(
     "matches literal directory spellings: %s",
     async (scenario) => {
@@ -341,7 +360,8 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
         entries: [
           { path: { type: "path", path: uri("reports/") }, access: "read" },
           { path: { type: "path", path: uri("private/") }, access: "deny" },
-          { path: globPath("/workspace/reports/*"), access: "deny" },
+          // Unlike * in the denial regression above, ?* requires a child name.
+          { path: globPath("/workspace/reports/?*"), access: "deny" },
           ...(scenario === "grant" ? [] : [{ path: specialPath("root"), access: "read" as const }]),
         ],
       });

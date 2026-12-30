@@ -481,6 +481,42 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "lists across exposed remote mounts without widening copy admission",
+    async () => {
+      const fixture = await createFixture();
+      const other = path.join(fixture.root, "other");
+      await fs.mkdir(path.join(other, "reports"), { recursive: true });
+      await fs.writeFile(path.join(other, "reports", "note"), "ok");
+      await fs.symlink(other, fixture.at("shared"));
+      const { runtime } = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: other,
+      });
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: other,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      const filePath = fixture.at("shared/reports");
+      const listing = await bridge.prepareDirectoryListing!({ filePath });
+      expect(listing.policyPaths[0]).toBe(path.join(other, "reports"));
+      await expect(listing.readEntries()).resolves.toEqual([
+        { name: "note", isDirectory: false, isFile: true },
+      ]);
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath, recursive: true }),
+      ).rejects.toThrow("escapes allowed mounts");
+      await fs.symlink(fixture.root, fixture.at("outside"));
+      await expect(
+        bridge.prepareDirectoryListing!({ filePath: fixture.at("outside") }),
+      ).rejects.toThrow();
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "returns policy paths for overlapping remote mounts",
     async () => {
       const fixture = await createFixture();

@@ -577,7 +577,10 @@ export class CodexSandboxExecSession {
       }
       const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
       let help = "Check the sandbox connection and directory, then retry.";
-      if (code === "SANDBOX_SSH_HOST_KEY") {
+      if (code === "SANDBOX_FIND_MISSING") {
+        help =
+          "The find utility is unavailable. Ask the operator to restore find in the sandbox image.";
+      } else if (code === "SANDBOX_SSH_HOST_KEY") {
         help =
           "SSH host key verification failed. Verify the host fingerprint with the operator before updating known_hosts.";
       } else if (code === "SANDBOX_SSH_IDENTITY") {

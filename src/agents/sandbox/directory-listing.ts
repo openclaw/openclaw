@@ -51,6 +51,7 @@ const script = [
   'CDPATH= cd -P "$1" || exit 1',
   "opened=$(pwd -P && printf x) || exit 1",
   'if [ "${opened%??}" != "$2" ]; then echo "Directory changed after authorization" >&2; exit 1; fi',
+  "command -v find >/dev/null 2>&1 || exit 127",
   "set -- .",
   'find "$1" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\000" "$kind" "$name"; done\' sh {} +',
 ].join("\n");
@@ -70,6 +71,11 @@ export async function listVerifiedDirectory(params: {
     signal: params.signal,
   });
   params.signal?.throwIfAborted();
+  if (code === 127) {
+    throw Object.assign(new Error("Missing sandbox listing utility"), {
+      code: "SANDBOX_FIND_MISSING",
+    });
+  }
   if (code !== 0) {
     throw new Error(stderr.toString("utf8") || "Directory listing failed");
   }

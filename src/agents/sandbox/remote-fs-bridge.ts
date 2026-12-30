@@ -314,7 +314,10 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       'anchor_status=$(path_status "$anchor")',
       'rel_missing_raw=$(relative_path_s "$anchor" "$probe_canon") || identity_fatal',
       "rel_missing=${rel_missing_raw%.}",
-      'rel_selected_raw=$(relative_path_s "$selected_canon" "$probe_canon") || fatal "Sandbox path escapes allowed mounts; cannot authorize file reads: $source_path"',
+      // Copy is confined to the requested mount. For listings, a different
+      // exposed mount can own the target. Only verified projections below
+      // may supply a primary path when the requested root does not contain it.
+      'if rel_selected_raw=$(relative_path_s "$selected_canon" "$probe_canon"); then',
       "rel_selected=${rel_selected_raw%.}",
       'selected_dir_raw=$(join_s "$selected_root" "$rel_selected")',
       "selected_dir=${selected_dir_raw%.}",
@@ -328,6 +331,13 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       '  selected_policy="$selected_dir"',
       "fi",
       'printf "%s\\0" "$selected_policy"',
+      ...(mode === "copy"
+        ? [
+            "else",
+            '  fatal "Sandbox path escapes allowed mounts; cannot authorize file reads: $source_path"',
+          ]
+        : []),
+      "fi",
       "while [ $# -gt 0 ]; do",
       '  root="$1"',
       '  may_alias="$2"',

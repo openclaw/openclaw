@@ -386,3 +386,33 @@ it.each([
   });
   socket.close();
 });
+
+it("distinguishes a missing find utility from a missing directory through the bridge", async () => {
+  const sandbox = createSandboxContext({});
+  const fsBridge = createRemoteShellSandboxFsBridge({
+    sandbox,
+    runtime: {
+      remoteWorkspaceDir: SANDBOX_MOUNT,
+      remoteAgentWorkspaceDir: SANDBOX_MOUNT,
+      runRemoteShellScript: async ({ script }) =>
+        script.includes("openclaw-remote-directory-admission")
+          ? {
+              code: 0,
+              stdout: Buffer.from("/workspace/reports\0/workspace/reports\0"),
+              stderr: Buffer.alloc(0),
+            }
+          : { code: 127, stdout: Buffer.alloc(0), stderr: Buffer.from("find: not found") },
+    },
+  });
+  const socket = await openSandboxSocket({ ...sandbox, fsBridge });
+  await expect(
+    rpc(socket, "fs/readDirectory", {
+      path: "file:///workspace/reports",
+      sandbox: codexFsSandboxContext({ entries: [{ path: specialPath("root"), access: "read" }] }),
+    }),
+  ).rejects.toMatchObject({
+    message:
+      "Cannot list sandbox directory: /workspace/reports. The find utility is unavailable. Ask the operator to restore find in the sandbox image.",
+  });
+  socket.close();
+});

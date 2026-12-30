@@ -184,7 +184,7 @@ function resolveFsAccessEntry(
     const matches =
       entry.kind === "path"
         ? pathContains(directory ? directoryPath(entry.path) : entry.path, target)
-        : entry.matcher(target);
+        : entry.matcher(normalized);
     if (!matches) {
       continue;
     }
