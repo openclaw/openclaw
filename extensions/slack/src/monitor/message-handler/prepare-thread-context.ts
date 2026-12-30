@@ -30,7 +30,6 @@ import { resolveSlackTimestampMs } from "./timestamp.js";
 const loadSlackMediaModule = createLazyRuntimeModule(() => import("../media.js"));
 
 const SLACK_THREAD_CONTEXT_USER_LOOKUP_CONCURRENCY = 4;
-const SLACK_QUEUED_THREAD_HISTORY_TIMEOUT_MS = 1_000;
 
 function formatSlackThreadLabelSnippet(text: string): string {
   return truncateUtf16Safe(text.replace(/\s+/g, " "), 80);
@@ -506,28 +505,21 @@ export async function resolveSlackThreadContextData(params: {
             let latestHistory: SlackThreadStarter[] = [];
             const token = threadClient.token?.trim();
             if (token && visibleThreadHistory.some((entry) => entry.ts !== params.threadTs)) {
-              const readSignal = AbortSignal.any([
-                signal,
-                AbortSignal.timeout(SLACK_QUEUED_THREAD_HISTORY_TIMEOUT_MS),
-              ]);
               const slackFetch = params.ctx.app.webClientOptions?.fetch;
               const client = createSlackLookupClient(token, {
                 fetch: slackFetch
                   ? (input, init) =>
                       slackFetch(input, {
                         ...init,
-                        signal: init?.signal
-                          ? AbortSignal.any([readSignal, init.signal])
-                          : readSignal,
+                        signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
                       })
                   : undefined,
                 slackApiUrl: threadClient.slackApiUrl,
                 teamId: params.eventScope?.teamId ?? params.ctx.teamId,
-                timeout: SLACK_QUEUED_THREAD_HISTORY_TIMEOUT_MS,
               });
               latestHistory = await racePromiseWithAbortSignal(
-                () => readThreadHistory(() => readSignal.throwIfAborted(), client),
-                readSignal,
+                () => readThreadHistory(() => signal.throwIfAborted(), client),
+                signal,
               ).catch(() => []);
             }
             signal.throwIfAborted();

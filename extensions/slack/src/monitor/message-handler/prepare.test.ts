@@ -26,6 +26,7 @@ import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/s
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedSlackAccount } from "../../accounts.js";
 import { slackPlugin } from "../../channel.js";
+import { resolveSlackLookupClientOptions } from "../../client-options.js";
 import { registerSlackInstallationState } from "../../installation-identity-state.js";
 import {
   clearSlackThreadParticipationCache,
@@ -2120,13 +2121,19 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     },
   );
 
-  it.each(["rate limit", "stall", "abort", "new mention"] as const)(
+  it.each(["rate limit", "stall", "abort", "new mention", "slow response"] as const)(
     "settles an optional queued history read after %s",
     async (failure) => {
       const { storePath } = storeFixture.makeTmpStorePath();
-      const threadNumber = { "rate limit": 730, stall: 731, abort: 732, "new mention": 734 }[
-        failure
-      ];
+      const threadNumber = {
+        "rate limit": 730,
+        stall: 731,
+        abort: 732,
+        "new mention": 734,
+        "slow response": 735,
+      }[failure];
+      const lookupTimeout = resolveSlackLookupClientOptions().timeout;
+      assert(typeof lookupTimeout === "number" && lookupTimeout > 2_000);
       const root = { text: "Deployment context", user: "U1", ts: `${threadNumber}.000` };
       const sibling = { text: "Use port 3000", user: "U1", ts: `${threadNumber}.100` };
       const started = createDeferred();
@@ -2135,13 +2142,17 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       let attempts = 0;
       let profileLookups = 0;
       let transportSignal: AbortSignal | undefined;
+      let transportStartedAt: number | undefined;
+      let settledAt: number | undefined;
       const corrected = "Use port 4000 <@UQUEUEDMENTION>";
       const response = () =>
         Response.json({
           ok: true,
           ...slackReply([
             root,
-            failure === "new mention" ? { ...sibling, text: corrected } : sibling,
+            failure === "new mention" || failure === "slow response"
+              ? { ...sibling, text: corrected }
+              : sibling,
           ]),
         });
       const fetch: NonNullable<WebClientOptions["fetch"]> = async (url, init) => {
@@ -2160,6 +2171,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         }
         attempts += 1;
         transportSignal = init.signal;
+        transportStartedAt = Date.now();
         started.resolve();
         if (failure === "new mention") {
           return response();
@@ -2169,7 +2181,14 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             ? new Response("rate limited", { status: 429, headers: { "retry-after": "0" } })
             : response();
         }
-        return pending.promise;
+        const signal = init.signal;
+        assert(signal);
+        const abort = () => pending.reject(signal.reason);
+        signal.addEventListener("abort", abort, { once: true });
+        if (signal.aborted) {
+          abort();
+        }
+        return pending.promise.finally(() => signal.removeEventListener("abort", abort));
       };
       const ctx = createInboundSlackCtx({
         cfg: slackConfig({}, { session: { store: storePath } }),
@@ -2187,6 +2206,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       const captured =
         prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
         prepared.ctxPayload.ThreadHistoryBody;
+      expect(captured).toContain(sibling.text);
       const controller = new AbortController();
       const cancellation = new Error("queued lookup cancelled");
       const filter = vi
@@ -2195,47 +2215,63 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           "filterAnsweredChannelHistory",
         )
         .mockImplementation(async ({ history }) => history);
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((delay) => {
         const deadline = new AbortController();
         setTimeout(() => deadline.abort(new DOMException("deadline", "TimeoutError")), delay);
         return deadline.signal;
       });
       queued = true;
-      const refresh = prepared.readQueuedThreadStarter(controller.signal).then(
-        (latest) => ({ status: "returned", body: latest?.body }),
-        (error: unknown) => ({ status: error === cancellation ? "aborted" : "failed" }),
-      );
+      const refresh = prepared
+        .readQueuedThreadStarter(controller.signal)
+        .then(
+          (latest) => ({ status: "returned", body: latest?.body }),
+          (error: unknown) => ({ status: error === cancellation ? "aborted" : "failed" }),
+        )
+        .then((result) => {
+          settledAt = Date.now();
+          return result;
+        });
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let responseTimer: ReturnType<typeof setTimeout> | undefined;
       try {
         const observation = Promise.race([
           started.promise.then(() => {
             if (failure === "abort") {
               controller.abort(cancellation);
+            } else if (failure === "slow response") {
+              responseTimer = setTimeout(() => pending.resolve(response()), 2_000);
             }
             return refresh;
           }),
           new Promise<{ status: string }>((resolve) => {
-            timer = setTimeout(() => resolve({ status: "stalled" }), 2_000);
+            timer = setTimeout(() => resolve({ status: "stalled" }), lookupTimeout + 2_000);
           }),
         ]);
-        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.advanceTimersByTimeAsync(lookupTimeout + 2_000);
         expect(await observation).toEqual(
           failure === "abort"
             ? { status: "aborted" }
             : {
                 status: "returned",
                 body:
-                  failure === "new mention" ? captured?.replace(sibling.text, corrected) : captured,
+                  failure === "new mention" || failure === "slow response"
+                    ? captured?.replace(sibling.text, corrected)
+                    : captured,
               },
         );
         expect(attempts).toBe(1);
         expect(profileLookups).toBe(0);
+        assert(transportStartedAt !== undefined && settledAt !== undefined);
+        expect(settledAt - transportStartedAt).toBe(
+          failure === "stall" ? lookupTimeout : failure === "slow response" ? 2_000 : 0,
+        );
         if (failure === "stall" || failure === "abort") {
           expect(transportSignal?.aborted).toBe(true);
         }
       } finally {
         clearTimeout(timer);
+        clearTimeout(responseTimer);
         controller.abort(cancellation);
         pending.resolve(response());
         await refresh;
