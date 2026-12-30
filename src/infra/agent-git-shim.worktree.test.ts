@@ -172,9 +172,34 @@ exit 1
       await expect(fs.stat(path.join(root, name))).rejects.toMatchObject({ code: "ENOENT" });
       expect(git(repo, "worktree", "list")).not.toContain(name);
     };
+    git(template, "checkout", "-q", "--detach", "main");
+    const expectNativeOutput = async (name: string, prefix = "") => {
+      const args = ["-c", `${prefix}${add}`, shim, `../${name}`, "HEAD"];
+      const added = run("sh", args, repo);
+      expect(added.status, added.output).toBe(0);
+      const target = path.join(root, name);
+      expect((await fs.stat(target)).ino).not.toBe(256);
+      expect((await fs.readFile(path.join(target, "ignored"), "utf8")).length).toBeGreaterThan(0);
+    };
     git(repo, "config", "filter.stop.smudge", "tee ignored");
-    expect(agentGit("worktree", "add", "--detach", "../filtered", "HEAD").status).toBe(0);
-    expect(await fs.readFile(path.join(root, "filtered", "ignored"), "utf8")).toBe("kept\n");
+    await expectNativeOutput("filtered");
+    await expectNativeOutput("other-config", "GIT_CONFIG=/dev/null ");
+    git(repo, "config", "--remove-section", "filter.stop");
+    const writeOutput = 'top=$(git rev-parse --show-toplevel) && echo hook > "$top/ignored"';
+    await fs.mkdir(path.join(repo, ".git", "hooks"), { recursive: true });
+    for (const name of ["post-checkout", "post-index-change"]) {
+      const file = path.join(repo, ".git", "hooks", name);
+      await fs.writeFile(file, `#!/bin/sh\n${writeOutput}\n`, { mode: 0o755 });
+      await expectNativeOutput(name);
+      await fs.rm(file);
+    }
+    git(repo, "config", "hook.setup.event", "post-checkout");
+    git(repo, "config", "hook.setup.command", writeOutput);
+    expect(agentGit("worktree", "add", "--detach", "../configured", "HEAD").status).toBe(0);
+    expect((await fs.stat(path.join(root, "configured"))).ino).not.toBe(256);
+    git(repo, "config", "--remove-section", "hook.setup");
+    expect(agentGit("worktree", "add", "--detach", "../reused", "HEAD").status).toBe(0);
+    expect((await fs.stat(path.join(root, "reused"))).ino).toBe(256);
     git(repo, "config", "filter.stop.smudge", stop);
     await expectStopped("during-files");
     git(repo, "config", "--remove-section", "filter.stop");
