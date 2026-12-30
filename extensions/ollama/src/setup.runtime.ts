@@ -62,6 +62,7 @@ const OLLAMA_HOSTED_BASE_URL_MESSAGE =
 type OllamaSetupOptions = {
   customBaseUrl?: string;
   customModelId?: string;
+  reset?: boolean;
 };
 
 type OllamaInteractiveMode = "cloud-local" | "local-only";
@@ -607,26 +608,34 @@ export async function configureOllamaNonInteractive(params: {
       : models;
     const fallbackModelNames = fallbackModels.map((model) => model.name);
     let fallbackModelId: string | undefined;
+    let hasUndersizedChatModel = false;
     for (const name of allModelNames) {
       const availableName = findAvailableOllamaModelName(name, fallbackModelNames);
-      if (
-        availableName &&
-        isUsableOllamaChatModel(
-          params.nextConfig,
-          baseUrl,
-          await inspectAvailableModel(availableName),
-        )
-      ) {
+      if (!availableName) {
+        continue;
+      }
+      const model = await inspectAvailableModel(availableName);
+      if (isOllamaNonChatModel(model)) {
+        continue;
+      }
+      if (params.opts.reset || isUsableOllamaChatModel(params.nextConfig, baseUrl, model)) {
         fallbackModelId = availableName;
         break;
       }
+      hasUndersizedChatModel = true;
     }
     if (!fallbackModelId) {
       throw new Error(
-        [
-          `No Ollama chat models are available at ${baseUrl}.`,
-          "Pull a chat model first, then re-run setup.",
-        ].join("\n"),
+        hasUndersizedChatModel
+          ? [
+              "Installed Ollama chat models are too small for this chat.",
+              "Pull a larger chat model, then re-run setup.",
+              "Learn more: https://docs.openclaw.ai/providers/ollama/setup",
+            ].join("\n")
+          : [
+              `No Ollama chat models are available at ${baseUrl}.`,
+              "Pull a chat model first, then re-run setup.",
+            ].join("\n"),
       );
     }
 

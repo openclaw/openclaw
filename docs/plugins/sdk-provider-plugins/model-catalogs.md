@@ -20,9 +20,6 @@ must not contain "via". Pickers and errors show the provider separately.
 `normalizeOpenRouterModelFamilyId` (strips `openrouter/` and a leading `~` for family detection only), and
 `splitTrailingAuthProfile` (separates an auth profile but keeps version and quantization suffixes).
 
-`CONTEXT_WINDOW_HARD_MIN_TOKENS` from `openclaw/plugin-sdk/provider-model-shared`
-is the runtime's existing minimum context window for a chat model.
-
 ## Live model discovery
 
 Bundled providers with an OpenAI-compatible `/models` API must list models live, through this option or a
