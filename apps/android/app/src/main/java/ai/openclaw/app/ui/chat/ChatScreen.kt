@@ -1625,7 +1625,6 @@ internal fun ChatScreen(
 internal enum class ChatOfflineNoticeKind { None, Reconnecting, Panel }
 
 private const val CHAT_RECONNECT_HINT_MS = 3_000L
-private const val CHAT_RECOVERY_PANEL_MS = 30_000L
 
 internal fun resolveChatOfflineNotice(
   display: GatewayConnectionDisplay,
@@ -1635,7 +1634,6 @@ internal fun resolveChatOfflineNotice(
     display.isConnected -> ChatOfflineNoticeKind.None
     offlineMs == null || display.statusText == "Offline" -> ChatOfflineNoticeKind.Panel
     display.problem?.run { pauseReconnect || isPairingRequired } == true -> ChatOfflineNoticeKind.Panel
-    offlineMs >= CHAT_RECOVERY_PANEL_MS -> ChatOfflineNoticeKind.Panel
     offlineMs >= CHAT_RECONNECT_HINT_MS -> ChatOfflineNoticeKind.Reconnecting
     else -> ChatOfflineNoticeKind.None
   }
@@ -1652,10 +1650,8 @@ internal fun rememberChatOfflineNotice(display: GatewayConnectionDisplay): ChatO
   val droppedAt = rememberSaveable { SystemClock.elapsedRealtime() }
   var elapsed by remember { mutableStateOf(SystemClock.elapsedRealtime() - droppedAt) }
   LaunchedEffect(droppedAt) {
-    for (threshold in listOf(CHAT_RECONNECT_HINT_MS, CHAT_RECOVERY_PANEL_MS)) {
-      delay(threshold - (SystemClock.elapsedRealtime() - droppedAt))
-      elapsed = SystemClock.elapsedRealtime() - droppedAt
-    }
+    delay(CHAT_RECONNECT_HINT_MS - (SystemClock.elapsedRealtime() - droppedAt))
+    elapsed = SystemClock.elapsedRealtime() - droppedAt
   }
   return resolveChatOfflineNotice(display, elapsed)
 }
@@ -3677,9 +3673,14 @@ private fun ChatComposer(
     if (recordVoiceNoteEnabled && (dictationState as? ChatDictationState.Failure)?.reason == ChatDictationFailure.Unavailable) {
       TextButton(onClick = onStartVoiceNote) { Text(voiceNoteRecordLabel()) }
     }
-    if (offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
-      Text(nativeString("Reconnecting…"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-    } else if (offlineNotice == ChatOfflineNoticeKind.Panel) {
+    if (offlineNotice == ChatOfflineNoticeKind.Reconnecting && !detailsExpanded) {
+      Text(
+        text = nativeString("Reconnecting…"),
+        modifier = Modifier.clickable(role = Role.Button, onClickLabel = nativeString("Details")) { onDetailsExpandedChange(true) },
+        style = ClawTheme.type.caption,
+        color = ClawTheme.colors.textMuted,
+      )
+    } else if (offlineNotice != ChatOfflineNoticeKind.None) {
       ChatOfflineNotice(
         status = offlineStatus,
         onFixConnection = onFixConnection,
@@ -3832,6 +3833,7 @@ private fun ChatComposer(
               } else if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
                 Text(
                   text = nativeString("Reconnecting…"),
+                  modifier = Modifier.clickable(role = Role.Button, onClickLabel = nativeString("Details"), onClick = onOpenDetails),
                   style = ClawTheme.type.caption,
                   color = ClawTheme.colors.textMuted,
                   maxLines = 1,
