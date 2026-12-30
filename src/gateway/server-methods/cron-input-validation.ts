@@ -334,7 +334,9 @@ function resolveCronSaver(
       ? undefined
       : currentJob?.ownerProfileId === profileId
         ? currentJob.scopeLimit
-        : ["operator.cron"]);
+        : callerScope.toolsAllowProvenance?.channelRequester
+          ? undefined
+          : ["operator.cron"]);
   const principal = (authority ?? client?.internal)?.openclawIdPrincipal;
   const guestLimit = (authority ?? client?.internal?.operatorRunAuthority)?.participationCeiling;
   return {
