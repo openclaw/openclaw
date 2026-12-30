@@ -74,7 +74,6 @@ async function failFiveImages(page: Page, imageOnly = false) {
         editorAttachments: (original.attachments ?? []).map((a) => ({
           mimeType: a.mimeType,
           data: a.content,
-          fileName: a.fileName,
         })),
       });
     });
@@ -106,7 +105,13 @@ async function failFiveImages(page: Page, imageOnly = false) {
     for (const [index, [original, data]] of expected.entries()) {
       const fileName = "courtyard-option-" + (original + 1) + ".png";
       const { content, ...metadata } = requireRecord(attachments[index]);
-      expect(metadata).toMatchObject({ type: "image", fileName, mimeType: "image/png" });
+      expect(metadata).toMatchObject({ type: "image", mimeType: "image/png" });
+      // This release's closed sessions.rewind attachment schema carries only MIME and data.
+      if (removed === undefined) {
+        expect(metadata.fileName).toBe(fileName);
+      } else {
+        expect(metadata).not.toHaveProperty("fileName");
+      }
       expect.assert(content === data, `Wrong image content for ${fileName}`);
     }
     return { attachments, idempotencyKey: expectSendKey(request.idempotencyKey) };

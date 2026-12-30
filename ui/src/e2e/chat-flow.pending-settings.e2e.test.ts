@@ -74,7 +74,7 @@ suite.define(() => {
     expect(sendRequest.params).toMatchObject({ message: prompt, sessionKey });
   });
 
-  it("dispatches after its settings refresh while a later roster refresh is still pending", async () => {
+  it("dispatches once its settings are confirmed while the roster refresh is still pending", async () => {
     const page = await newChatPage(suite);
     const gateway = await installMockGateway(page, {
       sessionKey,
@@ -91,14 +91,13 @@ suite.define(() => {
     await waitForRequests(gateway, "sessions.list", listsBefore + 1, rosterMatch);
     await page.keyboard.press("Escape");
     await sendMessage(page, "send after my settings");
-    await page.locator(".chat-queue").getByText("Applying session settings").waitFor();
-    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    const request = await gateway.waitForRequest("chat.send");
+    expect(await gateway.getRequests("sessions.list", rosterMatch)).toHaveLength(listsBefore + 1);
     await evaluateControlUiContext(page, (application) => {
       void application.sessions.refresh({ force: true, backgroundHydrate: true });
     });
     await gateway.resolveDeferred("sessions.list");
     await waitForRequests(gateway, "sessions.list", listsBefore + 2, rosterMatch);
-    const request = await gateway.waitForRequest("chat.send");
     expect(requireRecord(request.params).message).toBe("send after my settings");
     await gateway.emitChatFinal({
       runId: String(requireRecord(request.params).idempotencyKey),

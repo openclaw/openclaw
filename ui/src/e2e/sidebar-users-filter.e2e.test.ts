@@ -121,7 +121,7 @@ suite.define(() => {
         await installMockGateway(page, peopleGatewayOptions());
         await page.goto(suite.server.baseUrl + "chat");
         await page.locator('[data-navigation-view="online"]').click();
-        await waitForControlUiRoute(page, { pathname: "/activity", routeId: "activity" });
+        await waitForControlUiRoute(page, { pathname: "/chat/main", routeId: "chat" });
         const person = (id: string) => page.locator(`[data-online-user-id="${id}"]`);
         const card = page.locator('.person-activity-hovercard[data-open="true"]');
         const cardText = async () => (await card.textContent()) ?? "";
