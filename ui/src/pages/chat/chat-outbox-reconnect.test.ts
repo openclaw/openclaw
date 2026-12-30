@@ -12,6 +12,7 @@ import {
   storedChatOutboxScopeKey,
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
+import { projectSource } from "../../lib/reactive/projection.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -33,6 +34,7 @@ import {
   scheduleStoredChatOutboxDrain,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import {
   admitHostQueueItems,
   createQueuedLocalCommand,
@@ -1975,7 +1977,13 @@ it.each(["reload", "failed save", "failed Resume", "unverified Resume"] as const
   },
 );
 
-it.each(["durable", "volatile Resume", "volatile Retry"] as const)(
+it.each([
+  "durable",
+  "volatile Resume",
+  "volatile Retry",
+  "volatile Remove",
+  "volatile Resume and Remove",
+] as const)(
   "keeps Stop through settings completion and retained-input recovery (%s)",
   async (mode) => {
     const local = mode !== "durable";
@@ -2057,6 +2065,28 @@ it.each(["durable", "volatile Resume", "volatile Retry"] as const)(
     const key = storageTargetForComposer(host).key;
     const before = sessionStorage.getItem(key);
     const originalGet = sessionStorage.getItem.bind(sessionStorage);
+    const projection = projectSource(host, {
+      read: (source) => source.chatQueue,
+      subscribe: subscribeChatOutboxQueue,
+      equality: "revision",
+    });
+    onTestFinished(projection.dispose);
+    const retry = vi.fn((id: string) => retryQueuedChatMessage(host, id, { source: "user" }));
+    const view = mountSolid(renderChatQueueSolid, {
+      get queue() {
+        return projection.read();
+      },
+      connected: host.connected,
+      get pausedQueueIds() {
+        projection.read();
+        return parkedChatQueueRows(host);
+      },
+      onQueueRetry: retry,
+      onQueueRemove: (id: string) => removeQueuedMessage(host, id, { discard: true }),
+    });
+    onTestFinished(view.dispose);
+    const localRow = () => view.container.querySelector('[data-chat-queue-item="volatile"]');
+    expect(localRow()?.textContent).toContain("Paused");
     const get = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
       if (target === key) {
         throw new Error("Storage unavailable");
@@ -2067,58 +2097,70 @@ it.each(["durable", "volatile Resume", "volatile Retry"] as const)(
     Object.defineProperty(event, "storageArea", { value: sessionStorage });
     window.dispatchEvent(event);
     try {
-      if (mode === "volatile Resume") {
-        resumeChatQueue(host);
-      } else {
-        await retryQueuedChatMessage(host, "volatile", { source: "user" });
-      }
-      expect(parkedChatQueueRows(host)).toEqual(new Set(["settings", "staged"]));
-      if (mode === "volatile Resume") {
-        await flushChatQueueForEvent(host);
+      if (mode === "volatile Remove" || mode === "volatile Resume and Remove") {
+        if (mode === "volatile Resume and Remove") {
+          resumeChatQueue(host);
+          await waitForFast(() => expect(localRow()?.textContent).not.toContain("Paused"));
+        }
+        const remove = localRow()?.querySelector<HTMLButtonElement>(".chat-queue__remove");
+        expect(remove).toBeDefined();
+        expect(remove?.disabled).toBe(false);
+        remove!.click();
+        await waitForFast(() => expect(localRow()).toBeNull());
+        expect(owner.hasVolatile(host, "volatile")).toBe(false);
+        expect(host.chatQueue.map((item) => item.id)).toEqual(["settings", "staged"]);
+        expect(host.chatQueue.every((item) => item.sendPaused)).toBe(true);
         expect(requestCalls(host.request, "chat.send")).toEqual([]);
-        expect(owner.hasVolatile(host, "volatile")).toBe(true);
-        expect(host.chatQueue.map((item) => item.id)).toEqual(["volatile", "settings", "staged"]);
-        expect(host.chatQueue[0]).toMatchObject({
-          id: "volatile",
-          text: "Retained locally",
-          sendState: "held",
-          sendRunId: "volatile-run",
-          attachments: [attachment!],
-        });
         expect(originalGet(key)).toBe(before);
-        const retry = vi.fn((id: string) => retryQueuedChatMessage(host, id, { source: "user" }));
-        const view = mountSolid(renderChatQueueSolid, {
-          queue: host.chatQueue,
-          connected: host.connected,
-          pausedQueueIds: parkedChatQueueRows(host),
-          onQueueRetry: retry,
-          onQueueRemove: () => undefined,
+      } else {
+        if (mode === "volatile Resume") {
+          resumeChatQueue(host);
+        } else {
+          await retryQueuedChatMessage(host, "volatile", { source: "user" });
+        }
+        expect(parkedChatQueueRows(host)).toEqual(new Set(["settings", "staged"]));
+        if (mode === "volatile Resume") {
+          await flushChatQueueForEvent(host);
+          expect(requestCalls(host.request, "chat.send")).toEqual([]);
+          expect(owner.hasVolatile(host, "volatile")).toBe(true);
+          expect(host.chatQueue.map((item) => item.id)).toEqual(["volatile", "settings", "staged"]);
+          expect(host.chatQueue[0]).toMatchObject({
+            id: "volatile",
+            text: "Retained locally",
+            sendState: "held",
+            sendRunId: "volatile-run",
+            attachments: [attachment!],
+          });
+          expect(originalGet(key)).toBe(before);
+          await waitForFast(() => expect(localRow()?.textContent).not.toContain("Paused"));
+          expect(
+            view.container.querySelector('[data-chat-queue-item="settings"]')?.textContent,
+          ).toContain("Paused");
+          const buttons = view.container.querySelectorAll<HTMLButtonElement>(
+            '[data-chat-queue-item="volatile"] .chat-queue__retry',
+          );
+          expect(buttons).toHaveLength(1);
+          expect(buttons[0]?.disabled).toBe(false);
+          buttons[0]!.click();
+          expect(retry).toHaveBeenCalledExactlyOnceWith("volatile");
+          await retry.mock.results[0]?.value;
+        }
+        await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
+        expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
+          message: "Retained locally",
+          idempotencyKey: expect.any(String),
+          attachments: [
+            { fileName: "brief.pdf", mimeType: "application/pdf", content: "JVBERi0xLjQK" },
+          ],
         });
-        onTestFinished(view.dispose);
-        const buttons = view.container.querySelectorAll<HTMLButtonElement>(
-          '[data-chat-queue-item="volatile"] .chat-queue__retry',
-        );
-        expect(buttons).toHaveLength(1);
-        expect(buttons[0]?.disabled).toBe(false);
-        buttons[0]!.click();
-        expect(retry).toHaveBeenCalledExactlyOnceWith("volatile");
-        await retry.mock.results[0]?.value;
+        const sent = requireRecord(requestCalls(host.request, "chat.send")[0]?.[1], "send");
+        expect(sent.idempotencyKey).not.toBe("");
+        expect(owner.hasVolatile(host, "volatile")).toBe(false);
+        await flushChatQueueForEvent(host);
+        expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+        expect(originalGet(key)).toBe(before);
+        expect(parkedChatQueueRows(host)).toEqual(new Set(["settings", "staged"]));
       }
-      await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
-      expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
-        message: "Retained locally",
-        idempotencyKey: expect.any(String),
-        attachments: [
-          { fileName: "brief.pdf", mimeType: "application/pdf", content: "JVBERi0xLjQK" },
-        ],
-      });
-      const sent = requireRecord(requestCalls(host.request, "chat.send")[0]?.[1], "send");
-      expect(sent.idempotencyKey).not.toBe("");
-      expect(owner.hasVolatile(host, "volatile")).toBe(false);
-      await flushChatQueueForEvent(host);
-      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
-      expect(originalGet(key)).toBe(before);
-      expect(parkedChatQueueRows(host)).toEqual(new Set(["settings", "staged"]));
     } finally {
       get.mockRestore();
     }
