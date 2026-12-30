@@ -1495,6 +1495,7 @@ it.each([
       : {},
   });
   const answer = createAssistantOutput(anthropicModel);
+  answer.content = [{ type: "text", text: "Noted." }];
   fixture.messages.push(
     row.view ? Object.assign(answer, { __openclaw: { contextHandoff: { omitted: 4 } } }) : answer,
     { role: "user", content: "continue", timestamp: 20 },
@@ -1510,6 +1511,10 @@ it.each([
     sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
   });
   fixture.input.prepared.sessionRuntime.agentSession.compactionEnabled = true;
+  Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+    capabilityToolNames: new Set(["sessions_history"]),
+    replayAllowedToolNames: new Set(["sessions_history"]),
+  });
   const key = promptCacheKeepWarmCandidateKey("main", "agent:main:main");
   const route = {
     provider: anthropicModel.provider,
