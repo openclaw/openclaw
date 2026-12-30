@@ -479,7 +479,9 @@ Role assignments are local to each Gateway. On a release Gateway, keep the obser
 
 #### Invite guests
 
-**Only need to share one session?** If the person can already sign in and their role allows invited sessions, the creator or an administrator can [add them with a mention](/concepts/multi-user#mentions-that-grant-membership). Type `@`, select the person, and send the message. Use [Participate](#participate-collaborator-policy) only if they need to send messages.
+**Sharing one session?** For someone who can already sign in, check their role before [inviting them by mention](/concepts/multi-user#mentions-that-grant-membership). With `sessions.others: "invited"`, effective `operator.write`, and no `sessions.maxInvitedAccess`, the mention alone can let them send messages in that shared session without a separate **Participate** grant.
+
+For read-only access, use an `"invited"` role with an [invitation ceiling](/gateway/operator-scopes#invited-participation) such as `sessions.maxInvitedAccess: "send"`. The creator or an administrator types `@`, selects the person, and confirms **Can read** before sending the message.
 
 For temporary access through Cloudflare, [build OpenClaw from source](/install#from-source). The npm release does not include Visitor Access.
 
