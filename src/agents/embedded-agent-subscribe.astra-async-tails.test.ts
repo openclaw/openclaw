@@ -1137,7 +1137,11 @@ it.each(
     events.filter((event) => event.type === "message_end" && candidate(event.message)),
   ).toHaveLength(1);
   if (!terminal) {
-    expect(requests[1]).toContainEqual(saved[0]);
+    expect(requests[1]).toEqual([
+      expect.objectContaining({ role: "user" }),
+      { ...saved[0], content: [call, draft] },
+      expect.objectContaining({ role: "toolResult", toolCallId: call.id }),
+    ]);
     expect(requests[1]).toContainEqual(
       expect.objectContaining({ role: "toolResult", toolCallId: call.id }),
     );
@@ -1317,7 +1321,7 @@ function splitAtEveryBoundary(source: string) {
 }
 
 it.each<{
-  text: string | string[];
+  text: Parameters<typeof captureBlockedReply>[0];
   recover: boolean;
   delivered: string[];
   enforce?: boolean;
@@ -1354,6 +1358,19 @@ it.each<{
   { text: "<final></final>", recover: true, delivered: [answer] },
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
+  {
+    text: [
+      "<fin",
+      {
+        type: "text",
+        text: "Checking.",
+        textSignature: JSON.stringify({ v: 1, id: "note", phase: "commentary" }),
+      },
+      "al>Done</final>",
+    ],
+    recover: true,
+    delivered: [answer],
+  },
   {
     text: [
       "[Tool Result for ID lookup]\n~~~text\n[Tool Call: lookup]\ninternal output\n~~~",
@@ -1695,6 +1712,8 @@ it.each<{
       "<final>Counter B.</final>",
     ],
     "Tool result: <think>\n<final>Counter B.</final>",
+    '[Tool Result for ID lookup]\n{"output":"<final>~~~text"}\n<final>Counter B.</final>',
+    "[TOOL_RESULT] output: <tool_call>{} [/TOOL_RESULT]\n<final>Counter B.</final>\n<tool_call>{}</tool_call>",
     "Tool result: <tool_call>{}\n<final>Counter B.</final>\n<tool_call>{}</tool_call>",
     "Tool result: [TOOL_RESULT] output: started\n<final>Counter B.</final>\n[TOOL_RESULT] {} [/TOOL_RESULT]",
     '[Tool Result for ID lookup]\n{"output":"ok"}\n<think>Checked.</think><final>Counter B.</final>',

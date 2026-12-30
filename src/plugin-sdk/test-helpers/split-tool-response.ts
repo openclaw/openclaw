@@ -1,4 +1,4 @@
-import type { Message } from "@openclaw/llm-core";
+import type { Message, TextContent } from "@openclaw/llm-core";
 import {
   captureAgent,
   makeAssistantMessage,
@@ -9,7 +9,7 @@ import {
 import { setInternalToolRepeatPolicy } from "../../../packages/agent-core/src/internal-hooks.js";
 
 export function captureBlockedReply(
-  text: string | string[],
+  text: string | (string | TextContent)[],
   enforceFinalTag: boolean,
   answer: string,
   followUp?: string,
@@ -19,10 +19,9 @@ export function captureBlockedReply(
     Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
     [
       makeCall("read", "blocked"),
-      ...(typeof text === "string" ? [text] : text).map((part) => ({
-        type: "text" as const,
-        text: part,
-      })),
+      ...(typeof text === "string" ? [text] : text).map((part): TextContent =>
+        typeof part === "string" ? { type: "text", text: part } : part,
+      ),
     ],
     [
       {

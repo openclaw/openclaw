@@ -452,6 +452,11 @@ it.each(["stop", "toolUse", "commentary", "signed", "stop-commentary"] as const)
     if (!continuation) {
       throw new Error("Expected a continuation request");
     }
+    expect(continuation).toMatchObject([
+      { role: "user" },
+      { role: "assistant", content: [lookup, ...tail] },
+      { role: "toolResult", toolCallId: lookup.id },
+    ]);
     const replay = transformMessages(continuation, {
       ...model,
       id: "other",

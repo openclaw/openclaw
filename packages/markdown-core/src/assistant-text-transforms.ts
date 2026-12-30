@@ -157,10 +157,10 @@ export function scanLegacyBracketToolCallBlocks(
     const closeRe = isResult ? /\[\s*\/\s*TOOL_RESULT\s*\]/gi : /\[\s*\/\s*TOOL_CALL\s*\]/gi;
     closeRe.lastIndex = payloadStart;
     let closeMatch = closeRe.exec(text);
-    while (
-      closeMatch &&
-      (quoted ? quoted(closeMatch.index) : isInsideCode(closeMatch.index, codeRegions))
-    ) {
+    while (closeMatch) {
+      if (!quoted?.(closeMatch.index) && !isInsideCode(closeMatch.index, codeRegions)) {
+        break;
+      }
       closeMatch = closeRe.exec(text);
     }
     const payload = text.slice(payloadStart, closeMatch?.index);

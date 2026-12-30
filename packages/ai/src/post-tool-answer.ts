@@ -1,5 +1,5 @@
-import type { AssistantMessage } from "@openclaw/llm-core/types";
-import { joinReplyBlocks } from "../../markdown-core/src/reply-blocks.js";
+import type { AssistantMessage, TextContent } from "@openclaw/llm-core/types";
+import { joinSelectedReplyBlocks } from "../../markdown-core/src/reply-blocks.js";
 import { resolveReplyDisposition } from "../../markdown-core/src/reply-disposition.js";
 import { readAnthropicProgressUpdateSignature } from "./providers/anthropic-progress-update.js";
 import { parseOpenAIResponsesTextSignature } from "./utils/text-signature.js";
@@ -46,9 +46,10 @@ export function resolvePostToolAnswer(
   }
   const commentary = "phase" in message && message.phase === "commentary";
   const lastCall = message.content.findLastIndex((block) => block.type === "toolCall");
-  const answer: string[] = [];
+  const content = message.content.slice(lastCall + 1);
+  const answer: TextContent[] = [];
   let marked = false;
-  for (const block of message.content.slice(lastCall + 1)) {
+  for (const block of content) {
     if (block.type !== "text" || readAnthropicProgressUpdateSignature(block.textSignature)) {
       continue;
     }
@@ -60,9 +61,9 @@ export function resolvePostToolAnswer(
       answer.length = 0;
       marked = true;
     }
-    answer.push(block.text);
+    answer.push(block);
   }
-  const source = joinReplyBlocks(answer);
+  const source = joinSelectedReplyBlocks(content, answer, (block) => block.text);
   const reply = resolveReplyDisposition(source, enforceFinalTag);
   if (reply.disposition === "visible") {
     return {

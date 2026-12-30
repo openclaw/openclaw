@@ -2933,6 +2933,7 @@ packages/gateway-protocol/src/schema/users-background.ts
 packages/gateway-protocol/src/schema/users.ts
 packages/gateway-protocol/src/schema/wizard.ts
 packages/markdown-core/src/assistant-text-transforms.ts
+packages/markdown-core/src/assistant-trace-lines.ts
 packages/markdown-core/src/code-spans.ts
 packages/markdown-core/src/delivery-stages.ts
 packages/markdown-core/src/downgraded-tool-call-text.ts

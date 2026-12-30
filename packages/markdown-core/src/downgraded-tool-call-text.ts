@@ -95,8 +95,11 @@ function resultEnd(
 }
 
 function scanToolResults(text: string, regions?: ReturnType<typeof findCodeRegions>) {
+  const lastOpen = text.lastIndexOf("[");
+  const incomplete =
+    lastOpen > text.lastIndexOf("]") && !isInsideCode(lastOpen, regions ?? findCodeRegions(text));
   if (!/\[Tool Result for ID/i.test(text)) {
-    return { text, pending: text.lastIndexOf("[") > text.lastIndexOf("]") };
+    return { text, pending: incomplete };
   }
   const protectedRegions = regions?.slice() ?? findCodeRegions(text);
   scanDowngradedToolCalls(text, protectedRegions, (start, end) =>
@@ -113,12 +116,25 @@ function scanToolResults(text: string, regions?: ReturnType<typeof findCodeRegio
   }
   return {
     text: result + text.slice(cursor),
-    pending: cursor === text.length || text.lastIndexOf("[") > text.lastIndexOf("]"),
+    pending: cursor === text.length || incomplete,
   };
 }
 
 export function stripToolCallArguments(text: string): string {
   return scanDowngradedToolCalls(text).text;
+}
+
+export function toolResultSpans(raw: string) {
+  const spans: Array<{ start: number; end: number }> = [];
+  for (const match of raw.matchAll(TOOL_RESULT_HEADER)) {
+    if (match.index < (spans.at(-1)?.end ?? 0)) {
+      continue;
+    }
+    const headerEnd = match.index + match[0].length;
+    const payloadEnd = structuredResultEnd(raw, headerEnd);
+    spans.push({ start: match.index, end: payloadEnd ?? headerEnd });
+  }
+  return spans;
 }
 
 export function stripBlockToolResults(
@@ -129,15 +145,7 @@ export function stripBlockToolResults(
   if (!/\[Tool Result for ID/i.test(raw)) {
     return blocks;
   }
-  const spans: Array<{ start: number; end: number }> = [];
-  for (const match of raw.matchAll(TOOL_RESULT_HEADER)) {
-    if (match.index < (spans.at(-1)?.end ?? 0)) {
-      continue;
-    }
-    const headerEnd = match.index + match[0].length;
-    const payloadEnd = structuredResultEnd(raw, headerEnd);
-    spans.push({ start: match.index, end: payloadEnd ?? headerEnd });
-  }
+  const spans = toolResultSpans(raw);
   let spanIndex = 0;
   let rawOffset = 0;
   const gaps = blocks.map((block, index) => {

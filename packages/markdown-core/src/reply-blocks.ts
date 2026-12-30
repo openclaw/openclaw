@@ -1,6 +1,6 @@
 import { consumeJsonish, toolArgumentsStart } from "./assistant-text-transforms.js";
 import { buildCodeSpanIndex } from "./code-spans.js";
-import { stripBlockToolResults } from "./downgraded-tool-call-text.js";
+import { stripBlockToolResults, toolResultSpans } from "./downgraded-tool-call-text.js";
 import {
   isMarkdownFenceOpener,
   scanFenceSpans,
@@ -256,6 +256,7 @@ function separateFinalFence(
     return parts;
   }
   const breaks: number[] = [];
+  const results = toolResultSpans(text);
   let cursor = 0;
   let code: ReturnType<typeof buildCodeSpanIndex> | undefined;
   for (const tag of findFinalTagMatches(text)) {
@@ -263,6 +264,7 @@ function separateFinalFence(
     if (
       tag.isClose ||
       tag.isSelfClosing ||
+      results.some((range) => tag.index >= range.start && tag.index < range.end) ||
       (!text.startsWith("~~~", end) && !text.startsWith("```", end))
     ) {
       continue;
@@ -337,6 +339,30 @@ function mergeReplyFragments(
     assembled[index] = "";
   }
   return assembled ?? blocks;
+}
+
+export function joinSelectedReplyBlocks<T>(
+  content: readonly unknown[],
+  selected: readonly T[],
+  text: (block: T) => string,
+) {
+  const groups: string[] = [];
+  let parts: string[] = [];
+  let index = 0;
+  for (const block of content) {
+    const next = selected[index];
+    if (next !== undefined && next === block) {
+      parts.push(text(next));
+      index++;
+    } else if (parts.length) {
+      groups.push(joinReplyBlocks(parts));
+      parts = [];
+    }
+  }
+  if (parts.length) {
+    groups.push(joinReplyBlocks(parts));
+  }
+  return groups.filter(Boolean).join("\n");
 }
 
 export function joinReplyBlocks(

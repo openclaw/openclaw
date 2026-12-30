@@ -55,8 +55,14 @@ function filterDeliveryText(source: string, stages = delivery): string {
 }
 
 function prepareDeliveryText(source: string): string {
+  const isolated =
+    source.includes("<") && source.includes("[")
+      ? stripLegacyBracketToolCallBlocks(source, true)
+      : source;
   const text =
-    source.includes("<") || source.includes("[") ? filterDeliveryText(source, closed) : source;
+    isolated.includes("<") || isolated.includes("[")
+      ? filterDeliveryText(isolated, closed)
+      : isolated;
   return stripTraceLinesBeforeDelivery(text);
 }
 

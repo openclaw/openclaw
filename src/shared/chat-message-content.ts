@@ -4,7 +4,7 @@ import {
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
-import { joinReplyBlocks } from "../../packages/markdown-core/src/reply-blocks.js";
+import { joinSelectedReplyBlocks } from "../../packages/markdown-core/src/reply-blocks.js";
 import { hasAnyNonEmptyString as hasNonEmptyStringArray } from "../agents/delivery-evidence-values.js";
 import { stripMixedSilentReplyTokens } from "../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
@@ -268,30 +268,6 @@ export function readAssistantTextBlocksForPhase(
     return readProjectedAssistantTextBlocksForPhase(message, phase);
   }
   return phase ? blocks[phase] : [];
-}
-
-function joinSelectedReplyBlocks<T>(
-  content: readonly unknown[],
-  selected: readonly T[],
-  text: (block: T) => string,
-) {
-  const groups: string[] = [];
-  let parts: string[] = [];
-  let index = 0;
-  for (const block of content) {
-    const next = selected[index];
-    if (next !== undefined && next === block) {
-      parts.push(text(next));
-      index++;
-    } else if (parts.length) {
-      groups.push(joinReplyBlocks(parts));
-      parts = [];
-    }
-  }
-  if (parts.length) {
-    groups.push(joinReplyBlocks(parts));
-  }
-  return groups.filter(Boolean).join("\n");
 }
 
 function inferredText(message: unknown, phase: AssistantPhase | undefined) {

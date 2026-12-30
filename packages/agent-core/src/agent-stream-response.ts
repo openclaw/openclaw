@@ -6,6 +6,7 @@ import {
   isUnphasedText,
   prepareSystemPrompt,
   providerRequestObservation,
+  restoreSplitResponses,
 } from "@openclaw/ai/internal/shared";
 import { createEmptyTransportUsage } from "@openclaw/ai/transports";
 import {
@@ -210,7 +211,7 @@ export async function streamAgentResponse(
     const transformed = config.transformContext
       ? await config.transformContext(messages, projectionSignal)
       : messages;
-    return config.convertToLlm(
+    const converted = await config.convertToLlm(
       transformed.map<AgentMessage>((message) => {
         if (toolRepeatGuidanceId(message)) {
           return convertToLlm([message])[0] ?? message;
@@ -228,6 +229,7 @@ export async function streamAgentResponse(
         };
       }),
     );
+    return restoreSplitResponses(converted);
   };
   const llmMessages = await convertMessages(sourceMessages);
   let requestPrefix: string | undefined;
