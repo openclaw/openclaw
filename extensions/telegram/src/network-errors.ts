@@ -338,7 +338,7 @@ export function classifyTelegramReactionFailure(err: unknown) {
   if (isTelegramRateLimitError(err)) {
     return "rate_limited";
   }
-  if (isTelegramMisdirectedRequestError(err)) {
+  if (hasTelegramErrorCode(err, (code) => code === 408) || isTelegramMisdirectedRequestError(err)) {
     return "network_error";
   }
   if (isTelegramClientRejection(err)) {

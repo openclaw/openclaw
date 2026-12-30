@@ -628,13 +628,19 @@ describe("Telegram registered action authority and input contracts", () => {
     [403, "permission_denied", true],
     [404, "permission_denied", true],
     [400, "api_rejected", true],
+    [408, "network_error", false],
     [421, "network_error", false],
     [503, "server_error", false],
   ] as const)(
     "classifies Telegram %i without exposing provider text",
     async (code, reason, permanent) => {
-      const rejection = { error_code: code, description: "private fixture detail" };
-      if (code === 421) {
+      const rejection = {
+        error_code: code,
+        description:
+          code === 408 ? "Request Timeout: private fixture detail" : "private fixture detail",
+      };
+      const retried = code === 408 || code === 421;
+      if (retried) {
         fixture.handleRequest = (_method, _fields, response) => {
           response.end(JSON.stringify({ ok: false, ...rejection }));
           return true;
@@ -651,7 +657,7 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(JSON.stringify(result.details).includes("Do not retry.")).toBe(permanent);
       expect(JSON.stringify(result)).not.toContain("private fixture detail");
       expect(requests.map(({ method }) => method)).toEqual(
-        Array.from({ length: code === 421 ? 3 : 1 }, () => "setMessageReaction"),
+        Array.from({ length: retried ? 3 : 1 }, () => "setMessageReaction"),
       );
     },
   );
