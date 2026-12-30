@@ -380,7 +380,7 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 #[cfg(target_os = "linux")]
 enum Registration {
     Keep,
-    Offer,
+    Offer { user_defaults: bool },
     Removed,
     Selected { promote_quoted: bool },
     Repair,
@@ -551,9 +551,9 @@ fn literal_default(file: &Path, mime: &str, id: &str) -> bool {
     };
     let key = format!("{mime}=");
     let mut defaults = false;
-    for line in contents.lines() {
+    for line in contents.split('\n') {
         if line.starts_with('[') {
-            defaults = line == "[Default Applications]";
+            defaults = line.starts_with("[Default Applications]");
         } else if defaults {
             if let Some(ids) = line.strip_prefix(&key) {
                 return ids.split(';').next() == Some(id);
@@ -664,20 +664,19 @@ fn saved_registration(
                 // Even an older package that loses the URL is an explicit
                 // choice. Overriding it would survive a package upgrade.
                 if ids.iter().any(|id| active(id)) {
-                    // Other sessions share the user index. A desktop-only
-                    // selection can leave them with just a system fallback,
-                    // which loses even to the last runnable user entry.
-                    let shared = name == "mimeapps.list"
-                        || (name == "defaults.list"
-                            && dir == glib::user_data_dir().join("applications"));
+                    // Other sessions share the user index. A rebuild can
+                    // sort a new candidate first, so only a shared saved
+                    // preference protects the router across desktops.
+                    let user_defaults = name == "defaults.list"
+                        && dir == glib::user_data_dir().join("applications");
                     let offer = !higher_default
                         && first.as_str() == gio
                         && gio != package
                         && gio == xdg
-                        && (user_cache.first().is_some_and(|id| id == gio)
-                            || (shared && literal_default(&file, mime, gio)));
+                        && (name == "mimeapps.list" || user_defaults)
+                        && literal_default(&file, mime, gio);
                     selected = Some(if offer {
-                        Registration::Offer
+                        Registration::Offer { user_defaults }
                     } else {
                         Registration::Keep
                     });
@@ -889,21 +888,25 @@ pub(crate) fn register_linux(
         )
     };
     let appimage = app.env().appimage;
-    let keep = matches!(action, Registration::Keep | Registration::Offer);
-    // A quoted command can also force generic XDG down to the system
-    // cache. Only start a new user list for a directly resolvable command.
-    let offer = matches!(action, Registration::Offer)
-        && appimage.is_some()
-        && (!prior_order.is_empty()
-            || current
-                .as_ref()
-                .and_then(|info| info.commandline())
-                .is_some_and(|line| {
-                    line.to_str()
-                        .and_then(|s| s.split_ascii_whitespace().next())
-                        .and_then(glib::find_program_in_path)
-                        .is_some()
-                }));
+    let keep = matches!(action, Registration::Keep | Registration::Offer { .. });
+    // Generic XDG takes the user's defaults.list before the cache without
+    // probing Exec. In mimeapps.list it can skip even a valid quoted path.
+    let offer = appimage.is_some()
+        && match action {
+            Registration::Offer { user_defaults } => {
+                user_defaults
+                    || current
+                        .as_ref()
+                        .and_then(|info| info.commandline())
+                        .is_some_and(|line| {
+                            line.to_str()
+                                .and_then(|s| s.split_ascii_whitespace().next())
+                                .and_then(glib::find_program_in_path)
+                                .is_some()
+                        })
+            }
+            _ => false,
+        };
     let removed = matches!(action, Registration::Removed);
     let recover_xdg = matches!(action, Registration::RecoverXdg);
     if !installed && ((keep && !offer) || removed) {
@@ -996,11 +999,21 @@ pub(crate) fn register_linux(
             }
             return Ok(());
         }
-        let repair = !keep
-            && stock
+        let repair = stock
+            && (!keep || offer)
             && !custom_launch(&entry)?
             && generated_target(&command, registered.as_deref(), name, product, target)
                 .is_some_and(|previous| {
+                    // A router still owns delivery. Repair only a missing
+                    // recorded candidate, leaving live alternatives alone.
+                    if offer
+                        && (previous.exists()
+                            || !registered
+                                .as_deref()
+                                .is_some_and(|saved| matches_record(&command, &previous, saved)))
+                    {
+                        return false;
+                    }
                     can_repair_target(&entry, &previous, target, product, &mime, image_version)
                 });
         let exec = exec.filter(|_| repair);

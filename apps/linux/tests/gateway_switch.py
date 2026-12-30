@@ -831,16 +831,29 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("A desktop-specific selection changed the shared index")
             if self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("Starting the portable image in XFCE displaced another desktop's router")
+            # Even a live first slot can move behind a new candidate when
+            # the desktop rebuilds its user index in filename order.
+            system_router.rename(router)
+            system_cache.unlink()
+            cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            app = restart_for_registration(inner)
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            if shutil.which("update-desktop-database"):
+                self.chrome.command("update-desktop-database", str(applications))
+            if generated.exists() or self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("A database rebuild displaced a router outside XFCE")
             cache.unlink()
             user_default = desktop.rename(applications / "defaults.list")
+            direct = router.read_text()
+            router.write_text(direct.replace("/usr/bin/echo", '"/usr/bin/echo"'))
             app = restart_for_registration(inner)
             expect_handler(router.name)
             if user_default.read_bytes() != saved_router or generated.name not in self.chrome.command("gio", "mime", mime):
                 raise RuntimeError("A saved user defaults.list prevented candidate discovery")
+            router.write_text(direct)
             user_default.unlink()
             generated.unlink()
-            system_router.rename(router)
-            system_cache.unlink()
             preferences.write_bytes(saved_router)
             cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
             app = restart_for_registration(inner)
@@ -856,6 +869,12 @@ class GatewaySwitchFixture(GatewayFixture):
             expect_handler(router.name)
             if not generated.exists() or cache.read_bytes() != listed or preferences.read_bytes() != saved_router:
                 raise RuntimeError("The surviving cache slot did not restore the portable candidate in place")
+            outer = outer.rename(outer.with_name("Moved.AppImage"))
+            os.environ["APPIMAGE"] = str(outer)
+            app = restart_for_registration(inner)
+            expect_handler(router.name)
+            if cache.read_bytes() != listed or preferences.read_bytes() != saved_router:
+                raise RuntimeError("Moving the portable candidate changed the saved route or cache order")
             self.chrome.command("xdg-mime", "default", generated.name, mime)
             expect_current_handler(outer)
             if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
