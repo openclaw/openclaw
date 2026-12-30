@@ -65,6 +65,12 @@ describe("groupSenderAllowFrom", () => {
     expect([ctx.CommandAuthorized, ctx.CommandTurn.authorized]).toEqual([expected, expected]);
   });
 
+  it("keeps a listed person's normal message a normal message", async () => {
+    const { ctx } = await admit(list, { RawBody: "stop" });
+    expect(ctx.CommandAuthorized).toBe(true);
+    expect(ctx.CommandTurn).toMatchObject({ kind: "normal", authorized: false });
+  });
+
   it.each([
     ["hi", "[M1] hi"],
     ["/status", "/status"],

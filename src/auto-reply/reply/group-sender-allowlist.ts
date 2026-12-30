@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { expandAllowFromWithAccessGroups } from "../../plugin-sdk/access-groups.js";
 import { resolveChannelAccountEntry } from "../../routing/account-lookup.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../../routing/session-key.js";
+import { createCommandTurnContext, resolveCommandTurnContext } from "../command-turn-context.js";
 import type { FinalizedMsgContext } from "../templating.js";
 
 type ChannelSettings = {
@@ -51,7 +52,8 @@ export async function admitGroupSender(
   ctx.BodyForAgent = ctx.agentText;
   if (ctx.CommandInterpretationSuppressed !== true) {
     ctx.CommandAuthorized = true;
-    ctx.CommandTurn = { ...ctx.CommandTurn, authorized: true };
+    const turn = resolveCommandTurnContext(ctx);
+    ctx.CommandTurn = createCommandTurnContext(turn.source, { ...turn, authorized: true });
   }
   return true;
 }
