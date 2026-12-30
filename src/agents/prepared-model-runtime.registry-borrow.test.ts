@@ -89,7 +89,9 @@ async function acquireBorrower(
     );
     setActivePluginRegistry(registry, undefined, "gateway-bindable", workspaceDir);
     resources.defer(() => clearActivePluginRegistry(registry));
-    expect(runInScope(() => loadPreparedInboundPluginRegistry(input, metadata))).toBe(registry);
+    await expect(
+      runInScope(() => loadPreparedInboundPluginRegistry(input, metadata)),
+    ).resolves.toBe(registry);
     expect(mocks.loadAgentRuntimePluginRegistryHandle).not.toHaveBeenCalled();
   }
   const refresh = (catalogMode: "static" | "live" = "static") =>

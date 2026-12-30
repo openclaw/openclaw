@@ -108,7 +108,7 @@ it("keeps a cached inbound hook live when the previous owner releases during acq
   const workspaceDir = makePluginLoaderTempDir();
   const input = { config, workspaceDir, agentDir: workspaceDir };
   const metadata = loadPluginMetadataSnapshot({ config, workspaceDir, allowCurrent: false });
-  const previous = loadPreparedInboundPluginRegistry(input, metadata);
+  const previous = await loadPreparedInboundPluginRegistry(input, metadata);
   const release = retainPreparedPluginRegistry(previous)!;
   const record = previous.plugins.find(({ id }) => id === plugin.id)!;
   const instance = getPluginInstance(record)!;

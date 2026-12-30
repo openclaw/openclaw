@@ -28,7 +28,7 @@ import {
   resolveHostToolConstructionPlan,
 } from "../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { runAgentCleanupStep } from "../agents/run-cleanup-timeout.js";
-import { loadAgentRuntimePluginRegistryHandle } from "../agents/runtime-plugins.js";
+import { loadAgentRuntimePluginRegistryHandleAsync } from "../agents/runtime-plugins.js";
 import { resolveSandboxContext } from "../agents/sandbox/context.js";
 import {
   resolveScheduledToolPolicyContext,
@@ -51,12 +51,18 @@ import type { GatewayContextResolver } from "../gateway/server-methods/types.js"
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { logWarn } from "../logger.js";
+import { RuntimeChannelOwnerChangedError } from "../plugins/channel-registry-adoption.js";
+import { PluginInventoryRetiredError } from "../plugins/plugin-instance-error.js";
 import {
   capturePluginLifecycleAuthority,
+  getPluginRegistryGatewayOwner,
   isPluginRegistryRecordSetAdmitting,
 } from "../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
-import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeRegistryScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
@@ -105,6 +111,7 @@ const MAX_CACHED_TRIGGER_RUNTIMES = 128;
 const HEADLESS_TRIGGER_WALL_CLOCK_MS = 30_000;
 const HEADLESS_TRIGGER_TOOL_BUDGET = 5;
 const MIN_TRIGGER_PREPARATION_TIMEOUT_MS = 120_000;
+const MAX_SCRIPT_START_ATTEMPTS = 3;
 const CRON_SCRIPT_MCP_CLEANUP_GRACE_MS = 1_000;
 
 type AssertTriggerCodesCoverHeadless = [CodeModeFailureCode | "tool_budget_exceeded"] extends [
@@ -157,7 +164,7 @@ type LoadTriggerPluginRegistry = (input: {
   config: OpenClawConfig;
   workspaceDir: string;
   allowGatewaySubagentBinding: boolean;
-}) => PluginRegistry;
+}) => PluginRegistry | Promise<PluginRegistry>;
 
 type CronTriggerEvaluatorDeps = {
   config?: OpenClawConfig;
@@ -185,7 +192,7 @@ function resolveTriggerAgentId(config: OpenClawConfig, agentId?: string): string
 
 async function prepareTriggerRuntime(
   params: Parameters<PrepareTriggerRuntime>[0],
-  loadPluginRegistry: LoadTriggerPluginRegistry = loadAgentRuntimePluginRegistryHandle,
+  loadPluginRegistry: LoadTriggerPluginRegistry = loadAgentRuntimePluginRegistryHandleAsync,
 ): Promise<PreparedTriggerRuntime> {
   const { signal: preparationSignal } = params;
   preparationSignal?.throwIfAborted();
@@ -214,11 +221,12 @@ async function prepareTriggerRuntime(
   });
   preparationSignal?.throwIfAborted();
   const workspaceDir = workspace.dir;
-  const pluginRegistry = loadPluginRegistry({
+  const pluginRegistry = await loadPluginRegistry({
     config,
     workspaceDir,
     allowGatewaySubagentBinding: true,
   });
+  preparationSignal?.throwIfAborted();
 
   const prepare = async (): Promise<PreparedTriggerRuntime> => {
     const rawSessionKey = `cron:${params.jobId}:trigger`;
@@ -376,6 +384,27 @@ async function prepareTriggerRuntime(
   return await withPluginRuntimeRegistryScope(pluginRegistry, prepare);
 }
 
+type CronCodeModeRunParams = CronScriptInvocation & {
+  wallClockMs: number;
+  maxToolCalls: number;
+  label: string;
+};
+
+type CronCodeModeRunResult =
+  | {
+      kind: "completed";
+      result: Extract<CodeModeHeadlessResult, { status: "completed" }>;
+      sessionKey: string;
+    }
+  | CronScriptFailure;
+
+function isPluginReloadInterruption(error: unknown): boolean {
+  const cause = error instanceof AggregateError ? error.cause : error;
+  return (
+    cause instanceof RuntimeChannelOwnerChangedError || cause instanceof PluginInventoryRetiredError
+  );
+}
+
 function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
   const runHeadless = deps.runHeadless ?? runCodeModeScriptHeadless;
   const prepareRuntime =
@@ -477,25 +506,11 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     }
   };
 
-  return async function runCronCodeModeScript(
-    params: CronScriptInvocation & {
-      wallClockMs: number;
-      maxToolCalls: number;
-      label: string;
-    },
-  ): Promise<
-    | {
-        kind: "completed";
-        result: Extract<CodeModeHeadlessResult, { status: "completed" }>;
-        sessionKey: string;
-      }
-    | CronScriptFailure
-  > {
-    const evaluationScope = createHeadlessDeadlineScope(
-      params.abortSignal,
-      params.wallClockMs,
-      params.label,
-    );
+  const runAttempt = async (
+    params: CronCodeModeRunParams,
+    evaluationScope: ReturnType<typeof createHeadlessDeadlineScope>,
+  ): Promise<CronCodeModeRunResult | { kind: "interrupted"; error: unknown }> => {
+    let interrupted = false;
     const catalogRef = createToolSearchCatalogRef();
     const runId = `cron-trigger:${params.job.id}:${crypto.randomUUID()}`;
     let admission: ReturnType<typeof prepareCronRunAdmission> | undefined;
@@ -545,14 +560,23 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         wallClockMs: params.wallClockMs,
       });
       releaseRuntime = release;
-      const scheduledExecution = await params.occurrence.mint({
-        cfg: runtime.context.config,
-        agentId: runtime.context.agentId,
-        runId,
-        runSessionKey: runtime.context.sessionKey,
-        toolsAllow: request.toolsAllow,
-        operatorAuthority: operator?.authority,
-      });
+      if (!runtime.isCurrent()) {
+        throw new PluginInventoryRetiredError();
+      }
+      const scheduledExecution = await withPluginRuntimeRegistryScope(runtime.pluginRegistry, () =>
+        params.occurrence.mint({
+          cfg: runtime.context.config,
+          agentId: runtime.context.agentId,
+          runId,
+          runSessionKey: runtime.context.sessionKey,
+          toolsAllow: request.toolsAllow,
+          operatorAuthority: operator?.authority,
+        }),
+      );
+      if (!runtime.isCurrent()) {
+        scheduledExecution.release();
+        throw new PluginInventoryRetiredError();
+      }
       if (
         scheduledExecution.result.status === "ready" &&
         scheduledExecution.result.facts.resources.sandbox.basis.some(
@@ -676,6 +700,10 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       if (isOperatorAuthorityUnavailable(error) || error instanceof CronOperatorSourceError) {
         throw error;
       }
+      if (!admission && isPluginReloadInterruption(error)) {
+        interrupted = true;
+        return { kind: "interrupted", error };
+      }
       const refusal = cronCreatorChannelRefusal(error, params.job);
       if (refusal) {
         return { kind: "error", code: "internal_error", ...refusal };
@@ -692,7 +720,9 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       try {
         admission?.close();
         clearToolSearchCatalog({ catalogRef });
-        evaluationScope.cleanup();
+        if (!interrupted) {
+          evaluationScope.cleanup();
+        }
         if (mcp) {
           await runAgentCleanupStep({
             runId,
@@ -706,6 +736,32 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       } finally {
         releaseRuntime();
       }
+    }
+  };
+  return async function runCronCodeModeScript(
+    params: CronCodeModeRunParams,
+  ): Promise<CronCodeModeRunResult> {
+    const evaluationScope = createHeadlessDeadlineScope(
+      params.abortSignal,
+      params.wallClockMs,
+      params.label,
+    );
+    const run = async (attempt: number): Promise<CronCodeModeRunResult> => {
+      const outcome = await runAttempt(params, evaluationScope);
+      if (outcome.kind !== "interrupted") {
+        return outcome;
+      }
+      if (attempt >= MAX_SCRIPT_START_ATTEMPTS) {
+        return scriptFailure(formatErrorMessageWithCode(outcome.error), "runtime_unavailable");
+      }
+      const admitted = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+      const current = admitted && getPluginRegistryGatewayOwner(admitted)?.current();
+      return await withPluginRuntimeRegistryScope(current, () => run(attempt + 1));
+    };
+    try {
+      return await run(1);
+    } finally {
+      evaluationScope.cleanup();
     }
   };
 }

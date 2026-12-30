@@ -149,8 +149,8 @@ it.for(completionRoutingCases)(
         const registry = createTestRegistry([{ pluginId: "telegram", plugin, source: "test" }]);
         setActivePluginRegistry(registry);
         const runtimeRegistry = vi
-          .spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandle")
-          .mockReturnValue(registry);
+          .spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandleAsync")
+          .mockResolvedValue(registry);
         const sendRaw = vi.spyOn(routedReplies, "routeReply");
         const sendPrepared = vi.spyOn(routedReplies, "routePreparedReply");
         const receipts: sessionEvents.SessionEventReceipt[] = [];

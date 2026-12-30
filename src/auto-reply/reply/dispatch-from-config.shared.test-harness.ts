@@ -605,8 +605,10 @@ vi.mock("./stage-sandbox-media.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./stage-sandbox-media.js")>()),
   stageSandboxMedia: (params: unknown) => stageSandboxMediaMocks.stageSandboxMedia(params),
 }));
+// mock-isolation: Dispatch tests supply the registry; real plugin loading has its own integration tests.
 vi.mock("../../agents/runtime-plugins.js", () => ({
-  loadAgentRuntimePluginRegistryHandle: runtimePluginMocks.loadAgentRuntimePluginRegistryHandle,
+  loadAgentRuntimePluginRegistryHandleAsync: async (...args: unknown[]) =>
+    runtimePluginMocks.loadAgentRuntimePluginRegistryHandle(...args),
 }));
 vi.mock("./conversation-binding-input.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./conversation-binding-input.js")>()),
