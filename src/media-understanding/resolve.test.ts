@@ -3,7 +3,7 @@ import { setCurrentManifestModelIdNormalizationPolicies } from "@openclaw/model-
 import { expectDefined } from "@openclaw/normalization-core";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { describe, expect, it, vi } from "vitest";
-import { getProviderLocalServiceReadinessHeaders } from "../agents/provider-local-service-target.js";
+import { getProviderLocalServiceReadinessHeaders } from "../agents/provider-local-service-readiness.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { SecretRef } from "../config/types.secrets.js";
 import type {

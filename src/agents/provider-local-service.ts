@@ -42,16 +42,14 @@ import {
   unrefLocalServiceOutput,
   type ManagedLocalServiceProcess,
 } from "./provider-local-service-process.js";
+import { getProviderLocalServiceReadinessHeaders } from "./provider-local-service-readiness.js";
 import { getModelProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
 import type {
   AcquireConfiguredProviderLocalService,
   ProviderLocalServiceLease,
   ProviderLocalServiceTarget,
 } from "./provider-local-service-target.js";
-import {
-  getProviderLocalServiceReadinessHeaders,
-  resolveConfiguredProviderLocalServiceTarget,
-} from "./provider-local-service-target.js";
+import { resolveConfiguredProviderLocalServiceTarget } from "./provider-local-service-target.js";
 import { setManagedProviderLocalServicesStop } from "./provider-runtime-lifecycle.js";
 import { unwrapHeadersInitSentinelsForProviderEgress } from "./provider-secret-egress.js";
 

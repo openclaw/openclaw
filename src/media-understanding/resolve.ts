@@ -10,10 +10,8 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeMediaExecutionProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
-import {
-  attachProviderLocalServiceReadinessHeaders,
-  type ConfiguredProviderLocalServiceTarget,
-} from "../agents/provider-local-service-target.js";
+import { attachProviderLocalServiceReadinessHeaders } from "../agents/provider-local-service-readiness.js";
+import type { ConfiguredProviderLocalServiceTarget } from "../agents/provider-local-service-target.js";
 import {
   mergeProviderRequestHeaders,
   normalizeBaseUrl,

@@ -26,10 +26,8 @@ import { isPidAlive } from "../shared/pid-alive.js";
 import { killPidIfAlive, readPidFile } from "../test-utils/process-tree.js";
 import { agentProcessTestEntrypoints } from "./process-runtime.test-support.js";
 import { getLocalServiceDiagnosticTail } from "./provider-local-service-diagnostics.js";
-import {
-  attachProviderLocalServiceReadinessHeaders,
-  type ProviderLocalServiceLease,
-} from "./provider-local-service-target.js";
+import { attachProviderLocalServiceReadinessHeaders } from "./provider-local-service-readiness.js";
+import type { ProviderLocalServiceLease } from "./provider-local-service-target.js";
 import {
   attachModelProviderLocalService,
   createConfiguredProviderLocalServiceAcquirer,

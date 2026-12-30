@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { attachProviderLocalServiceReadinessHeaders } from "../agents/provider-local-service-target.js";
+import { attachProviderLocalServiceReadinessHeaders } from "../agents/provider-local-service-readiness.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
