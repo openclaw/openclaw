@@ -209,7 +209,7 @@ async function deliverSubagentAnnouncementBound(
           result: failureText ?? "Automatic media delivery could not be confirmed.",
           replyInstruction: [
             "Generation succeeded, but automatic media delivery failed. Delivery was not confirmed; some files may already have reached the chat.",
-            "Do not replay the original attachments blindly. Check delivery before retrying; for a size rejection, prepare a smaller file or a shareable link.",
+            "Do not replay the original attachments blindly. Check delivery before retrying. Only offer to resize or reshare an original if you can access it through the current tools; otherwise offer a new generation, clearly described as new.",
             "Tell the user what happened and continue recovery where possible. Do not claim that the files were delivered.",
             "Keep internal task/session details private.",
           ].join("\n"),

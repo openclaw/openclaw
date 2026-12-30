@@ -66,57 +66,42 @@ it.each(["image/png", undefined])("preserves upload bytes and MIME %s", async (c
 it.each([
   { code: "too-large", optimizeImages: true },
   { code: "max_bytes", optimizeImages: false },
-])(
-  "marks HTTP media $code as permanent before any Slack effect",
-  async ({ code, optimizeImages }) => {
-    const mediaUrl = "https://example.com/generated-video.mp4";
-    const fetchMedia = vi.fn(
-      async () =>
-        new Response(new Uint8Array(5), {
-          headers: { "content-type": "video/mp4", "content-length": "5" },
-        }),
-    );
-    loadMedia.mockImplementation((url, options) =>
-      loadOutboundMediaFromUrl(url, { ...options, fetchImpl: fetchMedia }),
-    );
-    const { client, getUploadURLExternal, completeUploadExternal } = uploadClient();
-    const onPlatformSendDispatch = vi.fn();
+  {
+    code: "ECONNRESET",
+    original: Object.assign(new Error("connection reset"), { code: "ECONNRESET" }),
+  },
+  { code: "unclassified", original: new Error("Media exceeds an unknown limit") },
+])("classifies $code before Slack effects", async ({ code, optimizeImages, original }) => {
+  const mediaUrl = "https://example.com/generated-video.mp4";
+  const fetchMedia = vi.fn(
+    async () =>
+      new Response(new Uint8Array(5), {
+        headers: { "content-type": "video/mp4", "content-length": "5" },
+      }),
+  );
+  loadMedia.mockImplementation((url, options) =>
+    original
+      ? Promise.reject(original)
+      : loadOutboundMediaFromUrl(url, { ...options, fetchImpl: fetchMedia }),
+  );
+  const { client, getUploadURLExternal, completeUploadExternal } = uploadClient();
+  const onPlatformSendDispatch = vi.fn();
+  const error = await uploadSlackFile({
+    client,
+    channelId: "C123",
+    mediaUrl,
+    maxBytes: 4,
+    optimizeImages,
+    onPlatformSendDispatch,
+  }).catch((caught: unknown) => caught);
 
-    const error = await uploadSlackFile({
-      client,
-      channelId: "C123",
-      mediaUrl,
-      maxBytes: 4,
-      optimizeImages,
-      onPlatformSendDispatch,
-    }).catch((caught: unknown) => caught);
-
+  if (original) {
+    expect(error).toBe(original);
+  } else {
     expect(error).toBeInstanceOf(PlatformMessageNotDispatchedError);
     expect(error).toMatchObject({ retryable: false, cause: { code } });
     expect(fetchMedia).toHaveBeenCalledExactlyOnceWith(mediaUrl, expect.anything());
-    expect(getUploadURLExternal).not.toHaveBeenCalled();
-    expect(guardedFetch).not.toHaveBeenCalled();
-    expect(onPlatformSendDispatch).not.toHaveBeenCalled();
-    expect(completeUploadExternal).not.toHaveBeenCalled();
-  },
-);
-
-it.each([
-  Object.assign(new Error("connection reset"), { code: "ECONNRESET" }),
-  new Error("Media exceeds an unknown limit"),
-])("preserves unclassified media load error: %s", async (error) => {
-  loadMedia.mockRejectedValue(error);
-  const { client, getUploadURLExternal, completeUploadExternal } = uploadClient();
-  const onPlatformSendDispatch = vi.fn();
-
-  await expect(
-    uploadSlackFile({
-      client,
-      channelId: "C123",
-      mediaUrl: "https://example.com/generated-video.mp4",
-      onPlatformSendDispatch,
-    }),
-  ).rejects.toBe(error);
+  }
   expect(getUploadURLExternal).not.toHaveBeenCalled();
   expect(guardedFetch).not.toHaveBeenCalled();
   expect(onPlatformSendDispatch).not.toHaveBeenCalled();

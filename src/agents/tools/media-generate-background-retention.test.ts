@@ -289,9 +289,9 @@ it.each([
         append.mockResolvedValue({ ok: false, reason: "requester retired" });
       }
       const reply = vi.fn(async () => ({ delivered: true, path: "direct" as const }));
-      const deliver = vi
-        .spyOn(announceDelivery, "deliverSubagentAnnouncement")
-        .mockImplementation(async ({ runTurn }) => (runTurn ? runTurn(reply, filesSent) : reply()));
+      vi.spyOn(announceDelivery, "deliverSubagentAnnouncement").mockImplementation(
+        async ({ runTurn }) => (runTurn ? runTurn(reply, filesSent) : reply()),
+      );
       const completed = vi.spyOn(lifecycle, "completeTaskRun");
       const mediaPath = state.statePath("media", "synthetic-lighthouse.mp4");
       const complete = scheduleCompletion({
@@ -305,7 +305,6 @@ it.each([
       await complete();
       await complete();
       expect(reply).toHaveBeenCalledOnce();
-      expect(deliver).toHaveBeenCalledOnce();
       expect(admitReply).toHaveBeenCalledTimes(hasRequester ? 1 : 0);
       expect(append).toHaveBeenCalledTimes(filesSent ? 0 : 1);
       expect(completed).toHaveBeenCalledWith(

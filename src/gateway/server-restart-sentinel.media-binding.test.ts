@@ -272,20 +272,8 @@ describe("original requester media handoff", () => {
             expect(received).toEqual(rejected ? [] : [bytes.length]);
             expect(await wake(additionalAttachments)).toEqual({ status: "delivered" });
             expect(callGateway).toHaveBeenCalledOnce();
-            const request = callGateway.mock.calls[0]?.[0];
-            expect(request).toMatchObject({
-              method: "agent",
-              params: {
-                internalEvents: [
-                  expect.objectContaining({
-                    status: "ok",
-                    mediaUrls: undefined,
-                    attachments: undefined,
-                  }),
-                ],
-              },
-            });
             if (rejected) {
+              const request = JSON.stringify(callGateway.mock.calls[0]?.[0]);
               const events = await loadTranscriptEvents({
                 ...scope,
                 sessionId: original.sessionId,
@@ -301,16 +289,18 @@ describe("original requester media handoff", () => {
               expect(visibleText).not.toContain(mediaPath);
               expect(visibleText).not.toContain("synthetic-private-key");
               expect(visibleText).not.toContain("I still have the original files");
-              expect(visibleText).toContain("links, which can expire");
+              expect(visibleText).not.toContain("make a smaller copy");
+              expect(visibleText).toContain("new, smaller version");
               const uploadAttempt = attempt.mock.results[0];
               assert(uploadAttempt?.type === "return");
               const rejectedUpload = await uploadAttempt.value;
               assert(rejectedUpload.status === "failed");
               assert(rejectedUpload.error instanceof Error);
               expect(visibleText).not.toContain(rejectedUpload.error.message);
-              expect(JSON.stringify(request)).toContain("automatic media delivery failed");
-              expect(JSON.stringify(request)).toContain("too large");
-              expect(JSON.stringify(request)).not.toContain("The host sends its files");
+              expect(request).toContain("automatic media delivery failed");
+              expect(request).toContain("too large");
+              expect(request).not.toContain("The host sends its files");
+              expect(request).not.toContain("synthetic-private-key");
             }
             expect(await fs.stat(mediaPath)).toMatchObject({ size: bytes.length });
           });

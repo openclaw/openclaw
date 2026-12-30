@@ -471,12 +471,7 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
                 transcript.assertCurrent();
               },
               idempotencyKey: `${entry.id}:generated-media-upload-failure`,
-              text: [
-                `A generated file is too large to send to ${route.channel === "slack" ? "Slack" : "this chat"}. Ask me to make a smaller copy or share it another way.`,
-                mediaUrls.every((mediaUrl) => path.isAbsolute(mediaUrl))
-                  ? "I still have the original files for this request."
-                  : "Some originals may only be available through provider links, which can expire. I can try those links again or generate a new version.",
-              ].join("\n\n"),
+              text: `A generated file is too large to send to ${route.channel === "slack" ? "Slack" : "this chat"}. You can ask me to try generating a new, smaller version.`,
             });
             if (!appended.ok) {
               throw new Error(

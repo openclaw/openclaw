@@ -947,64 +947,61 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
     });
   });
 
-  it.each(["completed", "failed"] as const)(
-    "keeps image inspection tied to %s handoff without widening workspace discovery",
-    async (status) => {
-      vi.stubEnv("OPENCLAW_STATE_DIR", mediaTempDirs.make("openclaw-generated-inspection-"));
-      try {
-        const png = Buffer.from(
-          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
-          "base64",
-        );
-        const generated = await saveMediaBuffer(png, "image/png", "tool-image-generation");
-        const unrelated = await saveMediaBuffer(png, "image/png", "tool-image-generation");
-        sessionDeliveryQueueMocks.enqueueClaimedSessionDelivery.mockReturnValueOnce({
-          id: "session-delivery-media",
-          claimed: false,
-          status,
-        });
-        const { callGateway, sendMessage } = await runDelivery("discord", {
-          sourceTool: "image_generate",
-          inputAttachments: [
-            { type: "image", mimeType: "image/png", content: png.toString("base64") },
-          ],
-          internalEvents: imageCompletionEvents({
-            mediaUrls: [generated.path],
-            attachments: [buildSavedMediaAttachment("image", generated)],
-          }),
-        });
-        const request = mockCallArg(callGateway);
-        const input = request.params;
-        if (!input || typeof input !== "object") {
-          throw new Error("Expected completion agent input");
-        }
-        const attachments = Reflect.get(input, "attachments");
-        expect(attachments).toEqual(
-          status === "completed"
-            ? [expect.objectContaining({ mimeType: "image/png", content: png.toString("base64") })]
-            : undefined,
-        );
-        const parsed = await parseMessageWithAttachments("Review the generated image", attachments);
-        const prepared = await detectAndLoadPromptImages({
-          prompt: `Inspect ${unrelated.path}`,
-          workspaceDir: mediaTempDirs.make("openclaw-inspection-workspace-"),
-          workspaceOnly: true,
-          model: { input: ["text", "image"] },
-          existingImages: parsed.images,
-          media: parsed.media,
-          imageOrder: parsed.imageOrder,
-        });
-        expect(prepared.images).toHaveLength(status === "completed" ? 1 : 0);
-        expect(prepared.skippedCount).toBe(1);
-        expect(sendMessage).not.toHaveBeenCalled();
-        expect(input).toMatchObject({
-          internalEvents: [{ mediaUrls: undefined, attachments: undefined }],
-        });
-      } finally {
-        vi.unstubAllEnvs();
+  it.each(["completed", "failed"] as const)("bounds %s image inspection", async (status) => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", mediaTempDirs.make("openclaw-generated-inspection-"));
+    try {
+      const png = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
+        "base64",
+      );
+      const generated = await saveMediaBuffer(png, "image/png", "tool-image-generation");
+      const unrelated = await saveMediaBuffer(png, "image/png", "tool-image-generation");
+      sessionDeliveryQueueMocks.enqueueClaimedSessionDelivery.mockReturnValueOnce({
+        id: "session-delivery-media",
+        claimed: false,
+        status,
+      });
+      const { callGateway, sendMessage } = await runDelivery("discord", {
+        sourceTool: "image_generate",
+        inputAttachments: [
+          { type: "image", mimeType: "image/png", content: png.toString("base64") },
+        ],
+        internalEvents: imageCompletionEvents({
+          mediaUrls: [generated.path],
+          attachments: [buildSavedMediaAttachment("image", generated)],
+        }),
+      });
+      const request = mockCallArg(callGateway);
+      const input = request.params;
+      if (!input || typeof input !== "object") {
+        throw new Error("Expected completion agent input");
       }
-    },
-  );
+      const attachments = Reflect.get(input, "attachments");
+      expect(attachments).toEqual(
+        status === "completed"
+          ? [expect.objectContaining({ mimeType: "image/png", content: png.toString("base64") })]
+          : undefined,
+      );
+      const parsed = await parseMessageWithAttachments("Review the generated image", attachments);
+      const prepared = await detectAndLoadPromptImages({
+        prompt: `Inspect ${unrelated.path}`,
+        workspaceDir: mediaTempDirs.make("openclaw-inspection-workspace-"),
+        workspaceOnly: true,
+        model: { input: ["text", "image"] },
+        existingImages: parsed.images,
+        media: parsed.media,
+        imageOrder: parsed.imageOrder,
+      });
+      expect(prepared.images).toHaveLength(status === "completed" ? 1 : 0);
+      expect(prepared.skippedCount).toBe(1);
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(input).toMatchObject({
+        internalEvents: [{ mediaUrls: undefined, attachments: undefined }],
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   registerDescendantWakeCurrencyTests({
     createRoleRestrictedInProcessGatewayMock,
@@ -1236,22 +1233,17 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
         expect(sessionDeliveryQueueMocks.scheduleSessionDelivery).not.toHaveBeenCalled();
         const input = expectGatewayAgentParams(callGateway, {
           internalEvents: [
-            expect.objectContaining({ mediaUrls: undefined, attachments: undefined }),
+            expect.objectContaining({
+              source: "music_generation",
+              status: "ok",
+              mediaUrls: undefined,
+              attachments: undefined,
+              result: expect.stringContaining("Automatic media delivery could not be confirmed."),
+            }),
           ],
         });
-        if (!validateAgentParams(input)) {
-          throw new Error(formatValidationErrors(validateAgentParams.errors));
-        }
-        const [event] = input.internalEvents ?? [];
-        if (
-          !event ||
-          event.source !== "music_generation" ||
-          event.status !== "ok" ||
-          event.attachments !== undefined
-        ) {
-          throw new Error("Expected an attachment-free generated music completion");
-        }
-        expect(event.result).toContain("Automatic media delivery could not be confirmed.");
+        const isValid = validateAgentParams(input);
+        expect(isValid ? "" : formatValidationErrors(validateAgentParams.errors)).toBe("");
         expect(JSON.stringify(input)).not.toContain(providerUrl);
         expect(JSON.stringify(input)).not.toContain("/synthetic/generated-track.mp3");
       }
