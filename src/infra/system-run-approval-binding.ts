@@ -486,25 +486,6 @@ function redirectedLoginCommand(
     return [];
   }
   const argv = words.slice(first);
-  if (SHELL_BUILTIN_DISPATCHERS.has(argv[0] ?? "") || argv[0] === "exec") {
-    for (;;) {
-      const plan = resolveExecWrapperTrustPlan(argv);
-      if (plan.blockedWrapper !== "env") {
-        break;
-      }
-      const prelude = parseEnvInvocationPrelude(plan.argv);
-      if (
-        !prelude ||
-        prelude.splitArgv ||
-        prelude.assignmentKeys.length ||
-        !prelude.options.length ||
-        !prelude.options.every(({ name, value }) => preservesEnvLookup(name, value, cwd))
-      ) {
-        return null;
-      }
-      argv.splice(argv.length - plan.argv.length + 1, prelude.commandIndex - 1);
-    }
-  }
   const env = parseEnvInvocationPrelude(argv);
   const assignments = words.slice(0, first);
   const prefixChangesLookup = !assignments.every(isLookupPreservingAssignment);
@@ -537,6 +518,39 @@ function redirectedLoginCommand(
         child = [...argv.slice(0, env.commandIndex), ...entries, ...child];
         break;
       }
+    }
+  }
+  if (env || SHELL_BUILTIN_DISPATCHERS.has(argv[0] ?? "") || argv[0] === "exec") {
+    let normalized = child;
+    for (;;) {
+      const plan = resolveExecWrapperTrustPlan(normalized);
+      if (!plan.policyBlocked) {
+        child = normalized;
+        break;
+      }
+      if (
+        plan.blockedWrapper !== "env" ||
+        (env && plan.wrapperInvocations.some(({ wrapper }) => wrapper !== "env"))
+      ) {
+        break;
+      }
+      const prelude = parseEnvInvocationPrelude(plan.argv);
+      if (
+        !prelude ||
+        prelude.splitArgv ||
+        prelude.assignmentKeys.length ||
+        !prelude.options.length ||
+        !prelude.options.every(({ name, value }) => preservesEnvLookup(name, value, cwd))
+      ) {
+        if (!env) {
+          return null;
+        }
+        break;
+      }
+      normalized = normalized.toSpliced(
+        normalized.length - plan.argv.length + 1,
+        prelude.commandIndex - 1,
+      );
     }
   }
   if (needsAbsolutePath || assignments.some((word) => word.startsWith("PATH="))) {
