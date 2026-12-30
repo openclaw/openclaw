@@ -37,6 +37,7 @@ import {
   retainGatewayRootWorkAdmissionContinuation,
   runWithRetainedGatewayRootWork,
 } from "../process/gateway-work-admission.js";
+import { wakeSessionControllerMailboxes } from "../sessions/session-controller.mailbox.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
@@ -757,6 +758,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     );
   });
   const dispatchLifecycle = (event: SessionLifecycleEvent, failureMessage: string) => {
+    wakeSessionControllerMailboxes(event.sessionKey);
     const cfg = getRuntimeConfig();
     const agentId = resolveSessionEventAgentScope(
       cfg,

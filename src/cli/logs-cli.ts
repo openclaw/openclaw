@@ -29,6 +29,7 @@ import {
   type GatewayConnectionDetails,
 } from "../gateway/call.js";
 import { projectGatewayConnectionDetailsForDiagnostics } from "../gateway/connection-details.js";
+import { resolveExplicitGatewayAuth } from "../gateway/credentials.js";
 import { isLoopbackHost } from "../gateway/net.js";
 import { computeBackoff } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -295,6 +296,9 @@ export function registerLogsCli(program: Command) {
 
   logs.action(async (rawOpts: LogsCliOptions) => {
     const signal = getAsyncWorkSignal();
+    if (rawOpts.url !== undefined && !rawOpts.url.trim()) {
+      throwExpectedCliError("--url must not be blank. Omit it to use the configured Gateway.");
+    }
     const localPortOverride = resolveGatewayLocalPortOverride(rawOpts);
     parseLogsTimeoutMs(rawOpts.timeout);
     let config: OpenClawConfig;
@@ -310,12 +314,17 @@ export function registerLogsCli(program: Command) {
       url: rawOpts.url,
       localPortOverride,
     });
+    const { token, password } = resolveExplicitGatewayAuth(rawOpts);
+    const hasExplicitLocalTarget = localPortOverride !== undefined && Boolean(token || password);
     const opts: LogsRequestOptions = {
       ...rawOpts,
       localPortOverride,
       connection,
       ...(configUnavailable ? { config } : {}),
-      localConfigUnavailable: configUnavailable && isImplicitLoopbackGatewayConnection(connection),
+      localConfigUnavailable:
+        configUnavailable &&
+        !hasExplicitLocalTarget &&
+        isImplicitLoopbackGatewayConnection(connection),
     };
     const follow: LogsFollowConnection | undefined = opts.follow ? {} : undefined;
     let gatewayRecovery: GatewayRecoveryState = { kind: "idle" };

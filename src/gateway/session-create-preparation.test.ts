@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { keepSqliteWorkersWarm } from "../../test/setup-removed-databases.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   registerTestEmbeddedRun as setActiveEmbeddedRun,
@@ -33,6 +34,7 @@ import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-
 
 const withState: typeof withOpenClawTestState = (options, run) =>
   withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true, ...options }, run);
+keepSqliteWorkersWarm();
 type Creation = Parameters<typeof createGatewaySession>[0];
 const createSession = (params: Omit<Creation, "commandSource" | "operatorRoleActor" | "cfg">) =>
   createGatewaySession({

@@ -21,7 +21,7 @@ import {
   hasLongWindowRateLimitEvidence,
   hasOrganizationTpmRateLimitEvidence,
 } from "../../failover/retry-evidence.js";
-import type { FailoverReason } from "../../failover/signal.js";
+import { isTemporaryProviderFailure, type FailoverReason } from "../../failover/signal.js";
 import {
   renderRateLimitRecoveryStopped,
   renderRateLimitRetryExhaustion,
@@ -127,6 +127,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
   > & {
     snapshot: () => {
       lastProfileId?: string;
+      activePreparedAuthPlan?: ReturnType<PreparedRuntime["snapshot"]>["activePreparedAuthPlan"];
       pluginHarnessOwnsTransport: boolean;
       agentHarness: { id: string };
       transportConfig?: PreparedEmbeddedRunInput["runParams"]["config"];
@@ -141,9 +142,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
     ? monotonicNow() - (Date.now() - runInput.startedAtMs)
     : 0;
   const { provider, modelId } = preparedRuntime;
-  const advanceAttemptAuthProfile = preparedRuntime.advanceAttemptAuthProfile;
   let attemptedAuth: ReturnType<PreparedRuntime["getApiKeyInfo"]> = null;
-  let rateLimitProfileRotations = 0;
   const retries = input.retryState ?? createProviderRetryState();
   const modelWorkState = params.modelWorkState ?? retries;
   const hasFallback = fallbackConfigured && params.isFinalFallbackAttempt !== true;
@@ -249,14 +248,35 @@ export function createEmbeddedRunFailoverRetryController(input: {
     });
   };
 
+  const advanceAttemptAuthProfile = async (rateLimit = false) => {
+    const track = rateLimit || retries.rateLimitRotation !== undefined;
+    const previousProfileId = track ? preparedRuntime.snapshot().lastProfileId : undefined;
+    const rotated = await preparedRuntime.advanceAttemptAuthProfile();
+    if (rotated && track) {
+      const { lastProfileId, activePreparedAuthPlan } = preparedRuntime.snapshot();
+      retries.rateLimitRotation = {
+        provider,
+        modelId,
+        previousProfileId,
+        profileId: lastProfileId,
+        source: activePreparedAuthPlan?.credentialSource,
+      };
+      if (rateLimit) {
+        retries.rateLimitProfileRotations += 1;
+      }
+    }
+    return rotated;
+  };
+  const rateLimitProfileRotationExhausted = () =>
+    fallbackConfigured && retries.rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS;
   const advanceRateLimitAuthProfile = async (context: RateLimitAuthProfileContext) => {
     if (retries.sharedTpmFallback) {
       return false;
     }
-    if (rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS && fallbackConfigured) {
+    if (rateLimitProfileRotationExhausted()) {
       const status = resolveFailoverStatus("rate_limit");
       log.warn(
-        `rate-limit profile rotation cap reached for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} after ${rateLimitProfileRotations} rotations; escalating to model fallback`,
+        `rate-limit profile rotation cap reached for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} after ${retries.rateLimitProfileRotations} rotations; escalating to model fallback`,
       );
       context.logFallbackDecision("fallback_model", { status });
       throw new FailoverError(
@@ -274,11 +294,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         },
       );
     }
-    const rotated = await preparedRuntime.advanceAttemptAuthProfile();
-    if (rotated) {
-      rateLimitProfileRotations += 1;
-    }
-    return rotated;
+    return advanceAttemptAuthProfile(true);
   };
 
   const waitableProviderUrl = () => {
@@ -332,6 +348,10 @@ export function createEmbeddedRunFailoverRetryController(input: {
 
   return {
     overloadProfileRotationLimit: MAX_OVERLOAD_PROFILE_ROTATIONS,
+    rateLimitProfileRotationExhausted,
+    get rateLimitProfileRotations() {
+      return retries.rateLimitProfileRotations;
+    },
     get transientRetryCount() {
       return retries.transientRetryCount;
     },
@@ -387,10 +407,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       if (
         connectionFailureFallback ||
         (params.retryTransientErrors === false &&
-          (reason === "rate_limit" ||
-            reason === "overloaded" ||
-            reason === "server_error" ||
-            reason === "timeout"))
+          (reason === "rate_limit" || isTemporaryProviderFailure(reason)))
       ) {
         return Promise.resolve(false);
       }
@@ -412,7 +429,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       const profileFailureReason = resolveProfileFailureReason(failoverReason);
       const userPinnedProfile =
         params.authProfileIdSource === "user" && failedProfileId === params.authProfileId;
-      const rotated = userPinnedProfile ? false : await preparedRuntime.advanceAttemptAuthProfile();
+      const rotated = userPinnedProfile ? false : await advanceAttemptAuthProfile();
       try {
         await maybeMarkAuthProfileFailure({
           profileId: failedProfileId,
@@ -443,7 +460,6 @@ export function createEmbeddedRunFailoverRetryController(input: {
       idleTimedOut?: boolean;
       providerAnswered?: boolean;
       failoverEligible?: boolean;
-      fallbackAfterRetry?: boolean;
       connectionFailureReplaySafe?: boolean;
       onRetry?: (status: {
         attempt: number;
@@ -491,9 +507,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       const noFallbackAvailable = !hasFallback || retry.failoverEligible === false;
       const connectionFailed = !retry.providerAnswered && retry.reason === "timeout";
       if (
-        (!hasFallback ||
-          (retry.failoverEligible === false && !retry.fallbackAfterRetry) ||
-          modelWorkState.waitsForNetwork) &&
+        (!hasFallback || retry.failoverEligible === false || modelWorkState.waitsForNetwork) &&
         connectionFailed &&
         (await isOffline())
       ) {
@@ -512,10 +526,8 @@ export function createEmbeddedRunFailoverRetryController(input: {
       };
       if (
         retry.reason !== "rate_limit" &&
-        retry.reason !== "overloaded" &&
-        retry.reason !== "server_error" &&
-        retry.reason !== "timeout" &&
-        retry.reason !== "output_limit"
+        retry.reason !== "output_limit" &&
+        !isTemporaryProviderFailure(retry.reason)
       ) {
         checkNetworkDuringFallback();
         recordDecision("rejected", "non_transient");

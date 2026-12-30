@@ -43,7 +43,9 @@ import {
   normalizeClawRouterResolvedModel,
 } from "./provider-catalog.js";
 import {
+  prepareModelProfileExtraParams,
   resolveFastModeSupport,
+  resolveModelProfileClasses,
   resolveNativeWebSearch,
   resolveServiceTiers,
 } from "./provider-policy-api.js";
@@ -534,6 +536,8 @@ export default defineSingleProviderPluginEntry({
               exportName: "createClawRouterConverseStream",
             })(ctx)
           : undefined,
+      resolveModelProfileClasses,
+      prepareModelProfileExtraParams,
       resolveFastModeSupport,
       resolveServiceTiers,
       resolveNativeWebSearch,

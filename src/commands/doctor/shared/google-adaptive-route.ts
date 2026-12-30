@@ -69,9 +69,6 @@ export async function preloadGoogleAdaptiveAuthStores(
     dirsToLoad.add(resolveAgentDir(cfg, agentId, env));
   }
   for (const agentDir of dirsToLoad) {
-    if (stores.has(agentDir)) {
-      continue;
-    }
     const authStore = await loadAuthProfileStoreForSecretsRuntimeAsync(agentDir, {
       config: cfg,
       externalCli: { mode: "none" },

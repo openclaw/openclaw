@@ -32,7 +32,28 @@ openclaw backup disable
 openclaw backup record --status ok --target host-restic --bytes 1048576
 ```
 
-`create`, `list`, `verify`, `restore`, `record`, and the `sqlite` commands accept `--json`.
+`create`, `list`, `verify`, `restore`, `record`, `cleanup-postgres` and the `sqlite` commands accept `--json`.
+
+## Review historical PostgreSQL copies
+
+With [server recovery captures](/gateway/postgresql#doctor-capture-retention), older Doctor copies don’t say whether an update created them. The automatic limits leave them alone. Review them separately:
+
+```bash
+openclaw backup cleanup-postgres --dry-run
+openclaw backup cleanup-postgres --dry-run --json
+```
+
+Preview lists IDs, stores, ages, sizes and protection reasons. It reports stores outside the state directory but excludes their copies. Verification can take time. Estimated reclaimable bytes include tables and indexes, not guaranteed free space.
+
+Before removing a copy, verify an independent backup and stop the Gateway and other writers. Use the same profile and state directory. Keep server captures enabled. Replace the ID below with one from the preview:
+
+```bash
+openclaw backup cleanup-postgres --remove <capture-id> --yes
+```
+
+Repeat `--remove` for each reviewed ID. Neither `--yes` alone nor an ID alone deletes anything. Removal permanently loses those rollback points. Only older verified legacy copies with a newer verified copy of the same store qualify. Live stores, known update copies, pending retirements and unverifiable copies stay protected. Resolve unfinished updates and recovery first.
+
+Preview again after cleanup. If a batch stops, keep the report. Retry only `not-removed` and `not-attempted` IDs explicitly. For `pending` or `unconfirmed` results, follow [Doctor capture recovery](/gateway/postgresql#doctor-capture-retention). Never drop schemas by name.
 
 ## Create an archive
 
@@ -76,6 +97,7 @@ To find a file, read `manifest.json` in the archive. Original paths such as `.op
 | Path                                                                                   | Recovery                                                                      |
 | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | State `dev/`, `git/`, `npm/`, `npm-runtime/`, `plugin-runtime-deps/`, `tmp/`, `tools/` | Reinstall or update the runtime or plugin. Commit or copy local `dev/` edits. |
+| State `git-install/` (OpenClaw releases and their launcher)                            | Reinstall or update OpenClaw.                                                 |
 | State `.pnpm-store/`                                                                   | `pnpm install` refills it.                                                    |
 | `extensions/**/node_modules/`                                                          | `openclaw plugins update <id>` or `openclaw plugins install <spec> --force`.  |
 | `plugin-skills/`                                                                       | `openclaw skills list` or a new agent session rebuilds it.                    |
@@ -98,7 +120,9 @@ These files change while OpenClaw runs, so archives skip them. **This includes c
 
 ### Pre-migration originals
 
-Doctor keeps a copy of each database from before its last migration, named `<database>.pre-startup-migration-*.bak`. It is the only way to undo that migration, so archives include it. Use `--exclude-migration-backups` only if you have a separate backup from before the upgrade.
+Archives include Doctor’s `<database>.pre-startup-migration-*.bak` originals by default. For PostgreSQL server copies, this includes the local files left in a `.postgres.bak.retiring-<schema>` directory after [interrupted cleanup](/gateway/postgresql#doctor-capture-retention).
+
+Use `--exclude-migration-backups` only if you have a separate backup from before the upgrade. It omits both regular and staged originals, lists them as excluded and leaves the files on disk unchanged.
 
 ### Databases
 

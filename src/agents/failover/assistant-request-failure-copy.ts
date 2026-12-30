@@ -102,6 +102,8 @@ const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
 };
 
 const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> = {
+  PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED:
+    "Model settings changed during this reply. Check what finished before retrying.",
   codex_node_disconnected: "Codex execution node disconnected. Start a fresh attempt.",
   node_runner_update_required:
     "The device worker requires an update before it can host sessions. On the device, stop the node, run `openclaw update`, then start the node again, even if the update fails. If the update succeeds but the device is still refused, this Gateway may need a newer release than the device's update channel offers.",
@@ -398,6 +400,35 @@ function readTimeoutWatchdogDetail(raw: string): string | undefined {
     : undefined;
 }
 
+/**
+ * Public pages a provider sends people to. A query string can identify the account, so it goes.
+ * The address must end there: a longer path is some other page and stays redacted.
+ */
+const PUBLIC_SETTINGS_ADDRESS =
+  /( claude\.ai\/settings\/usage |https:\/\/openrouter\.ai\/settings\/(?:credits|privacy)(?=[?\s"'\\]|[.,;:)]+(?:\s|$)|$))(?:\?[^\s"'\\]*)?/u;
+
+function addressSuffix(raw: string): string {
+  const address = PUBLIC_SETTINGS_ADDRESS.exec(raw)?.[1]?.trim();
+  return address ? ` at ${address}` : "";
+}
+
+/** OpenRouter answers 404 when account privacy settings exclude every endpoint for a model. */
+export function formatDataPolicyErrorCopy(raw: string): string | undefined {
+  if (!/\bno endpoints\b[^]*\bdata policy\b/i.test(raw)) {
+    return undefined;
+  }
+  return `Your privacy settings with this provider block this model. Change them${addressSuffix(raw) || " in your provider account"} and try again, or choose another model.`;
+}
+
+/** OpenRouter names its free daily quota by an internal key. */
+function formatFreeDailyLimitCopy(raw: string): string | undefined {
+  if (!/\bfree-models-per-day\b/i.test(raw)) {
+    return undefined;
+  }
+  const credits = /\bcredits\b/i.test(raw) ? `, add credits${addressSuffix(raw)}` : "";
+  return `You have used today's free requests. Try again after the daily limit resets${credits}, or connect another provider.`;
+}
+
 export function appendProviderErrorDetail(
   copy: string,
   raw: unknown,
@@ -420,6 +451,9 @@ export function appendProviderErrorDetail(
   ) {
     return copy;
   }
+  if (code === "openclaw.provider_headers_timeout") {
+    return copy.includes(raw) ? copy : `${copy}${ERROR_DETAILS_SEPARATOR}${raw}`;
+  }
   const genericTimeout =
     reason === "timeout" && /^(?:request|llm request)?\s*timed? out[.!]?$/iu.test(raw.trim());
   const watchdogDetail = reason === "timeout" ? readTimeoutWatchdogDetail(raw) : undefined;
@@ -432,11 +466,12 @@ export function appendProviderErrorDetail(
         : shared
           ? parseApiErrorInfo(raw)?.message
           : readProviderErrorMessage(raw, "detail");
-  return appendSanitizedErrorDetail(copy, message, shared);
+  const plain =
+    message && (formatDataPolicyErrorCopy(message) ?? formatFreeDailyLimitCopy(message));
+  return appendSanitizedErrorDetail(copy, plain || message, shared);
 }
 
-const PUBLIC_DETAIL_TEXT =
-  /( claude\.ai\/settings\/usage | Use \/context detail to reduce fixed context, )/u;
+const CONTEXT_COMMAND_TEXT = " Use /context detail to reduce fixed context, ";
 
 function appendSanitizedErrorDetail(
   copy: string,
@@ -449,8 +484,12 @@ function appendSanitizedErrorDetail(
       : shared
         ? sanitizeSharedErrorMessage(message)
         : sanitizeProviderErrorMessage(message)
-            .split(PUBLIC_DETAIL_TEXT)
-            .map((part, index) => (index % 2 === 0 ? stripIdentifiers(part) : part))
+            .split(PUBLIC_SETTINGS_ADDRESS)
+            .map((part, index) =>
+              index % 2
+                ? part
+                : part.split(CONTEXT_COMMAND_TEXT).map(stripIdentifiers).join(CONTEXT_COMMAND_TEXT),
+            )
             .join("");
   return !detail ||
     copy.includes(ERROR_DETAILS_SEPARATOR) ||

@@ -106,6 +106,29 @@ describe("isolated cron runtime readmission", () => {
     },
   );
 
+  it("prepares again once when the runtime is replaced during preparation", async () => {
+    h.loadModelCatalogOwnerMock.mockRejectedValueOnce(
+      new PreparedModelRuntimePublicationSupersededError(
+        "Startup published the configured runtime",
+      ),
+    );
+
+    const result = await run();
+
+    expect(result.status, result.error).toBe("ok");
+    expect(h.loadModelCatalogOwnerMock).toHaveBeenCalledTimes(2);
+    expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+  });
+
+  it("records a second supersede during preparation as an error", async () => {
+    const superseded = new PreparedModelRuntimePublicationSupersededError("Runtime changed again");
+    h.loadModelCatalogOwnerMock.mockRejectedValueOnce(superseded).mockRejectedValueOnce(superseded);
+
+    await expect(run()).rejects.toThrow("Runtime changed again");
+    expect(h.loadModelCatalogOwnerMock).toHaveBeenCalledTimes(2);
+    expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
+  });
+
   it("records a second consecutive supersede as an error", async () => {
     h.runEmbeddedAgentMock.mockRejectedValue(
       new PreparedModelRuntimePublicationSupersededError("Selected account catalog changed"),

@@ -5,6 +5,7 @@ import {
   isGatewayRestartDraining,
   runWithGatewayDetachedWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
+import { SESSION_STALL_ERROR } from "../../../sessions/session-controller.watchdog-error.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { AgentRunTerminalOutcome } from "../../agent-run-terminal-outcome.js";
@@ -163,6 +164,10 @@ export async function prepareSubagentTerminalObservation(params: {
   }
   const classification = params.yielded ? "success" : classifySubagentTerminalOutcome(terminal);
   const cancelled = classification === "cancellation";
+  const error =
+    cancelled && terminal.error !== SESSION_STALL_ERROR
+      ? "subagent run terminated"
+      : terminal.error;
   return {
     runId: entry.runId,
     expectedEntry: entry,
@@ -174,7 +179,7 @@ export async function prepareSubagentTerminalObservation(params: {
         ? { status: "ok" }
         : classification === "timeout"
           ? { status: "timeout" }
-          : { status: "error", error: cancelled ? "subagent run terminated" : terminal.error },
+          : { status: "error", error },
     reason: cancelled
       ? SUBAGENT_ENDED_REASON_KILLED
       : classification === "success" || classification === "timeout"

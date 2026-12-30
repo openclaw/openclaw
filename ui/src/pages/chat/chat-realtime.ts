@@ -30,6 +30,10 @@ export type ChatRealtimeState = {
   chatError?: string | null;
   realtimeTalk: ChatRealtimeOwner;
   adoptTalkConsultRun?: (run: { runId: string; sessionKey: string }) => void;
+  beginTalkStop?: (
+    sessionKey: string,
+    runId: string | null,
+  ) => ReturnType<RealtimeTalkSession["beginStop"]>;
   resetRealtimeTalkConversation: () => void;
   toggleRealtimeTalk: (playback?: GatewaySpeechPlayback) => Promise<void>;
   toggleRealtimeTalkCamera: () => Promise<void>;

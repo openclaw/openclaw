@@ -1,3 +1,4 @@
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import {
@@ -53,7 +54,7 @@ function listRetiredTuiPointersInDatabase(
       .where("state_key", "like", `${TUI_LAST_SESSION_STATE_KEY_PREFIX}%`),
   ).rows;
   return rows.flatMap((row) => {
-    const sessionKey: unknown = JSON.parse(row.value_json);
+    const sessionKey = safeParseJson(row.value_json);
     return typeof sessionKey === "string" && retiredSessionKeys.has(sessionKey)
       ? [row.state_key]
       : [];

@@ -450,15 +450,15 @@ openclaw-custodian-page {
   height: 5px;
   border-radius: 50%;
   background: var(--muted);
-  animation: custodian-thinking 800ms ease-in-out infinite alternate;
+  animation: custodian-thinking 900ms ease-in-out infinite alternate;
 }
 
 .custodian__thinking > span:nth-child(2) {
-  animation-delay: 400ms;
+  animation-delay: 150ms;
 }
 
 .custodian__thinking > span:nth-child(3) {
-  animation-delay: 800ms;
+  animation-delay: 300ms;
 }
 
 .custodian__catch-up {
@@ -519,12 +519,6 @@ openclaw-custodian-page {
   color: var(--accent);
   border-radius: var(--radius-full);
   animation: btn-spinner-spin 0.7s linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .custodian__history-spinner {
-    animation: none;
-  }
 }
 
 .custodian__change-list {

@@ -618,19 +618,48 @@ openclaw-pending-session-create {
   width: 100%;
 }
 
+@property --chat-follow-offset {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 .chat-virtual-sizer {
   position: relative;
+  top: var(--chat-follow-offset);
+}
+
+.chat-virtual-row[data-streaming-row] .chat-agent-run-body > .chat-working-indicator:last-child {
+  position: relative;
+  bottom: var(--chat-follow-offset);
 }
 
 .chat-thread-inner--virtual {
   contain: size layout;
 }
 
-.chat-virtual-block {
-  contain: size;
+.chat-virtual-clip {
   position: absolute;
-  top: 0;
-  left: 0;
+  overflow-y: clip;
+  overflow-clip-margin: 10px;
+}
+
+.chat-virtual-track {
+  &::before,
+  &::after {
+    flex: 1;
+    content: "";
+  }
+}
+
+.chat-virtual-layer {
+  position: sticky;
+  flex: 1;
+  contain: size;
+}
+
+.chat-virtual-block {
+  position: absolute;
 }
 
 .chat-virtual-row {
@@ -645,12 +674,6 @@ openclaw-pending-session-create {
 
   > *::selection {
     background-color: var(--selection-bg);
-  }
-
-  @supports (-webkit-nbsp-mode: space) {
-    &[data-prepared-row]:not([data-preparing-row]) {
-      display: none;
-    }
   }
 
   &:has(> .chat-notice) {
@@ -711,7 +734,6 @@ openclaw-pending-session-create {
 .chat-pending-inputs {
   flex: 0 0 auto;
   flex-direction: row;
-  justify-content: center;
   gap: 10px;
   padding: 8px 12px;
 }

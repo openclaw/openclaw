@@ -15,10 +15,12 @@ const mint = (overrides: Parameters<typeof screencastParams>[0] = {}) =>
 let server: Server;
 let url: string;
 const clients: WebSocket[] = [];
+const accepted = vi.fn();
 beforeEach(async () => {
   mocks.attach.mockReset();
+  accepted.mockClear();
   server = createServer().on("upgrade", (req, socket, head) => {
-    void handleBrowserScreencastUpgrade(req, socket, head);
+    void handleBrowserScreencastUpgrade(req, socket, head, accepted);
   });
   await once(server.listen(0, "127.0.0.1"), "listening");
   url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/browser/screencast`;
@@ -50,10 +52,12 @@ async function rejected(token: string): Promise<number | undefined> {
 
 it("accepts a one-use view-only token and rejects invalid or reused tokens with HTTP 401", async () => {
   expect(await rejected("invalid")).toBe(401);
+  expect(accepted).not.toHaveBeenCalled();
   const params = screencastParams();
   const token = tokens.mintBrowserScreencastToken(params).token;
   const ws = connect(token);
   await once(ws, "open");
+  expect(accepted).toHaveBeenCalledOnce();
   expect(mocks.attach).toHaveBeenCalledWith(params, expect.any(WebSocket), undefined);
   expect(await rejected(token)).toBe(401);
   const closed = once(ws, "close");
