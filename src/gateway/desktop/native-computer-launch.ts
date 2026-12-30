@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
 import { runExec } from "../../process/exec.js";
@@ -77,6 +78,40 @@ async function nativeReadinessWindowEnv(
   };
 }
 
+const lockUnknown =
+  "OpenClaw can't verify that the Gateway desktop is unlocked. Check that the desktop's screen locker is running in this login, then try again.";
+const locked =
+  "The Gateway screen is locked or its screen saver is active. Unlock the desktop and try again.";
+
+export function linuxLockGuidance(message: string) {
+  return [locked, lockUnknown].find((text) => message === `COMPUTER_DRIVER_UNAVAILABLE: ${text}`);
+}
+
+function linuxScreenSaver(desktop: string | undefined) {
+  switch (desktop?.toLowerCase()) {
+    case "xfce":
+    case "xubuntu":
+      return "org.xfce.ScreenSaver";
+    case "gnome":
+    case "gnome-xorg":
+    case "gnome-classic":
+    case "ubuntu":
+    case "ubuntu-xorg":
+      return "org.gnome.ScreenSaver";
+    case "plasma":
+    case "plasmax11":
+    case "plasma-x11":
+      return "org.freedesktop.ScreenSaver";
+    case "cinnamon":
+    case "cinnamon2d":
+      return "org.cinnamon.ScreenSaver";
+    case "mate":
+      return "org.mate.ScreenSaver";
+    default:
+      return unavailable(lockUnknown);
+  }
+}
+
 async function linuxLogin(signal?: AbortSignal, boundId?: string) {
   const uid = process.getuid?.();
   const runtime = `/run/user/${uid}`;
@@ -86,7 +121,7 @@ async function linuxLogin(signal?: AbortSignal, boundId?: string) {
       const result = await runExec(`/usr/bin/${command}`, args, {
         baseEnv: { PATH: "/usr/bin:/bin", ...bus },
         timeoutMs: resolveTimeoutMs("desktop.linux-session", 5_000),
-        maxBuffer: 8192,
+        maxBuffer: command === "busctl" ? 256 * 1024 : 8192,
         logOutput: false,
         signal,
       });
@@ -113,9 +148,17 @@ async function linuxLogin(signal?: AbortSignal, boundId?: string) {
     "loginctl",
     "show-session",
     id,
-    ...["User", "Class", "Type", "Active", "Remote", "LockedHint", "Seat", "Display"].flatMap(
-      (key) => ["-p", key],
-    ),
+    ...[
+      "User",
+      "Class",
+      "Type",
+      "Active",
+      "Remote",
+      "LockedHint",
+      "Seat",
+      "Display",
+      "Desktop",
+    ].flatMap((key) => ["-p", key]),
   );
   const session: Record<string, string> = {};
   for (const line of details?.split("\n") ?? []) {
@@ -129,16 +172,54 @@ async function linuxLogin(signal?: AbortSignal, boundId?: string) {
     session.Class !== "user" ||
     session.Seat !== "seat0" ||
     session.Active !== "yes" ||
-    session.Remote !== "no" ||
-    session.LockedHint !== "no"
+    session.Remote !== "no"
   ) {
     unavailable(login);
   }
-  return { id, bus, query, login, activeSession, session };
+  if (session.LockedHint !== "no") {
+    unavailable(session.LockedHint === "yes" ? locked : lockUnknown);
+  }
+  const assertUnlocked = async () => {
+    const service = linuxScreenSaver(session.Desktop);
+    const listing = await query("busctl", "--user", "--acquired", "--json=short", "list");
+    let names: unknown;
+    try {
+      names = JSON.parse(listing ?? "null");
+    } catch {
+      unavailable(lockUnknown);
+    }
+    const owner: unknown = Array.isArray(names)
+      ? names.find((entry: unknown) => isRecord(entry) && entry.name === service)
+      : undefined;
+    const active =
+      isRecord(owner) &&
+      owner.session === id &&
+      typeof owner.connection === "string" &&
+      /^:\d+\.\d+$/u.test(owner.connection)
+        ? await query(
+            "busctl",
+            "--user",
+            "--auto-start=no",
+            "call",
+            owner.connection,
+            `/${service.replaceAll(".", "/")}`,
+            service,
+            "GetActive",
+          )
+        : undefined;
+    if ((await activeSession()) !== id) {
+      unavailable(login);
+    }
+    if (active !== "b false") {
+      unavailable(active === "b true" ? locked : lockUnknown);
+    }
+    signal?.throwIfAborted();
+  };
+  return { id, bus, query, login, session, assertUnlocked };
 }
 
 async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
-  const { id, bus, query, login, activeSession, session } = await linuxLogin(signal);
+  const { id, bus, query, login, session, assertUnlocked } = await linuxLogin(signal);
   const desktop: NodeJS.ProcessEnv & { XDG_SESSION_ID: string } = {
     ...resolveDiagnosticProcessEnv(env),
     ...computerWorkerProfileEnv(env),
@@ -199,11 +280,22 @@ async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
   } else {
     unavailable(login);
   }
-  if ((await activeSession()) !== id) {
-    unavailable(login);
-  }
-  signal?.throwIfAborted();
+  await assertUnlocked();
   return desktop;
+}
+
+export function linuxLoginCheck(id: string | undefined, env: NodeJS.ProcessEnv) {
+  const display = env.DISPLAY;
+  if (!id || id !== env.XDG_SESSION_ID || !display) {
+    unavailable(lockUnknown);
+  }
+  return async (signal?: AbortSignal) => {
+    const { session, login, assertUnlocked } = await linuxLogin(signal, id);
+    if (session.Type !== "x11" || session.Display !== display) {
+      unavailable(login);
+    }
+    await assertUnlocked();
+  };
 }
 
 export async function prepareNativeComputerLaunch(
@@ -214,20 +306,10 @@ export async function prepareNativeComputerLaunch(
   if (process.platform === "linux") {
     const env = await linuxDesktop(launch.env, signal);
     const id = env.XDG_SESSION_ID;
-    const display = env.DISPLAY;
     return {
       argv: [...launch.argv, `--desktop-login=${id}`],
       env,
-      async assertLogin(operationSignal) {
-        const { activeSession, session, login } = await linuxLogin(operationSignal, id);
-        if (
-          session.Type !== "x11" ||
-          session.Display !== display ||
-          (await activeSession()) !== id
-        ) {
-          unavailable(login);
-        }
-      },
+      assertLogin: linuxLoginCheck(id, env),
     };
   }
   if (process.platform === "win32") {

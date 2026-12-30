@@ -1215,6 +1215,33 @@ it("returns only the failed permission and safe guidance to a desktop wizard", a
   });
 });
 
+it.runIf(process.platform === "linux")(
+  "shows only recognized lock guidance in the desktop wizard",
+  async () => {
+    const config = { agents: { ...vision.agents, entries: { main: {} } } };
+    await fixture(config, async ({ read, check }) => {
+      const locked =
+        "The Gateway screen is locked or its screen saver is active. Unlock the desktop and try again.";
+      for (const diagnostic of [locked, `${locked} private fixture diagnostic`]) {
+        check.mockRejectedValueOnce(new Error(`COMPUTER_DRIVER_UNAVAILABLE: ${diagnostic}`));
+        const prompter = createWizardPrompter({}, { selectValues: ["allow", "skip"] });
+        await setupGatewayDesktop({
+          config: await read(),
+          configPath: resolveConfigPath(),
+          manage: true,
+          action: "setup",
+          scope: { signal: new AbortController().signal, assertCurrent: vi.fn() },
+          prompter,
+        });
+        const note = vi.mocked(prompter.note).mock.calls.at(-1)?.[0];
+        expect(note).toContain(diagnostic === locked ? locked : "X11 (Xorg)");
+        expect(note).not.toContain("private fixture diagnostic");
+        expect(await read()).toEqual(config);
+      }
+    });
+  },
+);
+
 it("reports the saved local grant and profile-specific recovery on cancellation", async () => {
   await fixture(vision, async ({ read, check }) => {
     vi.stubEnv("OPENCLAW_PROFILE", "example");

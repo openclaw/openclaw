@@ -46,7 +46,7 @@ Stay at that computer to approve OS permissions. On a Mac, grant **OpenClaw Gate
 
 Keep the screen unlocked and the temporary test window visible on the main display. OpenClaw checks that it can see the window, click a field, enter text and read it back. If the check fails, follow the prompt or finish without enabling access.
 
-- **Linux:** At sign-in, choose an X11 (Xorg) desktop. Wayland is not supported. The test uses desktop accessibility to enter text, not physical keystrokes. It needs Python 3 with ctypes, GTK 3 and the AT-SPI accessibility service; Python GI is not required.
+- **Linux:** Choose Xorg, not Wayland. Keep your desktop’s screen locker running. If OpenClaw can’t verify this login is unlocked, desktop access pauses. Unlock and retry without reapproving. The test uses accessibility, not keystrokes, and needs Python 3 with ctypes, GTK 3 and AT-SPI, not Python GI.
 - **Windows:** Stay signed in at the computer. If approval is unverified, choose **Test again**. OpenClaw checks the existing approval first. If it’s missing, choose **Enable** to approve this computer.
 
 OpenClaw remembers approval on this Gateway computer and profile across restarts, sign-ins and updates. Copying the configuration does not transfer approval. If you enabled the plugin manually, your current routing stays in place until you choose **Allow and test**. Older versions do not understand `desktop.computer`. Before downgrading, turn off desktop control, then restore your pre-setup configuration. Removing the field alone restores manual routing if the provider is enabled.

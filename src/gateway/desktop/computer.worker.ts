@@ -172,6 +172,11 @@ async function runComputerHost(): Promise<void> {
         });
         if (checkOnly) {
           const { checkGatewayComputerReadiness } = await import("./computer-readiness.js");
+          let checkLogin = loginProbe?.check;
+          if (process.platform === "linux") {
+            const { desktopLogin, linuxLoginCheck } = await import("./native-computer-launch.js");
+            checkLogin = linuxLoginCheck(desktopLogin(), process.env);
+          }
           const computerUse = declaration.computerUse;
           const result = await checkGatewayComputerReadiness({
             signal: check.signal,
@@ -179,7 +184,7 @@ async function runComputerHost(): Promise<void> {
             env: process.env,
             computer: {
               status: async () => {
-                await loginProbe?.check(check.signal);
+                await checkLogin?.(check.signal);
                 const current = listRegisteredNodeHostCapsAndCommands(context);
                 return {
                   configured: current.commands.includes("computer.act"),
@@ -202,7 +207,7 @@ async function runComputerHost(): Promise<void> {
                 }
                 const closing = command === "computer.act" && params.action === "__close_execution";
                 if (!closing) {
-                  await loginProbe?.check(signal);
+                  await checkLogin?.(signal);
                   request.assertCurrent();
                 }
                 const payload = await invokeRegisteredNodeHostCommand(
@@ -224,7 +229,7 @@ async function runComputerHost(): Promise<void> {
           if (!result.ready) {
             throw new Error(`DESKTOP_CHECK_FAILED:${result.step}`);
           }
-          await loginProbe?.check(check.signal);
+          await checkLogin?.(check.signal);
           write({ type: "checked", verified: true, computerUse });
           return;
         }

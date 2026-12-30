@@ -60,11 +60,13 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
       Active: "yes",
       Remote: "no",
       LockedHint: "no",
+      Desktop: "xfce",
       Seat: "seat0",
       Display: ":3",
     };
     const replies: Record<string, string> = {
       ActiveSession: "c1",
+      GetActive: "b false",
       XAUTHORITY: "/run/user/1001/gdm/Xauthority",
       WAYLAND_DISPLAY: "wayland-2",
       AvailableDeviceTypes: "u 3",
@@ -80,7 +82,16 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
           ? Object.entries(seat)
               .map((pair) => pair.join("="))
               .join("\n")
-          : replies[args[0] === "show-seat" ? "ActiveSession" : (args.at(-1) ?? "")];
+          : args.at(-1) === "list"
+            ? (replies.list ??
+              JSON.stringify([
+                {
+                  name: "org.xfce.ScreenSaver",
+                  session: replies.ActiveSession,
+                  connection: ":1.22",
+                },
+              ]))
+            : replies[args[0] === "show-seat" ? "ActiveSession" : (args.at(-1) ?? "")];
       if (stdout === undefined) {
         throw new Error("missing prerequisite");
       }
@@ -198,13 +209,59 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
     },
   );
 
-  it("rechecks only the bound login and seat before reuse", async () => {
+  it("requires an unlocked Xfce session at launch and on reuse, then recovers without reconfiguration", async () => {
+    const { replies, query } = fixture();
+    replies.GetActive = "b true";
+    await expect(prepareNativeComputerLaunch(launch)).rejects.toThrow(/unlock/i);
+    replies.GetActive = "b false";
+    const { assertLogin } = await prepareNativeComputerLaunch(launch);
+    expect(query).toHaveBeenCalledWith(
+      "/usr/bin/busctl",
+      [
+        "--user",
+        "--auto-start=no",
+        "call",
+        ":1.22",
+        "/org/xfce/ScreenSaver",
+        "org.xfce.ScreenSaver",
+        "GetActive",
+      ],
+      expect.objectContaining({
+        baseEnv: expect.objectContaining({
+          DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1001/bus",
+        }),
+      }),
+    );
+    replies.GetActive = "b true";
+    await expect(assertLogin!()).rejects.toThrow(/unlock/i);
+    replies.GetActive = "false";
+    await expect(assertLogin!()).rejects.toThrow(/verify/i);
+    delete replies.GetActive;
+    await expect(assertLogin!()).rejects.toThrow(/verify/i);
+    replies.GetActive = "b false";
+    await assertLogin!();
+  });
+
+  it.each([
+    "[]",
+    "not a service list",
+    JSON.stringify([{ name: "org.xfce.ScreenSaver", session: "c2", connection: ":1.22" }]),
+    JSON.stringify([{ name: "org.freedesktop.ScreenSaver", session: "c1", connection: ":1.7" }]),
+  ])("does not accept missing or mismatched lock evidence: %s", async (list) => {
+    const { replies } = fixture();
+    replies.list = list;
+    await expect(prepareNativeComputerLaunch(launch)).rejects.toThrow(/verify/i);
+  });
+
+  it("rechecks the bound login, lock service and seat before reuse", async () => {
     const { seat, replies, query } = fixture();
     const { assertLogin } = await prepareNativeComputerLaunch(launch);
     query.mockClear();
     await assertLogin!();
     expect(query.mock.calls.map(([, args]) => args.slice(0, 2))).toEqual([
       ["show-session", "c1"],
+      ["--user", "--acquired"],
+      ["--user", "--auto-start=no"],
       ["show-seat", "seat0"],
     ]);
     for (const change of [

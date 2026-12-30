@@ -886,7 +886,7 @@ describe("Gateway computer service", () => {
     );
   });
 
-  it.each(["screen.snapshot", "computer.act", "status"])(
+  it.each(["screen.snapshot", "list_windows", "left_click", "type", "status"])(
     "retires a lost login before reusing a prepared worker for %s",
     async (operation) => {
       selectInteractive();
@@ -906,7 +906,19 @@ describe("Gateway computer service", () => {
         expect(await f.service.status()).toMatchObject({ available: false, error: "login lost" });
       } else {
         const request =
-          operation === "screen.snapshot" ? f.request({ idempotencyKey: "next" }) : f.click("next");
+          operation === "screen.snapshot"
+            ? f.request({ idempotencyKey: "next" })
+            : operation === "left_click"
+              ? f.click("next")
+              : f.request({
+                  command: "computer.act",
+                  idempotencyKey: "next",
+                  params: {
+                    executionId: logicalId,
+                    action: operation,
+                    ...(operation === "type" ? { text: "test" } : {}),
+                  },
+                });
         await expect(f.service.invoke(request)).rejects.toThrow("login lost");
       }
       f.calls({ start: 1, snapshot: 1, act: 0 });

@@ -740,6 +740,9 @@ export async function setupGatewayDesktop(params: {
         const { macHelperPreparationGuidance } =
           await import("../gateway/desktop/mac-gateway-desktop.js");
         failure = macHelperPreparationGuidance(error);
+      } else if (params.action && process.platform === "linux" && !step) {
+        const { linuxLockGuidance } = await import("../gateway/desktop/native-computer-launch.js");
+        failure = linuxLockGuidance(message);
       }
       if (reason === "cached") {
         const { cachedHelperGuidance } = await import("../gateway/desktop/mac-gateway-desktop.js");
