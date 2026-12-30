@@ -1,6 +1,7 @@
 import { maxBytesForKind } from "@openclaw/media-core/constants";
 import { extensionForMime } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { recordModelFallbackStop } from "../agents/model-fallback-stop.js";
 import { readProviderBinaryResponse } from "../agents/provider-http-errors.js";
 import { readResponseWithLimit } from "../infra/http-body.js";
 import type { PinnedDispatcherPolicy } from "../infra/net/ssrf.js";
@@ -127,6 +128,7 @@ export async function downloadGeneratedVideoAsset(params: {
     Object.defineProperty(failure, "message", {
       value: `${failure.message}; ${params.provider} video task ${params.taskId} completed. Look up this task ID through the ${params.provider} API, then download its output instead of generating another video.`,
     });
+    recordModelFallbackStop(failure);
     throw failure;
   } finally {
     await handle?.release?.();
