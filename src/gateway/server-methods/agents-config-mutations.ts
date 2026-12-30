@@ -17,6 +17,7 @@ import {
 import { mutateConfigFileWithRetry, transformConfigFileWithRetry } from "../../config/config.js";
 import { containsEnvVarReference } from "../../config/env-substitution.js";
 import type { ConfigWriteOptions } from "../../config/io.js";
+import { resolveIsConfigReadOnly } from "../../config/paths.js";
 import {
   attachRuntimeConfigWriteApplication,
   copyRuntimeConfigWriteApplication,
@@ -198,6 +199,9 @@ export async function saveAgentIdentityEdit(
   }
   if (!assertCurrent) {
     return "The name in IDENTITY.md differs from agent settings. Only the owner can save the new name in settings.";
+  }
+  if (resolveIsConfigReadOnly()) {
+    return "The name is in IDENTITY.md. Agent settings are managed externally. Update the name in the deployment settings.";
   }
   const failed =
     "I couldn’t confirm the name in agent settings. Check the saved name before confirming the rename.";

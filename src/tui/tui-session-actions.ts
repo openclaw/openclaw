@@ -187,7 +187,7 @@ export function createSessionActions(context: SessionActionContext) {
       const result = await (options?.prefetched ?? client.listAgents());
       const replacement = ownsRefresh() ? applyAgentsResult(result) : undefined;
       if (replacement) {
-        if (options?.event === "config.changed" && state.isConnected) {
+        if (options?.event === "config.changed") {
           await setSession("", replacement);
         } else {
           applySessionSelection(resolveSessionSelection(undefined, replacement));

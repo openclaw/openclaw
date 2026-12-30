@@ -218,7 +218,7 @@ describe("runTui progressive non-blocking startup", () => {
     expect(term.stopped).toBe(true);
   });
 
-  it("shows a renamed agent in the footer without reconnecting", async () => {
+  it("shows a renamed agent live and restores the replacement chat during reconnect", async () => {
     const { ctrl, runPromise, term } = await startTui("agent:main:main");
     vi.mocked(ctrl.backend.loadHistory).mockImplementation(async ({ sessionKey }) => ({
       messages: [],
@@ -235,6 +235,15 @@ describe("runTui progressive non-blocking startup", () => {
         ["other.identity", "Nova", "Pip"],
         ["other", "Nova", undefined],
       ] as const) {
+        if (!other) {
+          ctrl.backend.onDisconnected?.("transport lost");
+          vi.mocked(ctrl.backend.loadHistory)
+            .mockClear()
+            .mockReturnValueOnce(ctrl.historyGate.promise);
+          ctrl.backend.onConnected?.();
+          await vi.waitFor(() => expect(ctrl.backend.loadHistory).toHaveBeenCalled());
+          term.writes.length = 0;
+        }
         vi.mocked(ctrl.backend.listAgents).mockResolvedValue({
           defaultId: "main",
           mainKey: "main",
@@ -265,6 +274,7 @@ describe("runTui progressive non-blocking startup", () => {
           await vi.waitFor(() => expect(term.renderedText()).toContain("local ready"));
           expect(term.renderedText()).not.toContain("agent main (Molty)");
         } else if (!other) {
+          ctrl.historyGate.resolve({ messages: [] });
           await vi.waitFor(() => expect(term.renderedText()).toContain("back in main"));
         }
       }

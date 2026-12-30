@@ -15,6 +15,7 @@ import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/sessi
 import { appendExactAssistantMessageToSessionTranscript } from "../config/sessions/transcript.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { MOLTY_IDENTITY } from "../shared/first-run-welcome.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { agentsHandlers } from "./server-methods/agents.js";
 import * as chatSend from "./server-methods/chat-send-handler.js";
 import { setupSessionCreateTestHarness } from "./server.sessions.create.test-support.js";
@@ -94,11 +95,19 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
 
     const file = path.join(workspace, "IDENTITY.md");
     await fs.appendFile(file, "\n- Vibe: Friendly\n");
-    for (const [chat, before, name, superseded] of [
-      [sessionKey, "Molty", "Clawtrice", false],
-      ["agent:main:main", "Clawtrice", "Nova", false],
-      ["agent:main:main", "Nova", "River", true],
+    const notices = {
+      saved: "OpenClaw saved the new name in agent settings.",
+      recovery: expect.stringContaining("saved and live. Restart the Gateway to recover"),
+      superseded: expect.stringContaining("couldn’t confirm"),
+      managed: expect.stringContaining("settings are managed externally"),
+    };
+    for (const [chat, before, name, outcome] of [
+      [sessionKey, "Molty", "Clawtrice", "saved"],
+      ["agent:main:main", "Clawtrice", "Nova", "recovery"],
+      ["agent:main:main", "Nova", "River", "superseded"],
+      ["agent:main:main", "Pip  Fox", "Sage", "managed"],
     ] as const) {
+      const superseded = outcome === "superseded";
       let receipt: unknown;
       gatewayReplyMock.mockImplementationOnce(async (ctx, opts) => {
         const tool = createHostWorkspaceEditTool(workspace);
@@ -129,10 +138,15 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
             receiptAuthority: () => signal.throwIfAborted(),
           },
           async () => {
-            const edited = await edit.execute(`edit-${name}`, {
-              path: name === "Nova" ? `${workspace}/./IDENTITY.md` : "IDENTITY.md",
-              edits: [{ oldText: `- Name: ${before}`, newText: `- Name: ${name}` }],
-            });
+            const rename = () =>
+              edit.execute(`edit-${name}`, {
+                path: name === "Nova" ? `${workspace}/./IDENTITY.md` : "IDENTITY.md",
+                edits: [{ oldText: `- Name: ${before}`, newText: `- Name: ${name}` }],
+              });
+            if (outcome === "managed") {
+              return withEnvAsync({ OPENCLAW_CONFIG_READONLY: "1" }, rename);
+            }
+            const edited = await rename();
             if (superseded) {
               assert.isDefined(patch);
               await patch.execute("reformat", {
@@ -168,15 +182,14 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
       const saved = await fs.readFile(file, "utf8");
       expect(saved).toContain(superseded ? "# Identity\n- Name: Pip  Fox" : `- Name: ${name}`);
       expect(saved).toContain("- Vibe: Friendly");
-      expect.soft(receipt).toContainEqual({
-        type: "text",
-        text: superseded
-          ? expect.stringContaining("couldn’t confirm")
-          : name === "Nova"
-            ? expect.stringContaining("saved and live. Restart the Gateway to recover")
-            : "OpenClaw saved the new name in agent settings.",
-      });
-      const expected = superseded ? before : name;
+      expect.soft(receipt).toContainEqual({ type: "text", text: notices[outcome] });
+      if (outcome === "managed") {
+        expect(receipt).toContainEqual({
+          type: "text",
+          text: expect.stringContaining("Successfully replaced"),
+        });
+      }
+      const expected = superseded || outcome === "managed" ? "Nova" : name;
       expect.soft(await rpcReq(ws, "agents.list", {})).toMatchObject({
         payload: { agents: [{ id: "main", name: expected, identity: { name: expected } }] },
       });
