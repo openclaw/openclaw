@@ -68,6 +68,9 @@ export function attachQaMockResponsesWebSocketServer(params: {
     socket.on("message", (data: RawData, isBinary: boolean) => {
       pending = pending
         .then(async () => {
+          if (!connection.writable()) {
+            return;
+          }
           sequenceNumber = 0;
           const raw = rawDataToString(data);
           const request = isBinary ? undefined : parseJsonObjectBody(raw);

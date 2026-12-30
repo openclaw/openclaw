@@ -114,8 +114,9 @@ it("releases a held acknowledgement on disconnect before replaying the rejection
   try {
     socket.send(JSON.stringify(request));
     await hold.reached;
+    socket.send(JSON.stringify(request));
     const closed = once(socket, "close");
-    socket.terminate();
+    socket.close();
     await closed;
     await expect
       .poll(() => debugJson(server.baseUrl, "last-request"))
@@ -133,6 +134,7 @@ it("releases a held acknowledgement on disconnect before replaying the rejection
     });
     hold.release();
     expect(outputItems(await replay()).some((item) => item.type === "function_call")).toBe(false);
+    expect(await debugJson(server.baseUrl, "requests")).toHaveLength(3);
   } finally {
     hold.cancel();
   }

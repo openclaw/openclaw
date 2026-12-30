@@ -433,7 +433,11 @@ export type MockScenarioState = {
     pendingPriorWriteId?: string;
     write?: MockToolPlan;
     exec?: MockToolPlan;
-    yields: (MockToolPlan & { rejection?: boolean; acknowledged?: true })[];
+    yields: (MockToolPlan & {
+      rejection?: boolean;
+      acknowledged?: true;
+      recheckHeldConnection?: () => void;
+    })[];
     waits: (MockToolPlan & { root: MockToolPlan })[];
   };
   subagentFanoutCompletedWorkers: Set<"alpha" | "beta">;
