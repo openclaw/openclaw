@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { upsertAuthProfile } from "../agents/auth-profiles/profiles.js";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import {
@@ -207,7 +208,7 @@ it("has the previous model save notes and summarize a chat the new one has no ro
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
-it.each(["known", "unknown", "added later"])(
+it.each(["known", "unknown", "added later", "plain key replaced"])(
   "asks the previous provider for a summary only on the account that served the chat (%s)",
   async (account) => {
     fx.contextWindow = 1_000_000;
@@ -227,7 +228,22 @@ it.each(["known", "unknown", "added later"])(
         });
       }
     };
-    if (account === "added later") {
+    const config = getRuntimeConfig();
+    if (account === "plain key replaced") {
+      await fillTasks(key, 300_000);
+      onTestFinished(() => setRuntimeConfigSnapshot(config));
+      const providers = config.models!.providers!;
+      setRuntimeConfigSnapshot({
+        ...config,
+        models: {
+          ...config.models,
+          providers: {
+            ...providers,
+            [provider]: { ...providers[provider]!, apiKey: "key-replaced" },
+          },
+        },
+      });
+    } else if (account === "added later") {
       await fillTasks(key, 300_000);
       saveAccounts();
     } else {
