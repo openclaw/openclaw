@@ -1007,3 +1007,35 @@ describe("suppressed reasoning diagnostics", () => {
     expect(warning).toHaveBeenCalledTimes(16);
   });
 });
+
+it.each(["finished", "broken off", "stopped"] as const)(
+  "reports the usage of a %s reply once",
+  async (ending) => {
+    const reply = makeAssistantMessageFixture({
+      stopReason: ending === "broken off" ? "error" : "stop",
+    });
+    reply.usage = { ...reply.usage, input: 10, cacheRead: 990, totalTokens: 1_000 };
+    const source = createAssistantMessageEventStream();
+    source.push({ type: "start", partial: reply });
+    if (ending === "finished") {
+      source.push({ type: "done", reason: "stop", message: reply });
+    } else if (ending === "broken off") {
+      source.push({ type: "error", reason: "error", error: reply });
+    }
+    const onReplyUsage = vi.fn();
+    const stream = await wrap(() => source, { onReplyUsage })(
+      responsesModel(),
+      { messages: [] },
+      {},
+    );
+    for await (const event of stream) {
+      if (ending === "stopped" && event.type === "start") {
+        break;
+      }
+    }
+    if (ending !== "stopped") {
+      await stream.result();
+    }
+    expect(onReplyUsage.mock.calls).toEqual([[reply.usage]]);
+  },
+);

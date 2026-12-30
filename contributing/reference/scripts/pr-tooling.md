@@ -73,6 +73,20 @@ promisor blobs even when only a few wrapper files were requested.
 - Supervised PR operations disable automatic Git maintenance through inherited process configuration, preserving repository settings. Explicit maintenance must still join before completion. PR source fetches also disable automatic maintenance: fetching one PR does not authorize repository-wide pruning of unrelated worktree metadata.
 
 - `scripts/pr` serializes review, prepare, and merge operations per PR across linked worktrees; `scripts/pr gc` skips active or indeterminate locks. Its subcommand classification table is the canonical wrapper trust boundary: a mismatched local wrapper may run only a classified `advisory` subcommand with `--dev-wrapper` or `OPENCLAW_PR_DEV_WRAPPER=1`; classified `landing` subcommands always require canonical/origin-main wrapper code. A worktree whose wrapper differs from origin/main (stale base or wrapper-editing branch) loudly substitutes the canonical checkout's wrapper when that checkout is clean and byte-identical to fetched `refs/remotes/origin/main`; it refuses only when no anchor-matching wrapper is available. A successful command return is the trusted synchronous-completion contract: every PR-state-mutating child must be joined before returning, and such work must never daemonize or explicitly escape both the operation group and lock-notification FD. Release on clean exit requires the leader's completion marker; an escaped descendant that merely holds the notify pipe then produces a loud warned release instead of retention. A failed command auto-releases while its explicit pre-side-effect validation marker remains active, or after side effects when it exits on its own (status 1-127, no signal) and the full drain observes its group dead and every notification-pipe holder gone; that leaves only the fd-closing escapee residual a clean exit already accepts. Interruptions, lingering group work, a still-open pipe, and controller loss stay locked because detached children cannot be disproved. After verifying no child tools remain, use the reported exact-OID `scripts/pr lock-recover` command. Never bypass or delete these refs manually.
+- For a canary on a registered native review checkout, run
+  `scripts/pr review-setup <PR> --existing-only` from a current qualified wrapper.
+  Both the invoking launcher and the verified selected workflow must support
+  the flag to skip dependency preparation. An older launcher can materialize
+  runtime packages before handing off to a workflow that accepts the flag.
+  With both wrappers qualified, setup verifies checkout identity under the PR
+  operation lock before workflow admission and again when entering review setup.
+  Setup reuses the registered checkout and skips runtime package materialization.
+  A missing checkout or unsupported selected workflow triggers a preflight refusal.
+  Use the selected workflow's regular setup only after confirming the refusal
+  occurred before workflow admission and checkout changes. If setup cannot
+  verify the checkout remained unchanged after qualification, inspect the
+  operation state before continuing. Historical workflows and ordinary
+  `review-setup` retain their existing dependency policy.
 - Materialized wrappers pin selective third-party dependencies to their installed real package directories before handoff, not mutable top-level `node_modules` aliases. The anchored `pr-lib/materialize-dependencies.mjs` owns that set; the child completes it on handoff too, because an older parent may pin fewer packages. Reentry preserves already pinned installations. For anchors predating that helper, the parent performs the same setup against the extracted manifest; older anchors without a manifest retain their original four tooling dependencies. When installed packages are missing or differ from the anchored manifest, the current wrapper prepares the anchor’s own frozen installation before lock acquisition. It never installs into the canonical checkout, a selected tooling checkout, or another anchor’s installation; only selective third-party package directories are pinned. Keep the resolved package installation intact until the supervised command finishes; pinning paths does not copy or freeze package contents. `test/scripts/eager-import-closure.test.ts` checks archived eager imports against copied sources and pinned package exports; keep `pr-lib/wrapper-components.txt` current when that source closure changes. Run `pnpm test test/scripts/eager-import-closure.test.ts -t "PR wrapper inventory"` for the source-side inventory check before exercising extraction. It names missing eager runtime imports, forked children named through `resolveRuntimeProcessEntrypointUrl`, and stale deleted paths; existing shell-launched helpers, workers, and data assets remain explicit inventory roots.
 
 Materialized anchors use `openclaw-pr-anchor-v3.<creator-pid>.<suffix>` directories.
@@ -136,6 +150,35 @@ started with after the selection moves. Never remove the installation named by
 `git worktree remove --force <path>` only after confirming no running consumer uses them, for
 example in a quiet maintenance window. Environment overrides are replaced for that launch
 only; changed lockfiles still need an independent install.
+
+When no tooling root is explicitly selected, a new materialized wrapper can reuse
+an existing published sibling after the canonical installation fails its version
+check. A ready private installation for the verified dependency key takes precedence,
+with its durable hold acquired before projection. The sibling must belong to the same canonical checkout, remain registered
+and full, and match the frozen lockfile and current Node version, ABI, platform
+and architecture. A runtime receipt records the Node selected by pnpm after
+installation. It does not attest earlier build hooks.
+The pnpm-selected Node path must resolve to the current physical executable.
+Matching symlinks qualify. Forwarding scripts are not executed or qualified.
+Empty markers from older publications remain usable by the existing tooling consumers,
+but do not qualify for automatic wrapper reuse. A missing or incompatible sibling
+keeps the private frozen-install path. Explicit selections and inherited package
+pins are unchanged. Discovery never creates or upgrades a shared installation.
+Automatic reuse requires the selected Git's `--no-lazy-fetch` support and a
+selected materializer matching the authenticated bootstrap helper. It checks the
+bounded selected package closure, including transitive and executable links,
+inside the published store before writing pins. If package versions drift, the wrapper
+can try another qualified sibling. A lifetime error or a changed destination stops
+the operation. Selected pins must also match their package names. Without a local
+exports boundary, exact same-name ancestor or global candidates prevent automatic
+reuse. These outside checks inspect metadata only and never read or execute packages.
+Consulted relative search paths prevent automatic reuse because execution can change directories.
+All automatic candidate attempts share a 30-second budget, with a
+10-second limit per package check. An unavailable worktree roster skips optional
+discovery and retains the private installation path. A failed canonical anchor
+read or capability launch stops the operation. Expired automatic Git and package
+checks kill their direct child, while package checks retain an earlier cooperative deadline.
+
 The wrapper still selects and verifies code against the existing trust anchor.
 Installed package versions must exactly match the anchor manifest. On mismatch,
 the current wrapper extracts the authenticated anchor commit into a private
@@ -178,7 +221,13 @@ non-executable file, no case collision, and no explicit read of that path.
 Selected symlinks keep the full directory in scope. An absent or stale digest
 keeps the full directory in the recovery comparison too.
 
-For renewal, record any nonstandard patch path outside `patches/` in `files`.
+When renewing the audit, check for implicit native builds and alternate
+manifests. pnpm can run `node-gyp` when `binding.gyp` exists and can read
+`package.json5` or `package.yaml`. The selector matches these names at any
+depth, ignoring case, and includes their descendants so a directory cannot
+change an existence check without changing the audit.
+
+Record any nonstandard patch path outside `patches/` in `files`.
 After tracing the install on the recorded runtime, start with the original Git
 rows. Remove only the eligible rows above that the trace proves unused. Pass
 the remaining rows to `projectDependencyInputs` and hash its `inputs` in Git

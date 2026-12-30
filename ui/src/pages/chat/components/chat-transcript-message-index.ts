@@ -21,7 +21,7 @@ import { isHandoffBoundaryItem } from "../chat-sessions-yield.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { coalesceSystemEvents } from "../chat-system-event-grouping.ts";
 import type { TranscriptPart } from "../chat-thread-incremental.ts";
-import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { persistedMessageEntryId, rawMessageTimestamp } from "../chat-thread-items.ts";
 import {
   type buildCachedChatItems,
   findLiveStreamIndex,
@@ -73,7 +73,6 @@ type TranscriptChain = Readonly<{
 type TranscriptIndex = Readonly<{
   messageRowKeysById: ReadonlyMap<string, string>;
   transcriptMessageKeys: ReadonlyMap<string, string>;
-  unpersistedUsers: Readonly<MessageGroup["messages"]>;
   loadedReplySources: ReadonlyMap<string, LoadedReplySource>;
   positionIndex: ChatPositionIndex;
   rows: readonly TranscriptRow<ChatRenderItem>[];
@@ -501,7 +500,6 @@ export function projectTranscriptIndex(
       return {
         messageRowKeysById: joinMaps(parts.map((part) => part.messageRowKeysById)),
         transcriptMessageKeys: joinMaps(parts.map((part) => part.transcriptMessageKeys)),
-        unpersistedUsers: parts.flatMap((part) => part.unpersistedUsers),
         loadedReplySources: joinMaps(parts.map((part) => part.loadedReplySources)),
         positionIndex: {
           markers: parts.flatMap((part) => part.positionIndex.markers),
@@ -524,7 +522,6 @@ export function projectTranscriptIndex(
     const loadedReplySources = new Map<string, LoadedReplySource>();
     const messageRowKeysById = new Map<string, string>();
     const transcriptMessageKeys = new Map<string, string>();
-    const unpersistedUsers: MessageGroup["messages"] = [];
     const rows: TranscriptRow<ChatRenderItem>[] = [];
     const row = (item: ChatRenderItem, key = item.key): TranscriptRow<ChatRenderItem> => {
       if (item.kind === "agent-run-frame" && (item.fragment?.first || item.fragment?.last)) {
@@ -634,8 +631,6 @@ export function projectTranscriptIndex(
                 messageId: source.key,
                 senderLabel,
               });
-            } else if (group.role === "user") {
-              unpersistedUsers.push(source);
             }
           }
         }
@@ -650,7 +645,6 @@ export function projectTranscriptIndex(
     return {
       messageRowKeysById,
       transcriptMessageKeys,
-      unpersistedUsers,
       loadedReplySources,
       positionIndex,
       rows,
@@ -712,12 +706,14 @@ function completedFrameRows(
   };
   const append = (part: AgentRunFrameRenderItem["parts"][number]): void => {
     if (part.kind === "group" && part.role === "assistant" && part.messages.length > messageLimit) {
-      for (let offset = 0; offset < part.messages.length; offset += messageLimit) {
-        const messages = part.messages.slice(offset, offset + messageLimit);
+      let end = part.messages.length % messageLimit || messageLimit;
+      for (let offset = 0; offset < part.messages.length; offset = end, end += messageLimit) {
+        const messages = part.messages.slice(offset, end);
         append(
           Object.assign({}, part, {
-            key: offset === 0 ? part.key : `group:${part.role}:${messages[0]!.key}`,
+            key: offset === 0 ? part.key : `slice:${messages[0]!.key}`,
             messages,
+            timestamp: rawMessageTimestamp(messages[0]!.message) ?? part.timestamp,
           }),
         );
       }
@@ -774,7 +770,11 @@ function completedFrameRows(
         last: index === chunks.length - 1,
         firstAssistant,
         representative: firstAssistant ?? groups[0],
-        firstBubbleKey,
+        firstBubbleKey: parts
+          .flatMap(chatItemGroups)
+          .some((group) => group.messages.some((message) => message.key === firstBubbleKey))
+          ? firstBubbleKey
+          : null,
         work: work?.kind === "work-group" ? work : undefined,
       },
     }),

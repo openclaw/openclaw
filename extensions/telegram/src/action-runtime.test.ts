@@ -98,6 +98,10 @@ describe("Telegram registered action authority and input contracts", () => {
       custom_emoji_id: String(9000 + id),
     }));
 
+  const yesButton = {
+    blocks: [{ type: "buttons", buttons: [{ label: "Yes", value: "yes" }] }],
+  };
+
   it.each([
     {
       name: "a chosen voice file as a document",
@@ -126,9 +130,36 @@ describe("Telegram registered action authority and input contracts", () => {
       fallback: ["sendMessage"],
       delivered: 0,
     },
+    {
+      name: "the buttons, and reports the missing answer,",
+      message: "",
+      presentation: yesButton,
+      spokenText: "Spoken answer",
+      fallback: ["sendMessage"],
+      error: /Delivered: buttons\. Not delivered: note\.ogg \(rejected by Telegram\)/u,
+    },
+    {
+      name: "the buttons and the other file, and reports the missing voice file,",
+      message: "",
+      presentation: yesButton,
+      spokenText: undefined,
+      refuseDocument: true,
+      otherFile: true,
+      fallback: ["sendDocument", "sendMessage", "sendPhoto"],
+      error: /Delivered: buttons, \S+\. Not delivered: note\.ogg \(rejected by Telegram\)/u,
+    },
   ])(
     "sends $name when voice messages are refused",
-    async ({ spokenText, refuseDocument, otherFile, fallback, delivered }) => {
+    async ({
+      message = "Spoken answer",
+      presentation,
+      spokenText,
+      refuseDocument,
+      otherFile,
+      fallback,
+      delivered,
+      error,
+    }) => {
       const media = path.join(fixture.mediaDir, "note.ogg");
       await fs.writeFile(media, "OggS\0\x02voice-note");
       rejections.push("Bad Request: VOICE_MESSAGES_FORBIDDEN");
@@ -140,17 +171,24 @@ describe("Telegram registered action authority and input contracts", () => {
         createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
       );
       try {
-        const result = await invoke(
+        const sending = invoke(
           "send",
           {
             to: "123",
-            message: "Spoken answer",
+            message,
+            presentation,
             mediaUrls: otherFile ? [media, fixture.photoPath] : [media],
             asVoice: true,
             spokenText,
           },
           { mediaAccess: { localRoots: [fixture.mediaDir] } },
         );
+        if (error) {
+          await expect(sending).rejects.toThrow(error);
+          expect(requests.map(({ method }) => method)).toEqual(["sendVoice", ...fallback]);
+          return;
+        }
+        const result = await sending;
         expect(requests.map(({ method }) => method)).toEqual(["sendVoice", ...fallback]);
         expect(result.details).toMatchObject({ ok: true, mediaDelivered: delivered });
       } finally {

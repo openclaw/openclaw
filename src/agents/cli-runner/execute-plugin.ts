@@ -276,6 +276,7 @@ function createPluginUserInputHandler(params: {
           delivery: {
             onBlockReply: run.onBlockReply,
             onPartialReply: run.onPartialReply,
+            onToolResult: run.onToolResult,
           },
           signal,
           isActive: () => assertionSucceeds(assertQuestionActive),

@@ -1,6 +1,10 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import {
+  readSubagentCompletions,
+  subagentCompletionMessage,
+} from "../../../../src/shared/subagent-completion.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatNoticeContentEnglish } from "../../i18n/locales/en-chat-notice-content.ts";
 import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
@@ -34,6 +38,7 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
   const name = named
     ? t("chat.systemNotice.automationName", { name: label })
     : t("chat.systemNotice.automation");
+  const deliveryFailure = details.find((line) => line === "The failure alert couldn't be sent.");
   if (outcome.startsWith("couldn’t complete these checks:")) {
     return failure(
       t("chat.systemNotice.automationIncomplete", { name }),
@@ -54,9 +59,10 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
     outcome.startsWith("finished, but OpenClaw couldn’t deliver the result.") ||
     outcome === "delivery failed"
   ) {
+    const description = t("chat.systemNotice.noDelivery");
     return failure(
       t("chat.systemNotice.deliveryFailed", { name }),
-      t("chat.systemNotice.noDelivery"),
+      deliveryFailure ? `${description} ${deliveryFailure}` : description,
     );
   }
   if (outcome.startsWith("did not start:")) {
@@ -83,6 +89,9 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
     guidance.add(t("chat.systemNotice.modelSignIn"));
   }
   for (const line of details) {
+    if (line === deliveryFailure) {
+      continue;
+    }
     if (/^(?:Cause|Last error|Skip reason|Run started):/u.test(line)) {
       continue;
     }
@@ -100,7 +109,8 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
       guidance.add(line);
     }
   }
-  return failure(title, [...guidance].join(" ") || t("chat.systemNotice.reviewAutomation"));
+  const description = [...guidance].join(" ") || t("chat.systemNotice.reviewAutomation");
+  return failure(title, deliveryFailure ? `${description} ${deliveryFailure}` : description);
 }
 
 function skippedFileNames(text: string) {
@@ -148,11 +158,11 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
       }
       break;
     case "subagent-completion-notice": {
-      // Older notices embedded the task prompt and a guessed cause. Neither is a heading.
-      const waiting = details?.waiting ?? / needs? your input\. (?:Its|Their) /u.test(text);
       const helperSessionKey = details?.childSessionKey;
       return {
-        text: waiting ? t("chat.systemNotice.taskWaiting") : t("chat.systemNotice.taskSaved"),
+        text: isWaitingUpdate(details, text)
+          ? t("chat.systemNotice.taskWaiting")
+          : t("chat.toolCards.agentsUpdated", { names: t("chat.toolCards.completionAgent") }),
         ...(typeof helperSessionKey === "string" &&
         parseAgentSessionKey(helperSessionKey) &&
         isSubagentSessionKey(helperSessionKey)
@@ -202,6 +212,31 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
       return { text: text.replace(/^System note: /u, "") };
   }
   return { text };
+}
+
+function isWaitingUpdate(details: Record<string, unknown> | null, text: string) {
+  return details?.waiting ?? / needs? your input\. (?:Its|Their) /u.test(text);
+}
+
+export function savedSubagentUpdate(
+  item: Extract<ChatItem, { kind: "message" }>,
+): ChatItem | undefined {
+  const details = asRecord(asRecord(item.message)?.details);
+  if (isWaitingUpdate(details, extractTextCached(item.message) ?? "")) {
+    return undefined;
+  }
+  const saved = readSubagentCompletions(details?.completions);
+  const completions = saved.length
+    ? saved
+    : readSubagentCompletions([
+        { runId: item.key, sessionKey: details?.childSessionKey, outcome: "update" },
+      ]);
+  return completions.length
+    ? {
+        ...item,
+        message: { ...subagentCompletionMessage(item.message, completions), savedUpdate: true },
+      }
+    : undefined;
 }
 
 export function subagentDeliveryFailure(

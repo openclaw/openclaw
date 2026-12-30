@@ -5,6 +5,7 @@ import {
   type SubagentCompletion,
 } from "../../../../src/shared/subagent-completion.ts";
 import { chatItemGroups } from "./chat-agent-run-grouping.ts";
+import { agentRunFrameResumes } from "./chat-agent-run-resumes.ts";
 import { resetWorkingProgress, resolveWorkingProgress } from "./chat-progress.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps, makeMessage } from "./chat-thread.test-support.ts";
@@ -338,6 +339,49 @@ describe("self-woken continuation projection", () => {
     ).toEqual([undefined, "exec", undefined]);
   });
 
+  it("keeps the Resumed rule on the opening row of an answer split into rows", () => {
+    const sessionKey = "agent:main:dashboard:continuation-split";
+    const messages = [
+      row("ask", 1, "ask", { role: "user", content: "Review the change" }),
+      ...Array.from({ length: 40 }, (_reply, index) =>
+        row(`step-${index}`, index + 2, "ask", index === 39 ? { stopReason: "stop" } : {}),
+      ),
+      row("woken", 42, "late", {
+        __openclaw: {
+          id: "woken",
+          seq: 42,
+          runId: "late",
+          turnBoundary: true,
+          continuation: { source: "exec" },
+        },
+      }),
+      row("late-1", 43, "late"),
+      row("late-2", 44, "late"),
+      row("late-answer", 45, "late", { stopReason: "stop" }),
+    ];
+    const items = buildChatItems(createProps({ sessionKey, messages, showToolCalls: true }));
+    const chain = projectTranscriptChain(items, {
+      sessionKey,
+      messages,
+      runWorking: false,
+      searchActive: false,
+    });
+    const props = { assistantName: "Assistant", currentAgentId: "main" };
+    const { rows } = projectTranscriptIndex(chain, new Map(), props, undefined, 300);
+    const resumed = rows.flatMap((entry) => {
+      if (entry.kind !== "item" || entry.item.kind !== "agent-run-frame" || !entry.item.fragment) {
+        return [];
+      }
+      const resumes = agentRunFrameResumes(entry.item.fragment.source);
+      return entry.item.parts.flatMap((part) => {
+        const source = resumes.get(`${part.kind}:${part.key}`)?.source;
+        const opening = readProjectedContinuation(chatItemGroups(part)[0]?.messages[0]?.message);
+        return source ? [[source, opening]] : [];
+      });
+    });
+    expect(resumed).toEqual([["exec", "exec"]]);
+  });
+
   it.each(["worker", "steer", "child chat"])("keeps a %s settle in the answered block", (kind) => {
     const steer = kind === "steer";
     const interactive = kind === "child chat";
@@ -452,7 +496,7 @@ describe("self-woken continuation projection", () => {
           messages,
           runId: "late",
           soleActiveRunId: "late",
-          liveContinuation: { runId: "late", source },
+          liveContinuation: { runId: "late", source, startedAt: 4 * 60_000 },
           toolMessages: [
             {
               role: "assistant",
@@ -495,7 +539,7 @@ describe("self-woken continuation projection", () => {
           messages,
           runId,
           soleActiveRunId: "late",
-          liveContinuation: { runId: "late", source: "exec" },
+          liveContinuation: { runId: "late", source: "exec", startedAt: 3 * 60_000 },
           stream,
           streamStartedAt: 3 * 60_000,
           runWorking: true,
@@ -515,6 +559,12 @@ describe("self-woken continuation projection", () => {
     };
     const blocks = (...input: Parameters<typeof liveFrames>) =>
       liveFrames(...input).map(({ key }) => key);
+    const wakes = (frame: ReturnType<typeof frames>[number] | undefined) => [
+      ...(frame?.wakes?.values() ?? []),
+    ];
+    const opened = [{ source: "exec", timestamp: 3 * 60_000 }];
+    expect(wakes(liveFrames(answeredTurn(), null)[0])).toEqual(opened);
+    expect(wakes(liveFrames(answeredTurn(), "Command finished.")[0])).toEqual(opened);
     const saved = [...answeredTurn(), wake("exec", 3, "late"), result(4, "late")];
     const [block] = blocks(saved, null);
     expect(blocks(answeredTurn(), null)).toEqual([block]);

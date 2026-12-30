@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { withBrowserPage } from "../test-helpers/browser-page.ts";
-import { readStyles, styleDocument, styleFixture } from "./style-fixture.test-support.ts";
+import { readStyles, styleDocument, styleFixture, traceCss } from "./style-fixture.test-support.ts";
 
 const fixture = styleFixture("shimmer-", { ignoreCloseErrors: true });
 
@@ -400,6 +400,9 @@ fixture.describe("Control UI shimmer", () => {
         textProperties: ["transform"],
         blockProperties: ["transform"],
       });
+      const stop = await traceCss(page);
+      await page.waitForTimeout(500);
+      expect((await stop()).length, "style recalculations while only sweeps run").toBeLessThan(5);
       await page.emulateMedia({ forcedColors: "active" });
       const forced = await read();
       expect(forced.text).toBe("none");

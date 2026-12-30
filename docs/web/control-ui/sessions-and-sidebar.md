@@ -197,7 +197,7 @@ does not change. Subagent runs are not rows: open **Subagents** on the parent, o
 
 | Indicator     | Meaning                                                                    |
 | ------------- | -------------------------------------------------------------------------- |
-| Unread dot    | New visible content since you last read it.                                |
+| Unread dot    | New visible content since you last read it, once the agent has finished.   |
 | Activity ring | A run is starting or executing. Shows **Queued** while waiting for a slot. |
 | Pencil badge  | Unsent composer text.                                                      |
 | Amber icon    | Agent requested attention.                                                 |

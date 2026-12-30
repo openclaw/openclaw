@@ -74,7 +74,7 @@ function activityContext(source: ApplicationContext["gateway"], basePath = ""): 
   return context;
 }
 
-function activityGateway() {
+function activityGateway(hello = activityHello()) {
   const store = createGatewayStoreTestStore({
     settings: activitySettings(),
   });
@@ -84,7 +84,7 @@ function activityGateway() {
   store
     .current()
     .request.mockImplementation(async (method, params) => activityResponse(method, params));
-  store.current().testOptions.onHello?.(activityHello());
+  store.current().testOptions.onHello?.(hello);
   return store;
 }
 
@@ -245,10 +245,9 @@ describe("ActivityPage gateway lifecycle", () => {
   });
 
   it("keeps reading Activity across a session-scoped reconnect and clears it when read access is lost", async () => {
-    const { gateway: source, current } = activityGateway();
     const hello = activityHello();
     hello.auth = { ...hello.auth, scopes: ["operator.sessions.read"] };
-    current().testOptions.onHello?.(hello);
+    const { gateway: source, current } = activityGateway(hello);
     const page = await bindActivity(source);
     const rows = () => feedRows(page);
     expect(rows()).toHaveLength(2);

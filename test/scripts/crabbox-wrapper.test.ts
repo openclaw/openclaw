@@ -174,7 +174,10 @@ function writeFakeCrabbox(binDir: string, helpText: string): string {
 import fs from "node:fs";
 let finishing = false;
 for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {
-  if (process.env.OPENCLAW_FAKE_CRABBOX_DRAIN_INTERRUPT && !process.env.OPENCLAW_FAKE_CRABBOX_DENY_GROUP && signal !== "SIGINT") continue;
+  if (process.env.OPENCLAW_FAKE_CRABBOX_DRAIN_INTERRUPT && !process.env.OPENCLAW_FAKE_CRABBOX_DENY_GROUP && signal !== "SIGINT") {
+    if (process.env.OPENCLAW_FAKE_CRABBOX_WRITER_EXIT === "23") process.on(signal, () => {});
+    continue;
+  }
   process.on(signal, () => {
     const artifact = process.env.OPENCLAW_FAKE_CRABBOX_DELAYED_ARTIFACT;
     if (!artifact || finishing) return;
@@ -911,7 +914,7 @@ type WrapperCleanupProof =
       provider?: "blacksmith-testbox" | "aws";
     }
   | { kind: "readiness" }
-  | { kind: "drainInterrupt"; denyGroup?: boolean }
+  | { kind: "drainInterrupt"; denyGroup?: boolean; failed?: boolean }
   | { kind: "preparation"; cleanupFails?: boolean }
   | { kind: "prepared" }
   | { kind: "stdin"; target: "macos" | "capsule" }
@@ -1008,7 +1011,8 @@ async function runWrapperCleanupProof(
   const lateWriter = outcome === "late";
   const signalExit = outcome === "signalExit";
   const ownerExit = outcome === "ownerExit";
-  const failedWriter = outcome === "failed";
+  const failedWriter =
+    outcome === "failed" || (proof.kind === "drainInterrupt" && proof.failed === true);
   const checkoutMissing = outcome === "checkoutMissing";
   const restoreCheckout = proof.kind === "escaped" && proof.restoreCheckout;
   const receiptFailure = proof.kind === "escaped" && proof.receiptFailure;
@@ -1698,9 +1702,9 @@ child.once("exit", (code, signal) => {
             recovered: false,
             eligible: false,
           });
-        } else if (proof.kind === "escaped" && !lateWriter) {
+        } else if (proof.kind === "escaped" && !lateWriter && !failedWriter && !signalExit) {
           expect(output).toContain("child cleanup failed");
-          if (signalExit || ownerExit || failedWriter) {
+          if (ownerExit) {
             expect(output).toContain("Timed out after 5000 ms");
             const stage = path.dirname(path.dirname(identity!.cwd));
             expect(output).toContain(
@@ -2844,9 +2848,13 @@ describe("scripts/crabbox-wrapper", () => {
     expect(invocations.filter(([command]) => command === "whoami")).toEqual([]);
   });
 
-  it.each([["--id", "tbx_unused", "--no-sync"]])(
-    "rejects unsupported Testbox sync flags before delegation: %j",
-    (...flags) => {
+  it.each([
+    { flags: ["--id", "tbx_unused", "--no-sync"], unsupported: "--no-sync" },
+    { flags: ["--stop-after", "never"], unsupported: "--stop-after" },
+    { flags: ["--stop-after=always"], unsupported: "--stop-after" },
+  ])(
+    "rejects unsupported Testbox run options before staging or delegation: $flags",
+    ({ flags, unsupported }) => {
       const invocationLog = makeInvocationLog();
       const result = runDefaultWrapper(["run", ...flags, "--", "echo ok"], {
         configJson: { provider: "blacksmith-testbox" },
@@ -2854,8 +2862,17 @@ describe("scripts/crabbox-wrapper", () => {
       });
 
       expect(result).toMatchObject({ status: 2, stdout: "" });
-      expect(result.stderr).toContain("provider=blacksmith-testbox does not support --no-sync");
-      expect(readInvocations(invocationLog).filter(([command]) => command === "run")).toEqual([]);
+      expect(result.stderr).toContain(
+        `provider=blacksmith-testbox does not support ${unsupported}`,
+      );
+      expect(result.stderr).not.toContain("syncing from temporary full checkout");
+      expect(
+        readInvocations(invocationLog).filter(
+          (args) =>
+            ["sync-plan", "run", "warmup"].includes(args[0] ?? "") &&
+            !(args.length === 2 && args[0] === "run" && args[1] === "--help"),
+        ),
+      ).toEqual([]);
     },
   );
 
@@ -2946,6 +2963,26 @@ describe("scripts/crabbox-wrapper", () => {
       } else {
         expect(output.args.at(-1)).toContain("echo --no-sync");
       }
+    },
+  );
+
+  it.each([
+    { provider: "aws", flags: ["--stop-after=always"], command: ["echo", "ok"] },
+    { provider: "blacksmith-testbox", flags: [], command: ["echo", "--stop-after=always"] },
+    { provider: "blacksmith-testbox", flags: ["--label", "--stop-after"], command: ["echo", "ok"] },
+    {
+      provider: "blacksmith-testbox",
+      flags: ["--stop-after=never", "--stop-after="],
+      command: ["echo", "ok"],
+    },
+  ])(
+    "preserves supported --stop-after usage: $provider $flags $command",
+    ({ provider, flags, command }) => {
+      const { output, remoteCommand } = runSuccessfulDefaultWrapper(
+        runArgs(provider, ...flags, "--", ...command),
+      );
+      expect(output.args.filter((arg) => flags.includes(arg))).toEqual(flags);
+      expect(remoteCommand).toContain(command.join(" "));
     },
   );
 
@@ -7419,6 +7456,8 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
           },
           { kind: "drainInterrupt" as const },
           { kind: "drainInterrupt" as const, denyGroup: true },
+          { kind: "drainInterrupt" as const, failed: true },
+          { kind: "drainInterrupt" as const, failed: true, denyGroup: true },
           { kind: "escaped" as const, outcome: "signalExit" as const },
           { kind: "escaped" as const, outcome: "ownerExit" as const },
           { kind: "escaped" as const, outcome: "failed" as const },

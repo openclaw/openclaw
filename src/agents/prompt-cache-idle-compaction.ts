@@ -2,6 +2,8 @@ import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { iterateSessionContextEntries } from "../../packages/agent-core/src/harness/session/session.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.types.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import { transcriptEventContextEligibility } from "../config/sessions/session-transcript-projection-append.js";
+import { isSessionTranscriptReplayMetadataType } from "../config/sessions/session-transcript-replay.types.js";
 import { sameTranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import {
   findSessionTranscriptPrefixAnchor,
@@ -35,8 +37,17 @@ export function resolveEarlySummaryLead(contextWindow: number): number {
   return Math.min(EARLY_SUMMARY_LEAD_TOKENS, Math.floor(contextWindow * 0.15));
 }
 
-export function coversCompactionTrigger(idle: PromptCacheIdleCompaction, trigger: number): boolean {
-  return idle.result.tokensBefore >= trigger / 2;
+export function coversCompactionTrigger(tokensBefore: number, trigger: number): boolean {
+  return tokensBefore >= trigger / 2;
+}
+
+/** Ordinary history reads omit metadata and excluded entries, so kept history must not start there. */
+export function canStartKeptHistory(entry: SessionEntry): boolean {
+  return (
+    transcriptEventContextEligibility(entry) === 1 &&
+    (entry.type !== "custom" ||
+      !isSessionTranscriptReplayMetadataType(entry.type, entry.customType))
+  );
 }
 
 /** Settings under which no held idle summary may be read, applied or kept. */

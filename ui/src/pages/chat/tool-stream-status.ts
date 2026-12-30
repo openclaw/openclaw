@@ -262,7 +262,9 @@ function handleLifecycleContextHandoff(host: ToolStreamHost, payload: AgentEvent
   }
   const source = readContinuationSource(payload.data.continuation);
   if (phase === "start" && (source || host.chatRunContinuation?.runId !== payload.runId)) {
-    host.chatRunContinuation = source ? { runId: payload.runId, source } : null;
+    host.chatRunContinuation = source
+      ? { runId: payload.runId, source, startedAt: payload.ts }
+      : null;
   }
   // A failed or cancelled run may save no reply to take over its view; a newer run replaces it.
   const failed = phase === "error" || (phase === "end" && aborted === true);
@@ -368,6 +370,11 @@ export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayl
       payload.data.fallbackStepFromFailureReason,
     );
     if (payload.data.fallbackStepFinalOutcome === "next_fallback") {
+      // The next attempt may receive the whole history and never emit a handoff of its own.
+      const live = host.chatContextHandoff;
+      if (live?.runId === payload.runId && live.route === payload.data.fallbackStepFromModel) {
+        host.chatContextHandoff = null;
+      }
       reconcileChatRunStartup(host, {
         state: "status",
         runId: payload.runId,
