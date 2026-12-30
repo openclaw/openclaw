@@ -29,12 +29,23 @@ async function showPullRequests(
   key: string,
   state: "open" | "merged",
   preview: boolean,
+  watchedKey?: string,
 ) {
   await page.addInitScript((show) => {
     localStorage.setItem("openclaw:sidebar:sessions:show-preview", String(show));
   }, preview);
   const gateway = await ui.installSessionRows(page, rows, {
     ...pullRequests,
+    presenceUsers: watchedKey
+      ? [
+          { id: "local", name: "Me", self: true },
+          ...[1, 2, 3].map((n) => ({
+            id: `reader${n}`,
+            name: `Reader ${n}`,
+            watchedSessions: [watchedKey],
+          })),
+        ]
+      : undefined,
     sessionKey: "agent:main:main",
   });
   await page.goto(`${suite.server.baseUrl}chat`);
@@ -358,11 +369,24 @@ suite.define(() => {
   it("does not widen desktop session text when hover actions appear beside trailing state", () =>
     ui.withSessionPage(suite, async (page) => {
       const receiptKey = "agent:main:receipts";
+      const nestedKey = "agent:main:nested-pr";
+      const parents = Array.from({ length: 5 }, (_, i) => `agent:main:level${i}`);
       const gateway = await showPullRequests(
         page,
         [
           sessionRow("agent:main:main", "Main", Date.now()),
           sessionRow(receiptKey, "Task receipts", Date.now() - 2, {
+            lastMessagePreview: "Published changes",
+          }),
+          ...parents.map((key, i) =>
+            sessionRow(key, `Level ${i}`, Date.now() - i - 3, {
+              spawnedBy: parents[i - 1],
+              childSessionCount: 1,
+              childSessions: [parents[i + 1] ?? nestedKey],
+            }),
+          ),
+          sessionRow(nestedKey, "Nested session title", Date.now() - 8, {
+            spawnedBy: parents.at(-1),
             lastMessagePreview: "Published changes",
           }),
           sessionRow(
@@ -383,6 +407,7 @@ suite.define(() => {
         "agent:main:combined-state",
         "open",
         true,
+        nestedKey,
       );
 
       const row = page.locator('[data-session-key="agent:main:combined-state"]');
@@ -496,5 +521,22 @@ suite.define(() => {
         expect(badge.y).toBeGreaterThanOrEqual(menuBounds.y + menuBounds.height);
         expect(ui.centerX(badge)).toBeCloseTo(ui.centerX(menuBounds), 1);
       });
+
+      await page.getByRole("separator", { name: "Resize sidebar" }).press("Home");
+      for (const key of parents) {
+        const toggle = page.locator(`[data-child-session-toggle="${key}"]`);
+        if ((await toggle.getAttribute("aria-expanded")) !== "true") {
+          await toggle.click();
+        }
+      }
+      await page.mouse.move(900, 400);
+      const nested = page.locator(`[data-session-key="${nestedKey}"]`);
+      await ui.visible(nested.locator('[data-viewer-count="3"]'));
+      await seedPullRequestSummary(page, nestedKey, "open");
+      await ui.expectCount(nested.locator("[data-pull-request-state='open']"), 1);
+      const text = await ui.bounds(nested.locator(".sidebar-recent-session__text"));
+      const title = await ui.bounds(nested.locator(".sidebar-recent-session__name"));
+      expect(title.width).toBeGreaterThan(0);
+      expect(title.width).toBeCloseTo(text.width, 1);
     }));
 });
