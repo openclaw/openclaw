@@ -6,12 +6,14 @@ import { safeParseJsonWithSchema, safeParseWithSchema } from "openclaw/plugin-sd
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
 import { classifyTransientNetworkErrorCode, retryAsync } from "openclaw/plugin-sdk/retry-runtime";
-import { sleep, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
+import { createSubsystemLogger, sleep, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
 import { z } from "zod";
 import type { SynologyHostedMediaUrl } from "./outbound-media.js";
+
+const sendLog = createSubsystemLogger("channels/synology-chat");
 
 const MIN_SEND_INTERVAL_MS = 500;
 export const SYNOLOGY_CHAT_TEXT_CHUNK_LIMIT = 2_000;
@@ -94,6 +96,7 @@ const ChatUserListResponseSchema = z.object({
 
 const ChatPostResponseSchema = z.object({
   success: z.boolean(),
+  error: z.object({ code: z.number().int() }).optional().catch(undefined),
   data: z
     .object({ succ: z.object({ user_id_post_map: z.record(z.string(), z.unknown()) }) })
     .optional()
@@ -386,6 +389,11 @@ async function doPost(
     return { status: "not-dispatched" };
   }
   const result = safeParseJsonWithSchema(ChatPostResponseSchema, response.data.toString("utf8"));
+  if (response.statusCode !== 200 || result?.success === false) {
+    sendLog.warn(
+      `Synology Chat send response: HTTP ${response.statusCode ?? "unknown"}, API error code ${result?.error?.code ?? "unknown"}.`,
+    );
+  }
   if (response.statusCode === 200) {
     if (result?.success === false) {
       return { status: "rejected" };

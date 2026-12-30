@@ -922,3 +922,67 @@ it("refreshes old format-4 content once without downgrading a newer launcher", a
     expect(await fs.readFile(launcher, "utf8")).toBe(content);
   }
 });
+
+it.each([
+  ["starts the release when no other account can write to it", 0, "releases/new/openclaw", true],
+  [
+    "leaves the release alone when another account can write to it",
+    1,
+    "releases/new/openclaw",
+    false,
+  ],
+  ["refuses a folder outside releases", 0, "elsewhere/openclaw", false],
+  ["refuses a missing release", 0, "releases/missing/openclaw", false],
+  ["refuses a second link inside the path", 0, "releases/linked/openclaw", false],
+  ["refuses a deeper folder", 0, "releases/new/openclaw/dist/openclaw", false],
+] as const)("when Windows refuses the release link: %s", async (_name, status, target, starts) => {
+  const { state, prefix, launcher } = await fixture("ready();");
+  const slot = path.join(prefix, "openclaw");
+  for (const folder of ["elsewhere/openclaw/dist", "releases/new/openclaw/dist/openclaw/dist"]) {
+    await fs.mkdir(path.join(prefix, folder), { recursive: true });
+  }
+  await fs.symlink(
+    path.join(prefix, "releases", "new"),
+    path.join(prefix, "releases", "linked"),
+    "junction",
+  );
+  await fs.rm(slot);
+  await fs.symlink(path.join(prefix, target), slot, "junction");
+  const refuse = path.join(state, "refuse.mjs");
+  await fs.writeFile(
+    refuse,
+    `import fs from "node:fs"; import childProcess from "node:child_process"; import { syncBuiltinESMExports } from "node:module";
+      const lstat = fs.lstatSync;
+      fs.lstatSync = (file, ...rest) => {
+        if (file === ${JSON.stringify(path.join(slot, "dist"))}) throw Object.assign(new Error("refused"), { code: "UNKNOWN", errno: -4094 });
+        return lstat(file, ...rest);
+      };
+      process.on("exit", () => console.log("ROOT " + process.argv[1]));
+      childProcess.spawnSync = (_shell, args) => { console.log("CHECKED " + Buffer.from(args.at(-1).split("'")[1], "base64")); return { status: ${status} }; };
+      syncBuiltinESMExports();`,
+  );
+  const run = start(launcher, ["--version"], refuse);
+  await run.exited;
+  const printed = run.stdout();
+  const selected = path.join(prefix, target);
+  expect(printed.includes("CHECKED")).toBe(target === "releases/new/openclaw");
+  if (target === "releases/new/openclaw") {
+    expect(printed).toContain(
+      "CHECKED " +
+        [
+          prefix,
+          path.dirname(path.dirname(selected)),
+          path.dirname(selected),
+          selected,
+          path.join(selected, "dist"),
+        ].join("|"),
+    );
+  }
+  expect(printed.includes("ROOT " + path.join(selected, "dist", "entry.js"))).toBe(starts);
+  for (const command of ["update", "--update"]) {
+    const update = start(launcher, [command, "--yes"], refuse);
+    await expect(update.exited).resolves.toEqual(expect.arrayContaining([1]));
+    expect(update.stdout()).not.toContain("CHECKED");
+    expect(update.stderr()).toContain("Windows could not open the link needed for this update.");
+  }
+});

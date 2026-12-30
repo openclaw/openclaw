@@ -210,6 +210,7 @@ jobs:
       check_plan_input_json: ${{ steps.manifest.outputs.check_plan_input_json }}
       check_matrix: ${{ steps.manifest.outputs.check_matrix }}
       core_type_matrix: ${{ steps.manifest.outputs.core_type_matrix }}
+      pair_core_type_stripes: ${{ steps.manifest.outputs.pair_core_type_stripes }}
       lint_core_matrix: ${{ steps.manifest.outputs.lint_core_matrix }}
       lint_extension_matrix: ${{ steps.manifest.outputs.lint_extension_matrix }}
       central_lint_selection_json: ${{ steps.manifest.outputs.central_lint_selection_json }}
@@ -2888,30 +2889,38 @@ jobs:
         env:
           DIAGNOSTIC_DIR: *ui_e2e_diagnostic_dir
           EVIDENCE_DIR: &ui_e2e_evidence_dir .artifacts/control-ui-e2e-failures/shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
-        shell: python
+        shell: bash
         run: |
-          import os
-          from pathlib import Path
-          import shutil
+          node --input-type=module <<'NODE'
+          import { copyFileSync, globSync, mkdirSync, statSync } from "node:fs";
+          import { join, resolve } from "node:path";
 
-          source = Path(os.environ["DIAGNOSTIC_DIR"])
-          destination = Path(os.environ["EVIDENCE_DIR"])
-          remaining = 64 * 1024 * 1024
-          # Only this mocked-Gateway job exports raw browser state and screenshots.
-          # The JSON includes the final URL and bounded timestamped browser event ring.
-          for name in ("failure.private.json", "failure.private.png", "sidebar-pinning.trace.zip"):
-              for capture in sorted(source.glob("failure-*")):
-                  artifact = capture / name
-                  if not artifact.is_file():
-                      continue
-                  size = artifact.stat().st_size
-                  if size > remaining:
-                      print(f"::warning::Failure evidence budget exceeded; omitted {capture.name}/{name}")
-                      continue
-                  target = destination / capture.name / name
-                  target.parent.mkdir(parents=True, exist_ok=True)
-                  shutil.copyfile(artifact, target)
-                  remaining -= size
+          const source = resolve(process.env.DIAGNOSTIC_DIR);
+          const destination = resolve(process.env.EVIDENCE_DIR);
+          const captures = globSync("failure-*", { cwd: source })
+            .filter((capture) => statSync(join(source, capture), { throwIfNoEntry: false })?.isDirectory())
+            .sort();
+          let remaining = 64 * 1024 * 1024;
+          // Only this mocked-Gateway job exports raw browser state and screenshots.
+          // The JSON includes the final URL and bounded timestamped browser event ring.
+          for (const name of ["failure.private.json", "failure.private.png", "sidebar-pinning.trace.zip"]) {
+            for (const capture of captures) {
+              const artifact = join(source, capture, name);
+              const info = statSync(artifact, { throwIfNoEntry: false });
+              if (!info?.isFile()) {
+                continue;
+              }
+              if (info.size > remaining) {
+                console.log(`::warning::Failure evidence budget exceeded; omitted ${capture}/${name}`);
+                continue;
+              }
+              const captureDestination = join(destination, capture);
+              mkdirSync(captureDestination, { recursive: true });
+              copyFileSync(artifact, join(captureDestination, name));
+              remaining -= info.size;
+            }
+          }
+          NODE
 
       - name: Upload synthetic Control UI failure evidence
         if: failure() && steps.ui_e2e_tests.outcome == 'failure'
@@ -4553,6 +4562,7 @@ jobs:
           RUN_CONTROL_UI_I18N: ${{ needs.preflight.outputs.run_control_ui_i18n }}
           RUN_UI_TESTS: ${{ needs.preflight.outputs.run_ui_tests }}
           HOSTED_RUNNER_STRIPES: ${{ (needs.preflight.outputs.runner_profile == 'github' || needs.preflight.outputs.runner_profile == 'hybrid') && (needs.preflight.outputs.frozen_target != 'true' || needs.preflight.outputs.hosted_runner_profile_contract == 'true') && 'true' || 'false' }}
+          PAIR_CORE_TYPE_STRIPES: &pair_core_type_stripes ${{ needs.preflight.outputs.pair_core_type_stripes }}
           RUNNER_PROFILE: ${{ needs.preflight.outputs.runner_profile }}
           OPENCLAW_LOCAL_CHECK: "0"
           CHANGED_CORE_TEST_PATHS_JSON: ${{ needs.preflight.outputs.changed_core_test_paths_json }}
@@ -4766,7 +4776,7 @@ jobs:
           CORE_STRIPE: ${{ matrix.stripe }}
           CI_TYPE_GRAPHS_JSON: ${{ matrix.type_graph_names_json }}
           ROOT_TYPE_STRIPE: ${{ matrix.root_type_stripe }}
-          FROZEN_TARGET: *frozen_target
+          PAIR_CORE_TYPE_STRIPES: *pair_core_type_stripes
           CHANGED_CORE_TEST_PATHS_JSON: ${{ needs.preflight.outputs.changed_core_test_paths_json }}
           OPENCLAW_CI_STATIC_EVIDENCE: *static_evidence
         shell: bash
@@ -4784,7 +4794,7 @@ jobs:
             echo "[skip] target does not support core test-type stripes"
             exit 0
           fi
-          if [ "$FROZEN_TARGET" = "true" ]; then
+          if [ "$PAIR_CORE_TYPE_STRIPES" = "true" ]; then
             first="$((2 * CORE_STRIPE - 1))"
             last="$((2 * CORE_STRIPE))"
             for stripe in "$first" "$last"; do

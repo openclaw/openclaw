@@ -1452,7 +1452,7 @@ describe("doctor health contributions", () => {
     });
     const ctx = createDoctorLintFixture(
       { plugins: { entries: { codex: { enabled: true } } } },
-      { allowExecSecretRefs: true },
+      { allowExecSecretRefs: true, env: { OPENCLAW_PROFILE: "default" } },
     );
 
     await expect(
@@ -1463,6 +1463,7 @@ describe("doctor health contributions", () => {
       findings: [expect.objectContaining({ checkId: "core/doctor/workspace-status" })],
     });
     expect(mocks.collectWorkspaceStatusHealthFindings).toHaveBeenCalledWith(ctx.cfg, {
+      env: ctx.env,
       pluginVersionReadiness: {
         status: "resolved",
         report: {
@@ -1515,8 +1516,10 @@ describe("doctor health contributions", () => {
         vi.stubEnv("KUBERNETES_SERVICE_HOST", "10.96.0.1");
         vi.stubEnv("KUBERNETES_SERVICE_PORT", "443");
       }
-      await contribution.run(createDoctorContext({ cfg, options: { nonInteractive: true } }));
+      const env = { OPENCLAW_PROFILE: "work" };
+      await contribution.run(createDoctorContext({ cfg, env, options: { nonInteractive: true } }));
       expect(mocks.collectWorkspaceStatusHealthFindings).toHaveBeenCalledWith(cfg, {
+        env,
         pluginVersionReadiness: undefined,
       });
       if (mode !== "status-failed") {
@@ -1524,12 +1527,14 @@ describe("doctor health contributions", () => {
       }
       if (mode === "kubernetes") {
         const check = contribution.healthChecks[0] as HealthCheck;
-        await runDoctorLintChecks(createDoctorLintFixture(cfg), {
+        mocks.collectWorkspaceStatusHealthFindings.mockClear();
+        await runDoctorLintChecks(createDoctorLintFixture(cfg, { env }), {
           checks: [check],
           onlyIds: ["core/doctor/workspace-status"],
         });
         expect(mocks.gatherDaemonStatus).not.toHaveBeenCalled();
         expect(mocks.collectWorkspaceStatusHealthFindings).toHaveBeenCalledWith(cfg, {
+          env,
           pluginVersionReadiness: undefined,
         });
       }
