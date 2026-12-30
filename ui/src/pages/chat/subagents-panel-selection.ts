@@ -29,6 +29,7 @@ type DetailConfirmation = {
   session?: GatewaySessionRow | null;
   targets: SessionRowTarget[];
   anchor?: string;
+  parentKey?: string;
   outside?: boolean;
 };
 
@@ -68,6 +69,11 @@ export class SubagentsPanelSelection {
         ? (check.session ?? undefined)
         : undefined)
     );
+  }
+
+  get selectedParentKey(): string | undefined {
+    const session = this.selectedSession;
+    return session ? (this.parentOf(session.key) ?? this.missingInspection?.parentKey) : undefined;
   }
 
   select(key: string | null, agentId?: string): void {
@@ -333,12 +339,18 @@ export class SubagentsPanelSelection {
           (!root.agentId || root.agentId === agent)
         ) {
           check.anchor = root.spawnedBy;
+          if (target === check.targets[0]) {
+            check.parentKey = root.spawnedBy;
+          }
           return;
         }
         if (input.includeDescendants) {
           const placed = this.placements.get(parent);
           if (placed && resolveUiSessionRowAgentId(placed.session, input.agentId) === agent) {
             check.anchor = parent;
+            if (target === check.targets[0]) {
+              check.parentKey = parent;
+            }
             return;
           }
           add(parent, agent);

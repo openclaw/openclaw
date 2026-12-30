@@ -87,6 +87,7 @@ type SubagentsPanelInput = {
 };
 
 type Recovery = {
+  owner: string;
   request: {
     key: string;
     agentId: string;
@@ -103,6 +104,7 @@ type Recovery = {
 };
 
 type RecoveryCheck = {
+  owner: string;
   request: Recovery["request"];
   operation: SubagentRecoveryAction;
   target: NonNullable<SubagentRecoveryResult["target"]>;
@@ -496,9 +498,10 @@ export class SubagentsPanelData {
   private syncRecovery(force = false): void {
     const selected = this.selection.target;
     const row = this.selection.selectedSession;
-    const parentKey = this.input?.sessionKey;
+    const parentKey = this.selection.selectedParentKey;
     if (
       !selected ||
+      !this.input ||
       !row?.sessionId ||
       !parentKey ||
       row.key !== selected.key ||
@@ -514,8 +517,16 @@ export class SubagentsPanelData {
       sessionId: row.sessionId,
       ...(row.lastRunId ? { lastRunId: row.lastRunId } : {}),
     };
+    const owner = JSON.stringify([
+      this.input.sessionKey,
+      this.input.agentId,
+      parentKey,
+      selected.key,
+      selected.agentId,
+      row.sessionId,
+    ]);
     const version = JSON.stringify([
-      request,
+      owner,
       runIdentity(row),
       row.lifecycleRevision,
       row.subagentRunState,
@@ -526,21 +537,20 @@ export class SubagentsPanelData {
     if (this.recovery?.version === version && (!force || this.recovery.pending)) {
       return;
     }
-    const original = [...this.unresolved].findLast(
-      (check) =>
-        check.request.sessionId === request.sessionId &&
-        check.request.key === request.key &&
-        check.request.agentId === request.agentId &&
-        check.request.parentKey === parentKey &&
-        (!request.lastRunId || check.target.runId === request.lastRunId),
-    );
+    const original = this.unresolvedFor(owner, request.lastRunId);
     const pending = original?.pending;
     if (pending && this.context.sessions.isConnectionScopeCurrent(pending.scope)) {
       this.recovery = pending.recovery.version === version ? pending.recovery : undefined;
       return;
     }
-    this.recovery = { request, version };
+    this.recovery = { owner, request, version };
     void this.readRecovery(this.recovery, original);
+  }
+
+  private unresolvedFor(owner: string, runId?: string): RecoveryCheck | undefined {
+    return [...this.unresolved].findLast(
+      (check) => check.owner === owner && (!runId || check.target.runId === runId),
+    );
   }
 
   private showRecoveryOutcome(recovery: Recovery, result: SubagentRecoveryResult): void {
@@ -553,10 +563,22 @@ export class SubagentsPanelData {
     }
   }
 
-  private async readRecovery(recovery: Recovery, check?: RecoveryCheck): Promise<void> {
+  private async readRecovery(
+    recovery: Recovery,
+    lookup?: RecoveryCheck | { otherThanRunId: string },
+  ): Promise<void> {
     const { scope, generation } = this;
     if (!scope || !this.current(generation)) {
       return;
+    }
+    const check = lookup && "operation" in lookup ? lookup : undefined;
+    const row = this.selection.selectedSession;
+    if (
+      check &&
+      !recovery.request.lastRunId &&
+      (row?.subagentRunState === "paused" || row?.yieldWaitReasons?.includes("message"))
+    ) {
+      void this.readRecovery(recovery, { otherThanRunId: check.target.runId });
     }
     try {
       const result = await scope.client.request<SubagentRecoveryResult>(
@@ -575,6 +597,19 @@ export class SubagentsPanelData {
         this.unresolved.delete(check);
       }
       if (this.recovery !== recovery || !this.current(generation)) {
+        return;
+      }
+      if (lookup && "otherThanRunId" in lookup) {
+        if (
+          result.status === "available" &&
+          result.target &&
+          result.target.runId !== lookup.otherThanRunId &&
+          !this.unresolvedFor(recovery.owner, result.target.runId)
+        ) {
+          const { owner, request, version } = recovery;
+          this.recovery = { owner, request, version, result };
+          this.changed();
+        }
         return;
       }
       if (check) {
@@ -599,7 +634,11 @@ export class SubagentsPanelData {
       recovery.reason = formatUiExternalText(result.reason, recovery.reason);
       recovery.notice = result.status === "rejected" ? "refused" : undefined;
     } catch (error) {
-      if (!(error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN")) {
+      if (
+        this.recovery === recovery &&
+        this.current(generation) &&
+        !(error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN")
+      ) {
         recovery.readError = formatUiError(error);
         if (check) {
           recovery.notice = "uncertain";
@@ -624,15 +663,18 @@ export class SubagentsPanelData {
       !this.current(generation) ||
       !recovery ||
       this.selection.selectedSession?.sessionId !== recovery.request.sessionId ||
+      this.selection.selectedParentKey !== recovery.request.parentKey ||
       recovery.pending ||
       recovery.result !== offer ||
       offer.status !== "available" ||
       !offer.target ||
+      this.unresolvedFor(recovery.owner, offer.target.runId) ||
       !offer.actions.includes(action)
     ) {
       return;
     }
     const check: RecoveryCheck = {
+      owner: recovery.owner,
       request: recovery.request,
       target: offer.target,
       operation: action,
