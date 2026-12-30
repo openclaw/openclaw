@@ -67,35 +67,51 @@ export function splitTrailingFenceFragment(
   };
 }
 
-export function replyBlockSeparator(state: {
-  pendingTagFragment?: string;
-  pendingFenceFragment?: string;
-  fence?: FenceScanState;
-}): string {
+export function replyBlockSeparator(
+  state: {
+    pendingTagFragment?: string;
+    pendingFenceFragment?: string;
+    fence?: FenceScanState;
+  },
+  next: string,
+): string {
   if (state.pendingTagFragment) {
     return "";
   }
   if (!state.pendingFenceFragment) {
     return "\n";
   }
-  return state.fence?.open && !scanFenceSpans(state.pendingFenceFragment, state.fence).state.open
+  return state.fence?.open &&
+    !next.startsWith(state.fence.open.markerChar) &&
+    !scanFenceSpans(state.pendingFenceFragment, state.fence).state.open
     ? "\n"
     : "";
 }
 
-export function joinReplyBlocks(blocks: readonly string[]): string {
+export function assembleReplyBlocks(blocks: readonly string[]): readonly string[] {
   if (blocks.length < 2) {
-    return blocks[0] ?? "";
+    return blocks;
   }
-  let result = "";
+  let assembled: string[] | undefined;
+  let owner = 0;
   let pendingTagFragment: string | undefined;
   let pendingFenceFragment: string | undefined;
   let code: ReturnType<typeof buildCodeSpanIndex> | undefined;
   for (const [index, block] of blocks.entries()) {
-    const separator = result
-      ? replyBlockSeparator({ pendingTagFragment, pendingFenceFragment, fence: code?.fenceState })
-      : "";
-    result += separator + block;
+    const separator =
+      index > 0
+        ? replyBlockSeparator(
+            { pendingTagFragment, pendingFenceFragment, fence: code?.fenceState },
+            block,
+          )
+        : "";
+    if (index > 0 && !separator) {
+      assembled ??= blocks.slice();
+      assembled[owner] = (assembled[owner] ?? "") + block;
+      assembled[index] = "";
+    } else {
+      owner = index;
+    }
     if (index === blocks.length - 1) {
       break;
     }
@@ -109,5 +125,9 @@ export function joinReplyBlocks(blocks: readonly string[]): string {
       ? buildCodeSpanIndex(tag.text, code?.inlineState, code?.fenceState)
       : spans;
   }
-  return result;
+  return assembled ?? blocks;
+}
+
+export function joinReplyBlocks(blocks: readonly string[]): string {
+  return assembleReplyBlocks(blocks).filter(Boolean).join("\n");
 }

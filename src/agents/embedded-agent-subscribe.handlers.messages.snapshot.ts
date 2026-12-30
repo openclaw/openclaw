@@ -66,7 +66,7 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
   const blockSources: { text: string; separator: string; finalAnswer: boolean }[] = [];
   const parts: { separator: string; index?: number }[] = [];
   const renderText = prepareAssistantVisibleText(observedMessage, (part, final, phase, index) => {
-    const separator = protocol.sourceText ? replyBlockSeparator(state) : "";
+    const separator = protocol.sourceText ? replyBlockSeparator(state, part) : "";
     const previousIndex = parts.at(-1)?.index;
     parts.push({ separator, index });
     rawText += part;

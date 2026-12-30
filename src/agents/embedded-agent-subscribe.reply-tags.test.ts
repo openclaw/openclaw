@@ -69,6 +69,20 @@ describe("fenced block streaming", () => {
     },
   );
 
+  it.each(["```", "~~~"])(
+    "keeps a split closing %s marker on one line with recovery off",
+    async (marker) => {
+      const { emit, subscription, chunks } = fenceHarness(true);
+      const code = marker + "ts\nconst n = 1;\n" + marker;
+      const message = textAssistant("<final>\n" + code);
+      message.content.push({ type: "text", text: marker.charAt(0) + "\nAfter\n</final>" });
+      emit({ type: "message_start", message: { role: "assistant" } });
+      emit({ type: "message_end", message });
+      await subscription.waitForPendingEvents();
+      expect(chunks().join("").trim()).toBe(code + marker.charAt(0) + "\nAfter");
+    },
+  );
+
   it("preserves an indented held fence boundary across a tool flush", async () => {
     const prefix = "Intro\n\n  ~~~";
     const tail = "xml\n  <final>literal</final>\n  ~~~\n\n<think>private</think>After";

@@ -2,6 +2,7 @@ import {
   asOptionalObjectRecord as readObjectRecord,
   asOptionalRecord as readRecord,
 } from "@openclaw/normalization-core/record-coerce";
+import { assembleReplyBlocks } from "../../packages/markdown-core/src/reply-blocks.js";
 import {
   assistantBlockPhase,
   inferSplitAnswerPhase,
@@ -38,6 +39,25 @@ export function sanitizeAssistantPhasedContentBlocks(
       assistantBlockPhase(inferFinal, entry) === "final_answer"
     );
   });
+  if (openclawSplitAnswer === true && filtered.length > 1) {
+    const blocks = readAssistantTextBlocksForPhase(
+      { content: filtered, openclawSplitAnswer },
+      "final_answer",
+    );
+    const parts = blocks.map((block) => block.text);
+    const assembled = assembleReplyBlocks(parts);
+    if (assembled !== parts) {
+      let index = 0;
+      return filtered.map((block) => {
+        if (block !== blocks[index]) {
+          return block;
+        }
+        const text = assembled[index];
+        const original = blocks[index++];
+        return original && text !== original.text ? { ...original, text } : block;
+      });
+    }
+  }
   return filtered.length === content.length ? content : filtered;
 }
 
