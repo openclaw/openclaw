@@ -2130,12 +2130,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         task.waits.push({ ...wait, root });
       }
     }
-    if (currentYield && !completion.conflictingEcho && completion.completedYields.size > 0) {
-      for (const call of [
-        currentYield,
-        ...task.waits.filter((wait) => wait.root === currentYield),
-      ]) {
-        if (call.plannedToolCallId && completion.completedYields.has(call.plannedToolCallId)) {
+    if (root && !completion.conflictingEcho && completion.completedCalls.size > 0) {
+      for (const call of [root, ...task.waits.filter((wait) => wait.root === root)]) {
+        if (call.plannedToolCallId && completion.completedCalls.has(call.plannedToolCallId)) {
           call.completed = true;
         }
       }

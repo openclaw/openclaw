@@ -2790,6 +2790,19 @@ describe("qa mock openai server", () => {
         expect(callArgs(wait)).toEqual(native ? { cell_id: "read-1" } : { runId: "read-1" });
         const step = polled ? next : pending;
         expect(findToolCall(await respondOpenAi(server, [step], target), "wait")).toEqual(wait);
+        const label = "Read code: bbbbbbbb-2222";
+        const answer = native
+          ? ["Script completed\nOutput:\n", JSON.stringify(label)]
+          : completedResult(label);
+        const waitId = callIdOf(wait, "wait");
+        const terminal = toolResult(waitId, answer);
+        const finished = await openAiReply(server, userInputs(prompt, terminal), target);
+        expect(finished).toContain("bbbbbbbb-2222");
+        const stale = toolResult(`${waitId}|${String(wait.id)}`, output);
+        const closed = await respondOpenAi(server, [stale], target);
+        expectNoTool(closed);
+        expect(outputText(closed)).toBe("");
+        expect(findToolCall(await respondOpenAi(server, [step], target), "wait")).toEqual(wait);
         expect(await openAiReply(server, [late], direct)).not.toBe(marker);
       }
     },

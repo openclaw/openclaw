@@ -439,7 +439,7 @@ function conflictsWithToolPlan(
   input: ResponsesInputItem[],
   plan: NonNullable<ReturnType<FindMockToolPlan>>,
   recovering: ResponsesInputItem | undefined,
-  completedYields: Set<string>,
+  completedCalls: Set<string>,
 ) {
   const calls = new Map(plan.waits?.map((wait) => [wait.plannedToolCallId, wait]));
   calls.set(plan.plannedToolCallId, plan);
@@ -551,9 +551,7 @@ function conflictsWithToolPlan(
     );
   });
   const expected = plan.matchedWait?.plannedToolArgs ?? plan.waits?.[0]?.plannedToolArgs;
-  const guestYield =
-    plan.plannedToolName === "sessions_yield" && plan.plannedWireToolName === "exec";
-  if (conflict || (!expected && !guestYield)) {
+  if (conflict || (!expected && plan.plannedWireToolName !== "exec")) {
     return conflict;
   }
   for (const [id, receipt] of receipts) {
@@ -566,13 +564,11 @@ function conflictsWithToolPlan(
     if (mustWait && !pending) {
       return true;
     }
-    if (guestYield) {
-      if (pending && calls.get(id)?.completed) {
-        return true;
-      }
-      if (!pending) {
-        completedYields.add(id);
-      }
+    if (pending && calls.get(id)?.completed) {
+      return true;
+    }
+    if (!pending) {
+      completedCalls.add(id);
     }
   }
   return false;
@@ -753,7 +749,7 @@ export function readScenarioToolCompletion(
   const recovered =
     !plan && echoedPlan && replay && output ? readEchoedWaits(input, output, replay) : undefined;
   const validationPlan = plan ?? (echoedPlan && { ...echoedPlan, ...recovered });
-  const completedYields = new Set<string>();
+  const completedCalls = new Set<string>();
   const conflictingEcho = Boolean(
     (wait !== undefined && (plan?.retired || !wait.target || (!plan && !currentCall))) ||
     conflictsWithWaitTarget(wait, chain?.args) ||
@@ -766,7 +762,7 @@ export function readScenarioToolCompletion(
       toolNamespace(rootCall.namespace) !==
         toolNamespace(scenarioToolDefinition(toolDeclarationBody, rootCall.name).namespace)) ||
     (validationPlan &&
-      conflictsWithToolPlan(input, validationPlan, plan ? undefined : rootCall, completedYields)),
+      conflictsWithToolPlan(input, validationPlan, plan ? undefined : rootCall, completedCalls)),
   );
   const currentTaskReceipt = plan !== undefined && !plan.retired && !conflictingEcho;
   return {
@@ -790,7 +786,7 @@ export function readScenarioToolCompletion(
           ))
         : completedToolCall) ??
       output,
-    completedYields,
+    completedCalls,
     hasCodeModeControlOutput,
     codeModeExecSurface: codeModeSurface,
     codeModeControlJson,
