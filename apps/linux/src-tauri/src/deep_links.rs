@@ -117,6 +117,13 @@ fn can_repair_target(
     // The same desktop ID is used by both distributions. A portable image
     // on an unmounted drive remains a separate installation from the DEB.
     let recorded = entry.value("Desktop Entry", IMAGE_VERSION).ok();
+    // Only portable registrations store a version. Once we have a command
+    // record, an offline native binary and a renamed image are distinct.
+    if recorded.is_some() != image_version.is_some()
+        && matches!(entry.has_key("Desktop Entry", REGISTERED_EXEC), Ok(true))
+    {
+        return false;
+    }
     let image = recorded.is_some() || previous.extension() == Some(OsStr::new("AppImage"));
     let same_name = previous.file_name() == target.file_name();
     let Some(running) = image_version else {
@@ -811,6 +818,27 @@ mod tests {
         std::fs::remove_dir(dir).unwrap();
         assert!(!competing);
         assert!(repair(&image, &target, "2026.12.23"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recorded_install_kind_survives_a_move_with_the_same_basename() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let previous = dir.join("openclaw-desktop");
+        let target = dir.join("other/openclaw-desktop");
+        let entry = KeyFile::new();
+        let command = desktop_exec(&previous).unwrap();
+        entry.set_string("Desktop Entry", "Exec", &command);
+        entry.set_string("Desktop Entry", REGISTERED_EXEC, &command);
+        let mime = "x-scheme-handler/openclaw";
+        let repair =
+            |version| can_repair_target(&entry, &previous, &target, "OpenClaw", mime, version);
+        let version = env!("CARGO_PKG_VERSION");
+        assert!(repair(None));
+        assert!(!repair(Some(version)));
+        entry.set_string("Desktop Entry", IMAGE_VERSION, version);
+        assert!(!repair(None));
+        assert!(repair(Some(version)));
     }
 
     #[cfg(target_os = "linux")]
