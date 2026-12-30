@@ -1285,6 +1285,7 @@ describe("tui session actions", () => {
   );
 
   it.each([
+    { end: "abort", later: 18 },
     { end: "abort", later: 17 },
     { end: "image", later: 17 },
     { end: "text", later: 17 },
@@ -1343,14 +1344,14 @@ describe("tui session actions", () => {
     },
   );
 
-  it("keeps live progress before its tool after the saved row scrolls out", async () => {
+  it("keeps the full reply before its tool until a genuine rewrite replaces it", async () => {
     const { chatLog } = await loadBoundedHistory(1, 18);
     chatLog.updateAssistant("NOTE-1\n\nNOTE-2", "active");
     chatLog.startTool("check", "read_file", { path: "probe.txt" }, "active");
     const order = () => renderChat(chatLog).match(/NOTE-\d|probe\.txt/g);
-    expect(order()).toEqual(["NOTE-2", "probe.txt"]);
+    expect(order()).toEqual(["NOTE-1", "NOTE-2", "probe.txt"]);
     chatLog.updateAssistant("NOTE-1\n\nNOTE-2\n\nNOTE-3", "active");
-    expect(order()).toEqual(["NOTE-2", "probe.txt", "NOTE-3"]);
+    expect(order()).toEqual(["NOTE-1", "NOTE-2", "probe.txt", "NOTE-3"]);
     chatLog.finalizeAssistant("NOTE-1\n\nNOTE-5", "active");
     expect(order()).toEqual(["probe.txt", "NOTE-1", "NOTE-5"]);
   });

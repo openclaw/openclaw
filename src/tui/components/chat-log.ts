@@ -51,6 +51,15 @@ type TrackedAssistantRun = {
   latestText?: string;
 };
 
+function restoreFrozenPrefix(run: TrackedAssistantRun): boolean {
+  const first = run.savedPrefix?.firstFrozen;
+  if (!first || !run.frozen.has(first.row)) {
+    return false;
+  }
+  first.row.setText(first.text);
+  return true;
+}
+
 export class ChatLog extends Container {
   private readonly maxComponents: number;
   private readonly imageRenderer?: TuiImageRenderer;
@@ -117,6 +126,7 @@ export class ChatLog extends Container {
             run.streaming = undefined;
           }
           if (run.savedPrefix?.rows.delete(oldest) && run.savedPrefix.rows.size === 0) {
+            restoreFrozenPrefix(run);
             run.savedPrefix = undefined;
           }
           run.frozen.delete(oldest);
@@ -477,12 +487,7 @@ export class ChatLog extends Container {
     if (overflow <= 0 || this.children.slice(overflow).some((row) => saved.rows.has(row))) {
       return tail;
     }
-    const first = saved.firstFrozen;
-    if (!continuation || !first || !run.frozen.has(first.row)) {
-      return text;
-    }
-    first.row.setText(first.text);
-    return tail;
+    return continuation && restoreFrozenPrefix(run) ? tail : text;
   }
 
   reserveAssistantSlot(runId = "default") {
