@@ -786,3 +786,41 @@ it("sends and saves the accepted voice wording when a restart interrupts its red
     },
   ]);
 });
+it.each(["direct", "quote"])(
+  "keeps pre-upgrade exact paths binding on verified retry: %s",
+  async (kind) => {
+    const original = await download();
+    const media = (fact: MediaFact) => fact;
+    const receipt = await failFirstAppend([media(original.fact)], undefined, false);
+    const message = parseSessionPendingInputMessage(String(receipt?.message_json));
+    const meta = message["__openclaw"];
+    assert(meta && Array.isArray(meta.media));
+    Reflect.deleteProperty(meta, "mediaSourceRecorded");
+    openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
+      .db.prepare(
+        "UPDATE session_pending_inputs SET request_hash = ?, message_json = ? WHERE input_id = ?",
+      )
+      .run(
+        sourceTurnMediaRequestHash(message, meta.media),
+        JSON.stringify(message),
+        String(receipt?.input_id),
+      );
+    const before = storedRow();
+    const retry = (fact: MediaFact) => ({
+      ...media(fact),
+      ...(kind === "quote" ? { source: "quote" as const } : {}),
+    });
+    await expect(
+      attempt("different-path", [retry((await download()).fact)]).stage(),
+    ).rejects.toThrow("idempotency key conflicts");
+    expect(storedRow()).toEqual(before);
+    const delivered = await answer([retry(original.fact)]);
+    const restored = (await delivered.recorder.resolveMessage())?.["__openclaw"];
+    expect(restored?.mediaSourceRecorded).toBeUndefined();
+    if (kind === "quote") {
+      expect(restored?.media).toMatchObject([{ source: "quote" }]);
+    }
+    await delivered.recorder.persistApproved();
+    await settleUserTurnPendingInput(delivered.recorder);
+  },
+);

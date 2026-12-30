@@ -638,15 +638,14 @@ async function stagePreparedPendingInput(
         return { ...item, [field]: withoutQuote(item[field]) };
       };
       const source = options.sourceMedia;
-      const shapes = source ? [source.identities, source.legacyIdentities] : [media];
+      // The original writer could store an exact path even if the retry can verify a digest.
+      const shapes = [source?.identities, source?.legacyIdentities, media];
       for (const shape of shapes) {
-        if (
-          !shape ||
-          sourceTurnMediaRequestHash(
-            legacyMessage,
-            shape.map(source ? legacyIdentity : withoutQuote),
-          ) !== replayReceipt.request_hash
-        ) {
+        if (!shape) {
+          continue;
+        }
+        const legacyMedia = shape.map(shape === media ? withoutQuote : legacyIdentity);
+        if (sourceTurnMediaRequestHash(legacyMessage, legacyMedia) !== replayReceipt.request_hash) {
           continue;
         }
         requestHash = replayReceipt.request_hash;
