@@ -39,7 +39,7 @@ import {
 } from "../plugins/plugin-lifecycle-lease.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
-import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
+import { diffConfigPaths, diffGatewayConfigPaths } from "./config-diff.js";
 import {
   candidateApplications,
   createObservedCandidate,
@@ -544,11 +544,11 @@ export function startGatewayConfigReloader(
       opts.canRetireDeferredRestart?.() === true &&
       diffConfigPaths(deferredRestartRuntimeBaseline.installRecords, nextPluginInstallRecords)
         .length === 0 &&
-      diffGatewayReloadPaths(
+      diffGatewayConfigPaths(
         deferredRestartRuntimeBaseline.compareConfig,
         nextCompareConfig,
         listConfigReloadRefinementPrefixes(),
-      ).length === 0;
+      ).changedPaths.length === 0;
     const unchanged = (changedPaths.length === 0 || revertsDeferredRestart) && !pluginLifecycle;
     const runtimeConfig = unchanged && !revertsDeferredRestart ? currentConfig : nextConfig;
     const publishSource =

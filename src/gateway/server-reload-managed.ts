@@ -379,13 +379,11 @@ export function startManagedGatewayConfigReloader(
       params.prepareTerminalConfig(plan, applyRuntimeConfigOverrides(nextConfig));
     },
     onConfigAccepted: async (nextConfig, transactionOwnership, sourceConfig, acceptance) => {
-      if (acceptance.revertsDeferredRestart) {
-        acceptedRestart = undefined;
-      }
       const sameRestart =
         acceptedRestart && isDeepStrictEqual(acceptedRestart.sourceConfig, sourceConfig);
-      const restart =
-        acceptedRestart && (!sameRestart || !acceptance.runtimeApplied)
+      let restart =
+        acceptedRestart &&
+        (acceptance.revertsDeferredRestart || !sameRestart || !acceptance.runtimeApplied)
           ? { retireRejectedRestart: false }
           : acceptRestartConfig();
       if (
@@ -409,7 +407,10 @@ export function startManagedGatewayConfigReloader(
       acceptedMcpServers = sourceConfig.mcp?.servers;
       await transactionOwnership.checkpoint();
       assertReloadPublicationCurrent(transactionOwnership.isCurrent(), false);
-      if (acceptedRestart && !sameRestart && acceptance.runtimeApplied) {
+      if (acceptance.revertsDeferredRestart) {
+        restart = acceptRestartConfig(nextConfig);
+        acceptedRestart = undefined;
+      } else if (acceptedRestart && !sameRestart && acceptance.runtimeApplied) {
         params.logReload.warn(
           "previously accepted config still requires a Gateway restart; reapply that config or restart the Gateway manually",
         );

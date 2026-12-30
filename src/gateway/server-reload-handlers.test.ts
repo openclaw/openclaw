@@ -4004,6 +4004,27 @@ describe("gateway Gmail hot reload handlers", () => {
       },
     );
 
+    it("restores the initial restart policy when the exact config is restored", async () => {
+      const harness = await startHarness();
+      try {
+        hoisted.activeAgentRunCount.value = 1;
+        const initial = harness.initialConfig.commands?.restart !== false;
+        setGatewayRestartPolicy({ allowExternal: initial });
+        const change = {
+          ...withGateway(harness.initialConfig, { port: 18790 }),
+          commands: { ...harness.initialConfig.commands, restart: !initial },
+        };
+        await writeAndPromote(harness, change, "port-and-policy", 1);
+        expect(isGatewayRestartExternallyAllowed()).toBe(!initial);
+        await writeAndPromote(harness, harness.initialConfig, "exact-restore", 2);
+        await expectNoRestartAfterDrain(harness);
+        expect(isGatewayRestartExternallyAllowed()).toBe(initial);
+      } finally {
+        await harness.reloader.stop();
+        setGatewayRestartPolicy({ allowExternal: false });
+      }
+    });
+
     it("does not restart after a config write reverts to the running config", async () => {
       const harness = await deferPortRestart();
       try {
