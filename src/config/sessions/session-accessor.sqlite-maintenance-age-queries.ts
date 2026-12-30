@@ -20,13 +20,13 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
     );
   const projection = db
     .selectFrom("session_nodes")
-    .select([
+    .select((eb) => [
       "session_key",
       "updated_at",
       "archived_at",
-      "last_activity_at",
-      "last_interaction_at",
-      "session_started_at",
+      eb.cast<number | null>("last_activity_at", "double precision").as("last_activity_at"),
+      eb.cast<number | null>("last_interaction_at", "double precision").as("last_interaction_at"),
+      eb.cast<number | null>("session_started_at", "double precision").as("session_started_at"),
     ]);
   type ActivityRow = InferResult<typeof projection>[number];
   const ordered = db
@@ -73,21 +73,32 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
     .crossJoin(projection.as("age_rows"));
   const namespaceRows = (kind: "dashboard" | "cron") =>
     namespaces
-      .where(
-        "age_rows.session_key",
-        ">=",
-        /* kysely-allow-raw: the canonical key decoder decides eligibility within this indexed range. */
-        sql<string>`substr(first_key, 1, 6 + ${position}(substr(first_key, 7), ':')) || ${kind + ":"}`,
-      )
-      .where(
-        "age_rows.session_key",
-        "<",
-        /* kysely-allow-raw: exclusive upper bound for the same namespace. */
-        sql<string>`substr(first_key, 1, 6 + ${position}(substr(first_key, 7), ':')) || ${kind + ";"}`,
-      )
+      .where((eb) => {
+        const bound = (suffix: string) =>
+          /* kysely-allow-raw: indexed bound relative to the current agent prefix. */
+          sql<string>`substr(first_key, 1, 6 + ${position}(substr(first_key, 7), ':')) || ${suffix}`;
+        const range = (start: string, end: string) =>
+          eb.and([
+            eb("age_rows.session_key", ">=", bound(start)),
+            eb("age_rows.session_key", "<", bound(end)),
+          ]);
+        const direct = range(kind + ":", kind + ";");
+        if (kind !== "cron") {
+          return direct;
+        }
+        const asciiWhitespace = range("\t", "!");
+        const nonAsciiWhitespace = range("\u00a0", "\uffff");
+        return eb.or([direct, asciiWhitespace, nonAsciiWhitespace]);
+      })
       .$if(kind === "cron", (query) =>
         query
-          .where("age_rows.session_key", "not like", "agent:%:cron:%:%")
+          .where("age_rows.session_key", "like", "%cron:%")
+          .where((eb) =>
+            eb.or([
+              eb("age_rows.session_key", "not like", "agent:%:cron:_%:run:_%"),
+              eb("age_rows.session_key", "like", "agent:%:%cron:%:%:%:%"),
+            ]),
+          )
           .where(
             "age_rows.session_key",
             "not in",

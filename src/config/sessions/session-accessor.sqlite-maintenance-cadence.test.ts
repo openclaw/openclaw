@@ -199,9 +199,46 @@ it("keeps a quiet cron base until its last recorded activity expires", async () 
   });
 });
 
+it("prunes other expired entries without rewriting a wide cron start timestamp", async () => {
+  const { database, options } = createStore(0);
+  const db = requireNativeSqliteDatabase(database.db);
+  const updatedAt = Date.now() - 31 * DAY_MS;
+  const retained = "agent:main:cron:wide";
+  const expired = "agent:main:cron:expired";
+  const start = 9007199254740993n;
+  const json = `{"sessionId":"wide","updatedAt":${updatedAt},"sessionStartedAt":${start}}`;
+  runOpenClawAgentWriteTransaction((writer) => {
+    writeSessionEntry(writer, retained, { sessionId: "wide", updatedAt });
+    writeSessionEntry(writer, expired, { sessionId: "expired", updatedAt });
+    db.prepare(
+      "UPDATE session_nodes SET entry_json = ?, session_started_at = ? WHERE session_key = ?",
+    ).run(json, start, retained);
+  }, options);
+  const operation = await createPlanningOperation(options, {
+    maintenance: resolveMaintenanceConfigFromInput({
+      pruneAfter: "30d",
+      archiveDashboardAfter: false,
+      preserveRecent: false,
+    }),
+  });
+  expect(reclaimSessionMaintenanceInTransaction(operation, {})).toMatchObject({
+    value: { pruned: 1, entryRemovals: [{ sessionKey: expired }] },
+  });
+  const row = db.prepare(
+    "SELECT entry_json, session_started_at FROM session_nodes WHERE session_key = ?",
+  );
+  row.setReadBigInts(true);
+  expect(row.get(retained)).toEqual({ entry_json: json, session_started_at: start });
+});
+
 it.each([
   ["agent:main:cron:daily", 30],
+  ["agent:main: cron:daily", 30],
+  ["agent:main:\tcron:daily", 30],
+  ["agent:main:\ufeff\u00a0cron:daily", 30],
+  ["agent:main:cron:daily:summary:run:123", 30],
   ["agent:main:cron:daily:run:123", 1],
+  ["agent:main:cron:daily:run:123:thread:reply", 1],
   ["agent:main:cron:daily\0:run:123", 1],
   ["agent:main:hook:cron:daily", 1],
 ] as const)(

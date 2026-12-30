@@ -46,6 +46,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
     { name: "empty", protectedCount: 0 },
     { name: "cutoff", protectedCount: 0 },
     { name: "cron", protectedCount: 0 },
+    { name: "cron-spaced", protectedCount: 0 },
     { name: "cron-pending", protectedCount: 0 },
   ])("bounds lazy age traversal for $name", ({ name, protectedCount }) => {
     const options = { agentId: `after-${name}`, env: process.env };
@@ -90,14 +91,15 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
           write(`agent:${options.agentId}:next`, minimum + 1);
         }
         const cronKeys: string[] = [];
-        if (name === "cron" || name === "cron-pending") {
+        if (name === "cron" || name === "cron-spaced" || name === "cron-pending") {
           expectedAt = plannedAt + 28 * DAY_MS + 1;
+          const prefix = name === "cron-spaced" ? " cron:" : "cron:";
           for (let index = 0; index < 65; index++) {
-            const key = `agent:${options.agentId}:cron:job-${String(index).padStart(2, "0")}`;
+            const key = `agent:${options.agentId}:${prefix}job-${String(index).padStart(2, "0")}`;
             cronKeys.push(key);
             writeSessionEntry(writer, key, {
               sessionId: key,
-              updatedAt: tiedAt,
+              updatedAt: name === "cron-spaced" ? plannedAt - 31 * DAY_MS : tiedAt,
               lastActivityAt: plannedAt - (index === 64 ? 2 : 1) * DAY_MS,
             });
           }
