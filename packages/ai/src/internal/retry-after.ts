@@ -480,6 +480,7 @@ const HTTP_DIAGNOSTIC_FIELDS = [
   "error_description",
 ] as const;
 
+const HTTP_RESPONSE_CARRIERS = ["error", "body", "data"] as const;
 const MAX_HTTP_DIAGNOSTIC_DEPTH = 16;
 const GOOGLE_DIAGNOSTIC_DETAIL_FIELDS = new Set([
   "reason",
@@ -644,7 +645,9 @@ function normalizeHttpRetryRecord(
         ? normalizeHttpDetails(decoded, remaining - 1, transportStatus)
         : normalizeHttpRetryRecord(decoded, remaining - 1, transportStatus);
     };
-    normalized.response = { body: retain(response.body), data: retain(response.data) };
+    normalized.response = Object.fromEntries(
+      HTTP_RESPONSE_CARRIERS.map((key) => [key, retain(response[key])]),
+    );
   }
   if (Array.isArray(record.attempts)) {
     const selected = lastProviderAttempt(record.attempts);
@@ -688,7 +691,7 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
   ];
   const carriers = (record?: Record<string, unknown>) => {
     const response = asOptionalRecord(record?.response);
-    return [response?.body, response?.data];
+    return HTTP_RESPONSE_CARRIERS.map((key) => response?.[key]);
   };
   function suppressHeadline(record: Record<string, unknown> | undefined) {
     if (!record) {

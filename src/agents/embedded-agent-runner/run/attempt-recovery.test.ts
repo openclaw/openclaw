@@ -1504,6 +1504,45 @@ describe("recoverEmbeddedRunAttempt", () => {
     },
   );
 
+  it.each(
+    (["error", "body", "data"] as const).flatMap((carrier) =>
+      [
+        { status: 503, dailyHeadline: false, retry: true },
+        { status: 429, dailyHeadline: false, retry: false },
+        { status: 503, dailyHeadline: true, retry: false },
+      ].map((test) => Object.assign({ carrier }, test)),
+    ),
+  )(
+    "uses the active SDK diagnosis for embedded quota recovery ($carrier, $status, daily headline $dailyHeadline)",
+    async ({ carrier, status, dailyHeadline, retry }) => {
+      const daily = "Daily request limit reached";
+      const message = dailyHeadline ? `429 ${daily}` : "429 status code (no body)";
+      const diagnostic = { status, message: daily };
+      const error = Object.assign(new Error(message), {
+        status: 429,
+        headers: { "retry-after": "12" },
+        response: { status, [carrier]: carrier === "error" ? diagnostic : { error: diagnostic } },
+      });
+      const projection = projectProviderError(error);
+      expect(projection).toMatchObject({ retryAfterMs: 12_000 });
+      expect(projection.errorBody).toContain(daily);
+      expect(projection.errorMessage).toContain(daily);
+      const { requests } = await countRequests({
+        assistant: buildEmbeddedRunnerAssistant(projection),
+        noTools: true,
+        replaySafe: true,
+        providerRetryMaxRetries: 1,
+        providerRetryMaxDelayMs: 80_000,
+      });
+      expect(requests).toBe(retry ? 2 : 1);
+      if (retry) {
+        expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(12_000, undefined);
+      } else {
+        expect(sleepWithAbort).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
   const shortWait = { "retry-after": "2" };
   const rejectedBatch = JSON.stringify([

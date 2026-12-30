@@ -1131,6 +1131,51 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
     },
   );
 
+  it.each(
+    [429, 503].flatMap((status) =>
+      [false, true].flatMap((managed) =>
+        [false, true].map((structured) => ({ status, managed, structured })),
+      ),
+    ),
+  )(
+    "uses matching response.error for Vertex retry ($status, managed $managed, structured $structured)",
+    async ({ status, managed, structured }) => {
+      vi.useFakeTimers();
+      vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
+      vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
+      const diagnostic = "Try again in 75 seconds";
+      const body = {
+        response: { status, error: structured ? { status, message: diagnostic } : diagnostic },
+      };
+      const started = Date.now();
+      const sentAt: number[] = [];
+      guardedFetch.mockReset().mockImplementation(async () => {
+        sentAt.push(Date.now() - started);
+        return sentAt.length === 1
+          ? Response.json(body, { status: 503, headers: { "retry-after": "2" } })
+          : response([terminal]);
+      });
+      const stream = await createGoogleVertexTransportStreamFn()(
+        makeVertexModel(),
+        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+        { apiKey: "fixture-key", openclawProviderRetryManaged: managed, maxRetryDelayMs: 2_000 },
+      );
+      const pending = stream.result();
+      await vi.runAllTimersAsync();
+      const retryLocally = status === 429 && !managed;
+      expect.soft(sentAt).toEqual(retryLocally ? [0, 2_000] : [0]);
+      const result = await pending;
+      expect(result).toMatchObject(
+        retryLocally
+          ? completedResponse
+          : { stopReason: "error", retryAfterMs: status === 503 ? 75_000 : 2_000 },
+      );
+      if (!retryLocally) {
+        expect(result.errorBody).toContain(diagnostic);
+      }
+    },
+  );
+
   it("retries pre-stream 503/429 when Retry-After fits within the local delay allowance", async () => {
     vi.useFakeTimers();
     await makeAuthorizedUserAdcEnv();

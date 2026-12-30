@@ -728,7 +728,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   const retryMessage =
     promptError && message && recoveryReason === "rate_limit"
       ? promptRetryMessage(message, promptError)
-      : message && selectedFailure?.retryTimingResolved
+      : message && (selectedFailure?.retryTimingResolved || selectedFailure?.retryBodyExcluded)
         ? retryEvidenceMessage(message, selectedFailure, true)
         : message;
   const rejectedWithoutOutput =
