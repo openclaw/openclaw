@@ -3,6 +3,7 @@ import type {
   WorkerProfileSuggestionsDiscovery,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { findCrabboxBinary } from "./crabbox-binary.js";
 import { runCrabboxProcess } from "./crabbox-process.js";
 import { loadCrabboxProviderCatalogs } from "./crabbox-worker-machine-options.js";
@@ -76,7 +77,7 @@ async function checkBackend(binary: string, provider: string): Promise<string | 
     const result = await runCrabboxProcess([binary, "doctor", "--provider", provider, "--json"], {
       maxOutputBytes: 256 * 1024,
       killProcessTree: true,
-      timeoutMs: CRABBOX_DOCTOR_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("plugin.crabbox.backend-readiness", CRABBOX_DOCTOR_TIMEOUT_MS),
     });
     if (result.termination !== "exit") {
       return "Crabbox did not finish checking this backend. Refresh to try again.";

@@ -600,6 +600,7 @@
     {"surface":"operation","key":"plugin.copilot.model-discovery","unit":"ms","fallback":30000,"locations":["extensions/copilot/src/model-catalog.ts:69"]},
     {"surface":"operation","key":"plugin.copilot.steering-delivery","unit":"ms","fallback":120000,"locations":["extensions/copilot/src/attempt-active-run.ts:175"]},
     {"surface":"operation","key":"plugin.copilot.user-input","unit":"ms","fallback":"conditional","locations":["extensions/copilot/src/user-input-bridge.ts:46"]},
+    {"surface":"operation","key":"plugin.crabbox.backend-readiness","unit":"ms","fallback":30000,"locations":["extensions/crabbox/src/crabbox-worker-profile-suggestion.ts:80"]},
     {"surface":"operation","key":"plugin.crabbox.binary.download","unit":"ms","fallback":600000,"locations":["extensions/crabbox/src/crabbox-managed-binary.ts:164"]},
     {"surface":"operation","key":"plugin.crabbox.binary.download-idle","unit":"ms","fallback":30000,"locations":["extensions/crabbox/src/crabbox-managed-binary.ts:171"]},
     {"surface":"operation","key":"plugin.crabbox.binary.publication-lock","unit":"ms","fallback":10000,"locations":["extensions/crabbox/src/crabbox-managed-binary.ts:319"]},
