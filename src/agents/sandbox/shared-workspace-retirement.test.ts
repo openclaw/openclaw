@@ -752,6 +752,21 @@ it.each(["prefix", "engine"] as const)(
       expect(await fs.readdir(root)).toEqual([]);
       await expectSandboxWorkspaceRecovery(attempted, detail);
       expect(running).toBe(true);
+      if (selection === "prefix") {
+        config.agents!.defaults!.sandbox!.mode = "off";
+        for (const entries of [config.agents!.entries, {}]) {
+          config.agents!.entries = entries;
+          setRuntimeConfigSnapshot(config);
+          await expectSandboxWorkspaceRecovery(
+            ensureSandboxWorkspaceForSession({
+              config: alternate,
+              sessionKey: "agent:main:private",
+              workspaceDir,
+            }),
+            detail,
+          );
+        }
+      }
       listed = false;
       listedOnPodman = false;
       await expect(
@@ -766,6 +781,65 @@ it.each(["prefix", "engine"] as const)(
     }
   },
 );
+
+it("checks shared names only on the engines selected by each configuration", async () => {
+  config.agents!.entries = { main: {}, shared: { sandbox: { scope: "shared" } } };
+  setRuntimeConfigSnapshot(config);
+  const alternate = structuredClone(config);
+  const sandbox = alternate.agents!.defaults!.sandbox!;
+  sandbox.backend = "podman";
+  sandbox.docker!.containerPrefix = "alternate-";
+  const params = { config: alternate, sessionKey: "agent:main:private", workspaceDir };
+  let dockerRuntime = true;
+  let podmanRuntime = true;
+  let registered = false;
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.id === "podman" && args[0] === "info") {
+      return result("false\tfalse\t\t5.0.0");
+    }
+    if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
+      const independent = engine.id === "podman" ? "old-podman-shared" : "alternate-shared";
+      const known =
+        registered && engine.id === "docker" ? (await original(engine, args, options)).stdout : "";
+      return result(
+        known +
+          ((engine.id === "podman" ? podmanRuntime : dockerRuntime)
+            ? `${"b".repeat(64)}\t${independent}\tlegacy-config\n`
+            : ""),
+      );
+    }
+    return original(engine, args, options);
+  });
+  vi.spyOn(prune, "runSandboxPrune").mockResolvedValue(undefined);
+  let gateway = prepareSandboxRegistryClose();
+  try {
+    await expect(ensureSandboxWorkspaceForSession(params)).resolves.toBeDefined();
+    await gateway.drain();
+    await updateRegistry(legacy());
+    registered = true;
+    gateway = prepareSandboxRegistryClose();
+    await expect(ensureSandboxWorkspaceForSession(params)).resolves.toBeDefined();
+    expect(running).toBe(false);
+    alternate.agents!.entries!.docker = { sandbox: { scope: "shared", backend: "docker" } };
+    await expectSandboxWorkspaceRecovery(
+      ensureSandboxWorkspaceForSession(params),
+      /alternate-shared.*no matching registry owner/u,
+    );
+    dockerRuntime = false;
+    await expect(ensureSandboxWorkspaceForSession(params)).resolves.toBeDefined();
+    config.agents!.entries!.podman = { sandbox: { scope: "session", backend: "podman" } };
+    setRuntimeConfigSnapshot(config);
+    await expectSandboxWorkspaceRecovery(
+      ensureSandboxWorkspaceForSession(params),
+      /old-podman-shared.*no matching registry owner/u,
+    );
+    podmanRuntime = false;
+    await expect(ensureSandboxWorkspaceForSession(params)).resolves.toBeDefined();
+  } finally {
+    await gateway.drain();
+  }
+});
 
 it("checks the configured Podman shared name, including its engine suffix", async () => {
   config.agents!.defaults!.sandbox!.backend = "podman";

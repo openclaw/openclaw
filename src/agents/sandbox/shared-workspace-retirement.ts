@@ -425,6 +425,7 @@ async function stopLegacy(
 
 export async function retireLegacySharedSandboxes(
   config: SandboxWorkspaceAdmissionConfig,
+  selectedEngines: readonly EngineId[],
   assertCallerCurrent: () => void,
   signal: AbortSignal,
   allowPrivatePrune: () => void,
@@ -505,7 +506,7 @@ export async function retireLegacySharedSandboxes(
     return selected;
   };
   let docker: Engine | undefined;
-  for (const engine of config.engines) {
+  for (const engine of selectedEngines) {
     try {
       if (engine === "docker") {
         const current = await configuredDocker(signal);
@@ -589,9 +590,19 @@ export async function retireLegacySharedSandboxes(
       }
     }
     const sharedNames = new Set<string>();
-    for (const prefixes of config.publishedPrefixes
-      ? [config, config.publishedPrefixes]
-      : [config]) {
+    const recorded =
+      config.published &&
+      [...selected.owners.values()].some(
+        ({ entry }) => !entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX),
+      );
+    for (const prefixes of config.published ? [config, config.published] : [config]) {
+      if (
+        config.published &&
+        !prefixes.engines.includes(selected.engine.id) &&
+        !(prefixes === config.published && recorded)
+      ) {
+        continue;
+      }
       sharedNames.add(
         buildSandboxContainerName(
           isDocker

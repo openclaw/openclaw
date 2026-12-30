@@ -274,14 +274,14 @@ export function isLocalSandboxWorkspaceBackend(backend: SandboxConfig["backend"]
   return backend === "docker" || backend === "podman";
 }
 
-type SandboxWorkspacePrefixes = {
+type SandboxWorkspaceSelection = {
   containerPrefix: string;
   browserPrefix: string;
+  engines: ("docker" | "podman")[];
 };
 
-export type SandboxWorkspaceAdmissionConfig = SandboxWorkspacePrefixes & {
-  engines: ("docker" | "podman")[];
-  publishedPrefixes?: SandboxWorkspacePrefixes;
+export type SandboxWorkspaceAdmissionConfig = SandboxWorkspaceSelection & {
+  published?: SandboxWorkspaceSelection;
 };
 
 function sandboxWorkspacePrefixes(defaults: AgentSandboxConfig | undefined) {
@@ -301,44 +301,57 @@ export function resolveSandboxWorkspaceAdmissionConfig(
     current && current !== cfg
       ? sandboxWorkspacePrefixes(current.agents?.defaults?.sandbox)
       : undefined;
+  const differentPrefixes =
+    published &&
+    (published.containerPrefix !== prefixes.containerPrefix ||
+      published.browserPrefix !== prefixes.browserPrefix);
   const engines = new Set<"docker" | "podman">();
-  const add = (backend?: string) => {
-    if (backend === "docker" || backend === "podman") {
-      engines.add(backend);
-    }
-  };
-  add(requested);
-  const collect = (config: OpenClawConfig) => {
+  if (requested === "docker" || requested === "podman") {
+    engines.add(requested);
+  }
+  const collect = (
+    config: OpenClawConfig,
+    selected: Set<"docker" | "podman">,
+    matchRequested = false,
+  ) => {
     const defaults = config.agents?.defaults?.sandbox;
     withAgentRosterFactsBatch(config, () => {
-      for (const agentId of listAgentIds(config)) {
+      const agentIds = listAgentIds(config);
+      if (
+        matchRequested &&
+        !agentIds.length &&
+        (requested === "docker" || requested === "podman") &&
+        resolveSandboxBackendId({ globalBackend: defaults?.backend }) === requested
+      ) {
+        selected.add(requested);
+      }
+      for (const agentId of agentIds) {
         const sandbox = readAgentConfigEntry(config, agentId)?.sandbox;
         const selection = resolveSandboxSelection(defaults, sandbox);
-        if (selection.mode !== "off" && selection.scope === "shared") {
-          add(
-            resolveSandboxBackendId({
-              agentBackend: sandbox?.backend,
-              globalBackend: defaults?.backend,
-            }),
-          );
+        const shared = selection.mode !== "off" && selection.scope === "shared";
+        if (shared || matchRequested) {
+          const backend = resolveSandboxBackendId({
+            agentBackend: sandbox?.backend,
+            globalBackend: defaults?.backend,
+          });
+          if ((backend === "docker" || backend === "podman") && (shared || backend === requested)) {
+            selected.add(backend);
+          }
         }
       }
     });
   };
   if (cfg) {
-    collect(cfg);
+    collect(cfg, engines);
   }
+  const publishedEngines = differentPrefixes ? new Set<"docker" | "podman">() : engines;
   if (current && current !== cfg) {
-    collect(current);
+    collect(current, publishedEngines, Boolean(differentPrefixes));
   }
   return {
     engines: [...engines],
     ...prefixes,
-    ...(published &&
-    (published.containerPrefix !== prefixes.containerPrefix ||
-      published.browserPrefix !== prefixes.browserPrefix)
-      ? { publishedPrefixes: published }
-      : {}),
+    ...(differentPrefixes ? { published: { ...published, engines: [...publishedEngines] } } : {}),
   };
 }
 

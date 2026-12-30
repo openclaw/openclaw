@@ -57,12 +57,16 @@ type PreparedDirectory = {
   ownership?: SandboxWorkspaceOwnership;
 };
 
-function workspaceSelectionKey(config: Omit<SandboxWorkspaceAdmissionConfig, "engines">): string {
+function workspaceSelectionKey(config: SandboxWorkspaceAdmissionConfig): string {
   return JSON.stringify([
     config.containerPrefix,
     config.browserPrefix,
-    config.publishedPrefixes?.containerPrefix,
-    config.publishedPrefixes?.browserPrefix,
+    config.published && [
+      config.engines.toSorted(),
+      config.published.containerPrefix,
+      config.published.browserPrefix,
+      config.published.engines.toSorted(),
+    ],
     process.env.DOCKER_HOST,
     process.env.DOCKER_CONTEXT,
     process.env.DOCKER_CONFIG,
@@ -199,12 +203,14 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         }
         throw new Error("Sandbox workspaces are unavailable during update validation");
       }
-      const { engines } = config;
+      const engines = config.published
+        ? [...new Set([...config.engines, ...config.published.engines])]
+        : config.engines;
       const selection = workspaceSelectionKey(config);
       if (workspaceSelection?.key !== selection) {
         if (
-          config.publishedPrefixes &&
-          workspaceSelection?.key === workspaceSelectionKey(config.publishedPrefixes) &&
+          config.published &&
+          workspaceSelection?.key === workspaceSelectionKey(config.published) &&
           (workspaceSelection.pending > 0 ||
             workspaceCheck?.selectionSignal === workspaceController.signal)
         ) {
@@ -263,8 +269,12 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
             const { retireLegacySharedSandboxes } =
               await import("./shared-workspace-retirement.js");
             try {
-              await retireLegacySharedSandboxes(config, assertCheckCurrent, checkSignal, () =>
-                privatePrune.resolve(undefined),
+              await retireLegacySharedSandboxes(
+                config,
+                engines,
+                assertCheckCurrent,
+                checkSignal,
+                () => privatePrune.resolve(undefined),
               );
             } catch (error) {
               assertCheckCurrent();
