@@ -404,6 +404,20 @@ class GatewaySwitchFixture(GatewayFixture):
         system_data = os.environ["XDG_DATA_DIRS"]
         alternate = Path(system_data) / "applications"
         alternate.mkdir()
+        no_command = (
+            "[Desktop Entry]\nType=Application\nName=OpenClaw\nDBusActivatable=true\n"
+            f"MimeType={mime};text/plain;\n"
+        )
+        generated.write_text(no_command)
+        preferences.write_bytes(removed)
+        cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
+        app = restart_for_registration()
+        expect_no_handler()
+        fields = generated.read_text().splitlines()
+        if "DBusActivatable=true" not in fields or "MimeType=text/plain;" not in fields or any(
+            field.startswith("Exec=") for field in fields
+        ):
+            raise RuntimeError("Removing a commandless association changed the launch method or other types")
         custom = original.replace(b" %u\n", b" --user-option %u\n", 1)
         for entry, stale in (
             (original, None),
@@ -773,6 +787,18 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_handler(system_router.name)
         if generated.read_bytes() != withdrawn or cache.exists():
             raise RuntimeError("Restoring the wrapper displaced a working system router")
+        # A desktop can select the wrapper while other desktops continue
+        # using the implicit router, including after the next reindex.
+        desktop = preferences.with_name("xfce-mimeapps.list")
+        desktop.write_bytes(single_default)
+        os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+        app = restart_for_registration()
+        if self.chrome.command("gio", "open", "openclaw://dashboard") != "--profile mine openclaw://dashboard":
+            raise RuntimeError("XFCE lost its selected wrapper")
+        del os.environ["XDG_CURRENT_DESKTOP"]
+        if desktop.read_bytes() != single_default or generated.read_bytes() != withdrawn:
+            raise RuntimeError("A desktop-only selection restored a shared association")
+        desktop.unlink()
         if shutil.which("update-desktop-database"):
             self.chrome.command("update-desktop-database", str(applications))
             expect_handler(system_router.name)
@@ -1015,6 +1041,14 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("The system router did not receive the link after XFCE startup")
             if cache.exists() or preferences.exists() or desktop.read_bytes() != single_default:
                 raise RuntimeError("Resolving an XFCE default changed shared discovery")
+        generated.unlink()
+        os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+        app = restart_for_registration()
+        expect_handler(generated.name)
+        del os.environ["XDG_CURRENT_DESKTOP"]
+        expect_handler(system_router.name)
+        if f"X-OpenClaw-Removed={mime}" not in generated.read_text().splitlines() or cache.exists():
+            raise RuntimeError("Recreating an XFCE launcher advertised it to other desktops")
         system_router.unlink()
         system_cache.write_bytes(original)
         os.environ["XDG_DATA_DIRS"] = system_data

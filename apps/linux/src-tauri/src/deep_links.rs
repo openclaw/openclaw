@@ -114,6 +114,9 @@ const IMAGE_VERSION: &str = "X-AppImage-Version";
 const REGISTERED_EXEC: &str = "X-OpenClaw-Exec";
 
 #[cfg(target_os = "linux")]
+const WITHDRAWN: &str = "X-OpenClaw-Removed";
+
+#[cfg(target_os = "linux")]
 const PACKAGED_EXECUTABLE: &str = concat!("/usr/bin/", env!("CARGO_BIN_NAME"));
 
 #[cfg(target_os = "linux")]
@@ -219,7 +222,13 @@ fn can_repair_target(
     // omits the delimiter on creation and preserves ours when appending
     // Exec. Never redirect additional types along with this scheme.
     let matching_type = entry.value("Desktop Entry", "MimeType").is_ok_and(|value| {
-        if original.is_some() {
+        if value.is_empty() {
+            // A desktop default can follow a moved command while the
+            // association stays out of other desktops' indexes.
+            entry
+                .value("Desktop Entry", WITHDRAWN)
+                .is_ok_and(|id| id.as_str() == mime)
+        } else if original.is_some() {
             value.strip_suffix(';') == Some(mime)
         } else {
             value.as_str() == mime
@@ -380,9 +389,14 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 #[cfg(target_os = "linux")]
 enum Registration {
     Keep,
-    Offer { user_defaults: bool },
+    Offer {
+        user_defaults: bool,
+    },
     Removed,
-    Selected { promote_quoted: bool },
+    Selected {
+        desktop_only: bool,
+        promote_quoted: bool,
+    },
     Repair,
     RecoverXdg,
 }
@@ -705,6 +719,7 @@ fn saved_registration(
             // XDG can resolve a legacy defaults.list before the system cache.
             let leader = user_cache.first().map_or(xdg, String::as_str);
             selected = Some(Registration::Selected {
+                desktop_only: name != "mimeapps.list" && name != "defaults.list",
                 promote_quoted: !higher_default
                     && name == "mimeapps.list"
                     && first.as_str() == generated
@@ -924,17 +939,33 @@ pub(crate) fn register_linux(
     let image_version = appimage.as_ref().map(|_| version.as_str());
     let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
     let exec = desktop_exec(target);
+    // MIME Applications §2 permits per-desktop defaults but reserves
+    // associations for the shared list. GIO can open a selected desktop
+    // ID without advertising the scheme in every session.
+    let desktop_only = matches!(
+        action,
+        Registration::Selected {
+            desktop_only: true,
+            ..
+        }
+    );
+    let mut defer = desktop_only && !installed;
     let (exec, write_launcher) = if installed {
         entry.load_from_file(
             &file,
             KeyFileFlags::KEEP_COMMENTS | KeyFileFlags::KEEP_TRANSLATIONS,
         )?;
-        let command = entry.string("Desktop Entry", "Exec")?;
+        // D-Bus activation can omit Exec. A removal still names the
+        // desktop ID and must take effect in both discovery paths.
+        let command = entry
+            .has_key("Desktop Entry", "Exec")?
+            .then(|| entry.string("Desktop Entry", "Exec"))
+            .transpose()?;
         let registered = entry
             .has_key("Desktop Entry", REGISTERED_EXEC)?
             .then(|| entry.string("Desktop Entry", REGISTERED_EXEC))
             .transpose()?;
-        if !owns_entry(&generated, Some(&file), Some(OsStr::new(command.as_str())))? {
+        if !owns_entry(&generated, Some(&file), command.as_deref().map(OsStr::new))? {
             return Ok(());
         }
         let named = entry
@@ -947,7 +978,6 @@ pub(crate) fn register_linux(
         // Generic xdg-mime scans desktop files for the literal "type;" when
         // no cache answers. Withdraw our declaration too. Only a withdrawal
         // we recorded can be undone when the user clears the removal.
-        const WITHDRAWN: &str = "X-OpenClaw-Removed";
         let declared = entry.value("Desktop Entry", "MimeType").ok();
         let types = declared.as_deref().unwrap_or_default();
         let advertises = types.split(';').any(|value| value == mime);
@@ -955,12 +985,15 @@ pub(crate) fn register_linux(
         // A later database rebuild can put this declaration ahead of an
         // implicit router. Keep the marker until both resolvers can safely
         // discover the launcher again, even across application restarts.
-        let restore = !removed
-            && (!keep || shared_router || current_id.as_deref() == Some(generated.as_str()))
-            && declared.is_some()
+        let withdrawn = declared.is_some()
             && entry
                 .value("Desktop Entry", WITHDRAWN)
                 .is_ok_and(|value| value.as_str() == mime);
+        defer = desktop_only && withdrawn && !advertises;
+        let restore = withdrawn
+            && !removed
+            && !defer
+            && (!keep || shared_router || current_id.as_deref() == Some(generated.as_str()));
         // Removal names the desktop ID. Even a renamed image or a wrapper
         // reappears on reindex if its launcher still advertises the scheme.
         // Only command repair below needs to identify the executable.
@@ -1003,25 +1036,31 @@ pub(crate) fn register_linux(
                 // only our stale association, even with an indexer present.
                 set_position(None)?;
             }
-            return Ok(());
+            if !defer {
+                return Ok(());
+            }
         }
         let repair = stock
             && (!keep || offer)
             && !custom_launch(&entry)?
-            && generated_target(&command, registered.as_deref(), name, product, target)
-                .is_some_and(|previous| {
-                    // A router still owns delivery. Repair only a missing
-                    // recorded candidate, leaving live alternatives alone.
-                    if offer
-                        && (previous.exists()
-                            || !registered
-                                .as_deref()
-                                .is_some_and(|saved| matches_record(&command, &previous, saved)))
-                    {
-                        return false;
-                    }
-                    can_repair_target(&entry, &previous, target, product, &mime, image_version)
-                });
+            && command.as_deref().is_some_and(|command| {
+                let Some(previous) =
+                    generated_target(command, registered.as_deref(), name, product, target)
+                else {
+                    return false;
+                };
+                // A router still owns delivery. Repair only a missing
+                // recorded candidate, leaving live alternatives alone.
+                if offer
+                    && (previous.exists()
+                        || !registered
+                            .as_deref()
+                            .is_some_and(|saved| matches_record(command, &previous, saved)))
+                {
+                    return false;
+                }
+                can_repair_target(&entry, &previous, target, product, &mime, image_version)
+            });
         let exec = exec.filter(|_| repair);
         // A wrapper can be eligible for discovery long after the user
         // cleared a removal. Recheck on each launch: a system router
@@ -1047,7 +1086,7 @@ pub(crate) fn register_linux(
         }
         let write = registered.is_none()
             || restore_order
-            || command.as_str() != exec
+            || command.as_deref() != Some(exec.as_str())
             || entry.value("Desktop Entry", IMAGE_VERSION).ok().as_deref() != image_version;
         (exec, write)
     } else {
@@ -1065,8 +1104,13 @@ pub(crate) fn register_linux(
         (exec, true)
     };
     if write_launcher {
-        // The generic cacheless scan needs a literal trailing delimiter.
-        entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
+        if defer {
+            entry.set_value("Desktop Entry", "MimeType", "");
+            entry.set_string("Desktop Entry", WITHDRAWN, &mime);
+        } else {
+            // The generic cacheless scan needs a literal trailing delimiter.
+            entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
+        }
         entry.set_string("Desktop Entry", "Exec", &exec);
         entry.set_string("Desktop Entry", REGISTERED_EXEC, &exec);
         if let Some(version) = image_version {
@@ -1081,7 +1125,7 @@ pub(crate) fn register_linux(
         }
         return Ok(());
     }
-    if let Registration::Selected { promote_quoted } = action {
+    if let Registration::Selected { promote_quoted, .. } = action {
         // Generic xdg-mime can skip a quoted Exec and send links to the
         // first cached router. Only a global first choice can take that slot.
         if promote_quoted && exec.starts_with('"') && prior_order.first() != Some(&generated) {
