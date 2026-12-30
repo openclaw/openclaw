@@ -19,6 +19,7 @@ struct RootSideRail: View {
 
     let presentation: RootSidebarPresentation
     let selectedDestination: RootTabs.SidebarDestination
+    let isDrawerLayout: Bool
     let showsPages: Bool
     let animation: Animation?
     let selectDestination: (RootTabs.SidebarDestination) -> Void
@@ -31,12 +32,14 @@ struct RootSideRail: View {
             offersShare: self.appModel.chatPresentation.viewModel?.gatewayHasMultiplePeople == true).slots
         ZStack(alignment: .bottom) {
             if isPresented {
-                RootSidebarFooter(
-                    axis: .vertical,
-                    isSettingsSelected: self.selectedDestination == .settings,
-                    selectDestination: self.selectDestination,
-                    openSearch: self.openSearch)
-                    .transition(.opacity)
+                if self.isDrawerLayout || slots >= 2 {
+                    RootSidebarFooter(
+                        axis: .vertical,
+                        isSettingsSelected: self.selectedDestination == .settings,
+                        selectDestination: self.selectDestination,
+                        openSearch: self.openSearch)
+                        .transition(.opacity)
+                }
             } else if self.showsPages, slots > 0 {
                 self.pageSwitcher(Self.pages(
                     pinned: RootTabs.visiblePinnedSidebarPages(

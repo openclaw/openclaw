@@ -310,10 +310,11 @@ struct RootTabs: View {
                     geometry.frame(in: .global).maxY
                 } action: { self.sidebarPresentation.contentBottom = $0 }
                 .overlay(alignment: .bottomTrailing) {
-                    if isDrawerLayout, let edge = self.verticalToolbarEdge {
+                    if let edge = self.verticalToolbarEdge {
                         RootSideRail(
                             presentation: self.sidebarPresentation,
                             selectedDestination: self.selectedSidebarDestination,
+                            isDrawerLayout: isDrawerLayout,
                             showsPages: self.isPageRootUncovered,
                             animation: self.sidebarAnimation,
                             selectDestination: self.selectSidebarDestination,
@@ -428,7 +429,7 @@ struct RootTabs: View {
                 selectSession: self.selectSidebarSession,
                 openPagesEditor: self.openSidebarPagesEditor,
                 openSearch: { self.setSearchPresented(true) },
-                showsFooter: drawerSafeAreaInsets == nil || !self.hasVerticalToolbar,
+                showsFooter: !self.hasVerticalToolbar,
                 drawerFooterBottomInset: drawerSafeAreaInsets.map { $0.bottom + 8 } ?? 0)
         }
         .padding(.top, drawerSafeAreaInsets.map {
