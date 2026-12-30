@@ -361,7 +361,7 @@ function produceMemorySearchConfig(
       );
     }
     if (candidateInheritedRemote) {
-      const defaultProviderId = resolveMemorySearchProviderId(defaults?.provider ?? provider);
+      const defaultProviderId = resolveMemorySearchProviderId(defaults?.provider);
       const defaultAdapter = getConfiguredMemoryEmbeddingProvider(defaultProviderId, cfg);
       const defaultAdapterId =
         defaultAdapter?.id ??

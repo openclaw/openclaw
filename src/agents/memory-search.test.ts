@@ -1368,6 +1368,49 @@ describe("memory search config", () => {
     expect(resolved?.remote?.headers).toBeUndefined();
   });
 
+  it("withholds inherited shared-router credentials when the shared provider is omitted", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          model: "shared-model",
+          remote: {
+            baseUrl: "https://router.example/v1?tenant=a/",
+            apiKey: "router-owned-key",
+            headers: { "X-Router": "owner" },
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: { provider: "box", model: "box-owned-model" },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          box: {
+            api: "openai-completions",
+            baseUrl: "https://box.example/v1",
+            apiKey: "box-owned-key",
+            models: [],
+          },
+        },
+      },
+    });
+
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "box");
+    expect(resolved?.remote).toMatchObject({
+      baseUrl: "https://router.example/v1?tenant=a/",
+    });
+    expect(resolved?.remote?.apiKey).toBeUndefined();
+    expect(resolved?.remote?.headers).toBeUndefined();
+  });
+
   it("withholds shared-router credentials when the source adapter uses another request path", () => {
     const cfg = asConfig({
       memory: {
