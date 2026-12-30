@@ -5,6 +5,14 @@ import { en } from "./en.ts";
 
 const catalog = {
   chat: {
+    background: {
+      action: "Run in background",
+      request: "Request {number}",
+      denied:
+        "You don’t have permission to move this request. Wait for the reply or queue your message.",
+      unavailable:
+        "You can’t move this request right now. Wait for the reply or queue your message.",
+    },
     sessionDetails: {
       automationUpdateError: "Couldn’t load the latest automation list.",
       automationOffline:
@@ -424,6 +432,7 @@ const catalog = {
 export const registerChatSessionOptionalEnglish = Object.assign(
   () => {
     registerChatSessionEnglish();
+    mergeCatalog(en.chat, { background: catalog.chat.background });
     mergeCatalog(en.chat.sessionDetails, catalog.chat.sessionDetails);
     Object.assign(en.chat.sessionAutomation, catalog.chat.sessionAutomation);
     Object.assign(en.chat.activityPills, catalog.chat.activityPills);

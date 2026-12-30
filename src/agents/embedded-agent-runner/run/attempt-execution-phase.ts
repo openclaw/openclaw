@@ -170,6 +170,7 @@ export async function runEmbeddedAttemptExecutionPhase(
     getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
     onModelUsage,
     applyPermissionMode: input.lifecycle.applyPermissionMode,
+    yieldForCommandExit: input.lifecycle.yieldForCommandExit,
     runAbortController: input.runAbortController,
     abortRun,
     markExternalAbort: () => mergeTerminal({ kind: "aborted", source: "external" }),

@@ -125,6 +125,7 @@ export function createTranscriptMessageOptions(
   return {
     ...presentation,
     channelAvatar: props.channelAvatar,
+    backgroundRequests: props.backgroundRequests,
 
     onReply: props.onSetReply ? (target) => context.onSetReply?.(target) : undefined,
     onOpenReply: (replyToId: string) => context.onOpenReply?.(replyToId),

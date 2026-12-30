@@ -1,13 +1,33 @@
 import type { JSX } from "@solidjs/web";
-import { For, onSettled } from "solid-js";
+import { For, Show, lazy, onSettled } from "solid-js";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { useApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../../lib/reactive/projection.ts";
+import type { ProcessesPanelData } from "../processes-panel-data.ts";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+
+const Running = lazy(() => import("../chat-background-requests.tsx"), {
+  export: "RunningRequests",
+});
+
+export function RunningRequests(props: { processes: () => ProcessesPanelData | undefined }) {
+  return (
+    <Show
+      when={props
+        .processes()
+        ?.snapshot.rows.some((row) => row.request !== undefined && row.status === "running")}
+    >
+      <ChatLazyBoundary>
+        <Running processes={props.processes} />
+      </ChatLazyBoundary>
+    </Show>
+  );
+}
 
 export type SessionPanelProps = { sessionKey: string; agentId: string; presented: boolean };
 type SessionPanelData = {

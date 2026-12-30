@@ -534,6 +534,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
         sessionKey: owed.to.sessionKey,
         source: "exec",
         sourceRunId: owed.originFacts?.sourceRunId,
+        replyToId: owed.originFacts?.replyToId,
         mcpTask: owed.originFacts?.mcpTask,
         execDelivery: owed.originFacts?.execDelivery,
         execResultStored: stored,
@@ -649,6 +650,7 @@ async function notifyOnExit(
         originFacts: {
           operatorSource,
           sourceRunId: session.startedByRunId,
+          replyToId: session.request?.replyToId,
           execDelivery,
           mcpTask: session.mcpTask,
         },

@@ -11,7 +11,6 @@ import {
   desktopDetailsPeopleState,
   desktopPeopleSnapshotUpdate,
 } from "./chat-details-people-data.ts";
-import { createDetailsProcessesPresentation } from "./chat-details-processes-presentation.ts";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { getChatOutputsCount, hasChatDesktopOutputs } from "./chat-outputs-data.ts";
 import {
@@ -121,7 +120,9 @@ export function ChatDetailsObservers(props: {
     { equals: (before, after) => before.every((value, index) => value === after[index]) },
   );
   const processSnapshot = () => processes()?.snapshot;
-  const running = createDetailsProcessesPresentation(() => processSnapshot()?.rows ?? []);
+  const running = createMemo(
+    () => processSnapshot()?.rows.filter((row) => row.status === "running") ?? [],
+  );
   const hasProcesses = () => {
     if (!props.chat?.onOpenProcesses) {
       return false;

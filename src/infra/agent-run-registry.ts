@@ -142,6 +142,7 @@ export function registerAgentRunContext(
   existing.completionSource ??= context.completionSource;
   existing.execSourceRunId ??= context.execSourceRunId;
   existing.resumesRunId ??= context.resumesRunId;
+  existing.replyToId ??= context.replyToId;
   existing.wakeSource ??= context.wakeSource;
   existing.replyOrigin ??= context.replyOrigin;
   existing.iosCompletion ??= context.iosCompletion;

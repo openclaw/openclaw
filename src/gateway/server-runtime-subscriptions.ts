@@ -259,6 +259,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             sessionEventSubscribers: params.sessionEventSubscribers,
             sessionMessageSubscribers: params.sessionMessageSubscribers,
             getSessionRowProjection: params.getSessionRowProjection,
+            resolveChatRunSource: getScopedRpcSource,
             getIncognitoRowReader: (event) =>
               eventRowOwners.get(event)?.incognito ? () => getLifecycleEventRow(event) : undefined,
             loadGatewaySessionLifecycleSnapshotForEvent: (key, options) => {

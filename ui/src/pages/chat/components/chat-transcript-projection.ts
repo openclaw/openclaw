@@ -487,6 +487,7 @@ export function projectChatTranscript(
     [...transcriptChain.interruptedRunIds].join(" "),
     activityRunId,
     activityGroupKey,
+    props.backgroundRequests?.moveRunId,
     Boolean(props.runWorking),
     Boolean(props.runFinalizing),
     startupLabel,

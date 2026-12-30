@@ -35,7 +35,11 @@ import {
   publicationPullRequest,
   retainedPublication,
 } from "./components/chat-pull-requests.ts";
-import { syncSessionPanelInputs, useSessionPanel } from "./components/chat-session-panel.tsx";
+import {
+  RunningRequests,
+  syncSessionPanelInputs,
+  useSessionPanel,
+} from "./components/chat-session-panel.tsx";
 import { createChatSessionSharingMobileAdapter } from "./components/chat-session-sharing-mobile-adapter.ts";
 import type { PreparedChatSessionSharing } from "./components/chat-session-sharing-shared.tsx";
 import type { ChatSessionVersionsMobileProps } from "./components/chat-session-versions-mobile.tsx";
@@ -263,6 +267,7 @@ function MobileHostContent(
     kind: "root",
     content: {
       entries: {
+        backgroundRequests: <RunningRequests processes={processes} />,
         labels: {
           people: t("chat.mobileDetails.people"),
           taskProgress: t("sessionProgressCard.composerTitle"),

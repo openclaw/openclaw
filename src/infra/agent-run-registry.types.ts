@@ -28,6 +28,7 @@ export type AgentRunContext = {
   }>;
   execSourceRunId?: string;
   resumesRunId?: string;
+  replyToId?: string;
   wakeSource?: import("../sessions/input-provenance.js").HiddenWakeSource;
   replyLane?: ReplyRunLane;
   watchdogStopped?: true;

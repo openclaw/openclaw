@@ -40,6 +40,7 @@ import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import type { MentionInbox } from "../mention-inbox.types.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import { projectSessionDisplayMessage } from "../session-display-projection.js";
 import { formatForLog } from "../ws-log.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import { requiresRuntimeApprovedChatInput } from "./chat-send-local-input.js";
@@ -235,10 +236,19 @@ export function createGatewayChatUserTurnController(params: {
   const committedInput = createDeferredCore<UserTurnOriginalInputCommit>();
   const submittedInput =
     requiresRuntimeApproval && !deferTranscript ? createDeferredCore() : undefined;
+  const onOriginalInputCommitted = (commit: UserTurnOriginalInputCommit) => {
+    committedInput.resolve(commit);
+    if (humanInput && request.turnKind === "main") {
+      admission.sourceRef.adapter.backgroundInput = () => ({
+        messageId: commit.anchor.entryId,
+        label: projectSessionDisplayMessage(commit.message, { flattenMarkdown: true })?.text ?? "",
+      });
+    }
+  };
   const recorder: UserTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
     onMessagePersisted: params.onMessagePersisted,
     onInputSubmitted: submittedInput?.resolve,
-    onOriginalInputCommitted: committedInput.resolve,
+    onOriginalInputCommitted,
     ...(request.activeSteer ? { trackInputCompletion: true } : {}),
     ...(recoveredInput ? { message: recoveredInput.target.message } : {}),
     pendingInputRequestFingerprint:
@@ -407,7 +417,7 @@ export function createGatewayChatUserTurnController(params: {
               }
             : {}),
           onOriginalInputCommitted: (commit: UserTurnOriginalInputCommit) => {
-            committedInput.resolve(commit);
+            onOriginalInputCommitted(commit);
             const { message, anchor } = commit;
             const { retained, text } = selectedCommittedMentions(message);
             if (!retained.length) {

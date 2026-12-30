@@ -118,6 +118,7 @@ export type ToolStreamHost = {
   agentsList?: UiSessionDefaultsHost["agentsList"];
   hello?: UiSessionDefaultsHost["hello"];
   chatRunId: string | null;
+  chatBackgroundReadyRunId?: string;
   chatQueue?: readonly ChatQueueItem[];
   chatMessages?: unknown[];
   chatRunUsageById?: Map<string, RunOutputUsage>;
@@ -152,6 +153,7 @@ export type LiveToolStreamState = Pick<ToolStreamHost, "toolStreamById" | "toolS
 
 export type ToolStreamState = Pick<
   ToolStreamHost,
+  | "chatBackgroundReadyRunId"
   | "toolStreamById"
   | "toolStreamOrder"
   | "chatToolMessages"

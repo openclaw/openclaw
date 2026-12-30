@@ -1,18 +1,24 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-pane-stop.test/"} */
 
+import { createComponent } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createChatPaneSessionActionCallbacks } from "./chat-pane-session-controls.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
+import { MoveRequest } from "./components/chat-message-deferred.tsx";
 import { handleAbortChat, replayPendingChatAbort } from "./run-lifecycle.ts";
+import { handleStreamStatus } from "./tool-stream-status.ts";
 
 function sessionsWith(...sessions: GatewaySessionRow[]) {
   return { ...createSessionsListResult(), sessions };
@@ -118,6 +124,47 @@ describe("chat pane compact intent", () => {
     }
     await compact?.();
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("chat pane Run in background", () => {
+  it("offers the move only while the Gateway allows it and explains a refusal", async () => {
+    const { state, session, callbacks, request, onDenied } = createStopFixture();
+    state.currentSessionId = session.sessionId;
+    const runId = "original-run";
+    const status = (canMoveToBackground: boolean) =>
+      handleStreamStatus(state, {
+        sessionKey: session.key,
+        runId,
+        seq: 1,
+        ts: Date.now(),
+        stream: "run_status",
+        data: { phase: "running_tool", canMoveToBackground },
+      });
+    expect(callbacks().backgroundRequests).toBeUndefined();
+    status(true);
+    request.mockImplementation(async (method) => {
+      if (method === "chat.background") {
+        throw new GatewayRequestError({ code: "FORBIDDEN", message: "Only the person who asked" });
+      }
+      return { sessionInfo: session, messages: [] };
+    });
+    const move = mountSolid(() =>
+      createComponent(MoveRequest, { controls: callbacks().backgroundRequests, runId }),
+    );
+    await waitForSolid(() =>
+      expect(move.getByRole("button", { name: "Run in background" })).toBeDefined(),
+    );
+    move.getByRole("button", { name: "Run in background" }).click();
+    await waitForSolid(() => expect(onDenied).toHaveBeenCalledOnce());
+    expect(onDenied.mock.calls[0]?.[0]).toContain("permission");
+    expect(request).toHaveBeenCalledWith("chat.background", {
+      sessionKey: session.key,
+      sessionId: session.sessionId,
+      runId,
+    });
+    status(false);
+    expect(callbacks().backgroundRequests).toBeUndefined();
   });
 });
 

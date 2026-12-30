@@ -3,7 +3,7 @@ import { emitAgentEvent } from "./agent-events.js";
 
 export function emitAgentRunStatusEvent(params: {
   runId: string;
-  phase: ChatRunStartupPhase;
+  phase: ChatRunStartupPhase | "running_tool";
   reason?: "device";
   sessionKey?: string;
   agentId?: string;

@@ -2,6 +2,7 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup, SystemEventGroup } from "../../lib/chat/chat-types.ts";
+import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import {
   assistantMessageCanOwnTurnActions,
   groupEndsRunInFailure,
@@ -147,6 +148,12 @@ export function agentRunFrameActiveStatusParts(
     )
     ? parts
     : undefined;
+}
+
+function repliesToEarlierMessage(item: AgentRunFrameInput): boolean {
+  return chatItemGroups(item).some((group) =>
+    group.messages.some(({ message }) => normalizeMessage(message).replyTarget?.kind === "id"),
+  );
 }
 
 export function coalesceAgentRunFrames(
@@ -319,6 +326,10 @@ export function coalesceAgentRunFrames(
     ) {
       addPart(item);
       continue;
+    }
+    if (resuming && candidateRunId && candidateRunId !== runId && repliesToEarlierMessage(item)) {
+      flush();
+      afterHandoff = false;
     }
     if (resuming && candidateRunId && candidateRunId !== runId) {
       boundaryId = undefined;

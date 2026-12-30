@@ -62,6 +62,7 @@ export type ChatDetailsMobileRootProps = {
     | "session",
     string
   >;
+  backgroundRequests?: JSX.Element;
   people?: ChatDetailsMobileEntry;
   sharingOptions?: JSX.Element;
   taskProgress?: ChatDetailsMobileEntry;
@@ -171,6 +172,7 @@ export function ChatDetailsMobileRoot(props: ChatDetailsMobileRootProps) {
 
   return (
     <div class="chat-details-mobile-root">
+      {props.backgroundRequests}
       <Show when={props.people || props.sharingOptions}>
         <RootGroup name="people" label={props.labels.people} heading={false}>
           <Show when={props.people}>

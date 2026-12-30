@@ -230,13 +230,15 @@ mapping.
 | `command-arg-mode`         | no       | `raw`   | Tool dispatch forwards `{ command: "<raw args>", commandName: "<slash command>", skillName: "<skill name>" }`. |
 | `homepage`                 | no       | —       | URL shown as "Website" in the macOS Skills UI. Also accepted as `metadata.openclaw.homepage`.                  |
 
-Use `{baseDir}` in the body to reference files in the skill directory, for example
-`{baseDir}/scripts/run.sh`.
+Use `{baseDir}` for skill files, for example `{baseDir}/scripts/run.sh`.
+
+Set `metadata.openclaw.kind` to `workflow` to offer **Run in background** for the
+workflow's commands in Control UI chat.
 
 ## Gating
 
-`metadata.openclaw` in the frontmatter controls when a skill is eligible. A skill
-without it is always eligible unless disabled.
+`metadata.openclaw` controls eligibility. Skills without it are always eligible unless
+disabled.
 
 ```markdown
 ---

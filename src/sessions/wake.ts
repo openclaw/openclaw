@@ -397,6 +397,7 @@ const turnKey = ({ owed, options }: Waiting) =>
   JSON.stringify([
     owed.kind,
     owed.originFacts?.sourceRunId,
+    owed.originFacts?.replyToId,
     options?.resumesRunId,
     owed.originFacts?.mcpTask,
     owed.originFacts?.execDelivery,
@@ -427,6 +428,7 @@ async function runTurn(item: Waiting, target: SessionEventTarget): Promise<Sessi
             sessionKey: owed.to.sessionKey,
             source: owed.kind,
             sourceRunId: owed.originFacts?.sourceRunId,
+            replyToId: owed.originFacts?.replyToId,
             mcpTask: owed.originFacts?.mcpTask,
             execResultStored: true,
             execDelivery: owed.originFacts?.execDelivery,

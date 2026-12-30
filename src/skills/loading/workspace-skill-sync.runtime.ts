@@ -491,6 +491,7 @@ export async function syncWorkspaceSkills(params: {
         skillFile: resolvedSkillFiles[index] ?? entry.skill.filePath,
         skillName: entry.skill.name,
         skillSource: resolveSkillTelemetrySource(entry.skill),
+        workflow: entry.skill.workflow,
       }),
     );
     if (!copyFailed) {

@@ -533,18 +533,18 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 ## Stop and abort
 
 - **Stop** and `/stop` end the current turn and its sub-agents. Your draft and queued messages are kept. Plain text `stop` is a normal message.
-- You can stop your own work from any browser or device. Owning or joining a conversation does not let you stop another person's work.
-- **Queue paused** covers this pane’s unsent queue (**Resume** or **Clear paused**). Messages the Gateway accepted can run next.
+- **Run in background** beside a workflow skill’s command frees the chat; the workflow resumes when it ends, replying to your question. Stop it from **Details**.
+- You can stop your own work from any device. Owning or joining a conversation doesn't let you stop someone else's work.
+- **Queue paused** covers this pane’s unsent messages (**Resume** or **Clear paused**). Accepted messages can run.
 - If Stop could not end every sub-agent, check `/subagents list`. See [Sub-agent stopping](/tools/subagents#stopping).
 
 ### Follow-ups while the agent is working
 
-- **Queue** waits for the agent's final message, sub-agent and command results included. With Queue, a message you type while a [question](/tools/ask-user) from the current reply is open is sent as **Steer** instead.
+- **Queue** waits for the final reply, including command and sub-agent results. While a [question](/tools/ask-user) is open, messages use **Steer** instead.
 - **Steer** gives the agent your message after its current step. Until then, it waits above the composer as **Steering…**.
 
-Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
-working**. You can steer, edit, or reorder queued messages above the composer. With a **Can
-send** invitation, your messages always wait their turn.
+Set the default in **Settings → Appearance → Chat → Follow-ups while the agent is working**.
+Steer, edit, or reorder queued messages above the composer. **Can send** invitees always queue.
 
 <a id="send-and-history-semantics" />
 

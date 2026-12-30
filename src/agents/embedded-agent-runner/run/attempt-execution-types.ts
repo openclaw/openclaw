@@ -81,6 +81,7 @@ export type EmbeddedAttemptExecutionPhaseInput = {
       yieldMessageWaitRegistered?: boolean;
       yieldExecWakeArmed?: boolean;
     };
+    yieldForCommandExit?: () => boolean;
     setToolSearchCatalogExecutor: (
       executor: ReturnType<typeof prepareEmbeddedAttemptStream>["toolSearchCatalogExecutor"],
     ) => void;

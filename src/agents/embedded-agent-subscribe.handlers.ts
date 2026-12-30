@@ -3,6 +3,11 @@ import {
   type AgentAssistantSourceReceipt,
   bindAgentAssistantSource,
 } from "../infra/agent-events.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
+import {
+  isHostGeneratedInputProvenance,
+  normalizeInputProvenance,
+} from "../sessions/input-provenance.js";
 import { resolveAssistantReplySource } from "./embedded-agent-reply-source.js";
 import {
   handleAgentEnd,
@@ -98,6 +103,23 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
           ...evt.message.openclawDelivery,
           sourceMessageId: assistantReplyToId,
         };
+      }
+      const requestId = getAgentRunContext(ctx.params.runId)?.replyToId;
+      if (
+        evt.type === "message_end" &&
+        requestId &&
+        !evt.message.openclawDelivery?.replyToId &&
+        !ctx.params
+          .getUserTranscriptContexts?.()
+          ?.some(
+            ({ transcriptMessage: message }) =>
+              message.role === "user" &&
+              !isHostGeneratedInputProvenance(
+                normalizeInputProvenance("provenance" in message ? message.provenance : undefined),
+              ),
+          )
+      ) {
+        evt.message.openclawDelivery = { ...evt.message.openclawDelivery, replyToId: requestId };
       }
     }
     const assistantReasoning = ctx.captureModelEvent(evt);
