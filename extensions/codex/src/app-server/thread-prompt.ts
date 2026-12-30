@@ -117,7 +117,12 @@ function listDynamicToolNames(dynamicTools: readonly CodexDynamicToolSpec[] | un
 }
 
 export function buildCodexToolResultGuidance(tools: readonly CodexDynamicToolSpec[]): string {
-  const names = listDynamicToolNames(tools);
+  const names = listDynamicToolNames(
+    tools.filter(
+      (spec) =>
+        spec.type !== "namespace" || spec.name !== CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+    ),
+  );
   return joinPresentSections(
     names.includes("read")
       ? "In Codex Code Mode, a text file read returns a plain string. Use it directly."

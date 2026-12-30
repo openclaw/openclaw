@@ -288,6 +288,9 @@ describe("createCodexDynamicToolBridge", () => {
         namespace: CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
       };
       const bridge = createBridge(filterCodexDynamicTools(tools, {}));
+      expect(buildCodexToolResultGuidance(bridge.availableSpecs)).not.toContain(
+        "a text file read returns",
+      );
       const response = await bridge.handleToolCall(call);
       expect(response.success).toBe(true);
       expect(firstInputText(response)).toContain(source.trim());

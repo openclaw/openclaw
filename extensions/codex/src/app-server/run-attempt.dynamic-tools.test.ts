@@ -140,9 +140,11 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
     );
   });
 
-  it("delivers return guidance only for available Code Mode tools", async () => {
+  it("keeps memory guidance but omits direct-only reads from Code Mode instructions", async () => {
     const search = createRuntimeDynamicTool("memory_search");
-    const { harness, run } = await startTool(search);
+    const read = createRuntimeDynamicTool("read");
+    read.catalogMode = "direct-only";
+    const { harness, run } = await startTool([read, search]);
     try {
       await run.waitForTurnAccepted();
       const start = harness.requests.find(({ method }) => method === "thread/start")
@@ -150,6 +152,13 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       expect(start.developerInstructions).toContain("JSON.parse(result).results");
       expect(start.developerInstructions).toContain("If the text is truncated");
       expect(start.developerInstructions).not.toContain("a text file read returns");
+      expect(start.dynamicTools).toContainEqual(
+        expect.objectContaining({
+          type: "namespace",
+          name: "openclaw_direct",
+          tools: expect.arrayContaining([expect.objectContaining({ name: "read" })]),
+        }),
+      );
       expect(flattenCodexDynamicToolFunctions(start.dynamicTools ?? [])).toContainEqual(
         expect.objectContaining({ name: search.name, description: search.description }),
       );
