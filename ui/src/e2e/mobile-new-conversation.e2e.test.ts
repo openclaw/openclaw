@@ -84,8 +84,11 @@ suite.define(() => {
     ["drawer", ".sidebar-session-toolbar .sidebar-new-session"],
     ["header", ".header-new-session"],
     ["sessions", ".sessions-new-session"],
-  ])("returns mobile %s link focus to main content", async (source, selector) => {
-    const tablet = source === "sessions";
+    ["dashboards", ".dashboards-empty__action"],
+    ["shortcut", ".dashboards-empty__action"],
+  ])("routes mobile %s focus when opening New Session", async (source, selector) => {
+    const gallery = source === "dashboards" || source === "shortcut";
+    const tablet = source === "sessions" || gallery;
     await suite.withPage(
       {
         ...mobile,
@@ -94,15 +97,45 @@ suite.define(() => {
         userAgent: tablet ? "iPad" : "iPhone",
       },
       async ({ page }) => {
-        await installScenario(page, undefined, true);
-        await page.goto(suite.server.baseUrl + "sessions");
+        if (source === "shortcut") {
+          await page.addInitScript(() => {
+            Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+          });
+        }
+        if (gallery) {
+          await installMockGateway(page, {
+            methodResponses: {
+              "sessions.list": {
+                cases: [
+                  {
+                    match: { hasBoard: true },
+                    response: {
+                      count: 0,
+                      sessions: [],
+                      ts: 1,
+                      path: "",
+                      defaults: { contextTokens: null, model: null, modelProvider: null },
+                    },
+                  },
+                ],
+              },
+            },
+          });
+        } else {
+          await installScenario(page, undefined, true);
+        }
+        await page.goto(suite.server.baseUrl + (gallery ? "dashboards" : "sessions"));
         if (source === "drawer") {
           await navigationDrawerToggle(page).tap();
           await waitForMobileSidebarDrawerOpen(page);
         }
-        await page.locator(selector).press("Enter");
+        await page.locator(selector).press(source === "shortcut" ? "Meta+Shift+o" : "Enter");
         await page.locator(".new-session-page__message").waitFor();
-        await page.locator("#control-ui-main:focus").waitFor();
+        await page
+          .locator(
+            source === "shortcut" ? ".new-session-page__message:focus" : "#control-ui-main:focus",
+          )
+          .waitFor();
       },
     );
   });

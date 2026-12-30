@@ -70,6 +70,12 @@ export function isFirstUseRoute({ routeId, location }: ShellRouteState): boolean
 }
 
 export class ShellNavigationOwner {
+  private pendingComposerFocus?: () => void;
+
+  get composerFocusRequested(): boolean {
+    return this.pendingComposerFocus !== undefined;
+  }
+
   private communityInviteVisitAllowed: boolean | undefined;
 
   constructor(private readonly host: ShellNavigationHost) {}
@@ -129,8 +135,20 @@ export class ShellNavigationOwner {
     const target = isSessionRouteId(routeId)
       ? this.chatNavigationOptions(routeId, options)
       : options;
+    this.pendingComposerFocus = onNavigated;
     if (onNavigated) {
-      void context.navigateAndWait(routeId, target).then(onNavigated, () => undefined);
+      const finish = (success: boolean) => {
+        if (this.pendingComposerFocus === onNavigated) {
+          this.pendingComposerFocus = undefined;
+          if (success) {
+            onNavigated();
+          }
+        }
+      };
+      void context.navigateAndWait(routeId, target).then(
+        () => finish(true),
+        () => finish(false),
+      );
     } else {
       context.navigate(routeId, target);
     }

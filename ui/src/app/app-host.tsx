@@ -11,6 +11,7 @@ import type { CommandPaletteTargetDetail } from "../components/command-palette-c
 import { activeElement } from "../components/focus-navigation.ts";
 import { askBrandLabel } from "../components/theme-brand-label.ts";
 import { normalizeAgentLabel } from "../lib/agents/display.ts";
+import { isMobileBrowserPlatform } from "../lib/browser-platform.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
 import { subscribeI18n } from "../lib/reactive/i18n.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
@@ -277,7 +278,33 @@ export class ShellOwner
       const updateRoute = () => {
         const next = selectShellRouteState(runtime.router.getState());
         if (!equalShellRouteState(this.routeState, next)) {
+          const previous = this.routeState.committedRouteId;
           this.shellNavigation.updateRouteState(next);
+          if (
+            previous &&
+            previous !== "new-session" &&
+            next.committedRouteId === "new-session" &&
+            !this.shellNavigation.composerFocusRequested &&
+            !this.navDrawerOpen &&
+            isMobileBrowserPlatform()
+          ) {
+            const trigger = activeElement(this.element);
+            void this.updateComplete.then(() => {
+              if (
+                trigger &&
+                trigger !== document.body &&
+                !document.openClawModalLayers?.size &&
+                this.isConnected &&
+                this.context === context &&
+                this.routeState.committedRouteId === next.committedRouteId &&
+                this.routeState.routeId === "new-session" &&
+                !this.navDrawerOpen &&
+                activeElement(this.element) === document.body
+              ) {
+                this.shellChrome.restoreFocusTo(this.contentElement);
+              }
+            });
+          }
         } else if (this.routeState.sessionUrlPending !== next.sessionUrlPending) {
           this.routeState = next;
           this.shellNavigation.synchronizeSessionUrl();
