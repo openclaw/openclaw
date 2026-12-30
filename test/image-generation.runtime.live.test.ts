@@ -1,8 +1,8 @@
 import {
-  registerProviderPlugin,
+  capturePluginRegistration,
   requireRegisteredProvider,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { resolveDefaultAgentDir } from "../src/agents/agent-scope.js";
 import { isBillingErrorMessage } from "../src/agents/failover/classify.js";
 import { collectProviderApiKeys } from "../src/agents/live-auth-keys.js";
@@ -21,7 +21,7 @@ import {
 } from "../src/media-generation/live-test-helpers.js";
 import { encodePngRgba, fillPixel } from "../src/media/png-encode.js";
 import { maybeLoadShellEnvForGenerationProviders } from "../src/test-utils/generation-live-test-helpers.js";
-import { loadBundledProviderPlugin as loadBundledProviderPluginFromTestHelper } from "./helpers/media-generation/bundled-provider-builders.js";
+import { loadBundledProviderPlugin } from "./helpers/media-generation/bundled-provider-builders.js";
 
 const LIVE = isLiveTestEnabled();
 const REQUIRE_PROFILE_KEYS =
@@ -43,12 +43,11 @@ type LiveProviderCase = {
   pluginName: string;
   providerId: string;
   defaultEditEnabled?: boolean;
+  useRegisteredDefault?: boolean;
 };
 
 type LiveImageCase = {
   id: string;
-  providerId: string;
-  modelRef: string;
   prompt: string;
   size?: string;
   resolution?: "1K" | "2K" | "4K";
@@ -61,12 +60,6 @@ function resolvePositiveIntegerEnv(raw: string | undefined, fallback: number): n
   }
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
-}
-
-function loadBundledProviderPlugin(
-  pluginId: string,
-): ReturnType<typeof loadBundledProviderPluginFromTestHelper> {
-  return loadBundledProviderPluginFromTestHelper(pluginId);
 }
 
 const PROVIDER_CASES: LiveProviderCase[] = [
@@ -105,6 +98,7 @@ const PROVIDER_CASES: LiveProviderCase[] = [
     pluginId: "openrouter",
     pluginName: "OpenRouter Provider",
     providerId: "openrouter",
+    useRegisteredDefault: true,
   },
   {
     pluginId: "vydra",
@@ -116,9 +110,7 @@ const PROVIDER_CASES: LiveProviderCase[] = [
     pluginName: "xAI Provider",
     providerId: "xai",
   },
-]
-  .filter((entry) => (providerFilter ? providerFilter.has(entry.providerId) : true))
-  .toSorted((left, right) => left.providerId.localeCompare(right.providerId));
+];
 
 function createEditReferencePng(): Buffer {
   const width = 192;
@@ -164,6 +156,32 @@ function resolveProviderModelForLiveTest(providerId: string, modelRef: string): 
   return modelRef.slice(0, slash) === providerId ? modelRef.slice(slash + 1) : modelRef;
 }
 
+async function resolveLiveImageProvider(
+  entry: LiveProviderCase,
+  cfg: OpenClawConfig,
+  modelRef?: string,
+) {
+  const { imageGenerationProviders } = capturePluginRegistration({
+    ...(await loadBundledProviderPlugin(entry.pluginId)),
+    id: entry.pluginId,
+    name: entry.pluginName,
+    source: "test",
+    config: cfg,
+  });
+  const provider = requireRegisteredProvider(
+    imageGenerationProviders,
+    entry.providerId,
+    "image provider",
+  );
+  const providerModel = modelRef
+    ? resolveProviderModelForLiveTest(entry.providerId, modelRef)
+    : provider.defaultModel;
+  if (!providerModel) {
+    throw new Error(`${entry.providerId}: no registered image model`);
+  }
+  return { provider, providerModel };
+}
+
 function formatProviderFilter(filter: Set<string> | null): string {
   return filter ? [...filter].toSorted((a, b) => a.localeCompare(b)).join(", ") : "";
 }
@@ -189,7 +207,6 @@ function expectImageLiveSweepPassed(params: {
 
 function buildLiveCases(params: {
   providerId: string;
-  modelRef: string;
   editEnabled: boolean;
   editResolution?: LiveImageCase["resolution"];
 }): LiveImageCase[] {
@@ -200,8 +217,6 @@ function buildLiveCases(params: {
   const cases: LiveImageCase[] = [
     {
       id: `${params.providerId}:generate`,
-      providerId: params.providerId,
-      modelRef: params.modelRef,
       prompt: generatePrompt,
       size: "1024x1024",
     },
@@ -209,8 +224,6 @@ function buildLiveCases(params: {
   if (params.editEnabled) {
     cases.push({
       id: `${params.providerId}:edit`,
-      providerId: params.providerId,
-      modelRef: params.modelRef,
       prompt: editPrompt,
       resolution: params.editResolution,
       inputImages: [
@@ -238,14 +251,17 @@ describeLive("image generation live (provider sweep)", () => {
       const skipped: string[] = [];
       const failures: string[] = [];
 
-      maybeLoadShellEnvForGenerationProviders(PROVIDER_CASES.map((entry) => entry.providerId));
+      const providers = PROVIDER_CASES.filter(
+        (entry) => !providerFilter || providerFilter.has(entry.providerId),
+      ).toSorted((left, right) => left.providerId.localeCompare(right.providerId));
+      maybeLoadShellEnvForGenerationProviders(providers.map((entry) => entry.providerId));
 
-      for (const providerCase of PROVIDER_CASES) {
+      for (const providerCase of providers) {
         const modelRef =
           envModelMap.get(providerCase.providerId) ??
           configuredModels.get(providerCase.providerId) ??
           DEFAULT_LIVE_IMAGE_MODELS[providerCase.providerId];
-        if (!modelRef) {
+        if (!modelRef && !providerCase.useRegisteredDefault) {
           skipped.push(`${providerCase.providerId}: no model configured`);
           continue;
         }
@@ -269,21 +285,14 @@ describeLive("image generation live (provider sweep)", () => {
           continue;
         }
 
-        const { imageProviders } = await registerProviderPlugin({
-          plugin: await loadBundledProviderPlugin(providerCase.pluginId),
-          id: providerCase.pluginId,
-          name: providerCase.pluginName,
-        });
-        const provider = requireRegisteredProvider(
-          imageProviders,
-          providerCase.providerId,
-          "image provider",
+        const { provider, providerModel } = await resolveLiveImageProvider(
+          providerCase,
+          cfg,
+          modelRef,
         );
-        const providerModel = resolveProviderModelForLiveTest(providerCase.providerId, modelRef);
         const { edit } = resolveImageGenerationModelCapabilities(provider, providerModel);
         const liveCases = buildLiveCases({
           providerId: providerCase.providerId,
-          modelRef,
           editEnabled: providerCase.defaultEditEnabled ?? edit.enabled,
           editResolution:
             edit.supportsGeometryByModel?.[providerModel] === false ||
@@ -346,6 +355,23 @@ describeLive("image generation live (provider sweep)", () => {
 });
 
 describe("image generation live provider filter coverage", () => {
+  it("uses the registered OpenRouter image default unless a model is pinned", async () => {
+    const entry = PROVIDER_CASES.find((row) => row.providerId === "openrouter");
+    assert(entry?.useRegisteredDefault);
+    expect(DEFAULT_LIVE_IMAGE_MODELS[entry.providerId]).toBeUndefined();
+    const cfg = {
+      models: {
+        providers: { openrouter: { baseUrl: "https://custom.openrouter.test/api/v1", models: [] } },
+      },
+    };
+    const stable = "google/gemini-3.1-flash-image";
+    expect((await resolveLiveImageProvider(entry, {})).providerModel).toBe(stable);
+    expect((await resolveLiveImageProvider(entry, cfg)).providerModel).toBe(`${stable}-preview`);
+    expect((await resolveLiveImageProvider(entry, cfg, `openrouter/${stable}`)).providerModel).toBe(
+      stable,
+    );
+  });
+
   it("fails filtered sweeps when no requested provider is attempted", () => {
     expect(() =>
       expectImageLiveSweepPassed({

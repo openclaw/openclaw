@@ -4,7 +4,6 @@ export const DEFAULT_LIVE_IMAGE_MODELS: Partial<Record<string, string>> = {
   google: "google/gemini-nano-banana-3",
   minimax: "minimax/image-01",
   openai: "openai/gpt-image-2",
-  openrouter: "openrouter/google/gemini-3.1-flash-image",
   vydra: "vydra/grok-imagine",
   xai: "xai/grok-imagine-image",
 };
