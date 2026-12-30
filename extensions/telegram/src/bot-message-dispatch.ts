@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveChannelMessageSourceReplyDeliveryMode } from "openclaw/plugin-sdk/channel-outbound";
 import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
+import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import {
@@ -55,6 +56,7 @@ import {
 } from "./topic-name-cache.js";
 
 const EMPTY_RESPONSE_FALLBACK = "No response generated. Please try again.";
+const dmTopicEdits = new KeyedAsyncQueue();
 const silentReplyDispatchLogger = createSubsystemLogger("telegram/silent-reply-dispatch");
 
 function includeStickerDescription(params: {
@@ -318,15 +320,30 @@ export const dispatchTelegramMessage = async (
     },
   };
 
-  let topicNameScope: string | undefined;
-  let initialTopic: Awaited<ReturnType<typeof peekTopicName>>;
+  let topicSession:
+    | {
+        topicNameScope: string;
+        initialTopic: Awaited<ReturnType<typeof peekTopicName>>;
+        entry: Awaited<ReturnType<typeof getSessionEntryAsync>>;
+        sessionKey: string;
+      }
+    | undefined;
   let turnDispatched: boolean | undefined;
   const isDmTopic =
     !dispatchContext.isGroup &&
     dispatchContext.threadSpec.scope === "dm" &&
     dispatchContext.threadSpec.id != null;
   await prepareTelegramSticker({ cfg, context: dispatchContext });
-  if (isDmTopic) {
+  const autoTopicConfig =
+    isDmTopic &&
+    !dispatchContext.ctxPayload.CommandSource &&
+    resolveAutoTopicLabelConfig(
+      dispatchContext.groupConfig && "autoTopicLabel" in dispatchContext.groupConfig
+        ? dispatchContext.groupConfig.autoTopicLabel
+        : undefined,
+      telegramCfg.autoTopicLabel,
+    );
+  const captureTopicSession = async () => {
     try {
       const sessionKey = dispatchContext.ctxPayload.SessionKey;
       if (sessionKey) {
@@ -335,19 +352,22 @@ export const dispatchTelegramMessage = async (
           accountId: dispatchContext.accountId,
           direct: true,
         });
-        initialTopic = await peekTopicName(
-          dispatchContext.chatId,
-          dispatchContext.threadSpec.id!,
-          scope,
-        );
-        topicNameScope = scope;
+        const [entry, initialTopic] = await Promise.all([
+          getSessionEntryAsync({
+            storePath: context.turn.storePath,
+            sessionKey,
+            readConsistency: "latest",
+          }),
+          peekTopicName(dispatchContext.chatId, dispatchContext.threadSpec.id!, scope),
+        ]);
+        topicSession = { entry, initialTopic, topicNameScope: scope, sessionKey };
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
     } catch (err) {
       logVerbose(`auto-topic-label: session store error: ${String(err)}`);
     }
-  }
+  };
   loadFreshSessionEntry.clear();
   if (isDispatchSuperseded()) {
     finalizeStatusInBackground("cancelled", "cancelled finalize");
@@ -357,7 +377,10 @@ export const dispatchTelegramMessage = async (
     void statusReactionController.setThinking();
   }
   try {
-    turnDispatched = await runTelegramDispatchTurn(turn);
+    turnDispatched = await runTelegramDispatchTurn(
+      turn,
+      autoTopicConfig ? captureTopicSession : undefined,
+    );
   } catch (err) {
     turn.previewLifecycle.observeFailure(
       isChannelPartialDeliveryError(err) ? err.deliveryResult : undefined,
@@ -508,31 +531,22 @@ export const dispatchTelegramMessage = async (
     return { kind: "completed" };
   }
 
-  const scheduleDmTopicLabel = async () => {
-    const sessionKey = dispatchContext.ctxPayload.SessionKey;
-    if (!topicNameScope || !sessionKey || dispatchContext.ctxPayload.CommandSource) {
+  const scheduleDmTopicLabel = () => {
+    if (!autoTopicConfig || !topicSession) {
       return;
     }
+    const { entry, initialTopic, topicNameScope, sessionKey } = topicSession;
+    const storePath = context.turn.storePath;
     const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
     const labelSource = RawBody?.trim() || BodyForAgent?.trim();
     const userMessage = truncateUtf16Safe(
       labelSource || formatMediaPlaceholderText(media ?? []) || Body || "",
       500,
     );
-    const autoTopicConfig = resolveAutoTopicLabelConfig(
-      dispatchContext.groupConfig && "autoTopicLabel" in dispatchContext.groupConfig
-        ? dispatchContext.groupConfig.autoTopicLabel
-        : undefined,
-      telegramCfg.autoTopicLabel,
-    );
-    if (!autoTopicConfig || !userMessage.trim()) {
+    if (!userMessage.trim()) {
       return;
     }
     const topicThreadId = dispatchContext.threadSpec.id!;
-    const { entry, storePath } = await loadFreshSessionEntry(
-      dispatchContext.route.agentId,
-      sessionKey,
-    );
     const topicNameBeforeLabel =
       initialTopic?.name ?? dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
     const eligible =
@@ -593,46 +607,47 @@ export const dispatchTelegramMessage = async (
           }
           return true;
         };
-        if (!(await isCurrentTopicSession()) || !(await isTopicUnchanged())) {
-          return;
-        }
-        if (label !== topicNameBeforeLabel) {
-          await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
-          if (!(await isTopicUnchanged())) {
+        const editKey = `${topicNameScope}:${dispatchContext.chatId}:${topicThreadId}`;
+        await dmTopicEdits.enqueue(editKey, async () => {
+          if (!(await isCurrentTopicSession()) || !(await isTopicUnchanged())) {
             return;
           }
-        }
-        await updateTopicName(
-          dispatchContext.chatId,
-          topicThreadId,
-          { name: label },
-          topicNameScope,
-        );
-        if (
-          !expectedOccurrence ||
-          !(await isCurrentTopicSession()) ||
-          (await peekTopicName(dispatchContext.chatId, topicThreadId, topicNameScope))?.name !==
-            label
-        ) {
-          return;
-        }
-        await context.turn.recordInboundSession({
-          storePath: context.turn.storePath,
-          sessionKey,
-          ctx: { ...dispatchContext.ctxPayload, ThreadLabel: label },
-          createIfMissing: false,
-          expectedOccurrence,
-          onRecordError: context.turn.record.onRecordError,
+          if (label !== topicNameBeforeLabel) {
+            await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
+            if (!(await isTopicUnchanged())) {
+              return;
+            }
+          }
+          await updateTopicName(
+            dispatchContext.chatId,
+            topicThreadId,
+            { name: label },
+            topicNameScope,
+          );
+          if (
+            !expectedOccurrence ||
+            !(await isCurrentTopicSession()) ||
+            (await peekTopicName(dispatchContext.chatId, topicThreadId, topicNameScope))?.name !==
+              label
+          ) {
+            return;
+          }
+          await context.turn.recordInboundSession({
+            storePath,
+            sessionKey,
+            ctx: { ...dispatchContext.ctxPayload, ThreadLabel: label },
+            createIfMissing: false,
+            expectedOccurrence,
+            onRecordError: context.turn.record.onRecordError,
+          });
+          logVerbose(`auto-topic-label: renamed topic ${dispatchContext.chatId}/${topicThreadId}`);
         });
-        logVerbose(`auto-topic-label: renamed topic ${dispatchContext.chatId}/${topicThreadId}`);
       } catch (err) {
         logVerbose(`auto-topic-label: failed: ${String(err)}`);
       }
     });
   };
-  await scheduleDmTopicLabel().catch((err: unknown) => {
-    logVerbose(`auto-topic-label: session store error: ${String(err)}`);
-  });
+  scheduleDmTopicLabel();
   if (statusReactionController) {
     finalizeStatusInBackground(
       turn.agentRunFailed ||
