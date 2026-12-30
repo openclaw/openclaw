@@ -433,6 +433,27 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_current_handler()
         if preferences.read_bytes() != single_default or attempted.exists():
             raise RuntimeError("Repair attempted a default write without a working query")
+
+        # GIO falls back to the generic preference until the move is repaired.
+        generated.write_text(old_entry)
+        backend = preferences.with_name("lxqt-mimeapps.list")
+        backend.write_bytes(single_default)
+        generic = f"[Default Applications]\n{mime}={launcher.name};\n".encode()
+        preferences.write_bytes(generic)
+        write_launcher(f"{binary.name} %u")
+        os.environ["XDG_CURRENT_DESKTOP"] = "LXQt"
+        expect_handler(launcher.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        if preferences.read_bytes() != generic or backend.read_bytes() != single_default or attempted.exists():
+            raise RuntimeError("Launcher repair changed a desktop or generic preference")
+        del os.environ["XDG_CURRENT_DESKTOP"]
+        expect_handler(launcher.name)
+        backend.unlink()
+        preferences.write_bytes(single_default)
+        write_launcher(binary.name)
         unavailable.unlink()
         record("restart repairs only the selected launcher when the desktop query fails")
 

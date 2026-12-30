@@ -123,6 +123,18 @@ fn exec_is_last(entry: &KeyFile) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+fn can_replace_version(saved: &str, running: &str, live: bool) -> bool {
+    use crate::updater::calendar_release_key;
+
+    // Moving a local build needs an exact match. Switching between live
+    // copies always needs a verifiable upgrade.
+    (!live && saved == running)
+        || calendar_release_key(saved)
+            .zip(calendar_release_key(running))
+            .is_some_and(|(old, current)| old < current)
+}
+
+#[cfg(target_os = "linux")]
 fn can_repair_target(
     entry: &KeyFile,
     previous: &Path,
@@ -170,17 +182,21 @@ fn can_repair_target(
             // Released Tauri appends Exec after our records. A product-only
             // name carries no date. In both cases apply the normal move and
             // upgrade checks to the original recorded installation below.
-            let Some(current) = image_version.and_then(calendar_release_key) else {
+            if command.as_str() != format!("\"{}\" %u", previous.display()) || !exec_is_last(entry)
+            {
+                return false;
+            }
+            let (Some(running), Some(live)) = (image_version, competing_copy(previous)) else {
                 return false;
             };
-            if command.as_str() != format!("\"{}\" %u", previous.display())
-                || !exec_is_last(entry)
-                || (!product_image(previous, product)
-                    && release_filename(previous, product)
-                        .and_then(calendar_release_key)
-                        .is_none_or(|old| old >= current))
-                || competing_copy(previous).is_none_or(|live| live && !is_release_image(previous))
-            {
+            let known = match release_filename(previous, product) {
+                Some(named) => can_replace_version(named, running, live),
+                None => {
+                    product_image(previous, product)
+                        && (!live || calendar_release_key(running).is_some())
+                }
+            };
+            if !known || (live && !is_release_image(previous)) {
                 return false;
             }
             let Some(path) = desktop_path(&original) else {
@@ -212,15 +228,10 @@ fn can_repair_target(
     // same release, but switching between live copies requires an upgrade.
     let named = release_filename(previous, product);
     if recorded.is_some() || named.is_some() {
-        let current = calendar_release_key(running);
-        return named.into_iter().chain(recorded.as_deref()).all(|version| {
-            if !other_copy && version == running {
-                return true;
-            }
-            calendar_release_key(version)
-                .zip(current)
-                .is_some_and(|(old, current)| old < current)
-        });
+        return named
+            .into_iter()
+            .chain(recorded.as_deref())
+            .all(|version| can_replace_version(version, running, other_copy));
     }
     if !other_copy {
         return true;
@@ -481,7 +492,9 @@ fn saved_registration(
             }
             selected = true;
             others.retain(|id| !ids.iter().any(|fallback| fallback.as_str() == *id));
-            if others.is_empty() {
+            // With no XDG result, GIO can fall through a missing first
+            // choice to the next file. Repair only the preferred launcher.
+            if others.is_empty() || (xdg.is_empty() && first.as_str() == generated) {
                 return Ok(Registration::Repair);
             }
         }
@@ -926,11 +939,18 @@ mod tests {
         std::fs::remove_file(&saved).unwrap();
         let moved = repair(&prior, current);
         std::fs::remove_file(&prior).unwrap();
-        std::fs::remove_dir(dir).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
         assert!(!script && image && !competing && moved);
         assert!(repair(&prior, current));
         entry.set_string("Desktop Entry", IMAGE_VERSION, "2026.12.24");
         assert!(!repair(&prior, current));
+        for version in [env!("CARGO_PKG_VERSION"), current] {
+            let bundle = dir.join(format!("OpenClaw_{version}_aarch64.AppImage"));
+            entry.set_string("Desktop Entry", IMAGE_VERSION, version);
+            entry.set_string("Desktop Entry", "Exec", &quoted(&bundle));
+            assert!(repair(&bundle, version));
+            assert!(!can_replace_version(version, version, true));
+        }
     }
 
     #[cfg(target_os = "linux")]
