@@ -130,7 +130,7 @@ describe("resolveTransientCronRetryDecision", () => {
           {
             kind: "auto-disabled",
             noticeMode: "owner-post",
-            text: expect.stringContaining('toolsAllowMode to "exact"'),
+            text: expect.stringContaining("ask the agent to save this automation's tools again"),
           },
         ]);
         expect(cronJobNeedsCreatorReauthorization({ job })).toBe(true);
@@ -262,7 +262,7 @@ describe("resolveTransientCronRetryDecision", () => {
         {
           kind: "failure-alert",
           noticeMode: "post-or-queue",
-          payload: { text: expect.stringContaining("Cause: automation-owner-removed") },
+          payload: { text: expect.stringContaining("human owner no longer exists") },
         },
       ]);
     });

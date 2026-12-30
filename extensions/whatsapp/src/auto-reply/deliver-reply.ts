@@ -25,7 +25,11 @@ import {
   normalizeWhatsAppPayloadTextPreservingIndentation,
   prepareWhatsAppOutboundMedia,
 } from "../outbound-media-contract.js";
-import { buildQuotedMessageOptions, lookupInboundMessageMeta } from "../quoted-message.js";
+import {
+  buildQuotedMessageOptions,
+  lookupInboundMessageMeta,
+  withCachedQuotedMessage,
+} from "../quoted-message.js";
 import { newConnectionId } from "../reconnect.js";
 import { markdownToWhatsAppChunks } from "../targets-runtime.js";
 import { whatsappOutboundLog } from "./loggers.js";
@@ -106,27 +110,41 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
 
   const quoteFirstOnly =
     isSingleUseReplyToMode(transport.replyToMode ?? "off") && !hasExplicitReplyTarget(replyResult);
-  const getQuote = () => {
+  const withQuote = async <T>(
+    sendQuote: (options: Parameters<typeof transport.reply>[1]) => Promise<T>,
+  ): Promise<T> => {
     if (!replyResult.replyToId || (quoteFirstOnly && hasAcceptedSend())) {
-      return undefined;
+      return await sendQuote(undefined);
     }
     const cached = lookupInboundMessageMeta(
       transport.accountId,
       transport.chatJid,
       replyResult.replyToId,
     );
-    return buildQuotedMessageOptions({
-      messageId: replyResult.replyToId,
-      remoteJid: transport.chatJid,
-      fromMe: cached?.fromMe ?? false,
-      participant: cached?.participant ?? (isGroupConversation ? transport.senderJid : undefined),
-      messageText: cached?.body ?? "",
-      media: cached?.media,
-    });
+    return await withCachedQuotedMessage(
+      {
+        accountId: transport.accountId,
+        targetJid: transport.chatJid,
+        messageId: replyResult.replyToId,
+        cached: cached ? { ...cached, remoteJid: transport.chatJid } : undefined,
+      },
+      async (key) =>
+        await sendQuote(
+          buildQuotedMessageOptions(
+            {
+              ...key,
+              messageId: key?.id,
+              participant:
+                key?.participant ?? (isGroupConversation ? transport.senderJid : undefined),
+            },
+            key,
+          ),
+        ),
+    );
   };
 
   const sendText = async (chunk: string) => {
-    await send(() => transport.reply(chunk, getQuote()), "text");
+    await send(() => withQuote((quote) => transport.reply(chunk, quote)), "text");
   };
 
   if (mediaList.length === 0 && textChunks.length) {
@@ -178,7 +196,10 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
               ? { video: media.buffer, caption }
               : { document: media.buffer, fileName: media.fileName, caption };
       await send(
-        () => transport.sendMedia({ ...mediaContent, mimetype: media.mimetype }, getQuote()),
+        () =>
+          withQuote((quote) =>
+            transport.sendMedia({ ...mediaContent, mimetype: media.mimetype }, quote),
+          ),
         "media",
         mediaUrl,
       );

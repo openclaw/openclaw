@@ -34,6 +34,19 @@ describe("bounded UTF-8 tail", () => {
     expect(tail.text()).toBe("");
   });
 
+  it("decodes a code point across the storage boundary and resets after wrapping", () => {
+    const tail = createBoundedUtf8Tail(6);
+    tail.append("abcde");
+    tail.append("🦞");
+    expect(tail.text()).toBe("de🦞");
+    tail.append("!");
+    expect(tail.text()).toBe("e🦞!");
+
+    tail.clear();
+    tail.append("new");
+    expect(tail.text()).toBe("new");
+  });
+
   it("copies bytes out of caller-owned buffers", () => {
     const tail = createBoundedUtf8Tail(4);
     const source = Buffer.from("test");

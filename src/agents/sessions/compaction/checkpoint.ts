@@ -48,8 +48,7 @@ import {
 } from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
 import {
   collectToolPairingMessageFact,
-  isStoppedRunToolResultText,
-  isSyntheticMissingToolResult,
+  isPlaceholderToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
@@ -709,18 +708,6 @@ type NativeToolReplay = (
   assistant: Extract<AgentMessage, { role: "assistant" }>,
 ) => boolean;
 
-function isPlaceholderResult(message: AgentMessage): boolean {
-  if (message.role !== "toolResult" || !isSyntheticMissingToolResult(message)) {
-    return false;
-  }
-  const [block] = message.content;
-  return !(
-    message.content.length === 1 &&
-    block?.type === "text" &&
-    isStoppedRunToolResultText(block.text)
-  );
-}
-
 function nativeResultFrames(messages: readonly AgentMessage[], isNative: NativeToolReplay) {
   const facts = messages.map((message) => collectToolPairingMessageFact(message));
   return classifyToolPairingFacts(facts).map((frame) => {
@@ -759,7 +746,7 @@ function dropSupersededPlaceholders(
   );
   const settled = new Set(frames.flatMap(({ results }) => results.map(({ id }) => id)));
   const kept = history.filter(({ message }, index) => {
-    if (selected.has(index) || !isPlaceholderResult(message)) {
+    if (selected.has(index) || !isPlaceholderToolResult(message)) {
       return true;
     }
     const fact = collectToolPairingMessageFact(message);
@@ -935,16 +922,10 @@ export function createColdCheckpointRequest(params: {
     const isNative = nativeToolNames(params.model, params.tools, deferred);
     const paired = isNative ? dropSupersededPlaceholders(history, isNative) : history;
     const requestTokens = estimateMessageTokenPressure(request);
-    const fitBeside = (promptTokens: number) => {
-      const fit = fitColdHistory(paired, Math.min(retryHistoryLimit, promptTokens - requestTokens));
-      const kept = fit.messages.slice(-paired.length);
-      return { ...fit, complete: paired.every(({ message }, index) => kept[index] === message) };
-    };
-    const original = fitBeside(params.promptTokens);
-    const larger = largerReply && { ...largerReply, ...fitBeside(largerReply.promptTokens) };
-    const useLarger =
-      larger && (larger.complete || (!original.complete && larger.messages.length > 0));
-    const { messages: fitted, dropped } = useLarger ? larger : original;
+    const { messages: fitted, dropped } = fitColdHistory(
+      paired,
+      Math.min(retryHistoryLimit, params.promptTokens - requestTokens),
+    );
     const messages = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
     if (messages.length === 0 && paired.length > 0) {
       throw new Error(
@@ -961,7 +942,9 @@ export function createColdCheckpointRequest(params: {
     }
     const options = {
       ...params.options,
-      ...(useLarger ? { maxTokens: larger.maxTokens } : {}),
+      ...(largerReply && estimateHistory(messages) + requestTokens <= largerReply.promptTokens
+        ? { maxTokens: largerReply.maxTokens }
+        : {}),
       signal,
       toolChoice: "none" as const,
       ...(deferred ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferred } : {}),

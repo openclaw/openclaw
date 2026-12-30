@@ -350,7 +350,6 @@ function hasVisibleOlderHistoryPage(
       showReasoning,
       reasoning,
     },
-    undefined,
     "history",
   ).some((item) => !isHandoffBoundaryItem(item));
 }

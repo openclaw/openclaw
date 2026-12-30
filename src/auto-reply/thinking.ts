@@ -4,7 +4,7 @@ import {
 } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
   listDeclaredModelThinkingLevels,
-  listMappedModelThinkingLevels,
+  listMappedAdvancedThinkingLevels,
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
@@ -299,9 +299,7 @@ function resolveModelThinkingProfile(
       : undefined);
   const mappedLevels =
     !runtime || runtime === "auto" || runtime === "openclaw"
-      ? listMappedModelThinkingLevels(context).filter(
-          (level) => level === "xhigh" || level === "max",
-        )
+      ? listMappedAdvancedThinkingLevels(context)
       : [];
   if (
     pluginProfile &&
