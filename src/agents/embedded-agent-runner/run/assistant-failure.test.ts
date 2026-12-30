@@ -401,9 +401,41 @@ describe("handleEmbeddedAssistantFailure", () => {
     });
     expect(reply?.text).toMatch(
       named
-        ? /^⚠️ local\/selected request failed: Couldn't connect to the AI service\./u
+        ? /^⚠️ `local\/selected` request failed: Couldn't connect to the AI service\./u
         : /^⚠️ Couldn't connect to the AI service\./u,
     );
+  });
+
+  it("keeps failing over when a provider error's response getter throws", async () => {
+    const failure = Object.defineProperty(socketError("connect ECONNREFUSED"), "response", {
+      get: () => {
+        throw new Error("response already consumed");
+      },
+    });
+    const run = vi.fn(async (provider: string) => {
+      if (provider === "backup") {
+        return "answered";
+      }
+      throw failure;
+    });
+    const attempt = (fallbacksOverride: string[]) =>
+      runWithModelFallback({
+        cfg: {},
+        provider: "local",
+        model: "selected",
+        fallbacksOverride,
+        skipAuthProfileRuntime: true,
+        run,
+      });
+    expect((await attempt(["backup/secondary"])).result).toBe("answered");
+    const err = await attempt([]).catch((error: unknown) => error);
+    expect(
+      buildKnownAgentRunFailureReplyPayload({
+        err,
+        sessionCtx: { Provider: "discord", Surface: "discord", ChatType: "direct" },
+        resolvedVerboseLevel: "off",
+      })?.text,
+    ).toMatch(/^⚠️ Couldn't connect to the AI service\./u);
   });
 
   it.each([

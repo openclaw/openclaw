@@ -264,18 +264,18 @@ it("preserves transport guidance in a terminal timeout-bucket reply", () => {
 
 it.each<[string, Partial<ConstructorParameters<typeof FailoverError>[1]>, TemplateContext, string]>(
   [
-    ["a refused route", {}, directContext, "local/my-model request failed: "],
+    ["a refused route", {}, directContext, "`local/my-model` request failed: "],
     [
       "a route that repeats its provider",
       { model: "local/auto" },
       directContext,
-      "local/auto request failed: ",
+      "`local/auto` request failed: ",
     ],
     [
       "a name with replacement tokens",
       { model: "model$&v2" },
       directContext,
-      "local/model$&v2 request failed: ",
+      "`local/model$&v2` request failed: ",
     ],
     ["an unknown model", { model: undefined, provider: undefined }, directContext, ""],
     ["an HTTP 408 answer", { rawError: "408 connection error" }, directContext, ""],

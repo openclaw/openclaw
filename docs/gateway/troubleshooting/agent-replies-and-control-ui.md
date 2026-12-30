@@ -34,7 +34,7 @@ For `Invalid service_tier argument`, the model does not support the selected spe
 
 ## Connection to the AI service failed
 
-Check the connection to the provider. In a direct chat on a messaging channel, a sender listed in `commands.ownerAllowFrom` also sees which selected model could not be reached, for example `⚠️ local/my-model request failed:`. To hide it, set `messages.providerErrorDetails.direct` to `false`. For a local model, check that its server is running at the configured URL. Before you retry, check the conversation: some work may already be done. For details, use `openclaw logs --follow`.
+Check the connection to the provider. In a direct chat on a messaging channel, a sender listed in `commands.ownerAllowFrom` also sees which selected model could not be reached, for example ``⚠️ `local/my-model` request failed:``. To hide it, set `messages.providerErrorDetails.direct` to `false`. For a local model, check that its server is running at the configured URL. Before you retry, check the conversation: some work may already be done. For details, use `openclaw logs --follow`.
 
 ## Unreadable conversation history
 

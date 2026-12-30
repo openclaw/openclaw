@@ -68,7 +68,7 @@ flow:
             - lambda:
                 async: true
                 params: []
-                expr: "((history) => { const summary = history.messages?.map((message) => message.openclawRunError?.summary).find(Boolean); return summary && [summary, JSON.stringify(history).includes('request failed: ')]; })(await env.gateway.call('chat.history', { sessionKey: 'agent:qa:main', limit: 100 }, { timeoutMs: 10000 }))"
+                expr: "((history) => { const summary = history.messages?.map((message) => message.openclawRunError?.summary).find(Boolean); return summary && [summary, JSON.stringify(history).includes(' request failed: ')]; })(await env.gateway.call('chat.history', { sessionKey: 'agent:qa:main', limit: 100 }, { timeoutMs: 10000 }))"
             - 30000
             - 500
         - sendInbound:
@@ -83,7 +83,7 @@ flow:
           value:
             expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && message.isError === true && !message.deleted && message.accountId === inbound.accountId && message.conversation.id === inbound.conversation.id && message.conversation.kind === inbound.conversation.kind && message.replyToId === inbound.id).map((message) => String(message.text))"
         - assert:
-            expr: "JSON.stringify([aliceReplies, bobReplies, saved]) === JSON.stringify([[`⚠️ ${env.primaryModel} request failed: ${config.copy}`], [`⚠️ ${config.copy}`], [`⚠️ ${config.copy}`, false]])"
+            expr: "JSON.stringify([aliceReplies, bobReplies, saved]) === JSON.stringify([['⚠️ `' + env.primaryModel + '` request failed: ' + config.copy], [`⚠️ ${config.copy}`], [`⚠️ ${config.copy}`, false]])"
             message:
               expr: "`owner: ${JSON.stringify(aliceReplies)}; member: ${JSON.stringify(bobReplies)}; saved: ${saved[0]}; named copy in history: ${saved[1]}`"
       detailsExpr: "`owner: ${aliceReplies[0]}; member: ${bobReplies[0]}; saved: ${saved[0]}; named copy in history: ${saved[1]}`"

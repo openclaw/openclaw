@@ -18,6 +18,12 @@ const expectBounded = (chunks: string[], limit: number) => {
 };
 
 describe("Telegram formatting", () => {
+  it("shows a model reference in a connection warning literally", () => {
+    expect(
+      markdownToTelegramHtml("⚠️ `local/_v2_` request failed: Couldn't connect to the AI service."),
+    ).toBe("⚠️ <code>local/_v2_</code> request failed: Couldn't connect to the AI service.");
+  });
+
   it("encodes a provider recovery blockquote with a clickable fallback link", () => {
     const url =
       "https://gateway.example/control/settings/model-providers#agents.defaults.model.fallbacks";

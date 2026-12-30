@@ -310,7 +310,9 @@ it("names the model in a direct reply, not the saved warning", async () => {
       sessionCtx: { Provider: "slack", Surface: "slack", ChatType: "direct", MessageSid: "dm" },
     });
     assert(outcome.kind === "rejected");
-    expect(outcome.payload.text).toMatch(/^⚠️ backup\/secondary request failed: Couldn't connect/u);
+    expect(outcome.payload.text).toMatch(
+      /^⚠️ `backup\/secondary` request failed: Couldn't connect/u,
+    );
     expect(getReplyPayloadMetadata(outcome.payload)?.assistantTranscriptOwned).toBe(true);
     const [terminal] = terminalEvents(runId);
     assert(terminal);

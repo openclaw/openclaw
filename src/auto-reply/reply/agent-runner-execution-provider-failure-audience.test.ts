@@ -484,7 +484,7 @@ describe("provider failures in configured shared rooms", () => {
       );
       expect(text).toMatch(
         named
-          ? /^⚠️ openai\/gpt-5\.5 request failed: Couldn't connect to the AI service\./u
+          ? /^⚠️ `openai\/gpt-5\.5` request failed: Couldn't connect to the AI service\./u
           : /^⚠️ Couldn't connect to the AI service\./u,
       );
     },

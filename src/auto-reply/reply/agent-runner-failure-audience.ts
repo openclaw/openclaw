@@ -21,6 +21,7 @@ import { normalizeChatType } from "../../channels/chat-type.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { collectErrorGraphCandidates, readErrorCauses } from "../../infra/errors.js";
 import { readGatewayCredentialFailure } from "../../shared/assistant-error-format.js";
+import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import {
   isProviderErrorDetailsEnabled,
   stripProviderErrorDetails,
@@ -63,7 +64,10 @@ export function nameFailedConnection(params: {
     normalizeChatType(sessionCtx.ChatType) === "direct" &&
     isProviderErrorDetailsEnabled(params.config, "direct") &&
     ![sessionCtx.Provider, sessionCtx.Surface].some((channel) => isInternalMessageChannel(channel))
-    ? text.replace(/^⚠️ /u, () => `⚠️ ${facts.connectionFailureModel} request failed: `)
+    ? text.replace(
+        /^⚠️ /u,
+        () => `⚠️ ${formatInlineCodeSpan(facts.connectionFailureModel)} request failed: `,
+      )
     : text;
 }
 
