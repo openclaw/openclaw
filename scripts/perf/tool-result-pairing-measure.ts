@@ -1,18 +1,3 @@
-/**
- * Full transcript-pairing repair CPU/allocation benchmark, synthetic history only.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-result-pairing-measure.ts
- *   --source .local/tool-result-pairing-base.ts --scenario canonical --iterations 2000
- * Save the baseline owner before editing; --source replaces only that module.
- * Run five interleaved baseline/candidate pairs per scenario, reversing launch order.
- * Accept lower allocation/CPU with identical output hashes and no material regression.
- * Timing is untraced; allocation is a separate sampling pass including collected objects.
- * --request --turns 50 --calls 2 exercises the request replay + transport owners
- * on 200 messages. For baseline request runs, --base-dir names a directory containing
- * original versions of changed modules at their repository-relative paths. Relative
- * imports still resolve against the working checkout; only saved modules substitute.
- * The baseline's separate Responses replay wrapper runs only when that export exists.
- * This measures synchronous replay preparation, not Gateway RPC or model latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -25,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { Context, Model } from "@openclaw/llm-core";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -44,7 +30,7 @@ for (const value of [iterations, turns, callsPerTurn]) {
   assert(Number.isSafeInteger(value) && value > 0);
 }
 assert(!(values.source && values["base-dir"]), "Choose --source or --base-dir");
-assert(values.scenario === "canonical" || values.scenario === "legacy");
+assert(["canonical", "legacy", "late-orphan"].includes(values.scenario));
 assert(global.gc, "Run with --expose-gc");
 const owner = path.resolve("packages/agent-core/src/harness/session/tool-result-pairing.ts");
 const root = process.cwd();
@@ -128,6 +114,16 @@ for (let turn = 0; turn < turns; turn++) {
     });
   }
 }
+if (values.scenario === "late-orphan") {
+  messages.push({
+    role: "toolResult",
+    toolCallId: "orphan",
+    toolName: "read",
+    content: [{ type: "text", text: "unmatched output" }],
+    isError: false,
+    timestamp: 0,
+  });
+}
 const options = { missingToolResultTimestamp: "assistant" as const };
 let execute = () => repairToolUseResultPairing(messages, options);
 if (values.request) {
@@ -188,12 +184,7 @@ const elapsedMs = performance.now() - started;
 const used = process.threadCpuUsage(cpu);
 global.gc();
 const inspector = new Session();
-inspector.connect();
-await inspector.post("HeapProfiler.startSampling", {
-  samplingInterval: 16384,
-  includeObjectsCollectedByMajorGC: true,
-  includeObjectsCollectedByMinorGC: true,
-});
+await startCollectedHeapSampling(inspector, 16384);
 run(iterations);
 const { profile } = await inspector.post("HeapProfiler.stopSampling");
 await inspector.post("Profiler.enable");

@@ -1,4 +1,3 @@
-// Dispatch adapters that bridge provider reply resolution into inbound dispatchers.
 import {
   dispatchInboundMessageWithBufferedDispatcher,
   dispatchInboundMessageWithDispatcher,
@@ -24,7 +23,6 @@ function projectDispatchParams(params: Parameters<DispatchReplyWithDispatcher>[0
   };
 }
 
-/** Dispatch a reply using the buffered block dispatcher path. */
 export const dispatchReplyWithBufferedBlockDispatcherCore: DispatchReplyWithBufferedBlockDispatcher =
   async (params) =>
     await dispatchInboundMessageWithBufferedDispatcher({
@@ -32,6 +30,5 @@ export const dispatchReplyWithBufferedBlockDispatcherCore: DispatchReplyWithBuff
       dispatchReplyFromConfig: params.dispatchReplyFromConfig,
     });
 
-/** Dispatch a reply using the standard dispatcher path. */
 export const dispatchReplyWithDispatcherCore: DispatchReplyWithDispatcher = async (params) =>
   await dispatchInboundMessageWithDispatcher(projectDispatchParams(params));

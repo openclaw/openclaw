@@ -96,8 +96,6 @@ function fixture(guestPlatform: "win32" | "linux" = "win32") {
     return row ? JSON.parse(String(row.lease_json)) : undefined;
   };
 
-  // Execute the generated program with real lease storage and IPC receipts.
-  // Only the OS transport, process identity and expiry clock are simulated.
   const script = (args: readonly string[], child?: ChildProcess) => {
     const inline = args[0] === "-e";
     const fileOffset = args[0] === "--no-install" ? 1 : 0;
@@ -319,6 +317,22 @@ describe("Windows-selected quiescence controller contracts", () => {
     await expect(f.execute(acquire, caller.signal)).rejects.toThrow("caller revoked");
     expect(mocks.helper).not.toHaveBeenCalled();
     expect(mocks.spawn).not.toHaveBeenCalled();
+    await f.owner.close();
+  });
+
+  it("replaces a lock left by a crashed Gateway, but not one from the running Gateway", async () => {
+    const f = fixture();
+    const next = { ...acquire, nonce: "b".repeat(32) };
+    f.owner.gatewayBootId = "boot-one";
+    await f.execute(acquire);
+    await expect(f.execute(next)).rejects.toThrow("lease is already active");
+
+    f.owner.gatewayBootId = "boot-two";
+    await expect(f.execute(next)).resolves.toBe("quiesced " + next.nonce + "\n");
+    await expect(f.execute(renew)).rejects.toThrow("no longer active");
+    await expect(f.execute(acquire)).rejects.toThrow("lease is already active");
+
+    await f.execute({ ...release, nonce: next.nonce });
     await f.owner.close();
   });
 

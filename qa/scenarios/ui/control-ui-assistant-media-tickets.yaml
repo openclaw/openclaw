@@ -14,7 +14,7 @@ scenario:
     - Tickets cannot be replayed for a different source file.
   docsRefs:
     - docs/web/control-ui.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/gateway/control-ui-assistant-media.e2e.test.ts
   execution:

@@ -15,8 +15,6 @@ export async function handleMatrixSubagentEnded(event: {
   sendFarewell?: boolean;
 }): Promise<void> {
   const accountId = normalizeOptionalString(event.accountId) || undefined;
-  // Use the targeted account list when available; fall back to a full scan
-  // so bindings are cleaned up even when accountId is absent.
   const candidates = accountId ? listBindingsForAccount(accountId) : listAllBindings();
   const matching = candidates.filter(
     (entry) => entry.targetSessionKey === event.targetSessionKey && entry.targetKind === "subagent",

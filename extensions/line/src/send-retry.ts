@@ -1,33 +1,29 @@
 import { HTTPFetchError } from "@line/bot-sdk";
+import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { collectErrorGraphCandidates, extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import {
+  collectErrorGraphCandidates,
+  extractErrorCode,
+  readErrorName,
+} from "openclaw/plugin-sdk/error-runtime";
 import {
   classifyTransientNetworkErrorCode,
   createChannelApiRetryRunner,
 } from "openclaw/plugin-sdk/retry-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readLineAccountMessageQuota } from "./probe.js";
 
-/** The LINE HTTP response carried by an error graph, when the request reached LINE. */
-export function findLineHttpError(error: unknown): HTTPFetchError | undefined {
+function findLineHttpError(error: unknown): HTTPFetchError | undefined {
   return collectErrorGraphCandidates(error, (candidate) => [candidate.cause, candidate.error]).find(
     (candidate): candidate is HTTPFetchError => candidate instanceof HTTPFetchError,
   );
 }
 
-/**
- * LINE answered this attempt with a client error, so it rejected the request and
- * sent nothing.
- *
- * A 429 proves this attempt was refused but remains retryable by durable
- * delivery. A 408 stays ambiguous because the request may have reached LINE.
- */
 function resolveAttemptNonDispatchRetryable(error: unknown): boolean | undefined {
   const status = findLineHttpError(error)?.status;
   if (status === 429) {
     return true;
   }
-  // The send owner consumes retry-key 409 as an accepted delivery. Never let a
-  // wrapped/injected form cross this boundary as proof that nothing was sent.
   if (status === 409) {
     return undefined;
   }
@@ -36,14 +32,9 @@ function resolveAttemptNonDispatchRetryable(error: unknown): boolean | undefined
     : undefined;
 }
 
-// A push that was retried can only prove "nothing was sent" when LINE itself
-// refused every attempt. Any attempt LINE never answered is treated as unproven
-// here, including a pre-connect failure that core can still prove by other
-// means, because this module cannot tell the two apart from the error alone.
 const pushErrorsWithAmbiguousAttempt = new WeakSet<object>();
 
-/** Retryability when LINE refused every attempt, or undefined when delivery is ambiguous. */
-export function resolveLineNonDispatchRetryable(error: unknown): boolean | undefined {
+function resolveLineNonDispatchRetryable(error: unknown): boolean | undefined {
   const hasAmbiguousAttempt = collectErrorGraphCandidates(error, (candidate) => [
     candidate.cause,
     candidate.error,
@@ -59,24 +50,70 @@ export function resolveLineNonDispatchRetryable(error: unknown): boolean | undef
   return resolveAttemptNonDispatchRetryable(error);
 }
 
+export function lineReplyFailureAction(error: unknown): "push" | "tail-only" | "stop" {
+  const candidates = collectErrorGraphCandidates(error, (candidate) => [
+    candidate.cause,
+    candidate.error,
+  ]);
+  if (
+    candidates.some(
+      (candidate) =>
+        isChannelPartialDeliveryError(candidate) || readErrorName(candidate) === "AbortError",
+    )
+  ) {
+    return "stop";
+  }
+  const network = new Set(
+    candidates.map((candidate) => classifyTransientNetworkErrorCode(extractErrorCode(candidate))),
+  );
+  if (network.has("ambiguous")) {
+    return "tail-only";
+  }
+  if (findLineHttpError(error)) {
+    return resolveLineNonDispatchRetryable(error) !== undefined ? "push" : "tail-only";
+  }
+  return network.has("pre-connect") ? "push" : "tail-only";
+}
+
+export function isDefinitiveLineBadRequest(error: unknown): boolean {
+  return (
+    !isChannelPartialDeliveryError(error) &&
+    findLineHttpError(error)?.status === 400 &&
+    resolveLineNonDispatchRetryable(error) === false
+  );
+}
+
+export function isLineQuoteOnlyRefusal(error: unknown): boolean {
+  const body = findLineHttpError(error)?.body;
+  if (typeof body !== "string") {
+    return false;
+  }
+  try {
+    const response: unknown = JSON.parse(body);
+    return (
+      isRecord(response) &&
+      response.message === "Quote token is invalid" &&
+      (response.details === undefined ||
+        (Array.isArray(response.details) && response.details.length === 0))
+    );
+  } catch {
+    return false;
+  }
+}
+
 function isRetryableLinePushError(error: unknown): boolean {
+  if (isChannelPartialDeliveryError(error)) {
+    return false;
+  }
   const httpError = findLineHttpError(error);
   if (httpError) {
-    // LINE documents server errors and transport failures as the retriable
-    // outcomes; every 4xx (429 included) answers "retries don't change the result".
     return httpError.status >= 500;
   }
-  // A transport failure never reached a LINE response, so the retry key decides
-  // whether the earlier attempt already landed.
   return collectErrorGraphCandidates(error, (candidate) => [candidate.cause, candidate.error]).some(
     (candidate) => classifyTransientNetworkErrorCode(extractErrorCode(candidate)) !== undefined,
   );
 }
 
-/**
- * Pushes are non-idempotent without a retry key, so the generic message-matching
- * fallback stays off and only the classification above may replay a request.
- */
 const runLinePushAttempts = createChannelApiRetryRunner({
   shouldRetry: isRetryableLinePushError,
   strictShouldRetry: true,
@@ -89,7 +126,7 @@ export const runLinePushWithRetries: typeof runLinePushAttempts = (fn, label) =>
     try {
       return await fn();
     } catch (error) {
-      sawAmbiguousAttempt ||= resolveAttemptNonDispatchRetryable(error) === undefined;
+      sawAmbiguousAttempt ||= lineReplyFailureAction(error) !== "push";
       throw error;
     }
   }, label).catch((error: unknown) => {

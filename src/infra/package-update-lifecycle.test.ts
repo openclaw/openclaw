@@ -375,7 +375,6 @@ describe("runGlobalPackageUpdateSteps lifecycle ownership", () => {
         observed.oldPending = path.join(stage, "v11/old/node_modules/openclaw", pendingName);
         await fs.writeFile(observed.oldPending, pendingBytes);
         if (state === "orphan-lock") {
-          // No hash link or group manifest: activation discovery must not hide this writer.
           observed.orphan = path.join(stage, "v11/orphan/node_modules/openclaw");
           await writePackageRoot(observed.orphan, "2.0.0");
           await writeText(observed.orphan, pendingName, pendingBytes);
@@ -447,7 +446,6 @@ describe("runGlobalPackageUpdateSteps lifecycle ownership", () => {
           options,
         ) {
           const target = path.resolve(this.rootReal, relativePath);
-          // Refuse disposal before its first leaf removal so pending evidence survives.
           if (
             this.rootReal === disposalRoot.rootReal &&
             (target === retainedPrefix || target.startsWith(`${retainedPrefix}${path.sep}`))
@@ -525,7 +523,6 @@ describe("runGlobalPackageUpdateSteps lifecycle ownership", () => {
         });
         await lifecycle.entered;
         vi.spyOn(pidAlive, "isPidAlive").mockImplementation((pid) => {
-          // Initial candidate verification has finished before admission checks its owner.
           waitedForOwner = true;
           lifecycle.finish();
           return isPidAlive(pid);

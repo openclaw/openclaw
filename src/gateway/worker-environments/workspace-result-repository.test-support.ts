@@ -115,7 +115,6 @@ export function useRepositoryWorkspaceResultFixture() {
       originSeeds.set(runSetupScript, seed);
     }
     const origin = path.join(root, "origin");
-    // Only pristine source bytes are shared; checkpoints and Git refs stay case-owned.
     await fs.cp(seed, origin, { recursive: true });
     const store = getSessionRepositoryWorkspaceStore();
     const repository = await store.create({
@@ -220,6 +219,7 @@ export function useRepositoryWorkspaceResultFixture() {
         (transcriptTarget) =>
           reconcileWorkspaceAfterTurn({
             ...owned,
+            environments,
             placements,
             workspaceOperations,
             workspace,
@@ -232,11 +232,15 @@ export function useRepositoryWorkspaceResultFixture() {
     }
     const environments: WorkerDispatchEnvironmentService = {
       ensureRetainedRunning: vi.fn(async () => {}),
+      recoverDisconnectedNode: vi.fn(async () => undefined),
       prepareProjectIntent: async () => {
         throw new Error("unexpected local-project preparation");
       },
       assertPreparedIntentCurrent: vi.fn(),
       getPreparedCandidates: () => [],
+      refreshPreparedEnvironment: async () => {
+        throw new Error("unexpected prepared refresh");
+      },
       schedulePreparedRefill: vi.fn(),
       bindPreparedWorkspace: async () => {
         throw new Error("unexpected prepared binding");

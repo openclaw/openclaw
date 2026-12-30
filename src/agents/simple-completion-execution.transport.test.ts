@@ -9,7 +9,14 @@ import {
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 import "./ai-transport-runtime-host.js";
+import { hasModelFallbackStop } from "./failover-error.js";
+import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
 import { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -79,7 +86,6 @@ it.each([
         const host = getAiTransportHost();
         configureAiTransportHost({
           ...host,
-          // Replace only network I/O; retain endpoint inference and the title's execution path.
           buildModelFetch: () => async (input, init) => {
             const url =
               typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -140,5 +146,158 @@ it.each([
         }
       },
     );
+  },
+);
+
+it("omits the configured tool choice from a tool-free completion on the wire", async () => {
+  const model = makeProviderModelFixture({
+    id: "local",
+    provider: "custom",
+    api: "openai-completions",
+    baseUrl: "https://provider.invalid/v1",
+  });
+  const host = getAiTransportHost();
+  const requests: Record<string, unknown>[] = [];
+  configureAiTransportHost({
+    ...host,
+    buildModelFetch: () => async (input, init) => {
+      const payload = (await new Request(input, init).json()) as Record<string, unknown>;
+      requests.push(payload);
+      if ("tool_choice" in payload && !payload.tools) {
+        return new Response(
+          JSON.stringify({ error: { message: "When using tool_choice, tools must be set." } }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(successResponse, { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  try {
+    const result = await completeWithPreparedSimpleCompletionModel({
+      model,
+      auth: { apiKey: "synthetic-key", mode: "api-key", source: "test" },
+      cfg: {
+        plugins: { enabled: false },
+        agents: {
+          defaults: {
+            models: { "custom/local": { params: { extra_body: { tool_choice: "required" } } } },
+          },
+        },
+      },
+      context: { messages: [{ role: "user", content: "say hi", timestamp: 0 }] },
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).not.toHaveProperty("tools");
+    expect(requests[0]).not.toHaveProperty("tool_choice");
+    expect(result.stopReason).toBe("stop");
+    expect(result.content).toContainEqual({ type: "text", text: "Custom provider title" });
+  } finally {
+    configureAiTransportHost(host);
+  }
+});
+
+it("sends the isolated task schema to a structured-output model", async () => {
+  const model = makeProviderModelFixture({
+    id: "local",
+    provider: "custom",
+    api: "openai-completions",
+    baseUrl: "https://provider.invalid/v1",
+    compat: { supportsJsonSchemaResponseFormat: true },
+  });
+  const schema = {
+    type: "object",
+    properties: { stalled: { type: "boolean" } },
+    required: ["stalled"],
+  };
+  const host = getAiTransportHost();
+  let payload: unknown;
+  configureAiTransportHost({
+    ...host,
+    buildModelFetch: () => async (input, init) => {
+      payload = await new Request(input, init).json();
+      return new Response(successResponse, { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  try {
+    await runHostPreparedIsolatedCompletion({
+      provider: model.provider,
+      modelId: model.id,
+      authorization: {
+        owner: "host",
+        model,
+        auth: { apiKey: "test", source: "test", mode: "api-key" },
+      },
+      config: { plugins: { enabled: false } },
+      agentId: "main",
+      agentDir: "/tmp/agent",
+      workspaceDir: "/tmp/workspace",
+      systemPrompt: "Return JSON.",
+      prompt: "Classify the equipment.",
+      timeoutMs: 10_000,
+      outputSchema: schema,
+    });
+    expect(payload).toMatchObject({
+      response_format: { type: "json_schema", json_schema: { schema } },
+    });
+  } finally {
+    configureAiTransportHost(host);
+  }
+});
+
+it.each(["mask", "block", "nested"] as const)(
+  "screens a background request at the wire: %s",
+  async (mode) => {
+    const model = makeProviderModelFixture({
+      id: "local",
+      provider: "custom",
+      api: "openai-completions",
+      baseUrl: "https://provider.invalid/v1",
+    });
+    const complete = (content: string) =>
+      completeWithPreparedSimpleCompletionModel({
+        model,
+        agentId: "family",
+        auth: { apiKey: "synthetic-key", mode: "api-key", source: "test" },
+        context: { messages: [{ role: "user", content, timestamp: 0 }] },
+      });
+    const host = getAiTransportHost();
+    const sent: string[] = [];
+    configureAiTransportHost({
+      ...host,
+      buildModelFetch: () => async (input, init) => {
+        sent.push(await new Request(input, init).text());
+        return new Response(successResponse, { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+    const screened: unknown[] = [];
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_model_request",
+          handler: async (event, ctx) => {
+            const { payload, requestKind } = event as { payload: unknown; requestKind: string };
+            screened.push([requestKind, (ctx as { agentId?: string }).agentId]);
+            if (mode === "block" || screened.length > 1) {
+              throw new Error("withheld");
+            }
+            if (mode === "nested") {
+              await complete("classify");
+            }
+            return { payload: JSON.parse(JSON.stringify(payload).replace("ORCHID", "MASKED")) };
+          },
+        },
+      ]),
+    );
+    try {
+      const result = await complete("call ORCHID").catch((error: unknown) => error);
+      expect(hasModelFallbackStop(result)).toBe(mode === "block");
+      expect(screened).toEqual([["background", "family"]]);
+      expect(sent.map((body) => JSON.parse(body).messages.at(-1).content)).toEqual(
+        mode === "block" ? [] : mode === "nested" ? ["classify", "call MASKED"] : ["call MASKED"],
+      );
+    } finally {
+      resetGlobalHookRunner();
+      configureAiTransportHost(host);
+    }
   },
 );

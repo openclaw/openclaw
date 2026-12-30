@@ -20,7 +20,6 @@ import {
 import { getNodeSqliteKysely } from "../kysely-sync.js";
 import { isPostgresSqlConnection, type PostgresSqlConnection } from "../sql-connection.js";
 
-/** Project caller-selected rows as JSON text, retaining their explicit order. */
 export function jsonArrayFrom<O>(
   db: DatabaseSync | PostgresSqlConnection,
   rows: Parameters<typeof sqliteJsonArrayFrom<O>>[0],
@@ -33,13 +32,11 @@ export function jsonArrayFrom<O>(
   const order = orderBy.length
     ? sql`order by ${sql.join(orderBy.map((key) => sql`${eb.ref(`agg.${key}`)} asc nulls first`))}`
     : sql``;
-  // Keep text at the driver boundary; callers perform their existing JSON validation.
   return /* kysely-allow-raw: Engine-owned ordered row aggregation. */ sql<
     Simplify<ShallowDehydrateObject<O>>[]
   >`(select coalesce(json_agg(agg ${order}), '[]')::text from ${rows} as agg)`;
 }
 
-/** Project at most one caller-selected row, preserving SQL NULL when absent. */
 export function jsonObjectFrom<O>(
   db: DatabaseSync | PostgresSqlConnection,
   row: Parameters<typeof sqliteJsonObjectFrom<O>>[0],
@@ -65,13 +62,23 @@ export function jsonObjectValue(
   return /* kysely-allow-raw: Engine-owned typed JSON object construction. */ sql<string>`${sql.raw(isPostgresSqlConnection(db) ? "json_build_object" : "json_object")}(${sql.join(Object.entries(fields).flatMap(([key, value]) => [sql.lit(key), value]))})`;
 }
 
-/** JSON-valued inputs remain JSON instead of becoming quoted strings. */
+export function jsonValue(
+  db: DatabaseSync | PostgresSqlConnection,
+  value: Expression<string | null>,
+): RawBuilder<string | null> {
+  return isPostgresSqlConnection(db)
+    ? /* kysely-allow-raw: PG16 needs an explicit cast for bound JSON text. */ sql<
+        string | null
+      >`${value}::json`
+    : /* kysely-allow-raw: JSON1 value arguments need the parsed JSON subtype. */ sql<
+        string | null
+      >`json(${value})`;
+}
+
 export function jsonOrderedArray(
   db: DatabaseSync | PostgresSqlConnection,
-  value: Expression<string>,
+  value: Expression<unknown>,
   orderBy: readonly Expression<unknown>[],
-  // Use "not-null" only when every ORDER BY key is NOT NULL in the canonical schema;
-  // null placement is then irrelevant, and plain ASC matches the PG-native NOT NULL index ordering.
   nullOrder: "first" | "not-null" = "first",
 ): AliasableExpression<string> {
   const postgres = isPostgresSqlConnection(db);
@@ -88,7 +95,23 @@ export function jsonOrderedArray(
     : aggregate;
 }
 
-/** Expand a caller-owned string map without changing JSON values into quoted text. */
+export function jsonObjectTextLookup(
+  db: DatabaseSync | PostgresSqlConnection,
+  objectJson: string,
+  key: Expression<number>,
+): RawBuilder<string | null> {
+  if (isPostgresSqlConnection(db)) {
+    return /* kysely-allow-raw: Engine-owned JSONB key lookup avoids variable-length CASE statements. */ sql<
+      string | null
+    >`(${objectJson}::jsonb ->> (${key})::text)`;
+  }
+  return jsonPathValue(
+    db,
+    sql.val(objectJson),
+    /* kysely-allow-raw: Quote integer key for SQLite JSON1 path lookup. */ sql<string>`'$."' || ${key} || '"'`,
+  );
+}
+
 export function jsonObjectTextEntries(db: DatabaseSync | PostgresSqlConnection, value: string) {
   /* kysely-allow-raw: PostgreSQL requires a typed JSON input. */
   const postgres = isPostgresSqlConnection(db);
@@ -98,7 +121,6 @@ export function jsonObjectTextEntries(db: DatabaseSync | PostgresSqlConnection, 
   );
 }
 
-/** Read a string from a caller-owned JSON tuple. */
 export function jsonArrayTextElement(
   db: DatabaseSync | PostgresSqlConnection,
   value: Expression<string | null>,
@@ -129,24 +151,12 @@ export function jsonExtractText(
     : eb.fn<string | null>("json_extract", [value, eb.val(jsonKeyPath(key))]);
 }
 
-export function jsonOrderedTextArray(
-  db: DatabaseSync | PostgresSqlConnection,
-  value: Expression<string | null>,
-  orderBy: Expression<unknown>,
-): AliasableExpression<string> {
-  // SQLite consumes caller-ordered rows; PostgreSQL requires ordering within the aggregate.
-  return isPostgresSqlConnection(db)
-    ? /* kysely-allow-raw: Engine-owned ordered JSON aggregation. */ sql<string>`coalesce(array_to_json(array_agg(${value} order by ${orderBy}))::text, '[]')`
-    : expressionBuilder().fn<string>("json_group_array", [value]);
-}
-
 export function jsonRemoveKey(
   db: DatabaseSync | PostgresSqlConnection,
   value: Expression<string | null>,
   key: string,
 ): AliasableExpression<string | null> {
   if (isPostgresSqlConnection(db)) {
-    // jsonb normalizes key order/whitespace and keeps the last duplicate; parsed values agree, bytes may differ.
     return /* kysely-allow-raw: Engine-owned JSON key removal. */ sql<
       string | null
     >`(${value}::jsonb - ${key}::text)::text`;
@@ -157,10 +167,11 @@ export function jsonRemoveKey(
   ]);
 }
 
-/** SQLite JSON paths at these boundaries name object keys, including nested keys. */
-function objectPath(path: Expression<string>) {
+function objectPath(path: Expression<string> | string[]) {
   /* kysely-allow-raw: Translate a bound object-member path, never SQL source. */
-  return sql`string_to_array(substr(${path}, 3), '.')`;
+  return Array.isArray(path)
+    ? sql`ARRAY[${sql.join(path)}]::text[]`
+    : sql`string_to_array(substr(${path}, 3), '.')`;
 }
 
 export function jsonPathValue<T = string | null>(
@@ -182,10 +193,19 @@ export function jsonValid(db: DatabaseSync | PostgresSqlConnection, value: Expre
     : /* kysely-allow-raw: Keep SQLite validation unchanged. */ sql`json_valid(${value})`;
 }
 
-export function jsonType(db: DatabaseSync | PostgresSqlConnection, value: Expression<unknown>) {
+export function jsonType(
+  db: DatabaseSync | PostgresSqlConnection,
+  value: Expression<unknown>,
+  path?: Expression<string> | string[],
+) {
+  const argument = path
+    ? isPostgresSqlConnection(db)
+      ? /* kysely-allow-raw: Engine-owned object-member path preserves native JSON types. */ sql`(${value}::jsonb #> ${objectPath(path)})`
+      : sql`${value}, ${Array.isArray(path) ? `$.${path.map((key) => JSON.stringify(key)).join(".")}` : path}`
+    : value;
   return isPostgresSqlConnection(db)
-    ? /* kysely-allow-raw: Engine-owned JSON value classification. */ sql<string>`jsonb_typeof(${value}::jsonb)`
-    : /* kysely-allow-raw: Engine-owned JSON value classification. */ sql<string>`json_type(${value})`;
+    ? /* kysely-allow-raw: Engine-owned JSON value classification. */ sql<string>`jsonb_typeof(${argument}::jsonb)`
+    : /* kysely-allow-raw: Engine-owned JSON value classification. */ sql<string>`json_type(${argument})`;
 }
 
 export function jsonRemovePaths(
@@ -203,7 +223,6 @@ export function jsonRemovePaths(
   return /* kysely-allow-raw: Return the JSON mutation as driver text. */ sql<string>`${result}::text`;
 }
 
-/** Set text/null, or a JSON-producing expression when json is true. */
 export function jsonSetPath(
   db: DatabaseSync | PostgresSqlConnection,
   value: Expression<unknown>,
@@ -243,7 +262,6 @@ export function jsonPickObject(
 type JsonFieldSelection = { readonly [key: string]: true | JsonFieldSelection };
 type JsonFieldRow = { key: string; value: unknown; type: string; ordinality: number };
 
-/** Whether native JSON field access can decode this value without losing escaped code units. */
 export function jsonNativeFieldsValid(
   db: DatabaseSync | PostgresSqlConnection,
   value: Expression<unknown>,
@@ -253,13 +271,6 @@ export function jsonNativeFieldsValid(
     : /* kysely-allow-raw: SQLite field access has the same validity/depth boundary as json_valid. */ sql<SqlBool>`coalesce(json_valid(${value}), 0)`;
 }
 
-/**
- * Compact native JSON for the lexical scanner, preserving duplicate member order.
- * Malformed/deep input and PostgreSQL values with undecodable escapes retain raw
- * text. SQLite also retains escaped NULs because JSON aggregation truncates member
- * names at NUL. Callers select tokens with scanJsonObjectFields, never hydrate the
- * returned document.
- */
 export function jsonObjectFieldsForScan(
   db: DatabaseSync | PostgresSqlConnection,
   value: Expression<string>,
@@ -280,7 +291,6 @@ export function jsonObjectFieldsForScan(
       const nested = Object.entries(selected).filter(
         (entry): entry is [string, JsonFieldSelection] => entry[1] !== true,
       );
-      // JSON1 scalars lose their subtype through json_each; restore containers and exact booleans.
       const retained = /* kysely-allow-raw: Preserve JSON-valued selected members through aggregation. */ sql`CASE ${memberType}
         WHEN 'object' THEN json(${member}) WHEN 'array' THEN json(${member})
         WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') ELSE ${member} END`;
@@ -339,7 +349,6 @@ export function jsonObjectFieldsForScan(
     ELSE ${value} END`;
 }
 
-/** First-member string lookup, used only as a native candidate filter; exceptional text needs the scanner. */
 export function jsonFirstStringValue(
   db: DatabaseSync | PostgresSqlConnection,
   value: Expression<string>,
@@ -372,7 +381,43 @@ export function jsonFirstStringValue(
   >`CASE WHEN ${jsonNativeFieldsValid(db, value)} THEN CASE WHEN json_typeof(${token}) = 'string' THEN ${token} #>> '{}' END END`;
 }
 
-/** Enumerate every string-valued object member, including duplicate keys. */
+export function jsonLastStringValue(
+  db: DatabaseSync | PostgresSqlConnection,
+  value: Expression<string>,
+  keys: readonly string[],
+): RawBuilder<string | null> {
+  let selected: RawBuilder<unknown>;
+  if (isPostgresSqlConnection(db)) {
+    const token = sql`(${value}::jsonb #> ARRAY[${sql.join(keys.map((key) => sql.lit(key)))}]::text[])`;
+    selected = sql`CASE WHEN jsonb_typeof(${token}) = 'string' THEN ${token} #>> '{}' END`;
+  } else {
+    const dbQuery = getNodeSqliteKysely(db);
+    let object: Expression<unknown> = value;
+    for (const [index, key] of keys.entries()) {
+      const last = index === keys.length - 1;
+      const entries = dbQuery.fn<JsonFieldRow & { id: number }>("json_each", [object]).as("member");
+      object = dbQuery
+        .selectFrom(entries)
+        .select((eb) =>
+          eb
+            .case()
+            .when("member.type", "=", last ? "text" : "object")
+            .then(eb.ref("member.value"))
+            .else(last ? null : "{}")
+            .end()
+            .as("value"),
+        )
+        .where("member.key", "=", key)
+        .orderBy("member.id", "desc")
+        .limit(1);
+    }
+    selected = sql`${object}`;
+  }
+  return /* kysely-allow-raw: Fence native field access; callers hydrate exceptional input. */ sql<
+    string | null
+  >`CASE WHEN ${jsonNativeFieldsValid(db, value)} THEN ${selected} END`;
+}
+
 export function jsonObjectStringEntries(
   db: DatabaseSync | PostgresSqlConnection,
   value: Expression<string>,
@@ -388,7 +433,6 @@ export function jsonObjectStringEntries(
       }>`(SELECT key, value FROM json_each(CASE WHEN json_valid(${value}) THEN ${value} ELSE '{}' END) WHERE type = 'text')`;
 }
 
-/** Decode one extracted JSON1 value without constructing unrelated object fields. */
 export function jsonScannedValue(
   token: JsonPredicateToken | undefined,
   affinity?: "numeric",
@@ -401,7 +445,6 @@ export function jsonScannedValue(
   }
   const value = readJsonPredicateScalar(token);
   if (affinity === "numeric" && typeof value === "string") {
-    // Column comparisons apply numeric affinity to a complete decimal token; SQLite stops at NUL.
     const nul = value.indexOf("\0");
     const numeric = nul < 0 ? value : value.slice(0, nul);
     if (
@@ -410,7 +453,6 @@ export function jsonScannedValue(
       return Number(numeric);
     }
   }
-  // SQLite exposes each unpaired surrogate as three replacement characters through UTF-8.
   return typeof value === "string"
     ? value.replace(
         /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,

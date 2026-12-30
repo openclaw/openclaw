@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
-# Updates a self-hosted OpenClaw gateway that runs from this source checkout.
-#
-# Reference workflow for team-operated servers (see docs/install/updating.md).
-# Simple installs should prefer `openclaw update` / `openclaw update --channel
-# dev`; this script exists for checkouts that additionally need to:
-#   - preserve a local branch by rebasing it onto origin/main,
-#   - refuse all tracked local changes, including build outputs,
-#   - build clean (incremental builds have shipped stale hashed chunks),
-#   - restart a custom service unit.
-#
-# Environment:
-#   OPENCLAW_UPDATE_RESTART_CMD  restart command (default: openclaw gateway restart)
-#                                set to "" for operator-owned manual lifecycle
-#   OPENCLAW_UPDATE_STOP_CMD     stop command (default: openclaw gateway stop --force)
-#                                custom automatic stop/restart must be set together
-#   OPENCLAW_UPDATE_REMOTE       git remote to update from (default: origin)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 set -euo pipefail
 
 trim_command() {
@@ -28,8 +28,8 @@ trim_command() {
   printf '%s' "$value"
 }
 
-# Preserve the documented exact-empty restart override as manual lifecycle.
-# Validate automatic commands before even Corepack/Git can have side effects.
+
+
 restart_cmd="${OPENCLAW_UPDATE_RESTART_CMD-openclaw gateway restart}"
 stop_cmd="${OPENCLAW_UPDATE_STOP_CMD-openclaw gateway stop --force}"
 manual_lifecycle=0
@@ -84,8 +84,8 @@ trap on_exit EXIT
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-# Create private shims before fetching; target compatibility needs an invocation
-# after fetch, before checkout mutation. Never activate a global version.
+
+
 if ! command -v corepack >/dev/null 2>&1; then
   log "Corepack is required. Install a Corepack version compatible with the target pnpm pin, then retry."
   exit 1
@@ -96,7 +96,7 @@ if ! corepack enable --install-directory "$pnpm_dir" pnpm || [ ! -x "$pnpm_dir/p
   exit 1
 fi
 run_pnpm() (
-  # Source updates own downloads; do not wait for a Corepack terminal prompt.
+
   export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
   export PATH="$pnpm_dir:$PATH"
   export NPM_CONFIG_WORKSPACE_DIR="$PWD" npm_config_workspace_dir="$PWD"
@@ -106,8 +106,8 @@ run_pnpm() (
 
 remote="${OPENCLAW_UPDATE_REMOTE:-origin}"
 
-# Never update over an in-progress git operation: aborting or rebasing on top
-# of an operator's paused rebase/merge would discard their progress.
+
+
 git_dir="$(git rev-parse --git-dir)"
 if [ -d "$git_dir/rebase-merge" ] || [ -d "$git_dir/rebase-apply" ] || \
   [ -f "$git_dir/MERGE_HEAD" ] || [ -f "$git_dir/CHERRY_PICK_HEAD" ]; then
@@ -115,8 +115,8 @@ if [ -d "$git_dir/rebase-merge" ] || [ -d "$git_dir/rebase-apply" ] || \
   exit 1
 fi
 
-# Fail closed on any other local changes: an agent or operator may have
-# uncommitted work in this checkout, and an update must never eat it.
+
+
 if ! git diff --quiet || ! git diff --cached --quiet; then
   log "working tree has local changes; commit, stash, or restore them first:"
   status_lines="$(git status --short)"
@@ -124,12 +124,12 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
   exit 1
 fi
 
-# dist, dist-runtime, and .artifacts/tsgo-cache are wholly disposable build
-# outputs: build and check tooling regenerates them, tracked or not — never
-# store anything there. Untracked files elsewhere are kept and only warned
-# about (servers accumulate harmless scratch files). Accepted tradeoff: an
-# untracked file a build tool happens to read stays in effect, same as before
-# the update; operators own what they leave in the checkout.
+
+
+
+
+
+
 untracked="$(git ls-files --others --exclude-standard)"
 if [ -n "$untracked" ]; then
   log "warning: untracked files present; they are kept and a build tool that reads them can affect the deployed output:"
@@ -139,8 +139,8 @@ fi
 log "fetching ${remote}/main"
 git fetch "$remote" main
 
-# Probe only package-manager metadata, not target dependencies or hooks. Freeze
-# the fetched commit so the probe and later checkout update cannot drift apart.
+
+
 probe_dir="$pnpm_dir/probe"
 if ! target_sha="$(git rev-parse --verify 'FETCH_HEAD^{commit}')" ||
   ! target_version="$(git show "$target_sha:package.json" | node -e '
@@ -161,8 +161,8 @@ if ! target_sha="$(git rev-parse --verify 'FETCH_HEAD^{commit}')" ||
 fi
 
 branch="$(git rev-parse --abbrev-ref HEAD)"
-# Current automatic updates prepare privately and stop before publishing source
-# or dependencies. The old three-argument adapter remains for shipped callers.
+
+
 if [ "$manual_lifecycle" -eq 0 ]; then
   check_build_roots
   automatic_adapter_started=1
@@ -176,10 +176,10 @@ if [ "$branch" = "main" ]; then
   log "fast-forwarding main"
   git merge --ff-only "$target_sha"
 else
-  # A server may carry a local branch (e.g. an agent's in-progress fix) on top
-  # of main. Rebase preserves that work while still deploying latest main;
-  # --rebase-merges keeps merge commits (and their conflict resolutions)
-  # instead of silently flattening them away.
+
+
+
+
   log "rebasing local branch '$branch' onto ${remote}/main"
   if ! git rebase --rebase-merges "$target_sha"; then
     git rebase --abort
@@ -191,13 +191,13 @@ fi
 log "installing dependencies"
 run_pnpm install --frozen-lockfile
 
-# Incremental builds have left stale hashed chunks and config validators from
-# the previous revision in dist; a clean build is the reliable path.
+
+
 log "clean building"
-# These deletes must stay inside the checkout: a symlinked build dir would
-# redirect the recursion into its target, so refuse symlinks outright.
+
+
 check_build_roots
-# Manual lifecycle remains operator-owned, including recovery after failure.
+
 log "manual lifecycle: automatic stop/restart skipped (OPENCLAW_UPDATE_RESTART_CMD is empty)"
 OPENCLAW_UPDATE_IN_PROGRESS=1 run_pnpm build
 

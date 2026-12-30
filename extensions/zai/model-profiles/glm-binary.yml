@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: zai-glm-binary
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/da21ab6a7ec10e3de4d17a481c136dc37e9e910e/extensions/zai/provider-policy-api.ts
+      revision: da21ab6a7ec10e3de4d17a481c136dc37e9e910e
+extends: openclaw/base
+appliesTo:
+  providers: [zai]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: "off"

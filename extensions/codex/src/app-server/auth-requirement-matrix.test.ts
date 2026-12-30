@@ -68,7 +68,6 @@ const HANDOFF_MATRIX: Handoff[] = [
   ["agent", undefined, "oauth", nativeProfile(true)],
   ["agent", undefined, "api_key", nativeProfile(false)],
   ["agent", undefined, "none", { authProfileId: undefined, nativeAuthProfile: false }],
-  // Native homes retain their account even with unusable or absent stored credentials.
   ["user", "api-key", "oauth", nativeHome],
   ["user", "subscription", "unusable", nativeHome],
   ["user", undefined, "none", nativeHome],
@@ -106,7 +105,6 @@ const NATIVE_ACCOUNT_MATRIX: [AuthRequirement, string | null, "accepts" | "rejec
   ["subscription", null, "rejects"],
   ["api-key", "apiKey", "accepts"],
   ["api-key", "chatgpt", "rejects"],
-  // Custom providers need not report an OpenAI account.
   ["api-key", "amazonBedrock", "accepts"],
   ["api-key", null, "accepts"],
   [undefined, "chatgpt", "accepts"],

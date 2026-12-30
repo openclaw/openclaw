@@ -4,7 +4,10 @@ import { flush } from "../../../test-helpers/solid-settle.ts";
 import { stubAnimationFrames } from "../chat-view.test-helpers.ts";
 import { mountTestTranscript } from "../test-helpers/chat-transcript-native.tsx";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
-import { setTranscriptViewport } from "./chat-transcript-fixture.test-support.tsx";
+import {
+  emitTranscriptResize,
+  setTranscriptViewport,
+} from "./chat-transcript-fixture.test-support.tsx";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -55,7 +58,9 @@ it.each([
     transcript,
   );
   try {
-    setTranscriptViewport(container, interruption === "idle at end" ? 600 : 2000);
+    if (!projected) {
+      setTranscriptViewport(container, interruption === "idle at end" ? 600 : 2000);
+    }
     session.syncMessageRows(
       rowMap("first", "second"),
       projected ? new Map() : rowMap("first", "second"),
@@ -63,6 +68,7 @@ it.each([
     if (!projected) {
       renderRows(rows);
     }
+    const scrollTo = vi.spyOn(container, "scrollTo");
     let bubbles = [...container.querySelectorAll(".chat-bubble")];
     if (interruption === "idle at end") {
       vi.useFakeTimers({ toNotFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
@@ -77,9 +83,18 @@ it.each([
       await commitLayout();
       expect(container.querySelector('[data-entry-id="first"]')).toBeNull();
       renderRows(rows);
+      await commitLayout();
       bubbles = [...container.querySelectorAll(".chat-bubble")];
+      expect(bubbles[0]!.classList.contains("chat-bubble--reply-target")).toBe(false);
+      emitTranscriptResize(bubbles[0]!.closest(".chat-virtual-row")!, 800, 100);
+      await commitLayout();
     } else if (interruption === "wheel") {
+      scrollTo.mockClear();
       container.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+      expect(scrollTo).toHaveBeenCalledExactlyOnceWith({
+        top: container.scrollTop,
+        behavior: "instant",
+      });
     } else if (interruption === "idle at end") {
       container.dispatchEvent(new Event("scroll"));
       vi.advanceTimersByTime(150);

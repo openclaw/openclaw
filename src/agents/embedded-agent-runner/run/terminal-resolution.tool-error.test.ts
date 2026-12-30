@@ -1,12 +1,11 @@
 import { expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { classifyAgentExecResult } from "../../../commands/agent-exec-result.js";
+import { resolveSettledTurnFinalizationRequest } from "./incomplete-turn-recovery.js";
 import { toolAssistant } from "./settled-turn-fixtures.test-support.js";
 import { prepareAttempt } from "./terminal-preparation.test-support.js";
-import {
-  resolveEmbeddedRunTerminal,
-  resolveSettledTurnFinalizationRequest,
-} from "./terminal-resolution.js";
+import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
 import {
   expectComplete,
   makeTerminalInput,
@@ -21,7 +20,7 @@ vi.mock("./auth-profile-success.js", () => ({
 
 it.each([
   { output: "native", denialFirst: true },
-  { output: "native", denialFirst: false },
+  { output: "native", denialFirst: false, providerFailure: "Usage limit; try again at noon." },
   { output: "commentary" },
   { output: "toolUse" },
   { output: "delegated" },
@@ -29,7 +28,7 @@ it.each([
   { output: "silent" },
 ])(
   "delivers the terminal denied-exec outcome (output=$output, denialFirst=$denialFirst)",
-  async ({ output, denialFirst = true }) => {
+  async ({ output, denialFirst = true, providerFailure }) => {
     const commentary = output === "commentary" ? "I will check the command and file." : undefined;
     const toolCalls = toolAssistant(["denied", "bash"], ["sibling", "read"]);
     if (commentary) {
@@ -39,9 +38,12 @@ it.each([
       makeTextToolResult("denied", "bash", "Execution denied.", true, 0),
       makeTextToolResult("sibling", "read", "File contents.", false, 0),
     ];
-    const answered = output === "visible" || output === "silent";
-    const answerText =
-      output === "silent" ? "NO_REPLY" : "The command was denied; the file was read successfully.";
+    const silent = output === "silent";
+    const answered = output === "visible" || silent;
+    const answerText = silent
+      ? "NO_REPLY"
+      : "The command was denied; the file was read successfully.";
+    const warningText = `⚠️ Bash ${providerFailure ? "failed" : "blocked"}`;
     const assistant = answered
       ? textAssistant(answerText)
       : commentary
@@ -53,6 +55,9 @@ it.each([
       assistant,
       attemptOverrides: {
         assistantTexts: answered ? [answerText] : commentary ? [commentary] : [],
+        terminal: providerFailure
+          ? { kind: "failed", source: "prompt", error: providerFailure }
+          : { kind: "ok" },
         agentHarnessResultClassification: output === "native" ? "empty" : undefined,
         acceptedSessionSpawns:
           output === "delegated"
@@ -61,7 +66,7 @@ it.each([
         lastToolError: {
           toolName: "bash",
           error: "codex native tool blocked",
-          executionStarted: false,
+          executionStarted: Boolean(providerFailure),
           mutatingAction: false,
         },
         toolMetas: [
@@ -80,13 +85,9 @@ it.each([
       },
     });
     input.prepared = await prepareAttempt({
-      runParams: input.runParams,
-      attempt: input.attempt,
+      ...input,
       currentAttemptCompletedAssistant: assistant,
-      terminalState: input.terminalState,
     });
-
-    const failureWarningText = input.prepared.payloads?.find((payload) => payload.isError)?.text;
     if (output === "native" || output === "commentary") {
       expect(
         resolveSettledTurnFinalizationRequest({
@@ -99,30 +100,97 @@ it.each([
       ).toBeNull();
     }
     const resolved = await resolveEmbeddedRunTerminal(input);
-
     expectComplete(resolved);
+    const { payloads } = resolved.result;
     expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
     expect(classifyAgentExecResult(resolved.result).status).toBe(answered ? "ok" : "error");
     if (answered) {
       expect(resolved.result.meta.error).toBeUndefined();
-      if (output === "silent") {
+      expect(payloads?.map(({ text }) => text)).toEqual(silent ? undefined : [answerText]);
+      if (silent) {
         expect(resolved.result.meta.terminalReply).toEqual({ disposition: "silent" });
-        expect(resolved.result.payloads).toBeUndefined();
-      } else {
-        expect(resolved.result.payloads?.map((payload) => payload.text)).toEqual([answerText]);
       }
     } else {
-      expect(failureWarningText).toContain("blocked");
-      expect(resolved.result.payloads).toMatchObject([{ text: failureWarningText, isError: true }]);
+      const expected = [providerFailure && `⚠️ ${providerFailure}`, warningText].filter(Boolean);
+      expect(payloads).toMatchObject(expected.map((text) => ({ text, isError: true })));
       if (output === "delegated") {
         expect(resolved.result.meta.error).toBeUndefined();
       } else {
         expect(resolved.result.meta.error).toMatchObject({
           kind: "incomplete_turn",
-          message: failureWarningText,
+          message: providerFailure ?? warningText,
         });
         expect(resolved.result.meta.stopReason).toBe("error");
       }
     }
   },
 );
+
+const rejectedAudio =
+  "We couldn't read the audio input. Please remove or replace the affected audio attachment and try again.";
+const rejectedAudioText = `⚠️ OpenClaw couldn’t finish this reply.\n\nError details: ${rejectedAudio}`;
+
+it.each([
+  { label: "read-only tool", mutatingAction: false, sourceReplyDeliveryMode: undefined },
+  { label: "mutating tool", mutatingAction: true, sourceReplyDeliveryMode: undefined },
+  {
+    label: "message-tool-only delivery",
+    mutatingAction: false,
+    sourceReplyDeliveryMode: "message_tool_only" as const,
+  },
+])(
+  "puts an unclassified terminal error before an earlier tool failure ($label)",
+  async ({ mutatingAction, sourceReplyDeliveryMode }) => {
+    const input = makeTerminalInput({
+      assistant: undefined,
+      runParams: { sourceReplyDeliveryMode },
+      attemptOverrides: {
+        assistantTexts: [],
+        terminal: { kind: "failed", source: "prompt", error: rejectedAudio },
+        lastToolError: { toolName: "remote_exec", error: "exit code 1", mutatingAction },
+        toolMetas: [
+          { toolName: "remote_exec", toolCallId: "failed", isError: true },
+          { toolName: "bash", toolCallId: "later", isError: false },
+        ],
+        itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+        replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+        currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      },
+    });
+    input.prepared = await prepareAttempt(input);
+    const resolved = await resolveEmbeddedRunTerminal(input);
+    expectComplete(resolved);
+
+    const { payloads, meta } = resolved.result;
+    expect(payloads).toMatchObject([
+      { text: rejectedAudioText, isError: true },
+      { text: "⚠️ Remote Exec failed", isError: true },
+    ]);
+    expect(meta.error).toMatchObject({ kind: "incomplete_turn", message: rejectedAudio });
+    expect(
+      payloads?.map(
+        (payload) => getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression,
+      ),
+    ).toEqual(sourceReplyDeliveryMode ? [true, true] : [undefined, undefined]);
+  },
+);
+
+it("does not report a terminal provider error for a cancelled turn", async () => {
+  const input = makeTerminalInput({
+    assistant: undefined,
+    attemptOverrides: {
+      assistantTexts: [],
+      terminal: {
+        kind: "aborted",
+        source: "external",
+        failure: { source: "prompt", error: rejectedAudio },
+      },
+      lastToolError: { toolName: "remote_exec", error: "exit code 1", mutatingAction: true },
+    },
+  });
+  const prepared = await prepareAttempt(input);
+  expect(prepared.payloads.map(({ text }) => text)).not.toContain(rejectedAudioText);
+  expect(
+    prepared.payloads.some((payload) => getReplyPayloadMetadata(payload)?.terminalProviderError),
+  ).toBe(false);
+});

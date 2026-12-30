@@ -25,6 +25,7 @@ import {
   getScopedPluginCache,
   runOutsidePluginCache,
   withPluginCache,
+  type PluginCache,
 } from "./plugin-cache.js";
 import {
   resolvePluginControlPlaneFingerprint,
@@ -57,13 +58,15 @@ type CurrentPluginMetadataSnapshotOptions = {
   config?: OpenClawConfig;
   compatibleConfigs?: readonly OpenClawConfig[];
   env?: NodeJS.ProcessEnv;
-  /** Only immutable runtime generations may trust identity across policy drift. */
   trustConfigIdentity?: boolean;
   workspaceDir?: string;
 };
 
+type PluginMetadataSnapshotScopeOptions = CurrentPluginMetadataSnapshotOptions & {
+  cache?: PluginCache;
+};
+
 export type CurrentPluginMetadataSnapshotParams = {
-  /** Stop before policy-state validation so async owners can prepare it before retrying. */
   allowSynchronousPolicyRead?: boolean;
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -84,7 +87,6 @@ export type PluginMetadataSnapshotScopeRunner = <T>(
 ) => T;
 
 function resolveAgentWorkspaceFingerprint(config: OpenClawConfig, env?: NodeJS.ProcessEnv): string {
-  // Discovery order determines schema precedence; retain the canonical resolver's order.
   return JSON.stringify(listAgentWorkspaceDirs(config, env));
 }
 
@@ -221,7 +223,6 @@ function prepareCurrentPluginMetadataSnapshotPublication(
   };
 }
 
-/** Prepares fingerprints before the Gateway's synchronous runtime publication edge. */
 export function prepareGatewayPluginMetadataSnapshotPublication(
   snapshot: PluginMetadataSnapshot,
   options: CurrentPluginMetadataSnapshotOptions = {},
@@ -239,7 +240,6 @@ export function prepareGatewayPluginMetadataSnapshotPublication(
   };
 }
 
-/** Only the Gateway lifecycle publishes a complete replacement inventory. */
 export function setGatewayPluginMetadataSnapshot(
   snapshot: PluginMetadataSnapshot | undefined,
   options: CurrentPluginMetadataSnapshotOptions = {},
@@ -249,7 +249,6 @@ export function setGatewayPluginMetadataSnapshot(
   }
 }
 
-/** Publishes a prepared CLI snapshot without displacing a lifecycle owner. */
 export function adoptCurrentPluginMetadataSnapshotIfAbsent(
   snapshot: PluginMetadataSnapshot,
   options: CurrentPluginMetadataSnapshotOptions = {},
@@ -263,7 +262,6 @@ export function adoptCurrentPluginMetadataSnapshotIfAbsent(
   prepareCurrentPluginMetadataSnapshotPublication(snapshot, options)();
 }
 
-/** Explicit installation refreshes the command before its next metadata phase. */
 function clearCurrentPluginMetadataOperation(): void {
   const caches = new Set(getScopedPluginCaches());
   const runtimeCaches = new Set();
@@ -289,28 +287,24 @@ function isScopedSnapshotInCurrentCache(scoped: ScopedPluginMetadataSnapshot): b
   return cache?.kind !== "operation" || scoped.cache === cache;
 }
 
-/** Carries one owner-prepared metadata generation through nested async plugin lookups. */
 export function withPluginMetadataSnapshotScope<T>(
   snapshot: PluginMetadataSnapshot,
   run: () => T,
-  options: CurrentPluginMetadataSnapshotOptions = {},
+  options: PluginMetadataSnapshotScopeOptions = {},
 ): T {
   return runWithPluginExecutionFrame(createPluginMetadataSnapshotFrame(snapshot, options), run);
 }
 
-/** Compose metadata and its cache before the runtime owner enters the async scope. */
 export function createPluginMetadataSnapshotFrame(
   snapshot: PluginMetadataSnapshot,
-  options: CurrentPluginMetadataSnapshotOptions = {},
+  options: PluginMetadataSnapshotScopeOptions = {},
 ): PluginExecutionFrame {
   const current = getPluginExecutionFrame();
-  const cache = getPluginMetadataSnapshotCache(snapshot);
-  // Complete runtime inventories already own policy; projections still need scope matching.
+  const cache = options.cache ?? getPluginMetadataSnapshotCache(snapshot);
   const immutableRuntimeGeneration =
     options.trustConfigIdentity === true ||
     (snapshot.pluginIds === undefined &&
       isCurrentPluginMetadataSnapshotRuntimeGeneration(snapshot));
-  // A retained metadata owner can be borrowed inside a different private state view.
   preparePluginNativeAdmissions(snapshot.index, cache);
   const workspaceDir = options.workspaceDir ?? snapshot.workspaceDir;
   const fingerprint = (config: OpenClawConfig, policyHash: string | undefined) =>
@@ -372,8 +366,6 @@ function resolveCompatiblePluginMetadataSnapshot(
   if (!snapshot) {
     return undefined;
   }
-  // Runtime selection projects the boot inventory in memory. Policy, run workspaces,
-  // and narrower scopes must never send a runtime reader back into discovery.
   if (candidate.immutableRuntimeGeneration) {
     return snapshot;
   }
@@ -451,7 +443,6 @@ function resolveCompatiblePluginMetadataSnapshot(
   return snapshot;
 }
 
-/** Reads Gateway-owned metadata from an operation cache only when its inputs still match. */
 export function getCompatibleProcessGatewayPluginMetadataSnapshot(
   params: CurrentPluginMetadataSnapshotParams = {},
 ): PluginMetadataSnapshot | undefined {
@@ -500,8 +491,6 @@ export function getCurrentPluginMetadataSnapshot(
     if (!isScopedSnapshotInCurrentCache(scoped)) {
       continue;
     }
-    // An explicit async owner scope is the discovery context for nested configless readers.
-    // Global snapshots still require proof that they match the default discovery context.
     const compatibleScoped = resolveCompatiblePluginMetadataSnapshot(scoped, params, {
       scopedOwnerContext: true,
     });
@@ -530,8 +519,6 @@ export function getCurrentPluginMetadataSnapshot(
   return compatible === NEEDS_PREPARED_POLICY ? undefined : compatible;
 }
 
-// Register before callers can publish a snapshot; current-only light bridge
-// reads consume this owner without loading a cold metadata graph.
 registerPluginMetadataSnapshotReaders({
   adoptCurrentPluginMetadataSnapshotIfAbsent,
   getCurrentPluginMetadataSnapshot,

@@ -53,8 +53,6 @@ function writeOnboardingRecommendationsOffer(
   return updateConfigMachineState<OnboardingRecommendationsRecord>(
     configKey,
     (existing) => {
-      // Once the user answers, concurrent or stale offer completions must not
-      // clear acceptance and make later onboarding runs ask again.
       if (typeof existing?.acceptedAt === "number") {
         return existing;
       }

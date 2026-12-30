@@ -1,4 +1,3 @@
-/** Preserve own navigation fields, including malformed controls, without retaining payloads. */
 export function projectTranscriptNavigationFields(
   record: Record<string, unknown>,
   navigation: Record<string, unknown> = {},

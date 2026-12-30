@@ -6,6 +6,7 @@ import {
   MAX_WORKSPACE_RESULT_GIT_PACK_BYTES,
   NODE_WORKSPACE_GIT_HISTORY_SCRIPT,
 } from "../../worker/node-workspace-transfer-protocol.js";
+import { workerGitInspectionArgv } from "../../worker/workspace-git-policy.js";
 import type { WorkerWorkspaceTunnelHandle } from "./tunnel-contract.js";
 import {
   WorkerWorkspaceGitHistorySchema,
@@ -16,7 +17,6 @@ import {
   workspaceSyncError,
 } from "./workspace-sync-helpers.js";
 
-/** Owns the private Git-history artifact for one SSH reconciliation. */
 export function createSshWorkspaceHistoryTransfer(params: {
   remoteWorkspaceDir: string;
   temporaryDirectory: string;
@@ -60,12 +60,12 @@ export function createSshWorkspaceHistoryTransfer(params: {
       return gitHistory;
     },
     async verifyStable() {
-      if (!gitHistory) {
+      if (!gitHistory || gitHistory.unavailableReason) {
         return;
       }
       const head = await params.runWorkspaceCommand({
         transportRetry: "idempotent",
-        argv: ["git", "-C", params.remoteWorkspaceDir, "rev-parse", "--verify", "HEAD"],
+        argv: workerGitInspectionArgv(params.remoteWorkspaceDir, gitHistory.baseCommit, "head"),
       });
       if (!success(head)) {
         throw workspaceSyncError(head);
@@ -75,7 +75,11 @@ export function createSshWorkspaceHistoryTransfer(params: {
       }
     },
     async downloadPack(): Promise<string | undefined> {
-      if (!gitHistory?.descendsFromBase || gitHistory.headCommit === gitHistory.baseCommit) {
+      if (
+        !gitHistory?.descendsFromBase ||
+        gitHistory.unavailableReason ||
+        gitHistory.headCommit === gitHistory.baseCommit
+      ) {
         return undefined;
       }
       const gitPackRoot = path.join(params.temporaryDirectory, "history");

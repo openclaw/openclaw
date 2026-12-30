@@ -40,7 +40,6 @@ export function controlUiRequestSettled(row: ControlUiRequestMeasurement): boole
   return row.error !== null || (row.ackMs !== null && row.finalMs !== null);
 }
 
-/** Synthetic reply tokens bridge queued runs without treating custody finals as replies. */
 export class ControlUiReplyCorrelation {
   readonly requests: ControlUiRequestMeasurement[] = [];
   private readonly byId = new Map<string, ControlUiRequestMeasurement>();
@@ -149,7 +148,7 @@ export class ControlUiReplyCorrelation {
     }
     const token = assistantText(payload.message).trim();
     if (!token) {
-      return undefined; // Custody can finish before or after its independently named visible reply.
+      return undefined;
     }
     const row = this.byToken.get(token);
     if (!row || row.sessionKey !== payload.sessionKey) {

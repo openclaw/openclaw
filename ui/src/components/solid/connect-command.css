@@ -44,7 +44,6 @@
   overflow-wrap: anywhere;
 }
 
-/* The prompt glyph is decorative; copying still yields the bare command. */
 .login-gate__command--hero code::before {
   content: "$ ";
   color: var(--muted);
@@ -63,8 +62,6 @@
   background: var(--card);
 }
 
-/* The copy glyph swap normally ships with chat styles, which the gate renders
-   without; own it here so the check never shows beside the copy icon. */
 .login-gate .chat-copy-btn__icon {
   position: relative;
   display: inline-flex;

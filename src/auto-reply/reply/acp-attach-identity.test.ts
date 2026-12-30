@@ -92,7 +92,6 @@ it.each(["message", "steer"] as const)(
       });
       expect(recordProcessed).toHaveBeenCalledWith("completed", { reason: "acp_dispatch" });
     } else {
-      // Command processing copies public fields; attach evidence remains on the original context.
       const params = Object.assign(buildCommandTestParams(body, cfg, ctx), {
         sessionKey,
         rootCtx: ctx,

@@ -1,4 +1,3 @@
-// Core legacy config normalizers for shipped keys retired outside the rule table.
 import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
@@ -7,6 +6,8 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
+import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
+import { resolveModelRuntimePolicy } from "../../../agents/model-runtime-policy.js";
 import { resolveDiscoveredChannelSetupPromotionSurface } from "../../../channels/plugins/setup-promotion-discovery.js";
 import { resolveSingleAccountPromotion } from "../../../channels/plugins/setup-promotion-helpers.js";
 import { resolveNormalizedProviderModelMaxTokens } from "../../../config/defaults.js";
@@ -38,7 +39,6 @@ export { normalizeLegacyTalkConfig } from "./legacy-talk-config-normalizer.js";
 
 const log = createSubsystemLogger("doctor");
 
-/** Seed an empty account map without changing an existing account set or route. */
 export function seedMissingDefaultAccountsFromSingleAccountBase(
   cfg: OpenClawConfig,
   changes: string[],
@@ -49,8 +49,6 @@ export function seedMissingDefaultAccountsFromSingleAccountBase(
     if (!isRecord(channel) || !isRecord(channel.accounts) || Object.keys(channel.accounts).length) {
       continue;
     }
-    // Shared root policy is not evidence of another identity. Adding a default
-    // beside named accounts changes unqualified routing even if policy is copied.
     const promotion = resolveSingleAccountPromotion({
       channelKey: channelId,
       channel,
@@ -59,7 +57,6 @@ export function seedMissingDefaultAccountsFromSingleAccountBase(
     if (promotion.kind === "preserve-root") {
       continue;
     }
-    // A partial default account would strand uncovered keys at root on later runs.
     if (promotion.shouldDeferPromotion) {
       log.debug(
         `Deferring channels.${channelId} single-account promotion until its plugin declares uncovered root keys.`,
@@ -103,7 +100,9 @@ function migrateUnblockedLegacyRuntimeModelRef(
     : migrateLegacyRuntimeModelRef(modelRef);
 }
 
-function* agentScopes(agents: unknown): Generator<[string, Record<string, unknown>]> {
+function* agentScopes(
+  agents: unknown,
+): Generator<[path: string, agent: Record<string, unknown>, agentId?: string]> {
   if (!isRecord(agents)) {
     return;
   }
@@ -113,12 +112,12 @@ function* agentScopes(agents: unknown): Generator<[string, Record<string, unknow
   for (const [key, entry] of Array.isArray(agents.list) ? agents.list.entries() : []) {
     if (isRecord(entry)) {
       const id = normalizeOptionalString(entry.id);
-      yield [id ? `agents.list.${sanitizeForLog(id)}` : `agents.list[${key}]`, entry];
+      yield [id ? `agents.list.${sanitizeForLog(id)}` : `agents.list[${key}]`, entry, id];
     }
   }
   for (const [id, entry] of Object.entries(isRecord(agents.entries) ? agents.entries : {})) {
     if (isRecord(entry)) {
-      yield [`agents.entries.${sanitizeForLog(id)}`, entry];
+      yield [`agents.entries.${sanitizeForLog(id)}`, entry, id];
     }
   }
 }
@@ -154,14 +153,6 @@ function* runtimePins(
   }
 }
 
-/**
- * Legacy CLI refs still select their CLI runtime as written. Migration moves them onto the
- * canonical provider with an exact runtime pin, which outranks provider-wide, wildcard, and bare
- * model pins. When config already routes that provider's models (or bare model keys) to another
- * runtime, the operator runs both routes side by side and the rewrite could silently move one
- * onto the other, changing billing. Explicit canonical/CLI primary and fallback pairs also
- * keep their separate routes without requiring runtime pins. Retain the authored refs and say why.
- */
 function retainConflictingLegacyCliProviders(
   cfg: OpenClawConfig,
   blockedModelIdentities: ReadonlySet<LegacyCodexModelIdentity> | undefined,
@@ -195,39 +186,111 @@ function retainConflictingLegacyCliProviders(
       }
     }
   }
-  for (const [path, agent] of agentScopes(cfg.agents)) {
-    for (const [suffix, owner] of [
-      ["model", agent],
-      ["subagents.model", agent.subagents],
-    ] as const) {
-      const selection = isRecord(owner) ? owner.model : undefined;
-      if (!isRecord(selection) || !Array.isArray(selection.fallbacks)) {
-        continue;
-      }
-      const refs = [selection.primary, ...selection.fallbacks].filter(
-        (ref): ref is string => typeof ref === "string",
-      );
+  for (const { path, agentId, groups } of routeGroups(cfg, migrate)) {
+    for (const refs of groups) {
       for (const ref of refs) {
         const migrated = migrate(ref);
+        if (!migrated?.cli || retained.has(migrated.legacyProvider)) {
+          continue;
+        }
+        const canonicalRuntime = normalizeOptionalLowercaseString(
+          resolveModelRuntimePolicy({
+            config: cfg,
+            provider: migrated.provider,
+            modelId: migrated.model,
+            agentId,
+          }).policy?.id,
+        );
         if (
-          !migrated?.cli ||
-          retained.has(migrated.legacyProvider) ||
+          canonicalRuntime === migrated.runtime ||
           !refs.some(
-            (candidate) =>
-              !migrate(candidate) &&
-              (normalizeKnownModelRef(candidate) ?? candidate.trim()) === migrated.ref,
+            (other) =>
+              !migrate(other) && canonicalModelRef(other) === canonicalModelRef(migrated.ref),
           )
         ) {
           continue;
         }
         retained.add(migrated.legacyProvider);
         warnings.push(
-          `Kept legacy ${migrated.legacyProvider}/* model refs: ${path}.${suffix} selects both canonical and legacy CLI references for ${sanitizeForLog(migrated.ref)}; rewriting them would collapse a configured fallback route.`,
+          `Kept legacy ${migrated.legacyProvider}/* model refs: ${path} selects ${sanitizeForLog(migrated.ref)} both directly and through ${migrated.runtime}; rewriting would move both routes onto ${migrated.runtime}. Both routes keep working as configured.`,
         );
       }
     }
   }
   return retained;
+}
+
+function canonicalModelRef(ref: string): string {
+  const { model } = splitTrailingAuthProfile(ref.trim());
+  return normalizeKnownModelRef(model) ?? model;
+}
+
+function stringRefs(values: unknown[]): string[] {
+  return values.filter((ref): ref is string => typeof ref === "string");
+}
+
+function selectionRefs(owner: unknown): string[] {
+  const model = isRecord(owner) ? owner.model : undefined;
+  return stringRefs(
+    isRecord(model)
+      ? [model.primary, ...(Array.isArray(model.fallbacks) ? model.fallbacks : [])]
+      : [model],
+  );
+}
+
+const SELECTION_OWNERS = ["", "heartbeat", "subagents"] as const;
+
+function externalTurnModelRefs(cfg: OpenClawConfig): string[] {
+  const refs: string[] = [];
+  const collect = (value: unknown): void => {
+    if (typeof value === "string") {
+      refs.push(value);
+    } else if (isRecord(value)) {
+      Object.values(value).forEach(collect);
+    }
+  };
+  collect(cfg.channels?.modelByChannel);
+  const hooks = isRecord(cfg.hooks) ? cfg.hooks : undefined;
+  for (const mapping of Array.isArray(hooks?.mappings) ? hooks.mappings : []) {
+    collect(isRecord(mapping) ? mapping.model : undefined);
+  }
+  collect(isRecord(hooks?.gmail) ? hooks.gmail.model : undefined);
+  return refs;
+}
+
+function* routeGroups(
+  cfg: OpenClawConfig,
+  migrate: LegacyRuntimeRefMigrator,
+): Generator<{ path: string; agentId?: string; groups: string[][] }> {
+  const agents = cfg.agents;
+  const external = externalTurnModelRefs(cfg);
+  const externalLegacy = external.filter((ref) => migrate(ref));
+  yield { path: "channels and hooks", groups: [external] };
+  const defaults = isRecord(agents) && isRecord(agents.defaults) ? agents.defaults : undefined;
+  const selections = (agent: Record<string, unknown> | undefined) =>
+    SELECTION_OWNERS.map((key) => selectionRefs(key ? agent?.[key] : agent));
+  const inherited = selections(defaults);
+  const inheritedLegacy = [...inherited.flat().filter((ref) => migrate(ref)), ...externalLegacy];
+  for (const [path, agent, agentId] of agentScopes(agents)) {
+    const isDefaults = agent === defaults;
+    const effective = selections(agent).flatMap((refs, index) =>
+      refs.length || isDefaults ? refs : inherited[index]!,
+    );
+    const rawAllow = isRecord(agent.modelPolicy) ? agent.modelPolicy.allow : undefined;
+    const allow = stringRefs(Array.isArray(rawAllow) ? rawAllow : []);
+    const direct = new Set([...effective, ...allow].map(canonicalModelRef));
+    yield {
+      path,
+      agentId,
+      groups: [
+        isDefaults ? [...effective, ...externalLegacy] : [...effective, ...inheritedLegacy],
+        Object.keys(isRecord(agent.models) ? agent.models : {}).filter(
+          (ref) => migrate(ref) || direct.has(canonicalModelRef(ref)),
+        ),
+        [...allow, ...externalLegacy],
+      ],
+    };
+  }
 }
 
 function mergeModelEntry(legacyEntry: unknown, currentEntry: unknown): unknown {
@@ -325,7 +388,6 @@ function migrateRuntimeAgent(
         models[ref] = mergeModelEntry(entry, models[ref]);
       }
     }
-    // Canonical values win regardless of where aliases appeared in the source map.
     for (const { ref, runtime, entry } of legacy) {
       models[ref] = modelEntryWithRuntimePolicy(mergeModelEntry(entry, models[ref]), runtime).entry;
     }
@@ -364,7 +426,6 @@ function migrateRuntimeAgent(
   }
 }
 
-/** Move legacy runtime-tagged refs on a private copy, preserving the caller's source. */
 export function normalizeLegacyRuntimeModelRefs(
   cfg: OpenClawConfigWithLegacyRoster,
   changes: string[],
@@ -394,6 +455,20 @@ export function normalizeLegacyRuntimeModelRefs(
   };
   for (const [path, agent] of agentScopes(next.agents)) {
     migrateRuntimeAgent(agent, path, changes, migrate);
+  }
+  const externalPins = externalTurnModelRefs(next).flatMap((ref) => {
+    const migrated = migrate(ref);
+    return migrated?.cli
+      ? [{ ref: splitTrailingAuthProfile(migrated.ref).model, runtime: migrated.runtime }]
+      : [];
+  });
+  if (externalPins.length) {
+    const agents = (next.agents ??= {});
+    if (ensureSelectedModelRuntimePolicies((agents.defaults ??= {}), externalPins)) {
+      changes.push(
+        "Selected CLI runtimes in agents.defaults.models for channel and hook model overrides.",
+      );
+    }
   }
   const rewritten = rewriteModelRefs(next, "config", changes, (ref) => {
     const migrated = migrate(ref);
@@ -430,7 +505,6 @@ function* providerModels(
   }
 }
 
-/** Mutate the Doctor-owned private candidate; plugin hooks retain their own rollback copies. */
 export function normalizeLegacyOpenAICodexModelsAddMetadata(
   cfg: OpenClawConfig,
   changes: string[],
@@ -475,7 +549,6 @@ export function normalizeLegacyOpenAIModelProviderApi(
   }
 }
 
-/** Remove retired bundled skill config after migrating its image model and credentials. */
 export function normalizeLegacyNanoBananaSkill(cfg: OpenClawConfig, changes: string[]): void {
   const key = "nano-banana-pro";
   const model = "google/gemini-3-pro-image-preview";
@@ -559,7 +632,6 @@ function resolveConfiguredOllamaModelNumCtxBudget(
   provider: Record<string, unknown>,
   providerNumCtxApplies: boolean,
 ): number | undefined {
-  // Explicit runtime caps must continue following cap changes rather than acquiring a pin.
   if (normalizeConfiguredPositiveInteger(model.contextTokens) !== undefined) {
     return undefined;
   }
@@ -585,7 +657,6 @@ export function normalizeLegacyOllamaNativeNumCtxParams(
     const models = [...providerModels(provider)];
     const nativeProvider = normalizeOptionalLowercaseString(provider.api) === "ollama";
     const providerParams = provider.params;
-    // Scan all siblings before choosing a provider pin: it also affects API-overridden rows.
     if (
       nativeProvider &&
       (providerParams === undefined || isRecord(providerParams)) &&

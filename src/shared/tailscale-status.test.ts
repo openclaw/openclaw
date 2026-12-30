@@ -55,17 +55,14 @@ it.each(["localhost:18789", "18789"])(
   "discovers only private root HTTPS proxy %s",
   async (proxy) => {
     const config = {
-      ...serve(
-        [
-          ["mac.tail.ts.net:443", "http://127.0.0.1:8096"],
-          ["mac.tail.ts.net:8443", proxy],
-          ["plain.tail.ts.net:80", "http://127.0.0.1:18789"],
-          ["path.tail.ts.net:443", "http://127.0.0.1:18789", "/openclaw"],
-          ["remote.tail.ts.net:443", "http://192.168.1.20:18789"],
-          ["public.tail.ts.net:443", "127.0.0.1:18789"],
-        ],
-        [443, 8443],
-      ),
+      ...serve([
+        ["mac.tail.ts.net:443", "http://127.0.0.1:8096"],
+        ["mac.tail.ts.net:8443", proxy],
+        ["plain.tail.ts.net:80", "http://127.0.0.1:18789"],
+        ["path.tail.ts.net:443", "http://127.0.0.1:18789", "/openclaw"],
+        ["remote.tail.ts.net:443", "http://192.168.1.20:18789"],
+        ["public.tail.ts.net:443", "127.0.0.1:18789"],
+      ]),
       TCP: { "80": { HTTP: true }, "443": { HTTPS: true }, "8443": { HTTPS: true } },
       AllowFunnel: { "public.tail.ts.net:443": true },
       Services: {

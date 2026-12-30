@@ -20,10 +20,6 @@ import {
 } from "./cron-stream-output-lines.js";
 
 const MAX_BUFFERED_OUTPUT_SEGMENTS = 64;
-// Raw intake between drains is bounded at a multiple of the batch cap so a
-// normal large pipe read (Node buffers up to 64 KiB per callback) does not
-// lose complete lines to OS chunk boundaries, while a stalled owner queue
-// still cannot buffer unbounded output.
 const INTAKE_CAP_MULTIPLIER = 4;
 
 type InFlightBatch = {
@@ -91,7 +87,6 @@ async function waitForInFlightBatch(
   return (await settlesWithin(outcome, timeoutMs)) ? await outcome : { settled: false as const };
 }
 
-/** Owns one stream source's bounded output and dispatch cadence. */
 export class CronStreamOutput {
   private readonly params: Omit<
     CronStreamOutputParams,
@@ -163,8 +158,6 @@ export class CronStreamOutput {
         ? ""
         : truncateUtf8Prefix(chunk, remaining);
     if (!accepted) {
-      // The last drop wins: a terminal newline in the dropped data closes the
-      // broken line, so the next accepted fragment starts a clean line.
       this.droppedChunkTail[channel] = chunk.endsWith("\n") ? "clean" : "midline";
       this.outputOverflowed = true;
       this.queueOutputDrain();
@@ -176,7 +169,6 @@ export class CronStreamOutput {
     const precededByDrop = this.droppedChunkTail[channel];
     this.droppedChunkTail[channel] = false;
     const last = this.bufferedOutput.at(-1);
-    // Never merge across a dropped gap: the gap severed the line boundary.
     if (last?.channel === channel && !precededByDrop) {
       last.chunk += accepted;
       last.truncatedTail ||= truncatedTail;
@@ -224,8 +216,6 @@ export class CronStreamOutput {
   async flushSourceOutput(): Promise<void> {
     for (const channel of ["stdout", "stderr"] as const) {
       const partialLine = this.partialLines[channel];
-      // A dropped continuation makes the retained EOF prefix indeterminate;
-      // child exit must not turn that prefix into a complete matchable line.
       if (!this.discardUntilNewline[channel] && !this.droppedChunkTail[channel] && partialLine) {
         const processed = await this.acceptLine(
           partialLine.endsWith("\r") ? partialLine.slice(0, -1) : partialLine,
@@ -338,8 +328,6 @@ export class CronStreamOutput {
 
   private async acceptChunk(entry: BufferedOutput): Promise<void> {
     const { maxBatchBytes } = resolveCronStreamBatching(this.job.schedule);
-    // Bound raw lines independently of delivery batches so matching does not
-    // depend on how pipe callbacks split the source text.
     const lines = readCronStreamChunk(
       { partialLines: this.partialLines, discardUntilNewline: this.discardUntilNewline },
       entry,
@@ -360,9 +348,6 @@ export class CronStreamOutput {
 
   private async acceptLine(line: string, truncated: boolean): Promise<boolean> {
     if (truncated && this.matcher) {
-      // A truncated prefix cannot prove the full oversized line matches: an
-      // end-anchored or length-sensitive pattern would false-fire on the cut.
-      // Match mode treats oversized lines as unmatched, like any other miss.
       return true;
     }
     const signal = this.matching.signal;
@@ -406,7 +391,6 @@ export class CronStreamOutput {
 
   private closeQuietBatch(quietTimer: GatewayScheduledJob): Promise<void> {
     return this.params.enqueue("batch-closed", async () => {
-      // A match can replace a quiet deadline already queued behind it.
       if (this.quietTimer !== quietTimer) {
         return;
       }
@@ -505,7 +489,6 @@ export class CronStreamOutput {
     firing.handled = true;
     const { disposition } = outcome;
     if (disposition === "fired" || disposition === "disabled") {
-      // `disabled` means the batch fired and a once-trigger disabled the job.
       if (disposition === "disabled" && !stopping) {
         this.params.requestTriggerDisabledStop();
       }
@@ -547,7 +530,6 @@ export class CronStreamOutput {
       }
       const state = this.params.getState();
       if (state === "starting" || state === "backoff") {
-        // The logical batch survives until the replacement child is running.
         return;
       }
       if (!this.params.isDesiredRunning()) {

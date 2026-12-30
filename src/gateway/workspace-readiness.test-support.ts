@@ -8,7 +8,6 @@ import { createReadTool } from "../agents/sessions/tools/read.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { runWithAgentWorkspaceReadiness } from "../agents/workspace-readiness.js";
 
-/** A completed checkout's async callback must not lend its retired run to a successor. */
 export async function expectSuccessorWorkspaceRead(params: {
   workspaceDir: string;
   sessionKey: string;
@@ -74,7 +73,6 @@ export async function expectSuccessorWorkspaceRead(params: {
     );
     expect(reading, "The successor must reach the actual host-bound read").toBeDefined();
     await expect(reading).resolves.toMatchObject({ content: [{ type: "text", text: contents }] });
-    // Clearing the successor's inherited scope must not revive already-issued tools.
     await expect(original.read()).rejects.toBe(retired);
   } finally {
     for (const host of hosts.toReversed()) {

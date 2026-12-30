@@ -31,8 +31,8 @@ import { withSqliteMutationWorkerLifetime } from "./session-accessor.sqlite-work
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
-import { captureCanonicalSessionReaderContinuation } from "./session-canonical-key.js";
-import { maintenanceLane } from "./session-transcript-worker-resources.js";
+import { prepareCanonicalSessionReaderContinuation } from "./session-canonical-key.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionTranscriptTargetBinding } from "./transcript-target-binding.js";
 
@@ -159,7 +159,6 @@ export async function cleanupSessionLifecycleArtifactsCore(
         }
       : readDatabasePathIdentitySync(requested.path)
     : undefined;
-  // An absent store has no historical artifacts, even if startup creates it after capture.
   if (source?.key.startsWith("path:")) {
     return { removedEntries: 0, archivedTranscriptArtifacts: 0 };
   }
@@ -194,7 +193,9 @@ export async function cleanupSessionLifecycleArtifactsCore(
         if (!source) {
           return prepareSessionLifecycleArtifactCleanupForMaintenance(databaseOptions, input);
         }
-        const continuation = opened ? captureCanonicalSessionReaderContinuation(opened) : undefined;
+        const continuation = opened
+          ? await prepareCanonicalSessionReaderContinuation(opened)
+          : undefined;
         try {
           assertSourceCurrent();
           const result = await withSessionHistoryWorkerDatabase(
@@ -208,8 +209,9 @@ export async function cleanupSessionLifecycleArtifactsCore(
                 },
                 signal,
               ),
-            maintenanceLane,
+            sessionStoreLane,
           );
+          await continuation?.prepareCurrent();
           assertSourceCurrent();
           continuation?.assertCurrent();
           Object.assign(artifactPreparation, result.diagnostics);
@@ -223,8 +225,6 @@ export async function cleanupSessionLifecycleArtifactsCore(
     );
     assertSourceCurrent();
     if (cleanupPlan.entries.length === 0 && cleanupPlan.deletePlans.length === 0) {
-      // Startup probes need no reclamation Worker, but previously committed archives
-      // still need their publication retry even when this pass has no deletions.
       await publishSessionStateArchives(resolved, []);
       return { removedEntries: 0, archivedTranscriptArtifacts: 0 };
     }
@@ -260,8 +260,6 @@ export async function cleanupSessionLifecycleArtifactsCore(
         }),
       { additionalIdentities: cleanupPlan.deletePlans.map((plan) => plan.sessionId) },
     );
-    // The SQL commit survives a later archive-publication failure, so refresh
-    // planner statistics before crossing that separate artifact boundary.
     const deletedEntries = Math.max(
       committed.removedEntries,
       new Set(cleanupPlan.deletePlans.map((plan) => plan.sessionId)).size,

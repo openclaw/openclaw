@@ -1,4 +1,3 @@
-// Openai tests cover realtime voice provider plugin behavior.
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "openclaw/plugin-sdk/realtime-voice";
 import type { InternalRealtimeVoiceBrowserSessionCreateRequest } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -133,6 +132,41 @@ describe("OpenAI realtime voice browser authentication", () => {
     expect(FakeWebSocket.instances).toHaveLength(0);
   });
 
+  it.each([
+    [undefined, "nova", "alloy", "nova"],
+    ["nova", "marin", "marin", "nova"],
+    [" Cedar ", "nova", "cedar", undefined],
+    [undefined, undefined, "alloy", undefined],
+  ] as const)(
+    "reports GA browser voice substitution for request %s and configured %s",
+    async (voice, configuredVoice, effectiveVoice, substitutedVoice) => {
+      mockRealtimeClientSecretResponse();
+      const logger = { debug: vi.fn(), warn: vi.fn() };
+      const provider = buildOpenAIRealtimeVoiceProvider({ logger });
+      const session = await provider.createBrowserSession?.({
+        providerConfig: {
+          apiKey: "test-api-key-test",
+          model: "gpt-realtime-2.1",
+          voice: configuredVoice,
+        },
+        voice,
+      });
+      expect(session?.voice).toBe(effectiveVoice);
+      expect(
+        requireNestedRecord(requireFetchJsonBody(), ["session", "audio", "output"]).voice,
+      ).toBe(effectiveVoice);
+      if (substitutedVoice) {
+        expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+          expect.stringMatching(
+            new RegExp(`unsupported.*${substitutedVoice}.*using.*${effectiveVoice}`, "i"),
+          ),
+        );
+      } else {
+        expect(logger.warn).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("returns browser-safe OpenClaw attribution headers for native WebRTC offers", async () => {
     vi.stubEnv("OPENCLAW_VERSION", "2026.3.22");
     mockRealtimeClientSecretResponse({ expiresAt: 1_765_000_000 });
@@ -186,10 +220,6 @@ describe("OpenAI realtime voice browser authentication", () => {
       model: "gpt-realtime-2.1",
       expiresAt: 1_765_000_000_000,
     });
-    // originator, version, and User-Agent are server-side attribution headers; they
-    // must not be forwarded to the browser so that the browser's direct SDP POST to
-    // api.openai.com passes the CORS preflight (only authorization,content-type
-    // allowed — #76435). All three are filtered, leaving no browser offer headers.
     expect((session as { offerHeaders?: Record<string, string> }).offerHeaders).toBeUndefined();
   });
 
@@ -457,6 +487,29 @@ function projectionFixture(withBroker = false) {
 describe("OpenAI realtime public projection", () => {
   beforeEach(resetTestState);
   afterEach(restoreTestEnvironment);
+
+  it.each(["gpt-live-1", "gpt-live-1.2"])(
+    "keeps %s native video separate from browser snapshots and relay audio",
+    async (model) => {
+      const { api, project } = projectionFixture(true);
+      const context = { providerConfig: { apiKey: "test-api-key", model }, model };
+      const video = model === "gpt-live-1.2";
+      for (const clientControl of [undefined, { owner: "gateway" as const }]) {
+        const request = { ...context, clientControl };
+        const expected = { supportsVideoFrames: false, supportsWebRTCVideo: video };
+        expect(api.resolveBrowserSessionCapabilities(request)).toMatchObject(expected);
+        expect(await api.resolveBrowserSessionCapabilitiesAsync(request)).toMatchObject(expected);
+      }
+      expect(api.resolveGatewayRelayCapabilities(context)).toMatchObject({
+        supportsVideoFrames: false,
+        supportsWebRTCVideo: false,
+      });
+      expect(project({ model })).toEqual({
+        config: { model },
+        clientHints: { gatewayRelaySupported: !video },
+      });
+    },
+  );
 
   it("preserves native Talk for forced agent consult", () => {
     const config = { model: "gpt-live-1-codex", consultRouting: "force-agent-consult" };

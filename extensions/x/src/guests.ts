@@ -35,7 +35,6 @@ function resolveXGuestReadinessError(
   accountId: string,
   routedAgentId?: string,
 ): string | undefined {
-  // Include the default route and explicit X thread bindings; the router owns account matching.
   const peerIds = new Set([
     "__x_guest_default__",
     ...(cfg.bindings ?? []).flatMap((binding) =>

@@ -3,7 +3,7 @@ import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
-import { listTranscriptArchivesFromDatabase } from "./session-accessor.sqlite-archive-read.js";
+import { listTranscriptArchivesFromDatabase } from "./session-accessor.sqlite-archive-metadata.js";
 import type {
   SessionTranscriptInstance,
   SessionTranscriptInstanceListOptions,
@@ -29,7 +29,6 @@ import type { SessionEntryProjection } from "./session-entry-snapshot-values.js"
 import type { SessionArchiveInventoryScope } from "./session-transcript-inventory.types.js";
 import type { SessionEntry } from "./types.js";
 
-/** Lists transcript-bearing SQLite sessions, including retained rows from session-id rotation. */
 export function listSessionTranscriptInstances(
   scope: Omit<SessionEntryListScope, "sessionKeys"> = {},
   options: SessionTranscriptInstanceListOptions = {},
@@ -53,6 +52,7 @@ export function listSessionTranscriptInstances(
           database,
           options,
           entryProjection: scope.projection,
+          includeParticipants: scope.includeParticipants,
         });
       }),
     toDatabaseOptions(resolved),
@@ -60,23 +60,12 @@ export function listSessionTranscriptInstances(
   return result.found ? result.value : [];
 }
 
-function prepareTranscriptInstanceEntries(
-  database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
-  sessionKeys: readonly string[],
-  projection: SessionEntryProjection = "full",
-): Pick<ReadonlyMap<string, SessionEntry>, "get"> {
-  if (sessionKeys.length === 0) {
-    return new Map();
-  }
-  const readRow = prepareExactSessionEntryRowReads(database, sessionKeys, projection, "canonical");
-  return { get: (sessionKey) => readRow(sessionKey)?.entry };
-}
-
 function listTranscriptInstancesFromDatabase(params: {
   currentEntries?: Pick<ReadonlyMap<string, SessionEntry>, "get">;
   database: Pick<OpenClawAgentDatabase, "agentId" | "db">;
   options: SessionTranscriptInstanceListOptions;
   entryProjection?: SessionEntryProjection;
+  includeParticipants?: boolean;
 }): SessionTranscriptInstance[] {
   if (!params.currentEntries && params.options.sessionIds !== undefined) {
     assertCanonicalSqliteSessionKeysCurrent(params.database);
@@ -116,19 +105,23 @@ function listTranscriptInstancesFromDatabase(params: {
       .orderBy("transcript_updated_at", (order) => order.desc().nullsLast())
       .orderBy("session_id", "asc"),
   ).rows;
-  const currentEntries =
-    params.currentEntries ??
-    (params.options.sessionIds !== undefined
-      ? prepareTranscriptInstanceEntries(
+  const readRow =
+    !params.currentEntries && params.options.sessionIds !== undefined && rows.length > 0
+      ? prepareExactSessionEntryRowReads(
           params.database,
           [...new Set(rows.map((row) => row.session_key))],
           params.entryProjection,
+          "canonical",
+          { projectParticipants: params.includeParticipants === false ? false : undefined },
         )
-      : {
-          get: (sessionKey: string) =>
-            readExactSessionEntryRowValidated(params.database, sessionKey, params.entryProjection)
-              ?.entry,
-        });
+      : undefined;
+  const currentEntries = params.currentEntries ?? {
+    get: (sessionKey: string) =>
+      (readRow
+        ? readRow(sessionKey)
+        : readExactSessionEntryRowValidated(params.database, sessionKey, params.entryProjection)
+      )?.entry,
+  };
   return rows
     .map((row): SessionTranscriptInstance | undefined => {
       if (!params.options.includeAllWindows && isInternalSessionEffectsKey(row.session_key)) {
@@ -136,7 +129,6 @@ function listTranscriptInstancesFromDatabase(params: {
       }
       const updatedAtMs = row.transcript_updated_at ?? row.updated_at;
       const current = currentEntries.get(row.session_key);
-      // Matching identities cannot classify transcript content written before provenance existed.
       const currentIsExact = current?.sessionId === row.session_id;
       const provenanceKnown = row.session_entry_provenance === 1;
       const hookExternalContentSource =
@@ -148,8 +140,6 @@ function listTranscriptInstancesFromDatabase(params: {
         row.chat_type === "direct" || row.chat_type === "group" || row.chat_type === "channel"
           ? row.chat_type
           : undefined;
-      // The legacy window class conflates email and webhook. Keep it for trust
-      // gating, but report an exact source only from its bound entry or unchanged Gmail class.
       const exactHookSource =
         (currentIsExact ? current?.hookExternalContentSource : undefined) ??
         (provenanceKnown && hookExternalContentSource === "gmail" ? "gmail" : null);

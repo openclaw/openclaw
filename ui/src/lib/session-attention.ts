@@ -21,7 +21,6 @@ export function activeSessionAgentStatus(
   return status && status.expiresAt > now && status.note.trim() ? status : undefined;
 }
 
-/** The same recorded attention feeds sidebar summaries and the owning conversation. */
 export function sessionRowAttention(
   row: Partial<GatewaySessionRow> & { key: string },
   now = Date.now(),

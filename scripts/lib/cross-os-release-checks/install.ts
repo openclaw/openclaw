@@ -63,8 +63,6 @@ export async function prepareCandidate(params: {
   });
 
   if (hasUiBuildScript) {
-    // pnpm build does not regenerate dist/control-ui, and checked-in bundles can
-    // otherwise leak into npm pack when a ref changes UI assets.
     logPhase("prepare", "pnpm-ui-build");
     await runCommand(pnpmCommand(), ["ui:build"], {
       cwd: params.sourceDir,
@@ -77,7 +75,6 @@ export async function prepareCandidate(params: {
   const packDir = join(params.outputDir, "package");
   mkdirSync(packDir, { recursive: true });
   const packJsonPath = join(packDir, "pack.json");
-  // Supported source checkouts own inventory and bundled dependency preparation.
   logPhase("prepare", "package-candidate");
   const packResult = await runCommand(
     process.execPath,
@@ -218,8 +215,6 @@ export async function installPackageSpec(params: {
     npm_config_prefix: params.lane.prefixDir,
   };
   const retryRemoval = params.retryWindowsRemoval && process.platform === "win32";
-  // Antivirus and delayed DLL handle release can outlast taskkill. Retry only
-  // removal, never npm, for at most 15.5 seconds of backoff after tree exit.
   const removalRetryDelaysMs = retryRemoval ? [500, 1_000, 2_000, 4_000, 8_000] : [];
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -308,8 +303,6 @@ export async function withNpmDiagnostics<T>(
         .toSorted(
           (left, right) => left.mtimeMs - right.mtimeMs || left.path.localeCompare(right.path),
         );
-      // Capture before the next npm invocation rotates logs. Never export npm's
-      // free text: its redactor does not cover provider keys or URL query secrets.
       const logs = changed.slice(-NPM_DIAGNOSTIC_LOG_LIMIT).map((file) => {
         const previousSize = before.get(file.path)?.size ?? 0;
         const offsetBytes = previousSize <= file.size ? previousSize : 0;
@@ -327,9 +320,7 @@ export async function withNpmDiagnostics<T>(
         })}\n`,
         "utf8",
       );
-    } catch {
-      // Diagnostics must not replace the install result or original failure.
-    }
+    } catch {}
   }
 }
 
@@ -356,8 +347,6 @@ function projectNpmDebugLog(text: string) {
     if (code && NPM_DIAGNOSTIC_ERROR_CODES.has(code)) {
       errorCodes.add(code);
     }
-    // npm-registry-fetch emits both network and cache reads; summed durations
-    // describe this bounded tail and may overlap, so they are not wall time.
     const request = line.match(
       /^\d+ http (?:fetch|cache) .+ (\d+)ms(?: attempt #\d+)?(?: \(cache (hit|miss|updated|revalidated|stale)\))?$/u,
     );
@@ -635,7 +624,7 @@ export function readInstalledMetadata(prefixDir: string) {
   return readInstalledMetadataFromPackageRoot(installedPackageRoot(prefixDir));
 }
 
-function readInstalledMetadataFromPackageRoot(packageRoot: string) {
+export function readInstalledMetadataFromPackageRoot(packageRoot: string) {
   const { packageJson } = readInstalledPackageManifestFromPackageRoot(packageRoot);
   const buildInfoPath = join(packageRoot, "dist", "build-info.json");
   if (!existsSync(buildInfoPath)) {
@@ -681,10 +670,7 @@ export function resolveInstalledPackageRootFromCliPath(
         const realCliPath = realpathSync(resolvedCliPath);
         candidates.push(dirname(realCliPath));
         candidates.push(dirname(dirname(realCliPath)));
-      } catch {
-        // Some installer shims are shell wrappers, not symlinks. Fall through to
-        // common user-local npm prefixes below.
-      }
+      } catch {}
     }
 
     for (const prefix of [

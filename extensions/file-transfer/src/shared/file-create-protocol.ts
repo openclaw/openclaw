@@ -1,4 +1,3 @@
-/** Binary messages are small even when an admitted attachment exceeds an inline RPC. */
 export const FILE_CREATE_CHUNK_BYTES = 1024 * 1024;
 const FILE_CREATE_DEFAULT_MAX_BYTES = 50 * 1024 * 1024;
 

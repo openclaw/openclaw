@@ -2,12 +2,38 @@ import type { ChatAttachment, ChatSelectionAnnotation } from "../../../lib/chat/
 import {
   generateAttachmentId,
   registerChatAttachmentPayload,
+  releaseChatAttachmentPayloads,
 } from "../attachment-payload-store.ts";
 import { admitAttachmentFiles } from "./chat-attachment-admission.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
+import { currentAttachments } from "./chat-attachment-draft.ts";
 import { encodeTextAsDataUrl } from "./chat-attachment-text.ts";
+import { stagedAttachmentBytes } from "./chat-attachments.ts";
 
-export function formatChatSelectionAnnotation(annotation: ChatSelectionAnnotation): string {
+export function stageChatSelectionComment(
+  annotation: ChatSelectionAnnotation,
+  props: ChatAttachmentControlsProps,
+): boolean {
+  if (!props.onAttachmentsChange) {
+    return false;
+  }
+  const current = currentAttachments(props);
+  const attachment = createChatSelectionAttachment(
+    annotation,
+    props,
+    stagedAttachmentBytes(props, current),
+  );
+  if (!attachment) {
+    return false;
+  }
+  if (props.onAttachmentsChange([...current, attachment]) === false) {
+    releaseChatAttachmentPayloads([attachment]);
+    return false;
+  }
+  return true;
+}
+
+function formatChatSelectionAnnotation(annotation: ChatSelectionAnnotation): string {
   return [
     `Selected text:\n${annotation.text}`,
     ...(annotation.comment.trim() ? [`User comment:\n${annotation.comment}`] : []),
@@ -21,22 +47,9 @@ export function formatChatSelectionAnnotation(annotation: ChatSelectionAnnotatio
   ].join("\n\n");
 }
 
-/** Message-text form of a comment: the quote renders in the sent bubble and reads naturally to the model. */
-export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): string {
-  const quote = annotation.text
-    .trim()
-    .split("\n")
-    .map((line) => (line.trim() ? `> ${line}` : ">"))
-    .join("\n");
-  const comment = annotation.comment.trim();
-  return comment ? `${quote}\n\n${comment}` : quote;
-}
-
-// The text payload only carries the staged comment through local draft persistence;
-// sends turn the annotation into message text and never upload this file.
 export function createChatSelectionAttachment(
   annotation: ChatSelectionAnnotation,
-  options: Pick<ChatAttachmentControlsProps, "attachmentLimits" | "selectionContextOnly">,
+  options: Pick<ChatAttachmentControlsProps, "attachmentLimits">,
   stagedBytes: number,
 ): ChatAttachment | null {
   const attachment = {
@@ -45,9 +58,6 @@ export function createChatSelectionAttachment(
     fileName: "selection-comment.txt",
     selectionAnnotation: { ...annotation },
   };
-  if (options.selectionContextOnly) {
-    return attachment;
-  }
   const text = formatChatSelectionAnnotation(annotation);
   const file = new File([text], attachment.fileName, { type: attachment.mimeType });
   if (admitAttachmentFiles([file], options.attachmentLimits, stagedBytes).length === 0) {

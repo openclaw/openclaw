@@ -14,13 +14,10 @@ export type ForegroundUpdateOrigin = {
   configPath: string;
 };
 
-/** Metadata needed to publish the update outcome. */
 export type UpdateRestartSentinelMeta = {
   runId?: string;
-  /** The foreground replacement Gateway verifies success after the CLI settles. */
   completionOwner?: "gateway-restart";
   foregroundOrigin?: ForegroundUpdateOrigin;
-  /** Internal helper fact: when the owning service stop was issued. */
   serviceStoppedAtMs?: number;
   root?: string;
   target?: string;
@@ -62,7 +59,6 @@ function resolvePersistedRecovery(result: UpdateRunResult): UpdateRunResult["rec
   if (!recovery) {
     return undefined;
   }
-  // Restored runtimes parse this strictly; keep new diagnostics in the update result.
   return recovery.serviceRestartSafe
     ? {
         serviceRestartSafe: true,

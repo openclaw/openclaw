@@ -1,5 +1,4 @@
 import { CODEX_APP_SERVER_AUTH_MARKER } from "openclaw/plugin-sdk/agent-runtime";
-// Codex usage tests cover the harness-owned provider-usage contribution.
 import type { ProviderFetchUsageSnapshotContext } from "openclaw/plugin-sdk/plugin-entry";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readCodexAppServerUsage } from "./request.js";
@@ -13,7 +12,7 @@ const readUsage = vi.mocked(readCodexAppServerUsage);
 beforeEach(() => readUsage.mockReset());
 
 function usageContext(
-  overrides: Partial<ProviderFetchUsageSnapshotContext> = {},
+  overrides: Partial<ProviderFetchUsageSnapshotContext>,
 ): ProviderFetchUsageSnapshotContext {
   return {
     config: {},

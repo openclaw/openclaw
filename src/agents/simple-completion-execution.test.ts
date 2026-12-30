@@ -1,17 +1,19 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { reasoningTagTextPolicy } from "@openclaw/ai/internal/openai";
+import { defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { hasInternalDiagnosticEventListeners } from "../infra/diagnostic-event-listener-presence.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
-import { bindModelCompletionOwner } from "../llm/model-runtime-binding.js";
+import { bindModelCompletionOwner, bindModelLlmRuntime } from "../llm/model-runtime-binding.js";
 import {
   getModelTransportContext,
   withModelTransportContext,
 } from "../llm/model-transport-context.js";
 import type { Model } from "../llm/types.js";
+import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { completionContext, completionModel } from "./simple-completion.test-support.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
@@ -22,7 +24,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../llm/stream.js", () => ({ completeSimple: mocks.complete }));
-vi.mock("./ai-transport-runtime-host.js", () => ({}));
+// mock-isolation: Provider bootstrap is outside the synthetic execution boundary.
+vi.mock("./ai-transport-runtime-host.js", () => ({ configureAiTransportRuntimeHost: () => {} }));
 vi.mock("@openclaw/ai/transports", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@openclaw/ai/transports")>()),
   prepareModelForSimpleCompletion: mocks.prepareModel,
@@ -203,8 +206,14 @@ it("preserves the caller's transport context when diagnostics are disabled", asy
 it.each([
   "src/agents/host-prepared-isolated-completion.ts",
   "src/plugin-sdk/simple-completion-runtime.ts",
-])("%s does not import model/auth preparation", (entry) => {
-  expect(findSourceImportBackedges(entry, ["src/agents/simple-completion-runtime.ts"])).toEqual([]);
+])("%s keeps model preparation and diagnostic observers out of its static imports", (entry) => {
+  expect(
+    findSourceImportBackedges(entry, [
+      "src/agents/simple-completion-runtime.ts",
+      "src/agents/embedded-agent-runner/run/attempt.model-diagnostic-lifecycle.ts",
+      "src/agents/embedded-agent-runner/run/attempt.model-diagnostic-observation.ts",
+    ]),
+  ).toEqual([]);
 });
 
 it.each<ReasoningCase>([
@@ -273,6 +282,65 @@ it("stops before transport preparation when its owner retires during host initia
   expect(mocks.prepareModel).not.toHaveBeenCalled();
   expect(mocks.complete).not.toHaveBeenCalled();
 });
+
+it.each(["owner", "auth", "signal"] as const)(
+  "retains the dispatch and timeline outcome when %s retires during diagnostic loading",
+  async (boundary) => {
+    const { completeSimple } =
+      await vi.importActual<typeof import("../llm/stream.js")>("../llm/stream.js");
+    mocks.complete.mockImplementationOnce(completeSimple);
+    const dispatch = vi.fn();
+    const observedModel = bindModelLlmRuntime(baseModel, {
+      ...defaultLlmRuntime,
+      completeSimple: dispatch,
+    });
+    const reason = new Error("Completion retired.");
+    const controller = new AbortController();
+    let current = true;
+    const assertActive = () => {
+      if (!current) {
+        throw reason;
+      }
+    };
+    mocks.prepareModel.mockImplementationOnce(({ model }) => {
+      queueMicrotask(() => {
+        current = false;
+        if (boundary === "signal") {
+          controller.abort(reason);
+        }
+      });
+      return model;
+    });
+    const file = path.join(tempDirs.make("simple-completion-retired-"), "timeline.jsonl");
+    await withEnvAsync(
+      { OPENCLAW_DIAGNOSTICS: "timeline", OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: file },
+      async () => {
+        await expect(
+          complete({
+            model: observedModel,
+            assertCurrent: boundary === "owner" ? assertActive : undefined,
+            auth: attachProviderAuthAuthority(auth, boundary === "auth" ? assertActive : undefined),
+            options: { signal: controller.signal },
+          }),
+        ).rejects.toBe(reason);
+        flushDiagnosticsTimeline();
+      },
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+    if (boundary === "signal") {
+      expect(existsSync(file)).toBe(false);
+    } else {
+      const events = readFileSync(file, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(events.filter((event) => event.name === "provider.request.started")).toHaveLength(1);
+      expect(events.filter((event) => event.type === "provider.request")).toEqual([
+        expect.objectContaining({ ok: false }),
+      ]);
+    }
+  },
+);
 
 it("gives standalone OpenCode completions distinct routing identities", async () => {
   for (let index = 0; index < 2; index++) {

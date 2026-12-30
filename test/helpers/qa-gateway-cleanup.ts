@@ -1,5 +1,3 @@
-// Fixture cleanup must retain the synchronous owner even when startup rejects.
-// Surface diagnostic errors without interpreting them as process liveness.
 type StopOptions = { keepTemp?: boolean; preserveToDir?: string };
 
 export async function runQaGatewayFixture<T>(
@@ -8,8 +6,6 @@ export async function runQaGatewayFixture<T>(
 ): Promise<T> {
   const errors: unknown[] = [];
   const bodyResult = (async () => body())();
-  // Keep cleanup phases ordered, but never let one failure skip later owners
-  // or replace the startup/body error. Callers may settle a phase in parallel.
   for (const phase of [() => bodyResult, ...cleanups]) {
     try {
       await phase();

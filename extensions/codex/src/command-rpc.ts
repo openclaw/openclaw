@@ -76,7 +76,6 @@ export type CodexControlRequestOptions = {
   assertCurrent?: () => void;
   assertCurrentAsync?: () => Promise<void>;
   assertDispatchCurrentAsync?: () => Promise<void>;
-  /** Owner authority applies before dispatch; accepted responses still settle. */
   assertOwnerCurrent?: () => void;
   catalogPreview?: true;
   catalogPreviewCache?: CodexCatalogPreviewCache;
@@ -87,7 +86,6 @@ export type CodexControlRequestOptions = {
     client: CodexAppServerClient,
     scope: { assertCurrent: () => void },
   ) => Promise<void>;
-  /** Settles ownership while leased, including final authority checks before committing. */
   onResponse?: (
     response: unknown,
     client: CodexAppServerClient,
@@ -100,7 +98,6 @@ export type CodexControlRequestOptions = {
   ) => Promise<void>;
 };
 
-/** Selects the same prepared auth partition as an admitted session turn. */
 export async function prepareCodexControlSessionAuth(
   options: CodexControlRequestOptions,
   startOptions: CodexAppServerStartOptions,
@@ -167,6 +164,9 @@ export async function prepareCodexControlSessionAuth(
       };
     }
     const model = resolveSessionModelRef(config, entry, sessionAgentId);
+    if (!model) {
+      throw new Error("This session has no model. Choose a model before using Codex commands.");
+    }
     const authProfileId = entry?.authProfileOverride ?? options.authProfileId;
     const store = await resolveCodexAppServerAuthProfileStore({ agentDir, config, authProfileId });
     const { plan, attempts } = prepareAgentRuntimeAuth({
@@ -182,9 +182,6 @@ export async function prepareCodexControlSessionAuth(
       harnessAuthBootstrap: "harness",
     });
     const route = plan.modelRoute;
-    // A control subscription must use the same prepared auth partition as a turn.
-    // Unsubscribe leaves Codex's native writer loaded for 30 minutes; another
-    // process cannot resume that thread, even after its OpenClaw binding is gone.
     const resolvedAuth = route
       ? await resolveApiKeyForProvider({
           provider: route.provider,
@@ -289,16 +286,11 @@ export async function codexControlRequest(
 ): Promise<unknown> {
   try {
     options.controlObservation?.phase("prepare");
-  } catch {
-    // Diagnostic callbacks cannot change control-request behavior.
-  }
-  // Explicit control options own the connection; harness defaults would reject user-home Unix.
+  } catch {}
   const runtime = options.startOptions
     ? resolveCodexSupervisionAppServerRuntimeOptions({ pluginConfig })
     : resolveCodexAppServerRuntimeOptions({ pluginConfig });
   const startOptions = options.startOptions ?? runtime.start;
-  // Native-auth forks also settle detached subscriptions on their selected
-  // local or remote connection without acquiring an OpenClaw session login.
   const nativeAuthFork =
     method === "thread/fork" &&
     options.startOptions !== undefined &&
@@ -370,15 +362,12 @@ export async function codexControlRequest(
                   (error instanceof CodexAppServerRpcError &&
                     !isCodexAppServerOverloadError(error)))
               ) {
-                // Codex can subscribe before response assembly fails. Without the
-                // new thread id, only the exact client can settle that subscription.
                 await closeCodexStartupClientBestEffort(client);
               }
               throw error;
             }
           }
           if (options.onResponse) {
-            // Settlement fences its commit; a later guard cannot turn that committed result into failure.
             await options.onResponse(response, client, {
               authProfileId: auth.authProfileId,
               assertCurrent: scope.assertCurrent,

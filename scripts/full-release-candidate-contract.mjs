@@ -10,8 +10,6 @@ import {
   parseUpgradeSurvivorScenarios,
 } from "./lib/upgrade-survivor-policy.mjs";
 
-// Retained evidence must keep its producer schema so its immutable request and
-// manifest digests remain reproducible. Fresh candidate requests stay v3-only.
 const RETAINED_FULL_RELEASE_CANDIDATE_REQUEST_SCHEMAS = new Set([
   "openclaw.full-release-candidate-request/v1",
   "openclaw.full-release-candidate-request/v2",
@@ -161,6 +159,7 @@ export function buildFullReleaseCandidateRequest(input) {
     upgradeSurvivorScenarios: effectiveScenarios.toSorted(compareAscii),
     allowFrozenTargetScenarioOmissions: input.allowFrozenTargetScenarioOmissions,
     allowUnreleasedChangelog: input.allowUnreleasedChangelog,
+    ...(input.packageOnly === true ? { packageOnly: true } : {}),
     packagePublished: input.packagePublished,
     sharedImagePolicy: input.sharedImagePolicy,
     contractVersions: {
@@ -191,9 +190,12 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
   ) {
     fail("full release candidate request schema is invalid");
   }
+  const packageOnly =
+    schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA && value.packageOnly === true;
   exactKeys(
     value,
     [
+      ...(packageOnly ? ["packageOnly"] : []),
       "allowFrozenTargetScenarioOmissions",
       "allowUnreleasedChangelog",
       "contractVersions",
@@ -273,7 +275,6 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
     value.upgradeSurvivorScenarios,
     "full release candidate request upgradeSurvivorScenarios",
   );
-  // Retained v2 evidence keeps its original scenario bytes and request digest.
   const activeScenarios = scenarios.filter((scenario) => scenario !== "msteams-polls");
   if (
     new Set(scenarios).size !== scenarios.length ||
@@ -289,6 +290,7 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
     targetSha: sha(value.targetSha, "full release candidate request targetSha"),
     toolingSha: sha(value.toolingSha, "full release candidate request toolingSha"),
     releaseProfile,
+    ...(packageOnly ? { packageOnly: true } : {}),
     releaseSoak: boolean(value.releaseSoak, "full release candidate request releaseSoak"),
     ...(schema !== "openclaw.full-release-candidate-request/v1"
       ? {
@@ -369,6 +371,12 @@ function validatePackage(value, request) {
 }
 
 function validateRegistry(value, request, requiredPackages) {
+  if (request.packageOnly) {
+    if (value !== null || requiredPackages.length !== 0) {
+      fail("package-only release candidate must not include a plugin registry");
+    }
+    return null;
+  }
   exactKeys(
     value,
     ["artifact", "manifestSha256", "sourceSha"],
@@ -394,7 +402,13 @@ function validateRegistry(value, request, requiredPackages) {
   };
 }
 
-function validateSharedImage(value, packageSha256) {
+function validateSharedImage(value, packageSha256, request) {
+  if (request.packageOnly) {
+    if (value !== null) {
+      fail("package-only release candidate must not include a shared image");
+    }
+    return null;
+  }
   exactKeys(
     value,
     ["archiveSha256", "artifact", "packageSha256"],
@@ -425,9 +439,12 @@ function assertProducedInSameAttempt(manifest) {
   }
   for (const [label, artifact] of [
     ["package", manifest.package.artifact],
-    ["prepublish plugin registry", manifest.prepublishPluginRegistry.artifact],
-    ["shared image", manifest.sharedImage.artifact],
+    ["prepublish plugin registry", manifest.prepublishPluginRegistry?.artifact],
+    ["shared image", manifest.sharedImage?.artifact],
   ]) {
+    if (!artifact) {
+      continue;
+    }
     if (artifact.runId !== expectedRunId || artifact.runAttempt !== expectedRunAttempt) {
       fail(`full release candidate ${label} artifact was not produced by the declared attempt`);
     }
@@ -515,7 +532,7 @@ function validateFullReleaseCandidateManifest(value) {
       request,
       preparation.requiredPrepublishPluginPackages,
     ),
-    sharedImage: validateSharedImage(value.sharedImage, packageValue.packageSha256),
+    sharedImage: validateSharedImage(value.sharedImage, packageValue.packageSha256, request),
   };
   assertProducedInSameAttempt(manifest);
   return manifest;
@@ -622,7 +639,7 @@ export function validateFullReleaseCandidateBinding(value) {
     request,
     preparation.requiredPrepublishPluginPackages,
   );
-  const sharedImage = validateSharedImage(value.sharedImage, packageValue.packageSha256);
+  const sharedImage = validateSharedImage(value.sharedImage, packageValue.packageSha256, request);
   const manifestSha256 = sha256(
     value.manifestSha256,
     "full release candidate binding manifestSha256",

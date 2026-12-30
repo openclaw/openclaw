@@ -8,9 +8,9 @@ import type { RequestFrame } from "../../packages/gateway-protocol/src/schema/fr
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
+import { tuiPtyRuntimeEntrypoints } from "./tui-pty-runtime-test-support.js";
 import { startRuntimePty } from "./tui-pty-test-support.js";
 
-// Exercise the CLI, remote backend, renderer and real logging sinks with fixed Gateway replies.
 it("keeps subsystem warnings off a remote terminal while retaining file logs and restoring console output", async () => {
   await withTempDir("openclaw-tui-console-", async (dir) => {
     const server = await reserveTestPortListener({ offsets: [0], createListener: createServer });
@@ -56,13 +56,8 @@ it("keeps subsystem warnings off a remote terminal while retaining file logs and
         );
       });
     });
-    const moduleUrl = (name: string) =>
-      resolveRuntimeWorkerUrl({
-        currentModuleUrl: import.meta.url,
-        sourceWorkerName: name,
-        distWorkerPath: `${name.replace(/^\.\.\//, "")}.js`,
-      });
-    const cli = moduleUrl("../cli/tui-cli");
+    const cli = resolveRuntimeWorkerUrl(tuiPtyRuntimeEntrypoints.cli);
+    const logger = resolveRuntimeWorkerUrl(tuiPtyRuntimeEntrypoints.subsystemLogger);
     const logPath = path.join(dir, "subsystem.log");
     const configPath = path.join(dir, "openclaw.json");
     await writeFile(
@@ -74,7 +69,7 @@ it("keeps subsystem warnings off a remote terminal while retaining file logs and
     const script = `
       import { Command } from "commander";
       import { registerTuiCli } from ${JSON.stringify(cli.href)};
-      import { createSubsystemLogger } from ${JSON.stringify(moduleUrl("../logging/subsystem").href)};
+      import { createSubsystemLogger } from ${JSON.stringify(logger.href)};
       const log = createSubsystemLogger("console-regression");
       process.stdin.on("data", (data) => {
         if (String(data).includes("\\x1b[24~")) log.warn("ACTIVE_SUBSYSTEM_WARNING");
@@ -94,6 +89,7 @@ it("keeps subsystem warnings off a remote terminal while retaining file logs and
           OPENCLAW_CONFIG_PATH: configPath,
           OPENCLAW_HOME: dir,
           OPENCLAW_LOG_LEVEL: "warn",
+          OPENCLAW_OFFLINE: "1",
           PI_PROGRAM_STATUS: "0",
         },
         exitTimeoutMs: 4_000,

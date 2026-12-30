@@ -1,18 +1,3 @@
-/**
- * Exact manifest equivalence through the real state-read and mutation workers.
- * Run only outside timing windows, with Node 26.12 and an unused scratch path:
- *   node --import ./scripts/tsx.mjs scripts/perf/local-workspace-manifest-equivalence.ts prepare .local/buf28/equivalence
- *   OPENCLAW_BENCH_BASELINE_DIR=$PWD/.local/buf28/baseline node --import ./scripts/tsx.mjs scripts/perf/local-workspace-manifest-equivalence.ts run .local/buf28/equivalence baseline
- *   node --import ./scripts/tsx.mjs scripts/perf/local-workspace-manifest-equivalence.ts run .local/buf28/equivalence candidate
- *   node --import ./scripts/tsx.mjs scripts/perf/local-workspace-manifest-equivalence.ts compare .local/buf28/equivalence
- * Both sides use the same immutable files and separate synthetic SQLite state.
- * Compare manifest bytes and public root/delta references; storage-only records,
- * fingerprints, preparation batches and compressed mutations intentionally differ.
- * Includes contained and escaping symlinks, and repeats scans after acceptance
- * to exercise each version's persisted stat reuse.
- * Behavioral equivalence is expected to pass on both versions; the companion
- * measurement script supplies the performance regression evidence.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -73,8 +58,6 @@ function document(files: Files, links: Files = {}) {
       parent = path.posix.dirname(parent);
     }
   }
-  // Independent expected wire bytes: directories have mode 0700, files 0644,
-  // and canonical JSON uses path order with directories in the entries array.
   return JSON.stringify({
     version: 1,
     baseCommit,
@@ -271,7 +254,6 @@ if (mode === "prepare") {
             paused_runtimes_json: null,
             created_at_ms: 1,
           };
-          // The explicit historical overlay supplies the v31 create contract, without CAS columns.
           const createLegacy = store.create as (
             row: LegacyProjectionSeed,
           ) => ReturnType<LocalWorkspaceStore["create"]>;

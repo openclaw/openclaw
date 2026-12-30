@@ -1,4 +1,3 @@
-// SQLite state benchmark seeds OpenClaw DBs and reports hot-query proof lines.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

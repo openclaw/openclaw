@@ -37,7 +37,6 @@ export function setControlUiImageCorsHeaders(
   }
   const origin = resolveControlUiImageCorsOrigin(req, cfg);
   if (!origin) {
-    // Re-evaluation must retire a grant removed during asynchronous auth work.
     res.removeHeader("Access-Control-Allow-Origin");
     res.removeHeader("Access-Control-Allow-Credentials");
     return false;

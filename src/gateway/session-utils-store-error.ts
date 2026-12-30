@@ -15,7 +15,6 @@ export class SessionStoreUnavailableError extends Error {
       `Session stores for agent ${agentId} are unavailable (${reason}${suffix}); retry after storage is available.`,
     );
     this.name = "SessionStoreUnavailableError";
-    // Native messages can contain private paths; keep them out of message/cause and RPC JSON.
     if (readError) {
       attachErrorDiagnostic(this, `${readError.name}: ${formatErrorMessageWithCode(readError)}`);
     }

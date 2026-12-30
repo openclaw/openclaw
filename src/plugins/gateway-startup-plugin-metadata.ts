@@ -1,4 +1,3 @@
-// Builds deterministic metadata scopes for startup planning.
 import { getConfiguredDecisionProviderIds } from "../agents/decision-model-setting.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -13,8 +12,6 @@ import {
   collectValidationConfiguredRefs,
   collectValidationConfiguredShorthandModelIds,
   readStartupBundledDiscoveryMode,
-  resolveAuthorizedGatewayStartupDreamingPluginIds,
-  resolveMemorySlotStartupPluginId,
 } from "./gateway-startup-plugin-config.js";
 import { sortUniquePluginIds } from "./gateway-startup-plugin-contracts.js";
 import { createInstalledPluginIndexScopeLookup } from "./installed-plugin-index-scope-lookup.js";
@@ -59,7 +56,6 @@ export function resolveGatewayStartupMetadataPluginIds(params: {
     return undefined;
   }
 
-  // Facts belong to this invocation; raw activation and effective configs can differ.
   const configs = sameConfig ? [params.config] : [params.config, activationSourceConfig];
   const pluginConfigs = sameConfig ? [pluginsConfig] : [pluginsConfig, activationSourcePlugins];
   const scope = new Set(
@@ -69,31 +65,12 @@ export function resolveGatewayStartupMetadataPluginIds(params: {
     addPluginConfigEntryIds(scope, plugins, lookup.normalizePluginId);
   }
 
-  const memorySlotStartupPluginId = resolveMemorySlotStartupPluginId({
-    activationSourceConfig,
-    activationSourcePlugins,
-    normalizePluginId: lookup.normalizePluginId,
-  });
   addConfiguredSlotPluginIds(scope, {
     index: params.index,
     activationSourceConfig,
     activationSourcePlugins,
     lookup,
   });
-  for (const pluginId of resolveAuthorizedGatewayStartupDreamingPluginIds({
-    config: params.config,
-    pluginsConfig,
-    activationSource: {
-      plugins: activationSourcePlugins,
-      rootConfig: activationSourceConfig,
-    },
-    activationSourcePlugins,
-    selectedMemoryPluginId: memorySlotStartupPluginId,
-    index: params.index,
-    platform: params.platform,
-  })) {
-    scope.add(pluginId);
-  }
   if (!lookup.hasCompleteConfigPathActivationMetadata()) {
     return undefined;
   }

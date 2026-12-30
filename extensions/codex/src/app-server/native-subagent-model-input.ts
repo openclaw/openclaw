@@ -1,5 +1,7 @@
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { defineCodexBuildState } from "../build-state.js";
 import { readThreadParentThreadId, readThreadSpawnSource } from "./native-subagent-assignment.js";
+import { buildCodexNativeSubagentAgentPathKey } from "./native-subagent-delivery-receipts.js";
 import { resolveNativeModelParentOwner } from "./native-subagent-model-lookup.js";
 import {
   createNativeModelSourceOwner,
@@ -20,7 +22,6 @@ import type {
   ParentState,
 } from "./native-subagent-monitor-types.js";
 
-/** Equality joins input to one live source; it never grants another source's models. */
 export function assertNativeModelInputCompatible(sender: ParentOwner, receiver: ParentOwner): void {
   const input = sender.modelSource?.capture();
   let target: typeof input;
@@ -53,6 +54,7 @@ type InputDependencies = {
   currentModelExecution: (threadId: string) => ParentOwner | undefined;
   admissions: ReadonlyMap<string, NativeChildAdmissionEvidence[]>;
   canPrepareReceiver: (state: ParentState, threadId: string) => boolean;
+  retiredChildren: RetiredNativeChildPaths;
   prepareReceiver: (state: ParentState, threadId: string, nativeParentThreadId?: string) => boolean;
   registerChildThread: AdmissionDrainDependencies["registerChildThread"];
   admit: (
@@ -65,10 +67,38 @@ type InputDependencies = {
   interruptModelExecution?: (threadId: string, turnId: string) => void;
 };
 
+function isCodexCanonicalAgentPath(path: string): boolean {
+  return /^\/root(?:\/[a-z0-9_]+)*$/.test(path);
+}
+
+export class RetiredNativeChildPaths {
+  private readonly byParent = new Map<string, Map<string, string>>();
+
+  constructor(private readonly liveAliases: Map<string, string>) {}
+
+  retire(registrationThreadId: string, known: KnownChild, threadId: string): void {
+    for (const path of known.agentPaths) {
+      this.liveAliases.delete(buildCodexNativeSubagentAgentPathKey(registrationThreadId, path));
+      let paths = this.byParent.get(known.nativeParentThreadId);
+      if (!paths) {
+        paths = new Map();
+        this.byParent.set(known.nativeParentThreadId, paths);
+      }
+      paths.set(path, threadId);
+    }
+  }
+
+  childForAgentPath(nativeParentThreadId: string, agentPath: string): string | undefined {
+    return this.byParent.get(nativeParentThreadId)?.get(agentPath);
+  }
+
+  childThreadIds(nativeParentThreadId: string): Iterable<string> {
+    return this.byParent.get(nativeParentThreadId)?.values() ?? [];
+  }
+}
+
 function nativeAgentPath(known: KnownChild | undefined): string | undefined {
-  const paths = [...(known?.agentPaths ?? [])].filter((path) =>
-    /^\/root(?:\/[a-z0-9_]+)*$/.test(path),
-  );
+  const paths = [...(known?.agentPaths ?? [])].filter(isCodexCanonicalAgentPath);
   return paths.length === 1 ? paths[0] : undefined;
 }
 
@@ -104,6 +134,24 @@ function nativeRootThreadId(
   return undefined;
 }
 
+function unidentifiedTargetError(
+  message: string,
+  request: NativeModelToolInputRequest,
+  dependencies: InputDependencies,
+): Error {
+  const ids = new Set(dependencies.retiredChildren.childThreadIds(request.threadId));
+  for (const [threadId, known] of dependencies.knownChildren) {
+    if (known.nativeParentThreadId === request.threadId) {
+      ids.add(threadId);
+    }
+  }
+  return new Error(
+    ids.size > 0
+      ? `${message}. Pass the exact agent ID as the target; agent IDs for this thread: ${[...ids].join(", ")}`
+      : `${message}; use its exact thread ID`,
+  );
+}
+
 function resolveInputTarget(
   request: NativeModelToolInputRequest,
   dependencies: InputDependencies,
@@ -124,15 +172,20 @@ function resolveInputTarget(
         return path ? [path.slice(0, path.lastIndexOf("/"))] : [];
       }),
   );
+  const senderIsRegisteredRoot =
+    dependencies.parents.has(request.threadId) && !dependencies.knownChildren.has(request.threadId);
   const senderPath =
     nativeAgentPath(dependencies.knownChildren.get(request.threadId)) ??
-    (childParentPaths.size === 1 ? childParentPaths.values().next().value : undefined);
+    (childParentPaths.size === 1 ? childParentPaths.values().next().value : undefined) ??
+    (senderIsRegisteredRoot ? "/root" : undefined);
   const nativeRoot =
     nativeRootThreadId(request.threadId, dependencies.knownChildren) ??
     (senderPath === "/root" ? request.threadId : undefined);
   if (!senderPath || !nativeRoot) {
-    throw new Error(
-      "Codex native target lineage is not currently identified; use its exact thread ID",
+    throw unidentifiedTargetError(
+      "Codex native target lineage is not currently identified",
+      request,
+      dependencies,
     );
   }
   const path = target.startsWith("/") ? target : `${senderPath}/${target}`;
@@ -144,13 +197,28 @@ function resolveInputTarget(
       known.agentPaths.has(path) &&
       nativeRootThreadId(threadId, dependencies.knownChildren) === nativeRoot,
   );
-  if (matches.length !== 1) {
-    throw new Error("Codex native target is not currently identified; use its exact thread ID");
+  if (matches.length === 1) {
+    return matches[0]![0];
   }
-  return matches[0]![0];
+  const retired =
+    matches.length === 0
+      ? dependencies.retiredChildren.childForAgentPath(request.threadId, path)
+      : undefined;
+  if (!retired) {
+    throw unidentifiedTargetError(
+      "Codex native target is not currently identified",
+      request,
+      dependencies,
+    );
+  }
+  return retired;
 }
 
-/** Qualification is read before the native handler; source custody remains with its existing call. */
+export const NativeModelInputReceiverLineageError = defineCodexBuildState(
+  "openclaw.codexNativeInputLineageError",
+  () => class extends Error {},
+)();
+
 export async function prepareNativeModelToolInput(
   request: NativeModelToolInputRequest,
   dependencies: InputDependencies,
@@ -210,9 +278,6 @@ export async function prepareNativeModelToolInput(
     let metadataRead = false;
     assertTargetCurrent = () => {
       const nativeRoot = nativeRootThreadId(request.threadId, dependencies.knownChildren, state);
-      // A settled child's monitor entry may have been collected. Only native
-      // metadata linking it to a currently admitted parent can restore it; an
-      // arbitrary UUID or compatible provider is never sufficient.
       const inScope = targetParent
         ? (targetParent === state || nativeRoot === targetThreadId) &&
           dependencies.canPrepareReceiver(state, targetThreadId)
@@ -296,8 +361,6 @@ export async function prepareNativeModelToolInput(
       }
       pendingBinding = binding;
       preparedOwner.unqualifiedModelExecution = true;
-      // The accepted input transfers this guard once; descendants retain the
-      // original source and acquire their own execution guard.
       preparedOwner.claimUnqualifiedModelBinding = () => {
         const admitted = pendingBinding;
         pendingBinding = undefined;
@@ -338,7 +401,9 @@ export async function prepareNativeModelToolInput(
     }
     assertCurrent();
     if (targetChild && nativeParentThreadId !== targetChild.nativeParentThreadId) {
-      throw new Error("Codex native input receiver lineage changed during preparation");
+      throw new NativeModelInputReceiverLineageError(
+        "Codex native input receiver lineage changed during preparation",
+      );
     }
     if (!dependencies.prepareReceiver(state, thread.id, nativeParentThreadId)) {
       throw new Error("Codex native input receiver cannot retain this sender's admitted source");

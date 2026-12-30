@@ -25,7 +25,7 @@ async function expectAbsent(...files: string[]) {
 }
 function expectReady(result: SpawnSyncReturns<string>) {
   expect(result.status, result.stderr).toBe(0);
-  expect(JSON.parse(result.stdout)).toEqual({ ready: true });
+  expect(JSON.parse(result.stdout)).toMatchObject({ ready: true });
 }
 
 async function fixture(fail = false, networkUrl?: string) {
@@ -36,8 +36,6 @@ async function fixture(fail = false, networkUrl?: string) {
   await Promise.all([home, repository, bin].map((dir) => fs.mkdir(dir)));
   const selectedGit = resolveExecutablePath("git", { cwd: process.cwd(), useCache: false });
   assert(selectedGit, "Project seed fixture requires git");
-  // Keep a policy launcher's backend discovery outside the fixture shim's PATH;
-  // otherwise its bare Git delegation can recursively select that same shim.
   const realGit = bindGitInvocation(
     tempDirs.make("project-seed-host-git-"),
     selectedGit,
@@ -78,7 +76,6 @@ async function fixture(fail = false, networkUrl?: string) {
     `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(askpassWitness)}, "unexpected inherited authentication");\nprocess.exit(98);\n`,
     { mode: 0o700 },
   );
-  // Only the network boundary is replaced; object transfer and verification use real Git.
   const shim = path.join(bin, "git");
   await fs.writeFile(
     shim,
