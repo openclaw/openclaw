@@ -1984,6 +1984,20 @@ export async function sampleProcess(
   return samplePosixProcess(pid, run, options.posixCommandLineNeedles);
 }
 
+export async function sampleFinalGateway(
+  child: GatewayStatusChild,
+  sample: () => Promise<ProcessSample | null>,
+) {
+  // A process tree can change during ps. Require a fresh, complete snapshot, never a prior peak.
+  for (let attempt = 0; attempt < 3 && !hasChildExited(child); attempt++) {
+    const snapshot = await sample();
+    if (snapshot) {
+      return snapshot;
+    }
+  }
+  return null;
+}
+
 export function summarizeProcessSamples(samples: Array<ProcessSample | null>) {
   const validSamples = samples.filter(
     (sample): sample is ProcessSample => sample !== null && Number.isFinite(sample.rssMiB),
@@ -3181,8 +3195,9 @@ async function main(resourceReport?: string) {
     });
     const stability = await retryRpcCall("diagnostics.stability", {}, rpcOptions);
     assertDiagnosticStabilityClean(stability);
+    clearInterval(sampleTimer);
     await Promise.resolve(sampleInFlight).catch(() => {});
-    const finalSample = await sampleGateway();
+    const finalSample = await sampleFinalGateway(gatewayChild, sampleGateway);
     assertResourceCeiling(finalSample);
     const peakSample = summarizeProcessSamples(processSamples);
     const commandPeakSample = summarizeProcessSamples(commandSamples);

@@ -53,6 +53,7 @@ import {
   resolveKitchenSinkRpcPort,
   runCommand,
   runKitchenSinkResourceToolWorkload,
+  sampleFinalGateway,
   sampleProcess,
   sampleWindowsProcessByPort,
   shouldPrintHelp,
@@ -1944,6 +1945,26 @@ describe("kitchen-sink RPC process sampling", () => {
       resolveWindowsPowerShellPath(),
       resolveWindowsSystem32Path("tasklist.exe"),
     ]);
+  });
+
+  it("requires a fresh final Gateway sample while the child is running", async () => {
+    const child = { exitCode: null, signalCode: null };
+    const root = "4321 1 262144 12.5 openclaw-gateway";
+    const incomplete = () => samplePosixSnapshot(`${root}\n4322 4321 0 0.0 child`);
+    const sample = vi
+      .fn(incomplete)
+      .mockImplementationOnce(incomplete)
+      .mockImplementationOnce(() => samplePosixSnapshot(root));
+    expect(await sampleFinalGateway(child, sample)).toMatchObject({ processId: 4321, rssMiB: 256 });
+    expect(sample).toHaveBeenCalledTimes(2);
+
+    sample.mockClear();
+    const missing = await sampleFinalGateway(child, sample);
+    expect(() => assertResourceCeiling(missing)).toThrow("gateway RSS sample was not captured");
+    expect(sample).toHaveBeenCalledTimes(3);
+    sample.mockClear();
+    expect(await sampleFinalGateway({ ...child, exitCode: 1 }, sample)).toBeNull();
+    expect(sample).not.toHaveBeenCalled();
   });
 
   it("selects valid POSIX process trees and rejects malformed rows in the sampled tree", async () => {
