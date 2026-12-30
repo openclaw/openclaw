@@ -407,7 +407,10 @@ function resolveOllamaRequestTimeoutMs(
 type OllamaStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
   requestEndpoint?: ImageDescriptionRequest["requestEndpoint"] & {
     originBoundHeaderNames?: string[];
-    resolveReadinessHeaders?: () => Promise<Record<string, string> | undefined>;
+    buildLocalServiceTarget?: (
+      target: Parameters<OllamaLocalService["acquire"]>[0],
+      createHeaders: (headers?: Record<string, string>) => HeadersInit,
+    ) => Parameters<OllamaLocalService["acquire"]>[0];
   };
   topP?: number;
   frequencyPenalty?: number;
@@ -554,7 +557,6 @@ function createRawOllamaStreamFn(
           return headers;
         };
         const headers = createHeaders(endpoint?.headers);
-        const resolveReadinessHeaders = endpoint?.resolveReadinessHeaders;
         const requestTimeoutMs = resolveOllamaRequestTimeoutMs(
           model,
           options as { requestTimeoutMs?: unknown; timeoutMs?: unknown } | undefined,
@@ -570,16 +572,12 @@ function createRawOllamaStreamFn(
           : undefined;
         const localServiceLease = await localService
           ?.acquire(
-            {
-              providerId: localService.providerId,
-              baseUrl,
-              ...(resolveReadinessHeaders
-                ? {
-                    resolveReadinessHeaders: async () =>
-                      createHeaders(await resolveReadinessHeaders()),
-                  }
-                : { headers }),
-            },
+            endpoint?.buildLocalServiceTarget
+              ? endpoint.buildLocalServiceTarget(
+                  { providerId: localService.providerId, baseUrl },
+                  createHeaders,
+                )
+              : { providerId: localService.providerId, baseUrl, headers },
             acquisitionDeadline?.signal,
           )
           .finally(acquisitionDeadline?.cleanup);

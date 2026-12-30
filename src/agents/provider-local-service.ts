@@ -48,7 +48,10 @@ import type {
   ProviderLocalServiceLease,
   ProviderLocalServiceTarget,
 } from "./provider-local-service-target.js";
-import { resolveConfiguredProviderLocalServiceTarget } from "./provider-local-service-target.js";
+import {
+  getProviderLocalServiceReadinessHeaders,
+  resolveConfiguredProviderLocalServiceTarget,
+} from "./provider-local-service-target.js";
 import { setManagedProviderLocalServicesStop } from "./provider-runtime-lifecycle.js";
 import { unwrapHeadersInitSentinelsForProviderEgress } from "./provider-secret-egress.js";
 
@@ -214,10 +217,11 @@ async function acquireProviderLocalService(
   }
   const healthUrl = resolveHealthUrl(service, target.baseUrl);
   let readinessHeaders = target.headers;
-  if (target.resolveReadinessHeaders) {
+  const resolveReadinessHeaders = getProviderLocalServiceReadinessHeaders(target);
+  if (resolveReadinessHeaders) {
     assertProviderAuthAuthority(target);
     readinessHeaders = await racePromiseWithAbortSignal(
-      target.resolveReadinessHeaders.bind(target),
+      resolveReadinessHeaders,
       signal ?? undefined,
       toAbortError,
     ).catch((error: unknown) => {

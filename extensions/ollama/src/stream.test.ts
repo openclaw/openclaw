@@ -828,12 +828,14 @@ it.each([
     headers: { "x-chat-key": "chat-only", "x-api-key": "provider-only" },
   };
   let readinessHeaders: HeadersInit | undefined;
+  let resolveReadinessHeaders: (() => Promise<HeadersInit>) | undefined;
   const acquire = vi.fn<OllamaLocalService["acquire"]>(async (target) => {
     expect(target).not.toHaveProperty("headers");
-    readinessHeaders = await target.resolveReadinessHeaders?.();
+    expect(target).not.toHaveProperty("resolveReadinessHeaders");
+    readinessHeaders = await resolveReadinessHeaders?.();
     return { release: vi.fn() };
   });
-  const resolveReadinessHeaders = vi.fn(async () => {
+  const resolveLegacyHeaders = vi.fn(async () => {
     if (baseUrl !== model.baseUrl) {
       throw new Error("Unused legacy image credential is unavailable");
     }
@@ -842,6 +844,15 @@ it.each([
       "x-plain-image": "plain-image",
     };
   });
+  const buildLocalServiceTarget = vi.fn(
+    (
+      target: Parameters<OllamaLocalService["acquire"]>[0],
+      createHeaders: (headers?: Record<string, string>) => HeadersInit,
+    ) => {
+      resolveReadinessHeaders = async () => createHeaders(await resolveLegacyHeaders());
+      return { ...target };
+    },
+  );
   const options = {
     apiKey: "chat-only",
     headers: model.headers,
@@ -853,7 +864,7 @@ it.each([
         "x-plain-image": "plain-image",
       },
       originBoundHeaderNames: ["x-api-key"],
-      resolveReadinessHeaders,
+      buildLocalServiceTarget,
     },
   };
   await successfulRequest(
@@ -878,10 +889,15 @@ it.each([
   expect(headers.has("x-chat-key")).toBe(baseUrl === model.baseUrl);
   if (baseUrl === model.baseUrl) {
     expect(acquire).toHaveBeenCalledOnce();
+    expect(buildLocalServiceTarget).toHaveBeenCalledOnce();
+    expect(buildLocalServiceTarget).toHaveBeenCalledWith(
+      { providerId: model.provider, baseUrl: model.baseUrl },
+      expect.any(Function),
+    );
+    expect(acquire.mock.calls[0]?.[0]).toBe(buildLocalServiceTarget.mock.results[0]?.value);
     expect(acquire.mock.calls[0]?.[0]).toEqual({
       providerId: model.provider,
       baseUrl: model.baseUrl,
-      resolveReadinessHeaders: expect.any(Function),
     });
     expect(readinessHeaders).toEqual({
       "Content-Type": "application/json",
@@ -892,10 +908,11 @@ it.each([
         ? { authorization: "Bearer vision-only" }
         : { Authorization: "Bearer chat-only" }),
     });
-    expect(resolveReadinessHeaders).toHaveBeenCalledOnce();
+    expect(resolveLegacyHeaders).toHaveBeenCalledOnce();
   } else {
     expect(acquire).not.toHaveBeenCalled();
-    expect(resolveReadinessHeaders).not.toHaveBeenCalled();
+    expect(buildLocalServiceTarget).not.toHaveBeenCalled();
+    expect(resolveLegacyHeaders).not.toHaveBeenCalled();
   }
 });
 

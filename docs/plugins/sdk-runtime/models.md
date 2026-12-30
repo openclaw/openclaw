@@ -251,13 +251,6 @@ supported efforts. It keeps a supported request, otherwise chooses the next high
     checks, and idle shutdown. Cancel with `signal`, and
     consume the request before releasing the lease.
 
-    Set `resolveReadinessHeaders: async () => headers` when readiness credentials
-    must be resolved only for a configured service. The host calls it after
-    validating the current service configuration and endpoint. Its result replaces
-    `headers`, including when it returns `undefined`; a rejection stops acquisition.
-    Cancellation or loss of the existing credential authority prevents probing
-    after resolution. Keep inference-only credentials out of both header inputs.
-
     The optional target callback `onReadinessWait(waiting)` reports `true` when
     the host starts waiting for readiness and `false` when it stops, including on
     failure.

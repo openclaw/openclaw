@@ -11,6 +11,10 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeMediaExecutionProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
 import {
+  attachProviderLocalServiceReadinessHeaders,
+  type ConfiguredProviderLocalServiceTarget,
+} from "../agents/provider-local-service-target.js";
+import {
   mergeProviderRequestHeaders,
   normalizeBaseUrl,
   resolveProviderRequestConfig,
@@ -114,7 +118,10 @@ type ImageRequestEndpoint = {
   baseUrl: string;
   headers: Record<string, string>;
   originBoundHeaderNames?: string[];
-  resolveReadinessHeaders?: () => Promise<Record<string, string> | undefined>;
+  buildLocalServiceTarget?: (
+    target: ConfiguredProviderLocalServiceTarget,
+    createHeaders: (headers?: Record<string, string>) => HeadersInit,
+  ) => ConfiguredProviderLocalServiceTarget;
 };
 
 export async function resolveImageRequestEndpoint(
@@ -201,16 +208,19 @@ export async function resolveImageRequestEndpoint(
       assertSecretInputResolved({ value, path: `request.headers.${name}` });
     }
   }
+  if (!originBoundHeaderNames) {
+    return { baseUrl, headers };
+  }
   return {
     baseUrl,
     headers,
-    ...(originBoundHeaderNames
-      ? {
-          originBoundHeaderNames,
-          resolveReadinessHeaders: async () =>
-            (await resolveImageRequestEndpoint(config, entry, resolveModelRequest, false))?.headers,
-        }
-      : {}),
+    originBoundHeaderNames,
+    buildLocalServiceTarget: (target, createHeaders) =>
+      attachProviderLocalServiceReadinessHeaders(target, async () =>
+        createHeaders(
+          (await resolveImageRequestEndpoint(config, entry, resolveModelRequest, false))?.headers,
+        ),
+      ),
   };
 }
 

@@ -161,7 +161,10 @@ describe("describeImageWithModelCore", () => {
         baseUrl: "https://vision.example.test",
         headers: { "X-API-Key": "vision-key" },
         originBoundHeaderNames: ["X-API-Key"],
-        resolveReadinessHeaders: vi.fn(async () => ({ "X-API-Key": "legacy-only" })),
+        buildLocalServiceTarget: vi.fn(() => ({
+          providerId: acme.provider,
+          baseUrl: "https://vision.example.test",
+        })),
       };
       const resolveRequestEndpoint = vi.fn(async () => {
         if (api !== "ollama") {
@@ -184,7 +187,7 @@ describe("describeImageWithModelCore", () => {
         expect(options).not.toHaveProperty("requestEndpoint");
       }
       expect(resolveRequestEndpoint).toHaveBeenCalledTimes(api === "ollama" && deferred ? 1 : 0);
-      expect(endpoint.resolveReadinessHeaders).not.toHaveBeenCalled();
+      expect(endpoint.buildLocalServiceTarget).not.toHaveBeenCalled();
     },
   );
 

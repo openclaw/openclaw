@@ -1,7 +1,9 @@
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { setCurrentManifestModelIdNormalizationPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
+import { expectDefined } from "@openclaw/normalization-core";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { describe, expect, it, vi } from "vitest";
+import { getProviderLocalServiceReadinessHeaders } from "../agents/provider-local-service-target.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { SecretRef } from "../config/types.secrets.js";
 import type {
@@ -100,13 +102,32 @@ it.each(["plain", "bearer"])(
     expect(resolveRequest.mock.calls.some(([, names, bearer]) => names.length > 0 || bearer)).toBe(
       false,
     );
-    legacyAvailable = true;
-    const readiness = await endpoint?.resolveReadinessHeaders?.();
-    expect(readiness).toEqual(
-      kind === "plain"
-        ? { "X-API-Key": "legacy-plain" }
-        : { Authorization: "Bearer legacy-bearer" },
+    const createHeaders = vi.fn((headers?: Record<string, string>) => ({
+      "X-Provider": "provider-only",
+      ...headers,
+    }));
+    const target = expectDefined(
+      endpoint?.buildLocalServiceTarget?.(
+        { providerId: "ollama", baseUrl: "http://127.0.0.1:11434" },
+        createHeaders,
+      ),
+      "Expected private readiness target",
     );
+    expect(Object.keys(target)).toEqual(["providerId", "baseUrl"]);
+    const resolveReadinessHeaders = expectDefined(
+      getProviderLocalServiceReadinessHeaders(target),
+      "Expected deferred readiness headers",
+    );
+    expect(getProviderLocalServiceReadinessHeaders({ ...target })).toBe(resolveReadinessHeaders);
+    expect(createHeaders).not.toHaveBeenCalled();
+    legacyAvailable = true;
+    const readiness = await resolveReadinessHeaders();
+    expect(readiness).toEqual({
+      "X-Provider": "provider-only",
+      ...(kind === "plain"
+        ? { "X-API-Key": "legacy-plain" }
+        : { Authorization: "Bearer legacy-bearer" }),
+    });
     expect(endpoint?.headers).toEqual(
       kind === "plain" ? { "X-API-Key": "vision-key" } : { Authorization: "vision-key" },
     );

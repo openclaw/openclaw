@@ -1,8 +1,3 @@
-import type {
-  ImageDescriptionResult,
-  ImagesDescriptionResult,
-} from "../../packages/media-understanding-common/src/types.js";
-import type { ProviderStreamOptions } from "../llm/types.js";
 import { createLazyRuntimeMethodBinder, createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import type { ImageDescriptionRequest, ImagesDescriptionRequest } from "./provider-types.js";
 
@@ -11,23 +6,33 @@ const bindImageRuntime = createLazyRuntimeMethodBinder(loadImageRuntime);
 
 export const describeImageWithModel: (
   params: ImageDescriptionRequest,
-) => Promise<ImageDescriptionResult> = bindImageRuntime(
+) => Promise<{ text: string; model?: string }> = bindImageRuntime(
   (runtime) => runtime.describeImageWithModelCore,
 );
 export const describeImagesWithModel: (
   params: ImagesDescriptionRequest,
-) => Promise<ImagesDescriptionResult> = bindImageRuntime(
+) => Promise<{ text: string; model?: string }> = bindImageRuntime(
   (runtime) => runtime.describeImagesWithModelCore,
 );
 export const describeImageWithModelPayloadTransform: (
   params: ImageDescriptionRequest,
-  onPayload: ProviderStreamOptions["onPayload"],
-) => Promise<ImageDescriptionResult> = bindImageRuntime(
+  onPayload:
+    | ((
+        payload: unknown,
+        model: import("@openclaw/llm-core").Model,
+      ) => import("@openclaw/llm-core").MaybePromise<unknown>)
+    | undefined,
+) => Promise<{ text: string; model?: string }> = bindImageRuntime(
   (runtime) => runtime.describeImageWithModelPayloadTransformCore,
 );
 export const describeImagesWithModelPayloadTransform: (
   params: ImagesDescriptionRequest,
-  onPayload: ProviderStreamOptions["onPayload"],
-) => Promise<ImagesDescriptionResult> = bindImageRuntime(
+  onPayload:
+    | ((
+        payload: unknown,
+        model: import("@openclaw/llm-core").Model,
+      ) => import("@openclaw/llm-core").MaybePromise<unknown>)
+    | undefined,
+) => Promise<{ text: string; model?: string }> = bindImageRuntime(
   (runtime) => runtime.describeImagesWithModelPayloadTransformCore,
 );

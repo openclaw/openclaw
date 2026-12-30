@@ -15,6 +15,7 @@ import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { isMinimaxVlmModel, minimaxUnderstandImage } from "../agents/minimax-vlm.js";
 import { requireApiKey, resolveApiKeyForProviderCore } from "../agents/model-auth.js";
 import { resolveProviderRequestCapabilities } from "../agents/provider-attribution.js";
+import type { ConfiguredProviderLocalServiceTarget } from "../agents/provider-local-service-target.js";
 import {
   getModelProviderRequestRouteFacts,
   getModelProviderRequestTransport,
@@ -38,7 +39,10 @@ import type { ImageDescriptionRequest, ImagesDescriptionRequest } from "./provid
 
 type ImageRequestEndpoint = NonNullable<ImagesDescriptionRequest["requestEndpoint"]> & {
   originBoundHeaderNames?: string[];
-  resolveReadinessHeaders?: () => Promise<Record<string, string> | undefined>;
+  buildLocalServiceTarget?: (
+    target: ConfiguredProviderLocalServiceTarget,
+    createHeaders: (headers?: Record<string, string>) => HeadersInit,
+  ) => ConfiguredProviderLocalServiceTarget;
 };
 type ImagesDescriptionRuntimeRequest = ImagesDescriptionRequest & {
   requestEndpoint?: ImageRequestEndpoint;

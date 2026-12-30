@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { attachProviderLocalServiceReadinessHeaders } from "../agents/provider-local-service-target.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -31,8 +32,14 @@ it("keeps the host LLM facade lazy, stable, and bound to current config", async 
     get: expect.any(Function),
     set: undefined,
   });
-  const resolveReadinessHeaders = vi.fn(async () => ({ "X-API-Key": "unused" }));
-  const target = { providerId: "ollama-cloud", baseUrl, resolveReadinessHeaders };
+  const reachedReadiness = new Error("Current configured service reached private readiness");
+  const resolveReadinessHeaders = vi.fn(async () => {
+    throw reachedReadiness;
+  });
+  const target = attachProviderLocalServiceReadinessHeaders(
+    { providerId: "ollama-cloud", baseUrl },
+    resolveReadinessHeaders,
+  );
   await expect(llm.acquireLocalService(target)).resolves.toBeUndefined();
   expect(resolveReadinessHeaders).not.toHaveBeenCalled();
   expect(resolveRuntime).not.toHaveBeenCalled();
@@ -75,6 +82,16 @@ it("keeps the host LLM facade lazy, stable, and bound to current config", async 
     "localService.command must be an absolute path",
   );
   expect(resolveReadinessHeaders).not.toHaveBeenCalled();
+
+  setRuntimeConfigSnapshot({
+    models: {
+      providers: {
+        "ollama-cloud": { baseUrl, models: [], localService: { command: process.execPath } },
+      },
+    },
+  });
+  await expect(runtime.llm.acquireLocalService(target)).rejects.toBe(reachedReadiness);
+  expect(resolveReadinessHeaders).toHaveBeenCalledOnce();
 
   clearRuntimeConfigSnapshot();
   await expect(runtime.llm.acquireLocalService(target)).rejects.toThrow(

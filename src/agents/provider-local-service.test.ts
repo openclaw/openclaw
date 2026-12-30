@@ -26,7 +26,10 @@ import { isPidAlive } from "../shared/pid-alive.js";
 import { killPidIfAlive, readPidFile } from "../test-utils/process-tree.js";
 import { agentProcessTestEntrypoints } from "./process-runtime.test-support.js";
 import { getLocalServiceDiagnosticTail } from "./provider-local-service-diagnostics.js";
-import type { ProviderLocalServiceLease } from "./provider-local-service-target.js";
+import {
+  attachProviderLocalServiceReadinessHeaders,
+  type ProviderLocalServiceLease,
+} from "./provider-local-service-target.js";
 import {
   attachModelProviderLocalService,
   createConfiguredProviderLocalServiceAcquirer,
@@ -359,11 +362,13 @@ describe("provider local service", () => {
       const stopped = new Error("Readiness credential owner stopped");
       let current = true;
       const target = attachProviderAuthAuthority(
-        {
-          providerId: "local-resolver",
-          baseUrl: "http://127.0.0.1:11434",
-          service: { command: process.execPath },
-          resolveReadinessHeaders: async () => {
+        attachProviderLocalServiceReadinessHeaders(
+          {
+            providerId: "local-resolver",
+            baseUrl: "http://127.0.0.1:11434",
+            service: { command: process.execPath },
+          },
+          async () => {
             if (kind === "abort-reject") {
               controller.abort(stopped);
               throw new Error("Readiness credential resolution failed");
@@ -376,7 +381,7 @@ describe("provider local service", () => {
             }
             return { "X-API-Key": "health-only" };
           },
-        },
+        ),
         () => {
           if (!current) {
             throw stopped;
@@ -394,13 +399,17 @@ describe("provider local service", () => {
       return new Response("ok");
     });
     onTestFinished(() => fetch.mockRestore());
-    const lease = await ensureProviderLocalService({
-      providerId: "local-no-health-auth",
-      baseUrl: "http://127.0.0.1:11434",
-      service: { command: process.execPath },
-      headers: { "X-API-Key": "vision-only" },
-      resolveReadinessHeaders: async () => undefined,
-    });
+    const lease = await ensureProviderLocalService(
+      attachProviderLocalServiceReadinessHeaders(
+        {
+          providerId: "local-no-health-auth",
+          baseUrl: "http://127.0.0.1:11434",
+          service: { command: process.execPath },
+          headers: { "X-API-Key": "vision-only" },
+        },
+        async () => undefined,
+      ),
+    );
     expect(lease).toBeDefined();
     expect(fetch).toHaveBeenCalledOnce();
     lease?.release();
@@ -435,12 +444,16 @@ describe("provider local service", () => {
       "local-auth",
       baseUrl(port),
       service,
-    )({
-      providerId: "local-auth",
-      baseUrl: baseUrl(port),
-      headers: { "X-API-Key": "vision-only" },
-      resolveReadinessHeaders,
-    });
+    )(
+      attachProviderLocalServiceReadinessHeaders(
+        {
+          providerId: "local-auth",
+          baseUrl: baseUrl(port),
+          headers: { "X-API-Key": "vision-only" },
+        },
+        resolveReadinessHeaders,
+      ),
+    );
 
     expectDefined(lease, "Expected local service lease");
     expectDefined(deferredLease, "Expected deferred-header service lease");
