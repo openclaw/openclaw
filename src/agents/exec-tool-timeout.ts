@@ -1,4 +1,5 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { EXEC_HOST_INVOKE_GRACE_MS, NODE_INVOKE_GRACE_MS } from "../infra/exec-host-timeout.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
@@ -53,6 +54,10 @@ export function resolveExecLifetime<D extends number | null>(
   return { killAfterSec: timeoutSec };
 }
 
+export function resolveNodePrepareTimeoutMs(): number {
+  return resolveTimeoutMs("exec.node-prepare", 15_000);
+}
+
 export function resolveNodeExecTimeouts(
   timeoutSec: number | null | undefined,
   defaultTimeoutSec: number,
@@ -100,10 +105,13 @@ export function createExecToolExecutionTimeoutResolver(
     if (host !== "node") {
       return undefined;
     }
-    return resolveNodeExecTimeouts(
+    const prepareTimeoutMs = resolveNodePrepareTimeoutMs();
+    const { invokeWaitMs } = resolveNodeExecTimeouts(
       typeof params.timeoutSeconds === "number" ? params.timeoutSeconds : undefined,
       defaultTimeoutSec,
       "app",
-    ).invokeWaitMs;
+      prepareTimeoutMs,
+    );
+    return addSafeTimeoutDelayGraceMs(invokeWaitMs, prepareTimeoutMs);
   };
 }

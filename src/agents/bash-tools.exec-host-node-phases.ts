@@ -6,7 +6,6 @@ import {
   SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
   type SystemRunExecutionContext,
 } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
-import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isGatewayCredentialsRequiredError } from "../gateway/call.js";
 import { isGatewayRpcUnavailableError } from "../gateway/transport-error.js";
 import {
@@ -64,7 +63,7 @@ import { resolveCurrentSshMachine } from "./bash-tools.exec-host-node-policy.js"
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { appendExecTimeoutRetryGuidance, renderExecUpdateText } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
-import { resolveNodeExecTimeouts } from "./exec-tool-timeout.js";
+import { resolveNodeExecTimeouts, resolveNodePrepareTimeoutMs } from "./exec-tool-timeout.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import type { ExecMachine } from "./ssh-machine-credentials.js";
 import { callGatewayTool } from "./tools/gateway.js";
@@ -444,7 +443,7 @@ export async function prepareNodeSystemRun(params: {
           ),
         )
       : params.target.env;
-  const prepareTimeoutMs = resolveTimeoutMs("exec.node-prepare", 15_000);
+  const prepareTimeoutMs = resolveNodePrepareTimeoutMs();
   const prepareRaw = await callGatewayTool(
     "node.invoke",
     { timeoutMs: prepareTimeoutMs },
