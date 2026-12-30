@@ -33,6 +33,7 @@ function loadBundleLspConfig(params: { rootDir: string; bundleFormat: PluginBund
   const manifestLoaded = readBundleJsonObject({
     rootDir: params.rootDir,
     relativePath: CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH,
+    allowMissing: true,
   });
   if (!manifestLoaded.ok) {
     return { config: { lspServers: {} }, diagnostics: [manifestLoaded.error] };
@@ -58,6 +59,9 @@ function loadBundleLspConfig(params: { rootDir: string; bundleFormat: PluginBund
       lspServers: result.ok ? extractBundleServerMap(result.raw, ["lspServers"]) : {},
     }) as BundleLspConfig;
   }
+  merged = applyMergePatch(merged, {
+    lspServers: extractBundleServerMap(manifestLoaded.raw.lspServers, []),
+  }) as BundleLspConfig;
 
   return { config: merged, diagnostics };
 }
