@@ -463,7 +463,10 @@ describe("OpenAI realtime voice browser authentication", () => {
       socket.emit("error", new Error("Unexpected server response: 401"));
     }
 
-    await expect(connecting).rejects.toThrow(expectedMessage);
+    await expect(connecting).rejects.toMatchObject({
+      message: expect.stringContaining(expectedMessage),
+      providerFailure: { code: event === "structured" ? "invalid_api_key" : "http_401" },
+    });
     expect(bridge.isConnected()).toBe(false);
   });
 });

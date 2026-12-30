@@ -69,7 +69,7 @@ export type QuicksilverSocketEvent =
   | { type: "open" }
   | { type: "frame"; data: Uint8Array; isBinary: boolean }
   | { type: "audio"; audio: Uint8Array }
-  | { type: "error" }
+  | { type: "error"; code?: string }
   | { type: "close"; code: number; reason: string };
 export type QuicksilverSocketMessage =
   | QuicksilverSocketEvent

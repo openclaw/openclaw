@@ -54,9 +54,17 @@ export function readRealtimeErrorDetail(error: unknown): string {
 
 function projectRealtimeErrorIdentifier(value: unknown): string | undefined {
   const identifier = normalizeOptionalString(value);
-  return identifier && !OPENAI_REALTIME_ERROR_IDENTIFIERS.has(identifier)
+  return identifier &&
+    !OPENAI_REALTIME_ERROR_IDENTIFIERS.has(identifier) &&
+    !/^http_\d{3}$/.test(identifier)
     ? "unrecognized"
     : identifier;
+}
+
+export function readRealtimeUpgradeRejection(error: unknown): string | undefined {
+  const status =
+    error instanceof Error && /^Unexpected server response: (\d{3})$/.exec(error.message)?.[1];
+  return status ? `http_${status}` : undefined;
 }
 
 export function createRealtimeProviderError(
@@ -65,10 +73,14 @@ export function createRealtimeProviderError(
 ): Error {
   const record = asOptionalRecord(error);
   const type = projectRealtimeErrorIdentifier(record?.type);
-  const code = projectRealtimeErrorIdentifier(record?.code);
+  const code = projectRealtimeErrorIdentifier(record?.code) ?? readRealtimeUpgradeRejection(error);
   return Object.assign(new Error(message), {
     providerFailure: { ...(type ? { type } : {}), ...(code ? { code } : {}) },
   });
+}
+
+export function projectRealtimeUpgradeError(error: Error): Error {
+  return readRealtimeUpgradeRejection(error) ? createRealtimeProviderError(error) : error;
 }
 
 export function resolveOpenAIProviderConfigRecord(

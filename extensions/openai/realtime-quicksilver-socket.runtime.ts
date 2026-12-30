@@ -4,6 +4,7 @@ import {
   rawDataToString,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import type { RawData } from "ws";
+import { readRealtimeUpgradeRejection } from "./realtime-provider-shared.js";
 import {
   OpenAIQuicksilverAudioAdapter,
   OpenAIQuicksilverAudioClock,
@@ -55,7 +56,7 @@ export class OpenAIQuicksilverSocketRuntime {
     });
     socket.once("open", () => this.enqueue({ type: "open" }));
     socket.on("message", (data, binary) => this.onFrame(data, binary));
-    socket.on("error", () => this.fail());
+    socket.on("error", (error) => this.fail(readRealtimeUpgradeRejection(error)));
     socket.on("close", (code, reason) => {
       if (this.closed) {
         return;
@@ -276,14 +277,14 @@ export class OpenAIQuicksilverSocketRuntime {
     this.post(event);
   }
 
-  private fail(): void {
+  private fail(code?: string): void {
     if (this.failed || this.closed) {
       return;
     }
     this.failed = true;
     this.stopAudio();
     try {
-      this.enqueue({ type: "error" });
+      this.enqueue({ type: "error", ...(code ? { code } : {}) });
     } finally {
       this.socket.close(1011, "media transport failed");
     }

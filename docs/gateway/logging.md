@@ -136,9 +136,10 @@ Logs for Talk and realtime voice contain only events, sizes, and timing, never t
 When a Gateway relay Talk session fails, the Gateway logs one warning with the
 provider ID, the phase (`connect` or `stream`), and the failure category:
 
-- `realtime provider failed`: the provider reported the error. The line adds its
-  error `type` and `code` when it sent them. For OpenAI, a value that OpenClaw
-  does not know is logged as `unrecognized`.
+- `realtime provider failed`: the provider reported the error or refused the
+  connection. The line adds its error `type` and `code` when it sent them. For
+  OpenAI, a value that OpenClaw does not know is logged as `unrecognized`, and a
+  connection refused over HTTP as `code=http_<status>`, for example `http_403`.
 - `realtime session failed`: the source is not known. The connection can have
   failed, or OpenClaw itself, for example when it could not steer its agent run.
   A provider plugin that does not mark its provider's errors also gets this line.

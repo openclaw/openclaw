@@ -18,6 +18,7 @@ import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import {
   createRealtimeProviderError,
+  projectRealtimeUpgradeError,
   readRealtimeErrorDetail,
   resolveOpenAIRealtimeRequestHeaders,
 } from "./realtime-provider-shared.js";
@@ -89,7 +90,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
         isDirectOpenAIRealtimeWebSocketUrl(url) && isOpenAIRealtimeStartupAuthFailure(error)
           ? createRealtimeProviderError(error, OPENAI_REALTIME_CONFIGURED_API_KEY_REJECTED)
           : error instanceof Error
-            ? error
+            ? projectRealtimeUpgradeError(error)
             : createRealtimeProviderError(error),
       fatalEventError: (error, event) =>
         event?.type === "session.updated"

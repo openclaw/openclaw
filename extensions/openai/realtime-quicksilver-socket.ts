@@ -7,6 +7,7 @@ import {
   resolveRuntimeWorkerArgv,
 } from "openclaw/plugin-sdk/process-runtime";
 import type { RealtimeVoiceAudioOutputPort } from "openclaw/plugin-sdk/realtime-voice";
+import { createRealtimeProviderError } from "./realtime-provider-shared.js";
 import { OpenAIQuicksilverPendingAudio } from "./realtime-quicksilver-audio-buffer.js";
 import {
   QUICKSILVER_SOCKET_AUDIO_BATCH_BYTES,
@@ -224,7 +225,7 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
       }
       if (message.type === "error") {
         if (!this.closePosted) {
-          this.fail();
+          this.fail(message.code);
         }
         return;
       }
@@ -273,13 +274,17 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     this.emit("close", code, Buffer.from(reason));
   }
 
-  private fail(): void {
+  private fail(code?: string): void {
     if (this.failed || this.readyState === 3) {
       return;
     }
     this.failed = true;
     try {
-      this.emit("error", new Error("GPT-Live media worker transport failed"));
+      const message = "GPT-Live media worker transport failed";
+      this.emit(
+        "error",
+        code ? createRealtimeProviderError({ code }, message) : new Error(message),
+      );
     } finally {
       this.stopAudio();
       this.readyState = 2;

@@ -2,8 +2,16 @@ import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { delegation, turn } from "./realtime-quicksilver-events.test-support.js";
-import { createGatewayHarness } from "./realtime-quicksilver-gateway.test-support.js";
-import { emitSideband, FakeSocket, parseSent } from "./realtime-quicksilver.test-helpers.js";
+import {
+  createAudioPeer,
+  createGatewayHarness,
+} from "./realtime-quicksilver-gateway.test-support.js";
+import {
+  createCallResponse,
+  emitSideband,
+  FakeSocket,
+  parseSent,
+} from "./realtime-quicksilver.test-helpers.js";
 
 const OPAQUE_MODEL = "gpt-live-test-canary";
 const SENSITIVE_DETAILS = ["sensitive-route", "sensitive-session", "sensitive-transcript"];
@@ -86,6 +94,55 @@ describe("GPT-Live gateway relay error projection", () => {
       expectNoPrivateDetail(harness);
     },
   );
+});
+
+describe("GPT-Live gateway relay connection refusals", () => {
+  const providerRejection = {
+    message: "OpenAI GPT-Live provider error",
+    providerFailure: { code: "http_403" },
+  };
+
+  function createChatGptBridge(params: Parameters<typeof createDirectBridge>[0]) {
+    return createDirectBridge({
+      model: "gpt-live-1.1-codex",
+      resolveAuth: async () => ({ type: "oauth", token: "oauth-token", accountId: "account-1" }),
+      createPeer: async () => createAudioPeer(),
+      ...params,
+    });
+  }
+
+  it("names the provider when ChatGPT refuses the call over HTTP", async () => {
+    const harness = createChatGptBridge({
+      fetchImpl: async () => new Response(rejection, { status: 403 }),
+    });
+
+    await expect(harness.bridge.connect()).rejects.toMatchObject(providerRejection);
+    expect(harness.onError).not.toHaveBeenCalled();
+    expectNoPrivateDetail(harness);
+  });
+
+  it.each([
+    ["the provider refuses the upgrade", "Unexpected server response: 403", providerRejection],
+    ["the network fails", "connect ECONNREFUSED 127.0.0.1:443", relayError],
+  ])("reports the source when %s", async (_case, message, expected) => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const harness = createChatGptBridge({
+      fetchImpl: async () => createCallResponse(),
+      socketFactory: () => {
+        const socket = new FakeSocket("manual");
+        queueMicrotask(() => socket.emit("error", new Error(message)));
+        return socket;
+      },
+    });
+
+    const failure = harness.bridge.connect().catch((cause: unknown) => cause);
+    await vi.runAllTimersAsync();
+
+    const error = await failure;
+    expect(error).toMatchObject(expected);
+    expect(Object.hasOwn(error as Error, "providerFailure")).toBe(expected === providerRejection);
+  });
 });
 
 describe("OpenAI Quicksilver gateway bridge lifecycle", () => {

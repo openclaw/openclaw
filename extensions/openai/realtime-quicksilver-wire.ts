@@ -6,7 +6,10 @@ import {
 import { readResponseTextPrefix } from "openclaw/plugin-sdk/response-limit-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import { createOpenAILiveCall, OPENAI_LIVE_SESSIONS_URL } from "./realtime-live-api.js";
-import { resolveOpenAIRealtimeRequestHeaders } from "./realtime-provider-shared.js";
+import {
+  createRealtimeProviderError,
+  resolveOpenAIRealtimeRequestHeaders,
+} from "./realtime-provider-shared.js";
 import {
   buildOpenAIQuicksilverBackgroundContext,
   OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS,
@@ -448,7 +451,8 @@ export async function createOpenAIQuicksilverCall(
           ),
           OPENAI_REALTIME_ERROR_DETAIL_MAX_CHARS,
         );
-    throw new Error(
+    throw createRealtimeProviderError(
+      { code: `http_${response.status}` },
       isGptLive
         ? describeOpenAIQuicksilverCallError(response.status, detail, params.auth)
         : `OpenAI Realtime call creation failed (${response.status})${detail ? `: ${detail}` : ""}`,
