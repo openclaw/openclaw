@@ -13,8 +13,8 @@ import type {
   OpenClawDatabaseSchemaPreflightOperation,
 } from "./openclaw-database-preflight.types.js";
 import {
+  NEWER_DATABASE_SCHEMA_DOCS_URL,
   OPENCLAW_DATABASE_SCHEMA_DOCS_URL,
-  REPLACE_INSTALL_GUIDANCE,
 } from "./openclaw-state-db-contract.js";
 import type { StateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
 
@@ -54,18 +54,21 @@ function formatIncompatibleDatabaseSchemas(
       : operation === "gateway-restart"
         ? "Gateway refused restart"
         : "Gateway refused startup";
+  const newerWriter = incompatibleDatabases.some((database) =>
+    isNewerSqliteWriterVersion(database.writerAppVersion),
+  );
+  const newerState =
+    newerWriter && incompatibleDatabases.some((database) => database.kind === "state");
   return (
     `${prefix} because ${incompatibleDatabases.length} OpenClaw database schema(s) are newer than this build. ` +
     `${incompatibleDatabases.map(formatIncompatibleDatabase).join(" ")} ` +
     `Refused by ${describeRunningOpenClawBuild()}. ` +
     (operation === "doctor" && incompatibleDatabases.every(isReadableByThisBuild)
       ? "Doctor maintenance needs a build that supports these schemas. No backup restore is needed: use the newer install, or run openclaw update, then run Doctor again. "
-      : incompatibleDatabases.some((database) =>
-            isNewerSqliteWriterVersion(database.writerAppVersion),
-          )
-        ? `Use the newer install that supports these schemas${incompatibleDatabases.some((database) => database.kind === "state") ? `. ${REPLACE_INSTALL_GUIDANCE}` : ", or run openclaw update to update this Gateway service before restarting."} To use an older build, stop the service and restore your pre-upgrade backup created with openclaw backup create. `
+      : newerWriter
+        ? `Use the newer install that supports these schemas${newerState ? "" : ", or run openclaw update to update this Gateway service before restarting"}. To use an older build, stop the service and restore your pre-upgrade backup created with openclaw backup create. `
         : "Use a build that supports these schemas with this state directory, or stop the service and restore your pre-upgrade backup created with openclaw backup create. ") +
-    `See ${OPENCLAW_DATABASE_SCHEMA_DOCS_URL}.`
+    `See ${newerState ? NEWER_DATABASE_SCHEMA_DOCS_URL : OPENCLAW_DATABASE_SCHEMA_DOCS_URL}.`
   );
 }
 

@@ -1229,7 +1229,7 @@ describe("gateway run option collisions", () => {
         `Gateway failed to start: ${error.message} Parked the managed LaunchAgent.`,
       ]);
       expect(runtimeErrors[0]).toMatch(
-        /schema 999;.*was written by OpenClaw 9999\.1\.1;.*update-a-node-by-hand/s,
+        /schema 999;.*was written by OpenClaw 9999\.1\.1;.*integrity-and-recovery#/s,
       );
     } else {
       expect(runtimeErrors).toContain(

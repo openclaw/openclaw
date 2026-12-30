@@ -1,8 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { compareReleaseVersions } from "../../scripts/lib/release-version.mjs";
 import {
+  NEWER_DATABASE_SCHEMA_DOCS_URL,
   OPENCLAW_DATABASE_SCHEMA_DOCS_URL,
-  REPLACE_INSTALL_GUIDANCE,
 } from "../state/openclaw-state-db-contract.js";
 import { resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { executeWithCachedStatement } from "./kysely-sync-cache-state.js";
@@ -89,8 +89,8 @@ export function createNewerSqliteSchemaVersionError(
         : "") +
       `Refused by ${describeRunningOpenClawBuild()}.\n` +
       (newerWriter
-        ? `Use the newer install that supports schema ${schemaVersion} or newer. ${REPLACE_INSTALL_GUIDANCE} To use an older build, restore your pre-update backup created with openclaw backup create.\n`
+        ? `Use the newer install that supports schema ${schemaVersion} or newer. To use an older build, restore your pre-update backup created with openclaw backup create.\n`
         : `Use a build that supports schema ${schemaVersion} or newer with this state directory. To use an older build, restore your pre-update backup created with openclaw backup create.\n`) +
-      `See ${OPENCLAW_DATABASE_SCHEMA_DOCS_URL}.`,
+      `See ${newerWriter ? NEWER_DATABASE_SCHEMA_DOCS_URL : OPENCLAW_DATABASE_SCHEMA_DOCS_URL}.`,
   );
 }
