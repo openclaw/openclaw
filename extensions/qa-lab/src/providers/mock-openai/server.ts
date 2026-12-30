@@ -1999,16 +1999,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       findPlan,
       previousState?.task.promptDigest,
     );
-    const resolved = resolveActiveScenarioTask(input, findPlan, {
+    const activeTask = resolveActiveScenarioTask(input, findPlan, {
       taskOrigin: completion.taskOrigin,
       canLinkAcrossResume: !previousState?.task.started || completion.currentTaskReceipt,
+      readReply: completion.completedToolName === "read" ? completion.readReply : undefined,
     });
-    const activeTask =
-      resolved.prompt === undefined &&
-      completion.currentTaskReceipt &&
-      completion.completedToolName === "read"
-        ? { ...resolved, ...completion.readReply }
-        : resolved;
     const taskPrompt = activeTask.prompt ?? "";
     const scenarioState: MockScenarioState = previousState ?? {
       anthropicThinkingErrorScenarioKeys: new Set<string>(),

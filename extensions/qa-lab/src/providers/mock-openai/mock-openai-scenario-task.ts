@@ -5,6 +5,7 @@ import {
   QA_IMAGE_GENERATION_SUCCESS,
   QA_MISSING_READ_PATH,
   type FindMockToolPlan,
+  type MockToolPlan,
   type ResponsesInputItem,
 } from "./mock-openai-contracts.js";
 import {
@@ -233,7 +234,7 @@ function priorReadCodes(history: ReturnType<typeof scenarioHistory>, findPlan?: 
 export function resolveActiveScenarioTask(
   input: ResponsesInputItem[],
   findPlan?: FindMockToolPlan,
-  boundary?: ScenarioTaskBoundary,
+  boundary?: ScenarioTaskBoundary & Pick<MockToolPlan, "readReply">,
 ) {
   let imageHandled = false;
   let retryUnexecutedCall = false;
@@ -328,5 +329,6 @@ export function resolveActiveScenarioTask(
     beforeUnanchoredReceipt: false,
     projectedReadError: undefined,
     requestsImage: false,
+    ...boundary?.readReply,
   };
 }
