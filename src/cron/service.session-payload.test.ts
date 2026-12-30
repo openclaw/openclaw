@@ -72,14 +72,9 @@ async function service(overrides: Partial<CronServiceDeps> = {}, now = Date.now(
 
 async function saveHandover(storePath: string, id: string, ownerProfileId: string) {
   const { jobs } = await loadCronStore(storePath);
-  await writeCronStoreSnapshot({
-    storePath,
-    jobs: jobs.map((job) =>
-      job.id === id
-        ? { ...job, ownerProfileId, enabled: false, ownerTransferPending: true as const }
-        : job,
-    ),
-  });
+  const job = jobs.find((entry) => entry.id === id)!;
+  Object.assign(job, { ownerProfileId, enabled: false, ownerTransferPending: true });
+  await writeCronStoreSnapshot({ storePath, jobs });
 }
 
 const jobInput = (overrides: Partial<CronJobCreate> = {}) =>
