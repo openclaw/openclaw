@@ -356,21 +356,37 @@ const COMPLETION_SENTENCE_KEYS = {
   failed: "agentsFailed",
   killed: "agentsStopped",
   interrupted: "agentsTrackingInterrupted",
+  update: "agentsUpdated",
 } as const satisfies Record<NonNullable<SubagentCompletion["outcome"]> | "finished", string>;
 
-export function groupSubagentCompletions(entries: readonly SubagentCompletion[]) {
-  return Object.entries(COMPLETION_SENTENCE_KEYS).flatMap(([outcome, key]) => {
-    const group = entries.filter((entry) => (entry.outcome ?? "finished") === outcome);
-    return group.length
-      ? [{ key, failed: outcome !== "finished" && outcome !== "interrupted", entries: group }]
-      : [];
+export function groupSubagentCompletions(source: readonly SubagentCompletion[]) {
+  const name = (entry: SubagentCompletion) => entry.label ?? entry.sessionKey;
+  return Object.entries(COMPLETION_SENTENCE_KEYS).flatMap(([outcome, sentence]) => {
+    const same = source.filter((entry) => (entry.outcome ?? "finished") === outcome);
+    const groups = new Map<string, SubagentCompletion[]>();
+    for (const entry of same) {
+      const repeated = same.some((other) => other !== entry && name(other) === name(entry));
+      const key = repeated ? name(entry) : "";
+      groups.set(key, [...(groups.get(key) ?? []), entry]);
+    }
+    return [...groups].map(([key, entries]) => ({
+      key: sentence + key,
+      sentence,
+      failed: ["failed", "timeout", "killed"].includes(outcome),
+      entries: key ? entries.slice(-1) : entries,
+      times: key
+        ? ` ${t("chat.toolCards.completionTimes", { count: String(entries.length) })}`
+        : "",
+    }));
   });
 }
 
 export function subagentCompletionText(entries: readonly SubagentCompletion[]): string {
   return groupSubagentCompletions(entries)
-    .map((group) =>
-      t(`chat.toolCards.${group.key}`, { names: subagentCompletionNames(group.entries) }),
+    .map(
+      (group) =>
+        t(`chat.toolCards.${group.sentence}`, { names: subagentCompletionNames(group.entries) }) +
+        group.times,
     )
     .join("\n");
 }

@@ -10,6 +10,7 @@ import { t } from "../i18n/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { projectSource } from "../lib/reactive/projection.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
+import { resolveSessionChannelDetails } from "../lib/session-channel-details.ts";
 import {
   sessionProgressCardsForGateway,
   type SessionProgressCardStore,
@@ -318,7 +319,13 @@ function createSessionProgressHovercard(
     if (!force && !hovercard.held) {
       return current;
     }
-    const sidebarRow = host.lookupSidebarRow?.(sessionKey);
+    const projected = host.lookupSidebarRow?.(sessionKey);
+    const sidebarRow = projected?.channelPresentation
+      ? {
+          ...projected,
+          channelPresentation: resolveSessionChannelDetails(projected.channelPresentation),
+        }
+      : projected;
     const title = activeTarget.classList.contains("markdown-session-link--stored")
       ? sessionLinkTitler.readTitle(sessionKey, activeTarget.dataset.sessionHref ?? "")
       : undefined;
