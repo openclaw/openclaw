@@ -1284,6 +1284,65 @@ describe("tui session actions", () => {
     },
   );
 
+  it.each([
+    { end: "abort", later: 17 },
+    { end: "image", later: 17 },
+    { end: "text", later: 17 },
+    { end: "abort", later: 16 },
+    { end: "two tools", later: 15 },
+  ])(
+    "keeps resumed notes in order on $end after a tool with $later other rows",
+    async ({ end, later }) => {
+      const { chatLog, events, prefix } = await loadBoundedHistory(1, later);
+      const handlers = events();
+      const order = () => renderChat(chatLog).match(/NOTE-\d|tool-\d\.txt|run aborted/g);
+      const expected = ["NOTE-1"];
+      let text = prefix;
+      try {
+        for (let i = 1; i <= (end === "two tools" ? 2 : 1); i++) {
+          const note = `NOTE-${i + 1}`;
+          const path = `tool-${i}.txt`;
+          text += `\n\n${note}`;
+          handlers.handleChatEvent(assistantEvent("active", mainSession.key, i, "delta", text));
+          chatLog.startTool(path, "read_file", { path }, "active");
+          expected.push(note, path);
+        }
+        expect(order()).toEqual(expected);
+        const abort = end === "abort" || end === "two tools";
+        const event = assistantEvent(
+          "active",
+          mainSession.key,
+          3,
+          "final",
+          end === "text" ? text + "\n\nNOTE-3" : text,
+        );
+        handlers.handleChatEvent({
+          ...event,
+          state: abort ? "aborted" : "final",
+          message:
+            end === "image"
+              ? {
+                  ...event.message,
+                  content: [
+                    ...event.message.content,
+                    { type: "image", url: "https://example.invalid/chart.png" },
+                  ],
+                }
+              : event.message,
+        });
+        if (abort) {
+          expected.push("run aborted");
+        } else if (end === "text") {
+          expected.push("NOTE-3");
+        }
+        expect(order()).toEqual(expected);
+        expect(chatLog.children).toHaveLength(20);
+      } finally {
+        handlers.dispose();
+      }
+    },
+  );
+
   it("keeps live progress before its tool after the saved row scrolls out", async () => {
     const { chatLog } = await loadBoundedHistory(1, 18);
     chatLog.updateAssistant("NOTE-1\n\nNOTE-2", "active");

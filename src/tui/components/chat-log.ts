@@ -36,7 +36,11 @@ type TrackedTool = {
   runId?: string;
 };
 
-type SavedAssistantPrefix = { text: string; rows: Set<Component> };
+type SavedAssistantPrefix = {
+  text: string;
+  rows: Set<Component>;
+  firstFrozen?: { row: MarkdownMessageComponent; text: string };
+};
 
 type TrackedAssistantRun = {
   streaming?: MarkdownMessageComponent;
@@ -447,10 +451,8 @@ export class ChatLog extends Container {
     followingRows = 0,
   ) {
     const committed = run.committedText;
-    if (committed && text.startsWith(committed)) {
-      return text.slice(committed.length).replace(/^(?:\r?\n)+/u, "");
-    }
-    if (committed && run.frozen.size) {
+    const continuation = committed && text.startsWith(committed);
+    if (committed && !continuation && run.frozen.size) {
       for (const component of run.frozen) {
         this.removeChild(component);
       }
@@ -462,15 +464,24 @@ export class ChatLog extends Container {
       run.committedText = undefined;
     }
     const saved = run.savedPrefix;
-    if (!saved || !text.startsWith(saved.text)) {
+    const prefix = continuation ? committed : saved?.text;
+    if (!prefix || (!continuation && !text.startsWith(prefix))) {
       return text;
     }
-    const tail = text.slice(saved.text.length).replace(/^(?:\r?\n)+/u, "");
-    const append = !run.streaming && (tail.length > 0 || appendWithoutText);
-    const overflow = this.children.length + Number(append) + followingRows - this.maxComponents;
-    if (overflow > 0 && !this.children.slice(overflow).some((row) => saved.rows.has(row))) {
+    const tail = text.slice(prefix.length).replace(/^(?:\r?\n)+/u, "");
+    if (!saved) {
+      return tail;
+    }
+    const rowChange = Number(tail.length > 0 || appendWithoutText) - Number(Boolean(run.streaming));
+    const overflow = this.children.length + rowChange + followingRows - this.maxComponents;
+    if (overflow <= 0 || this.children.slice(overflow).some((row) => saved.rows.has(row))) {
+      return tail;
+    }
+    const first = saved.firstFrozen;
+    if (!continuation || !first || !run.frozen.has(first.row)) {
       return text;
     }
+    first.row.setText(first.text);
     return tail;
   }
 
@@ -663,6 +674,9 @@ export class ChatLog extends Container {
         continue;
       }
       run.streaming.finish();
+      if (run.savedPrefix && !run.frozen.size && run.latestText) {
+        run.savedPrefix.firstFrozen = { row: run.streaming, text: run.latestText };
+      }
       run.frozen.add(run.streaming);
       run.committedText = run.latestText ?? "";
       run.streaming = undefined;
