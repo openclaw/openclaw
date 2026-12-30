@@ -449,8 +449,8 @@ suite.define(() => {
         restingStateBounds.x - actionSurfaceWidth,
       );
       const restingNameBounds = await ui.bounds(row.locator(".sidebar-recent-session__name"));
-
-      expect(ui.centerY(restingNameBounds)).toBeLessThan(ui.centerY(restingStateBounds));
+      expect(ui.right(restingNameBounds)).toBeLessThanOrEqual(restingStateBounds.x);
+      expect(ui.centerY(restingStateBounds)).toBeCloseTo(ui.centerY(await ui.bounds(row)), 1);
       await ui.forEachActionMode(page, row, [state, pin, menu], async () => {
         await ui.expectRightPadding(titleRow, "52px");
         const [textBounds, nameBounds, pinBounds, menuBounds] = await Promise.all([
@@ -463,7 +463,9 @@ suite.define(() => {
         expect(ui.centerY(nameBounds)).toBeCloseTo(ui.centerY(pinBounds), 1);
         expect(ui.right(nameBounds)).toBeLessThanOrEqual(pinBounds.x + 1);
         expect(ui.right(pinBounds)).toBeLessThanOrEqual(menuBounds.x);
-        expect(ui.centerX(restingStateBounds)).toBeCloseTo(ui.centerX(menuBounds), 1);
+        const badge = await ui.bounds(row.locator("[data-pull-request-state='open']"));
+        expect(badge.y).toBeGreaterThanOrEqual(menuBounds.y + menuBounds.height);
+        expect(ui.centerX(badge)).toBeCloseTo(ui.centerX(menuBounds), 1);
       });
     }));
 });

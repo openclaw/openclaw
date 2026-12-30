@@ -3998,6 +3998,18 @@ html.openclaw-native-web-chrome
   letter-spacing: 0;
 }
 
+.sidebar-recent-session__text:has(> .sidebar-recent-session__details-endcap) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 6px;
+}
+
+.sidebar-recent-session__text > .sidebar-recent-session__details-endcap {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  align-self: center;
+}
+
 .sidebar-recent-session__details-endcap {
   display: inline-flex;
   align-items: center;
@@ -4011,6 +4023,13 @@ html.openclaw-native-web-chrome
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .shell:not(.shell--mobile-nav)
+    .sidebar-recent-session:is(:hover, :focus-within)
+    .sidebar-recent-session__text
+    > .sidebar-recent-session__details-endcap {
+    align-self: end;
+  }
+
   .shell:not(.shell--mobile-nav)
     .sidebar-recent-session:not(.sidebar-recent-session--team)
     .sidebar-recent-session__details-endcap:has(
