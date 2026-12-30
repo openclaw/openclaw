@@ -393,6 +393,7 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 #[cfg(target_os = "linux")]
 enum Registration {
     Keep,
+    IndexPackage,
     RepairCommand,
     Offer {
         user_defaults: bool,
@@ -549,6 +550,7 @@ fn update_cached_handler(
 enum PackageLauncher {
     DropsUrl,
     ForwardsUrl,
+    UserEntry,
     Missing,
     Other,
 }
@@ -595,9 +597,9 @@ fn generic_program(entry: &str) -> Option<&str> {
 }
 
 #[cfg(target_os = "linux")]
-fn generic_handler(dir: &Path, id: &str) -> std::io::Result<Option<bool>> {
+fn generic_handler(dir: &Path, id: &str) -> std::io::Result<bool> {
     if !id.ends_with(".desktop") || id.contains('/') {
-        return Ok(None);
+        return Ok(false);
     }
     // Check the same two filenames as xdg-open, including vendor/app.
     let nested = id
@@ -613,20 +615,22 @@ fn generic_handler(dir: &Path, id: &str) -> std::io::Result<Option<bool>> {
         if !path.is_file() || !read_desktop(&path, &mut bytes, 1024 * 1024)? {
             return Err(std::io::Error::other("Incomplete desktop command"));
         }
-        return Ok(Some(
-            generic_program(&String::from_utf8_lossy(&bytes))
-                .and_then(glib::find_program_in_path)
-                .is_some(),
-        ));
+        return Ok(generic_program(&String::from_utf8_lossy(&bytes))
+            .and_then(glib::find_program_in_path)
+            .is_some());
     }
-    Ok(None)
+    Ok(false)
 }
 
 #[cfg(target_os = "linux")]
 fn generic_route(id: &str) -> std::io::Result<bool> {
-    application_directories()
-        .find_map(|dir| generic_handler(&dir, id).transpose())
-        .unwrap_or(Ok(false))
+    // xdg-open 1.2.1 keeps looking below an unavailable user command.
+    for dir in application_directories() {
+        if generic_handler(&dir, id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(target_os = "linux")]
@@ -935,6 +939,11 @@ fn saved_registration(
     let mut selected = None;
     let mut higher_default = false;
     let mut check_association = true;
+    let mut index_package = matches!(launcher, PackageLauncher::UserEntry)
+        && !installed
+        && user_cache.is_empty()
+        && gio.is_empty()
+        && xdg == package;
     let mut added = false;
     let mut removed = false;
     let mut desktop_router = false;
@@ -973,6 +982,7 @@ fn saved_registration(
                 }
             }
             if associations {
+                index_package &= !lists_handler(&entry, "Removed Associations", mime, package);
                 let lists = |group| lists_handler(&entry, group, mime, generated);
                 // GIO can still select a desktop default from a lower
                 // directory. Resolve it before applying a shared removal.
@@ -1026,7 +1036,17 @@ fn saved_registration(
                         .iter()
                         .any(|id| others.contains(&id.as_str()) && active(id))
                 {
-                    selected = Some(Registration::Keep);
+                    // Lower shared defaults can legitimately disagree. A
+                    // higher per-desktop choice still owns its command.
+                    if !matches!(
+                        selected,
+                        Some(Registration::Selected {
+                            desktop_only: true,
+                            ..
+                        })
+                    ) {
+                        selected = Some(Registration::Keep);
+                    }
                     others.clear();
                 }
                 continue;
@@ -1208,6 +1228,9 @@ fn saved_registration(
     }
     // Generic XDG scans desktop files without an index. GIO needs the
     // association indexed even if XDG already found the stock package.
+    if index_package {
+        return Ok(Registration::IndexPackage);
+    }
     let unindexed_package =
         gio.is_empty() && xdg == package && matches!(launcher, PackageLauncher::ForwardsUrl);
     // After a failed query the first index can displace a cacheless
@@ -1446,6 +1469,7 @@ fn register_handler(
         };
     // A remaining package entry can still win xdg-mime after the program
     // leaves PATH. Verify its command on disk, even when GIO skips it.
+    let applications = app.path().data_dir()?.join("applications");
     let entry = KeyFile::new();
     let package = if let Ok(path) = entry.load_from_data_dirs(
         Path::new("applications").join(&launcher),
@@ -1469,7 +1493,14 @@ fn register_handler(
         } else if command.as_deref() == Some(&format!("{} %u", name.to_string_lossy())) {
             // A bare PATH command can work even when the resolved path
             // needs quoting. Keep the working package in that case too.
-            if glib::find_program_in_path(name).is_some_and(|command| {
+            let binary = glib::find_program_in_path(name);
+            if binary.is_some()
+                && path == applications.join(&launcher)
+                && !path.is_symlink()
+                && lists_handler(&entry, "Desktop Entry", "MimeType", &mime)
+            {
+                PackageLauncher::UserEntry
+            } else if binary.is_some_and(|command| {
                 appimage.is_some()
                     || needs_quotes
                     || command.canonicalize().ok().as_ref() != Some(&exe)
@@ -1489,7 +1520,6 @@ fn register_handler(
     // Inspect the entry Tauri would rewrite even if GIO skipped it because
     // its executable is missing. A temporarily unavailable wrapper is still
     // a user choice, including when both lookups fall back to no handler.
-    let applications = app.path().data_dir()?.join("applications");
     let file = applications.join(&generated);
     if file.is_symlink() {
         return Ok(());
@@ -1545,6 +1575,18 @@ fn register_handler(
         (installed, may_offer, legacy_profile),
         (&prior_order, advertises),
     )?;
+    // The user's own stock launcher already receives generic opens.
+    // Index that declaration for GIO without creating a competing ID.
+    if matches!(action, Registration::IndexPackage) {
+        begin_write()?;
+        return update_cached_handler(
+            &applications.join("mimeinfo.cache"),
+            &mime,
+            &launcher,
+            Some(0),
+            &[],
+        );
+    }
     let mut cached = prior_order.contains(&generated);
     let set_position = |position| {
         begin_write()?;
@@ -1702,7 +1744,8 @@ fn register_handler(
         // Removal names the desktop ID. Even a renamed image or a wrapper
         // reappears on reindex if its launcher still advertises the scheme.
         // Only command repair below needs to identify the executable.
-        if (withdraw || restore) && association {
+        let changed = (withdraw || restore) && association;
+        if changed {
             if withdraw {
                 // Updating the key in place preserves other types and the
                 // position of a legacy Exec appended by Tauri.
@@ -1725,34 +1768,23 @@ fn register_handler(
                     }
                 }
             }
-            begin_write()?;
-            entry.save_to_file(&file)?;
         }
         // GIO can still launch an opted-out handler from a stale cache.
         // An edited Exec blocks command repair, not index maintenance.
-        if removed
+        let inactive = removed
             || !entry.has_key("Desktop Entry", "MimeType")?
             || !entry
                 .string_list("Desktop Entry", "MimeType")?
                 .iter()
-                .any(|value| value.as_str() == mime)
-        {
-            if cached && (registered.is_some() || named || shared_test) {
-                // A full rebuild can reorder unrelated routers. Remove
-                // only our stale association, even with an indexer present.
-                set_position(None)?;
-                cached = false;
-            }
-            // A saved desktop choice can still launch a withdrawn image.
-            // Retain its command record across a move without restoring
-            // the shared association or changing the other desktop's route.
-            if !(defer || (preserve_discovery && withdrawn && types.is_empty())) {
-                return Ok(());
-            }
-        }
+                .any(|value| value.as_str() == mime);
+        let clear_slot = inactive && cached && (registered.is_some() || named || shared_test);
+        cached &= !clear_slot;
+        // A per-desktop choice can still launch a withdrawn image.
+        let track = !inactive || defer || (preserve_discovery && withdrawn && types.is_empty());
         // Neither resolver has to select a backup during its upgrade.
         // Record a verified in-place launch without rewriting its Exec.
-        let repair = stock
+        let repair = track
+            && stock
             && (!preserve_discovery
                 || appimage.is_some()
                 || (registered.is_some() && matches!(action, Registration::RepairCommand)))
@@ -1803,6 +1835,18 @@ fn register_handler(
                 can_repair_target(&entry, &previous, target, product, &mime, image_version)
             });
         let exec = exec.filter(|_| repair);
+        // The old executable may be on a disconnected drive. Resolve it
+        // before admitting even a MIME-only write to the home directory.
+        if changed {
+            begin_write()?;
+            entry.save_to_file(&file)?;
+        }
+        if clear_slot {
+            set_position(None)?;
+        }
+        if !track {
+            return Ok(());
+        }
         // A wrapper can be eligible for discovery long after the user
         // cleared a removal. Recheck on each launch: a system router
         // that kept us out of the user cache may have gone away.
@@ -2227,15 +2271,15 @@ mod tests {
         let generic = declaration.replace("Exec=/missing", "TryExec=/missing\nExec=/usr/bin/echo");
         std::fs::write(&backup, format!("{generic}invalid line\n")).unwrap();
         let works = |id| generic_handler(&applications, id).unwrap();
-        assert_eq!(works("vendor-backup.desktop"), Some(true));
-        assert_eq!(works("../elsewhere/backup.desktop"), None);
-        assert_eq!(works("..-backup.desktop"), None);
+        assert!(works("vendor-backup.desktop"));
+        assert!(!works("../elsewhere/backup.desktop"));
+        assert!(!works("..-backup.desktop"));
         std::fs::write(
             &backup,
             generic.replace("/usr/bin/echo", "\"/usr/bin/echo\""),
         )
         .unwrap();
-        assert_eq!(works("vendor-backup.desktop"), Some(false));
+        assert!(!works("vendor-backup.desktop"));
         assert!(generic_program("[Desktop Action Edit]\nExec=/usr/bin/echo").is_none());
         std::fs::write(&backup, declaration.replace(mime, &format!("{mime}-aot"))).unwrap();
         std::os::unix::fs::symlink(&applications, vendor.join("loop")).unwrap();
