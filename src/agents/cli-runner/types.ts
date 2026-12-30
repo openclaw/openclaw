@@ -123,7 +123,10 @@ export type RunCliAgentParams = Pick<
   cliSessionResumeAt?: string;
   claimCliSessionFork?: () => Promise<boolean>;
   persistCliSessionForkSuccessor?: (sessionId: string) => Promise<void>;
-  persistStoppedFirstCliSession?: (binding: CliSessionBinding) => Promise<void>;
+  persistStoppedFirstCliSession?: (
+    binding: CliSessionBinding,
+    options?: { replacesInvalidatedSessionId?: string },
+  ) => Promise<void>;
   onBeforeForkedCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
   onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;
   onBeforeFreshCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
