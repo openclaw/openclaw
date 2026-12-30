@@ -1191,6 +1191,11 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'sh $ -c true'", "$"],
           ["bash -lc 'sh \"$\" -c true'", "$"],
           ["bash -lc 'sh report.sh > report.log'", "report.sh"],
+          ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
+          [
+            "bash -lc 'node --trace-warnings --no-deprecation -- report.js input.txt \"$PWD\" >out'",
+            "report.js",
+          ],
           ["bash -lc 'python3 -B report.py input.txt >report.log'", "report.py"],
           ["bash -lc 'python3 -BW ignore -- report.py input.txt -c >report.log'", "report.py"],
           ["bash -lc 'python3 -W ignore report.py input.txt \"$LANG\" >report.log'", "report.py"],
@@ -1405,7 +1410,7 @@ describe("mutable file operand binding", () => {
           text: `bash -lc 'node --no-warnings ${args} --version >out'`,
         });
         expect(scriptPaths(await bind(command("task.js"), cwd))).toEqual([script]);
-        for (const args of ["--require task.js", "--", "missing.js"]) {
+        for (const args of ["--require task.js", "--", "missing.js", "missing.js task.js"]) {
           expect(
             (await prepareSystemRunMutableFileBinding({ command: command(args), cwd })).ok,
             args,

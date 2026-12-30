@@ -821,12 +821,23 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         pythonScript: true,
       };
     }
-    if (
-      (executable === "node" || executable === "nodejs") &&
-      INTERPRETER_INFO_FLAGS.has(unwrapped.argv.at(-1) ?? "") &&
-      unwrapped.argv.slice(1, -1).every((flag) => NODE_DIAGNOSTIC_FLAGS.has(flag))
-    ) {
-      return { ok: true, argvIndex: null };
+    if (executable === "node" || executable === "nodejs") {
+      const { argv, baseIndex } = unwrapped;
+      let index = 1;
+      while (NODE_DIAGNOSTIC_FLAGS.has(argv[index] ?? "")) {
+        index++;
+      }
+      const next = argv[index] ?? "";
+      if (index === argv.length - 1 && INTERPRETER_INFO_FLAGS.has(next)) {
+        return { ok: true, argvIndex: null };
+      }
+      if (next === "--") {
+        index++;
+      }
+      const script = argv[index];
+      if (script && script !== "-" && (next === "--" || !script.startsWith("-"))) {
+        return { ok: true, argvIndex: baseIndex + index };
+      }
     }
   }
   const argvIndex = await resolveMutableFileOperandIndex(
