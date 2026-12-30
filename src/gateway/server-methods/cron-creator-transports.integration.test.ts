@@ -627,6 +627,42 @@ it("edits the requester’s personal automations from any conversation without b
       },
       { matchesExisting: () => false },
     );
+  const shortOwner = await cronService.add(
+    {
+      name: "Weekly review",
+      declarationKey: "weekly-review",
+      agentId: "main",
+      sessionKey: byAlice.sessionKey,
+      owner: { agentId: "main", sessionKey: byAlice.sessionKey.replace(/^agent:main:/, "") },
+      enabled: false,
+      schedule: { kind: "every", everyMs: 604_800_000 },
+      sessionTarget: `session:${byAlice.sessionKey}`,
+      wakeMode: "now",
+      payload: { kind: "agentTurn", message: "Review the week" },
+      delivery: { mode: "none" },
+    },
+    { matchesExisting: () => false },
+  );
+  const shortOwnerJob = "job" in shortOwner ? shortOwner.job : shortOwner;
+  expect(shortOwnerJob.owner?.sessionKey).toBe(byAlice.sessionKey.replace(/^agent:main:/, ""));
+  await expect(
+    cronService.add(
+      {
+        name: "Weekly review from chat",
+        declarationKey: "weekly-review",
+        agentId: "main",
+        sessionKey: byAlice.sessionKey,
+        owner: { agentId: "main", sessionKey: byAlice.sessionKey, accountId: "default" },
+        enabled: false,
+        schedule: { kind: "every", everyMs: 604_800_000 },
+        sessionTarget: `session:${byAlice.sessionKey}`,
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "Review the week from chat" },
+        delivery: { mode: "none" },
+      },
+      { matchesExisting: () => false },
+    ),
+  ).resolves.toMatchObject({ declaredElsewhere: true, job: { id: shortOwnerJob.id } });
   await expect(accountDeclaration("default")).resolves.toMatchObject({ created: true });
   await expect(accountDeclaration("work")).resolves.toMatchObject({ created: true });
   expect(

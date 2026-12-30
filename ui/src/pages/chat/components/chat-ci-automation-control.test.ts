@@ -289,6 +289,27 @@ describe("CI automation popup scope", () => {
     },
   );
 
+  it("reloads the inventory when the conversation already has the automation", async () => {
+    await h.open();
+    h.toggles(false, false);
+    h.writes["cron.add"] = () => {
+      h.jobs = [job("first")];
+      return Promise.reject(
+        Object.assign(new Error("This automation is already set up in this conversation."), {
+          details: {
+            code: "cron_declaration_exists",
+            ownedByCaller: false,
+            mutationAccepted: false,
+          },
+        }),
+      );
+    };
+    h.checkbox().click();
+    await waitForSolid(() => h.toggles(true, false));
+    expect(h.root.querySelector('[role="alert"]')).toBeNull();
+    expect(h.calls("cron.add")).toHaveLength(1);
+  });
+
   it("ignores a delayed inventory after session replacement", async () => {
     const oldRead = createDeferred<ReturnType<typeof inventory>>();
     h.jobs = [job("first")];
