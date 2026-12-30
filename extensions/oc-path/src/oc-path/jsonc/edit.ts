@@ -116,15 +116,30 @@ function commentRanges(raw: string, from: number, to = raw.length): Array<[numbe
   return comments;
 }
 
+function lineStartBefore(raw: string, offset: number): number {
+  return Math.max(raw.lastIndexOf("\n", offset - 1), raw.lastIndexOf("\r", offset - 1)) + 1;
+}
+
+function isLineBreak(char: string | undefined): boolean {
+  return char === "\n" || char === "\r";
+}
+
+function lineBreakAt(raw: string, index: number): string {
+  if (raw[index] === "\r") {
+    return raw[index + 1] === "\n" ? "\r\n" : "\r";
+  }
+  return raw[index - 1] === "\r" ? "\r\n" : "\n";
+}
+
 function leadingCommentStart(raw: string, from: number, lineStart: number): number {
   let insertAt = lineStart;
   let cursor = lineStart;
   for (const [start, end] of commentRanges(raw, from, lineStart).toReversed()) {
-    const gap = cursor === insertAt ? /^[ \t]*\r?\n$/ : /^[ \t]*$/;
+    const gap = cursor === insertAt ? /^[ \t]*(?:\r\n?|\n)$/ : /^[ \t]*$/;
     if (!gap.test(raw.slice(end, cursor))) {
       break;
     }
-    const commentLine = raw.lastIndexOf("\n", start - 1) + 1;
+    const commentLine = lineStartBefore(raw, start);
     cursor = /^[ \t]*$/.test(raw.slice(commentLine, start)) ? commentLine : start;
     if (cursor === commentLine) {
       insertAt = commentLine;
@@ -144,7 +159,7 @@ function findSeparator(raw: string, from: number): { index: number; lineBreak: b
       return { index, lineBreak: lineBreak || gapBreak };
     }
     if (char === " " || char === "\t" || char === "\r" || char === "\n") {
-      gapBreak ||= char === "\n";
+      gapBreak ||= isLineBreak(char);
       index += 1;
       continue;
     }
@@ -152,7 +167,7 @@ function findSeparator(raw: string, from: number): { index: number; lineBreak: b
     if (end === undefined || gapBreak) {
       return null;
     }
-    lineBreak ||= raw.slice(index, end).includes("\n");
+    lineBreak ||= /[\r\n]/.test(raw.slice(index, end));
     index = end;
   }
 }
@@ -164,7 +179,7 @@ function onlyCommentsBeforeLineEnd(raw: string, from: number): boolean {
     while (raw[index] === " " || raw[index] === "\t") {
       index += 1;
     }
-    if (raw[index] === "\n" || (raw[index] === "\r" && raw[index + 1] === "\n")) {
+    if (isLineBreak(raw[index])) {
       return true;
     }
     const end = comments.get(index);
@@ -187,15 +202,15 @@ function insertEntryOnOwnLine(
   if (!anchor) {
     return undefined;
   }
-  const lineStart = raw.lastIndexOf("\n", anchor.offset - 1) + 1;
+  const lineStart = lineStartBefore(raw, anchor.offset);
   const indent = raw.slice(lineStart, anchor.offset);
   const anchorEnd = anchor.offset + anchor.length;
-  const newline = raw.indexOf("\n", anchorEnd);
-  const eolAt = newline < 0 ? lineStart - 1 : newline;
+  const newline = raw.slice(anchorEnd).search(/[\r\n]/);
+  const eolAt = newline < 0 ? lineStart - 1 : anchorEnd + newline;
   if (!/^[ \t]*$/.test(indent) || eolAt < 0) {
     return undefined;
   }
-  const eol = raw[eolAt - 1] === "\r" ? "\r\n" : "\n";
+  const eol = lineBreakAt(raw, eolAt);
   const text = JSON.stringify(value, null, FORMATTING.tabSize).replaceAll("\n", eol + indent);
   const entry = typeof segment === "string" ? `${JSON.stringify(segment)}: ${text}` : text;
   if (!appending) {
@@ -205,7 +220,7 @@ function insertEntryOnOwnLine(
     if (previous && !separator) {
       return undefined;
     }
-    if (separator?.lineBreak && !/^[ \t]*\r?(?:\n|$)/.test(raw.slice(separator.index + 1))) {
+    if (separator?.lineBreak && !/^[ \t]*(?:[\r\n]|$)/.test(raw.slice(separator.index + 1))) {
       let nextComment = separator.index + 1;
       while (raw[nextComment] === " " || raw[nextComment] === "\t") {
         nextComment += 1;
@@ -237,13 +252,10 @@ function insertEntryOnOwnLine(
     tailEnd = commentEnd;
   }
   const closerOnLine = tailEnd === container.offset + container.length - 1;
-  if (
-    !closerOnLine &&
-    (raw[tailEnd] === "\r" ? raw[tailEnd + 1] !== "\n" : raw[tailEnd] !== "\n")
-  ) {
+  if (!closerOnLine && !isLineBreak(raw[tailEnd])) {
     return undefined;
   }
-  const containerLine = raw.lastIndexOf("\n", container.offset - 1) + 1;
+  const containerLine = lineStartBefore(raw, container.offset);
   const closerIndent = /^[ \t]*/.exec(raw.slice(containerLine, container.offset))?.[0] ?? "";
   return [
     raw.slice(0, anchorEnd),

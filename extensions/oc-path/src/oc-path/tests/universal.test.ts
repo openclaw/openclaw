@@ -358,6 +358,29 @@ describe("setOcPath", () => {
     },
   );
 
+  it.each(["\r", "\r\n"])("keeps comments on the right entries with %j line breaks", (eol) => {
+    const lines = (text: string) => text.replaceAll("\n", eol);
+    const leading = lines('{\n  "items": [\n    1, // about 1\n    // about 2\n    2\n  ]\n}\n');
+    expect(edit(parseJsonc(leading), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      lines('{\n  "items": [\n    1, // about 1\n    3,\n    // about 2\n    2\n  ]\n}\n'),
+    );
+    const separator = lines(
+      '{\n  "items": [\n    1 // describes 1\n    , // describes 2\n    2\n  ]\n}\n',
+    );
+    expect(edit(parseJsonc(separator), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      lines(
+        '{\n  "items": [\n    1 // describes 1\n    ,\n    3,\n    // describes 2\n    2\n  ]\n}\n',
+      ),
+    );
+  });
+
+  it("keeps the comment after a bare CR above the entry it describes", () => {
+    const raw = '{\n  "items": [\n    1, // about 1\r    // about 2\n    2\n  ]\n}\n';
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      '{\n  "items": [\n    1, // about 1\r    3,\n    // about 2\n    2\n  ]\n}\n',
+    );
+  });
+
   it("still inserts when the next entry follows a spanning block comment on its last line", () => {
     const raw = '{\n  "items": [\n    1\n    , /* about 2\n       more */ 2\n  ]\n}\n';
     const result = edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3");
