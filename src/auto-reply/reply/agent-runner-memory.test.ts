@@ -432,6 +432,33 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
+  it("saves a switched chat's notes on the previous model and account only", async () => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry();
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    const result = await runDefaultMemoryFlush(sessionEntry, {
+      storePath,
+      replyOperation: undefined,
+      followupRun: createTestFollowupRun({
+        authProfileId: "anthropic:work",
+        authProfileIdSource: "user",
+      }),
+      recoveryContextTokenBudget: Number.POSITIVE_INFINITY,
+      onlyRoute: true,
+    });
+    expect(result.outcome).toBe("completed");
+    expect(runWithModelFallbackMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ fallbacksOverride: [] }),
+    );
+    expect(runEmbeddedAgentMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        authProfileId: "anthropic:work",
+        allowAuthProfileFallback: false,
+        modelSelectionLocked: true,
+      }),
+    );
+  });
+
   it.each([false, true])(
     "flushes below the threshold only for a pending idle compaction (pending=%s)",
     async (pending) => {

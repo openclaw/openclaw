@@ -56,7 +56,7 @@ import {
 import { insertOperatorApprovalInDatabase as insertOperatorApprovalNative } from "./operator-approval-store.kernel.worker.js";
 import { createExecApprovalPresentation } from "./operator-approval-store.test-support.js";
 import { resolveOperatorApprovalInDatabase as resolveOperatorApprovalNative } from "./operator-approval-store.transitions.worker.js";
-import stableKindRows from "./standing-approval-upgrade-kinds.fixture.json" with { type: "json" };
+import { stableKindRows } from "./standing-approval-upgrade-kinds.test-support.js";
 import stableOwnerRows from "./standing-approval-upgrade.fixture.json" with { type: "json" };
 
 type StandingGrantDatabase = Pick<
