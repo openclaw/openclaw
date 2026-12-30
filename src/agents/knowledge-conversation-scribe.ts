@@ -9,6 +9,7 @@ import {
 import type { AnyAgentTool } from "./tools/common.js";
 
 type ConversationWindow = {
+  probing?: boolean;
   updatedAt: number | undefined;
   visits: number;
   state: "pending" | "covered" | "published" | "partial" | "empty" | "missing" | "incomplete";
@@ -397,7 +398,7 @@ export class ConversationScribeWork {
         return;
       }
       const window = typeof data.sessionKey === "string" && this.windows.get(data.sessionKey);
-      if (!window || data.view !== undefined) {
+      if (!window || window.probing || data.view !== undefined) {
         return;
       }
       const reset = data.windowReset === true;
@@ -608,7 +609,7 @@ export class ConversationScribeWork {
   }
 
   async confirmedEmpty(
-    plan: { pending: string[]; previousCursors?: { sessionKey: string }[] },
+    plan: { pending: string[] },
     history: AnyAgentTool | undefined,
     signal?: AbortSignal,
   ) {
@@ -616,23 +617,26 @@ export class ConversationScribeWork {
     if (!history || !snapshot || this.more) {
       return [];
     }
-    const empty = new Map<string, unknown>();
-    for (const [index, sessionKey] of plan.pending.entries()) {
-      if (
-        !this.listed.has(sessionKey) ||
-        this.windows.has(sessionKey) ||
-        plan.previousCursors?.some((row) => row.sessionKey === sessionKey)
-      ) {
+    const fresh = plan.pending.filter((key) => !this.windows.has(key));
+    this.observe("knowledge_plan_conversations", { details: plan }, false);
+    const empty: string[] = [];
+    for (const [index, sessionKey] of fresh.entries()) {
+      const window = this.windows.get(sessionKey);
+      if (window?.state !== "pending" || window.cursor || snapshot !== this.snapshot) {
         continue;
       }
       signal?.throwIfAborted();
+      window.probing = true;
       const result = await history
         .execute(
           `empty-${index}`,
           { sessionKey, offset: 0, limit: 1, conversationOnly: true },
           signal,
         )
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          delete window.probing;
+        });
       signal?.throwIfAborted();
       const page = asOptionalRecord(result?.details);
       const inputs = asOptionalRecord(page?.pendingInputs);
@@ -647,19 +651,17 @@ export class ConversationScribeWork {
         !page.messages.length &&
         (page.pendingInputs === undefined ||
           (inputs?.total === 0 && Array.isArray(inputs.items) && !inputs.items.length)) &&
+        snapshot === this.snapshot &&
+        this.windows.get(sessionKey) === window &&
         conversationReadActivity.get(page)?.scan === this.inventoryScan
       ) {
-        empty.set(sessionKey, result);
+        this.observe("sessions_history", result, false);
+        if (this.windows.get(sessionKey)?.state === "empty") {
+          empty.push(sessionKey);
+        }
       }
     }
-    if (!empty.size || snapshot !== this.snapshot) {
-      return [];
-    }
-    this.observe("knowledge_plan_conversations", { details: plan }, false);
-    for (const result of empty.values()) {
-      this.observe("sessions_history", result, false);
-    }
-    return [...empty.keys()].filter((key) => this.windows.get(key)?.state === "empty");
+    return empty;
   }
 
   inventory() {

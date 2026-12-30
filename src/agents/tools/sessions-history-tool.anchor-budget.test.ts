@@ -903,7 +903,14 @@ it("only removes reader-confirmed empty chats from this plan, not later runs", a
       { historyAfter: (key, result) => work.historyAfter(key, result) },
     );
     const plan = { pending, covered: [], coveredCount: 0, remaining: 0 };
-    const empty = await work.confirmedEmpty(plan, tool);
+    const empty = await work.confirmedEmpty(plan, {
+      ...tool,
+      execute: async (...args) => {
+        const result = await tool.execute(...args);
+        work.observe("sessions_history", result, false);
+        return result;
+      },
+    });
     expect(empty).toEqual(arrived ? [] : [pending[0]]);
     work.observe(
       "knowledge_plan_conversations",
