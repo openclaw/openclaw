@@ -1340,7 +1340,7 @@ describe("qa mock openai server", () => {
     expect(await replyFor(otherTarget)).not.toBe("Protocol note: replay unsafe after write.");
   });
 
-  it.each(["bare", "projected"])(
+  it.each(["bare", "projected", "direct history"])(
     "keeps recovery open after a %s resume until the first ordered write arrives",
     async (mode) => {
       const server = await startMockServer();
@@ -1357,14 +1357,20 @@ describe("qa mock openai server", () => {
         return outputText(response);
       };
       const resume = "Continue after compaction.";
-      const prior = "[user]\nSummarize the ferry timetable.";
-      expect(await answer(mode === "bare" ? resume : project(prior, resume))).not.toBe(marker);
+      const prior = "Summarize the ferry timetable.";
+      const start =
+        mode === "bare"
+          ? resume
+          : mode === "projected"
+            ? project(`[user]\n${prior}`, resume)
+            : userInputs(prior, resume);
+      expect(await answer(start)).not.toBe(marker);
       if (mode === "bare") {
         expect(await answer([receipt])).not.toBe(marker);
       }
       expect(await answer([write, receipt])).toBe(marker);
       expect(await answer([receipt])).toBe(marker);
-      expect(await answer("Summarize the ferry timetable.")).not.toBe(marker);
+      expect(await answer(prior)).not.toBe(marker);
       expect(await answer([write, receipt])).not.toBe(marker);
     },
   );
@@ -3662,7 +3668,7 @@ describe("qa mock openai server", () => {
     }
   });
 
-  it.each(["direct", "projected resume", "later resume"])(
+  it.each(["direct", "projected resume", "later resume", "earlier projection"])(
     "keeps prior reads bound to the model-switch request on %s",
     async (mode) => {
       const server = await startMockServer();
@@ -3685,8 +3691,12 @@ describe("qa mock openai server", () => {
       const resumedHistory = `${history}\n\n[user]\n${followup}`;
       const prompt =
         mode === "projected resume" ? project(resumedHistory, resume) : project(history, followup);
+      const turns = mode === "earlier projection" ? [project(history, resume), followup] : [prompt];
       const alternate = { ...options, model: "gpt-5.6-luna-alt" };
-      const call = findToolCall(await respondOpenAi(server, prompt, alternate), "read");
+      const call = findToolCall(
+        await respondOpenAi(server, userInputs(...turns), alternate),
+        "read",
+      );
       expect(callArgs(call)).toEqual({ path: "QA_MODEL_SWITCH.md" });
       const current = toolResult(callIdOf(call, "read"), "Read code: cccccccc-3333");
       const projected = `${resumedHistory}\n\n[toolResult]\ntool result: late (read)\nRead code: eeeeeeee-5555`;
@@ -3694,8 +3704,8 @@ describe("qa mock openai server", () => {
         mode === "projected resume"
           ? userInputs(project(projected, resume), call, current)
           : mode === "later resume"
-            ? userInputs(prompt, call, resume, current)
-            : userInputs(prompt, call, current);
+            ? userInputs(...turns, call, resume, current)
+            : userInputs(...turns, call, current);
       const answer = await openAiReply(server, input, alternate);
       expect(answer).toContain("model switch handoff confirmed");
       expect(answer).toContain("bbbbbbbb-2222");

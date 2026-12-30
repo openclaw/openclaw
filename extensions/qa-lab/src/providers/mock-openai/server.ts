@@ -1916,11 +1916,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       (!attachedWrite || newWriteAfterResult) &&
       (activeTask.startsTask ||
         replacesUnanchoredCall ||
-        // A resume can quote an older task before its first retained receipt.
-        // Only an authored request or a write checkpoint can start it here.
-        (requestKind === "agent-initial" &&
-          !prior.started &&
-          (activeTask.userItem !== undefined || compactionTask)));
+        // Earlier user items can be history for a resume. Only a write
+        // checkpoint needs to claim the task before we issue a new call.
+        (requestKind === "agent-initial" && !prior.started && compactionTask));
     // Resolve ownership against the previous task before retiring its plans.
     const replacement =
       startsTask &&

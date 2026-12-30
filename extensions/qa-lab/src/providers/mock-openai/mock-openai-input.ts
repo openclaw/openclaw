@@ -70,16 +70,25 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
       const { current, history } = splitMockConversationContext(extractInputText(item.content));
       const canStart = index === lastUser || boundary?.canLinkAcrossResume === true;
       const projected = history ? projectedTurns(history) : [];
-      // A resume may put the active request inside the projection. Bind prior
-      // reads to that exact turn so a later tool result cannot replace them.
-      const priorToolOutputs = (end = projected.length) =>
-        [
-          extractAllToolOutputText(input.slice(0, index)),
-          ...projected
-            .slice(0, end)
-            .filter(({ role }) => role === "toolResult")
-            .map(({ text }) => text),
+      // A model switch can put prior reads in a different user item's projection.
+      // Preserve wire order and stop at the request, even inside a projection.
+      const priorToolOutputs = (end = projected.length) => {
+        const receipts = (turns: typeof projected) =>
+          turns.filter(({ role }) => role === "toolResult").map(({ text }) => text);
+        return [
+          ...input.slice(0, index).flatMap((earlier) => {
+            if (isResponsesToolCallOutput(earlier)) {
+              return extractAllToolOutputText([earlier]);
+            }
+            if (!isUserTurn(earlier)) {
+              return [];
+            }
+            const context = splitMockConversationContext(extractInputText(earlier.content));
+            return receipts(projectedTurns(context.history));
+          }),
+          ...receipts(projected.slice(0, end)),
         ].join("\n");
+      };
       yield {
         priorToolOutputs,
         role: "user",
