@@ -323,8 +323,8 @@ export async function spawnAcpDirect(
     requestedAgentId: params.agentId,
     configuredAgentIds: Array.from(resolveConfiguredAcpSubagentTargetIds(cfg)),
     countAdditionalActiveChildren: hasSubagentEnvelope
-      ? (pendingChildSessionKeys) =>
-          countUntrackedActiveAcpRunsForOwner(requesterInternalKey, pendingChildSessionKeys)
+      ? (pendingReservationKeys) =>
+          countUntrackedActiveAcpRunsForOwner(requesterInternalKey, pendingReservationKeys)
       : undefined,
   });
   const admission = resolveAdmission();
@@ -651,7 +651,7 @@ export async function spawnAcpDirect(
   const admissionReservation = hasSubagentEnvelope
     ? reserveChildAdmissionSlot({
         controllerSessionKey,
-        childSessionKey: sessionKey,
+        reservationKey: sessionKey,
         resolveAdmission,
       })
     : undefined;

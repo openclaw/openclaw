@@ -18,7 +18,7 @@ type ChildAdmissionParams = {
   maxActiveChildren: number;
 } & ({ collect: false } | { collect: true; totalChildren: number; maxTotalChildren: number });
 
-const pendingChildAdmissions = resolveGlobalMap<string, Set<string | symbol>>(
+const pendingChildAdmissions = resolveGlobalMap<string, Map<string | symbol, number>>(
   Symbol.for("openclaw.pendingChildAdmissions"),
   "close-only",
 );
@@ -31,10 +31,10 @@ type ChildAdmissionReservation<TAdmission extends ReservableChildAdmission> =
 
 type ChildAdmissionReservationParams<TAdmission extends ReservableChildAdmission> = {
   controllerSessionKey: string;
-  childSessionKey?: string;
+  reservationKey?: string;
   resolveAdmission: (
     pendingChildren: number,
-    pendingChildSessionKeys: ReadonlySet<string>,
+    pendingReservationKeys: ReadonlySet<string>,
   ) => TAdmission;
 };
 
@@ -44,16 +44,17 @@ export function reserveChildAdmissionSlot<TAdmission extends ReservableChildAdmi
 export function reserveChildAdmissionSlot(
   params: ChildAdmissionReservationParams<ReservableChildAdmission>,
 ): ChildAdmissionReservation<ReservableChildAdmission> {
-  const pending = pendingChildAdmissions.get(params.controllerSessionKey) ?? new Set();
-  const pendingChildSessionKeys = new Set(
-    [...pending].filter((sessionKey): sessionKey is string => typeof sessionKey === "string"),
+  const pending = pendingChildAdmissions.get(params.controllerSessionKey) ?? new Map();
+  const pendingReservationKeys = new Set(
+    [...pending.keys()].filter((key): key is string => typeof key === "string"),
   );
-  const admission = params.resolveAdmission(pending.size, pendingChildSessionKeys);
+  const pendingChildren = [...pending.values()].reduce((total, count) => total + count, 0);
+  const admission = params.resolveAdmission(pendingChildren, pendingReservationKeys);
   if (!admission.ok) {
     return admission;
   }
-  const reservation = params.childSessionKey ?? Symbol("pending child admission");
-  pending.add(reservation);
+  const reservation = params.reservationKey ?? Symbol("pending child admission");
+  pending.set(reservation, (pending.get(reservation) ?? 0) + 1);
   pendingChildAdmissions.set(params.controllerSessionKey, pending);
   let released = false;
   return {
@@ -63,7 +64,12 @@ export function reserveChildAdmissionSlot(
         return;
       }
       released = true;
-      pending.delete(reservation);
+      const remaining = (pending.get(reservation) ?? 1) - 1;
+      if (remaining > 0) {
+        pending.set(reservation, remaining);
+      } else {
+        pending.delete(reservation);
+      }
       if (
         pending.size === 0 &&
         pendingChildAdmissions.get(params.controllerSessionKey) === pending

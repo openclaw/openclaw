@@ -72,3 +72,29 @@ it("shares capacity by controller, preserves caller fields, and releases exactly
   replacement.release();
   expect(reserve()).toMatchObject(sessionFull);
 });
+
+it("counts duplicate reservation keys until each reservation releases", () => {
+  const reserve = () =>
+    reserveChildAdmissionSlot({
+      controllerSessionKey: "agent:main:collector-group",
+      reservationKey: "replayed-run",
+      resolveAdmission: (pendingChildren) =>
+        resolveChildAdmission({
+          ...collector,
+          activeChildren: pendingChildren,
+          maxActiveChildren: 2,
+          totalChildren: pendingChildren,
+          maxTotalChildren: 2,
+        }),
+    });
+  const first = reserve();
+  const replay = reserve();
+  assert(first.ok && replay.ok, "Expected both replay reservations");
+  expect(reserve()).toMatchObject({ ok: false, governingCap: "tools.swarm.maxTotalPerGroup" });
+  first.release();
+  const replacement = reserve();
+  assert(replacement.ok, "Expected one released replay slot");
+  expect(reserve()).toMatchObject({ ok: false, governingCap: "tools.swarm.maxTotalPerGroup" });
+  replay.release();
+  replacement.release();
+});

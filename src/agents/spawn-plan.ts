@@ -339,9 +339,9 @@ function resolveSpawnCapacity(
         callerDepth,
         maxSpawnDepth,
         collect: true,
-        activeChildren: collector.liveChildren,
+        activeChildren: collector.liveChildren + (params.additionalActiveChildren ?? 0),
         maxActiveChildren: collector.maxChildrenPerGroup,
-        totalChildren: collector.totalChildren,
+        totalChildren: collector.totalChildren + (params.additionalActiveChildren ?? 0),
         maxTotalChildren: collector.maxTotalPerGroup,
       })
     : resolveChildAdmission({
@@ -361,20 +361,22 @@ function resolveSpawnCapacity(
 
 export function createSpawnAdmission(
   params: Omit<SpawnAdmissionParams, "collector" | "additionalActiveChildren"> & {
-    readCollector?: () => SpawnAdmissionParams["collector"];
-    countAdditionalActiveChildren?: (pendingChildSessionKeys?: ReadonlySet<string>) => number;
+    readCollector?: (
+      pendingReservationKeys?: ReadonlySet<string>,
+    ) => SpawnAdmissionParams["collector"];
+    countAdditionalActiveChildren?: (pendingReservationKeys?: ReadonlySet<string>) => number;
   },
 ) {
   let admitted: Extract<SpawnAdmissionResult, { ok: true }> | undefined;
   return (
     pendingChildren = 0,
-    pendingChildSessionKeys?: ReadonlySet<string>,
+    pendingReservationKeys?: ReadonlySet<string>,
   ): SpawnAdmissionResult => {
     const current = {
       ...params,
-      collector: params.readCollector?.(),
+      collector: params.readCollector?.(pendingReservationKeys),
       additionalActiveChildren:
-        pendingChildren + (params.countAdditionalActiveChildren?.(pendingChildSessionKeys) ?? 0),
+        pendingChildren + (params.countAdditionalActiveChildren?.(pendingReservationKeys) ?? 0),
     };
     if (!admitted) {
       const result = resolveSpawnAdmission(current);
