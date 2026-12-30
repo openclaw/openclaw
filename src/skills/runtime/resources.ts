@@ -1,4 +1,4 @@
-import { isUtf8 } from "node:buffer";
+import { isAscii, isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -21,6 +21,7 @@ import {
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { acquireFileLock } from "../../infra/file-lock.js";
+import { root } from "../../infra/fs-safe.js";
 import { removeTemporaryArtifacts } from "../../infra/temp-artifact-cleanup.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -38,6 +39,7 @@ import {
   readSkillBundleTree,
   readSkillLibraryManifestTree,
   SkillTreeDirectoryError,
+  validateSkillLibraryPath,
 } from "../library/bundle.js";
 import { skillLibraryRevisionDir } from "../library/paths.js";
 import { readSkillLibrarySelectionManifests } from "../library/selection-read.js";
@@ -126,19 +128,60 @@ export async function readSkillResourceFiles(
   },
 ): Promise<SkillLibraryFile[] | null> {
   try {
-    const directoryInstruction = isDirectorySkillInstruction(skill.filePath);
-    const instructionPath = path.resolve(skill.filePath);
-    return await readSkillBundleTree(
-      skill.baseDir,
-      (entryPath) =>
-        shouldSyncSkillPath(entryPath) &&
-        (directoryInstruction || path.resolve(entryPath) === instructionPath),
-      {
-        symlinks: "follow-within-root",
-        allowHardlinks: (rootRealPath) => allowsShippedSkillHardlinks(skill, rootRealPath),
-        assertFileAccess: options.assertFileAccess,
-      },
-    );
+    if (!isDirectorySkillInstruction(skill.filePath)) {
+      const safeRoot = await fs
+        .opendir(skill.baseDir)
+        .then(async (directory) => {
+          await directory.close();
+          return root(skill.baseDir);
+        })
+        .catch((error: unknown) => {
+          throw new SkillTreeDirectoryError(skill.baseDir, skill.baseDir, error);
+        });
+      const instructionPath = path.resolve(skill.filePath);
+      const relativePath = path.relative(path.resolve(skill.baseDir), instructionPath);
+      if (
+        relativePath !== path.basename(instructionPath) ||
+        !shouldSyncSkillPath(instructionPath)
+      ) {
+        return [];
+      }
+      validateSkillLibraryPath(relativePath);
+      const { buffer, stat, realPath } = await safeRoot
+        .read(relativePath, {
+          symlinks: "follow-within-root",
+          hardlinks: allowsShippedSkillHardlinks(skill, safeRoot.rootReal) ? "allow" : "reject",
+          maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
+        })
+        .catch((error: unknown) => {
+          throw contextualizeSkillResourceError(skill, error);
+        });
+      if (path.relative(safeRoot.rootReal, realPath) !== relativePath) {
+        throw new SkillLibraryError(
+          "INVALID_BUNDLE",
+          `Skill tree link target is not an included regular file: root=${JSON.stringify(skill.baseDir)} ` +
+            `path=${JSON.stringify(instructionPath)}.`,
+        );
+      }
+      options.assertFileAccess?.(instructionPath, realPath);
+      const content = isAscii(buffer) ? buffer.toString("utf8") : undefined;
+      return [
+        {
+          path: relativePath,
+          ...(content !== undefined &&
+          !content.includes("\0") &&
+          JSON.stringify(content).length - 2 <= Math.ceil(buffer.length / 3) * 4
+            ? { content, encoding: "utf8" as const }
+            : { content: buffer.toString("base64"), encoding: "base64" as const }),
+          executable: (stat.mode & 0o111) !== 0,
+        },
+      ];
+    }
+    return await readSkillBundleTree(skill.baseDir, shouldSyncSkillPath, {
+      symlinks: "follow-within-root",
+      allowHardlinks: (rootRealPath) => allowsShippedSkillHardlinks(skill, rootRealPath),
+      assertFileAccess: options.assertFileAccess,
+    });
   } catch (error) {
     if (options.allowMissingRoot && isMissingDiscoveredSkillRoot(error)) {
       log.warn("Skipping stale discovered skill during worker resource preparation.", {
