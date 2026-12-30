@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { Bot } from "grammy";
 import type { Update } from "grammy/types";
+import type { ChannelInboundTurnPlan } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   registerSessionBindingAdapter,
@@ -498,6 +499,55 @@ describe("Telegram recorded session destinations", () => {
       entry: { ...session, lifecycleRevision: "after-reset", systemSent: false },
     });
   }
+
+  it("names the first task when reply preparation rolls an idle topic session", async () => {
+    cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+    const label = vi
+      .spyOn(replyRuntime, "generateConversationLabel")
+      .mockResolvedValue("Invoice review");
+    onTestFinished(() => label.mockRestore());
+    const bot = await createBot(false, true, cfg, true);
+    await upsertSessionEntry({
+      storePath,
+      sessionKey: privateTopicKey,
+      entry: { sessionId: "same", updatedAt: 1 },
+    });
+    harness.replySpy.mockImplementationOnce(async (ctx, options) => {
+      await simulateResetKeepingSessionId();
+      const session = entry(privateTopicKey);
+      if (!session) {
+        throw new Error("Missing prepared session");
+      }
+      const replyOptions: NonNullable<
+        ChannelInboundTurnPlan<"provider_message_sending">["replyOptions"]
+      > = options ?? {};
+      replyOptions.onSessionPrepared?.({
+        sessionKey: ctx.SessionKey,
+        sessionId: session.sessionId,
+        lifecycleRevision: session.lifecycleRevision,
+        storePath,
+      });
+      return { text: "Done" };
+    });
+    await receive(bot, {
+      ...commandMessage("Review an invoice"),
+      message_thread_id: 77,
+      is_topic_message: true,
+    });
+    await vi.waitFor(() =>
+      expect(entry(privateTopicKey)).toMatchObject({
+        sessionId: "same",
+        lifecycleRevision: "after-reset",
+        topicName: "Invoice review",
+      }),
+    );
+    expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toEqual([
+      [
+        "editForumTopic",
+        expect.objectContaining({ message_thread_id: 77, name: "Invoice review" }),
+      ],
+    ]);
+  });
 
   it("discards a delayed topic label after reset before naming the new task", async () => {
     cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };

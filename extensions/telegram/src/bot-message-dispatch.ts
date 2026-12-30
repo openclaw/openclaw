@@ -15,7 +15,10 @@ import {
 } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import { createSubsystemLogger, danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  getSessionEntryAsync,
+  recordSessionMetaFromInbound,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { runAuthorizedTelegramRequest } from "./account-throttler.js";
 import { resolveAutoTopicLabelConfig } from "./auto-topic-label-config.js";
@@ -325,6 +328,7 @@ export const dispatchTelegramMessage = async (
         topicNameScope: string;
         initialTopic: Awaited<ReturnType<typeof peekTopicName>>;
         entry: Awaited<ReturnType<typeof getSessionEntryAsync>>;
+        prepared?: Parameters<typeof recordSessionMetaFromInbound>[0]["expectedOccurrence"];
         sessionKey: string;
       }
     | undefined;
@@ -379,7 +383,16 @@ export const dispatchTelegramMessage = async (
   try {
     turnDispatched = await runTelegramDispatchTurn(
       turn,
-      autoTopicConfig ? captureTopicSession : undefined,
+      autoTopicConfig
+        ? {
+            afterRecord: captureTopicSession,
+            onSessionPrepared: ({ sessionKey, sessionId, lifecycleRevision }) => {
+              if (topicSession && sessionKey === topicSession.sessionKey) {
+                topicSession.prepared = { sessionId, lifecycleRevision };
+              }
+            },
+          }
+        : undefined,
     );
   } catch (err) {
     turn.previewLifecycle.observeFailure(
@@ -535,7 +548,7 @@ export const dispatchTelegramMessage = async (
     if (!autoTopicConfig || !topicSession) {
       return;
     }
-    const { entry, initialTopic, topicNameScope, sessionKey } = topicSession;
+    const { entry, initialTopic, topicNameScope, sessionKey, prepared } = topicSession;
     const storePath = context.turn.storePath;
     const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
     const labelSource = RawBody?.trim() || BodyForAgent?.trim();
@@ -575,10 +588,12 @@ export const dispatchTelegramMessage = async (
           return;
         }
         logVerbose(`auto-topic-label: generated label (len=${label.length})`);
-        const expectedOccurrence = entry && {
-          sessionId: entry.sessionId,
-          lifecycleRevision: entry.lifecycleRevision,
-        };
+        const expectedOccurrence =
+          prepared ??
+          (entry && {
+            sessionId: entry.sessionId,
+            lifecycleRevision: entry.lifecycleRevision,
+          });
         const isCurrentTopicSession = async () => {
           const current = await getSessionEntryAsync({
             storePath,
@@ -586,7 +601,7 @@ export const dispatchTelegramMessage = async (
             readConsistency: "latest",
             expectedOccurrence,
           });
-          if (Boolean(entry) !== Boolean(current) || current?.label?.trim()) {
+          if (Boolean(expectedOccurrence) !== Boolean(current) || current?.label?.trim()) {
             logVerbose("auto-topic-label: session changed, skipping rename");
             return false;
           }
@@ -632,13 +647,12 @@ export const dispatchTelegramMessage = async (
           ) {
             return;
           }
-          await context.turn.recordInboundSession({
+          await recordSessionMetaFromInbound({
             storePath,
             sessionKey,
             ctx: { ...dispatchContext.ctxPayload, ThreadLabel: label },
             createIfMissing: false,
             expectedOccurrence,
-            onRecordError: context.turn.record.onRecordError,
           });
           logVerbose(`auto-topic-label: renamed topic ${dispatchContext.chatId}/${topicThreadId}`);
         });

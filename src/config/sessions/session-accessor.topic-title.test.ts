@@ -1,7 +1,6 @@
 import path from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { recordInboundSession } from "../../channels/session.js";
 import { resolveGatewaySessionDisplayName } from "../../gateway/session-utils-display.js";
 import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
@@ -89,8 +88,7 @@ it("rejects a delayed Telegram title when reset follows the final read", async (
   const onMetadata = vi.fn();
   onTestFinished(sessionChanges.subscribe(onRow));
   onTestFinished(onSessionLifecycleEvent(onMetadata));
-  const onRecordError = vi.fn();
-  await recordInboundSession({
+  await recordInboundSessionMeta({
     ...scope,
     ctx: {
       Provider: "telegram",
@@ -104,9 +102,7 @@ it("rejects a delayed Telegram title when reset follows the final read", async (
     },
     createIfMissing: false,
     expectedOccurrence,
-    onRecordError,
   });
-  expect(onRecordError).not.toHaveBeenCalled();
   expect(loadSessionEntry(scope)).toEqual(reset);
   expect(onRow).not.toHaveBeenCalled();
   expect(onMetadata).not.toHaveBeenCalled();

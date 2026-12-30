@@ -10,6 +10,7 @@ import {
   dispatchReplyWithBufferedBlockDispatcher,
   generateTopicLabel,
   mockDefaultSessionEntry,
+  recordSessionMetaFromInbound,
 } from "./bot-message-dispatch.test-harness.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import {
@@ -76,7 +77,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
     );
     await vi.waitFor(() => expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" }));
     await vi.waitFor(() =>
-      expect(real.turn.recordInboundSession).toHaveBeenCalledWith(
+      expect(recordSessionMetaFromInbound).toHaveBeenCalledWith(
         expect.objectContaining({
           expectedOccurrence: { sessionId: "s1", lifecycleRevision: "first-task" },
           ctx: expect.objectContaining({ ThreadLabel: "Invoice review" }),
@@ -106,6 +107,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       expect(log).toHaveBeenCalledWith("auto-topic-label: session changed, skipping rename"),
     );
     expect(edit).not.toHaveBeenCalled();
+    expect(recordSessionMetaFromInbound).not.toHaveBeenCalled();
     expect(context.turn.recordInboundSession).toHaveBeenCalledTimes(1);
   });
   it("serializes overlapping automatic edits and mirrors only the accepted title", async () => {
@@ -143,7 +145,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
     expect(edit).toHaveBeenCalledTimes(1);
     expect(nativeTitle).toBe("Invoice review");
     expect(await getTopicName(123, 777, scope)).toBe(nativeTitle);
-    expect(first.turn.recordInboundSession).toHaveBeenCalledWith(
+    expect(recordSessionMetaFromInbound).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ ctx: expect.objectContaining({ ThreadLabel: nativeTitle }) }),
     );
     expect(second.turn.recordInboundSession).toHaveBeenCalledTimes(1);
@@ -179,6 +181,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       expect(edit).toHaveBeenCalledTimes(change === "manual label" ? 0 : 1);
       expect(nativeTitle).toBe(change === "manual label" ? "New Thread" : "Invoice review");
       expect(await getTopicName(123, 777, scope)).toBe(nativeTitle);
+      expect(recordSessionMetaFromInbound).not.toHaveBeenCalled();
       expect(context.turn.recordInboundSession).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ ctx: expect.objectContaining({ ThreadLabel: "New Thread" }) }),
       );

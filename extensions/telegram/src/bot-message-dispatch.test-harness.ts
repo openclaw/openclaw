@@ -83,6 +83,9 @@ const appendAssistantMirrorMessageByIdentityHoisted = vi.hoisted(() =>
   })),
 );
 const getSessionEntryHoisted = vi.hoisted(() => vi.fn());
+const recordSessionMetaFromInboundHoisted = vi.hoisted(() =>
+  vi.fn<typeof import("openclaw/plugin-sdk/session-store-runtime").recordSessionMetaFromInbound>(),
+);
 const loadSessionStoreHoisted = vi.hoisted(() => vi.fn());
 const readLatestAssistantTextByIdentityHoisted = vi.hoisted(() =>
   vi.fn<
@@ -123,6 +126,7 @@ const createChannelMessageReplyPipeline = createChannelMessageReplyPipelineHoist
 const wasSentByBot = wasSentByBotHoisted;
 export const appendAssistantMirrorMessageByIdentity = appendAssistantMirrorMessageByIdentityHoisted;
 const getSessionEntry = getSessionEntryHoisted;
+export const recordSessionMetaFromInbound = recordSessionMetaFromInboundHoisted;
 export const loadSessionStore = loadSessionStoreHoisted;
 export const readLatestAssistantTextByIdentity = readLatestAssistantTextByIdentityHoisted;
 const resolveStorePath = resolveStorePathHoisted;
@@ -404,6 +408,7 @@ vi.mock("./sent-message-cache.js", async (importOriginal) => ({
 
 vi.mock("openclaw/plugin-sdk/session-store-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/session-store-runtime")>()),
+  recordSessionMetaFromInbound: recordSessionMetaFromInboundHoisted,
   resolveStorePath: (...args: Parameters<TelegramBotFixtureMocks["resolveStorePath"]>) =>
     telegramDepsForTest.resolveStorePath(...args),
   getSessionEntryAsync: (...args: Parameters<TelegramBotFixtureMocks["getSessionEntryAsync"]>) =>
@@ -476,6 +481,7 @@ async function resetTelegramDispatchTestState() {
   appendAssistantMirrorMessageByIdentity.mockReset();
   readLatestAssistantTextByIdentity.mockReset();
   getSessionEntry.mockReset();
+  recordSessionMetaFromInbound.mockReset().mockResolvedValue(null);
   getAgentScopedMediaLocalRoots.mockClear();
   resolveChunkMode.mockClear();
   loadConfig.mockReturnValue({});
