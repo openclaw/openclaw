@@ -38,6 +38,7 @@ import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
   type PromptCacheIdleCompaction,
+  type ServedRoute,
 } from "../../prompt-cache-keep-warm-candidates.js";
 import type { StreamFn } from "../../runtime/index.js";
 import type { WarmCheckpointSummary } from "../../sessions/agent-session-compaction.js";
@@ -76,7 +77,7 @@ import { takePreparedSummary } from "../prepared-summary.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
 import type { SummaryHandOff } from "./internal-params.js";
-import { type MemoryCheckpointRoute, runCompactionMemoryCheckpoint } from "./memory-checkpoint.js";
+import { runCompactionMemoryCheckpoint } from "./memory-checkpoint.js";
 import { fitOverWindowContext } from "./over-window-context.js";
 import {
   estimateProjectedRequestTokenPressure,
@@ -174,10 +175,7 @@ export function createRequestBoundaryCompaction(params: {
   onHistoryOmitted?: () => Promise<void>;
   onFallbackRequested?: (failure: FailoverError) => void;
   summaryHandOff?: SummaryHandOff;
-  beforeBoundaryCompaction?: (
-    route?: MemoryCheckpointRoute,
-    reuseChatPrompt?: boolean,
-  ) => Promise<string>;
+  beforeBoundaryCompaction?: (route?: ServedRoute, reuseChatPrompt?: boolean) => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
     | "sessionId"
@@ -403,7 +401,7 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     };
     let memoryCheckpointed = false;
-    const runBoundaryMemoryCheckpoint = async (route?: MemoryCheckpointRoute) => {
+    const runBoundaryMemoryCheckpoint = async (route?: ServedRoute) => {
       const checkpoint = params.beforeBoundaryCompaction;
       if (checkpoint && !memoryCheckpointed) {
         memoryCheckpointed = true;

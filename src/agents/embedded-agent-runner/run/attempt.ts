@@ -129,16 +129,17 @@ async function runEmbeddedAttemptOwned(
   retainToolUsageCleanup?: (release: () => Promise<void>) => void,
 ): Promise<EmbeddedRunAttemptResult> {
   let params = input;
-  if (input.sessionForkRequest) {
-    const { onlyAccount } = input.sessionForkRequest;
+  const onlyAccount = input.sessionForkRequest?.onlyAccount ?? input.onlyAccount;
+  if (onlyAccount) {
     const account = readAttemptAccount(input);
     if (
-      onlyAccount &&
-      (onlyAccount.authProfileId !== account.authProfileId ||
-        onlyAccount.keyHash !== account.keyHash)
+      onlyAccount.authProfileId !== account.authProfileId ||
+      onlyAccount.keyHash !== account.keyHash
     ) {
       throw new Error("The account that served this session is no longer the one in use.");
     }
+  }
+  if (input.sessionForkRequest) {
     const fork = selectCompatibleSessionFork(input.sessionForkRequest, input.model);
     if (fork !== input.sessionForkRequest) {
       params = { ...input, sessionForkRequest: fork };
