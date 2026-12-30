@@ -472,14 +472,20 @@ describe("prepareEmbeddedRunTerminal", () => {
         attempt: attemptResult({
           assistantTexts: [],
           lastAssistant: { ...assistantMessage("stop"), content: [] },
-          lastToolError: { toolName: "Antigravity action", executionStarted: false },
+          lastToolError: {
+            toolName: "Antigravity action without permission",
+            executionStarted: false,
+          },
           yieldDetected: true,
           yieldKeepsReply: true,
         }),
         runParams: { sourceReplyDeliveryMode: "message_tool_only" },
       });
       const [refusal] = prepared.payloadsWithToolMedia ?? [];
-      expect(refusal).toMatchObject({ text: "⚠️ Antigravity Action blocked", isError: true });
+      expect(refusal).toMatchObject({
+        text: "⚠️ Antigravity Action Without Permission blocked",
+        isError: true,
+      });
       expect(getReplyPayloadMetadata(refusal!)?.deliverDespiteSourceReplySuppression).toBe(true);
     });
     it("delivers the reply of an agent that ends its own turn after a pause", async () => {

@@ -4,14 +4,16 @@ import type { PluginToolMcpMeta } from "../../plugins/tool-metadata.js";
 import { acknowledgeNotifyOnExitFrom, addSession } from "../bash-process-registry.js";
 import { createProcessSessionFixture } from "../bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../bash-process-registry.test-support.js";
+import type { UnsettledRequesterChild } from "../subagents/registry/subagent-registry-requester-yield.js";
 import type { AnyAgentTool } from "../tools/common.js";
+import type { SessionsYieldCallback } from "../tools/sessions-yield-tool.js";
 
 const state = vi.hoisted(() => ({
   capture: undefined as
     | undefined
     | {
         captureKey: string;
-        onPause?: (message: string, acknowledgment?: string) => unknown;
+        onPause?: SessionsYieldCallback;
         onRequestStart?: () => void;
         onToolCallStart?: (call: { toolName: string; args: Record<string, unknown> }) => unknown;
         onToolCallResult: (call: Record<string, unknown>) => void;
@@ -37,13 +39,13 @@ const state = vi.hoisted(() => ({
   projectionRuntimeToolsAllow: undefined as readonly string[] | undefined,
   projectionThrows: false,
   grantDisabled: false,
-  unsettledChildren: 0,
+  unsettledChildren: [] as Array<Pick<UnsettledRequesterChild, "state">>,
   extraTools: [] as Array<{ name: string; description: string; parameters: object }>,
 }));
 
 vi.mock("../subagents/registry/subagent-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../subagents/registry/subagent-registry.js")>()),
-  listUnsettledRequesterChildren: async () => Array.from({ length: state.unsettledChildren }),
+  listUnsettledRequesterChildren: async () => state.unsettledChildren,
 }));
 // mock-isolation: the real module starts a Gateway MCP loopback server.
 vi.mock("../cli-runner/prepare-mcp.js", () => ({
@@ -501,10 +503,13 @@ describe("openHarnessToolLoopback", () => {
   });
 
   it.each([
-    { label: "collected", collect: true, children: 0, paused: undefined },
-    { label: "still running", collect: false, children: 0, paused: true },
-    { label: "collected while a helper still runs", collect: true, children: 1, paused: true },
-  ])("closes a pause whose command was $label", async ({ collect, children, paused }) => {
+    { label: "collected", collect: true, paused: undefined },
+    { label: "still running", collect: false, paused: true },
+    { label: "collected, one helper running", collect: true, child: "running", paused: true },
+    { label: "collected, one helper paused", collect: true, child: "paused", paused: undefined },
+    { label: "collected before a message wait", collect: true, messageWait: true, paused: true },
+  ] as const)("closes a pause whose command was $label", async (testCase) => {
+    const { collect, paused } = testCase;
     const { loopback, capture } = await open();
     const exec = createProcessSessionFixture({ id: "build", backgrounded: true });
     Object.assign(exec, {
@@ -516,14 +521,18 @@ describe("openHarnessToolLoopback", () => {
       notifySessionTarget: { agentId: "main", sessionKey: QUESTION_AUTHORITY.sessionKey },
     });
     addSession(exec);
-    state.unsettledChildren = children;
+    state.unsettledChildren = "child" in testCase ? [{ state: testCase.child }] : [];
     await capture.onPause?.("Turn yielded.", "Waiting for the build.");
     if (collect) {
       acknowledgeNotifyOnExitFrom(exec, exec);
     }
+    if ("messageWait" in testCase) {
+      await capture.onPause?.("Turn yielded.", "Waiting for the build.", true);
+    }
     const facts = await loopback.close();
     expect(facts.yieldDetected).toBe(paused);
     expect(facts.yieldKeepsReply).toBe(paused);
+    expect(facts.yieldMessageWaitRegistered).toBe("messageWait" in testCase || undefined);
     expect(facts.yieldAcknowledgment).toBe(paused && "Waiting for the build.");
   });
 

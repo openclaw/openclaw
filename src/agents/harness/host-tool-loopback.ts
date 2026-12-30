@@ -99,6 +99,7 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
     yieldDetected?: true;
     yieldKeepsReply?: true;
     yieldAcknowledgment?: string;
+    yieldMessageWaitRegistered?: boolean;
   };
 
 export type HarnessToolLoopbackOptions = Readonly<{
@@ -401,8 +402,9 @@ export async function openHarnessToolLoopback(params: {
     const finalSourceReply = new AbortController();
     const chat = { agentId, sessionKey: attempt.sessionKey };
     const awaitedExecs = new Set<ProcessSession>();
-    const agentCollectedEveryAwaitedResult = async () => {
+    const nothingLeftToResumeThePause = async () => {
       if (
+        facts.yieldMessageWaitRegistered !== undefined ||
         awaitedExecs.size === 0 ||
         ![...awaitedExecs].every(
           (exec) =>
@@ -419,16 +421,17 @@ export async function openHarnessToolLoopback(params: {
         requesterSessionKey: chat.sessionKey,
         requesterAgentId: agentId,
       });
-      return children.length === 0;
+      return children.every((child) => child.state === "paused");
     };
     let possibleSends = 0;
     const settle = () => (possibleSends = Math.max(0, possibleSends - 1));
     beginMcpLoopbackToolCallCapture({
       captureKey,
-      onPause: (_message, acknowledgment) => {
+      onPause: (_message, acknowledgment, messageWaitRegistered) => {
         facts.yieldDetected = true;
         facts.yieldKeepsReply = true;
         facts.yieldAcknowledgment = acknowledgment;
+        facts.yieldMessageWaitRegistered ??= messageWaitRegistered;
         listYieldAwaitableExecs(chat).forEach((exec) => awaitedExecs.add(exec));
       },
       onRequestStart: () => (possibleSends += 1),
@@ -525,7 +528,7 @@ export async function openHarnessToolLoopback(params: {
             if (!idle && possibleSends > 0) {
               facts.didSendViaMessagingTool = true;
             }
-            if (facts.yieldDetected && (await agentCollectedEveryAwaitedResult())) {
+            if (facts.yieldDetected && (await nothingLeftToResumeThePause())) {
               delete facts.yieldDetected;
               delete facts.yieldKeepsReply;
               delete facts.yieldAcknowledgment;

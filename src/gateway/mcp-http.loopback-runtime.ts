@@ -1,4 +1,5 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import type { SessionsYieldCallback } from "../agents/tools/sessions-yield-tool.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import { MCP_LOOPBACK_BEARER_HEADER } from "../shared/mcp-loopback-auth.js";
@@ -26,7 +27,7 @@ export type McpLoopbackToolCallStart = Pick<McpLoopbackToolCallResult, "toolName
 
 type McpLoopbackToolCallObservers = {
   onYield?: (message: string, acknowledgment?: string) => Promise<void> | void;
-  onPause?: (message: string, acknowledgment?: string) => Promise<void> | void;
+  onPause?: SessionsYieldCallback;
   onRequestStart?: () => void;
   onRequestClassified?: () => void;
   onToolCallStart?: (call: McpLoopbackToolCallStart) => string | void;

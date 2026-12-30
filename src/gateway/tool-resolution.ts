@@ -72,6 +72,7 @@ import {
   hasSessionControlAuthority,
   prepareSandboxSessionTools,
 } from "../agents/tools/sessions-operator-authority.js";
+import type { SessionsYieldCallback } from "../agents/tools/sessions-yield-tool.js";
 import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.types.js";
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
@@ -114,7 +115,7 @@ export async function resolveGatewayScopedTools(
     authProfileStore?: AuthProfileStore;
     agentDir?: string;
     onYield?: (message: string, acknowledgment?: string) => Promise<void> | void;
-    onPause?: (message: string, acknowledgment?: string) => Promise<void> | void;
+    onPause?: SessionsYieldCallback;
     currentMessageId?: string | number;
     agentTo?: string;
     agentThreadId?: string;

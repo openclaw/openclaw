@@ -2182,7 +2182,7 @@ export async function runAcpHarnessAttempt(params: {
         throw new AgentHarnessPreflightError(message, { userMessage: message });
       }
       lastToolError = {
-        toolName: `${params.label} action`,
+        toolName: `${params.label} action without permission`,
         executionStarted: false,
         error: message,
       };

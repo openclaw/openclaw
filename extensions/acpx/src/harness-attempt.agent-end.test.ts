@@ -2694,7 +2694,7 @@ describe("runAcpHarnessAttempt native permission requests", () => {
       terminal: { kind: "ok" },
       yieldDetected: true,
       assistantTexts: [],
-      lastToolError: { toolName: "Fixture ACP action", executionStarted: false },
+      lastToolError: { toolName: "Fixture ACP action without permission", executionStarted: false },
     });
     expect(result.yieldAcknowledgment).toBeUndefined();
   });
