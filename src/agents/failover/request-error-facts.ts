@@ -28,8 +28,6 @@ import { resolveRetryAfterMs } from "./retry-evidence.js";
 import type { FailoverReason } from "./signal.js";
 import { renderRateLimitResetCopy, resolveProviderRequestFailureCopy } from "./user-copy.js";
 
-// HTTP and provider guidance outrank connection wording: only a timeout-class failure with no HTTP
-// status, or a 408, gets the connection copy.
 function resolveTransportFacts(
   rawError: string,
   facts: { provider?: string; reason?: FailoverReason; status?: number; code?: string },

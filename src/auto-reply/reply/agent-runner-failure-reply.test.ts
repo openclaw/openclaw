@@ -276,13 +276,10 @@ it("names the model whose connection failed", () => {
   expect(failure({ provider: "gpufarm", model: "qwen3.8-27b" })).toBe(
     "⚠️ gpufarm/qwen3.8-27b request failed: Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`. Check the conversation for any completed work before trying again.",
   );
-  // A model id that already carries its provider is not prefixed twice.
   expect(failure({ provider: "openrouter", model: "openrouter/auto" })).toMatch(
     /^⚠️ openrouter\/auto request failed: Couldn't connect/,
   );
-  // Without a provider or model the copy is unchanged.
   expect(failure({})).toMatch(/^⚠️ Couldn't connect to the AI service\./);
-  // A model that answered with HTTP 408 was reached, so it is not named.
   expect(
     failure({ provider: "gpufarm", model: "qwen3.8-27b", rawError: "408 connection error" }),
   ).toMatch(/^⚠️ Couldn't connect to the AI service\./);
