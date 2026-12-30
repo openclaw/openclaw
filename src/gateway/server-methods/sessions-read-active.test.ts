@@ -320,7 +320,7 @@ it("does not infer the requester of a retained global helper from its worker", a
     await save("worker", unknown, "unknown-helper");
     const query = { spawnedBy: "global", subagentView: "finished" } as const;
     expect(
-      (await list({ ...query, agentId: "worker" })).sessions.map((row) => row.key).sort(),
+      (await list({ ...query, agentId: "worker" })).sessions.map((row) => row.key).toSorted(),
     ).toEqual([retained, unknown]);
     expect((await list({ ...query, subagentRequesterAgentId: "worker" })).sessions).toEqual([]);
     expect(
