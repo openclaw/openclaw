@@ -245,12 +245,7 @@ async function processEventInQueue(
     if (!retained && providerCallId && providerCallId !== event.callId) {
       retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
     }
-    if (
-      !retained &&
-      providerCallId &&
-      event.direction === "inbound" &&
-      ctx.config.maxConcurrentInboundCalls !== undefined
-    ) {
+    if (!retained && providerCallId && event.direction === "inbound") {
       retained = await findCapacityRefusal(ctx.storePath, providerCallId, ctx.stateRuntime);
       if (retained?.processedEventIds.includes(dedupeKey)) {
         return { kind: "ignored" };

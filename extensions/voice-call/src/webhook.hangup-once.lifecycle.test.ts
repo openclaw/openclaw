@@ -480,6 +480,36 @@ describe("Voice-call webhook lifecycle", () => {
     );
   });
 
+  it("returns Gather on the first signed inbound listen redirect without a cap", async () => {
+    const authToken = "local-fixture";
+    const provider = new TwilioProvider({ accountSid: "AC-fixture", authToken });
+    const config = createConfig({ provider: "twilio", inboundPolicy: "open" });
+    await withWebhook(
+      async ({ url }) => {
+        provider.setPublicUrl(url);
+        const target = new URL(url);
+        target.searchParams.set("flow", "listen");
+        const form = new URLSearchParams({
+          CallSid: "CAlisten",
+          Direction: "inbound",
+          From: "+15552222222",
+          To: "+15550000000",
+        });
+        form.sort();
+        const material = target.toString() + [...form].map(([key, value]) => key + value).join("");
+        const signature = crypto.createHmac("sha1", authToken).update(material).digest("base64");
+        const response = await fetch(target, {
+          method: "POST",
+          headers: { "x-twilio-signature": signature },
+          body: form,
+        });
+        expect(response.status).toBe(200);
+        expect(await response.text()).toContain("<Gather");
+      },
+      { provider, config },
+    );
+  });
+
   it.each([
     ["open", true],
     ["allowlist", true],
@@ -552,7 +582,9 @@ describe("Voice-call webhook lifecycle", () => {
             provider.unregisterCallStream("CAoutbound", "stream");
           }
           expect(await send("CAone", "1")).toContain("<Stream ");
-          expect(await send("CAtwo", "1")).toContain("<Reject");
+          const refusal = await send("CAtwo", "1");
+          expect(refusal).toContain("<Reject");
+          expect(await send("CAtwo", "1")).toBe(refusal);
           expect(hangup).toHaveBeenCalledTimes(1);
           expect(await manager.getCallFromMemoryOrStore("CAtwo")).toMatchObject({
             metadata: { rejectionReason: "inbound-capacity" },

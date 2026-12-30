@@ -182,41 +182,47 @@ it("prefers active provider state before persisted fallback", async () => {
   });
 });
 
-it("ignores a persisted retry after restart but retries a new capacity delivery", async () => {
-  const storePath = createTestStorePath();
-  const provider = new FakeProvider();
-  await writeCallsToStore(storePath, [
-    completedCall({
-      callId: "refused",
-      providerCallId: "refused",
-      direction: "inbound",
-      state: "hangup-bot",
-      endReason: "hangup-bot",
-      metadata: { rejectionReason: "inbound-capacity" },
-      processedEventIds: ["first", "retry"],
-    }),
-  ]);
-  const manager = await restoreManager(
-    storePath,
-    { inboundPolicy: "open", maxConcurrentInboundCalls: 1 },
-    provider,
-  );
-  const deliver = (id: string) =>
-    manager.processEvent({
-      type: "call.ringing",
-      direction: "inbound",
-      callId: "refused",
-      providerCallId: "refused",
-      id,
-      timestamp: Date.now(),
-    });
-  await deliver("retry");
-  expect(provider.hangupCalls).toHaveLength(0);
-  await deliver("fresh");
-  expect(provider.hangupCalls).toHaveLength(1);
-  expect(manager.getActiveCalls()).toHaveLength(0);
-  await manager.stop();
-});
+it.each([1, undefined])(
+  "keeps a refused call terminal after restart with limit %s",
+  async (maxConcurrentInboundCalls) => {
+    const storePath = createTestStorePath();
+    const answerCall = vi.fn(async () => {});
+    const provider = Object.assign(new FakeProvider("telnyx"), { answerCall });
+    await writeCallsToStore(storePath, [
+      completedCall({
+        provider: "telnyx",
+        callId: "refused",
+        providerCallId: "refused",
+        direction: "inbound",
+        state: "hangup-bot",
+        endReason: "hangup-bot",
+        metadata: { rejectionReason: "inbound-capacity" },
+        processedEventIds: ["first", "retry"],
+      }),
+    ]);
+    const manager = await restoreManager(
+      storePath,
+      { provider: "telnyx", inboundPolicy: "open", maxConcurrentInboundCalls },
+      provider,
+    );
+    const deliver = (id: string) =>
+      manager.processEvent({
+        type: maxConcurrentInboundCalls === undefined ? "call.initiated" : "call.ringing",
+        direction: "inbound",
+        callId: "refused",
+        providerCallId: "refused",
+        id,
+        timestamp: Date.now(),
+      });
+    await deliver("retry");
+    expect(provider.hangupCalls).toHaveLength(0);
+    await deliver("fresh");
+    expect(provider.hangupCalls).toHaveLength(1);
+    expect(manager.getActiveCalls()).toHaveLength(0);
+    expect(answerCall).not.toHaveBeenCalled();
+    await manager.stop();
+  },
+);
 
 it("restores only the remaining inbound ringing budget without inventing an answer", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });

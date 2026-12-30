@@ -666,14 +666,8 @@ export class CallManager {
   }
 
   async wasRefusedForCapacity(providerCallId: string): Promise<boolean> {
-    if (this.getCallByProviderCallId(providerCallId)) {
-      return false;
-    }
     return this.runOperation(async () => {
-      const retained =
-        (await findCallInStore(this.storePath, providerCallId, this.stateRuntime)) ??
-        (await findCapacityRefusal(this.storePath, providerCallId, this.stateRuntime));
-      return retained?.metadata?.rejectionReason === "inbound-capacity";
+      return Boolean(await findCapacityRefusal(this.storePath, providerCallId, this.stateRuntime));
     });
   }
 
@@ -684,7 +678,7 @@ export class CallManager {
     }
     return this.runOperation(async () => {
       const call = await findCallInStore(this.storePath, callId, this.stateRuntime);
-      if (call || this.config.maxConcurrentInboundCalls === undefined) {
+      if (call) {
         return call;
       }
       return findCapacityRefusal(this.storePath, callId, this.stateRuntime);

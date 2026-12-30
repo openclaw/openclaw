@@ -253,16 +253,18 @@ export class TwilioProvider implements VoiceCallProvider {
         event = null;
       }
 
-      const response = this.generateTwimlResponse(ctx);
+      const inboundUrl =
+        event?.direction === "inbound" && event.type !== "call.ended"
+          ? (this.currentPublicUrl ?? undefined)
+          : undefined;
+      const response = this.generateTwimlResponse(ctx, inboundUrl);
       if (
         !response.inboundBusy &&
-        event?.direction === "inbound" &&
-        event.type !== "call.ended" &&
-        event.providerCallId &&
-        this.currentPublicUrl &&
+        inboundUrl &&
+        event?.providerCallId &&
         !this.callWebhookUrls.has(event.providerCallId)
       ) {
-        this.callWebhookUrls.set(event.providerCallId, this.currentPublicUrl);
+        this.callWebhookUrls.set(event.providerCallId, inboundUrl);
       }
 
       return {
@@ -380,7 +382,10 @@ export class TwilioProvider implements VoiceCallProvider {
   private static readonly BUSY_TWIML =
     '<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="busy"/></Response>';
 
-  private generateTwimlResponse(ctx: WebhookContext): { body: string; inboundBusy?: boolean } {
+  private generateTwimlResponse(
+    ctx: WebhookContext,
+    inboundUrl?: string,
+  ): { body: string; inboundBusy?: boolean } {
     const params = new URLSearchParams(ctx.rawBody);
     const callbackType = normalizeOptionalString(ctx.query?.type);
     const isStatusCallback = callbackType === "status" || callbackType === "amd";
@@ -399,7 +404,7 @@ export class TwilioProvider implements VoiceCallProvider {
       return { body: TwilioProvider.EMPTY_TWIML };
     }
     if (ctx.query?.flow === "listen") {
-      const webhookUrl = callSid ? this.callWebhookUrls.get(callSid) : undefined;
+      const webhookUrl = callSid ? (this.callWebhookUrls.get(callSid) ?? inboundUrl) : undefined;
       if (!webhookUrl) {
         return { body: TwilioProvider.EMPTY_TWIML };
       }
