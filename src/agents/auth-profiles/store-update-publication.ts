@@ -165,9 +165,7 @@ export async function publishAuthProfileStoreUpdate(
       await reader.dispose();
     }
   }
-  let announceRenewal =
-    !callerRecoversFailure ||
-    !getOwnedRuntimeAuthProfileStoreSnapshotAtDatabasePath(owner.databasePath);
+  let published = false;
   try {
     await publishSharedAuthProfileStoreUpdate(
       owner,
@@ -177,9 +175,14 @@ export async function publishAuthProfileStoreUpdate(
       prepareReader,
       assertCurrent,
     );
-    announceRenewal = true;
+    published = true;
   } finally {
-    if (announceRenewal && mutation.oauthRenewal) {
+    if (
+      mutation.oauthRenewal &&
+      (published ||
+        !callerRecoversFailure ||
+        !getOwnedRuntimeAuthProfileStoreSnapshotAtDatabasePath(owner.databasePath))
+    ) {
       announceSharedOAuthRenewal(mutation.oauthRenewal);
     }
   }
