@@ -6,14 +6,32 @@ import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import type { HeaderData } from "tar/raw";
 import { ignoreMissingPath } from "./errno.js";
+import { decodeSymlinkTarget } from "./file-descriptor.js";
 import { assertExpectedContent, type SqliteFileContent } from "./sqlite-snapshot-file.js";
+
+export type RawBackupEntry = {
+  parent: string;
+  path: Buffer;
+  hex: string;
+  receipt: string;
+};
+
+function rawBackupEntry(parent: string, name: Buffer, sourcePath: string): RawBackupEntry {
+  const hex = name.toString("hex");
+  return {
+    parent,
+    path: Buffer.concat([Buffer.from(parent + path.sep), name]),
+    hex,
+    receipt: `[filename hex: ${hex}] ${sourcePath}`,
+  };
+}
 
 export async function* walkBackupTar(params: {
   tar: Pick<typeof import("tar/raw"), "Header" | "Pax">;
   paths: readonly string[];
   signal?: AbortSignal;
-  skip: (sourcePath: string, invalidName: boolean) => boolean;
-  filter: (sourcePath: string, identity: BigIntStats) => boolean;
+  skip: (sourcePath: string, raw?: RawBackupEntry) => boolean;
+  filter: (sourcePath: string, identity: BigIntStats, raw?: RawBackupEntry) => boolean;
   onEntry: (sourcePath: string, header: HeaderData) => void;
   onVanished: (sourcePath: string) => void;
   onProgress: (sourcePath: string, bytes?: number) => void;
@@ -32,11 +50,11 @@ export async function* walkBackupTar(params: {
   async function* visit(
     sourcePath: string,
     parent?: Directory,
-    invalidName?: Buffer,
+    raw?: RawBackupEntry,
   ): AsyncGenerator<Buffer> {
     params.signal?.throwIfAborted();
-    params.onProgress(sourcePath);
-    if (params.skip(sourcePath, invalidName !== undefined)) {
+    params.onProgress(raw?.receipt ?? sourcePath);
+    if (params.skip(sourcePath, raw)) {
       return;
     }
     let handle: FileHandle | undefined;
@@ -48,23 +66,19 @@ export async function* walkBackupTar(params: {
     let linkpath: string | undefined;
     try {
       try {
-        const statPath =
-          parent && invalidName
-            ? Buffer.concat([Buffer.from(parent.sourcePath + path.sep), invalidName])
-            : sourcePath;
-        identity = await fs.lstat(statPath, { bigint: true });
+        identity = await fs.lstat(raw?.path ?? sourcePath, { bigint: true });
         if (parent) {
           await assertDirectory(parent);
-          if (invalidName) {
-            if (identity.isFile() || identity.isDirectory() || identity.isSymbolicLink()) {
-              throw new Error(
-                `Backup cannot store a filename with invalid UTF-8 in ${parent.sourcePath} (hex: ${invalidName.toString("hex")}). Rename the entry and retry.`,
-              );
-            }
-            return;
-          }
         }
-        if (!params.filter(sourcePath, identity)) {
+        if (!params.filter(sourcePath, identity, raw)) {
+          return;
+        }
+        if (raw) {
+          if (identity.isFile() || identity.isDirectory() || identity.isSymbolicLink()) {
+            throw new Error(
+              `Backup cannot store a filename with invalid UTF-8 in ${raw.parent} (hex: ${raw.hex}). Rename the entry and retry.`,
+            );
+          }
           return;
         }
         if (identity.isDirectory()) {
@@ -74,13 +88,10 @@ export async function* walkBackupTar(params: {
         } else if (identity.isSymbolicLink()) {
           // Keep Node's numeric Stats timestamp rounding for link and file headers.
           ({ mode, mtime } = await fs.lstat(sourcePath));
-          const target = await fs.readlink(sourcePath, { encoding: "buffer" });
-          if (!isUtf8(target)) {
-            throw new Error(
-              `Symbolic link ${sourcePath} has a target with invalid UTF-8. Recreate the link with a UTF-8 target and retry.`,
-            );
-          }
-          linkpath = target.toString();
+          linkpath = decodeSymlinkTarget(
+            sourcePath,
+            await fs.readlink(sourcePath, { encoding: "buffer" }),
+          );
           if (process.platform === "win32") {
             linkpath = linkpath.replaceAll("\\", "/");
           }
@@ -112,7 +123,7 @@ export async function* walkBackupTar(params: {
         }
       } catch (error) {
         ignoreMissingPath(error);
-        params.onVanished(sourcePath);
+        params.onVanished(raw?.receipt ?? sourcePath);
         return;
       }
       params.signal?.throwIfAborted();
@@ -177,10 +188,11 @@ export async function* walkBackupTar(params: {
       await handle?.close();
     }
     for (const name of names ?? []) {
+      const child = path.join(sourcePath, name.toString());
       yield* visit(
-        path.join(sourcePath, name.toString()),
+        child,
         { sourcePath, identity },
-        isUtf8(name) ? undefined : name,
+        isUtf8(name) ? undefined : rawBackupEntry(sourcePath, name, child),
       );
     }
     if (names && !parent) {

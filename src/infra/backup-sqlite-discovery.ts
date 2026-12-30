@@ -10,6 +10,7 @@ import { resolveGatewayLockDir } from "../config/paths.js";
 import type { ReportBackupProgress } from "./backup-progress.js";
 import { isTransientSqliteBackupPath } from "./backup-volatile-filter.js";
 import { hasErrnoCode, ignoreMissingPath } from "./errno.js";
+import { matchesDecodedDirent } from "./file-descriptor.js";
 import { isAppleDoubleMetadataFile, SQLITE_SIDECAR_SUFFIXES } from "./sqlite-files.js";
 import {
   probeSqliteDatabaseHeaders,
@@ -24,11 +25,13 @@ export function stripSqliteSidecarSuffix(sourcePath: string): string {
 export function isInBackupSqliteScope(
   resolved: string,
   inventory: BackupResourceInventory,
+  rawParent?: string,
 ): boolean {
+  const owner = rawParent ?? resolved;
   return (
-    (isPathInside(inventory.stateDir, resolved) ||
-      inventory.agentRoots.some(({ sourcePath }) => isPathInside(sourcePath, resolved))) &&
-    !inventory.isPackageContent(resolved)
+    (isPathInside(inventory.stateDir, owner) ||
+      inventory.agentRoots.some(({ sourcePath }) => isPathInside(sourcePath, owner))) &&
+    !inventory.isPackageContent(resolved, rawParent)
   );
 }
 
@@ -255,7 +258,8 @@ export function createBackupSqliteDiscovery(params: {
               if (
                 isSelectedPath(entry.path) &&
                 isRetained(entry.path) &&
-                inventory.isIncludedByOwner(entry.path)
+                inventory.isIncludedByOwner(entry.path) &&
+                matchesDecodedDirent(entry.path, entry.dirent)
               ) {
                 const databasePath = stripSqliteSidecarSuffix(entry.path);
                 if (databasePath.endsWith(".sqlite")) {
@@ -271,7 +275,10 @@ export function createBackupSqliteDiscovery(params: {
             return false;
           },
           descend: (entry) => {
-            if (visitedDirectories.has(entry.path)) {
+            if (
+              visitedDirectories.has(entry.path) ||
+              !matchesDecodedDirent(entry.path, entry.dirent)
+            ) {
               return false;
             }
             if (!canDescend(entry.path)) {

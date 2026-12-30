@@ -2,7 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { openRootFileSync, readFileDescriptorBoundedSync } from "./boundary-file-read.js";
 import { hasErrnoCode } from "./errno.js";
-import { sameFileMutationFingerprint } from "./file-descriptor.js";
+import {
+  decodeSymlinkTarget,
+  openRawFileSnapshotSync,
+  sameFileMutationFingerprint,
+} from "./file-descriptor.js";
 import {
   UPDATE_CAPTURE_PRIVACY_MARKER,
   UPDATE_CAPTURE_PRIVACY_MARKER_CONTENT,
@@ -10,8 +14,11 @@ import {
 
 const MARKER_BYTES = Buffer.from(UPDATE_CAPTURE_PRIVACY_MARKER_CONTENT);
 
-function hasPrivacyMarker(directory: string): boolean {
-  const markerPath = path.join(directory, UPDATE_CAPTURE_PRIVACY_MARKER);
+export function hasUpdateCapturePrivacyMarker(directory: string | Buffer): boolean {
+  const markerPath =
+    typeof directory === "string"
+      ? path.join(directory, UPDATE_CAPTURE_PRIVACY_MARKER)
+      : Buffer.concat([directory, Buffer.from(path.sep + UPDATE_CAPTURE_PRIVACY_MARKER)]);
   let before: fs.BigIntStats | undefined;
   try {
     before = fs.lstatSync(markerPath, { bigint: true, throwIfNoEntry: false });
@@ -30,12 +37,18 @@ function hasPrivacyMarker(directory: string): boolean {
     if (!before.isFile()) {
       throw new Error("Marker must be a regular file");
     }
-    const opened = openRootFileSync({
-      absolutePath: markerPath,
-      rootPath: directory,
-      boundaryLabel: "private update capture marker",
-      maxBytes: MARKER_BYTES.length,
-    });
+    if (Buffer.isBuffer(markerPath) && before.nlink !== 1n) {
+      throw new Error("Marker must not be hard-linked");
+    }
+    const opened =
+      typeof markerPath === "string"
+        ? openRootFileSync({
+            absolutePath: markerPath,
+            rootPath: path.dirname(markerPath),
+            boundaryLabel: "private update capture marker",
+            maxBytes: MARKER_BYTES.length,
+          })
+        : openRawFileSnapshotSync(markerPath, before);
     if (!opened.ok) {
       throw new Error("Marker cannot be safely opened", { cause: opened.error });
     }
@@ -109,7 +122,7 @@ function resolveCapturePath(
           return undefined;
         }
         activeLinks.add(entry);
-        const link = fs.readlinkSync(entry);
+        const link = decodeSymlinkTarget(entry, fs.readlinkSync(entry, { encoding: "buffer" }));
         const targetEntries = new Map<string, boolean>();
         const target = resolve(
           path.isAbsolute(link) ? link : current.path + path.sep + link,
@@ -155,7 +168,7 @@ export function isUpdateCapturePath(sourcePath: string, stateDir: string): boole
   let captured = false;
   for (const [entryPath, realDirectory] of entries) {
     if (realDirectory) {
-      captured = hasPrivacyMarker(entryPath) || captured;
+      captured = hasUpdateCapturePrivacyMarker(entryPath) || captured;
     }
     captured =
       entryPath === captureRoot ||

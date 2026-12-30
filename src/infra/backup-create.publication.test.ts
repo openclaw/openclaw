@@ -22,6 +22,10 @@ import {
 import * as directoryDurability from "./directory-durability.js";
 import * as fsSafe from "./fs-safe.js";
 import * as privateDirs from "./sqlite-private-directory.js";
+import {
+  UPDATE_CAPTURE_PRIVACY_MARKER,
+  UPDATE_CAPTURE_PRIVACY_MARKER_CONTENT,
+} from "./update-capture-privacy-marker.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -170,6 +174,9 @@ it.each(["EPERM", "EXDEV"])("fails closed without hard-link support (%s)", async
 });
 
 describe("backup traversal", () => {
+  const rawName = (dir: string, suffix = "", stem = "caf") =>
+    Buffer.concat([Buffer.from(path.join(dir, stem)), Buffer.of(0xe9), Buffer.from(suffix)]);
+
   it.runIf(process.platform === "linux")(
     "refuses to publish a backup that would omit a non-UTF-8 directory",
     async () => {
@@ -177,10 +184,7 @@ describe("backup traversal", () => {
         await state.writeConfig({
           agents: { entries: { main: { workspace: state.workspaceDir } } },
         });
-        const directory = Buffer.concat([
-          Buffer.from(`${state.workspaceDir}/caf`),
-          Buffer.of(0xe9),
-        ]);
+        const directory = rawName(state.workspaceDir);
         await fs.mkdir(directory);
         await fs.writeFile(Buffer.concat([directory, Buffer.from("/keep.txt")]), "keep");
 
@@ -193,32 +197,99 @@ describe("backup traversal", () => {
   );
 
   it.runIf(process.platform === "linux")(
-    "keeps skipping temporary files with non-UTF-8 names",
+    "skips a non-UTF-8 temporary file without confusing it with a protected config",
     async () => {
       await withBackupFixture({}, async (state) => {
-        await state.writeConfig({});
-        const temporary = Buffer.concat([
-          Buffer.from(path.join(state.stateDir, "caf")),
-          Buffer.of(0xe9),
-          Buffer.from(".tmp.123"),
-        ]);
-        await fs.writeFile(temporary, "temporary");
+        const config = state.statePath("caf\uFFFD.tmp.123");
+        await fs.writeFile(config, "{}");
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
+        await fs.writeFile(rawName(state.stateDir, ".tmp.123"), "temporary");
 
         const result = await createVerifiedBackup(state);
         expect(result.verified).toBe(true);
         expect(result.skipped).toContainEqual(
-          expect.objectContaining({ sourcePath: temporary.toString(), reason: "volatile" }),
+          expect.objectContaining({
+            sourcePath: expect.stringContaining("636166e92e746d702e313233"),
+            reason: "volatile",
+          }),
         );
+        const entries = await listArchiveEntryDetails(result.archivePath);
+        expect(entries.some((entry) => entry.path.endsWith("/caf\uFFFD.tmp.123"))).toBe(true);
       });
     },
   );
 
   it.runIf(process.platform === "linux")(
-    "refuses to publish a backup that would change a symbolic link target",
+    "keeps package files outside SQLite exclusions even with a protected sibling",
+    async () => {
+      await withBackupFixture({}, async (state) => {
+        const dir = state.statePath("manual", "node_modules");
+        await fs.mkdir(dir, { recursive: true });
+        const file = rawName(dir, ".sqlite.generation-lock.sqlite");
+        await fs.writeFile(file, "keep");
+        await fs.writeFile(file.toString(), "{}");
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", file.toString());
+        await expect(createVerifiedBackup(state)).rejects.toThrow(/invalid UTF-8.*636166e9/u);
+        await expectAbsent(state.path("backup.tar.gz"));
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "checks metadata and capture markers at the original non-UTF-8 path",
+    async () => {
+      await withBackupFixture({}, async (state) => {
+        const metadata = rawName(state.stateDir, ".sqlite", "._caf");
+        await fs.writeFile(metadata, Buffer.of(0, 5, 22, 7));
+        const capture = rawName(state.stateDir);
+        await fs.mkdir(capture);
+        await fs.writeFile(
+          rawName(state.stateDir, "/" + UPDATE_CAPTURE_PRIVACY_MARKER),
+          UPDATE_CAPTURE_PRIVACY_MARKER_CONTENT,
+        );
+        await fs.writeFile(capture.toString(), "keep");
+        const result = await createVerifiedBackup(state);
+        const entries = await listArchiveEntryDetails(result.archivePath);
+        expect(entries.some((entry) => entry.path.endsWith("/caf\uFFFD"))).toBe(true);
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "retains the vanished non-UTF-8 entry warning when its UTF-8 sibling survives",
+    async () => {
+      await withBackupFixture({}, async (state) => {
+        const file = rawName(state.stateDir, ".txt");
+        await fs.writeFile(file, "temporary");
+        await fs.writeFile(file.toString(), "keep");
+        const lstat = fs.lstat;
+        vi.spyOn(fs, "lstat").mockImplementation((...args) => {
+          if (Buffer.isBuffer(args[0]) && file.equals(args[0])) {
+            fsSync.rmSync(file, { force: true });
+          }
+          return lstat(...args);
+        });
+        const result = await createVerifiedBackup(state);
+        expect(result.warnings).toContainEqual(
+          expect.stringMatching(/Skipped vanished entry.*636166e92e747874/u),
+        );
+        const entries = await listArchiveEntryDetails(result.archivePath);
+        expect(entries.some((entry) => entry.path.endsWith("/caf\uFFFD.txt"))).toBe(true);
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux" || process.platform === "darwin")(
+    "rejects an invalid link target even when its decoded name points to a private capture",
     async () => {
       await withBackupFixture({}, async (state) => {
         await state.writeConfig({});
         const target = Buffer.concat([Buffer.from("caf"), Buffer.of(0xe9)]);
+        await fs.mkdir(state.statePath(target.toString()));
+        await fs.writeFile(
+          state.statePath(target.toString(), UPDATE_CAPTURE_PRIVACY_MARKER),
+          UPDATE_CAPTURE_PRIVACY_MARKER_CONTENT,
+        );
         await fs.symlink(target, path.join(state.stateDir, "shortcut"));
 
         await expect(createVerifiedBackup(state)).rejects.toThrow(/shortcut.*invalid UTF-8/u);

@@ -76,16 +76,17 @@ import {
 } from "./backup-sqlite-discovery.js";
 import { createBackupSqliteSnapshotPlan } from "./backup-sqlite-snapshot.js";
 import { writeTarArchiveWithRetry } from "./backup-tar-retry.js";
-import { walkBackupTar } from "./backup-tar-walk.js";
+import { walkBackupTar, type RawBackupEntry } from "./backup-tar-walk.js";
 import { isTransientSqliteBackupPath } from "./backup-volatile-filter.js";
 import { withDatabaseEngineSelection } from "./database-engine/context.js";
 import { listDatabaseEngineStores } from "./database-engine/registry.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { safeStat } from "./path-existence.js";
 import { withSessionColdBackupCustody } from "./session-cold-backup-custody.js";
+import { isAppleDoubleMetadataFile } from "./sqlite-files.js";
 import { probeSqliteDatabaseHeaders } from "./sqlite-header-probe.js";
 import { assertDeferredSqliteContent } from "./sqlite-snapshot-file.js";
-import { isUpdateCapturePath } from "./update-capture-paths.js";
+import { hasUpdateCapturePrivacyMarker, isUpdateCapturePath } from "./update-capture-paths.js";
 
 const loadTarRuntime = createLazyRuntimeModule(() => import("tar/raw"));
 
@@ -542,9 +543,38 @@ async function createBackupArchiveAttempt(
     }
     const verifiedContentPaths = new Set<string>();
     const checkConfiguredCaptureRoot = onlyConfig || plan.stateDir !== inventory.stateDir;
-    const tarFilter = (entryPath: string, entryStat: BigIntStats): boolean => {
+    const tarFilter = (
+      entryPath: string,
+      entryStat: BigIntStats,
+      raw?: RawBackupEntry,
+    ): boolean => {
+      if (raw) {
+        if (entryStat.isDirectory() && hasUpdateCapturePrivacyMarker(raw.path)) {
+          return false;
+        }
+        if (!onlyConfig && isInBackupSqliteScope(entryPath, inventory, raw.parent)) {
+          if (isTransientSqliteBackupPath(entryPath)) {
+            return false;
+          }
+          if (
+            entryStat.isFile() &&
+            isAppleDoubleMetadataFile(entryPath, { path: raw.path, identity: entryStat })
+          ) {
+            return false;
+          }
+        }
+        return true;
+      }
       const resolvedEntryPath = path.resolve(entryPath);
       const inventoryPath = sourcePathRemaps.get(resolvedEntryPath) ?? resolvedEntryPath;
+      if (
+        entryStat.isSymbolicLink() &&
+        !onlyConfig &&
+        isTransientSqliteBackupPath(resolvedEntryPath) &&
+        isInBackupSqliteScope(resolvedEntryPath, inventory)
+      ) {
+        return false;
+      }
       if (checkConfiguredCaptureRoot && isUpdateCapturePath(inventoryPath, plan.stateDir)) {
         return false;
       }
@@ -624,27 +654,22 @@ async function createBackupArchiveAttempt(
                 tar,
                 signal,
                 paths: [...requiredSourcePaths],
-                skip: (sourcePath, invalidName) => {
-                  if (!invalidName && clientDirectories.has(sourcePath)) {
+                skip: (sourcePath, raw) => {
+                  if (!raw && clientDirectories.has(sourcePath)) {
                     if (visitedClientDirectories.has(sourcePath)) {
                       return true;
                     }
                     visitedClientDirectories.add(sourcePath);
                   }
                   if (
-                    (invalidName || !requiredSourcePaths.has(sourcePath)) &&
-                    inventory.isVolatile(sourcePath)
+                    (raw || !requiredSourcePaths.has(sourcePath)) &&
+                    inventory.isVolatile(sourcePath, raw?.parent)
                   ) {
-                    skippedEntries.set(sourcePath, "volatile");
+                    skippedEntries.set(raw?.receipt ?? sourcePath, "volatile");
                     return true;
                   }
-                  if (invalidName) {
-                    // The decoded path can name a different entry. Never use it for exact matches.
-                    return (
-                      !inventory.isIncluded(path.dirname(sourcePath)) ||
-                      (isTransientSqliteBackupPath(sourcePath) &&
-                        isInBackupSqliteScope(sourcePath, inventory))
-                    );
+                  if (raw) {
+                    return !inventory.isIncluded(raw.parent);
                   }
                   return (
                     skippedStateSourcePaths.has(sourcePath) ||

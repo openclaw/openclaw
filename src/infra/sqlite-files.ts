@@ -3,23 +3,29 @@ import path from "node:path";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { openRootFileSync } from "./boundary-file-read.js";
 import { sha256FileSync } from "./crypto-digest.js";
+import { openRawFileSnapshotSync } from "./file-descriptor.js";
 
 const SQLITE_DATABASE_FILE_SUFFIXES = ["", "-wal", "-shm", "-journal"] as const;
 export const SQLITE_SIDECAR_SUFFIXES = SQLITE_DATABASE_FILE_SUFFIXES.slice(1);
 const SQLITE_WAL_HEADER_BYTES = 32;
 const APPLE_DOUBLE_MAGIC = Buffer.from([0x00, 0x05, 0x16, 0x07]);
 
-export function isAppleDoubleMetadataFile(pathname: string): boolean {
+export function isAppleDoubleMetadataFile(
+  pathname: string,
+  raw?: { path: Buffer; identity: fs.BigIntStats },
+): boolean {
   const basename = path.basename(pathname);
   if (!basename.startsWith("._") || !basename.endsWith(".sqlite")) {
     return false;
   }
-  const opened = openRootFileSync({
-    absolutePath: pathname,
-    rootPath: path.dirname(pathname),
-    boundaryLabel: "SQLite metadata directory",
-    rejectHardlinks: false,
-  });
+  const opened = raw
+    ? openRawFileSnapshotSync(raw.path, raw.identity)
+    : openRootFileSync({
+        absolutePath: pathname,
+        rootPath: path.dirname(pathname),
+        boundaryLabel: "SQLite metadata directory",
+        rejectHardlinks: false,
+      });
   if (!opened.ok) {
     return false;
   }
