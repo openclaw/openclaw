@@ -127,7 +127,17 @@ the previous inviter for replacement text.
 Both actions require confirmation. If stored invitations share a grant ID, renewal
 and revocation refuse that ambiguous selection before changing anything. Inspect
 the list, then use **Invite visitor** with the exact email or GitHub account to
-renew one target, or the existing tools for exact-target cancellation. Pending changes and unresolved outcomes stay
+renew one target.
+
+For cancellation, use a unique `grantId` to select one invitation. For an email
+target, `visitor_revoke` with an explicit `email` selects that email without
+expanding to its profile. Revocation by a linked GitHub login is person-wide:
+it can also revoke separate email invitations and stop work under those grants.
+Do not treat a GitHub login as an exact replacement for an ambiguous grant ID.
+The tools do not guarantee single-invitation cancellation by GitHub login in that
+case; resolve the ambiguity before retrying that cancellation.
+
+Pending changes and unresolved outcomes stay
 with the active account while you leave Visitors and reopen it through **Pages**,
 even if the reply arrives while the page is closed. They also survive reconnect
 and refresh, but are not persisted across a full reload or shared with another
