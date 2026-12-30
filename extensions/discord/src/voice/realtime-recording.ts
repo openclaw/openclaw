@@ -137,6 +137,7 @@ export class DiscordRealtimeRecording {
   private stopped = false;
   private publishing: QueuedRow | undefined;
   private readonly unsettled = new Set<number>();
+  private readonly sequences = new WeakMap<DiscordRealtimeRecordingInput, number>();
   private inputSequence = 0;
   private draining = false;
   private detached = false;
@@ -163,6 +164,7 @@ export class DiscordRealtimeRecording {
       }
     };
     const sequence = ++this.inputSequence;
+    this.sequences.set(input, sequence);
     this.unsettled.add(sequence);
     void input.settled.promise.then(() => {
       this.unsettled.delete(sequence);
@@ -284,6 +286,7 @@ export class DiscordRealtimeRecording {
       );
       return;
     }
+    const waitThrough = (input && this.sequences.get(input)) ?? this.inputSequence;
     const row: QueuedRow = {
       text,
       bytes,
@@ -291,8 +294,8 @@ export class DiscordRealtimeRecording {
       capture,
       speaker: { id: "assistant", label: "Assistant" },
       reply: true,
-      ready: this.unsettled.size === 0,
-      waitThrough: this.inputSequence,
+      ready: (this.unsettled.values().next().value ?? Infinity) > waitThrough,
+      waitThrough,
       saved: createDeferred(),
       replayOf: speech?.saved,
       input,
@@ -350,7 +353,12 @@ export class DiscordRealtimeRecording {
     }
     let fallback = this.unavailable;
     for (const input of this.inputs) {
-      if (boundary !== "stop" || !input.batchDisabled || !input.eligible || !input.receiving) {
+      if (
+        boundary !== "stop" ||
+        (!this.unavailable && !input.batchDisabled) ||
+        !input.eligible ||
+        !input.receiving
+      ) {
         return;
       }
       fallback = true;

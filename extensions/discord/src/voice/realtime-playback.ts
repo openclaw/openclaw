@@ -294,6 +294,7 @@ export class DiscordRealtimePlayback<TState> {
 
   beginResponse(): void {
     if (this.responseAudio === "completed") {
+      this.discardedUnheard = false;
       this.responseAudio = "accepting";
     }
   }
@@ -367,6 +368,9 @@ export class DiscordRealtimePlayback<TState> {
     this.outputClearGeneration += 1;
     this.retireExactSpeech();
     if (this.isContinuousOutput()) {
+      if (this.generatingOutput) {
+        this.discardedUnheard = !this.generatingOutput.hasStarted();
+      }
       this.responseAudio = "completed";
     } else if (this.responseAudio === "accepting") {
       this.responseAudio = "discarding";
@@ -562,7 +566,9 @@ export class DiscordRealtimePlayback<TState> {
 
   /** Whether the current response was dropped before anyone could hear it. */
   isDiscardedUnheard(): boolean {
-    return this.responseAudio === "discarding" && this.discardedUnheard;
+    return (
+      this.discardedUnheard && (this.responseAudio === "discarding" || this.isContinuousOutput())
+    );
   }
 
   /** The exact answer being spoken. Provider finals belong to it until it completes. */

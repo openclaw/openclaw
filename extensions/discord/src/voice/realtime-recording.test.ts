@@ -452,3 +452,38 @@ it("keeps the answer behind batch work when one speaker retires", async () => {
   await stop();
   expect(saved).toEqual(["Question?", "Answer."]);
 });
+it("keeps both finals at explicit stop after realtime fallback is known", async () => {
+  const { session, speak, capture, stop, saved } = meeting();
+  const r = session();
+  speak(r);
+  const input = new DiscordRealtimeRecordingInput(false);
+  const receipt = { capture, recordingEpoch: 1n, startedAt: 1 };
+  input.noteReceipt(receipt);
+  r.attach(input, { id: "owner", label: "Owner" });
+  input.submit(receipt);
+  r.transcript("Question?");
+  r.reply("Answer.");
+  const drains = [...capture.recordingDrains].map((drain) => drain("stop"));
+  await stop();
+  await Promise.all(drains);
+  input.seal("audio");
+  input.seal("batch");
+  expect(saved).toEqual(["Question?", "Answer."]);
+});
+it("does not wait for later speech after the bound input settles", async () => {
+  const { session, speak, storage, stop, saved } = meeting();
+  const r = session();
+  const endA = speak(r, false);
+  r.beginReply();
+  const endB = speak(r, false);
+  r.reply("Answer A.");
+  endA();
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  const attempts = storage.attempts;
+  endB();
+  await stop();
+  expect(attempts).toBe(1);
+  expect(saved).toEqual(["Answer A."]);
+});
