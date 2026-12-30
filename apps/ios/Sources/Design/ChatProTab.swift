@@ -164,7 +164,7 @@ struct ChatProTab: View {
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
     var openSessionDashboard: ((OpenClawChatSessionTarget) -> Void)?
     var onDesktopVisibilityChange: ((Bool) -> Void)?
-    @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
+    @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges?)?
     @State private var changesAvailable: ChatChangesAvailability?
 
     private var changesAvailability: ChatChangesAvailability? {
@@ -176,6 +176,10 @@ struct ChatProTab: View {
             target: model.currentSessionTarget,
             gatewayID: self.appModel.chatTranscriptCacheGatewayID,
             presentationID: self.appModel.chatPresentation.presentationID)
+    }
+
+    private var checkoutHasActiveRun: Bool {
+        self.appModel.chatPresentation.activeSessionPresentation?.checkout?.hasActiveRun == true
     }
 
     private var checkoutRead: ChatInfoCheckoutRead? {
@@ -631,11 +635,12 @@ struct ChatProTab: View {
                 try? await Task.sleep(for: .seconds(3))
                 self.viewModel?.input = arguments[flag + 1]
             }
-            .task(id: self.checkoutRead) {
-                self.checkoutChanges = nil
-                guard let read = self.checkoutRead, let changes = await read.changes(in: self.appModel),
-                      !Task.isCancelled else { return }
-                self.checkoutChanges = (read, changes)
+            .task(id: ChatInfoCheckoutRefresh(read: self.checkoutRead, hasActiveRun: self.checkoutHasActiveRun)) {
+                let read = self.checkoutRead
+                if self.checkoutChanges?.read != read { self.checkoutChanges = nil }
+                guard let read, self.checkoutChanges == nil || !self.checkoutHasActiveRun else { return }
+                guard let summary = await read.summary(in: self.appModel), !Task.isCancelled else { return }
+                self.checkoutChanges = (read, ChatInfoCheckoutChanges(summary: summary))
             }
             .task(id: self.changesAvailability) {
                 self.changesAvailable = nil
