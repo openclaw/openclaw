@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import type { ChannelAccountSnapshot } from "openclaw/plugin-sdk/channel-contract";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { TelegramNetworkConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -24,6 +25,8 @@ import {
   type TelegramIngressWorkerFactory,
 } from "./telegram-ingress-worker.js";
 import { createTelegramStatusPublisher } from "./transport-status.js";
+
+const pollingDiagnostics = channel("openclaw.qa.telegram.v1");
 
 const TELEGRAM_GET_UPDATES_CONFLICT_HINT =
   " Another OpenClaw gateway, script, or Telegram poller may be using this bot token; stop the duplicate poller or switch this account to webhook mode.";
@@ -288,6 +291,7 @@ export class TelegramPollingSession {
       await bot.init(this.opts.abortSignal as Parameters<(typeof bot)["init"]>[0]);
     } catch (err) {
       abortMedia();
+      pollingDiagnostics.publish(1);
       return await this.#waitBeforeRetryOnRecoverableSetupError(err, "Telegram bot init failed");
     }
     if (this.opts.abortSignal?.aborted) {
@@ -332,6 +336,7 @@ export class TelegramPollingSession {
     this.opts.log(
       `[telegram][diag] isolated polling ingress started account=${this.opts.accountId}`,
     );
+    pollingDiagnostics.publish(2);
     const pollState: {
       startedAt: number | null;
       offset: number | null;
@@ -360,6 +365,7 @@ export class TelegramPollingSession {
         }
       };
       if (message.type === "poll-start") {
+        pollingDiagnostics.publish(3);
         liveness.noteGetUpdatesStarted({ offset: message.offset }, message.startedAt);
         pollState.startedAt = message.startedAt;
         pollState.offset = message.offset;
@@ -369,6 +375,7 @@ export class TelegramPollingSession {
         return;
       }
       if (message.type === "poll-success") {
+        pollingDiagnostics.publish(message.count === 0 ? 4 : 5);
         liveness.noteGetUpdatesSuccessCount(message.count, message.finishedAt);
         liveness.noteGetUpdatesFinished();
         resetTelegramRestartBackoffState(this.#restartBackoffState);
@@ -380,6 +387,7 @@ export class TelegramPollingSession {
         return;
       }
       if (message.type === "poll-error") {
+        pollingDiagnostics.publish(6);
         this.#nextDeliveryDrainAt = 0;
         const retryAfterMs =
           message.errorCode === 429 &&
@@ -400,10 +408,12 @@ export class TelegramPollingSession {
           `[telegram][diag] isolated polling worker batch received queued=${message.queued}`,
         );
         void (async () => {
+          pollingDiagnostics.publish(7);
           let updateId = -1;
           for (const update of message.updates) {
             const id = resolveTelegramUpdateId(update);
             if (id === null) {
+              pollingDiagnostics.publish(8);
               ackSpooledUpdate(message.requestId, {
                 ok: false,
                 message: "Telegram update missing numeric update_id.",
@@ -414,8 +424,10 @@ export class TelegramPollingSession {
           }
           try {
             await ingressMonitor.admitBatch(message.updates);
+            pollingDiagnostics.publish(9);
             this.opts.log(`[telegram][diag] isolated polling batch spooled updateId=${updateId}`);
           } catch (err: unknown) {
+            pollingDiagnostics.publish(10);
             this.opts.log(
               `[telegram] isolated polling batch spool failed updateId=${updateId}: ${formatErrorMessage(err)}`,
             );
@@ -446,6 +458,7 @@ export class TelegramPollingSession {
     };
     const stopOnAbort = () => {
       abortMedia();
+      pollingDiagnostics.publish(13);
       void stopWorker();
     };
     this.opts.abortSignal?.addEventListener("abort", stopOnAbort, { once: true });
@@ -489,6 +502,7 @@ export class TelegramPollingSession {
       }
       this.#transportState.markDirty();
       this.opts.log(`[telegram] ${stall.message}`);
+      pollingDiagnostics.publish(11);
       this.#status.noteError(stall.message, "recovering");
       requestStopForRestart();
     }, POLL_WATCHDOG_INTERVAL_MS);
@@ -503,6 +517,7 @@ export class TelegramPollingSession {
           return "exit";
         }
         abortMedia();
+        pollingDiagnostics.publish(12);
         const isConflict = pollState.errorCode === 409;
         if (isConflict) {
           this.#webhookCleared = false;
@@ -555,6 +570,7 @@ export class TelegramPollingSession {
       await stopWorker();
       await waitForGracefulStop(() => ingressMonitor.stop());
       await ingressMonitor.waitForDeferredClaims();
+      pollingDiagnostics.publish(14);
     }
   }
 }

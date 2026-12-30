@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import fs from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import os from "node:os";
@@ -936,6 +937,42 @@ describe("TelegramPollingSession", () => {
       }
     });
   });
+
+  it.for([
+    { outcome: "admitted", update: directUpdate(41, 324, "private"), code: 9 },
+    { outcome: "invalid", update: { text: "private" }, code: 8 },
+    { outcome: "rejected", update: { ...directUpdate(41, 324, "private"), invalid: 1n }, code: 10 },
+  ])(
+    "reports fixed QA codes through $outcome batch shutdown",
+    async ({ update, code }, context) => {
+      await withTempSpool(async (stateDir) => {
+        const events: unknown[] = [];
+        const diagnostics = channel("openclaw.qa.telegram.v1");
+        const collect = (value: unknown) => events.push(value);
+        diagnostics.subscribe(collect);
+        try {
+          const { worker, lifetime } = startIntake(context, { stateDir });
+          try {
+            await lifetime.wait(worker.listening);
+            worker.emit({ type: "poll-start", offset: 4321, startedAt: 1234 });
+            worker.emit({ type: "poll-success", count: 0, finishedAt: 1235 });
+            worker.emit({ type: "poll-error", message: "private", finishedAt: 1236 });
+            worker.emit({ type: "updates", requestId: "private", updates: [update], queued: 1 });
+            await lifetime.wait(worker.firstAck);
+            expect(worker.ackSpooledUpdate).toHaveBeenCalledWith(
+              "private",
+              expect.objectContaining({ ok: code === 9 }),
+            );
+          } finally {
+            await lifetime.close();
+          }
+          expect(events).toEqual([2, 3, 4, 6, 7, code, 13, 14]);
+        } finally {
+          diagnostics.unsubscribe(collect);
+        }
+      });
+    },
+  );
 
   it("rejects a malformed response before admitting any updates or advancing the offset", async (context) => {
     await withTempSpool(async (tempDir) => {

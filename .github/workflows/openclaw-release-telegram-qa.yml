@@ -973,7 +973,11 @@ jobs:
           ${sut_user} soft nproc 256
           EOF
 
+          sudo install -d -o root -g "$runner_gid" -m 0750 "$runtime_root/diagnostics"
           sudo tee "$preload" >/dev/null <<'PRELOAD'
+          import { channel } from "node:diagnostics_channel";
+          import fs from "node:fs";
+          import path from "node:path";
           import process from "node:process";
           import { isMainThread } from "node:worker_threads";
 
@@ -983,6 +987,34 @@ jobs:
             }
             delete process.env.OPENCLAW_QA_SUT_PREENTRY_STOP;
             process.kill(process.pid, "SIGSTOP");
+            const counts = new Uint32Array(15);
+            let total = 0;
+            let lost = false;
+            channel("openclaw.qa.telegram.v1").subscribe((code) => {
+              if (lost || !Number.isInteger(code) || code < 1 || code > counts.length || total >= 131072) {
+                lost = true;
+                return;
+              }
+              counts[code - 1]++;
+              total++;
+            });
+            process.once("exit", () => {
+              try {
+                const leaf = path.join(process.env.OPENCLAW_STATE_DIR, `.qa-telegram-${process.pid}`);
+                const fd = fs.openSync(leaf, fs.constants.O_CREAT | fs.constants.O_EXCL |
+                  fs.constants.O_NOFOLLOW | fs.constants.O_WRONLY, 0o600);
+                try {
+                  const frame = Buffer.alloc(64);
+                  frame.writeUInt32LE(lost ? 0xffffffff : total);
+                  counts.forEach((count, index) => frame.writeUInt32LE(count, 4 + index * 4));
+                  fs.writeSync(fd, frame);
+                } finally {
+                  fs.closeSync(fd);
+                }
+              } catch {
+                // A missing or short frame fails reconciliation against the trusted launch list.
+              }
+            });
           }
           PRELOAD
           sudo chown root:root "$preload"
@@ -1427,9 +1459,50 @@ jobs:
             fi
             [[ -d "$temp_root" && "$(realpath -e "$temp_root")" == "$temp_root" ]]
             [[ "$(stat -c '%u' "$temp_root")" == "$RUNNER_UID" ]]
-            # Preserve SUT-private modes until final shutdown. Unlink its tree
-            # without changing ownership or following links into other roots.
-            rm -rf --one-file-system -- "$temp_root"
+            trap 'rm -rf --one-file-system -- "$temp_root"' EXIT
+            stage="$(mktemp "$RUNTIME_ROOT/diagnostics/pending.XXXXXXXX")"
+            if /usr/bin/env -i /usr/bin/setpriv --reuid="$SUT_UID" --regid="$SUT_GID" \
+              --clear-groups --no-new-privs --bounding-set=-all \
+              /usr/bin/python3 -I -S - "$temp_root" >"$stage" 2>/dev/null <<'FRAME'
+          import json, os, re, stat, struct, sys
+
+          root = sys.argv[1]
+          state = os.path.join(root, 'state')
+          frames = {}
+          if os.path.lexists(state):
+              directory = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+              info = os.fstat(directory)
+              if (info.st_dev != os.stat(root).st_dev or info.st_uid != os.getuid()
+                      or stat.S_IMODE(info.st_mode) != 0o700):
+                  sys.exit(1)
+              with os.scandir(directory) as entries:
+                  for index, entry in enumerate(entries):
+                      if index >= 4096:
+                          sys.exit(1)
+                      if not entry.name.startswith('.qa-telegram-'):
+                          continue
+                      match = re.fullmatch(r'\.qa-telegram-([1-9][0-9]{0,9})', entry.name)
+                      if not match or len(frames) >= 128:
+                          sys.exit(1)
+                      fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                      try:
+                          st = os.fstat(fd)
+                          if (not stat.S_ISREG(st.st_mode) or st.st_dev != info.st_dev or st.st_nlink != 1
+                                  or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o600 or st.st_size != 64):
+                              sys.exit(1)
+                          total, *counts = struct.unpack('<16I', os.read(fd, 65))
+                          if not 0 < total <= 131072 or total != sum(counts):
+                              sys.exit(1)
+                          frames[match[1]] = counts
+                      finally:
+                          os.close(fd)
+              os.close(directory)
+          print(json.dumps(frames))
+          FRAME
+            then
+              chown "$RUNNER_UID:$RUNNER_GID" "$stage"
+              mv -T "$stage" "${stage/pending./ready.}"
+            fi
             exit 0
           fi
 
@@ -2369,27 +2442,88 @@ jobs:
           NODE
           chmod 0600 "$redactor_script"
 
-          # The live suite can launch more than eight gateways. Keep the newest
-          # bounded tails instead of failing diagnostics after a successful lane.
-          mapfile -d '' -t gateway_logs < <(
-            sudo find "$RUNTIME_ROOT/tmp" -xdev -type f -name 'openclaw-*.log' -printf '%T@\t%p\0' |
-              sort -z -nr |
-              sed -z -n '1,8p' |
-              cut -z -f2-
-          )
+          /usr/bin/python3 -I -S - "$RUNTIME_ROOT" "$OUTPUT_DIR/process-boundary" "$trusted_temp_root" <<'SELECT'
+          import json, os, re, stat, subprocess, sys
+          from pathlib import Path
+
+          runtime, boundary, target = map(Path, sys.argv[1:])
+          uid = os.getuid()
+          def require(ok):
+              if not ok:
+                  sys.exit('Invalid or incomplete Telegram diagnostics')
+
+          def children(directory):
+              require(directory.resolve(strict=True) == directory and directory.is_dir())
+              with os.scandir(directory) as entries:
+                  for index, item in enumerate(entries):
+                      require(index < 512)
+                      yield Path(item.path)
+
+          def read_private(file):
+              fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+              try:
+                  st = os.fstat(fd)
+                  require(stat.S_ISREG(st.st_mode) and st.st_uid == uid and st.st_nlink == 1
+                          and stat.S_IMODE(st.st_mode) == 0o600 and 0 < st.st_size <= 1048576)
+                  data = os.read(fd, 1048577)
+                  require(len(data) == st.st_size)
+                  return json.loads(data)
+              finally:
+                  os.close(fd)
+
+          for parent in (runtime / 'tmp', runtime / 'tmp' / f'openclaw-{uid}'):
+              require(parent.lstat().st_uid == uid)
+              for root in children(parent):
+                  if root.name.startswith('openclaw-qa-suite-'):
+                      require(root.resolve(strict=True) == root and root.is_dir() and root.lstat().st_uid == uid)
+                      subprocess.run(['/usr/local/bin/openclaw-telegram-sut-launcher', '--cleanup-temp-root', str(root)], check=True)
+
+          launches = {}
+          for part in children(boundary):
+              if re.fullmatch(r'runtime-boundary-[a-f0-9-]{36}\.json', part.name):
+                  for launch in read_private(part)['launches']:
+                      pid = launch['pid']
+                      require(type(pid) is int and pid > 1 and pid not in launches and len(launches) < 512)
+                      require(re.fullmatch('[0-9]{1,20}', launch['procStartTicks']))
+                      launches[pid] = int(launch['procStartTicks'])
+
+          keys = ['initFailed', 'ingressStarted', 'pollStarted', 'pollEmpty', 'pollNonempty', 'pollError',
+                  'batchReceived', 'invalidUpdate', 'admitted', 'admissionFailed', 'stalled', 'workerFailed',
+                  'abortRequested', 'cycleClosed', 'embeddedModelStarted']
+          records = {}
+          for stage in children(runtime / 'diagnostics'):
+              require(stage.name.startswith('ready.'))
+              for key, counts in read_private(stage).items():
+                  require(re.fullmatch('[1-9][0-9]{0,9}', key))
+                  pid = int(key)
+                  require(pid in launches and pid not in records and type(counts) is list and len(counts) == len(keys))
+                  require(all(type(n) is int and n >= 0 for n in counts) and sum(counts) <= 131072)
+                  record = dict(zip(keys, counts))
+                  require(any(record[k] for k in ('initFailed', 'pollEmpty', 'pollNonempty', 'pollError',
+                          'invalidUpdate', 'admitted', 'admissionFailed', 'stalled', 'workerFailed', 'embeddedModelStarted')))
+                  require(record['ingressStarted'] == record['cycleClosed'])
+                  require(record['pollEmpty'] + record['pollNonempty'] + record['pollError'] <= record['pollStarted'])
+                  require(record['ingressStarted'] or not any(counts[2:14]))
+                  require(record['batchReceived'] == record['invalidUpdate'] + record['admitted'] + record['admissionFailed'])
+                  records[pid] = record
+          require(records.keys() == launches.keys())
+          for index, pid in enumerate(sorted(records, key=lambda p: (launches[p], p), reverse=True)[:8]):
+              with (target / f'tail-{index}').open('x') as out:
+                  print(json.dumps(records[pid], separators=(',', ':')), file=out)
+          SELECT
+          shopt -s nullglob
+          gateway_logs=("$trusted_temp_root"/tail-*)
           ((${#gateway_logs[@]} <= 8))
           if [[ "$RUN_LANE_OUTCOME" != "success" ]]; then
             ((${#gateway_logs[@]} > 0))
           fi
           for index in "${!gateway_logs[@]}"; do
-            log_path="$(sudo realpath -e "${gateway_logs[$index]}")"
-            case "$log_path" in
-              "$RUNTIME_ROOT"/tmp/*) ;;
-              *) echo "Telegram gateway log escaped the isolated runtime root." >&2; exit 1 ;;
-            esac
-            [[ "$(sudo stat -c '%F' "$log_path")" == "regular file" ]]
+            log_path="${gateway_logs[$index]}"
             output_path="${diagnostics_dir}/gateway-internal-tail-$((index + 1)).log"
-            sudo cat "$log_path" | node --import tsx "$redactor_script" "$output_path"
+            node --import tsx "$redactor_script" "$trusted_temp_root/checked" <"$log_path"
+            [[ -s "$trusted_temp_root/checked" ]]
+            cmp -s "$log_path" "$trusted_temp_root/checked"
+            mv -T "$trusted_temp_root/checked" "$output_path"
           done
 
           mapfile -t model_config_proofs < <(
