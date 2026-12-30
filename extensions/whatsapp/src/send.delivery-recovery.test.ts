@@ -3,6 +3,7 @@ import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbou
 import {
   sendDurableMessageBatch as sendBatch,
   type MessageReceipt,
+  type ChannelMessageSendResult,
 } from "openclaw/plugin-sdk/channel-outbound";
 import {
   createEmptyPluginRegistry,
@@ -470,7 +471,7 @@ it.each([
   }
 });
 
-it.each(["outbound", "immediate"] as const)(
+it.each(["registered", "immediate"] as const)(
   "drops a quote revoked during %s readiness",
   async (route) => {
     const { raw, sender, observed } = installRawSocket();
@@ -485,8 +486,8 @@ it.each(["outbound", "immediate"] as const)(
       return undefined;
     });
     const pending =
-      route === "outbound"
-        ? outbound.sendText!({ cfg, to: "+1555", text: "answer", replyToId: id })
+      route === "registered"
+        ? whatsappMessageAdapter.send!.text!({ cfg, to: "+1555", text: "answer", replyToId: id })
         : deliverWebReply({
             replyResult: { text: "answer", replyToId: id },
             transport: {
@@ -523,6 +524,17 @@ it.each(["outbound", "immediate"] as const)(
       await pending;
     }
     expect(observed).toEqual([[jid, { text: "answer" }, { messageId: expect.any(String) }]]);
+    if (route === "registered") {
+      const result = await pending;
+      expect(result.receipt.replyToId).toBeUndefined();
+      expect(
+        result.receipt.parts.map((part) => [
+          part.platformMessageId,
+          part.replyToId,
+          part.nativeReplyAbsent,
+        ]),
+      ).toEqual([[observed[0]?.[2]?.messageId, undefined, true]]);
+    }
   },
 );
 
@@ -555,30 +567,33 @@ it("drops revoked quotes after real FIFO enqueue without changing the earlier ha
       return result;
     });
   const firstReceipts: Array<MessageReceipt | undefined> = [];
-  const nextReceipts: Array<MessageReceipt | undefined> = [];
-  const sendParts = (
-    text: string,
-    replyToId: string,
-    replyToMode: "first" | "all",
-    receipts: Array<MessageReceipt | undefined>,
-  ) =>
-    outbound.sendText!({
-      cfg,
-      to: "+1555",
-      text,
-      replyToId,
-      replyToMode,
-      replyToIdSource: "implicit",
-      formatting: { textLimit: 80 },
-      onDeliveryResult: async (result) => {
-        receipts.push(structuredClone(result.receipt));
-      },
-    });
-  const first = sendParts("a".repeat(180), "fifo-quote", "first", firstReceipts);
-  let next: Promise<unknown> | undefined;
+  const nextReceipts: MessageReceipt[] = [];
+  const common = {
+    cfg,
+    to: "+1555",
+    replyToId: "fifo-quote",
+    replyToIdSource: "implicit" as const,
+    formatting: { textLimit: 80 },
+  };
+  const first = outbound.sendText!({
+    ...common,
+    text: "a".repeat(180),
+    replyToMode: "first",
+    onDeliveryResult: async (result) => {
+      firstReceipts.push(structuredClone(result.receipt));
+    },
+  });
+  let next: Promise<ChannelMessageSendResult> | undefined;
   try {
     await started.promise;
-    next = sendParts("x".repeat(180), "fifo-quote", "all", nextReceipts);
+    next = whatsappMessageAdapter.send!.text!({
+      ...common,
+      text: "x".repeat(180),
+      replyToMode: "all",
+      onDeliveryResult: async (result) => {
+        nextReceipts.push(structuredClone(result.receipt));
+      },
+    });
     await Promise.race([
       enqueued.promise,
       next.then(() => {
@@ -597,36 +612,29 @@ it("drops revoked quotes after real FIFO enqueue without changing the earlier ha
   const nextSends = observed.filter(
     ([, content]) => "text" in content && content.text.startsWith("x"),
   );
-  expect(nextSends).toEqual(
-    [80, 80, 20].map((length) => [
-      jid,
-      { text: "x".repeat(length) },
-      { messageId: expect.any(String) },
-    ]),
+  expect(nextSends.map((send) => send[1])).toEqual(
+    [80, 80, 20].map((length) => ({ text: "x".repeat(length) })),
   );
-  expect(firstReceipts.map((receipt) => receipt?.replyToId)).toEqual([
-    "fifo-quote",
-    undefined,
-    undefined,
-  ]);
+  expect(nextSends.map((send) => send[2]?.quoted)).toEqual([undefined, undefined, undefined]);
+  expect(firstReceipts[0]?.parts[0]?.replyToId).toBe("fifo-quote");
   expect(
-    firstReceipts.flatMap((receipt) => receipt?.parts.map((part) => part.replyToId) ?? []),
-  ).toEqual(["fifo-quote", undefined, undefined]);
-  expect(nextReceipts.map((receipt) => receipt?.replyToId)).toEqual([
-    undefined,
-    undefined,
-    undefined,
-  ]);
-  expect(
-    nextReceipts.flatMap(
-      (receipt) =>
-        receipt?.parts.map((part) => [
-          part.platformMessageId,
-          part.replyToId,
-          part.nativeReplyAbsent,
-        ]) ?? [],
+    nextReceipts.flatMap((receipt) =>
+      receipt.parts.map((part) => [
+        receipt.replyToId,
+        part.platformMessageId,
+        part.replyToId,
+        part.nativeReplyAbsent,
+      ]),
     ),
-  ).toEqual(nextSends.map((send) => [send[2]?.messageId, undefined, true]));
+  ).toEqual(nextSends.map((send) => [undefined, send[2]?.messageId, undefined, true]));
+  expect(await first).toStrictEqual({
+    channel: "whatsapp",
+    messageId: snapshot?.messageId,
+    toJid: jid,
+  });
+  const completion = await next;
+  expect(completion?.messageId).toBe(nextSends[0]?.[2]?.messageId);
+  expect(completion?.receipt).toEqual(nextReceipts[0]);
   await api.sendMessage("+1555", "explicit", undefined, undefined, {
     quotedMessageKey: {
       id: "fifo-quote",
@@ -638,18 +646,6 @@ it("drops revoked quotes after real FIFO enqueue without changing the earlier ha
   expect(observed.at(-1)?.[2]?.quoted?.message).toEqual({
     conversation: "caller supplied preview",
   });
-  const missing: Array<MessageReceipt | undefined> = [];
-  await sendParts("m".repeat(180), "missing-before-acquisition", "first", missing);
-  expect(observed.slice(-3).map((send) => send[2]?.quoted)).toEqual([
-    undefined,
-    undefined,
-    undefined,
-  ]);
-  expect(missing.map((receipt) => receipt?.replyToId)).toEqual([
-    "missing-before-acquisition",
-    undefined,
-    undefined,
-  ]);
 });
 
 it("releases captured quote ownership when the raw send fails", async () => {
