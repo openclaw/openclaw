@@ -3,7 +3,11 @@ import { createTestOperatorAuthority } from "../../agents/admitted-run-context.t
 import { FailoverError } from "../../agents/failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
-import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
+import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
 import { createDiagnosticLogRecordCapture } from "../../logging/test-helpers/diagnostic-log-capture.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -87,9 +91,14 @@ beforeEach(() => {
 
 describe("generateConversationLabel", () => {
   it("uses utility backups for implicit thread and topic labels", async () => {
-    runIsolatedCompletion
-      .mockRejectedValueOnce(unavailable())
-      .mockResolvedValueOnce({ text: "Garden planning" });
+    const parents = new Set<string | undefined>();
+    runIsolatedCompletion.mockImplementation(async ({ model }) => {
+      parents.add(getActiveDiagnosticTraceContext()?.spanId);
+      if (model === "gpt-mini") {
+        throw unavailable();
+      }
+      return { text: "Garden planning" };
+    });
 
     await expect(
       generate({
@@ -97,6 +106,7 @@ describe("generateConversationLabel", () => {
         agentId: "main",
       }),
     ).resolves.toBe("Garden planning");
+    expect([...parents]).toEqual([expect.any(String)]);
     expect(attemptedRoutes("model", "streamParamsMode")).toEqual([
       ["gpt-mini", undefined],
       ["utility-backup", undefined],
@@ -468,11 +478,14 @@ describe("generateConversationLabelWithFallback", () => {
         throw unavailable();
       });
 
-      const label = fallback({
-        cfg,
-        utilityModelRef: "label-test/utility",
-        regularModelRef: "label-test/main",
-      });
+      const dashboard = createDiagnosticTraceContext();
+      const label = runWithDiagnosticTraceContext(dashboard, () =>
+        fallback({
+          cfg,
+          utilityModelRef: "label-test/utility",
+          regularModelRef: "label-test/main",
+        }),
+      );
 
       if (outcome === "exhausted") {
         await expect(label).rejects.toThrow("conversation label generation failed");
@@ -480,7 +493,7 @@ describe("generateConversationLabelWithFallback", () => {
         await expect(label).resolves.toBe("Garden planning");
       }
       expect(attemptedModels()).toEqual(["utility", "utility-backup", "main"]);
-      expect([...parents]).toEqual([expect.any(String)]);
+      expect([...parents]).toEqual([dashboard.spanId]);
     },
   );
 

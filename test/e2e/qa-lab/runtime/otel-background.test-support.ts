@@ -12,7 +12,10 @@ import {
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../../../src/infra/diagnostic-trace-context.js";
-import { runWithExportedDiagnosticTraceContext } from "../../../../src/infra/diagnostic-trace-propagation.js";
+import {
+  runWithBackgroundCompletionTrace,
+  runWithExportedDiagnosticTraceContext,
+} from "../../../../src/infra/diagnostic-trace-propagation.js";
 import { deliverOutboundPayloadsCore } from "../../../../src/infra/outbound/deliver-core.js";
 import { createUnmodifiedPreparedOutboundBatch } from "../../../../src/infra/outbound/prepared-batch.js";
 import {
@@ -26,11 +29,25 @@ import {
   createTestRegistry,
 } from "../../../../src/test-utils/channel-plugins.js";
 
-export { startDiagnosticGatewayHttpSpan } from "../../../../src/infra/diagnostic-trace-propagation.js";
+export {
+  runWithDashboardTurnTrace,
+  startDiagnosticGatewayHttpSpan,
+} from "../../../../src/infra/diagnostic-trace-propagation.js";
+export {
+  logMessageDispatchStarted,
+  logMessageProcessed,
+} from "../../../../src/logging/diagnostic.js";
 
 export function runOtelBackgroundCompletion(
   purpose: "session-observer" | "session-activity-summary" | "conversation-label" | "skill-diet",
 ) {
+  const run = () => runAttempts(purpose);
+  return purpose === "conversation-label" || purpose === "skill-diet"
+    ? runWithBackgroundCompletionTrace(purpose, run)
+    : run();
+}
+
+function runAttempts(purpose: Parameters<typeof runOtelBackgroundCompletion>[0]) {
   const config = {
     agents: {
       defaults: { utilityModel: { primary: "local/primary", fallbacks: ["local/backup"] } },

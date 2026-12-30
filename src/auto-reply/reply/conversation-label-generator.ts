@@ -142,16 +142,6 @@ async function runLabelAttempts(
   params: LabelAttemptParams,
   deadline?: number,
 ): Promise<string | null> {
-  const run = () => runLabelAttemptsWithDeadline(params, deadline);
-  return isDiagnosticsEnabled(params.cfg)
-    ? runWithBackgroundCompletionTrace("conversation-label", run)
-    : run();
-}
-
-async function runLabelAttemptsWithDeadline(
-  params: LabelAttemptParams,
-  deadline?: number,
-): Promise<string | null> {
   if (deadline === undefined) {
     return await runLabelAttemptsBeforeDeadline(params);
   }
@@ -314,13 +304,17 @@ export async function generateConversationLabel(
   const timeoutMs =
     resolvePositiveInteger(params.timeoutMs, 0) ||
     resolveTimeoutMs("conversation-label", 15_000, params.cfg);
-  return await runLabelAttempts({
-    ...params,
-    agentId,
-    attempts,
-    timeoutMs,
-    streamParamsMode: undefined,
-  });
+  const run = () =>
+    runLabelAttempts({
+      ...params,
+      agentId,
+      attempts,
+      timeoutMs,
+      streamParamsMode: undefined,
+    });
+  return isDiagnosticsEnabled(params.cfg)
+    ? runWithBackgroundCompletionTrace("conversation-label", run)
+    : run();
 }
 
 export async function generateConversationLabelWithFallback(

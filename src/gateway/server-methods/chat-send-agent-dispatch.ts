@@ -26,6 +26,7 @@ import { runWithoutSessionActorStorage } from "../../config/sessions/session-act
 import { amendSessionFailureNotice } from "../../config/sessions/session-run-failure-notice.js";
 import { describeTranscriptCorrectionFailure } from "../../config/sessions/session-transcript-cold-error.js";
 import { reserveAgentTerminalEvent } from "../../infra/agent-events.js";
+import { runWithDashboardTurnTrace } from "../../infra/diagnostic-trace-propagation.js";
 import {
   measureDiagnosticsTimelineSpan,
   withDiagnosticsTimelineObserver,
@@ -101,6 +102,14 @@ const steeredRepliesLoader = createLazyImportLoader(
 );
 
 export function startChatDispatch(params: StartChatDispatchParams): Promise<void> {
+  const turnTrace = { runId: params.session.clientRunId };
+  return runWithDashboardTurnTrace(turnTrace, () => dispatchChatInScope(params, turnTrace));
+}
+
+function dispatchChatInScope(
+  params: StartChatDispatchParams,
+  turnTrace: { runId: string },
+): Promise<void> {
   const {
     diagnostics,
     admissionStartedAt,
@@ -495,6 +504,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             transcriptStart,
           ) => {
             queuedFollowup.onRunStarted(runId);
+            turnTrace.runId = runId;
             diagnostics.finish();
             replyDispatchRun = options;
             if (activeRunAbort.markExecutionStarted()) {

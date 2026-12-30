@@ -37,7 +37,10 @@ import {
 } from "openclaw/plugin-sdk/runtime-env";
 import { expect, onTestFinished, test, vi } from "vitest";
 import {
+  logMessageDispatchStarted,
+  logMessageProcessed,
   runOtelBackgroundCompletion,
+  runWithDashboardTurnTrace,
   runWithWorkshopTrace,
   sendOtelCronAnnouncement,
   startDiagnosticGatewayHttpSpan,
@@ -797,6 +800,53 @@ test("exports background attempts under their run and cron delivery under its en
       expect.objectContaining({ traceId: processed?.traceId, parentSpanId: processed?.spanId }),
     ]),
   );
+});
+
+test("keeps live and deferred Dashboard label attempts on the requesting harness, not a sibling", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: "http://127.0.0.1:" + port,
+    traces: true,
+  });
+  const request = createDiagnosticTraceContext();
+  const first = {
+    ...runBase,
+    harnessId: "openclaw",
+    trace: createChildDiagnosticTraceContext(request),
+  };
+  const sibling = {
+    ...first,
+    runId: "other",
+    harnessId: "other",
+    trace: createChildDiagnosticTraceContext(request),
+  };
+  await runWithDashboardTurnTrace({ runId: first.runId }, () =>
+    runWithDiagnosticTraceContext(request, async () => {
+      logMessageDispatchStarted({ channel: "webchat", source: "replyResolver" });
+      emit({ type: "harness.run.started", ...first });
+      emit({ type: "harness.run.started", ...sibling });
+      await waitForDiagnosticEventsDrained();
+      await runOtelBackgroundCompletion("conversation-label");
+      emit({ type: "harness.run.completed", ...sibling, ...completed });
+      emit({ type: "harness.run.completed", ...first, ...completed });
+      logMessageProcessed({ channel: "webchat", ...completed });
+      await waitForDiagnosticEventsDrained();
+      await runOtelBackgroundCompletion("conversation-label");
+    }),
+  );
+  await waitForDiagnosticEventsDrained();
+  await service.stop?.(ctx);
+  const spans = receiver.capturedSpans;
+  const message = spans.find((span) => span.name === "openclaw.message.processed");
+  const harness = spans.find((span) => span.attributes["openclaw.harness.id"] === "openclaw");
+  expect(harness?.parentSpanId).toBe(message?.spanId);
+  const calls = spans.filter((span) => span.name === "openclaw.model.usage");
+  expect(calls).toHaveLength(4);
+  expect(new Set(calls.map((span) => span.parentSpanId))).toEqual(new Set([harness?.spanId]));
+  expect(new Set(calls.map((span) => span.traceId))).toEqual(new Set([message?.traceId]));
 });
 
 test("exports a Workshop review trigger on its parent and harness without using the run ID", async () => {

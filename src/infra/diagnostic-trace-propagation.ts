@@ -91,33 +91,39 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
   }),
 );
 
-const backgroundOwner = new AsyncContext<{ purpose: BackgroundOperation; spanId?: string }>(
-  Symbol.for("openclaw.backgroundOperationOwner"),
-);
+type DashboardTurn = { runId: string; harness?: DiagnosticTraceContext };
+const dashboardTurn = new AsyncContext<DashboardTurn>(Symbol.for("openclaw.dashboardTurnTrace"));
+
+export function runWithDashboardTurnTrace<T>(turn: DashboardTurn, run: () => T): T {
+  return dashboardTurn.run(turn, run);
+}
+
+export function noteDashboardHarnessTrace(
+  runId: string,
+  trace: DiagnosticTraceContext | undefined,
+) {
+  const turn = dashboardTurn.getStore();
+  if (turn && trace?.spanId && turn.runId === runId) {
+    turn.harness = trace;
+  }
+}
 
 export function runWithBackgroundCompletionTrace<T>(
   purpose: BackgroundOperation,
   run: () => Promise<T>,
 ): Promise<T> {
-  const active = getActiveDiagnosticTraceContext();
-  const owner = backgroundOwner.getStore();
-  if (
-    (purpose === "conversation-label" || purpose === "skill-diet") &&
-    owner?.purpose === purpose &&
-    active?.spanId &&
-    active.spanId === owner.spanId
-  ) {
-    return run();
-  }
-  const execute = (context: DiagnosticTraceContext) =>
-    backgroundOwner.run({ purpose, spanId: context.spanId }, run);
-  if (purpose === "conversation-label" && active) {
+  if (purpose === "conversation-label") {
+    const active = getActiveDiagnosticTraceContext();
+    const harness = dashboardTurn.getStore()?.harness;
+    const bridge = tracePropagationState.activeBridge;
     let turn: DiagnosticTraceContext | undefined;
     try {
-      turn = tracePropagationState.activeBridge?.resolveTurnContext?.(active);
+      turn =
+        (harness && bridge?.resolveTurnContext?.(harness)) ??
+        (active && bridge?.resolveTurnContext?.(active));
     } catch {}
     if (turn) {
-      return runWithDiagnosticTraceContext(turn, () => execute(turn));
+      return runWithDiagnosticTraceContext(turn, run);
     }
   }
   const trace = freezeDiagnosticTraceContext(createDiagnosticTraceContext());
@@ -128,7 +134,7 @@ export function runWithBackgroundCompletionTrace<T>(
     } catch {}
     let failed = true;
     try {
-      const result = await execute(trace);
+      const result = await run();
       failed = false;
       return result;
     } finally {

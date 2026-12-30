@@ -462,7 +462,7 @@ async function generateDashboardSessionTitle(params: {
     params.onFallback?.();
     return null;
   };
-  return retryAfter && isDiagnosticsEnabled(params.cfg)
+  return isDiagnosticsEnabled(params.cfg)
     ? runWithBackgroundCompletionTrace("conversation-label", generate)
     : generate();
 }
