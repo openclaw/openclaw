@@ -12,6 +12,8 @@ const enNewSessionRuntime = {
       "Device setup was still in progress at the last check. Your message hasn’t been sent. Retry checks setup first.",
     placementCompletionUnconfirmed:
       "OpenClaw couldn’t confirm whether device setup finished. Your message hasn’t been sent. Retry checks setup first.",
+    placementStartOld:
+      "This start was interrupted more than an hour ago. Check that your message isn’t already in this chat, then retry.",
     placementCancelled:
       "Session setup was interrupted and the temporary session was cleaned up. Your prompt is kept here.",
     cloud: "Cloud",

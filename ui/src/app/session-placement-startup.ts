@@ -8,7 +8,12 @@ import {
   sessionPlacementRecoveryExactStorageKeys,
   sessionPlacementRecoveryStoredKeyMatches,
 } from "../lib/sessions/session-placement-recovery-storage-key.ts";
-import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
+import {
+  claimSessionPlacementRecoveries,
+  listSessionPlacementRecoveryStorageKeys,
+  listSharedSessionPlacementRecoveryKeys,
+  sessionPlacementRowWaitsForClick,
+} from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import type {
   SessionPlacementRecovery,
   SessionPlacementStartMode,
@@ -135,6 +140,9 @@ export function createApplicationPlacementStartup(
       }
     | undefined;
 
+  const openedChats = new Set<string>();
+  let pendingInOtherTab = (_sessionKey: string, _stored: boolean): boolean => false;
+
   const publish = () => listeners.forEach((listener) => listener());
   const readyClient = () => {
     const { client, phase } = gateway.snapshot;
@@ -218,6 +226,31 @@ export function createApplicationPlacementStartup(
       publish();
     }
     const client = readyClient();
+    if (client && !pending) {
+      const { gatewayUrl } = gateway.connection;
+      const { recoveryScope: scope } = client;
+      const current = capturePlacementStartupConnection(gateway, {
+        gatewayUrl,
+        recoveryScope: scope,
+      });
+      pendingInOtherTab = (sessionKey, stored) =>
+        current() &&
+        listSharedSessionPlacementRecoveryKeys(gatewayUrl, scope).some((key) =>
+          stored
+            ? sessionPlacementRecoveryStoredKeyMatches(key, gatewayUrl, scope, sessionKey)
+            : sessionPlacementRecoveryExactStorageKeys(gatewayUrl, scope, sessionKey).includes(key),
+        );
+      const opened = (key: string) =>
+        [...openedChats].some((chat) =>
+          sessionPlacementRecoveryExactStorageKeys(gatewayUrl, scope, chat).includes(key),
+        );
+      void claimSessionPlacementRecoveries(
+        gatewayUrl,
+        scope,
+        (key, row, creating) =>
+          !creating && (!sessionPlacementRowWaitsForClick(row) || opened(key)),
+      ).then((claimed) => claimed && resumeRecovery());
+    }
     if (runtime) {
       if (client) {
         for (const [sessionKey, readInput] of preRuntimeEntries) {
@@ -297,8 +330,23 @@ export function createApplicationPlacementStartup(
     );
   };
 
+  const recheckSharedRecoveries = (event: Event) => {
+    if (!(event instanceof StorageEvent) || event.key?.includes("placement-recovery")) {
+      resumeRecovery();
+      publish();
+    }
+  };
+  globalThis.addEventListener?.("focus", recheckSharedRecoveries);
+  globalThis.addEventListener?.("storage", recheckSharedRecoveries);
+
   return {
     get(sessionKey) {
+      if (!openedChats.has(sessionKey)) {
+        openedChats.add(sessionKey);
+        if (pendingInOtherTab(sessionKey, false)) {
+          queueMicrotask(() => resumeRecovery());
+        }
+      }
       const input = preRuntimeEntries.get(sessionKey)?.()?.input;
       const pending = input
         ? { targetKind: input.recovery.target.kind, startedAt: input.createdAt }
@@ -338,7 +386,8 @@ export function createApplicationPlacementStartup(
       return Boolean(
         preRuntimeEntries.get(sessionKey)?.() ||
         runtime?.hasPendingTurn(sessionKey) ||
-        pendingStoredRecovery?.read(sessionKey),
+        pendingStoredRecovery?.read(sessionKey) ||
+        pendingInOtherTab(sessionKey, false),
       );
     },
     hasPendingStoredTurn(sessionKey) {
@@ -347,7 +396,8 @@ export function createApplicationPlacementStartup(
           ([key, read]) => areStoredUiSessionKeysEquivalent(key, sessionKey) && read(),
         ) ||
         runtime?.hasPendingStoredTurn(sessionKey) ||
-        pendingStoredRecovery?.hasStored(sessionKey),
+        pendingStoredRecovery?.hasStored(sessionKey) ||
+        pendingInOtherTab(sessionKey, true),
       );
     },
     start: (input) => resumeRecovery({ input, persisted: input.persistRecovery }),
@@ -468,6 +518,8 @@ export function createApplicationPlacementStartup(
     subscribe: (listener) => registerListener(listeners, listener),
     dispose() {
       stopGateway?.();
+      globalThis.removeEventListener?.("focus", recheckSharedRecoveries);
+      globalThis.removeEventListener?.("storage", recheckSharedRecoveries);
       stopReloadGuard();
       disposed = true;
       runtime?.dispose();

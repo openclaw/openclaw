@@ -12,6 +12,7 @@ import {
   areUiSessionKeysEquivalent,
   areStoredUiSessionKeysEquivalent,
 } from "../lib/sessions/session-key.ts";
+import { isOldSessionPlacementStart } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import {
   clearSessionPlacementRecovery,
   listSessionPlacementRecoveries,
@@ -349,7 +350,18 @@ export default function createApplicationPlacementStartupRuntime(
       params.gateway.connection.gatewayUrl,
       snapshot.client.recoveryScope,
     )) {
-      start({ recovery, persistRecovery: true, mode: "recover", createdAt: Date.now() });
+      const old =
+        (recovery.phase === "dispatching" || recovery.phase === "sending") &&
+        !findEntry(recovery.sessionKey) &&
+        isOldSessionPlacementStart(recovery.savedAt);
+      const paused =
+        old && pauseSessionPlacementRecovery(recovery, t("newSession.placementStartOld"), true);
+      start({
+        recovery: paused ? paused.recovery : recovery,
+        persistRecovery: true,
+        mode: "recover",
+        createdAt: Date.now(),
+      });
     }
   };
 
@@ -463,7 +475,7 @@ export default function createApplicationPlacementStartupRuntime(
       if (!entry || entry.work.kind !== "paused" || !isCurrent(entry)) {
         return;
       }
-      const { reason, error: _error, ...submission } = entry.work.recovery;
+      const { reason, error: _error, savedAt: _savedAt, ...submission } = entry.work.recovery;
       const recovery: SessionPlacementPendingRecovery = {
         ...submission,
         phase: "dispatching",
