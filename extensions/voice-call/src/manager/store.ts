@@ -68,15 +68,17 @@ function createCallRecordStateStores(
   };
 }
 
+type StoredRefusal = CallRecord & { persistedAt?: number };
+
 function openInboundRefusals(
   storePath: string,
   stateRuntime?: VoiceCallStateRuntime["state"],
-): PluginStateKeyedStore<CallRecord, 2> {
+): PluginStateKeyedStore<StoredRefusal, 2> {
   const state = stateRuntime ?? getOptionalVoiceCallStateRuntime()?.state;
   if (!state) {
     throw new Error("Voice Call state runtime not initialized");
   }
-  return state.openKeyedStoreV2<CallRecord>({
+  return state.openKeyedStoreV2<StoredRefusal>({
     namespace: INBOUND_REFUSALS_NAMESPACE,
     maxEntries: MAX_CALL_RECORD_EVENTS,
     env: { ...process.env, OPENCLAW_STATE_DIR: storePath },
@@ -88,10 +90,10 @@ export async function persistInboundRefusal(
   call: CallRecord,
   stateRuntime?: VoiceCallStateRuntime["state"],
 ): Promise<void> {
-  await openInboundRefusals(storePath, stateRuntime).register(
-    call.providerCallId ?? call.callId,
-    call,
-  );
+  await openInboundRefusals(storePath, stateRuntime).register(call.providerCallId ?? call.callId, {
+    ...call,
+    persistedAt: nextCallRecordOrder().persistedAt,
+  });
 }
 
 function tryCreateCallRecordStateStores(
@@ -405,6 +407,10 @@ export async function loadActiveCallsFromStore(
       if (!parsed.success) {
         continue;
       }
+      lastCallRecordPersistedAt = Math.max(
+        lastCallRecordPersistedAt,
+        entry.value.persistedAt ?? entry.createdAt,
+      );
       trimCallReplayKeys(parsed.data.processedEventIds);
       for (const eventId of parsed.data.processedEventIds) {
         rememberManagerReplayKey(processedEventIds, eventId);
@@ -428,7 +434,9 @@ export async function findCallInStore(
     calls.findLast((call) => call.callId === callId) ??
     calls.findLast((call) => call.providerCallId === callId);
   const latest = match ? calls.findLast((call) => call.callId === match.callId) : undefined;
-  return refusal && (!latest || latest.callId === refusal.callId) ? refusal : latest;
+  return refusal && (!latest || latest.callId === refusal.callId)
+    ? CallRecordSchema.parse(refusal)
+    : latest;
 }
 
 export async function findCallByProviderCallIdInStore(
@@ -443,7 +451,9 @@ export async function findCallByProviderCallIdInStore(
     calls.findLast((call) => call.providerCallId === providerCallId) ??
     (fallbackCallId ? calls.findLast((call) => call.callId === fallbackCallId) : undefined);
   const latest = match ? calls.findLast((call) => call.callId === match.callId) : undefined;
-  return refusal && (!latest || latest.callId === refusal.callId) ? refusal : latest;
+  return refusal && (!latest || latest.callId === refusal.callId)
+    ? CallRecordSchema.parse(refusal)
+    : latest;
 }
 
 export async function getCallHistoryFromStore(
@@ -458,14 +468,16 @@ export async function getCallHistoryFromStore(
   try {
     const snapshots = stores ? await readCallRecordEventsWithOrder(stores) : [];
     const refusals = await openInboundRefusals(storePath, stateRuntime).entries();
-    const snapshotCallIds = new Set(snapshots.map(({ call }) => call.callId));
+    const refusedIds = new Set<string>();
     const visibleRefusals = refusals.flatMap((entry) => {
       const parsed = CallRecordSchema.safeParse(entry.value);
-      return parsed.success && !snapshotCallIds.has(parsed.data.callId)
-        ? [{ call: parsed.data, sortAt: entry.createdAt }]
-        : [];
+      if (!parsed.success) {
+        return [];
+      }
+      refusedIds.add(parsed.data.callId);
+      return [{ call: parsed.data, sortAt: entry.value.persistedAt ?? entry.createdAt }];
     });
-    return [...snapshots, ...visibleRefusals]
+    return [...snapshots.filter(({ call }) => !refusedIds.has(call.callId)), ...visibleRefusals]
       .toSorted((a, b) => a.sortAt - b.sortAt)
       .slice(-limit)
       .map(({ call }) => call);

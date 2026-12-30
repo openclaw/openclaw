@@ -3,7 +3,7 @@ import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { fetchWithSsrFGuard } from "../../api.js";
 import type { WebhookContext } from "../types.js";
-import { ProviderHttpError } from "./base.js";
+import { CallNeedsHangupError, ProviderHttpError } from "./base.js";
 import { TelnyxProvider } from "./telnyx.js";
 
 const PROVIDER_CONFIG = { apiKey: "KEY123", connectionId: "CONN456", publicKey: undefined };
@@ -281,6 +281,21 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
     providerCallId: "call-control-1",
     issueStream: () => stream,
   };
+
+  it.each([422, 504])(
+    "distinguishes definitive and uncertain inbound answer errors: %i",
+    async (status) => {
+      apiMocks.fetchWithSsrFGuard.mockResolvedValue({
+        response: Response.json({ errors: [{ detail: "answer failed" }] }, { status }),
+        finalUrl: "https://api.telnyx.com/v2/calls",
+        release: vi.fn(async () => {}),
+      });
+      const provider = new TelnyxProvider(PROVIDER_CONFIG);
+      await expect(provider.answerCall(answer)).rejects.toBeInstanceOf(
+        status === 422 ? CallNeedsHangupError : ProviderHttpError,
+      );
+    },
+  );
 
   it("embeds streaming fields in the answer action by default", async () => {
     mockResponse();

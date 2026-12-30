@@ -283,7 +283,7 @@ export class TelnyxProvider implements VoiceCallProvider {
         ...answerStreamingFields,
       });
     } catch (err) {
-      if (suppression) {
+      if (suppression || this.isDefinitiveCallPlacementFailure(err)) {
         throw new CallNeedsHangupError(
           `Telnyx answer failed before media started: ${formatErrorMessage(err)}`,
           { cause: err },

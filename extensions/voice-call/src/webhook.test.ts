@@ -407,6 +407,18 @@ it("never lets a stale owner release a newer same-key replay reservation", () =>
   expect(reserve().isReplay).toBe(true);
 });
 
+it("replays a terminal Twilio busy response without processing the call twice", async () => {
+  const { start, processEvent } = signedTwilio("capacity-retry", [], { inboundPolicy: "open" });
+  processEvent.mockResolvedValue({ kind: "processed", rejectedCapacity: true });
+  const send = await start(
+    "CallSid=CA-capacity&Direction=inbound&CallStatus=ringing&From=%2B15552222222&To=%2B15553333333",
+  );
+  const first = await xml(send());
+  expect(first).toContain('<Reject reason="busy"/>');
+  expect(await xml(send())).toBe(first);
+  expect(processEvent).toHaveBeenCalledOnce();
+});
+
 it("redelivers a signed callback after its unknown call is registered", async () => {
   const providerCallId = "CA-late-registration";
   const calls: CallRecord[] = [];

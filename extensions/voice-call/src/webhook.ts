@@ -775,7 +775,11 @@ export class VoiceCallWebhookServer {
       throw err;
     });
     const response = ownerResponse.then((payload) =>
-      this.provider.name === "twilio" ? buildTwilioResponse() : payload,
+      this.provider.name === "twilio" &&
+      payload.body !== buildTwilioResponse('<Reject reason="busy"/>').body &&
+      payload.body !== buildTwilioResponse('<Reject reason="rejected" />').body
+        ? buildTwilioResponse()
+        : payload,
     );
     void response.catch(() => {});
     const cachedEntry = { expiresAt: now + WEBHOOK_REPLAY_RESPONSE_TTL_MS, response };

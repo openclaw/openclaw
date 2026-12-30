@@ -1703,8 +1703,6 @@ export class RealtimeCallHandler {
 
     let callRecord: CallRecord | undefined;
     if (callerMeta.providerName === "telnyx") {
-      // A placement can time out after carrier acceptance. Keep this socket paused
-      // until the manager binds the carrier ID; never infer it from a media frame.
       let call = await this.manager.getCallForStream(callerMeta.callId);
       if (callerMeta.direction === "outbound") {
         while (call && !call.providerCallId) {

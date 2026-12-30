@@ -16,10 +16,15 @@ import { CallManager } from "./manager.js";
 import { createTestStorePath, FakeProvider, makePersistedCall } from "./manager.test-harness.js";
 import { findCallInStore } from "./manager/store.js";
 import * as callStore from "./manager/store.js";
-import { ProviderHttpError } from "./providers/base.js";
+import { CallNeedsHangupError, ProviderHttpError } from "./providers/base.js";
 import { setVoiceCallStateRuntime } from "./runtime-state.js";
 import type { VoiceCallRuntime } from "./runtime.js";
-import { CallRecordSchema, type CallRecord, type InitiateCallInput } from "./types.js";
+import {
+  CallRecordSchema,
+  type AnswerCallInput,
+  type CallRecord,
+  type InitiateCallInput,
+} from "./types.js";
 import { makeBridge } from "./webhook/realtime-call-control.test-helpers.js";
 import { speakOnRealtimeBridge } from "./webhook/realtime-call-session-control.js";
 import { RealtimeCallHandler } from "./webhook/realtime-handler.js";
@@ -638,6 +643,44 @@ it("waits for a capacity refusal when a restored status callback key is replayed
   await expect(statusCallback).rejects.toThrow("Synthetic delayed persistence failure");
   await refusal;
   expect(String(refusalFailure)).toContain("Synthetic delayed persistence failure");
+});
+
+it("releases the Telnyx stream and admits the next caller after a definitive answer failure", async () => {
+  const { manager, config, provider } = await createDelayedStore({
+    provider: new FakeProvider("telnyx"),
+    realtime: true,
+  });
+  config.inboundPolicy = "open";
+  config.maxConcurrentCalls = 1;
+  const issue = vi.fn(() => ({ token: "issued", streamUrl: "wss://example.test/media" }));
+  const release = vi.fn();
+  manager.streamSessionIssuer = issue;
+  manager.releaseStreamSessionsForCall = release;
+  Object.assign(provider, {
+    answerCall: async ({ issueStream, providerCallId }: AnswerCallInput) => {
+      issueStream?.();
+      if (providerCallId === "first") {
+        throw new CallNeedsHangupError("answer rejected");
+      }
+    },
+  });
+  const receive = (id: string) =>
+    manager.processEvent({
+      id: "evt-" + id,
+      type: "call.initiated",
+      callId: id,
+      providerCallId: id,
+      direction: "inbound",
+      from: "+15550006666",
+      to: "+15550000000",
+      timestamp: Date.now(),
+    });
+  await receive("first");
+  await vi.waitFor(() => expect(release).toHaveBeenCalledWith(expect.any(String), "first"));
+  expect(issue).toHaveBeenCalledOnce();
+  expect(manager.getActiveCalls()).toHaveLength(0);
+  await receive("second");
+  expect(manager.getActiveCalls().map((call) => call.providerCallId)).toEqual(["second"]);
 });
 
 it("retires pending stream sessions when a call finalizes", async () => {

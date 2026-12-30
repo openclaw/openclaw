@@ -425,6 +425,24 @@ it("reopens and updates a call record written by the V1 keyed stores", async () 
   expect(await findCallByProviderCallId(storePath, original.providerCallId!)).toEqual(updated);
 });
 
+it("shows the same latest refusal in status and history across rollback and legacy policy records", async () => {
+  const old = await saveCall("legacy-policy", {
+    providerCallId: "legacy-policy",
+    direction: "inbound",
+    state: "hangup-bot",
+    endedAt: Date.now(),
+    endReason: "hangup-bot",
+    metadata: { rejectionReason: "inbound-policy" },
+  });
+  const other = await saveCall("other-call");
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() - 86400000);
+  const refusal = makeCall({ ...old, metadata: { rejectionReason: "max-concurrent-calls" } });
+  await persistInboundRefusal(storePath, refusal);
+  expect(await findCall(storePath, old.callId)).toEqual(refusal);
+  expect(await history(storePath)).toEqual([other, refusal]);
+  expect(await history(storePath, 1)).toEqual([refusal]);
+});
+
 it("interleaves refusal history with later call snapshots", async () => {
   const before = await saveCall("before-refusal");
   await new Promise<void>((resolve) => {
