@@ -167,7 +167,7 @@ function onlyCommentsBeforeLineEnd(raw: string, from: number): boolean {
       return true;
     }
     const end = comments.get(index);
-    if (end === undefined || raw.slice(index, end).includes("\n")) {
+    if (end === undefined) {
       return false;
     }
     index = end;

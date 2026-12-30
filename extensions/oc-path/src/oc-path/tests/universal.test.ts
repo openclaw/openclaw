@@ -328,6 +328,16 @@ describe("setOcPath", () => {
       "    1 // describes 1\n    ,",
       " /* about */ // describes 2",
     ],
+    [
+      "a block comment after the separator spans lines",
+      "    1 // describes 1\n    ,",
+      " /* describes 2\n       more */",
+    ],
+    [
+      "a spanning block comment and a line comment follow the separator",
+      "    1 // describes 1\n    ,",
+      " /* describes 2\n       more */ // and more",
+    ],
   ] as const)(
     "keeps the comments after a separator on a later line with the next entry when %s",
     (_name, before, after) => {
@@ -337,6 +347,13 @@ describe("setOcPath", () => {
       );
     },
   );
+
+  it("still inserts when the next entry follows a spanning block comment on its last line", () => {
+    const raw = '{\n  "items": [\n    1\n    , /* about 2\n       more */ 2\n  ]\n}\n';
+    const result = edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3");
+    expect(parseJsoncValue(result.raw).items).toEqual([1, 3, 2]);
+    expect(result.raw).toContain("more */ 2");
+  });
 
   it("still inserts when the next entry shares the separator line", () => {
     const raw = '{\n  "items": [\n    1\n    , /* about 2 */ 2\n  ]\n}\n';
