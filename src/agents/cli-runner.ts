@@ -140,6 +140,7 @@ export async function isCliBindingFlushed(
   if (options?.skipTranscriptProbe) {
     return true;
   }
+  const requiredToolResult = options?.requiredToolResult;
   const transcript = { sessionId, workspaceDir, env: options?.env };
   for (const delayMs of options?.requiredToolResult ? [0] : [0, 50, 150]) {
     if (delayMs > 0) {
@@ -148,12 +149,15 @@ export async function isCliBindingFlushed(
     if (
       await claudeCliSessionTranscriptHasContent({
         ...transcript,
-        requiredToolResult: options?.requiredToolResult,
+        requiredToolResult,
       })
     ) {
       return (
-        !options?.requiredToolResult ||
-        !(await claudeCliSessionTranscriptHasOrphanedToolUse(transcript))
+        !requiredToolResult ||
+        !(await claudeCliSessionTranscriptHasOrphanedToolUse({
+          ...transcript,
+          continueAfterCheckpointId: requiredToolResult.resultId,
+        }))
       );
     }
   }

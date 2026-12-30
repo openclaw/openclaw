@@ -379,6 +379,16 @@ describe("CLI execution cancellation", () => {
         bind: true,
       },
       {
+        name: "unanswered search before a long progress tail",
+        frames: [...read, ...previews],
+        disk: [
+          ...read,
+          splitSearch[0],
+          { type: "progress", data: "x".repeat(1024 * 1024) },
+        ],
+        bind: false,
+      },
+      {
         name: "result before the call on disk",
         frames: [together],
         disk: [row(together.uuid, [result, search])],
