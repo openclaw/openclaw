@@ -233,7 +233,8 @@ it("reports a stalled readiness check without hiding the backend", async () => {
   expect(await discover({ profiles: {} })).toEqual([
     expect.objectContaining({
       id: "hetzner",
-      unavailableReason: "Crabbox did not finish checking this backend. Refresh to try again.",
+      unavailableReason:
+        "Crabbox did not finish checking this backend. Refresh in a minute to try again.",
     }),
   ]);
 });

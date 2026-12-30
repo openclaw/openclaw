@@ -77,7 +77,10 @@ function doctorReadiness(stdout: string): string | undefined {
     isRecord(failed) && typeof failed.message === "string"
       ? failed.message.replace(/^(?:[\w.-]+=\S+\s+)+/u, "").trim()
       : "";
-  return message || "Crabbox reports this backend is not ready.";
+  return (
+    message ||
+    "Crabbox reports this backend is not ready. Check it in Crabbox, then refresh in a minute."
+  );
 }
 
 async function checkBackend(
@@ -92,11 +95,11 @@ async function checkBackend(
       timeoutMs,
     });
     if (result.termination !== "exit") {
-      return "Crabbox did not finish checking this backend. Refresh to try again.";
+      return "Crabbox did not finish checking this backend. Refresh in a minute to try again.";
     }
     return doctorReadiness(result.stdout);
   } catch {
-    return "Crabbox could not check this backend. Refresh to try again.";
+    return "Crabbox could not check this backend. Refresh in a minute to try again.";
   }
 }
 

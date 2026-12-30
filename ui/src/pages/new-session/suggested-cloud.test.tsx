@@ -209,6 +209,22 @@ it.each([
   },
 );
 
+it("asks for profiles that fit the selected agent runtime", async () => {
+  const request = vi.fn(async (_method: string, _params?: unknown) => emptyCatalog());
+  const { gateway, place } = createDraftFixture({
+    methods: ["environments.list"],
+    scopes: ["operator.admin", "operator.read", "operator.write"],
+    request,
+  });
+  vi.spyOn(place, "devicePlacementRuntime").mockReturnValue({ id: "codex", source: "agent" });
+  request.mockClear();
+  await gateway.refreshCloudProfiles();
+  expect(request).toHaveBeenCalledWith("environments.list", {
+    runtimeId: "codex",
+    projection: "profiles",
+  });
+});
+
 it("rereads backends still being checked without holding configured profiles", async () => {
   const later = Promise.withResolvers<unknown>();
   let hold = false;
