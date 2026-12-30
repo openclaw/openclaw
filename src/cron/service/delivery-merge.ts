@@ -88,6 +88,7 @@ export function mergeCronDelivery(
   existing: CronDelivery | undefined,
   patch: CronDeliveryPatch,
   implicitMode: CronDelivery["mode"],
+  inheritedFailureMode?: "announce" | "webhook",
 ): CronDelivery | undefined {
   const hasCompletionDestinationPatch = "completionDestination" in patch;
   const next: CronDelivery = {
@@ -192,12 +193,8 @@ export function mergeCronDelivery(
             nextFd[field] = normalizeOptionalString(patchFd[field]);
           }
         }
-        if (
-          !("to" in patchFd) &&
-          existingFd?.mode &&
-          nextFd.mode &&
-          existingFd.mode !== nextFd.mode
-        ) {
+        const previousMode = existingFd?.mode ?? inheritedFailureMode;
+        if (!("to" in patchFd) && previousMode && nextFd.mode && previousMode !== nextFd.mode) {
           delete nextFd.to;
         }
         if ("threadId" in patchFd) {

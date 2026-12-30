@@ -14,6 +14,7 @@ import {
 import { hasExplicitCronDeliveryTarget } from "./delivery-target-validation.js";
 import { hasCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronDelivery, CronDeliveryPlan, CronJob, CronMessageChannel } from "./types.js";
+import { normalizeHttpWebhookUrl } from "./webhook-url.js";
 
 export type { CronDeliveryPlan } from "./types.js";
 
@@ -152,13 +153,18 @@ export function resolveFailureDestination(
       const globalMode = mode ?? "announce";
       const resolvedOverrideMode = effectiveOverrideMode ?? "announce";
       if (globalMode !== resolvedOverrideMode) {
+        const keepConfiguredChat =
+          globalMode === "webhook" &&
+          resolvedOverrideMode === "announce" &&
+          to !== undefined &&
+          normalizeHttpWebhookUrl(to) === null;
         if (!hasThreadField) {
           threadId = undefined;
         }
-        if (!hasChannelField) {
+        if (!keepConfiguredChat && !hasChannelField) {
           channel = undefined;
         }
-        if (!hasExplicitTo) {
+        if (!keepConfiguredChat && !hasExplicitTo) {
           to = undefined;
         }
         if (!hasAccountIdField) {

@@ -515,29 +515,6 @@ export function retargetFailureDelivery(
       patch = { ...patch, failureAlert };
     }
   }
-  if (
-    nested &&
-    ("mode" in nested || "channel" in nested) &&
-    !("to" in nested) &&
-    previous.delivery?.failureDestination &&
-    destination &&
-    destination.to
-  ) {
-    // Compare selected transports before duplicate-webhook suppression can hide an inherited webhook.
-    const resolveMode = (job: CronStoredJob) =>
-      resolveFailureAlert(state, { ...asAnnouncement(job), failureAlert: {} }, undefined, false)
-        ?.mode;
-    const before = previous.delivery.failureDestination.mode ?? resolveMode(previous);
-    const after = destination.mode ?? resolveMode(next);
-    if (before !== after) {
-      const failureDestination = { ...nested, to: null };
-      next.delivery = mergeCronDelivery(next.delivery, { failureDestination }, "announce");
-      patch = {
-        ...patch,
-        delivery: { ...requested.delivery, failureDestination },
-      };
-    }
-  }
   const direct =
     (clearNested || clearAlert) &&
     next.delivery &&
