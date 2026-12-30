@@ -141,6 +141,48 @@ describe("followup queue collect routing", () => {
     expect(first).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["an earlier source", "first", undefined],
+    ["the answered source", "last", "last failed"],
+  ])("reports the resumed answer by its own source when %s rejects", async (_l, bad, error) => {
+    const q = createQueueCase();
+    const sources = ["first", "last"].map((prompt) =>
+      Object.assign(
+        vi.fn(async () => {
+          if (prompt === bad) {
+            throw new Error(`${prompt} failed`);
+          }
+        }),
+        { ownsCompletion: () => true, onYielded: vi.fn() },
+      ),
+    );
+    sources.forEach((deliver, index) =>
+      q.add({
+        ...createRun({ prompt: ["first", "last"][index]!, originatingChannel: "webchat" }),
+        queuedFollowupReplyDisposition: { kind: "deliver", deliver },
+      }),
+    );
+    await q.drain();
+    const owner = q.calls[0]?.queuedFollowupReplyDisposition;
+    if (owner?.kind !== "deliver") {
+      throw new Error("Collected execution lost its source delivery owner");
+    }
+    owner.deliver.onYielded?.("yielded");
+    const settled = Promise.resolve(
+      owner.deliver({
+        kind: "queued-followup",
+        runId: "resumed",
+        originatingChannel: "webchat",
+        payloads: [{ text: "answer" }],
+        completion: { kind: "completed" },
+      }),
+    );
+    await (error
+      ? expect(settled).rejects.toThrow(error)
+      : expect(settled).resolves.toBeUndefined());
+    sources.forEach((source) => expect(source).toHaveBeenCalledOnce());
+  });
+
   it("settles remaining collected sources before surfacing a terminal delivery failure", async () => {
     const q = createQueueCase();
     const releaseDelivery = createDeferred();

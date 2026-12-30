@@ -8,6 +8,8 @@ import { readToolAllowlistIntersection } from "../../../agents/tool-policy.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
 import { combineChannelAdmissionEvidence } from "../../../channels/message-access/admission-evidence.js";
 import { combineGatewayLocalUserIngress } from "../../../gateway/local-user-ingress.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
+import { logWarn } from "../../../logger.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { normalizeMessageChannel } from "../../../utils/message-channel.js";
@@ -342,6 +344,7 @@ function collectReplyDisposition(
     return primary;
   }
   const deliver = primary?.kind === "deliver" ? primary.deliver : undefined;
+  let retained = false;
   return {
     kind: "deliver",
     deliver: Object.assign(
@@ -354,18 +357,26 @@ function collectReplyDisposition(
           ...terminalRecipients.map(async (recipient) => recipient({ ...batch, payloads: [] })),
           Promise.resolve().then(() => deliver?.(batch)),
         ]);
-        const failure = results.find((result) => result.status === "rejected");
-        if (failure) {
+        const failures = results.filter((result) => result.status === "rejected");
+        const failure = retained ? results.at(-1) : failures[0];
+        if (failure?.status === "rejected") {
           throw failure.reason;
+        }
+        for (const { reason } of failures) {
+          logWarn(
+            `followup queue: could not settle a collected source: ${formatErrorMessage(reason)}`,
+          );
         }
       },
       {
         ownsCompletion: deliver?.ownsCompletion,
         onYielded: deliver?.onYielded
-          ? (runId: string) =>
-              Promise.all(
+          ? (runId: string) => {
+              retained = true;
+              return Promise.all(
                 [...terminalRecipients, deliver].map(async (source) => source.onYielded?.(runId)),
-              )
+              );
+            }
           : undefined,
         createSourceRetry: deliver?.createSourceRetry,
       },

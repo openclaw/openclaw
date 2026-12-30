@@ -49,13 +49,14 @@ async function yieldFor(
   deliver: QueuedFollowupReplyDelivery,
   commands: ProcessSession[],
   release?: () => void,
+  sendPolicy: "allow" | "deny" = "allow",
 ) {
   for (const command of commands) {
     await markProcessAwaitedByYield(command, runId);
   }
   const followupRun = createMockFollowupRun({
     originatingChannel: "a2a",
-    queuedFollowupReplyDisposition: { kind: "deliver", sendPolicy: "allow", deliver },
+    queuedFollowupReplyDisposition: { kind: "deliver", sendPolicy, deliver },
   });
   if (release) {
     Object.assign(followupRun, { [replyCallbackCustody]: { retain: () => release } });
@@ -204,6 +205,16 @@ it("answers every request that waits for a command when one of them rejects", as
   expect(stored).toHaveBeenCalledOnce();
   expect(delivery).toMatchObject({ delivered: true, deliveryError: "store is full" });
   expect(onDelivered).toHaveBeenCalledOnce();
+});
+
+it("does not count an answer that the request's own send policy holds back", async () => {
+  const source = request();
+  const command = startCommand("denied", "denied-run");
+  await yieldFor("denied-run", source, [command], undefined, "deny");
+  const { delivery, onDelivered } = await finish(command, { text: "answer" });
+  expect(source.mock.calls).toMatchObject([[{ payloads: [], completion: { kind: "completed" } }]]);
+  expect(delivery.delivered).toBe(false);
+  expect(onDelivered).not.toHaveBeenCalled();
 });
 
 it("does not count an answer as delivered when the request rejects it", async () => {

@@ -101,6 +101,8 @@ export function prepareSourceReplyContinuation(
     let releaseCallbacks: (() => void) | undefined;
     const handover = new AbortController();
     let answered = false;
+    const select = (payloads: ReplyPayload[]) =>
+      suppressReply ? [] : selectSourceDeliverablePayloads(payloads, followupRun.run);
     const deliver = async (batch: QueuedFollowupReplyBatch) => {
       if (batch.completion.kind === "progress" || answered) {
         return;
@@ -111,9 +113,7 @@ export function prepareSourceReplyContinuation(
       if (!signal.aborted) {
         await source.deliver({
           ...batch,
-          payloads: suppressReply
-            ? []
-            : selectSourceDeliverablePayloads(batch.payloads, followupRun.run),
+          payloads: select(batch.payloads),
         });
       }
     };
@@ -128,7 +128,7 @@ export function prepareSourceReplyContinuation(
     const reply: YieldedSourceReply = {
       finals: [],
       hasAnswer: () =>
-        reply.finals.some(
+        select(reply.finals).some(
           (payload) =>
             Boolean(payload.text?.trim()) &&
             !isHostNoticePayload(payload) &&
