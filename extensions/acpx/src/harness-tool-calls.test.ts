@@ -42,7 +42,7 @@ function setup(openclawToolTitles = LOOPBACK_TOOL_TITLES) {
             ? { role: "toolResult", toolCallId: message.toolCallId, toolName: message.toolName }
             : message,
       );
-  return { emit, observe, rows };
+  return { emit, observe, rows, settle: projection.settle, transcript: projection.transcript };
 }
 
 const pair = (id: string, name: string, args: Record<string, unknown>) => [
@@ -51,6 +51,45 @@ const pair = (id: string, name: string, args: Record<string, unknown>) => [
 ];
 
 describe("createAcpToolCallProjection", () => {
+  it("keeps the failed final message and records its identical delivered retry", async () => {
+    const { observe, settle, transcript } = setup(new Map([["openclaw_message", "message"]]));
+    const args = { action: "send", final: true, message: "Done" };
+    const call = { title: "openclaw_message", rawInput: args };
+    await observe("first", { ...call, status: "failed", rawOutput: "Unavailable" });
+    await observe("second", { ...call, status: "in_progress" });
+    await settle({ args, text: "Sent" });
+
+    expect(transcript(ATTRIBUTION, "req").map(({ message }) => message)).toMatchObject([
+      { role: "assistant", content: [{ type: "toolCall", id: "first" }] },
+      {
+        role: "toolResult",
+        toolCallId: "first",
+        isError: true,
+        content: [{ text: "Unavailable" }],
+      },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "second", name: "message", arguments: args }],
+      },
+      { role: "toolResult", toolCallId: "second", isError: false, content: [{ text: "Sent" }] },
+    ]);
+  });
+
+  it("leaves indistinguishable final messages unknown rather than guessing which one delivered", async () => {
+    const { emit, observe, rows, settle } = setup(new Map([["openclaw_message", "message"]]));
+    const args = { action: "send", final: true, message: "Done" };
+    for (const id of ["first", "second"]) {
+      await observe(id, { title: "openclaw_message", rawInput: args, status: "in_progress" });
+    }
+    await settle({ args, text: "Sent" });
+    expect(rows()).toEqual([]);
+    expect(
+      emit.mock.calls.filter(
+        ([event]) => event.stream === "item" && event.data.summary === "Outcome unknown",
+      ),
+    ).toHaveLength(2);
+  });
+
   it("unwraps OpenClaw MCP call_mcp_tool envelopes for live events and transcript rows", async () => {
     const { emit, observe, rows } = setup();
 

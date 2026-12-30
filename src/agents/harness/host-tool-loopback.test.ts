@@ -499,12 +499,17 @@ describe("openHarnessToolLoopback", () => {
       args: { action: "send", message: "MSG-OK" },
       outcome: "completed",
       result: {
+        content: [{ type: "text", text: "Sent" }],
         details: {
           messageDelivery: { status: "settled", partialDelivery: false, createdThreadIds: [] },
         },
       },
     });
     expect(loopback.finalSourceReplySignal?.aborted).toBe(true);
+    expect(loopback.finalSourceReplyCall).toEqual({
+      args: { action: "send", message: "MSG-OK" },
+      text: "Sent",
+    });
     expect(resolveGrant(loopback)).toBeUndefined();
     expect(admitted?.isCurrent()).toBe(true);
     expect(await loopback.close()).toMatchObject({
@@ -653,6 +658,7 @@ describe("openHarnessToolLoopback", () => {
     });
     expect((await loopback.close()).didSendViaMessagingTool).toBe(false);
     expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
+    expect(loopback.finalSourceReplyCall).toBeUndefined();
   });
 
   it("bridges configured MCP tools through projection, the minted grant, and close cleanup", async () => {

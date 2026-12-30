@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -48,6 +49,7 @@ import {
   startCliMcpLoopbackRuntime,
 } from "../cli-runner/prepare-mcp.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
+import { collectTextContentBlocks } from "../content-blocks.js";
 import { isCoreCodingSurfaceToolName } from "../core-tool-facts.js";
 import { classifyMessagingToolResult } from "../embedded-agent-message-tool-result.js";
 import {
@@ -125,6 +127,7 @@ export type HarnessToolLoopback = Readonly<{
   toolNames: readonly string[];
   targetToolNames?: readonly string[];
   finalSourceReplySignal?: AbortSignal;
+  finalSourceReplyCall?: { args: Record<string, unknown>; text: string };
   close: () => Promise<HarnessToolLoopbackFacts>;
 }>;
 
@@ -395,6 +398,7 @@ export async function openHarnessToolLoopback(params: {
       hasRepliedRef: attempt.hasRepliedRef ? { value: attempt.hasRepliedRef.value } : undefined,
     };
     const finalSourceReply = new AbortController();
+    let finalSourceReplyCall: HarnessToolLoopback["finalSourceReplyCall"];
     let possibleSends = 0;
     const settle = () => (possibleSends = Math.max(0, possibleSends - 1));
     beginMcpLoopbackToolCallCapture({
@@ -432,7 +436,11 @@ export async function openHarnessToolLoopback(params: {
             result,
             isError,
           );
-          if (final) {
+          if (final && !finalSourceReply.signal.aborted) {
+            finalSourceReplyCall = {
+              args,
+              text: collectTextContentBlocks(asOptionalRecord(result)?.content).join("\n"),
+            };
             finalSourceReply.abort();
           }
         }
@@ -484,6 +492,9 @@ export async function openHarnessToolLoopback(params: {
       toolNames,
       ...(targetToolNames ? { targetToolNames } : {}),
       finalSourceReplySignal: finalSourceReply.signal,
+      get finalSourceReplyCall() {
+        return finalSourceReplyCall;
+      },
       close: () =>
         (closed ??= (async () => {
           try {

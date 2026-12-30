@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AcpRuntimeEvent } from "acpx/runtime";
 import {
   createAgentHarnessToolCallMessage,
@@ -182,16 +183,31 @@ export function createAcpToolCallProjection(params: {
         endedAt: Date.now(),
       });
     },
-    async settle(): Promise<void> {
+    async settle(finalReply?: { args: Record<string, unknown>; text: string }): Promise<void> {
+      const matches = finalReply
+        ? [...calls.values()].filter(
+            (call) =>
+              call.unwrapped &&
+              call.name === "message" &&
+              !call.result?.isError &&
+              isDeepStrictEqual(call.args, finalReply.args),
+          )
+        : [];
       for (const call of calls.values()) {
         if (!call.result) {
           if (!call.started) {
             await publishStart(call);
           }
+          const delivered = matches.length === 1 && matches[0] === call ? finalReply : undefined;
           await finish(call, {
-            text: `${params.label} did not report a result for this tool call.`,
-            isError: true,
-            unknown: true,
+            text: delivered
+              ? truncateNativeToolTranscriptText(
+                  delivered.text || "message completed",
+                  params.label,
+                )
+              : `${params.label} did not report a result for this tool call.`,
+            isError: !delivered,
+            unknown: !delivered,
             endedAt: Date.now(),
           });
         }

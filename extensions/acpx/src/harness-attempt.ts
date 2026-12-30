@@ -1831,12 +1831,13 @@ export async function runAcpHarnessAttempt(params: {
         assertActive();
       },
     });
-    const delivered = loopback?.finalSourceReplySignal;
+    const promptLoopback = loopback;
+    const delivered = promptLoopback?.finalSourceReplySignal;
     const stopPrompt = () => promptStop.abort();
     const finishDeliveredPrompt = () => {
       decideSteerGate("closed");
       clearTimeout(timer);
-      void loopback?.close().then(stopPrompt, stopPrompt);
+      void promptLoopback?.close().then(stopPrompt, stopPrompt);
     };
     if (delivered?.aborted) {
       finishDeliveredPrompt();
@@ -2192,7 +2193,7 @@ export async function runAcpHarnessAttempt(params: {
     clearTimeout(timer);
     toolFacts = await closeLoopback();
     assertActive();
-    await toolCalls.settle();
+    await toolCalls.settle(promptLoopback?.finalSourceReplyCall);
     const emptyReply = !text.trim();
     if (!generationFailure && emptyReply && denied) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;

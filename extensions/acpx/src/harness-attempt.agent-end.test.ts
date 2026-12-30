@@ -1024,6 +1024,79 @@ it("finishes a pending prompt successfully when the host confirms a final source
   expect(result.lastAssistant?.stopReason).toBe("stop");
 });
 
+it.each([
+  { action: "send", args: { message: "Done" }, completed: false },
+  { action: "react", args: { emoji: "👍" }, completed: false },
+  { action: "send", args: { message: "Done" }, completed: true },
+])(
+  "records a final $action once when delivery stops the prompt (ACP completed: $completed)",
+  async ({ action, args, completed }) => {
+    const delivered = new AbortController();
+    const input = { action, ...args, final: true };
+    toolsMock.open.mockResolvedValue({
+      ...loopback(),
+      finalSourceReplySignal: delivered.signal,
+      finalSourceReplyCall: { args: { final: true, ...args, action }, text: "Host receipt" },
+    });
+    toolsMock.close.mockResolvedValue({ didDeliverSourceReplyViaMessageTool: true });
+    streamMock.consume.mockImplementation(
+      async ({ turn, onOutputEvent }: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        const call = {
+          type: "tool_call",
+          toolCallId: "reply",
+          kind: "execute",
+          title: "mcp_openclaw_message",
+          text: "message",
+          status: "in_progress",
+          rawInput: input,
+        } as const;
+        await onOutputEvent?.({
+          ...call,
+          toolCallId: "other",
+          rawInput: { ...input, final: false },
+        });
+        await onOutputEvent?.(call);
+        if (completed) {
+          const terminal: AcpRuntimeEvent = {
+            ...call,
+            status: "completed",
+            rawOutput: "ACP receipt",
+          };
+          await onOutputEvent?.(terminal);
+        }
+        const stopped = new Promise<void>((resolve) => {
+          turn.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+        delivered.abort();
+        await stopped;
+        return { sawOutput: true, terminalStatus: "cancelled" };
+      },
+    );
+    const onAgentEvent = vi.fn();
+    expect((await runToolsTurn(makeInput({ onAgentEvent }))).terminal.kind).toBe("ok");
+    expect(transcriptMock.appendStrict.mock.calls.map(([call]) => call.message)).toMatchObject([
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "reply", name: "message", arguments: input }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "reply",
+        isError: false,
+        content: [{ type: "text", text: completed ? "ACP receipt" : "Host receipt" }],
+      },
+      { role: "assistant" },
+    ]);
+    const events = onAgentEvent.mock.calls.map(([event]) => event.data);
+    expect(events).toContainEqual(
+      expect.objectContaining({ toolCallId: "reply", status: "completed" }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({ toolCallId: "other", summary: "Outcome unknown" }),
+    );
+  },
+);
+
 it("keeps a completed reply while the tools drain past the deadline", async () => {
   const onAttemptTimeout = vi.fn();
   streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
