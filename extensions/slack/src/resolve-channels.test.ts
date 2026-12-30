@@ -138,6 +138,20 @@ it("refuses failed or ambiguous channel edits with a reason and unchanged config
   expect(diagnostic).not.toContain("keeping entries as typed");
   expect(cfg).toEqual(before);
 
+  const empty = structuredClone(cfg);
+  empty.channels!.slack!.channels = {};
+  const emptyBefore = structuredClone(empty);
+  authTest.mockRejectedValue(new Error("invalid_auth"));
+  note.mockClear();
+  await expect(configureChannels(empty, ["#general"], "default", note)).rejects.toThrow(
+    /Channel access changes were not saved/,
+  );
+  expect(note.mock.calls.map(([message]) => message).join("\n")).not.toContain(
+    "keeping entries as typed",
+  );
+  expect(empty).toEqual(emptyBefore);
+
+  authTest.mockResolvedValue({ team_id: "T11111111" });
   list.mockResolvedValue({ channels: [channel("C01234567", "general")] });
   await expect(configureChannels(cfg, ["#general"])).rejects.toThrow(
     /Several saved rules.*Channel access changes were not saved/,
@@ -190,6 +204,31 @@ it("refuses unsafe Grid edits before saving without rejecting workspace bare IDs
     enabled: true,
   });
 
+  const shared: OpenClawConfig = {
+    channels: {
+      slack: {
+        botToken: "xoxb-workspace",
+        appToken: "xapp-workspace",
+        channels: { [key]: { users: ["UOWNER001"] } },
+        accounts: { org: { botToken: "xoxb-grid", appToken: "xapp-grid" } },
+      },
+    },
+  };
+  const sharedBefore = structuredClone(shared);
+  authTest.mockResolvedValue({ is_enterprise_install: true, enterprise_id: "E11111111" });
+  await expect(configureChannels(shared, [key, "CNEW00001"])).rejects.toThrow(
+    /Channel access changes were not saved/,
+  );
+  expect(shared).toEqual(sharedBefore);
+  const sharedQualified = await configureChannels(shared, [
+    key,
+    "team:T11111111:channel:CNEW00001",
+  ]);
+  expect(sharedQualified.channels?.slack?.channels).toEqual({
+    [key]: { users: ["UOWNER001"] },
+    "team:T11111111:channel:CNEW00001": { enabled: true },
+  });
+
   authTest.mockRejectedValue(new Error("invalid_auth"));
   await expect(configureChannels(cfg, [key, "CNEW00001"], "default")).rejects.toThrow(
     /Channel access changes were not saved/,
@@ -205,6 +244,28 @@ it("refuses unsafe Grid edits before saving without rejecting workspace bare IDs
   expect(
     (await configureChannels(cfg, [key], "default")).channels?.slack?.accounts?.default?.channels,
   ).toEqual(before.channels?.slack?.accounts?.default?.channels);
+});
+
+it("keeps another workspace’s rule separate from a bare channel addition", async () => {
+  const key = "team:T11111111:channel:C01234567";
+  authTest.mockResolvedValue({ team_id: "T22222222" });
+  for (const enabled of [true, false]) {
+    const rule = { enabled, users: ["UOWNER001"], systemPrompt: "Workspace A only." };
+    const cfg: OpenClawConfig = {
+      channels: {
+        slack: {
+          accounts: { work: { botToken: "xoxb-workspace", channels: { [key]: rule } } },
+        },
+      },
+    };
+    const before = structuredClone(cfg);
+    const next = await configureChannels(cfg, [key, "C01234567"], "work");
+    expect(next.channels?.slack?.accounts?.work?.channels).toEqual({
+      [key]: rule,
+      C01234567: { enabled: true },
+    });
+    expect(cfg).toEqual(before);
+  }
 });
 
 it("returns stable channel ids without listing a workspace", async () => {

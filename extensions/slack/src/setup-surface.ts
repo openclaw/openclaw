@@ -1,6 +1,6 @@
+import { resolveAccountKey } from "openclaw/plugin-sdk/account-resolution";
 import { resolveBasicAllowFromEntries } from "openclaw/plugin-sdk/allow-from";
 import {
-  noteChannelLookupFailure,
   noteChannelLookupSummary,
   patchChannelConfigForAccount,
   resolveSetupAccountId,
@@ -12,11 +12,7 @@ import {
   type ChannelSetupWizard,
 } from "openclaw/plugin-sdk/setup-runtime";
 import { inspectSlackAccount, type InspectedSlackAccount } from "./account-inspect.js";
-import {
-  resolveDefaultSlackAccountId,
-  resolveSlackAccountAllowFrom,
-  resolveSlackOperationToken,
-} from "./accounts.js";
+import { resolveDefaultSlackAccountId, resolveSlackAccountAllowFrom } from "./accounts.js";
 import { createSlackLookupClient } from "./client.js";
 import { formatSlackError, getSlackWebApiErrorData } from "./errors.js";
 import { resolveSlackInstallationIdentity } from "./monitor/enterprise-install.js";
@@ -25,6 +21,7 @@ import { resolveSlackUserAllowlist } from "./resolve-users.js";
 import { createSlackSetupWizardBase } from "./setup-core.js";
 import {
   buildSlackAllowFromPrompt,
+  listSlackSetupChannelConsumers,
   SLACK_CHANNEL as channel,
   type SlackSetupChannelAllowlist,
 } from "./setup-shared.js";
@@ -42,6 +39,33 @@ function resolveSlackSetupAuth(
     return credentialValues.userToken || account.userToken;
   }
   return credentialValues.botToken || account.botToken;
+}
+
+async function resolveSlackSetupCredential(
+  cfg: OpenClawConfig,
+  account: InspectedSlackAccount,
+  credentialValues: SlackSetupCredentialValues,
+  field: keyof SlackSetupCredentialValues,
+): Promise<string | undefined> {
+  const current = credentialValues[field] || account[field];
+  if (current || !account.config[field]) {
+    return current;
+  }
+  const { resolveRequiredConfiguredSecretRefInputString } =
+    await import("openclaw/plugin-sdk/secret-input-runtime");
+  const accounts = cfg.channels?.slack?.accounts;
+  const accountKey = resolveAccountKey(accounts, account.accountId);
+  const prefix =
+    accountKey !== undefined && Object.hasOwn(accounts?.[accountKey] ?? {}, field)
+      ? `channels.slack.accounts.${accountKey}`
+      : "channels.slack";
+  account[field] = await resolveRequiredConfiguredSecretRefInputString({
+    config: cfg,
+    env: process.env,
+    value: account.config[field],
+    path: `${prefix}.${field}`,
+  });
+  return account[field];
 }
 
 async function promptSlackAllowFrom(params: {
@@ -103,25 +127,27 @@ async function resolveSlackGroupAllowlist(params: {
   if (params.entries.every((entry) => previousKeys.includes(entry))) {
     return { entries: params.entries, resolved };
   }
-  const auth =
-    resolveSlackOperationToken(
-      {
-        ...accountWithTokens,
-        identity: accountWithTokens.config.postAs ?? "bot",
-        botToken: params.credentialValues.botToken || accountWithTokens.botToken,
-        userToken: params.credentialValues.userToken || accountWithTokens.userToken,
-      },
-      "read",
-    ) ?? "";
   const entries = [...new Set([...previousKeys, ...params.entries])].filter(
     (entry) => entry !== "*",
   );
   if (entries.length > 0) {
+    resolved = await resolveSlackChannelAllowlist({ token: "", entries });
     try {
-      resolved = await resolveSlackChannelAllowlist({
-        token: auth,
-        entries,
-      });
+      if (resolved.some((entry) => !entry.resolved)) {
+        const field =
+          accountWithTokens.config.postAs === "user" ||
+          params.credentialValues.userToken ||
+          accountWithTokens.userTokenStatus !== "missing"
+            ? "userToken"
+            : "botToken";
+        const auth = await resolveSlackSetupCredential(
+          params.cfg,
+          accountWithTokens,
+          params.credentialValues,
+          field,
+        );
+        resolved = await resolveSlackChannelAllowlist({ token: auth ?? "", entries });
+      }
       const selected = resolved.filter((entry) => params.entries.includes(entry.input));
       const resolvedKeys = selected
         .filter((entry) => entry.resolved && entry.id)
@@ -136,26 +162,18 @@ async function resolveSlackGroupAllowlist(params: {
         });
       }
     } catch (error) {
-      resolved = await resolveSlackChannelAllowlist({ token: "", entries });
-      if (previousKeys.length === 0) {
-        await noteChannelLookupFailure({
-          prompter: params.prompter,
-          label: t("wizard.slack.channelsLabel"),
-          error,
-        });
-      } else {
-        const guidance =
-          getSlackWebApiErrorData(error)?.error === "missing_scope"
-            ? " Grant the required Slack read permissions and reinstall the app, then try again."
-            : "";
-        await params.prompter.note(
-          `Channel lookup failed: ${formatSlackError(error)}.${guidance}`,
-          t("wizard.slack.channelsLabel"),
-        );
-      }
+      const guidance =
+        getSlackWebApiErrorData(error)?.error === "missing_scope"
+          ? " Grant the required Slack read permissions and reinstall the app, then try again."
+          : "";
+      await params.prompter.note(
+        `Channel lookup failed: ${formatSlackError(error)}.${guidance}`,
+        t("wizard.slack.channelsLabel"),
+      );
     }
   }
-  let installationKind: SlackSetupChannelAllowlist["installationKind"];
+  const installationIdentities: NonNullable<SlackSetupChannelAllowlist["installationIdentities"]> =
+    {};
   if (
     params.entries.some(
       (entry) =>
@@ -164,24 +182,34 @@ async function resolveSlackGroupAllowlist(params: {
         !resolveWorkspaceQualifiedSlackTarget(entry, "channel"),
     )
   ) {
-    const identityAuth = resolveSlackSetupAuth(accountWithTokens, params.credentialValues);
-    if (identityAuth) {
+    for (const accountId of listSlackSetupChannelConsumers(params.cfg, params.accountId)) {
       try {
+        const account =
+          accountId === accountWithTokens.accountId
+            ? accountWithTokens
+            : inspectSlackAccount({ cfg: params.cfg, accountId });
+        const identityAuth = await resolveSlackSetupCredential(
+          params.cfg,
+          account,
+          accountId === accountWithTokens.accountId ? params.credentialValues : {},
+          account.config.postAs === "user" ? "userToken" : "botToken",
+        );
+        if (!identityAuth) {
+          continue;
+        }
         const identity = resolveSlackInstallationIdentity({
           auth: await createSlackLookupClient(identityAuth).auth.test(),
         });
-        if (identity.kind !== "degraded") {
-          installationKind = identity.kind;
-        }
+        installationIdentities[accountId] = identity;
       } catch (error) {
         await params.prompter.note(
-          `Could not verify the Slack workspace: ${formatSlackError(error)}.`,
+          `Could not verify Slack access for account "${accountId}": ${formatSlackError(error)}.`,
           t("wizard.slack.channelsLabel"),
         );
       }
     }
   }
-  return { entries: params.entries, resolved, installationKind };
+  return { entries: params.entries, resolved, installationIdentities };
 }
 
 export const slackSetupWizard: ChannelSetupWizard = createSlackSetupWizardBase({

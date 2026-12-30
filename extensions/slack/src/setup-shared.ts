@@ -13,9 +13,16 @@ import {
 } from "openclaw/plugin-sdk/setup-runtime";
 import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { isSlackSetupAccountConfigured } from "./account-configured.js";
-import { mergeSlackAccountConfig, type ResolvedSlackAccount } from "./accounts.js";
+import {
+  listSlackAccountIds,
+  mergeSlackAccountConfig,
+  type ResolvedSlackAccount,
+} from "./accounts.js";
 import { DEFAULT_SLACK_SUGGESTED_PROMPTS } from "./channel-meta.js";
-import { assertEnterpriseSlackPolicyConfig } from "./monitor/enterprise-install.js";
+import {
+  assertEnterpriseSlackPolicyConfig,
+  type SlackInstallationIdentity,
+} from "./monitor/enterprise-install.js";
 import type { SlackChannelResolution } from "./resolve-channels.js";
 import { parseSlackTarget, type SlackTarget } from "./target-parsing.js";
 
@@ -24,7 +31,7 @@ export const SLACK_CHANNEL = "slack" as const;
 export type SlackSetupChannelAllowlist = {
   entries: string[];
   resolved: SlackChannelResolution[];
-  installationKind?: "workspace" | "enterprise";
+  installationIdentities?: Record<string, SlackInstallationIdentity>;
 };
 
 export function buildSlackAllowFromPrompt() {
@@ -185,17 +192,31 @@ export function patchSlackSetupAccount(
   });
 }
 
+export function listSlackSetupChannelConsumers(cfg: OpenClawConfig, accountId: string): string[] {
+  const selected = normalizeAccountId(accountId);
+  const accounts = cfg.channels?.slack?.accounts;
+  const ownsChannels = (id: string) => {
+    const key = resolveAccountKey(accounts, id);
+    return key !== undefined && Object.hasOwn(accounts?.[key] ?? {}, "channels");
+  };
+  return selected === DEFAULT_ACCOUNT_ID && !ownsChannels(selected)
+    ? [...new Set([selected, ...listSlackAccountIds(cfg)])].filter((id) => !ownsChannels(id))
+    : [selected];
+}
+
 export function setSlackChannelAllowlist(
   cfg: OpenClawConfig,
   accountId: string,
   channelKeys: string[],
   resolved: SlackChannelResolution[],
-  installationKind?: SlackSetupChannelAllowlist["installationKind"],
+  installationIdentities?: SlackSetupChannelAllowlist["installationIdentities"],
 ): OpenClawConfig {
   const account = mergeSlackAccountConfig(cfg, normalizeAccountId(accountId));
   const previous = account.channels ?? {};
   const previousEntries = Object.entries(previous);
   const previousKeys = previousEntries.map(([key]) => key);
+  const identity = installationIdentities?.[normalizeAccountId(accountId)];
+  const workspaceId = identity?.kind === "workspace" ? identity.teamId.toLowerCase() : undefined;
   const additions = channelKeys.filter((key) => !Object.hasOwn(previous, key));
   if (additions.length === 0) {
     return patchSlackSetupAccount(cfg, accountId, {
@@ -233,11 +254,13 @@ export function setSlackChannelAllowlist(
   const overlaps = (left: string, right: string) => {
     const a = targets.get(left);
     const b = targets.get(right);
+    const aTeamId = a?.teamId?.toLowerCase() ?? workspaceId;
+    const bTeamId = b?.teamId?.toLowerCase() ?? workspaceId;
     return Boolean(
       a &&
       b &&
       a.id.toLowerCase() === b.id.toLowerCase() &&
-      (!a.teamId || !b.teamId || a.teamId.toLowerCase() === b.teamId.toLowerCase()),
+      (!aTeamId || !bTeamId || aTeamId === bTeamId),
     );
   };
   const exactSelections = channelKeys.filter((key) => Object.hasOwn(previous, key));
@@ -279,14 +302,18 @@ export function setSlackChannelAllowlist(
     }
     channels.set(targets.get(input)?.raw ?? input, overlapping[0]?.[1] ?? { enabled: true });
   }
-  const next = Object.fromEntries(channels);
-  if (installationKind !== "workspace") {
+  const next = patchSlackSetupAccount(cfg, accountId, { channels: Object.fromEntries(channels) });
+  for (const consumer of listSlackSetupChannelConsumers(cfg, accountId)) {
+    const installationKind = installationIdentities?.[consumer]?.kind;
+    if (installationKind === "workspace") {
+      continue;
+    }
     try {
       assertEnterpriseSlackPolicyConfig({
-        accountId,
+        accountId: consumer,
         config:
           installationKind === "enterprise"
-            ? { ...account, channels: next }
+            ? mergeSlackAccountConfig(next, consumer)
             : {
                 channels: Object.fromEntries(
                   [...channels].filter(([key]) => !Object.hasOwn(previous, key)),
@@ -299,7 +326,7 @@ export function setSlackChannelAllowlist(
       );
     }
   }
-  return patchSlackSetupAccount(cfg, accountId, { channels: next });
+  return next;
 }
 
 export function describeSlackSetupAccount(account: ResolvedSlackAccount) {

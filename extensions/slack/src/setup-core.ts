@@ -443,7 +443,7 @@ export function createSlackSetupWizardBase(handlers: {
             accountId,
             resolved.entries,
             resolved.resolved,
-            resolved.installationKind,
+            resolved.installationIdentities,
           ),
       }),
       setPolicy: ({ cfg, accountId, policy }) => {

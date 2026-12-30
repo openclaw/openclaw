@@ -397,13 +397,18 @@ describe("slackSetupWizard.prepare", () => {
     ).toEqual(["Enter Slack signing secret"]);
   });
 
-  it("continues user setup after preserving a user-token SecretRef", async () => {
+  it("adds a channel while preserving a kept user-token SecretRef and existing rules", async () => {
+    vi.stubEnv("TEST_SLACK_USER_TOKEN", "xoxp-test");
     const queued = createQueuedWizardPrompter({
-      selectValues: ["user"],
-      confirmValues: [true],
-      textValues: ["test-app-token"],
+      selectValues: ["user", "allowlist"],
+      confirmValues: [true, true],
+      textValues: ["test-app-token", "CMAIN0001, CNEW00001"],
     });
-    const configure = createConfigure("work");
+    const configure = createConfigure("work", {
+      ...credentialOnlySlackSetupWizard,
+      groupAccess: channelSetupWizard.groupAccess,
+    });
+    const rule = { users: ["UOWNER001"], systemPrompt: "Keep these instructions." };
     const userTokenRef = {
       source: "env" as const,
       provider: "default",
@@ -414,7 +419,7 @@ describe("slackSetupWizard.prepare", () => {
       configure,
       cfg: slackConfig({
         accounts: {
-          work: { postAs: "user", userToken: userTokenRef },
+          work: { postAs: "user", userToken: userTokenRef, channels: { CMAIN0001: rule } },
         },
       }),
       prompter: queued.prompter,
@@ -425,6 +430,10 @@ describe("slackSetupWizard.prepare", () => {
       postAs: "user",
       userToken: userTokenRef,
       appToken: "test-app-token",
+    });
+    expect(result.cfg.channels?.slack?.accounts?.work?.channels).toEqual({
+      CMAIN0001: rule,
+      CNEW00001: { enabled: true },
     });
   });
 
