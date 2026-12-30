@@ -221,7 +221,7 @@ export function readSessionBranchSummaries(
   )) {
     // SAFETY: The scanner inserts every returned node into its final byId map.
     const leaf = tree.byId.get(node.id)!;
-    const summary = summarizeBranchPath(tree, leaf, paths);
+    const summary = summarizeBranchPath(tree, leaf, paths, scan?.stop);
     const timestamp = leaf.entry?.timestamp;
     branches.push({
       leafEntryId: leaf.id,
@@ -238,11 +238,13 @@ function summarizeBranchPath(
   tree: BranchTree,
   leaf: BranchTree["nodes"][number],
   summaries: Map<string, BranchPathSummary>,
+  stop: ScanStop | undefined,
 ): BranchPathSummary | undefined {
   const uncachedPath: typeof tree.nodes = [];
   const seen = new Set<string>();
   let current = leaf;
   while (!summaries.has(current.id)) {
+    assertScanWanted(stop);
     if (seen.has(current.id)) {
       uncachedPath.length = 0;
       break;

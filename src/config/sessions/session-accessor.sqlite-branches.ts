@@ -216,18 +216,17 @@ export function cacheSessionBranchSummaries(
   );
   if (entry.approximateBytes <= SESSION_BRANCH_CACHE_MAX_BYTES) {
     entry.snapshot = cloneBranchSnapshot(entry.snapshot);
+    const scanKey = sessionBranchScanKey(databasePath, sessionKey);
+    const scan = sessionBranchCache.peek(scanKey)?.snapshot;
+    if (
+      scan &&
+      isSameTranscript(scan, snapshot) &&
+      (scan.maxSeq ?? -1) <= (snapshot.maxSeq ?? -1)
+    ) {
+      sessionBranchCache.delete(scanKey);
+    }
   }
   retainBranches(cacheKey, entry);
-  const scanKey = sessionBranchScanKey(databasePath, sessionKey);
-  const scan = sessionBranchCache.peek(scanKey)?.snapshot;
-  if (
-    scan &&
-    sessionBranchCache.peek(cacheKey) &&
-    isSameTranscript(scan, snapshot) &&
-    (scan.maxSeq ?? -1) <= (snapshot.maxSeq ?? -1)
-  ) {
-    sessionBranchCache.delete(scanKey);
-  }
 }
 
 function isSameTranscript(
@@ -281,7 +280,10 @@ export function advanceSessionBranchScan(
     { ...scan, branches: [], writeToken: undefined },
     scan.parts.reduce((bytes, part) => bytes + part.length, 0),
   );
-  if (entry.approximateBytes <= SESSION_BRANCH_CACHE_MAX_BYTES) {
+  if (
+    entry.approximateBytes <= SESSION_BRANCH_CACHE_MAX_BYTES ||
+    (current && !isSameTranscript(current, scan))
+  ) {
     retainBranches(key, entry);
   }
   return scan;

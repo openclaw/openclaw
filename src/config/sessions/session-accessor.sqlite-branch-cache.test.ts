@@ -178,9 +178,20 @@ it("keeps scan progress until its finished list is stored", async () => {
     listener({ storePath: databasePath, sessionKey: "key", scope: "transcript" });
   }
   expect(kept()).toEqual({ ...second, generation: "next" });
-  const rewritten = advance(kept(), progress(0, "generation"));
+  const large = [0, 1].map((seq) => progress(seq, "generation", oversized.parts[0]!.length));
+  expect(advance(advance(kept(), large[0]!), large[1]!)).toBe(large[1]);
+  expect(kept()).toBeUndefined();
+
+  const rewritten = advance(undefined, progress(0));
+  expect(kept()).toEqual(rewritten);
+  const others = Array.from({ length: 63 }, (_, index) => `other-${index}`);
+  for (const key of others) {
+    cache.cacheSessionBranchSummaries(databasePath, key, "write", snapshot(key));
+  }
   expect(kept()).toEqual(rewritten);
   list("answer");
   expect(kept()).toBeUndefined();
-  expect(cache.readCachedSessionBranchSummaries(databasePath, "key")).toBeDefined();
+  for (const key of [...others, "key"]) {
+    expect(cache.readCachedSessionBranchSummaries(databasePath, key)).toBeDefined();
+  }
 });

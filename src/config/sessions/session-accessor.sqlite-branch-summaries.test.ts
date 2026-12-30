@@ -226,6 +226,30 @@ it("reads branch summaries without loading participant display data", async () =
   expect(result.found).toBe(true);
 });
 
+it("stops an ended request between branches that share one headline", async () => {
+  const scope = await seedCanonicalBranchEvents([
+    message("root", null, "root headline"),
+    ...Array.from({ length: 50 }, (_, index) =>
+      message(`tool-${index}`, "root", "result", { role: "toolResult", appendMode: "side" }),
+    ),
+  ]);
+  const database = openOpenClawAgentDatabase(scope);
+  const stop = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  // One check for each stored event and one for the shared headline come first.
+  let checks = 0;
+  const load = Atomics.load.bind(Atomics) as (typeof Atomics)["load"];
+  vi.spyOn(Atomics, "load").mockImplementation(((array: Int32Array, index: number) => {
+    if (array === stop && ++checks > 53) {
+      return 1;
+    }
+    return load(array, index);
+  }) as (typeof Atomics)["load"]);
+  expect(() => readSessionBranchSnapshot(database, { ...scope, stop })).toThrow(
+    "branch list request ended",
+  );
+  expect(checks).toBe(54);
+});
+
 const append = (
   scope: Awaited<ReturnType<typeof seedStoredBranchEvents>>,
   eventId: string,
