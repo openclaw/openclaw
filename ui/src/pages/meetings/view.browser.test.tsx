@@ -1,5 +1,7 @@
 import { createSignal } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { i18n } from "../../i18n/index.ts";
+import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import "../../styles.css";
@@ -60,6 +62,23 @@ beforeEach(async () => {
 });
 
 describe.skipIf(!hasBrowserLayout)("meeting transcript responsive reader", () => {
+  it("formats the meeting day and time in the selected language", async () => {
+    const restore = captureI18nStateForTesting();
+    try {
+      await i18n.setLocale("de");
+      flush();
+      const start = new Date(meetingEntry.startedAt);
+      expect(query(".meetings-day h2").textContent).toBe(
+        start.toLocaleDateString("de", { year: "numeric", month: "long", day: "numeric" }),
+      );
+      expect(query(".meetings-day time").textContent).toBe(
+        start.toLocaleTimeString("de", { hour: "2-digit", minute: "2-digit" }),
+      );
+    } finally {
+      await restore();
+    }
+  });
+
   it("keeps long speaker text inside the reading column and switches to a mobile drill-in", async () => {
     await viewport(1320, 900);
     const library = query(".transcripts-library");
