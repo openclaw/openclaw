@@ -77,14 +77,13 @@ import {
 import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.types.js";
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
-import type { InferredRoutingChatType } from "../channels/threading-tool-context-internal.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readSignedInRequester } from "../cron/execution-context-registry.js";
 import { resolveEventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import { loadExecApprovalsReadOnlyAsync } from "../infra/exec-approvals-store.js";
 import { resolveExactExecModeFromPolicy } from "../infra/exec-approvals.js";
 import { resolveEffectiveMessageToolsConfig } from "../infra/outbound/outbound-policy.js";
-import { inferChatTypeFromTarget } from "../infra/outbound/targets.js";
+import { inferRoutingChatType } from "../infra/outbound/targets.js";
 import { logWarn } from "../logger.js";
 import { loadManifestContractSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
@@ -102,15 +101,6 @@ import {
 } from "./tool-resolution-authority.js";
 
 type GatewayScopedToolSurface = "http" | "loopback";
-
-function inferRoutingChatType(channel: string, to: string): InferredRoutingChatType {
-  try {
-    const chatType = inferChatTypeFromTarget({ channel, to });
-    return { chatType, confirmed: chatType === "direct" };
-  } catch {
-    return { confirmed: false };
-  }
-}
 
 export async function resolveGatewayScopedTools(
   params: Omit<

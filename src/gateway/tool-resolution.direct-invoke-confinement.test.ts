@@ -6,6 +6,8 @@ import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createTestRegistry } from "../test-utils/channel-plugins.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
+import { handleToolsInvokeHttpRequest } from "./tools-invoke-http.js";
+import { createToolsInvokeHttpTestServer } from "./tools-invoke-http.test-support.js";
 
 // mock-isolation: The delegated setup turn runs past the source check observed here.
 vi.mock("../agents/tools/in-process-gateway.js", async (importOriginal) => ({
@@ -164,6 +166,61 @@ it.each([
     await expect(send).rejects.toThrow(reason);
   } else {
     expect(JSON.stringify(await send)).toContain('"dryRun":true');
+  }
+});
+
+it("confines a group bound over HTTP under every address Feishu accepts for it", async () => {
+  const { feishuPlugin } = await loadBundledPluginFacade<{ feishuPlugin: ChannelPlugin }>({
+    pluginId: "feishu",
+    artifactBasename: "channel-plugin-api.ts",
+  });
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "feishu", plugin: feishuPlugin, source: "test" }]),
+  );
+  setRuntimeConfigSnapshot({
+    plugins: { enabled: false },
+    channels: { feishu: { appId: "cli_test", appSecret: "test" } },
+    tools: { message: { crossContext: { confineChatTypes: ["group"] } } },
+  });
+  const server = createToolsInvokeHttpTestServer({
+    handleToolsInvoke: handleToolsInvokeHttpRequest,
+  });
+  server.resetContext();
+  const port = await server.listen();
+  const sendToAnotherChat = async (boundTo: string) => {
+    const response = await fetch(`http://127.0.0.1:${port}/tools/invoke`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-openclaw-message-channel": "feishu",
+        "x-openclaw-message-to": boundTo,
+      },
+      body: JSON.stringify({
+        tool: "message",
+        args: {
+          action: "broadcast",
+          channel: "feishu",
+          targets: ["chat:oc_other"],
+          message: "probe",
+          dryRun: true,
+        },
+      }),
+    });
+    const body = await response.text();
+    return body.includes("confineChatTypes") ? "refused" : body.includes('"ok":true') || body;
+  };
+  try {
+    const forms = ["", "feishu:", "lark:"].flatMap((provider) =>
+      ["chat:oc_group", "group:oc_group", "oc_group"].map((id) => `${provider}${id}`),
+    );
+    const outcomes = [];
+    for (const form of forms) {
+      outcomes.push([form, await sendToAnotherChat(form)]);
+    }
+    expect(outcomes).toEqual(forms.map((form) => [form, "refused"]));
+    expect(await sendToAnotherChat("feishu:user:ou_owner")).toBe(true);
+  } finally {
+    await server.close();
   }
 });
 

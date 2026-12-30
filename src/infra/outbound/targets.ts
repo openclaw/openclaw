@@ -6,6 +6,7 @@ import { normalizeChatType, type ChatType } from "../../channels/chat-type.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
+import type { InferredRoutingChatType } from "../../channels/threading-tool-context-internal.js";
 import {
   parseAccountQualifiedCommandOwner,
   resolveCommandOwnerEntryForAccount,
@@ -536,7 +537,7 @@ async function resolveDeliveryTargetWithPolicyAndSessionRoute(
   return refinedDelivery;
 }
 
-export function inferChatTypeFromTarget(params: {
+function inferChatTypeFromTarget(params: {
   channel: string;
   to: string;
   plugin?: ChannelPlugin;
@@ -561,4 +562,24 @@ export function inferChatTypeFromTarget(params: {
       channel: params.channel,
     });
   return plugin?.messaging?.inferTargetChatType?.({ to }) ?? undefined;
+}
+
+export function inferRoutingChatType(channel: string, to: string): InferredRoutingChatType {
+  try {
+    const messaging = resolveOutboundChannelPlugin({ channel })?.messaging;
+    const providers = [channel, ...(messaging?.targetPrefixes ?? [])];
+    let address = to.trim();
+    let previous: string;
+    do {
+      previous = address;
+      address = stripTargetProviderPrefix(previous, ...providers);
+    } while (address !== previous);
+    const chatType = inferChatTypeFromTarget({ channel, to: address });
+    const recognized =
+      messaging?.targetResolver?.looksLikeId?.(address, messaging.normalizeTarget?.(address)) ===
+      true;
+    return { chatType, confirmed: chatType === "direct" && recognized };
+  } catch {
+    return { confirmed: false };
+  }
 }
