@@ -391,6 +391,16 @@ suite.define(() => {
         const y = Math.round(box.y + box.height / 2);
         await page.mouse.move(x, y);
         await expect.poll(() => pointer.boundingBox()).toEqual({ x, y, width: 32, height: 32 });
+        const shot = await page.screenshot({ clip: { x: x + 16, y: y + 16, width: 1, height: 1 } });
+        const painted = await page.evaluate(async (png) => {
+          const image = await createImageBitmap(
+            await (await fetch(`data:image/png;base64,${png}`)).blob(),
+          );
+          const context = new OffscreenCanvas(1, 1).getContext("2d")!;
+          context.drawImage(image, 0, 0);
+          return [...context.getImageData(0, 0, 1, 1).data];
+        }, shot.toString("base64"));
+        expect(painted).toEqual([255, 255, 255, 255]);
       };
       await expect.poll(() => pointer.evaluate((element) => element.clientWidth)).toBe(32);
       expect(await raised()).toBe(false);
@@ -407,7 +417,8 @@ suite.define(() => {
       await fullscreen.click();
       await expect.poll(raised).toBe(true);
       await panel.getByRole("button", { name: "Disconnect", exact: true }).click();
-      await expect.poll(() => pointer.count()).toBe(0);
+      await panel.getByText("Desktop sources", { exact: true }).waitFor();
+      expect(await pointer.count()).toBe(0);
     });
   });
 

@@ -173,7 +173,6 @@ export class DesktopClient {
       viewport.dispose();
       throw error;
     }
-    const stopCursor = keepNoVncCursorAboveFullscreen(rfb, options.target);
     rfb.background = options.background ?? getComputedStyle(options.target).backgroundColor;
     // Authentication is not proof of a usable image; noVNC must not grab input yet.
     rfb.viewOnly = true;
@@ -185,6 +184,7 @@ export class DesktopClient {
     let authenticated = false;
     let firstImage = false;
     let stopFirstImage = () => {};
+    let stopCursor = () => {};
     const canInput = () =>
       connected &&
       !retired &&
@@ -411,6 +411,7 @@ export class DesktopClient {
       }
     }, 30_000);
     try {
+      stopCursor = keepNoVncCursorAboveFullscreen(rfb, options.target);
       stopFirstImage = observeNoVncFirstImage(rfb, options.isCurrent, () => {
         firstImage = true;
         markConnected();
