@@ -1,5 +1,6 @@
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { collectForRetentionCheck } from "../test-utils/retention.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 
@@ -127,5 +128,25 @@ describe("MCP OAuth bearer fetch", () => {
         rejectedAccessToken: "test-auth-token",
       }),
     );
+  });
+
+  it("aborts every request after garbage collection when the caller cancels", async () => {
+    oauthMocks.resolve
+      .mockResolvedValueOnce("decoy-token")
+      .mockResolvedValueOnce("test-auth-token");
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const fetchFn = vi.fn<FetchLike>(async (_input, init) => {
+      signals.push(init?.signal);
+      return makeResponse(signals.length === 1 ? 401 : 200);
+    });
+    const wrapped = wrap(fetchFn);
+    const controller = new AbortController();
+
+    await wrapped(IDENTITY.serverUrl, { signal: controller.signal });
+    await wrapped("https://auth.example.com/token", { signal: controller.signal });
+    await collectForRetentionCheck("mcp-oauth-fetch-abort");
+    controller.abort();
+
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true, true, true]);
   });
 });
