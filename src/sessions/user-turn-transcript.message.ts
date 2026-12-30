@@ -98,7 +98,6 @@ export function resolvePersistedUserTurnText(value: string | null | undefined): 
 
 export function buildPersistedUserTurnMediaInputsFromFields(
   fields: PersistedUserTurnMessage | null | undefined,
-  options?: { recoveredChatUpload?: boolean },
 ): PersistedUserTurnMediaInput[] {
   const facts = fields ? (readPersistedMediaFacts(fields) ?? []) : [];
   const normalizedMedia = facts.map<PersistedUserTurnMediaInput>((fact) => {
@@ -129,10 +128,8 @@ export function buildPersistedUserTurnMediaInputsFromFields(
     set(
       "source",
       fact.source ??
-        // A collected turn gets a new recorder; restored audio still lacks a forwarding grant.
-        ((kind === "audio" && options?.recoveredChatUpload) ||
         ((kind === "audio" || kind === "video") &&
-          fields?.["__openclaw"]?.mediaSourceRecorded !== true)
+        fields?.["__openclaw"]?.mediaSourceRecorded !== true
           ? "unknown"
           : undefined),
     );

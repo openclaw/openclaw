@@ -5,6 +5,7 @@ import type { MediaImageLayout } from "../../../agents/embedded-agent-runner/run
 import { runAgentHarnessBeforeMessageWriteHook } from "../../../agents/harness/hook-helpers.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import { isMediaKind, resolveMediaFactKind } from "../../../media/media-facts.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import {
   buildPersistedUserTurnMediaInputsFromFields,
@@ -200,12 +201,24 @@ export function createCollectUserTurnTranscriptRecorder(items: FollowupRun[]) {
         async (item) => await item.userTurnTranscriptRecorder?.resolveMessage(),
       ),
     );
-    const media = messages.flatMap((message, index) =>
-      buildPersistedUserTurnMediaInputsFromFields(message, {
-        recoveredChatUpload:
-          transcriptSources[index]?.userTurnTranscriptRecorder?.recoveredChatUpload,
-      }),
-    );
+    const media = messages.flatMap((message, index) => {
+      const attachments = buildPersistedUserTurnMediaInputsFromFields(message);
+      // A new collect recorder must not grant access to a recovered recording.
+      if (transcriptSources[index]?.userTurnTranscriptRecorder?.recoveredChatUpload) {
+        for (const attachment of attachments) {
+          if (
+            !attachment.source &&
+            resolveMediaFactKind({
+              ...attachment,
+              kind: attachment.kind && isMediaKind(attachment.kind) ? attachment.kind : undefined,
+            }) === "audio"
+          ) {
+            attachment.source = "unknown";
+          }
+        }
+      }
+      return attachments;
+    });
     const timestamp = messages.reduce<number | undefined>((latest, message) => {
       const candidate = message?.timestamp;
       return typeof candidate === "number" && (latest === undefined || candidate > latest)
