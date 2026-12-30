@@ -202,6 +202,26 @@ test("fresh setup waits for the first chat and saves the chosen name from the wo
   }
 });
 
+test("an identical rename warns when a different name will load after restart", async () => {
+  const { saveAgentIdentityEdit } = await import("./server-methods/agents-config-mutations.js");
+  const { dir: workspace } = await createSessionStoreDir();
+  const config = (name: string) => ({
+    agents: { entries: { main: { workspace, identity: { name } } } },
+  });
+  const live = config("Slate");
+  const content = "- Name: Slate";
+  const retry = (saved: string) =>
+    saveAgentIdentityEdit(
+      live,
+      { getRuntimeConfig: () => live, getAcceptedConfigSource: () => config(saved) },
+      "main",
+      { filePath: path.join(workspace, "IDENTITY.md"), before: content, content },
+      vi.fn(),
+    );
+  expect(await retry("Iris")).toContain("Update the name there to keep it after a restart");
+  expect(await retry("Slate")).toBeUndefined();
+});
+
 test("a name chosen during setup is kept and the welcome speaks as that agent", async () => {
   await createSessionStoreDir();
   testState.agentsConfig = { entries: { main: { name: "Ada" } } };

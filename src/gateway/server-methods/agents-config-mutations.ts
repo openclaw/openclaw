@@ -195,29 +195,36 @@ export async function saveAgentIdentityEdit(
   const name = readName(edit.content);
   const before = edit.before === undefined ? undefined : readName(edit.before);
   const live = name === sanitizeAgentIdentityLine(previous ?? "");
-  if (!name || (live && (!assertCurrent || before === undefined || before === name))) {
+  if (!name || (live && !assertCurrent)) {
     return undefined;
   }
   if (!assertCurrent) {
     return "The name in IDENTITY.md differs from agent settings. Only the owner can save the new name in settings.";
   }
-  if (resolveIsConfigReadOnly()) {
-    return "The name is in IDENTITY.md. Agent settings are managed externally. Update the name in the deployment settings.";
-  }
+  const managed = resolveIsConfigReadOnly();
+  const verifyOnly = managed || before === undefined || before === name;
   const failed =
-    "I couldn’t confirm the name in agent settings. Check the saved name before confirming the rename.";
+    "OpenClaw couldn’t confirm the name in agent settings. Check the saved name and update it there if needed.";
   const moved =
     "The agent’s workspace changed. Settings were left unchanged. Retry the rename in the current workspace.";
   const savedNotice = (saved?: OpenClawConfig, recovery = false) => {
-    if (!saved || resolveAgentConfig(saved, agentId)?.identity?.name !== name) {
-      return failed;
-    }
-    if (resolveAgentWorkspaceDir(saved, agentId) !== dir) {
+    if (saved && resolveAgentWorkspaceDir(saved, agentId) !== dir) {
       return moved;
+    }
+    if (!saved || resolveAgentConfig(saved, agentId)?.identity?.name !== name) {
+      if (managed) {
+        return "The name is in IDENTITY.md. Agent settings are managed externally. Update the name in the deployment settings.";
+      }
+      return !saved
+        ? failed
+        : "Agent settings have a different name. Update the name there to keep it after a restart.";
     }
     const active = resolveAgentConfig(gateway.getRuntimeConfig(), agentId);
     if (active?.identity?.name !== name) {
       return "The name was saved in settings. Restart the Gateway to apply it before confirming the live name.";
+    }
+    if (verifyOnly) {
+      return undefined;
     }
     const notice = recovery
       ? "The new name is saved and live. Restart the Gateway to recover from a reload error."
@@ -227,7 +234,7 @@ export async function saveAgentIdentityEdit(
       ? `${notice} The agent list and terminal still show the separately configured label.`
       : notice;
   };
-  if (before === undefined || before === name) {
+  if (verifyOnly) {
     return savedNotice(gateway.getAcceptedConfigSource?.());
   }
   const file = await readWorkspaceFileWithGuards({
