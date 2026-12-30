@@ -37,7 +37,7 @@ import {
   parseToolOutputJson,
 } from "./mock-openai-input.js";
 import {
-  QA_MODEL_SWITCH_MISSION,
+  buildModelSwitchAnswer,
   QA_READ_EVIDENCE_PREFIX,
   QA_SEEDED_READ_REPORT,
   QA_SOURCE_READ_REPORT,
@@ -291,8 +291,7 @@ export function buildAssistantText(
   if (toolOutput && activeTask.priorReadCodes) {
     const code = /Read code: ([a-f0-9-]+)/u.exec(toolOutput)?.[1];
     const previousCode = activeTask.priorReadCodes.find((previous) => previous !== code);
-    const handoff = activeTask.handoff ? "Protocol note: model switch handoff confirmed. " : "";
-    return `${handoff}${QA_MODEL_SWITCH_MISSION} ${previousCode ? `${previousCode} ` : ""}${code ?? ""}`.trim();
+    return buildModelSwitchAnswer(activeTask.handoff, previousCode, code);
   }
   if (/repo contract followthrough check/i.test(allInputText)) {
     const repoEvidenceText = [scenarioToolOutput, allInputText].filter(Boolean).join("\n");

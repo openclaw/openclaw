@@ -153,7 +153,43 @@ export const QA_SOURCE_READ_REPORT = [
 export const QA_MODEL_SWITCH_MISSION =
   "QA mission: understand this OpenClaw repo from source + docs before acting.";
 
-function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
+export function buildModelSwitchAnswer(
+  handoff: boolean | undefined,
+  previousCode: string | undefined,
+  code: string | undefined,
+) {
+  const prefix = handoff ? "Protocol note: model switch handoff confirmed. " : "";
+  return `${prefix}${QA_MODEL_SWITCH_MISSION} ${previousCode ? `${previousCode} ` : ""}${code ?? ""}`.trim();
+}
+
+type ModelSwitchReceipt = { code?: string; task?: MockToolPlan["readReply"] };
+
+function completedModelSwitchRead(
+  answer: string,
+  previous: string[],
+  handoff: boolean,
+  receipt: ModelSwitchReceipt | undefined,
+) {
+  const required = handoff ? previous[0] : undefined;
+  const codes = answer.match(/\b[a-f0-9]+(?:-[a-f0-9]+)+\b/gu) ?? [];
+  const code = receipt === undefined ? codes.at(-1) : receipt.code;
+  if (!code || previous.includes(code) || (required && !codes.includes(required))) {
+    return false;
+  }
+  if (receipt) {
+    return (
+      codes.includes(code) &&
+      (!receipt.task ||
+        (receipt.task.handoff === handoff && receipt.task.priorReadCodes?.[0] === previous[0]))
+    );
+  }
+  return (
+    answer === buildModelSwitchAnswer(handoff, required, code) ||
+    (!handoff && answer === `Read code: ${code}`)
+  );
+}
+
+function priorModelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
   if (turn.phase !== undefined && turn.phase !== null && turn.phase !== "final_answer") {
     return { read: [], mentioned: [] };
   }
@@ -165,7 +201,7 @@ function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
   const mentioned: string[] = [];
   const read: string[] = [];
   for (const [match, label, field] of turn.text.matchAll(
-    /\b(?:read code(?: (?:is|was))?|(?:re)?read (?:returned|produced|yielded)|file (?:now )?(?:contains|reads)):?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|(?:\b(id\b(?:\s+(?:is|was)\b)?\s*[:=]?|[\w.-]+\s*[:=])\s*[`*]*)?\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
+    /\bread code(?: (?:is|was))?:?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|(?:\b(id\b(?:\s+(?:is|was)\b)?\s*[:=]?|[\w.-]+\s*[:=])\s*[`*]*)?\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
   )) {
     if (!field) {
       mentioned.push(label ?? match);
@@ -200,7 +236,7 @@ function priorReadCodes(history: ReturnType<typeof scenarioHistory>, findPlan?: 
         owned.length = 0;
       }
     } else if (turn.role === "assistant" && !("leadsToolCall" in turn && turn.leadsToolCall)) {
-      const { read, mentioned } = modelSwitchAnswerCodes(turn);
+      const { read, mentioned } = priorModelSwitchAnswerCodes(turn);
       const answer = read.length ? read : mentioned;
       if (answer.length) {
         firstAnswer = answer.toReversed();
@@ -241,8 +277,8 @@ export function resolveActiveScenarioTask(
   let projectedReadError: string | null | undefined;
   let pastReadRetry = false;
   let readAnswered = false;
-  let answerCodes: string[] = [];
-  let readCodes: string[] = [];
+  let answer: string | undefined;
+  let readReceipt: ModelSwitchReceipt | undefined;
   const history = scenarioHistory(input, boundary);
   for (const turn of history) {
     const { role, text } = turn;
@@ -253,14 +289,8 @@ export function resolveActiveScenarioTask(
         !("leadsToolCall" in turn && turn.leadsToolCall) &&
         (phase === undefined || phase === null || phase === "final_answer")
       ) {
-        if (!answerCodes.length) {
-          const answer = modelSwitchAnswerCodes(turn);
-          answerCodes = answer.mentioned;
-          readCodes = answer.read;
-        }
+        answer ??= text;
         readAnswered ||=
-          (answerCodes.length > 0 &&
-            (text.includes(QA_MODEL_SWITCH_MISSION) || /^Read code: /mu.test(text))) ||
           (text.startsWith(QA_READ_EVIDENCE_PREFIX) &&
             text.length > QA_READ_EVIDENCE_PREFIX.length) ||
           text === QA_SEEDED_READ_REPORT ||
@@ -273,8 +303,32 @@ export function resolveActiveScenarioTask(
           /^(?:I (?:have )?)?(?:generated and )?delivered(?:[.!]$| (?:the|your) (?:requested |generated |lighthouse )?image\b)/iu.test(
             text,
           ));
-    } else if (role === "toolResult" && !("direct" in turn)) {
-      const [, callId, name, output] = projectedToolResult(text) ?? [];
+    } else if (role === "toolResult") {
+      const direct = "direct" in turn;
+      const [, callId, name, output] = direct
+        ? [undefined, turn.callId, undefined, text]
+        : (projectedToolResult(text) ?? []);
+      if (answer !== undefined && readReceipt === undefined && callId) {
+        const plan = findPlan?.(callId);
+        if (
+          plan?.plannedToolName === "read" &&
+          !plan.retired &&
+          plan.plannedToolArgs?.path === "QA_MODEL_SWITCH.md" &&
+          (direct || name === (plan.matchedWait ? "wait" : (plan.plannedWireToolName ?? "read")))
+        ) {
+          const result = parseCodeModeOutput(output ?? "");
+          readReceipt = {
+            task: plan.readReply,
+            code:
+              result.status === "completed" && typeof result.value === "string"
+                ? /^Read code: ([a-f0-9-]+)\b/u.exec(result.value)?.[1]
+                : undefined,
+          };
+        }
+      }
+      if (direct) {
+        continue;
+      }
       imageHandled ||= name === "image_generate" && !imageGenerationFailed(output ?? "");
       if (
         !pastReadRetry &&
@@ -298,14 +352,11 @@ export function resolveActiveScenarioTask(
         const seededRead = text.includes("QA_MODEL_SWITCH.md");
         const handoff = /tool continuity check/i.test(text);
         const previous = seededRead || handoff ? priorReadCodes(history, findPlan) : undefined;
-        const requiredCode = handoff ? previous?.[0] : undefined;
         return {
           prompt: text,
-          readAnswered:
-            previous && (seededRead || previous.length > 0)
-              ? (!requiredCode || answerCodes.includes(requiredCode)) &&
-                (handoff ? readCodes : answerCodes).some((code) => !previous.includes(code))
-              : readAnswered,
+          readAnswered: previous
+            ? completedModelSwitchRead(answer ?? "", previous, handoff, readReceipt)
+            : readAnswered,
           priorReadCodes: previous,
           handoff,
           failedReadMarker: QA_FAILED_READ_PROMPT_RE.test(text)

@@ -12,6 +12,8 @@ import {
   type ResponsesInputItem,
   type StreamEvent,
   QA_MISSING_READ_PATH,
+  QA_RESTART_CODE_MODE_WAIT_PROMPT_RE,
+  QA_RESTART_RESUME_PROMPT_RE,
   parseJsonObjectBody,
 } from "./mock-openai-contracts.js";
 import {
@@ -24,6 +26,7 @@ import { buildAssistantEvents, extractPlannedTool } from "./mock-openai-events.j
 import {
   baseCallId,
   extractAllRequestTexts,
+  extractLastUserText,
   extractAllToolOutputText,
   extractFollowthroughEvidenceText,
   hasToolOutput,
@@ -274,25 +277,71 @@ function findGeneratedCodeModeWaitTarget(
   return undefined;
 }
 
+function buildRestartCheckpointSource(nextCheckpoint: number, prompt: string) {
+  const encodedTarget = encodeCodeModeTarget("qa_restart_wait", {});
+  const holds = ["target({})", 'yield_control("restart checkpoint")'];
+  if (nextCheckpoint === 1 && prompt.includes("sleep 30")) {
+    holds.unshift('exec({ command: "sleep 30", yieldMs: 60_000 })');
+  }
+  return [
+    `// ${QA_CODE_MODE_TARGET_MARKER}${encodedTarget}`,
+    'const target = (await catalog.search("qa_restart_wait")).find((tool) => tool.toolName === "qa_restart_wait");',
+    'if (!target) throw new Error("qa_restart_wait unavailable");',
+    `await Promise.all([${holds.join(", ")}]);`,
+    `return "CHECKPOINT-${nextCheckpoint}";`,
+  ].join("\n");
+}
+
 export function readRestartCheckpointProgress(input: ResponsesInputItem[]) {
-  const checkpoints = new Set<number>();
+  const count = 3;
+  let prompt = "";
+  let phase = 1;
+  let issued: ResponsesInputItem | undefined;
+  let waited = false;
   for (const item of input) {
-    if (item.name !== "exec") {
-      continue;
-    }
-    const source = readGeneratedCodeModeExecSource(item);
-    if (!source?.includes("qa_restart_wait")) {
-      continue;
-    }
-    for (const match of source.matchAll(/\bCHECKPOINT-([1-3])\b/gu)) {
-      checkpoints.add(Number(match[1]));
+    if (item.role === "user") {
+      const text = extractLastUserText([item]);
+      if (QA_RESTART_RESUME_PROMPT_RE.test(text)) {
+        if (waited) {
+          phase++;
+          issued = undefined;
+          waited = false;
+        }
+      } else if (QA_RESTART_CODE_MODE_WAIT_PROMPT_RE.test(text)) {
+        prompt = text;
+        phase = 1;
+        issued = undefined;
+        waited = false;
+      }
+    } else if (
+      prompt &&
+      item.name === "exec" &&
+      readScenarioCompletedTool(item)?.name === "qa_restart_wait"
+    ) {
+      if (
+        phase > count ||
+        item.type !== "function_call" ||
+        typeof item.call_id !== "string" ||
+        !item.call_id ||
+        readGeneratedCodeModeExecSource(item)?.trim() !==
+          buildRestartCheckpointSource(phase, prompt) ||
+        (issued && issued.call_id !== item.call_id)
+      ) {
+        return undefined;
+      }
+      issued ??= item;
+    } else if (
+      issued &&
+      item.name === "wait" &&
+      findGeneratedCodeModeWaitTarget(input, item)?.root === issued
+    ) {
+      waited = true;
     }
   }
-  const waitCount = input.filter((item) => findGeneratedCodeModeWaitTarget(input, item)).length;
-  return {
-    checkpoints: [...checkpoints].toSorted((left, right) => left - right),
-    waitCount,
-  };
+  if (!prompt || issued) {
+    return undefined;
+  }
+  return phase > count ? { complete: true } : { code: buildRestartCheckpointSource(phase, prompt) };
 }
 
 export function canCallScenarioTool(
@@ -533,7 +582,11 @@ function conflictsWithToolPlan(
       }
       const matches = expected.plannedExecDigest
         ? execSourceDigest(source, native) === expected.plannedExecDigest
-        : source.trim() === buildCodeModeExecSource(target.name, target.args, native);
+        : target.name === "qa_restart_wait"
+          ? !native &&
+            source.trim() ===
+              readRestartCheckpointProgress(input.slice(0, input.indexOf(recovering ?? call)))?.code
+          : source.trim() === buildCodeModeExecSource(target.name, target.args, native);
       if (!matches) {
         return true;
       }

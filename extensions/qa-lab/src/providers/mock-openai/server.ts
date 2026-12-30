@@ -108,7 +108,6 @@ import {
   QA_TOOL_SEARCH_FAILURE_PROMPT_RE,
   QA_MCP_CODE_MODE_PROMPT_RE,
   QA_RESTART_CODE_MODE_WAIT_PROMPT_RE,
-  QA_RESTART_RESUME_PROMPT_RE,
   QA_MCP_CODE_MODE_API_FILE_PROMPT_RE,
   type MockScenarioState,
   type MockToolPlan,
@@ -202,8 +201,6 @@ import * as mockSubagent from "./mock-openai-subagent-completion.js";
 import { planSubagentFanoutTurn } from "./mock-openai-subagent-fanout.js";
 import { resolveToolRepeatTurn } from "./mock-openai-tool-repeat.js";
 import {
-  QA_CODE_MODE_TARGET_MARKER,
-  encodeCodeModeTarget,
   resolveCodeModeExecSurface,
   canCallScenarioTool,
   buildCommandProgressEvents,
@@ -250,7 +247,6 @@ const MOCK_HTTP_POST_ROUTES = new Map([
 const QA_COMPACTION_RETRY_PROMPT_RE = /compaction retry mutating tool check/i;
 const QA_COMPACTION_RETRY_OVERFLOW_THRESHOLD_BYTES = 256 * 1024;
 const QA_COMPACTION_OUTPUT_RECOVERY_OVERFLOW_THRESHOLD_BYTES = 96 * 1024;
-const QA_RESTART_CHECKPOINT_COUNT = 3;
 const QA_RESTART_FINAL_TEXT = "RESTART-CODE-MODE-WAIT-OK";
 const QA_TELEGRAM_VISIBLE_PARTIAL_FAILURE_PROMPT_RE = /telegram visible partial failure qa check/i;
 const QA_TELEGRAM_UNSENT_FAILURE_PROMPT_RE = /telegram unsent failure qa check/i;
@@ -549,11 +545,21 @@ async function buildResponsesPayload(
   const buildToolCallEventsWithArgs = (name: string, args: Record<string, unknown>) =>
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
   const assistantReply = () => {
-    const { completedToolArgs, readState, toolOutputStructuredError } = options.completion;
-    const path = completedToolArgs?.path;
-    if (
-      completedToolName === "read" &&
-      (toolOutputStructuredError === true ||
+    const { completedToolArgs, readState, toolOutputStructuredError, wireToolName, rawToolOutput } =
+      options.completion;
+    if (completedToolName === "read") {
+      const path = completedToolArgs?.path;
+      const reason = missingReadError(
+        wireToolName,
+        codeModeControlJson?.status === "completed"
+          ? JSON.stringify(codeModeControlJson)
+          : rawToolOutput,
+        true,
+        toolOutputStructuredError,
+        typeof path === "string" ? path.split(/[/\\]/u).at(-1) : undefined,
+      );
+      if (
+        toolOutputStructuredError === true ||
         (hasCodeModeControlOutput &&
           (readState === "failed" ||
             (codeModeControlJson?.status === "completed" &&
@@ -561,12 +567,19 @@ async function buildResponsesPayload(
         (toolJson?.tool === "read" &&
           toolJson.status === "error" &&
           typeof toolJson.error === "string") ||
-        (toolOutputStructuredError === undefined &&
-          typeof path === "string" &&
-          missingReadError("read", toolOutput, false, undefined, path.split(/[/\\]/u).at(-1)) ===
-            "ENOENT"))
-    ) {
-      return buildAssistantEvents("The requested file could not be read.");
+        (toolOutputStructuredError === undefined && typeof path === "string" && reason === "ENOENT")
+      ) {
+        if (reason === "EACCES" || reason === "EPERM") {
+          return buildAssistantEvents(
+            `File access denied (${reason}). Check read permissions and retry.`,
+          );
+        }
+        return buildAssistantEvents(
+          reason === "ENOENT"
+            ? "File missing (ENOENT). Check the fixture path and retry."
+            : "The requested file could not be read. Check the tool result and retry.",
+        );
+      }
     }
     return buildAssistantEvents(
       buildAssistantText(input, body, options.completion.rawToolOutput, options.activeTask),
@@ -605,19 +618,13 @@ async function buildResponsesPayload(
     return buildAssistantEvents("");
   }
   if (QA_RESTART_CODE_MODE_WAIT_PROMPT_RE.test(allInputText)) {
-    const progress = readRestartCheckpointProgress(input);
-    const resumeInputs = [...allInputText.matchAll(new RegExp(QA_RESTART_RESUME_PROMPT_RE, "gu"))]
-      .length;
     const currentControlCallId = options.completion.toolOutputCallId;
     const latestControlCall = input.findLast(
       (item) => item.name === "exec" || item.name === "wait",
     );
     const currentControlOutputIsLatest =
       currentControlCallId.length > 0 && latestControlCall?.call_id === currentControlCallId;
-    const nextCheckpoint = Array.from(
-      { length: QA_RESTART_CHECKPOINT_COUNT },
-      (_, index) => index + 1,
-    ).find((checkpoint) => !progress.checkpoints.includes(checkpoint));
+
     if (currentControlOutputIsLatest) {
       if (
         codeModeControlJson?.status === "waiting" &&
@@ -642,35 +649,13 @@ async function buildResponsesPayload(
         return buildToolCallEventsWithArgs("wait", { runId: toolJson.runId });
       }
     }
-    if (progress.waitCount < progress.checkpoints.length) {
-      return buildAssistantEvents("RESTART-CODE-MODE-WAIT-FAIL");
+    const progress = readRestartCheckpointProgress(input);
+    if (progress?.code && hasDeclaredTool(toolDeclarationBody, "exec")) {
+      return buildToolCallEventsWithArgs("exec", { code: progress.code });
     }
-    if (nextCheckpoint !== undefined) {
-      if (nextCheckpoint > resumeInputs + 1) {
-        return buildAssistantEvents("RESTART-CODE-MODE-WAIT-FAIL");
-      }
-      if (hasDeclaredTool(toolDeclarationBody, "exec")) {
-        const encodedTarget = encodeCodeModeTarget("qa_restart_wait", {});
-        const holds = ["target({})", 'yield_control("restart checkpoint")'];
-        if (nextCheckpoint === 1 && prompt.includes("sleep 30")) {
-          holds.unshift('exec({ command: "sleep 30", yieldMs: 60_000 })');
-        }
-        return buildToolCallEventsWithArgs("exec", {
-          code: [
-            `// ${QA_CODE_MODE_TARGET_MARKER}${encodedTarget}`,
-            'const target = (await catalog.search("qa_restart_wait")).find((tool) => tool.toolName === "qa_restart_wait");',
-            'if (!target) throw new Error("qa_restart_wait unavailable");',
-            `await Promise.all([${holds.join(", ")}]);`,
-            `return "CHECKPOINT-${nextCheckpoint}";`,
-          ].join("\n"),
-        });
-      }
-      return buildAssistantEvents("RESTART-CODE-MODE-WAIT-FAIL");
-    }
-    if (resumeInputs < QA_RESTART_CHECKPOINT_COUNT) {
-      return buildAssistantEvents("RESTART-CODE-MODE-WAIT-FAIL");
-    }
-    return buildAssistantEvents(QA_RESTART_FINAL_TEXT);
+    return buildAssistantEvents(
+      progress?.complete ? QA_RESTART_FINAL_TEXT : "RESTART-CODE-MODE-WAIT-FAIL",
+    );
   }
   if (pendingWait) {
     return buildRawToolCallEventsWithArgs("wait", pendingWait);

@@ -1,4 +1,8 @@
-import { CHECKPOINT_INSTRUCTION_MARKER, CHECKPOINT_SECTIONS } from "openclaw/plugin-sdk/qa-runtime";
+import {
+  CHECKPOINT_INSTRUCTION_MARKER,
+  CHECKPOINT_SECTIONS,
+  GATEWAY_RESTART_RESUME_TEXT,
+} from "openclaw/plugin-sdk/qa-runtime";
 import { postRawWebhook } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it } from "vitest";
 import { buildSlackProgressCommentaryRun } from "../../live-transports/slack/slack-live.scenario-fixtures.js";
@@ -3683,24 +3687,64 @@ describe("qa mock openai server", () => {
     },
   );
 
-  it("accepts only the issued restart checkpoint when the target marker is unchanged", async () => {
-    const server = await startMockServer();
-    const instruction = "Code Mode restart wait QA check. Also run sleep 30 in the foreground.";
-    const options = { tools: CODE_MODE_TOOLS };
-    const exec = findToolCall(await respondOpenAi(server, instruction, options), "exec");
-    const args = callArgs(exec);
-    const code = String(args.code);
-    expect(code).toContain("sleep 30");
-    expect(code).toContain("CHECKPOINT-1");
-    const changed = {
-      ...exec,
-      arguments: JSON.stringify({ ...args, code: code.replace("CHECKPOINT-1", "CHECKPOINT-2") }),
-    };
-    const pending = toolResult(callIdOf(exec, "exec"), '{"status":"waiting","runId":"first"}');
-    expectNoTool(await respondOpenAi(server, userInputs(instruction, changed, pending), options));
-    const valid = await respondOpenAi(server, userInputs(instruction, exec, pending), options);
-    expect(callArgs(findToolCall(valid, "wait"))).toEqual({ runId: "first" });
-  });
+  it.each([true, false])(
+    "accepts only the issued restart checkpoint after losing the plan (foreground %s)",
+    async (foreground) => {
+      let server = await startMockServer();
+      const instruction =
+        "Code Mode restart wait QA check." +
+        (foreground ? " Also run sleep 30 in the foreground." : "");
+      const options = { tools: CODE_MODE_TOOLS };
+      const input: unknown[] = [makeUserInput(instruction)];
+      for (const phase of [1, 2, 3]) {
+        const exec = findToolCall(await respondOpenAi(server, input, options), "exec");
+        const args = callArgs(exec);
+        const code = String(args.code);
+        expect(code.includes("sleep 30")).toBe(foreground && phase === 1);
+        expect(code).toContain(`CHECKPOINT-${phase}`);
+        const runId = `cell-${phase}`;
+        const pending = toolResult(
+          callIdOf(exec, "exec"),
+          JSON.stringify({ status: "waiting", runId }),
+        );
+        const changed = (source: string) => [
+          ...input,
+          {
+            ...exec,
+            arguments: JSON.stringify({ ...args, code: source }),
+          },
+          pending,
+        ];
+        const wrong = changed(
+          code.replace(`CHECKPOINT-${phase}`, `CHECKPOINT-${phase === 1 ? 2 : 1}`),
+        );
+        expectNoTool(await respondOpenAi(server, wrong, options));
+        server = await startMockServer();
+        expectNoTool(await respondOpenAi(server, wrong, options));
+        expectNoTool(
+          await respondOpenAi(
+            server,
+            changed("await exec({ command: 'sleep 1' });\n" + code),
+            options,
+          ),
+        );
+        if (phase === 1 && foreground) {
+          expectNoTool(
+            await respondOpenAi(server, changed(code.replace("sleep 30", "sleep 1")), options),
+          );
+        }
+        input.push(exec, pending);
+        const wait = findToolCall(await respondOpenAi(server, input, options), "wait");
+        expect(callArgs(wait)).toEqual({ runId });
+        input.push(
+          wait,
+          toolResult(callIdOf(wait, "wait"), "The run was aborted."),
+          makeUserInput(GATEWAY_RESTART_RESUME_TEXT),
+        );
+      }
+      expect(await openAiReply(server, input, options)).toBe("RESTART-CODE-MODE-WAIT-OK");
+    },
+  );
 
   it.each(["sessions_yield", "exec"])(
     "rejects changed arguments on an issued yield (%s)",
@@ -4358,15 +4402,26 @@ describe("qa mock openai server", () => {
         content: [{ type: "output_text", text }],
       });
       const unrelated = "Run ID: a539bdd8-6b89-424d-927a-666756f7c120.";
-      const retained = (answer: string, prior = primary) =>
-        mode === "wire"
-          ? userInputs(first, final(prior), final(unrelated), alternate, final(answer), resume)
+      const retained = (answer: string, prior = primary, proof?: { id: string; code: string }) => {
+        const read = proof ? "Read code: " + proof.code : "";
+        const projected = proof ? `\n\n[toolResult]\ntool result: ${proof.id} (read)\n${read}` : "";
+        return mode === "wire"
+          ? userInputs(
+              first,
+              final(prior),
+              final(unrelated),
+              alternate,
+              ...(proof ? [toolResult(proof.id, read)] : []),
+              final(answer),
+              resume,
+            )
           : userInputs(
               project(
-                `[user]\n${first}\n\n[assistant]\n${prior}\n\n[assistant]\n${unrelated}\n\n[user]\n${alternate}\n\n[assistant]\n${answer}`,
+                `[user]\n${first}\n\n[assistant]\n${prior}\n\n[assistant]\n${unrelated}\n\n[user]\n${alternate}${projected}\n\n[assistant]\n${answer}`,
                 resume,
               ),
             );
+      };
       const stale = retained(primary);
       const call = findToolCall(await respondOpenAi(server, stale, options), "read");
       expect(callArgs(call)).toEqual({ path: "QA_MODEL_SWITCH.md" });
@@ -4376,29 +4431,59 @@ describe("qa mock openai server", () => {
       expect(answer).toContain("bbbbbbbb-2222");
       expect(answer).not.toContain("a539bdd8-6b89-424d-927a-666756f7c120");
       expectNoTool(await respondOpenAi(server, retained(answer), options));
-      const both = retained(`${primary}\nRead code: bbbbbbbb-2222`);
-      expectNoTool(await respondOpenAi(server, both, options));
+      for (const unverified of [
+        "Previous read code aaaaaaaa-1111. I have not verified whether the file now contains bbbbbbbb-2222.",
+        `I could not confirm this: ${answer}`,
+        `${primary}\nRead code: bbbbbbbb-2222`,
+      ]) {
+        const read = findToolCall(
+          await respondOpenAi(server, retained(unverified), options),
+          "read",
+        );
+        expect(callArgs(read)).toEqual({ path: "QA_MODEL_SWITCH.md" });
+        const fresh = toolResult(callIdOf(read, "read"), "Read code: cccccccc-3333");
+        const result = await openAiReply(server, [...retained(unverified), read, fresh], options);
+        expect(result).toContain("aaaaaaaa-1111");
+        expect(result).toContain("cccccccc-3333");
+        expect(result).not.toContain("bbbbbbbb-2222");
+      }
       const incomplete = retained("Read code: bbbbbbbb-2222");
       const retry = findToolCall(await respondOpenAi(server, incomplete, options), "read");
       expect(callArgs(retry)).toEqual({ path: "QA_MODEL_SWITCH.md" });
       const oldCode = "77d67ba5-e2a3-44dd-9e71-993219c1aad1";
       const newCode = "6ba4f9eb-11f8-4c05-89ea-d3ee28f28269";
-      const inline = retained(
-        `Handoff complete, previous read code \`${oldCode}\`, new read code \`${newCode}\`.`,
-        `QA checks the repo from source and docs, ${oldCode}.`,
-      );
-      expectNoTool(await respondOpenAi(server, inline, options));
-      const mixed = retained(
-        `Handoff complete, previous read code ${oldCode}, and the reread returned ${newCode}.`,
-        `QA checks the repo from source and docs, ${oldCode}.`,
-      );
-      expectNoTool(await respondOpenAi(server, mixed, options));
       const firstReport = `QA checks the repo from source and docs, ${oldCode}.`;
-      const mixedLabels = retained(
-        `Previous read code ${oldCode}, and the file now contains ${newCode}.`,
-        firstReport,
+      const linked = async (message: string, code = newCode) => {
+        const issued = findToolCall(
+          await respondOpenAi(server, retained("checking", firstReport), options),
+          "read",
+        );
+        return respondOpenAi(
+          server,
+          retained(message, firstReport, { id: callIdOf(issued, "read"), code }),
+          options,
+        );
+      };
+      const mixed = `Previous read code ${oldCode}, and the file now contains ${newCode}.`;
+      findToolCall(await respondOpenAi(server, retained(mixed, firstReport), options), "read");
+      const mismatch = await linked(mixed, "cccccccc-3333");
+      if (mode === "wire") {
+        expect(outputText(mismatch)).toContain("cccccccc-3333");
+        expect(outputText(mismatch)).not.toContain(newCode);
+      } else {
+        findToolCall(mismatch, "read");
+      }
+      expectNoTool(await linked(mixed));
+      expectNoTool(
+        await linked(
+          `Handoff complete, previous read code \`${oldCode}\`, new read code \`${newCode}\`.`,
+        ),
       );
-      expectNoTool(await respondOpenAi(server, mixedLabels, options));
+      expectNoTool(
+        await linked(
+          `Handoff complete, previous read code ${oldCode}, and the reread returned ${newCode}.`,
+        ),
+      );
       const onlyId = retained(`${firstReport} Run ID: ${newCode}.`, firstReport);
       findToolCall(await respondOpenAi(server, onlyId, options), "read");
       const fieldOnly = retained(`Read code: ${oldCode}. Session: ${newCode}`, firstReport);
@@ -4422,13 +4507,7 @@ describe("qa mock openai server", () => {
         ),
         "read",
       );
-      expectNoTool(
-        await respondOpenAi(
-          server,
-          retained(previousOnly + "The file now contains " + newCode + ".", firstReport),
-          options,
-        ),
-      );
+      expectNoTool(await linked(previousOnly + "The file now contains " + newCode + "."));
       const restart =
         "[System] Your previous turn was interrupted. Continue the user's request from the transcript and any newer message. Reconcile pending actions before retrying; do not repeat completed work. Finish and verify the remaining work, or explain the blocker.";
       const report = firstReport + " (reference " + newCode + ")";
@@ -4817,7 +4896,9 @@ describe("qa mock openai server", () => {
           tools,
           messages: [user, { role: "assistant", content: first.content }, result],
         });
-        expect(denied.content[0]?.text).toBe("The requested file could not be read.");
+        expect(denied.content[0]?.text).toBe(
+          "File access denied (EACCES). Check read permissions and retry.",
+        );
         const again = await retry(denied.content);
         expect(again.content.find((block) => block.type === "tool_use")).toMatchObject({
           name: "read",
@@ -4858,7 +4939,7 @@ describe("qa mock openai server", () => {
           toolResult(callIdOf(call, "read"), "File not found: QA_KICKOFF_TASK.md."),
         ),
       );
-      expect(failed).toBe("The requested file could not be read.");
+      expect(failed).toBe("File missing (ENOENT). Check the fixture path and retry.");
       findToolCall(
         await respondOpenAi(server, userInputs(prompt, { ...assistant, content: failed }, resume)),
         "read",
