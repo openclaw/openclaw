@@ -147,20 +147,31 @@ suite.define(() => {
         },
         historyMessages: [
           message("user", "Prepare the clips for the edit.", "task-prompt"),
-          {
-            ...serverNotice("subagent-completion-notice", "Task update saved.", "helper-result"),
-            details: { runId: "saved-result", waiting: false, childSessionKey: child },
-          },
+          ...["first", "second", "third"].map((runId) =>
+            Object.assign(serverNotice("subagent-completion-notice", "Task update saved.", runId), {
+              details: {
+                waiting: false,
+                childSessionKey: child,
+                completions: [
+                  { runId, sessionKey: child, label: "Motion clips", outcome: "failed" },
+                ],
+              },
+            }),
+          ),
         ],
       });
       await page.goto(suite.server.baseUrl + "chat");
       const thread = page.locator(".chat-thread");
       await thread.getByText("Prepare the clips for the edit.", { exact: true }).waitFor();
-      await thread.getByText("Task update saved.", { exact: true }).waitFor();
+      const helper = thread.getByRole("button", { name: "Motion clips" });
+      await helper.waitFor();
+      expect(await helper.count()).toBe(1);
+      expect(await thread.textContent()).toContain("failed 3 times");
+      expect(await thread.textContent()).not.toContain("Task update saved.");
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         for (const width of [1280, 390]) {
           await page.setViewportSize({ width, height: 844 });
-          await page.getByRole("button", { name: "View update" }).waitFor();
+          await helper.waitFor();
           await page.screenshot({
             path: path.join(suite.artifactDir, `helper-${width}.png`),
             animations: "disabled",
@@ -171,7 +182,7 @@ suite.define(() => {
         /Produce seven|sign in to the AI service|Work only/,
       );
       await page.reload();
-      await thread.getByRole("button", { name: "View update" }).click({ timeout: 5000 });
+      await helper.click({ timeout: 5000 });
       await expect.poll(() => page.url(), { timeout: 8000 }).toContain("sample-result");
       await page
         .getByText("All seven clips are ready.", { exact: true })
@@ -359,8 +370,8 @@ suite.define(() => {
     );
     await withNotices(notices, async (thread) => {
       const failures = thread.locator("openclaw-chat-run-failure-notice");
-      await thread.getByText("Task update saved.", { exact: true }).waitFor();
       await thread.getByText("A task needs your input.", { exact: true }).waitFor();
+      expect(await thread.textContent()).not.toContain("Task update saved.");
       expect(await thread.textContent()).not.toContain("Fix the parser");
       expect(await thread.getByRole("button", { name: "View update" }).count()).toBe(0);
       await failures.getByText("Some files were too large to save", { exact: true }).waitFor();

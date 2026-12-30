@@ -92,7 +92,7 @@ export function firstReviewChangeForCurrentSkill(
 
 export type ApplySkillMutation = (
   paths: MutationPaths,
-) => Promise<{ summary: string; versionId?: string }>;
+) => Promise<{ summary: string; versionId?: string; changeId?: string }>;
 
 export function prepareSkillMutation(
   ctx: WorkshopMutationContext,
@@ -129,9 +129,9 @@ export function prepareSkillMutation(
         await pruneVersions(paths.versionsDir);
         return applied;
       },
-      beforeDispatch: async ({ summary, versionId }) => {
+      beforeDispatch: async ({ summary, versionId, changeId }) => {
         change = {
-          id: randomUUID(),
+          id: changeId ?? randomUUID(),
           agentId: ctx.agentId,
           skillName: name,
           action,

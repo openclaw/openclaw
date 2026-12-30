@@ -5,6 +5,7 @@ import ai.openclaw.app.SessionCatalog
 import ai.openclaw.app.SessionCatalogEntry
 import ai.openclaw.app.SessionCatalogHost
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatPlanStep
 import ai.openclaw.app.chat.ChatPlanStepStatus
@@ -213,21 +214,21 @@ class ChatScreenTest {
   }
 
   @Test
-  fun healthyEmptyChatShowsStarterStateInsteadOfLoadingPlaceholder() {
-    assertFalse(
-      showChatLoadingPlaceholder(
-        historyLoading = true,
-        healthOk = true,
-        gatewayOffline = false,
-      ),
-    )
-    assertTrue(
-      showChatLoadingPlaceholder(
-        historyLoading = true,
-        healthOk = false,
-        gatewayOffline = false,
-      ),
-    )
+  fun healthyEmptyChatShowsStarterStateOnlyOnceItsHistoryLoaded() {
+    fun state(
+      loading: Boolean,
+      access: ChatHistoryAccess,
+      healthOk: Boolean = true,
+    ) = emptyChatState(historyLoading = loading, historyAccess = access, healthOk = healthOk, gatewayOffline = false)
+
+    assertEquals(EmptyChatState.Ready, state(loading = false, ChatHistoryAccess.Loaded))
+    assertEquals(EmptyChatState.Ready, state(loading = true, ChatHistoryAccess.Loaded))
+    assertEquals(EmptyChatState.Loading, state(loading = true, ChatHistoryAccess.Unknown))
+    assertEquals(EmptyChatState.Loading, state(loading = true, ChatHistoryAccess.Refused, healthOk = false))
+    assertEquals(EmptyChatState.HistoryUnavailable, state(loading = false, ChatHistoryAccess.Unknown))
+    assertEquals(EmptyChatState.HistoryUnavailable, state(loading = false, ChatHistoryAccess.Refused, healthOk = false))
+    assertEquals(EmptyChatState.NotReady, state(loading = false, ChatHistoryAccess.Unknown, healthOk = false))
+    assertEquals(EmptyChatState.NotReady, state(loading = false, ChatHistoryAccess.Loaded, healthOk = false))
   }
 
   @Test

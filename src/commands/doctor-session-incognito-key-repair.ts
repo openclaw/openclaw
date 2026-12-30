@@ -1,5 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Compilable } from "kysely";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import { note } from "../../packages/terminal-core/src/note.js";
 import { listSessionEntryKeysReadOnly } from "../config/sessions/session-accessor.js";
 import { publishSessionEntryCacheInvalidation } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { attachSessionEntrySnapshots } from "../config/sessions/session-entry-snapshot-values.js";
@@ -102,6 +104,13 @@ export async function repairReservedIncognitoSessionKeys(params: {
     (database) => readReservedIncognitoKeyRepairState(database.db),
     { env: params.env },
   );
+  const damaged = sharedState?.damagedTuiSessions ?? [];
+  if (damaged.length > 0) {
+    note(
+      `- ${damaged.length} saved chat ${damaged.length === 1 ? "reference is damaged and was" : "references are damaged and were"} left unchanged: ${damaged.map(sanitizeForLog).join(", ")}.`,
+      "Session SQLite",
+    );
+  }
   const journalRenames = sharedState?.renames ?? [];
   const occupiedKeys = sharedState?.occupiedKeys ?? new Set<string>();
   let hasPostgresAgent = agentEngineInput() !== undefined;

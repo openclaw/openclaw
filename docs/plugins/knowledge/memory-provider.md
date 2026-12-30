@@ -112,7 +112,9 @@ Knowledge injects context into a turn only from summaries the owner approved wit
   approved.
 - Corrections do not inherit approval. Approve the replacement again.
 
-A summary needs at least one trigger or project key to be offered. Summaries with
+A summary needs at least one trigger to be offered. Project keys only narrow it:
+the summary is offered when every key matches an active project.
+`knowledge_recall` refuses project keys without a trigger. Summaries with
 higher importance come first.
 
 Recall preparation gets about one second per turn. When it runs out of time, the

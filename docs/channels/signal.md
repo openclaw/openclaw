@@ -269,6 +269,8 @@ A mention includes up to four recent photos from that sender (up to 30 minutes b
 
 Set `messages.statusReactions.enabled: true` to show queued/thinking/tool/compaction/done/error reactions. They also need an ack reaction and a matching `messages.ackReactionScope` (`direct`, `group-all`, `group-mentions`, or `all`). `channels.signal.reactionLevel: "off"` disables them.
 
+With the default `messages.ackReactionScope`, a message that joins a running task gets 👍 if it has no status reaction. This includes DMs, and works without `messages.statusReactions`. An empty `ackReaction`, `reactionLevel: "off"`, or any other scope turns it off. In chats where the agent replies only through the message tool, it does not appear.
+
 ## Reactions (message tool)
 
 ```text

@@ -3,8 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as launchdRuntime from "../../daemon/launchd-runtime.js";
 import {
   ServiceInspectionError,
+  ServiceOwnershipRefusalError,
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
@@ -272,6 +274,30 @@ describe("runDaemonInstall", () => {
           ? `SERVICE_DEFINITION_UNKNOWN: ${message}`
           : "SERVICE_DEFINITION_UNKNOWN: Service definition cannot be safely inspected.",
       );
+      expectNoCalls(
+        readConfigFileSnapshotMock,
+        replaceConfigFileMock,
+        installDaemonServiceAndEmitMock,
+        service.install,
+      );
+    },
+  );
+
+  it.each([false, true])(
+    "refuses the Mac app's login item before any other step (force=%s)",
+    async (force) => {
+      mockProcessPlatform("darwin");
+      service.isLoaded.mockResolvedValue(true);
+      const message = "The OpenClaw app uses this file for Launch at Login";
+      const guard = vi
+        .spyOn(launchdRuntime, "assertNotMacAppLoginItem")
+        .mockRejectedValueOnce(new ServiceOwnershipRefusalError("launchd-system-owned", message));
+
+      await runDaemonInstall({ json: true, force });
+
+      expect(guard).toHaveBeenCalledWith(process.env);
+      expect(actionState.failed[0]?.message).toBe(message);
+      expect(actionState.emitted).toEqual([]);
       expectNoCalls(
         readConfigFileSnapshotMock,
         replaceConfigFileMock,

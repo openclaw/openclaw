@@ -94,6 +94,7 @@ let chromiumLaunchOptions: ReturnType<typeof resolveChromiumLaunchOptions> | nul
 const webkitTestFiles = [
   "src/lib/chat/composer-draft-scan.browser.test.ts",
   "src/lib/run-animation-sync.browser.test.ts",
+  "src/styles/spinner-art.browser.test.ts",
   "src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx",
   "src/components/markdown-math.browser.test.ts",
   "src/pages/apps/apps-page.browser.test.tsx",

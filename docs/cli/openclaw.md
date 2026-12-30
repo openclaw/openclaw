@@ -68,7 +68,7 @@ restart gateway
 agents
 create agent work workspace ~/path/to/work
 models
-configure model provider
+configure model provider fireworks
 set default model openai/gpt-5.6
 channels
 channel info slack
@@ -97,16 +97,16 @@ writes, the default model, Gateway start, stop, and restart, new agents, and plu
 with a plain phrase such as "yes", "go ahead", "no", or "not now". Any other reply continues the
 conversation and approves nothing.
 
-| Command                      | Good to know                                                                                                                                                            |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `setup`                      | Configures the workspace and Gateway. Keeps your current model.                                                                                                         |
-| `config set`, `config unset` | Validated before saving. `unset` restores the default; setting `null` does not. A saved key or model route is not tested.                                               |
-| `set default model <ref>`    | Tests the model before it saves. Add `for agent <id>` to change one agent only.                                                                                         |
-| `configure gateway`          | Sets port, bind address, auth, and Tailscale for a local Gateway. Run `restart gateway` to apply it.                                                                    |
-| `configure model provider`   | Sends you to **Settings → Models → Connect provider**. Check that the right Gateway and scope are selected there before you sign in.                                    |
-| `import memory`              | Copies memory files into the default agent's workspace. For another agent, use the Control UI's [Import Memory page](/web/control-ui/settings#import-assistant-memory). |
-| `plugin install`             | Accepts ClawHub, npm, bundled, official, and remote `git:` sources. Sources other than ClawHub need an extra confirmation.                                              |
-| `create agent`               | Uses your current default model. The IDs `openclaw` and `crestodian` are reserved.                                                                                      |
+| Command                         | Good to know                                                                                                                                                            |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `setup`                         | Configures the workspace and Gateway. Keeps your current model.                                                                                                         |
+| `config set`, `config unset`    | Validated before saving. `unset` restores the default; setting `null` does not. A saved key or model route is not tested.                                               |
+| `set default model <ref>`       | Tests the model before it saves. Add `for agent <id>` to change one agent only.                                                                                         |
+| `configure gateway`             | Sets port, bind address, auth, and Tailscale for a local Gateway. Run `restart gateway` to apply it.                                                                    |
+| `configure model provider [id]` | Shows how to sign in. In **Settings → Models**, check the Gateway and scope. Choose **Connect** if shown, or **Add account** to see sign-in options.                    |
+| `import memory`                 | Copies memory files into the default agent's workspace. For another agent, use the Control UI's [Import Memory page](/web/control-ui/settings#import-assistant-memory). |
+| `plugin install`                | Accepts ClawHub, npm, bundled, official, and remote `git:` sources. Sources other than ClawHub need an extra confirmation.                                              |
+| `create agent`                  | Uses your current default model. The IDs `openclaw` and `crestodian` are reserved.                                                                                      |
 
 Run these from a terminal instead:
 
@@ -119,8 +119,50 @@ Terminal chat input is visible. For channel tokens, search keys, and Gateway pas
 `open channel wizard for <channel>`, `open search wizard`, or `open gateway wizard`. These close the
 chat and open a terminal wizard with masked input.
 
-To use an environment variable, run `config set-ref <path> env <ENV_VAR>`. An exact `config set` on a
-sensitive path also never reaches the model.
+Try asking your regular agent “Help me connect Fireworks without changing my default model.”
+If the provider needs a plugin, review the install separately. In **Settings → Models**, check
+the Fireworks credential source. A shared key or SecretRef can be active even when both commands
+below show no accounts. To change that key, rotate it at its source.
+
+An agent can also have its own key. On the Gateway host, replace `AGENT_ID` with the intended
+agent's ID and check its accounts. Keep the output out of chat.
+
+```bash
+openclaw models auth list --provider fireworks --agent AGENT_ID --json
+openclaw models auth order get --provider fireworks --agent AGENT_ID
+```
+
+Masked entry can replace an existing key. Continue only if the agent has no saved account
+and the Gateway has no shared key or SecretRef for Fireworks.
+Run `openclaw models auth paste-api-key --provider fireworks --agent AGENT_ID` and enter the
+key at the protected prompt. Other agents can inherit credentials saved for `main`. Saving a
+key this way keeps your model selection. Completing a setup wizard can change it.
+
+To [rotate a key](/cli/models#replace-an-api-key), update the credential the agent uses.
+Choosing **API key** through **Add account** can replace a shared key. Check the target before saving.
+In **Settings → Models**, expand the provider and choose **Replace** beside the saved key.
+For multiple keys, use **Set API key → Choose account**. If another service manages the key,
+rotate it there.
+
+To use a shared [SecretRef](/gateway/secrets/secretref-contract) instead of pasting a key, run
+`configure model provider fireworks` in setup chat. Use the exact path it returns, including
+capitalization. If it returns no path, skip this edit.
+
+```text
+config set-ref <path> store <id> provider <alias>
+```
+
+Use the provider alias and entry name returned by the [secrets tool](/tools/secrets). For a Gateway
+environment variable, use `config set-ref <path> env <ENV_VAR>`. Check the active account after approval.
+A saved profile or environment key can [take precedence](/auth-credential-semantics#which-credential-a-request-uses)
+over the new reference. If the assistant proposes a file or
+exec reference that approval can't safely show, OpenClaw asks an administrator to configure it
+on the Gateway host. Keep private reference IDs out of ordinary chat.
+
+For local recovery, an operator can type the exact `config set-ref` command in terminal setup
+chat. OpenClaw keeps the command out of model requests, hides the private ID and waits for
+confirmation. In one-shot setup, omit `--yes` to preview the change. An exact `config set`
+on a sensitive path also stays out of the model request.
 
 <Warning>
 If you paste a key into the chat as ordinary text, it reaches the model provider and the transcript.

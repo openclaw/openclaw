@@ -7,7 +7,7 @@ import type { GatewayNodesConfig } from "../../config/types.gateway.js";
 import { parseNodeList } from "../../shared/node-list-parse.js";
 import type { NodeListNode } from "../../shared/node-list-types.js";
 import { resolveNodeFromNodeList, resolveNodeIdFromNodeList } from "../../shared/node-resolve.js";
-import { visibleNodes } from "../../shared/ssh-nodes.js";
+import { matchesDeniedSshNode, visibleNodes } from "../../shared/ssh-nodes.js";
 import { callGatewayTool, type GatewayCallOptions } from "./gateway.js";
 
 export type { NodeListNode };
@@ -162,7 +162,13 @@ export async function resolveAgentNode(
   query: string,
   ssh?: GatewayNodesConfig["ssh"],
 ): Promise<NodeListNode> {
-  return resolveNodeFromNodeList(await listNodes(opts, undefined, ssh), query);
+  const catalog = await readNodeCatalog(opts);
+  const nodes = visibleNodes(catalog, ssh);
+  const denied = catalog.filter((node) => node.nodeId.startsWith("ssh:") && !nodes.includes(node));
+  if (ssh && matchesDeniedSshNode(nodes, denied, query)) {
+    throw new Error("unknown node");
+  }
+  return resolveNodeFromNodeList(nodes, query);
 }
 
 export async function invokeAgentNodeCommand(params: {

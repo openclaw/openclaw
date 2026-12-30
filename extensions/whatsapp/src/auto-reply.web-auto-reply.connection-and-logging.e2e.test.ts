@@ -682,6 +682,17 @@ it("passes live debounce config to the listener", async () => {
   });
 });
 
+it("batches forwarded commands as content while typed commands run at once", async () => {
+  const options = await openOnce();
+  const batches = (body: string, forwarded?: true) =>
+    options?.shouldDebounce?.({ ...createTestWebInboundMessage({ payload: { body } }), forwarded });
+
+  expect(batches("/status")).toBe(false);
+  expect(batches("/status", true)).toBe(true);
+  expect(batches("hello", true)).toBe(true);
+  expect(batches(" ", true)).toBe(false);
+});
+
 it("raises the process listener budget before opening the web listener", async () => {
   const originalMax = process.getMaxListeners();
   process.setMaxListeners?.(1);

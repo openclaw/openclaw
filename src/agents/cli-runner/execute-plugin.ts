@@ -254,6 +254,7 @@ function createPluginUserInputHandler(params: {
           delivery: {
             onBlockReply: run.onBlockReply,
             onPartialReply: run.onPartialReply,
+            onToolResult: run.onToolResult,
           },
           signal,
           isActive: () => assertionSucceeds(assertQuestionActive),
@@ -318,7 +319,7 @@ export async function executePluginOwnedProcess(params: {
   };
   liveSession?: {
     requiredGeneration?: string;
-    onProcessReused?: () => void;
+    onProcessActivated?: (reused: boolean) => void;
   };
 }): Promise<RunExit> {
   const run = params.context.params;

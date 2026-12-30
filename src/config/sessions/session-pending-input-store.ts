@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -24,6 +25,7 @@ import {
   readPendingInputMutationReceipt,
   type PendingInputCustodyGrant,
   type PendingInputMutation,
+  type PendingInputMutationGuard,
   type PendingInputMutationReceipt,
   type PendingInputRead,
 } from "./session-pending-input-operations.types.js";
@@ -137,6 +139,22 @@ export async function preparePendingInputStore(
       throw new Error("Pending input database owner has closed");
     }
   };
+  const prepareExistingWorker = async () => {
+    const assertOwner = () => {
+      assertLifetimeCurrent();
+      assertExistingDatabaseIdentity(options.path, identity.key, identity.birthtime);
+    };
+    assertOwner();
+    await withSessionEntryWorker(
+      options,
+      identity.key.slice(5),
+      assertOwner,
+      async (execution, source) => {
+        await execution.runExisting(source, async () => true);
+      },
+    );
+    assertOwner();
+  };
   const assertOpen = () => {
     assertLifetimeCurrent();
     assertSource();
@@ -176,6 +194,7 @@ export async function preparePendingInputStore(
   };
   return {
     sessionActor: undefined,
+    preparePendingClaim: () => readTarget.preparePendingClaim(prepareExistingWorker),
     assertCurrent: assertOpen,
     assertReadCurrent() {
       assertLifetimeCurrent();
@@ -256,7 +275,7 @@ export async function preparePendingInputStore(
     nativeMutation,
     mutate(
       input: PendingInputMutation,
-      guard: (stage: "transaction" | "commit", facts?: PendingInputCustodyGrant) => void,
+      guard: PendingInputMutationGuard,
       publish?: (
         facts: PendingInputCustodyGrant | undefined,
         assertSourceCurrent: () => void,
@@ -264,7 +283,23 @@ export async function preparePendingInputStore(
     ) {
       return track(
         (async () => {
-          assertOpen();
+          const renewal =
+            input.kind === "stage"
+              ? undefined
+              : readTarget.preparePendingSettlement(
+                  input.kind === "complete" ||
+                    (input.kind === "finish" && input.disposition === "cancelled")
+                    ? prepareExistingWorker
+                    : undefined,
+                );
+          const renewed = renewal && (await renewal);
+          const assertMutationOpen = renewed
+            ? () => {
+                assertLifetimeCurrent();
+                renewed();
+              }
+            : assertOpen;
+          assertMutationOpen();
           if (inputActor && input.kind === "stage") {
             let committedFacts: PendingInputCustodyGrant | undefined;
             let authorityFailure: unknown;
@@ -278,7 +313,7 @@ export async function preparePendingInputStore(
                   ) {
                     // SAFETY: The actor delegates the same pending-input kernel and grant.
                     committedFacts = publication as PendingInputCustodyGrant;
-                    guard(stage, committedFacts);
+                    guard(stage, committedFacts, assertOpen);
                   }
                   assertOpen();
                 } catch (error) {
@@ -354,12 +389,12 @@ export async function preparePendingInputStore(
             }
             // SAFETY: The paired kernel sends bounded row facts, never host authority.
             committedFacts = facts.publication as PendingInputCustodyGrant;
-            guard(stage, committedFacts);
+            guard(stage, committedFacts, assertMutationOpen);
           };
           return withSessionEntryWorker(
             options,
             identity?.key.slice(5),
-            assertOpen,
+            assertMutationOpen,
             async (execution, source) => {
               const result = await execution.runExisting(source, async (worker) => {
                 const receipt = await settleSessionWorkerReceipt(
@@ -370,8 +405,8 @@ export async function preparePendingInputStore(
                   "Pending input native commitment is unknown; do not replay",
                 );
                 if (publish) {
-                  assertOpen();
-                  publish(committedFacts, assertOpen);
+                  assertMutationOpen();
+                  publish(committedFacts, assertMutationOpen);
                 }
                 return receipt;
               });

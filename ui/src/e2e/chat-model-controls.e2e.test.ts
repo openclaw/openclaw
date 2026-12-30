@@ -486,6 +486,7 @@ suite.define(() => {
           cursor: "accounts-page-2",
         });
         await expect.poll(() => loading.isVisible()).toBe(true);
+        await expect.poll(() => popover.getAttribute("data-phase")).toBe("open");
         await expect
           .poll(() =>
             loading.evaluate((loader) => {
@@ -500,12 +501,30 @@ suite.define(() => {
             }),
           )
           .toBe(true);
-        const lastAccount = popover.locator('[data-chat-account-option^="account:"]').last();
-        const [loaderBox, accountBox, manageBox] = await Promise.all(
-          [loading, lastAccount, manage].map((row) => row.boundingBox()),
-        );
-        expect(loaderBox!.y).toBeGreaterThanOrEqual(accountBox!.y + accountBox!.height - 1);
-        expect(loaderBox!.y + loaderBox!.height).toBeLessThanOrEqual(manageBox!.y + 1);
+        // A moving popover can put separate boundingBox reads in different frames.
+        const edges = await popover.evaluate((surface) => {
+          const accounts = surface.querySelectorAll('[data-chat-account-option^="account:"]');
+          const account = accounts.item(accounts.length - 1);
+          const loader = surface.querySelector(".chat-controls__account-page-loader");
+          const manageOption = surface.querySelector('[data-chat-account-option="manage"]');
+          if (!account || !loader || !manageOption) {
+            throw new Error("Expected the loader between the last account and Manage");
+          }
+          const accountBox = account.getBoundingClientRect();
+          const loaderBox = loader.getBoundingClientRect();
+          const manageBox = manageOption.getBoundingClientRect();
+          if ([accountBox, loaderBox, manageBox].some((box) => !box.width || !box.height)) {
+            throw new Error("Expected the last account, loader, and Manage to have rendered boxes");
+          }
+          return {
+            top: loaderBox.top,
+            bottom: loaderBox.bottom,
+            accountBottom: accountBox.bottom,
+            manageTop: manageBox.top,
+          };
+        });
+        expect(edges.top).toBeGreaterThanOrEqual(edges.accountBottom - 1);
+        expect(edges.bottom).toBeLessThanOrEqual(edges.manageTop + 1);
         expect(await currentOption.isVisible()).toBe(true);
         expect(await gateway.getRequests(rpc)).toHaveLength(baseline + 1);
         await gateway.deferNext(rpc, { cursor: "accounts-page-3" });

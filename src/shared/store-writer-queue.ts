@@ -14,6 +14,7 @@ type StoreWriterTask = {
   resolveKeys?: () => Promise<ReadonlySet<string> | undefined>;
   resolving?: boolean;
   keys?: ReadonlySet<string>;
+  timing?: StoreWriterTiming;
   fn: () => Promise<unknown>;
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
@@ -353,6 +354,7 @@ export async function runQueuedStoreWrite<T>(params: {
     const task: StoreWriterTask = {
       resolveKeys: selectKeys && (() => runInAsyncContext(selectKeys)),
       keys,
+      timing: params.timing,
       fn: async () => {
         detach();
         return await runInAsyncContext(

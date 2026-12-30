@@ -4,6 +4,7 @@ import { receiveMessageOnPort, threadId, workerData } from "node:worker_threads"
 import { assertEngineStoreExecutionAllowed } from "../database-engine/admission-scope.js";
 import { observeDatabaseOperation } from "../database-engine/observation.js";
 import {
+  POSTGRES_BUSY_SERVER_GRACE_MS,
   POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
   POSTGRES_STATEMENT_TIMEOUT_MS,
 } from "../database-engine/policy.js";
@@ -238,6 +239,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         remaining: MAX_TRACED_STATEMENTS_PER_REQUEST - postgres.batch.statements.length,
       };
     }
+    Atomics.store(bridge.control, 1, 0);
     bridge.port.postMessage(
       {
         ...request,
@@ -245,6 +247,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         ...(validateIfIdle ? { validateIfIdle } : {}),
         id,
         deadlineMs,
+        ...(this.mainThread ? {} : { busyServerGraceMs: POSTGRES_BUSY_SERVER_GRACE_MS }),
       },
       [],
     );
@@ -258,7 +261,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       if (Atomics.load(bridge.service, 1)) {
         throw this.loseConnection();
       }
-      const remaining = deadline - performance.now();
+      const remaining = deadline + Atomics.load(bridge.control, 1) - performance.now();
       if (remaining <= 0) {
         Atomics.store(bridge.service, 1, 1);
         Atomics.notify(bridge.service, 1);

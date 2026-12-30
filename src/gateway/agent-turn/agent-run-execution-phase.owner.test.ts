@@ -38,6 +38,7 @@ import {
   getRpcSourceProjectSessionActive,
   isRpcSourceExecuting,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { getSessionControllerOperation } from "../../sessions/session-controller.state.js";
 import {
   resetSessionControllerStateForTest,
   rpcSourceTesting,
@@ -264,6 +265,51 @@ describe("startAgentRunExecution Gateway ownership", () => {
       await observed;
       execution.params.prepared.activeGatewayWorkAdmission?.release();
     }
+  });
+
+  it("cancels pre-start command work when the watchdog stops a stalled queued turn", async () => {
+    const execution = createExecution();
+    const sessionKey = "agent:main:stalled-queued-turn";
+    const registration = await bindRegisteredExecution(
+      execution,
+      sessionKey,
+      "stalled-queued-turn-session",
+    );
+    const commandEntered = createDeferred<AbortSignal>();
+    agentCommand.mockImplementationOnce(async (opts: { abortSignal: AbortSignal }) => {
+      commandEntered.resolve(opts.abortSignal);
+      await new Promise((resolve) => {
+        opts.abortSignal.addEventListener("abort", resolve, { once: true });
+      });
+      opts.abortSignal.throwIfAborted();
+    });
+    const actualDispatch =
+      await vi.importActual<typeof import("./agent-run-dispatch.js")>("./agent-run-dispatch.js");
+    dispatchAgentRunFromGateway.mockImplementationOnce(actualDispatch.dispatchAgentRunFromGateway);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const completion = registration.run().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    const commandSignal = await commandEntered.promise;
+    const operation = expectDefined(getSessionControllerOperation(sessionKey), "queued turn");
+    expect(operation.phase).toBe("queued");
+    vi.setSystemTime(Date.now() + 6 * 60_000);
+    await operation.watchdog.tick();
+    expect(operation.result).toMatchObject({ kind: "failed", code: "run_stalled" });
+    expect(commandSignal.aborted).toBe(true);
+    await completion;
+    const [frame] = vi.mocked(execution.params.io.emitFinal).mock.calls[0] ?? [];
+    expect(frame).toEqual([
+      false,
+      expect.objectContaining({ status: "error" }),
+      expect.objectContaining({ message: "Reply operation stalled | OPENCLAW_SESSION_WATCHDOG" }),
+    ]);
+    await operation.ownerSettlement;
+    expect(getSessionControllerOperation(sessionKey)).toBeUndefined();
   });
 
   it("lets a disposer drain its real session without waiting on its own retained execution", async () => {
