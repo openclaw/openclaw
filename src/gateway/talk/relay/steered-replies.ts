@@ -111,7 +111,10 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
         id,
         id === spokenId
           ? spokenResult
-          : { ...result, ...(updatedFollowUps.has(id) ? { reason: "steered_follow_up" } : {}) },
+          : {
+              ...result,
+              ...(session.toolCalls.isUpdated(id) ? { reason: "steered_follow_up" } : {}),
+            },
         id === spokenId
           ? undefined
           : forced
@@ -121,10 +124,13 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     }
     followUps.clear();
   };
-  const updatedFollowUps = new Set<string>();
   registration.onSteeredLineSent = () => {
     for (const id of followUps) {
-      updatedFollowUps.add(id);
+      const forced = findForcedConsult(session, id);
+      session.toolCalls.markUpdated([
+        id,
+        ...(forced ? session.harness.forcedConsults.nativeCallIds(forced) : []),
+      ]);
     }
   };
   const deliver = (text: string, sentReply = false) => {

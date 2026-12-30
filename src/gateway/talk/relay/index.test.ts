@@ -1634,6 +1634,7 @@ describe("talk realtime gateway relay", () => {
     async function createSteered(
       start: "forced" | "native",
       overrides: Partial<RealtimeVoiceBridge> = {},
+      backend?: ReturnType<typeof embeddedBackend>,
     ) {
       vi.useFakeTimers();
       const spoken: string[] = [];
@@ -1657,7 +1658,7 @@ describe("talk realtime gateway relay", () => {
           sendUserMessage,
           ...overrides,
         },
-        { register: false, forceAgentConsult: true },
+        { register: false, forceAgentConsult: true, backend },
       );
       const request = fixture.captured.request;
       request?.onTranscript?.("user", "Start the original task", true);
@@ -1998,6 +1999,34 @@ describe("talk realtime gateway relay", () => {
           ["late", cancelled, quiet],
         ]);
         expect(fixture.sendUserMessage).toHaveBeenCalledTimes(suppression ? 1 : 0);
+      },
+    );
+
+    it.each(["the run fails", "the user says stop", "the turn is cancelled"])(
+      "closes a forced follow-up silently after an update when %s",
+      async (end) => {
+        const submitToolResult = vi.fn();
+        const fixture = await createSteered("native", { submitToolResult }, embeddedBackend());
+        await fixture.ask("older-native", "What is the guest network called?");
+        fixture.reply("Checking the disks");
+        await fixture.ask("newest-native", "Which printer is online?");
+        submitToolResult.mockClear();
+        if (end === "the run fails") {
+          emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "error" } });
+        } else if (end === "the user says stop") {
+          await steerCancel(fixture.session);
+        } else {
+          void cancelTurn(
+            fixture.session,
+            ensureActiveRelayTurnId(fixture.session.relaySessionId),
+            "user",
+          );
+        }
+        await vi.advanceTimersByTimeAsync(0);
+
+        const reasons = submitToolResult.mock.calls.map(([id, result]) => [id, result.reason]);
+        expect(reasons).toContainEqual(["older-native", "steered_follow_up"]);
+        expect(reasons).toContainEqual(["newest-native", undefined]);
       },
     );
 
