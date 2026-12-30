@@ -243,6 +243,7 @@ describe("OpenAI Realtime speech", () => {
   });
 
   it.each([
+    [400, "private detail", /HTTP 400.*Check the selected model/],
     [401, "", /API key/],
     [500, "private detail", /HTTP 500.*Retry later/],
     [503, "private detail", /HTTP 503.*Retry later/],

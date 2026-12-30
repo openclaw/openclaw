@@ -95,7 +95,6 @@ export function localVoiceCatalogSettings(config: Record<string, unknown>) {
     model: normalizeOptionalString(config.model),
     modelId: normalizeOptionalString(config.modelId),
     baseUrl: normalizeOptionalString(config.baseUrl),
-    upstreamProvider: normalizeOptionalString(config.upstreamProvider),
   };
 }
 

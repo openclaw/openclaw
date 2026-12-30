@@ -243,7 +243,6 @@ export function createOpenAiCompatibleSpeechProvider<
         : { model: trimToUndefined(params.modelId ?? params.model) }),
       ...(asFiniteNumber(params.speed) == null ? {} : { speed: asFiniteNumber(params.speed) }),
     }),
-    localVoiceCatalog: true,
     listVoices: async () => options.voices.map((voice) => ({ id: voice, name: voice })),
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),

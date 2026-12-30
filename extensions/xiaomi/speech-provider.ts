@@ -122,7 +122,6 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
     voices: XIAOMI_TTS_VOICES,
     resolveConfig: ({ rawConfig }) => normalizeXiaomiTtsProviderConfig(rawConfig),
     parseDirectiveToken,
-    localVoiceCatalog: true,
     listVoices: async () => XIAOMI_TTS_VOICES.map((voice) => ({ id: voice, name: voice })),
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),

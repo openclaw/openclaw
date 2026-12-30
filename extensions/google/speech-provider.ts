@@ -570,7 +570,6 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
         ? {}
         : { model: normalizeGoogleTtsModel(params.modelId) }),
     }),
-    localVoiceCatalog: true,
     listVoices: async () => GOOGLE_PREBUILT_VOICES.map((voice) => ({ id: voice, name: voice })),
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),

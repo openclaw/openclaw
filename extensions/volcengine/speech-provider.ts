@@ -188,7 +188,6 @@ export function buildVolcengineSpeechProvider(): SpeechProviderPlugin {
     resolveConfig: ({ rawConfig }) => normalizeVolcengineProviderConfig(rawConfig),
     parseDirectiveToken,
 
-    localVoiceCatalog: true,
     listVoices: async () =>
       VOLCENGINE_VOICES.map((v) => ({
         id: v,

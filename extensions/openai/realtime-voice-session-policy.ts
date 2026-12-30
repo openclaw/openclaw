@@ -53,7 +53,9 @@ import {
   requiresOpenAIGptLiveSubscriptionAuth,
   resolveOpenAIQuicksilverVoiceCapabilities,
 } from "./realtime-quicksilver.js";
+import { OPENAI_REALTIME_VOICES } from "./speech-models.js";
 
+export { OPENAI_REALTIME_VOICES };
 export type OpenAIRealtimeVoice = (typeof OPENAI_REALTIME_VOICES)[number];
 
 export type OpenAIRealtimeUserMessageOptions = {
@@ -127,19 +129,6 @@ export const OPENAI_REALTIME_SIDEBAND_STARTUP_MAX_BYTES = 1024 * 1024;
 export const OPENAI_REALTIME_DEFAULT_MIN_BARGE_IN_AUDIO_END_MS = 250;
 const OPENAI_REALTIME_TOOL_NAME_RE = /^[A-Za-z0-9_-]+$/;
 export const AZURE_OPENAI_REALTIME_TOOL_NAME_MAX_LENGTH = 64;
-export const OPENAI_REALTIME_VOICES = [
-  "alloy",
-  "ash",
-  "ballad",
-  "coral",
-  "echo",
-  "sage",
-  "shimmer",
-  "verse",
-  "marin",
-  "cedar",
-] as const;
-
 export const OPENAI_REALTIME_DEFAULT_VOICE: OpenAIRealtimeVoice =
   OPENAI_REALTIME_CONVERSATION_DEFAULTS.voice;
 

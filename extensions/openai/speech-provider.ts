@@ -14,33 +14,22 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENAI_API_BASE_URL as DEFAULT_OPENAI_BASE_URL } from "./base-url.js";
 import { OPENAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   resolveOpenAIProviderConfigRecord,
   resolveOpenAIRealtimeRequestHeaders,
 } from "./realtime-provider-shared.js";
+import {
+  REALTIME_SPEECH_MODEL,
+  OPENAI_REALTIME_VOICES,
+  isCustomOpenAITtsBaseUrl,
+  normalizeOpenAITtsBaseUrl,
+} from "./speech-models.js";
 
-const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
-
-const REALTIME_SPEECH_MODEL = "gpt-realtime-2.1-mini";
 const OPENAI_SPEECH_MODELS = [...OPENAI_TTS_MODELS, REALTIME_SPEECH_MODEL] as const;
 
 const MINI_TTS_ONLY_VOICES = new Set(["ballad", "cedar", "marin", "verse"]);
-
-function normalizeOpenAITtsBaseUrl(baseUrl?: string): string {
-  const trimmed = baseUrl?.trim();
-  if (!trimmed) {
-    return DEFAULT_OPENAI_BASE_URL;
-  }
-  return trimmed.replace(/\/+$/, "");
-}
-
-function isCustomOpenAITtsBaseUrl(baseUrl?: string): boolean {
-  return (
-    normalizeOpenAITtsBaseUrl(baseUrl ?? process.env.OPENAI_TTS_BASE_URL) !==
-    DEFAULT_OPENAI_BASE_URL
-  );
-}
 
 function usesRealtimeSpeech(model: string, baseUrl?: string): boolean {
   return model === REALTIME_SPEECH_MODEL && !isCustomOpenAITtsBaseUrl(baseUrl);
@@ -433,7 +422,6 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
         baseUrl ?? normalizeOptionalString(providerConfig?.baseUrl),
       );
       if (!custom && normalizeOptionalString(providerConfig?.model) === REALTIME_SPEECH_MODEL) {
-        const { OPENAI_REALTIME_VOICES } = await import("./realtime-voice-session-policy.js");
         return OPENAI_REALTIME_VOICES.map((voice) => ({ id: voice, name: voice }));
       }
       return OPENAI_TTS_VOICES.filter((voice) => custom || voice !== "juniper").map((voice) => ({

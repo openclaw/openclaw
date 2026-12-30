@@ -14,7 +14,7 @@ sidebarTitle: "Voice and speech"
   <Accordion title="Speech synthesis (TTS)">
     | Setting      | Config path                                            | Default                          |
     | ------------- | --------------------------------------------------------- | ----------------------------------- |
-    | Model        | `tts.providers.openai.model`                  | `gpt-4o-mini-tts`                |
+    | Model        | `tts.providers.openai.model`                  | `gpt-realtime-2.1-mini` for new OpenAI setups, `gpt-4o-mini-tts` for older configurations without a model |
     | Voice        | `tts.providers.openai.speakerVoice`           | `coral`                          |
     | Speed        | `tts.providers.openai.speed`                  | (unset)                          |
     | Instructions | `tts.providers.openai.instructions`           | (unset, `gpt-4o-mini-tts` family and Realtime Mini)  |

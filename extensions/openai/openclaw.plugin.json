@@ -2,6 +2,14 @@
   "id": "openai",
   "doctorHealthChecks": true,
   "doctorContract": { "configRepair": true },
+  "configContracts": {
+    "compatibilityMigrationPaths": [
+      "tts.provider",
+      "tts.providers.openai",
+      "talk.providers.openai",
+      "agents.defaults.voiceModel"
+    ]
+  },
   "categories": ["models"],
   "homepage": "https://openai.com/api/",
   "termsOfServiceUrl": "https://openai.com/policies/services-agreement/",

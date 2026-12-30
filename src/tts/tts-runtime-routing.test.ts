@@ -747,7 +747,7 @@ describe("TTS runtime native voice-note routing", () => {
     expect(providerConfig.apiKey).toBe("test-key");
   });
 
-  it("allows only local Talk inventory while Talk credentials are unavailable", async () => {
+  it("keeps provider-owned catalog authorization when only a Talk secret is unavailable", async () => {
     const { setActiveDegradedSecretOwners } = await import("../secrets/runtime-degraded-state.js");
     const { buildTalkTtsConfig } = await import("./talk-config.js");
     const cfg = createTtsConfig("talk-local-inventory", {
@@ -779,10 +779,10 @@ describe("TTS runtime native voice-note routing", () => {
         expect.objectContaining({ code: "SECRET_SURFACE_UNAVAILABLE", ownerId: "talk:speech" }),
       );
       installSpeechProviders([createMockSpeechProvider("mock", { listVoices })]);
-      await expect(listSpeechVoices(request)).rejects.toMatchObject({
-        code: "SECRET_SURFACE_UNAVAILABLE",
-      });
-      expect(listVoices).toHaveBeenCalledOnce();
+      await expect(listSpeechVoices(request)).resolves.toEqual([{ id: "alloy" }]);
+      expect(listVoices).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfg, apiKey: "test-only" }),
+      );
     } finally {
       setActiveDegradedSecretOwners([]);
     }

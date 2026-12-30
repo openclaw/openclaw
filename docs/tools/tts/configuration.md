@@ -294,6 +294,23 @@ base URL and supply an OpenAI Platform API key. Each reply uses a billable
 WebSocket request to `wss://api.openai.com/v1/realtime`. No microphone or
 live Talk session is required.
 
+New OpenAI API key setups without existing model or speech settings select
+Realtime Mini for OpenAI speech. This does not turn on automatic replies.
+Existing configurations keep the previous fallback until you choose a model.
+
+OpenAI [retires the Speech API models](https://developers.openai.com/api/docs/deprecations)
+on January 6, 2027. Run `openclaw doctor` to preview the changes. Check the
+voice, billing and FFmpeg requirements before running `openclaw doctor --fix`.
+In Docker, run these commands inside the Gateway container with the mounted
+configuration. Replacing the image alone does not rewrite speech settings.
+
+Doctor recognizes `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts` and its March and
+December 2025 snapshots. It checks `tts.providers.openai.model`,
+`talk.providers.openai.modelId` and OpenAI references in
+`agents.defaults.voiceModel`. It preserves key references and leaves custom
+endpoints alone. If Doctor reports an incompatible voice, persona override
+or `extraBody` setting, review the setting before retrying.
+
 Install FFmpeg with the encoders for your output format on the Gateway host.
 Voice notes use Ogg Opus (`libopus`) and audio files use MP3 (`libmp3lame`)
 by default. OpenClaw waits for the complete recording before playback, even

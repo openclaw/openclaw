@@ -2,8 +2,18 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { splitTrailingAuthProfile } from "openclaw/plugin-sdk/model-ref-parse";
 import { isOpenAIApiBaseUrl, resolveConfiguredOpenAIImageBaseUrl } from "./base-url.js";
 import { OPENAI_DEFAULT_IMAGE_MODEL } from "./default-models.js";
+import { migrateOpenAISpeech } from "./doctor-speech.js";
 
 export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }) {
+  const image = migrateOpenAIImage(cfg);
+  const speech = migrateOpenAISpeech(image.config);
+  const warnings =
+    speech.warnings ??
+    speech.changes.map((change) => `${change} Run openclaw doctor --fix to migrate.`);
+  return { ...image, ...(warnings?.length ? { warnings } : {}) };
+}
+
+function migrateOpenAIImage(cfg: OpenClawConfig) {
   const media = cfg.agents?.defaults?.mediaModels;
   const image = media?.image;
   const changes: string[] = [];

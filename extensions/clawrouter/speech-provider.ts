@@ -370,7 +370,6 @@ export function buildClawRouterSpeechProvider(
       voice: params.voiceId,
       speed: params.speed,
     }),
-    localVoiceCatalog: true,
     listVoices: async ({ providerConfig, cfg }) => {
       const config = providerConfig
         ? readConfig(providerConfig, "tts.providers.clawrouter")

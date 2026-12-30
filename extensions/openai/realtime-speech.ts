@@ -60,6 +60,9 @@ function rejectionReason(error: unknown, status?: number): string {
     case "permission_denied":
       return "model unavailable. Check the model name and project access.";
     default:
+      if (typeof error === "number" && Number.isInteger(error) && error >= 300 && error < 500) {
+        return `request rejected (HTTP ${error}). Check the selected model and request settings, then try again.`;
+      }
       return status === 429
         ? "request rejected (HTTP 429). Check rate limits and project billing."
         : "request rejected";

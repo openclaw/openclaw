@@ -17,11 +17,7 @@ import { parseTtsDirectives, resolveTtsDirectiveFacts } from "./directives.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "./provider-registry.js";
 import { assertSpeechRuntimeAvailable, isSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { isCodeHeavySpeechText, normalizeSpeechText } from "./speech-text.js";
-import {
-  buildTalkTtsConfig,
-  localVoiceCatalogSettings,
-  resolveLocalTalkVoiceConfig,
-} from "./talk-config.js";
+import { localVoiceCatalogSettings, resolveLocalTalkVoiceConfig } from "./talk-config.js";
 import { summarizeText } from "./tts-core.js";
 import { prepareTtsPreferences, type PreparedTtsPreferences } from "./tts-preferences.js";
 import {
@@ -87,17 +83,8 @@ export async function listSpeechVoices(params: {
     });
   }
   assertSpeechRuntimeAvailable();
-  const talk = params.talk && runtime ? buildTalkTtsConfig(runtime) : undefined;
-  if (talk && "error" in talk) {
-    throw new Error(talk.error);
-  }
-  if (params.talk && talk?.provider !== provider) {
-    throw new Error("Talk voice listing requires the active Talk provider and configuration");
-  }
-  const cfg = talk?.cfg ?? runtime;
-  const config = talk
-    ? resolveTtsConfig(talk.cfg)
-    : (params.config ?? (cfg ? resolveTtsConfig(cfg) : undefined));
+  const cfg = runtime;
+  const config = params.config ?? (cfg ? resolveTtsConfig(cfg) : undefined);
   if (!config) {
     throw new Error(`speech provider ${provider} requires cfg or resolved config`);
   }
