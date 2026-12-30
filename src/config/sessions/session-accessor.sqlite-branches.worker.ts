@@ -45,6 +45,7 @@ export function readSessionBranchSnapshot(
           : readSessionBranchSummaries(database, entry.sessionId, cached, {
               previous: currentPrefix(request.scan),
               maxRows: request.maxRows,
+              stop: request.stop,
               lastSeq: watermark.maxSeq,
             });
       if ("parts" in summaries) {

@@ -23,7 +23,14 @@ type HeadlineCandidate = { seq: number; previous: HeadlineCandidate | undefined 
 type BranchPathSummary = { messageCount: number; candidate: HeadlineCandidate | undefined };
 type SessionBranchSummaries = { branches: SessionBranchSummary[]; appendSafe: boolean };
 type ScanProgress = Pick<SessionBranchScan, "maxSeq" | "parts">;
+type ScanStop = Int32Array<SharedArrayBuffer>;
 type BranchEntry = SessionBranchTranscriptEntry | undefined;
+
+function assertScanWanted(stop: ScanStop | undefined): void {
+  if (stop && Atomics.load(stop, 0) !== 0) {
+    throw new Error("branch list request ended");
+  }
+}
 
 function packScanPart(entries: readonly BranchEntry[]): string {
   return zstdCompressSync(JSON.stringify(entries)).toString("base64");
@@ -38,6 +45,7 @@ export function scanSessionTranscriptNavigationTree(
   sessionId: string,
   pending: readonly TranscriptEvent[] = [],
   scanned?: ScanProgress,
+  stop?: ScanStop,
 ): { tree: BranchTree; appendSafe: boolean } {
   const db = getSessionKysely(database.db);
   let navigationCount = 0;
@@ -70,6 +78,7 @@ export function scanSessionTranscriptNavigationTree(
   const tree = scanSessionTranscriptTree(
     (function* () {
       for (const entry of readEntries()) {
+        assertScanWanted(stop);
         navigationCount++;
         appendSafe &&=
           typeof entry?.id === "string" && entry.id.length > 0 && entry.id.trim() === entry.id;
@@ -97,7 +106,12 @@ export function readSessionBranchSummaries(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   previous?: { branches: SessionBranchSummary[]; appendSafe?: boolean; maxSeq: number | null },
-  scan?: { previous?: SessionBranchScan; maxRows?: number; lastSeq: number | null },
+  scan?: {
+    previous?: SessionBranchScan;
+    maxRows?: number;
+    lastSeq: number | null;
+    stop?: ScanStop;
+  },
 ): SessionBranchSummaries | ScanProgress {
   const db = getSessionKysely(database.db);
   const navigationQuery = db
@@ -193,6 +207,7 @@ export function readSessionBranchSummaries(
     sessionId,
     [],
     scan?.previous,
+    scan?.stop,
   );
   const paths = new Map<string, BranchPathSummary>();
   const headlines = new Map<HeadlineCandidate, string | undefined>();
@@ -202,6 +217,7 @@ export function readSessionBranchSummaries(
       Number(right.id === tree.leafId) - Number(left.id === tree.leafId) ||
       right.index - left.index,
   )) {
+    assertScanWanted(scan?.stop);
     // SAFETY: The scanner inserts every returned node into its final byId map.
     const leaf = tree.byId.get(node.id)!;
     const summary = summarizeBranchPath(tree, leaf, paths);

@@ -41,6 +41,7 @@ export type SessionBranchSummaryReadRequest = {
   previous?: SessionBranchSummarySnapshot;
   scan?: SessionBranchScan;
   maxRows?: number;
+  stop?: Int32Array<SharedArrayBuffer>;
 };
 const sessionBranchCache = new LruCache<RetainedBranchSummary>(SESSION_BRANCH_CACHE_MAX_ENTRIES, {
   maxBytes: SESSION_BRANCH_CACHE_MAX_BYTES,

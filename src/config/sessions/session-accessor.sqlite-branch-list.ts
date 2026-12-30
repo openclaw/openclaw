@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { readSqliteDatabaseWriteTokenForPath } from "../../infra/sqlite-database-admission.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -74,6 +75,7 @@ export async function listSessionBranches(
       let previous: typeof cached = cached;
       const read = async () => {
         for (;;) {
+          params.signal?.throwIfAborted();
           const result = await runSessionBranchSummaryWorkerRequest(
             {
               database,
@@ -109,7 +111,7 @@ export async function listSessionBranches(
       }
     };
     const snapshot = await (params.signal
-      ? load()
+      ? racePromiseWithAbortSignal(load(), params.signal)
       : getOrCreatePromise(pendingBranchReads, key, load, { evictOnSettled: true }));
     if (snapshot.status !== "ok") {
       return snapshot;
