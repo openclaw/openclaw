@@ -160,14 +160,20 @@ function containsWordsInOrder(text: string, expected: string): boolean {
   });
 }
 
+const EMOJI_RE =
+  /:[a-z0-9_+'-]+:(?::skin-tone-\d:)?|\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\uFE0F|\u200D\p{Extended_Pictographic})*/giu;
+
 function keepsSlackBlocksDetail(messageText: string, blocksText: string): boolean {
-  const expected = blocksText.replace(/<(?:mailto:|http:\/\/)?([^|>\n]+)\|\1>/gu, "$1");
+  const message = messageText.replace(EMOJI_RE, " :emoji: ");
+  const expected = blocksText
+    .replace(EMOJI_RE, " :emoji: ")
+    .replace(/<(?:mailto:|http:\/\/)?([^|>\n]+)\|\1>/gu, "$1");
   const count = (text: string, pattern: RegExp) => text.match(pattern)?.length ?? 0;
   return (
-    containsWordsInOrder(messageText, expected) &&
-    [...expected.matchAll(/<[^>\n]+/gu)].every(([token]) => messageText.includes(token)) &&
+    containsWordsInOrder(message, expected) &&
+    [...expected.matchAll(/<[^>\n]+/gu)].every(([token]) => message.includes(token)) &&
     [/[*_~`]/gu, /\n/gu, /\s/gu].every(
-      (pattern) => count(messageText, pattern) >= count(expected, pattern),
+      (pattern) => count(message, pattern) >= count(expected, pattern),
     )
   );
 }

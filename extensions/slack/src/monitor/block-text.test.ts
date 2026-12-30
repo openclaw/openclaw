@@ -201,6 +201,19 @@ describe("reads lists back no worse than before native lists", () => {
     }
   });
 
+  it("matches emoji that Slack returns as names in the message text", () => {
+    const [sent] = markdownToSlackMessages(
+      "Runbook https://example.com/releases/rollout\n\n- ✅ Stage\n  - 👩🏽‍💻 Check\n- 🇩🇪 ❤️ Deploy",
+      4000,
+    );
+    const stored = sent?.text
+      .replace("✅", ":white_check_mark:")
+      .replace("👩🏽‍💻", ":female-technologist::skin-tone-4:")
+      .replace("🇩🇪", ":flag-de:")
+      .replace("❤️", ":heart:");
+    expect(resolveSlackMessageText({ text: stored, blocks: sent?.blocks })).toBe(stored);
+  });
+
   const text = (value: string) => ({ type: "text", text: value });
   const list = (style: string, indent: number, items: string[], offset?: number) => ({
     type: "rich_text_list",
