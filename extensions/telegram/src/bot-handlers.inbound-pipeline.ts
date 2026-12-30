@@ -43,14 +43,13 @@ import {
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
-  resolveTelegramBotHasTopicsEnabled,
+  usesTelegramDmTopics,
   resolveTelegramForumFlag,
   resolveTelegramPrimaryMedia,
   withResolvedTelegramForumFlag,
   TelegramPairingStoreReadError,
 } from "./bot/helpers.js";
 import type { TelegramGetChat } from "./bot/types.js";
-import { isTelegramDmTopicMessage } from "./dm-topic-adopt.js";
 import {
   resolveTelegramCommandIngressAuthorization,
   resolveTelegramCommandText,
@@ -185,9 +184,7 @@ export function createTelegramInboundPipeline({
         chatId,
         isGroup,
         threadSpec,
-        botHasTopicsEnabled:
-          (threadSpec.scope === "dm" && isTelegramDmTopicMessage(normalizedMsg)) ||
-          resolveTelegramBotHasTopicsEnabled(syntheticContext.me),
+        botHasTopicsEnabled: usesTelegramDmTopics(normalizedMsg, syntheticContext.me),
         senderId,
         runtimeCfg: gate.context.cfg,
       });
