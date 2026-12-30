@@ -202,10 +202,6 @@ export type SessionMetadataOperations = SessionMaintenanceOperations &
         >;
       };
     };
-    "session.metadata.mutation": {
-      input: { scope: MetadataTarget };
-      output: number | null;
-    };
   };
 
 export type SessionMetadataWorkerOperations = {
