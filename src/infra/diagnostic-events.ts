@@ -1167,7 +1167,7 @@ type EmitDiagnosticEventOptions = {
 
 const subagentDiagnosticRun = new AsyncContext<{
   ownsRun: (runId: string) => boolean;
-  completed?: { runId: string; trace: DiagnosticTraceContext };
+  completed?: DiagnosticTraceContext;
 }>(Symbol.for("openclaw.diagnostics.subagentRun.v2"));
 
 export function runWithSubagentDiagnostics<T>(
@@ -1178,8 +1178,8 @@ export function runWithSubagentDiagnostics<T>(
 }
 
 export function getCompletedSubagentRunTrace(runId: string): DiagnosticTraceContext | undefined {
-  const completed = subagentDiagnosticRun.getStore()?.completed;
-  return completed?.runId === runId ? completed.trace : undefined;
+  const scope = subagentDiagnosticRun.getStore();
+  return scope?.completed && scope.ownsRun(runId) ? scope.completed : undefined;
 }
 
 function emitDiagnosticEventWithTrust(
@@ -1228,7 +1228,7 @@ function emitDiagnosticEventWithTrust(
       if (enriched.type === "run.started") {
         scope.completed = undefined;
       } else if (enriched.type === "run.completed" && enriched.trace) {
-        scope.completed = { runId: enriched.runId, trace: enriched.trace };
+        scope.completed = enriched.trace;
       }
     }
   }

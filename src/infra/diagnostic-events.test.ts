@@ -17,6 +17,7 @@ import {
   emitTrustedSkillUsedDiagnosticEvent as emitSkill,
   emitTrustedSecurityEvent as emitSecurity,
   emitWorkerRequestDiagnosticEvent,
+  getCompletedSubagentRunTrace,
   hasPendingInternalDiagnosticEvent as hasPending,
   isInternalDiagnosticEventMetadata as isInternal,
   isDiagnosticsEnabled as isEnabled,
@@ -25,6 +26,7 @@ import {
   onTrustedInternalDiagnosticEvent as onTrusted,
   onTrustedToolExecutionEvent as onTool,
   resetDiagnosticEventsForTest as resetEvents,
+  runWithSubagentDiagnostics,
   setDiagnosticsEnabledForProcess as setEnabled,
   waitForDiagnosticEventsDrained as drain,
   type DiagnosticEventMetadata as Metadata,
@@ -100,6 +102,28 @@ afterEach(() => {
 });
 
 describe("diagnostic-events", () => {
+  it("does not give a replacement run the prior owner's completed trace", () => {
+    onTrusted(() => {});
+    const trace = createTrace();
+    const owner = {};
+    const runs = new Map([["child", owner]]);
+    runWithSubagentDiagnostics(
+      (id) => runs.get(id) === owner,
+      () => {
+        emitTrusted({
+          type: "run.completed",
+          runId: "child",
+          outcome: "completed",
+          durationMs: 1,
+          trace,
+        });
+        expect(getCompletedSubagentRunTrace("child")).toEqual(trace);
+        runs.set("child", {});
+        expect(getCompletedSubagentRunTrace("child")).toBeUndefined();
+      },
+    );
+  });
+
   it("does not read or queue payloads until a consumer accepts their trust and type", async () => {
     const clone = vi.spyOn(globalThis, "structuredClone");
     let payloadReads = 0;
