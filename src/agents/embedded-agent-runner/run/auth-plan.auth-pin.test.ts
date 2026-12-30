@@ -240,6 +240,52 @@ it.each([
   },
 );
 
+it.each([false, true])("resolves an unavailable saved token with pin=%s", async (pinned) => {
+  const provider = "anthropic";
+  const profileId = "anthropic:subscriber";
+  const key = "anthropic:metered";
+  const model: Model = {
+    ...platformModel,
+    provider,
+    id: "claude-opus-4-6",
+    api: "anthropic-messages",
+    baseUrl: "https://api.anthropic.com",
+  };
+  await state.writeAuthProfiles({
+    version: 1,
+    order: { anthropic: [key, profileId] },
+    profiles: {
+      [key]: { type: "api_key", provider, key: "fixture-key" },
+      [profileId]: {
+        type: "token",
+        provider,
+        tokenRef: { source: "env", provider: "default", id: "MISSING_CLAUDE_TOKEN" },
+      },
+    },
+  });
+  const cfg = modelConfig(model);
+  const { prepared } = await prepare(
+    model,
+    cfg,
+    pinned
+      ? { authProfileId: profileId, authProfileIdSource: "user" }
+      : { savedSubscription: { profileId, authRequirement: "subscription" } },
+  );
+  const auth = modelAuth.getApiKeyForModelCore({
+    model,
+    cfg,
+    agentDir,
+    store: prepared.attemptAuthProfileStore,
+    profileId: prepared.preparedAuthAttempts[0]?.profileId,
+    lockedProfile: Boolean(prepared.lockedProfileId),
+  });
+  if (pinned) {
+    await expect(auth).rejects.toMatchObject({ name: "SecretSurfaceUnavailableError" });
+  } else {
+    await expect(auth).resolves.toMatchObject({ profileId: key });
+  }
+});
+
 it.each([true, false])(
   "uses host API-key auth without importing Codex OAuth (pin=%s)",
   async (pin) => {

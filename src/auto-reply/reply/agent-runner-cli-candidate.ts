@@ -254,6 +254,7 @@ export async function runCliFallbackCandidate(
           ? await resolveCliExecutionAuthProfileId({
               signal: params.runAbortSignal,
               assertRefreshAdmission: assertSettlementCurrent,
+              modelId: params.model,
               cliExecutionProvider: params.cliExecutionProvider,
               authProfileProvider: params.provider,
               config: params.runtimeConfig,

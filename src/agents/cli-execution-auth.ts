@@ -1,9 +1,7 @@
 import type { CliSessionBinding } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
-import { isTrustedSecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
 import { hasUsableOAuthCredential } from "./auth-profiles/credential-state.js";
-import { isSettledOAuthRefreshFailure } from "./auth-profiles/oauth-refresh-failure.js";
 import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
 import type { loadAuthProfileStoreForRuntimeAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
@@ -41,6 +39,7 @@ export function selectCliExecutionAuthProfile(params: {
     authProfileIdSource?: "auto" | "user";
   };
   savedSubscription?: SavedSubscription;
+  modelId?: string;
   sessionBinding?: CliSessionBinding;
   readinessMode?: "execution" | "read-only";
   metadataSnapshot?: PluginMetadataSnapshot;
@@ -131,7 +130,7 @@ export function selectCliExecutionAuthProfile(params: {
         if (
           profileId === saved?.profileId &&
           credential.type !== "api_key" &&
-          !isProfileInCooldown(store, profileId)
+          !isProfileInCooldown(store, profileId, undefined, params.modelId)
         ) {
           if (
             key &&
@@ -187,32 +186,18 @@ export async function resolveCliExecutionAuthProfileId(
   }
   const profileId = selection.pendingSubscriptionId;
   if (profileId) {
-    const { resolveApiKeyForProfile } = await import("./auth-profiles/oauth.js");
-    try {
-      const resolved = await resolveApiKeyForProfile({
+    const { canUseSavedSubscription } = await import("./auth-profiles/oauth.js");
+    if (
+      await canUseSavedSubscription({
         cfg: params.config,
         agentDir: params.agentDir,
         store,
         profileId,
-        allowProfileFallback: false,
         signal: params.signal,
         assertRefreshAdmission: params.assertRefreshAdmission,
-      });
-      if (
-        resolved?.profileId === profileId &&
-        (resolved.profileType === "token" ||
-          (resolved.credential?.type === "oauth" && hasUsableOAuthCredential(resolved.credential)))
-      ) {
-        return profileId;
-      }
-    } catch (error) {
-      params.signal?.throwIfAborted();
-      const unavailableToken =
-        store.profiles[profileId]?.type === "token" &&
-        isTrustedSecretSurfaceUnavailableError(error);
-      if (!unavailableToken && !isSettledOAuthRefreshFailure(error)) {
-        throw error;
-      }
+      })
+    ) {
+      return profileId;
     }
   }
   return selection.profileId;

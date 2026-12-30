@@ -310,8 +310,20 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runCliAgentMock.mock.lastCall?.[0].authProfileId).not.toBe(platformId);
   });
 
-  const claudeCliConfig = async (profile = claudeToken()): Promise<OpenClawConfig> => {
-    await saveProfiles({ [claudeProfile]: profile });
+  const claudeCliConfig = async (profile = claudeToken(), cooldownModel?: string) => {
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: { [claudeProfile]: profile },
+      usageStats: cooldownModel
+        ? {
+            [claudeProfile]: {
+              cooldownModel,
+              cooldownReason: "timeout",
+              cooldownUntil: Date.now() + 60_000,
+            },
+          }
+        : undefined,
+    });
     setupClaudeCliBackend();
     const cfg = config(claudeRef);
     cfg.agents!.defaults!.models = { [claudeRef]: { agentRuntime: { id: "claude-cli" } } };
@@ -329,61 +341,76 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     return cfg;
   };
 
-  it.each(["saved", "pinned", "named backup", "renewed", "refused", "unavailable", "stopped"])(
-    "upgrade account choice for Claude CLI forwarding (%s)",
-    async (scenario) => {
-      const key = "claude-cli:metered";
-      const model = scenario === "pinned" ? `${claudeRef}@${claudeProfile}` : undefined;
-      const stop = scenario === "stopped" ? new AbortController() : undefined;
-      const renew = ["renewed", "refused", "stopped"].includes(scenario);
-      const unavailable: AuthProfileCredential = {
-        type: "token",
-        provider: "anthropic",
-        tokenRef: { source: "env", provider: "default", id: "MISSING_CLAUDE_TOKEN" },
-      };
-      const cfg = await claudeCliConfig(
-        scenario === "unavailable" ? unavailable : renew ? oauth("anthropic", 1) : claudeToken(),
-      );
+  it.each([
+    "no binding",
+    "saved",
+    "pinned",
+    "named backup",
+    "renewed",
+    "refused",
+    "unavailable",
+    "stopped",
+    "other model cooldown",
+    "same model cooldown",
+  ])("upgrade account choice for Claude CLI forwarding (%s)", async (scenario) => {
+    const key = "claude-cli:metered";
+    const model = scenario === "pinned" ? `${claudeRef}@${claudeProfile}` : undefined;
+    const stop = scenario === "stopped" ? new AbortController() : undefined;
+    const renew = ["renewed", "refused", "stopped"].includes(scenario);
+    const unavailable: AuthProfileCredential = {
+      type: "token",
+      provider: "anthropic",
+      tokenRef: { source: "env", provider: "default", id: "MISSING_CLAUDE_TOKEN" },
+    };
+    const sameModel = scenario === "same model cooldown";
+    const otherModel = scenario === "other model cooldown";
+    const cfg = await claudeCliConfig(
+      scenario === "unavailable" ? unavailable : renew ? oauth("anthropic", 1) : claudeToken(),
+      sameModel ? claudeModel : otherModel ? "claude-sonnet-4-6" : undefined,
+    );
+    if (scenario !== "no binding") {
       await saveProfiles({ [key]: { ...apiKey(), provider: "claude-cli" } });
-      const provider = await import("../agents/auth-profiles/oauth-provider-operations.js");
-      using _ = vi.spyOn(provider, "canRefreshOAuthCredential").mockImplementation(async () => {
-        stop?.abort("cron: job execution timed out");
-        return true;
+    }
+    const provider = await import("../agents/auth-profiles/oauth-provider-operations.js");
+    using _ = vi.spyOn(provider, "canRefreshOAuthCredential").mockImplementation(async () => {
+      stop?.abort("cron: job execution timed out");
+      return true;
+    });
+    using refresh = vi.spyOn(provider, "refreshOAuthCredential");
+    if (scenario === "refused") {
+      refresh.mockRejectedValue(new Error("invalid_grant"));
+    } else {
+      refresh.mockResolvedValue({
+        access: "renewed",
+        refresh: "rotated",
+        expires: Date.now() + 3_600_000,
       });
-      using refresh = vi.spyOn(provider, "refreshOAuthCredential");
-      if (scenario === "refused") {
-        refresh.mockRejectedValue(new Error("invalid_grant"));
-      } else {
-        refresh.mockResolvedValue({
-          access: "renewed",
-          refresh: "rotated",
-          expires: Date.now() + 3_600_000,
-        });
-      }
-      if (scenario === "named backup") {
-        h.runWithModelFallbackMock.mockImplementation(
-          async (params: TestModelFallbackRunnerParams) => ({
-            result: await params.run("anthropic", claudeModel, {
-              ...fallbackModelAttemptOptions(params, "unknown"),
-              configuredFallbackProfileId: key,
-            }),
-            provider: "anthropic",
-            model: claudeModel,
-            attempts: [],
+    }
+    if (scenario === "named backup") {
+      h.runWithModelFallbackMock.mockImplementation(
+        async (params: TestModelFallbackRunnerParams) => ({
+          result: await params.run("anthropic", claudeModel, {
+            ...fallbackModelAttemptOptions(params, "unknown"),
+            configuredFallbackProfileId: key,
           }),
-        );
-      }
-      const { resolveSessionAuthSelection } = await vi.importActual<
-        typeof import("../agents/auth-profiles/session-override.js")
-      >("../agents/auth-profiles/session-override.js");
-      h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
-      h.runCliAgentMock.mockResolvedValue(cliReply(claudeModel));
+          provider: "anthropic",
+          model: claudeModel,
+          attempts: [],
+        }),
+      );
+    }
+    const { resolveSessionAuthSelection } = await vi.importActual<
+      typeof import("../agents/auth-profiles/session-override.js")
+    >("../agents/auth-profiles/session-override.js");
+    h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
+    h.runCliAgentMock.mockResolvedValue(cliReply(claudeModel));
 
-      const result = await runWithConfig(
-        cfg,
-        makeAuthJob({
-          payload: { kind: "agentTurn", message: "check status", model },
-          inferenceBinding: model
+    const result = await runWithConfig(
+      cfg,
+      makeAuthJob({
+        payload: { kind: "agentTurn", message: "check status", model },
+        inferenceBinding:
+          model || scenario === "no binding"
             ? undefined
             : {
                 source: "auto",
@@ -391,29 +418,28 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
                 profileId: claudeProfile,
                 authRequirement: "subscription",
               },
-        }),
-        undefined,
-        stop?.signal,
-      );
+      }),
+      undefined,
+      stop?.signal,
+    );
 
-      if (stop) {
-        expect(stop.signal.aborted).toBe(true);
-        expect(refresh).not.toHaveBeenCalled();
-        expect(h.runCliAgentMock).not.toHaveBeenCalled();
-        expect(result.status).toBe("error");
-        return;
-      }
-      const keepKey = ["refused", "unavailable", "named backup"].includes(scenario);
-      expect(result.status, result.error).toBe("ok");
-      expect(h.runCliAgentMock).toHaveBeenCalledOnce();
-      expect(h.runCliAgentMock.mock.lastCall?.[0]).toMatchObject({
-        provider: "claude-cli",
-        authProfileId: keepKey ? key : claudeProfile,
-      });
-      expect(refresh).toHaveBeenCalledTimes(renew ? 1 : 0);
-      expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
-    },
-  );
+    if (stop) {
+      expect(stop.signal.aborted).toBe(true);
+      expect(refresh).not.toHaveBeenCalled();
+      expect(h.runCliAgentMock).not.toHaveBeenCalled();
+      expect(result.status).toBe("error");
+      return;
+    }
+    const keepKey = sameModel || ["refused", "unavailable", "named backup"].includes(scenario);
+    expect(result.status, result.error).toBe("ok");
+    expect(h.runCliAgentMock).toHaveBeenCalledOnce();
+    expect(h.runCliAgentMock.mock.lastCall?.[0]).toMatchObject({
+      provider: "claude-cli",
+      authProfileId: keepKey ? key : claudeProfile,
+    });
+    expect(refresh).toHaveBeenCalledTimes(renew ? 1 : 0);
+    expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
+  });
 
   it.each([
     { source: "payload", profile: "anthropic:missing", runtime: "claude-cli" },

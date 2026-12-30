@@ -6,7 +6,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { resolveAuthProfileSecretOwnerId } from "../../secrets/runtime-auth-profile-owner.js";
-import { SecretSurfaceUnavailableError } from "../../secrets/runtime-degraded-state.js";
+import {
+  isTrustedSecretSurfaceUnavailableError,
+  SecretSurfaceUnavailableError,
+} from "../../secrets/runtime-degraded-state.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input.js";
 import { resolveRegisteredAgentIdForDir } from "../agent-dir-registry.js";
@@ -14,6 +17,7 @@ import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import { authProfilesLog, CLAUDE_CLI_PROFILE_ID } from "./constants.js";
 import {
   evaluateStoredCredentialEligibility,
+  hasUsableOAuthCredential,
   resolveTokenExpiryState,
 } from "./credential-state.js";
 import { formatAuthDoctorHint } from "./doctor.js";
@@ -221,6 +225,26 @@ async function tryResolveOAuthProfile(
   const resolved = await resolveOAuthProfileAccess(params, cred);
   params.signal?.throwIfAborted();
   return resolved;
+}
+
+export async function canUseSavedSubscription(params: ResolveApiKeyForProfileParams) {
+  try {
+    const resolved = await resolveApiKeyForProfile({ ...params, allowProfileFallback: false });
+    return (
+      resolved?.profileId === params.profileId &&
+      (resolved.profileType === "token" ||
+        (resolved.credential?.type === "oauth" && hasUsableOAuthCredential(resolved.credential)))
+    );
+  } catch (error) {
+    params.signal?.throwIfAborted();
+    const unavailableToken =
+      params.store.profiles[params.profileId]?.type === "token" &&
+      isTrustedSecretSurfaceUnavailableError(error);
+    if (unavailableToken || isSettledOAuthRefreshFailure(error)) {
+      return false;
+    }
+    throw error;
+  }
 }
 
 export async function resolveApiKeyForProfile(
