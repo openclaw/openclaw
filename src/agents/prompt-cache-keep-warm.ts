@@ -185,7 +185,6 @@ type CompactingRequest = {
   authProfileId: string | undefined;
   /** Receives the usage of each reply to a summary request that this compaction started. */
   onUsage: (usage: HistoryUsage) => void;
-  /** The chat left this route for another model, which waits to read the summary. */
   previous?: true;
 };
 
@@ -323,7 +322,6 @@ async function readPlan(
   observed: { answering?: { provider: string; model: string }; heldCurrent?: boolean } = {},
   /** Window of the reply that just settled, when planning the summary ahead of the trigger. */
   settledWindow?: number,
-  /** The route a switch leaves, which summarizes the history up to its last answer. */
   previous?: ServedRoute,
 ): Promise<Plan | string> {
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
@@ -1791,7 +1789,6 @@ export async function startEarlySummary(
   if (!session) {
     return undefined;
   }
-  // The stored size and window describe the model that the chat now selects.
   if (!compacting?.previous) {
     const promptTokens = resolveFreshSessionTotalTokens(session.entry);
     const contextWindow = session.entry.contextTokens;

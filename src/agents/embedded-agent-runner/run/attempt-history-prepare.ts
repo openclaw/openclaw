@@ -607,7 +607,6 @@ export async function prepareEmbeddedAttemptHistory(
           promptCacheKeepWarmState.served.get(
             promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
           );
-        // An account noted before the last answer may not be the one that gave it.
         const previous =
           served &&
           served.at >= switching.answeredAt &&
@@ -618,8 +617,6 @@ export async function prepareEmbeddedAttemptHistory(
         modelSwitch = {
           ...switching,
           ...(previous ? { previous } : {}),
-          // A fallback runs because the model before it failed. Only the account that served the
-          // chat has its cache, and a saved account would now replace a plain provider key.
           previousAvailable:
             previous !== undefined &&
             (previous.authProfileId !== undefined ||

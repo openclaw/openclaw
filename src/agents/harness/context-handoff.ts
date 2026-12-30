@@ -170,7 +170,6 @@ export function hasConfiguredHandoffCap(config: OpenClawConfig | undefined): boo
   return Boolean(limits?.maxBytes || limits?.windowShare);
 }
 
-/** Without an operator's limit, a switch sends the whole history when a summary can shorten it. */
 export function sendsWholeHistoryOnSwitch(config: OpenClawConfig | undefined): boolean {
   return !hasConfiguredHandoffCap(config) && resolveMaxActiveTranscriptBytes(config) === undefined;
 }
@@ -487,15 +486,9 @@ export function nextRequestView(params: {
 }
 
 export type ModelSwitch = {
-  /** The route that answered last. */
   previous: { provider: string; model: string; authProfileId?: string };
 };
 
-/**
- * The switch that a request on `route` makes, unless a compaction already followed the last answer.
- * A model still reading a view is left out: its summary would miss what the view did. Only the
- * first reply of a run records the view, so the whole run is checked.
- */
 export function readModelSwitch(
   recorded: readonly AgentMessage[],
   route: string,
@@ -861,7 +854,6 @@ export function selectSwitchView(params: {
    * session's recorded cache expiry, which keep-warm prewarms extend past the last reply's.
    */
   idleReturn?: { minPromptTokens: number; cacheExpiresAt?: number };
-  /** A switch replays the whole history; only runs that already recorded a view keep it. */
   wholeOnSwitch?: boolean;
 }):
   | {

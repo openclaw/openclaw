@@ -64,7 +64,6 @@ const createDefaultFx = () => ({
   contextWindow: WINDOW,
   otherWindow: undefined as number | undefined,
   usesFallback: false,
-  /** Automatic compaction; without it nothing shortens a history before its request. */
   automatic: true,
   primaryDown: false,
   timeoutSeconds: undefined as number | undefined,

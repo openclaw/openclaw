@@ -17,7 +17,6 @@ export const MAX_WARM_TTL_MS = 60 * 60_000;
 /** The shortest lifetime the scheduler's first wake after a settled turn can still warm. */
 export const MIN_WARM_TTL_MS = 5 * 60_000;
 
-/** A route and the auth profile whose prompt cache it fills. */
 export type ServedRoute = { provider: string; model: string; authProfileId?: string };
 
 export type PromptCacheKeepWarmCandidate = {
@@ -319,7 +318,6 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
     notedSkips: new Map<string, string>(),
-    /** What served each chat's last turn; a switch to another provider clears the session's pin. */
     served: new Map<string, { route: ServedRoute; at: number }>(),
     recoverAtMs: 0,
     recoverUntilMs: 0,

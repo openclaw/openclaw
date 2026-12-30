@@ -10,14 +10,11 @@ export type MemoryCheckpointContext = {
   authProfileId?: string;
   authProfileIdSource: "auto" | "user";
   contextTokenBudget: number;
-  /** The notes read the chat up to this message, without it. */
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
-  /** The notes run on this model and account or not at all. */
   onlyRoute?: boolean;
   signal?: AbortSignal;
 };
 
-/** The model that writes the notes when it is not the one the attempt runs on. */
 export type MemoryCheckpointRoute = { provider: string; model: string; authProfileId?: string };
 
 export function combineMemoryCheckpointSignal(

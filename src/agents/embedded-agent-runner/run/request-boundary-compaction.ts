@@ -160,7 +160,6 @@ export function createRequestBoundaryCompaction(params: {
    * cut would replace, so only the full-source cold summary may commit.
    */
   projectedHistory?: boolean;
-  /** This request hands the chat to another model. */
   modelSwitch?: ModelSwitch & { previousAvailable: boolean };
   shortenedHistory?: boolean;
   /** No later turn reads this history, so a summary is worth its wait only when the request needs it. */
@@ -581,7 +580,6 @@ export function createRequestBoundaryCompaction(params: {
           promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle
         ) {
           if (idle.notesDue === true || (active && idle.notesDue)) {
-            // The notes read the whole history, which the new model may have no room for.
             await runBoundaryMemoryCheckpoint(
               params.modelSwitch?.previousAvailable ? previousRoute : undefined,
             );

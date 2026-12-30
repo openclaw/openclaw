@@ -208,7 +208,6 @@ export type SessionForkRequest = {
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
-  /** The only account that may serve this request; without a profile, the provider's own key. */
   onlyAccount?: { authProfileId?: string };
   /** Appended to the refusal a fork model reads when it calls a tool outside its allowlist. */
   toolRefusalNote?: string;

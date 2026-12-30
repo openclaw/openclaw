@@ -28,13 +28,11 @@ const {
 } = createBackgroundCompactionHarness();
 
 const TASKS = Array.from({ length: 14 }, (_, index) => `Task number ${index + 1} of the plan`);
-/** Selects the other model and returns the one that answered so far. */
 const switchModel = async (key: string) => {
   const { modelProvider, model } = stored(key)!;
   await chat.client.request("sessions.patch", { key, model: `${modelProvider}/${OTHER_MODEL}` });
   return { ref: `${modelProvider}/${model}`, model };
 };
-/** The text is as large as the reported size: another model's report is not reused. */
 const fillTasks = async (key: string, size: number) => {
   fx.answerText = Array.from({ length: Math.ceil(((size / 1.2 - 32_000) * 4) / 37) }, () =>
     randomUUID(),

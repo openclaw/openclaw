@@ -157,7 +157,6 @@ type SessionForkRunParams = SessionForkTurnInput & {
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
-  /** Refuse to send when account selection picks another account than the one in `model`. */
   onlyModelAccount?: boolean;
   toolRefusalNote?: string;
   abortSignal?: AbortSignal;
