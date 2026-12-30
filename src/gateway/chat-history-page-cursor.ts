@@ -97,23 +97,26 @@ export function resolveChatHistoryPageCursors(
   const oldest = cappedOlder ? firstCapped : (anchor.oldestMessageId ?? firstCapped);
   const newest = readChatHistoryMessageId(capped.at(-1)) ?? anchor.newestMessageId;
   const cursor = (messageId: string, direction: ChatHistoryPageCursor["direction"]) => {
-    const base: ChatHistoryPageCursor = {
+    const navigation: ChatHistoryPageCursor = {
       sessionId: anchor.sessionId,
       source: anchor.source,
-      ...(anchor.historical ? { historical: true } : { resetSeq: anchor.resetSeq }),
+      ...(anchor.historical ? { historical: true } : {}),
       messageId,
       direction,
+    };
+    const learningCursor = {
+      ...navigation,
+      ...(!anchor.historical && { resetSeq: anchor.resetSeq ?? 0 }),
       ...(direction === "older" && anchor.direction === "older"
         ? { seq: cappedOlder ? firstCappedSeq : anchor.oldestSeq }
         : {}),
     };
-    if (direction === "older" && !anchor.hasNewer && anchor.newestMessageId) {
-      return (
-        encodeChatHistoryPageCursor({ ...base, tailId: anchor.newestMessageId }) ??
-        encodeChatHistoryPageCursor(base)
-      );
-    }
-    return encodeChatHistoryPageCursor(base);
+    const tailId = direction === "older" && !anchor.hasNewer ? anchor.newestMessageId : undefined;
+    return (
+      (tailId ? encodeChatHistoryPageCursor({ ...learningCursor, tailId }) : undefined) ??
+      encodeChatHistoryPageCursor(learningCursor) ??
+      encodeChatHistoryPageCursor(navigation)
+    );
   };
   return {
     ...(oldest && (anchor.hasOlder || cappedOlder) ? { olderCursor: cursor(oldest, "older") } : {}),

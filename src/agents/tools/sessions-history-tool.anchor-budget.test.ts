@@ -589,20 +589,27 @@ function resumedHistory(work: ConversationScribeWork, source: HistoryRow[]) {
   });
 }
 
-it("keeps ordinary paging when the tail identity exceeds the cursor budget", () => {
+it.each([false, true])("keeps navigation at the cursor limit (historical=%s)", (historical) => {
+  const messageId = "界".repeat(973);
   const { olderCursor } = resolveChatHistoryPageCursors(
     {
-      sessionId: "chat",
-      source: "test",
-      oldestMessageId: "first",
-      newestMessageId: "界".repeat(1024),
+      sessionId: "a".repeat(36),
+      source: "b".repeat(43),
+      oldestMessageId: messageId,
+      ...(historical
+        ? { historical: true as const, direction: "older" as const, oldestSeq: 3 }
+        : { resetSeq: 4, newestMessageId: "tail" }),
       hasOlder: true,
-      hasNewer: false,
+      hasNewer: historical,
     },
     [],
     [],
   );
-  expect(decodeChatHistoryPageCursor(olderCursor)?.messageId).toBe("first");
+  expect(decodeChatHistoryPageCursor(olderCursor)).toMatchObject({
+    messageId,
+    direction: "older",
+    ...(historical && { historical: true }),
+  });
 });
 
 it.each(["complete", "changed", "clipped"])(
@@ -654,10 +661,13 @@ it.each(["complete", "changed", "clipped"])(
     expect(await read(0, 10)).toMatchObject({ nextOffset: 10, contentTruncated: false });
     expect(await read(10)).toMatchObject({ contentTruncated: true });
     const recovered = await read(10, 1, 64_000);
-    if (scenario !== "complete") {
-      expect(recovered).toMatchObject(
-        scenario === "changed" ? { windowReset: true, messages: [] } : { contentTruncated: true },
-      );
+    if (scenario === "clipped") {
+      expect(recovered).toMatchObject({ offset: 10, contentTruncated: true, hasMore: false });
+      expect(work.publicationWindow(sessionKey, 3)).toMatchObject({ truncatedCount: 1 });
+      return;
+    }
+    if (scenario === "changed") {
+      expect(recovered).toMatchObject({ windowReset: true, messages: [] });
       expect(() => work.publicationWindow(sessionKey, 3)).toThrow("No complete read");
       return;
     }

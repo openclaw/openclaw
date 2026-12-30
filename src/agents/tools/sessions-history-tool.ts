@@ -215,6 +215,7 @@ function sameHistorySource(page: HistoryPage, cursor: string) {
     expected?.direction === "older" &&
     current?.source === expected.source &&
     current.historical === expected.historical &&
+    expected.resetSeq !== undefined &&
     current.resetSeq === expected.resetSeq
   );
 }
@@ -1109,7 +1110,7 @@ export function createSessionsHistoryTool(opts?: {
                 conversationOnly &&
                 pageLimit === 1 &&
                 maxChars === 64_000 &&
-                projectionMaxChars === maxChars &&
+                !windowReset &&
                 pageOffset !== undefined
               ) {
                 opts?.recoveryExhausted?.(displayKey, pageOffset);
