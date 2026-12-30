@@ -16,7 +16,6 @@ import {
   createReusableDiscordReplyReference,
   type DiscordReplyReference,
 } from "./reply-reference.js";
-import { classifyDiscordDeliveryFailure, type DiscordRetryRunner } from "./retry.js";
 import { createDiscordSendReceiptFromResults, createDiscordSendResult } from "./send.receipt.js";
 import {
   buildDiscordMessageRequest,
@@ -136,24 +135,9 @@ export async function sendMessageDiscord(
       await opts.onDeliveryResult?.(deliveredResult);
     };
 
-    let mayHaveDelivered = false;
-    const sendRequest: DiscordRetryRunner = (fn, label, options) =>
-      request(
-        async () => {
-          try {
-            return await fn();
-          } catch (error) {
-            mayHaveDelivered ||= classifyDiscordDeliveryFailure(error) === "ambiguous";
-            throw error;
-          }
-        },
-        label,
-        options,
-      );
-
     const textSendOptions = {
       rest,
-      request: sendRequest,
+      request,
       maxLinesPerMessage,
       chunkMode,
       silent: opts.silent,
@@ -215,7 +199,6 @@ export async function sendMessageDiscord(
           rest,
           token,
           hasMedia: Boolean(opts.mediaUrl),
-          notDispatched: deliveredResults.length === 0 && !mayHaveDelivered,
         });
       }
     }
@@ -252,7 +235,7 @@ export async function sendMessageDiscord(
         allowedMentions: opts.allowedMentions,
       });
       const threadRes = await sendWithError(channelId, () =>
-        sendRequest(
+        request(
           async () => {
             await opts.onPlatformSendDispatch?.();
             opts.assertPlatformSendAuthorized?.();

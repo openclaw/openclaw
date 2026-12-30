@@ -719,56 +719,6 @@ describe("Telegram send recovery conformance over HTTP", () => {
     },
   );
 
-  it.each([400, 503])(
-    "classifies username lookup refusal %s before Telegram sends",
-    async (status) => {
-      rejections.push({ error_code: status, description: "Bad Request: chat not found" });
-      const failure = await sendMessageTelegram(
-        "@missing_destination",
-        "first",
-        requestOptions(),
-      ).catch((error: unknown) => error);
-      if (status === 400) {
-        expect(failure).toMatchObject({
-          cause: {
-            code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
-            retryable: false,
-            message: expect.stringContaining("Check the Telegram username"),
-          },
-        });
-      } else {
-        expect(failure).not.toHaveProperty(
-          "cause.code",
-          "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
-        );
-      }
-      expectMethods("getChat");
-    },
-  );
-
-  it("keeps actionable Telegram refusal guidance in the durable marker", async () => {
-    rejections.push({ error_code: 403, description: "Forbidden: bot was blocked by the user" });
-    const failure = await sendThrough("public", "fixture").catch((error: unknown) => error);
-    expect(failure).toMatchObject({
-      cause: { retryable: false, message: expect.stringContaining("Fix: Add the bot") },
-    });
-  });
-
-  it("retires an exact missing-chat refusal before a later send to the same destination", async () => {
-    rejections.push({ error_code: 400, description: "Bad Request: chat not found" });
-    const failure = await sendThrough("public", "first").catch((error: unknown) => error);
-    expect(failure).toMatchObject({
-      cause: {
-        code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
-        retryable: false,
-        message: expect.stringContaining("Start the bot"),
-      },
-    });
-    expectMethods("sendMessage");
-    await sendThrough("public", "later");
-    expectMethods("sendMessage", "sendMessage");
-  });
-
   it("classifies migration rejection as not dispatched without rewriting the destination", async () => {
     rejections.push({
       error_code: 400,

@@ -1,7 +1,8 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChannelMessageUnknownSendReconciliationResult } from "../../channels/message/types.js";
 import { resolveDeliveryQueueAttemptCount } from "../delivery-queue-sqlite.types.js";
-import type { QueuedUnknownSendReconciliationResult } from "./delivery-queue-reconciliation.js";
+import { isRetryableDeliveryNotSentError } from "../delivery-recovery.shared.js";
+import { formatErrorMessage } from "../errors.js";
 import {
   FINAL_TEXT_RECOVERY_MAX_ATTEMPTS,
   hasActiveDeliveryOwner,
@@ -56,7 +57,7 @@ type UnknownSendRecovery =
 
 export function resolveUnknownSendRecovery(
   entry: QueuedDelivery,
-  reconciliation: QueuedUnknownSendReconciliationResult | null,
+  reconciliation: ChannelMessageUnknownSendReconciliationResult | null,
 ): UnknownSendRecovery {
   const state = `delivery state is ${entry.recoveryState}`;
   let error = `${state}; refusing blind replay without adapter reconciliation`;
@@ -67,11 +68,6 @@ export function resolveUnknownSendRecovery(
       return entry.recoveryState === "send_attempt_started"
         ? { status: "replay", mode: "proven" }
         : { status: "terminal", error: `${state}; refusing full replay after post-send evidence` };
-    case "refused":
-      return {
-        status: "terminal",
-        error: `${state} and reconciliation is unresolved: ${reconciliation.error}`,
-      };
     case "unresolved":
       if (reconciliation.error) {
         error = `${state} and reconciliation is unresolved: ${reconciliation.error}`;
@@ -107,6 +103,19 @@ export function recoveryPlatformAttemptId(entry: QueuedDelivery, claimedAttemptI
           : undefined;
 }
 
+const PERMANENT_ERROR_PATTERNS: readonly RegExp[] = [
+  /no conversation reference found/i,
+  /chat not found/i,
+  /user not found/i,
+  /bot.*not.*member/i,
+  /bot was blocked by the user/i,
+  /forbidden: bot was kicked/i,
+  /chat_id is empty/i,
+  /recipient is not a valid/i,
+  /ambiguous .* recipient/i,
+  /User .* not in room/i,
+];
+
 export function resolveMaxRetries(entry: QueuedDelivery): number {
   const configured = entry.maxRetries;
   return typeof configured === "number" && Number.isInteger(configured) && configured > 0
@@ -129,4 +138,12 @@ export function describeRetryExhaustion(entry: QueuedDelivery, now: number): str
   return entry.onlyUnsentFailures === true && entry.maxRetries === undefined
     ? `expired unsent after ${Math.floor((now - entry.enqueuedAt) / 60_000)}m (${attempts} attempts)`
     : `exceeded max retries (${attempts})`;
+}
+
+export function isPermanentDeliveryError(error: unknown): boolean {
+  if (isRetryableDeliveryNotSentError(error)) {
+    return false;
+  }
+  const message = formatErrorMessage(error);
+  return PERMANENT_ERROR_PATTERNS.some((re) => re.test(message));
 }

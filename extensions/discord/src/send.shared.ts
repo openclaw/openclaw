@@ -2,7 +2,6 @@ import { PollLayoutType } from "discord-api-types/payloads/v10";
 import type { RESTAPIPoll } from "discord-api-types/rest/v10";
 import type { APIChannel } from "discord-api-types/v10";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import {
   extensionForMime,
   MediaFetchError,
@@ -141,7 +140,6 @@ async function buildDiscordSendError(
     rest: RequestClient;
     token: string;
     hasMedia: boolean;
-    notDispatched?: boolean;
   },
 ) {
   if (!(err instanceof DiscordError)) {
@@ -149,14 +147,10 @@ async function buildDiscordSendError(
   }
   const code = err.discordCode;
   if (code === DISCORD_CANNOT_DM) {
-    const message = `discord dm failed: user blocks dms or privacy settings disallow it (code=${code})`;
-    return new DiscordSendError(message, {
-      status: err.status,
-      discordCode: code,
-      cause: ctx.notDispatched
-        ? new PlatformMessageNotDispatchedError(message, { cause: err, retryable: false })
-        : err,
-    });
+    return new DiscordSendError(
+      `discord dm failed: user blocks dms or privacy settings disallow it (code=${code})`,
+      { status: err.status, discordCode: code },
+    );
   }
   if (code !== DISCORD_MISSING_PERMISSIONS) {
     return err;
@@ -184,13 +178,12 @@ async function buildDiscordSendError(
   const missingLabel = missing.length
     ? `discord missing permissions in channel ${ctx.channelId}: ${missing.join(", ")}`
     : `discord missing permissions in channel ${ctx.channelId}; permission check did not identify missing ${probeSummary}`;
-  const message = `${missingLabel} (${apiDetails}). bot might be blocked by channel/thread overrides, archived thread state, reply target visibility, or app-role position`;
-  return new DiscordSendError(message, {
-    status,
-    cause: ctx.notDispatched
-      ? new PlatformMessageNotDispatchedError(message, { cause: err, retryable: false })
-      : err,
-  });
+  return new DiscordSendError(
+    `${missingLabel} (${apiDetails}). bot might be blocked by channel/thread overrides, archived thread state, reply target visibility, or app-role position`,
+    {
+      status,
+    },
+  );
 }
 
 async function resolveChannelId(

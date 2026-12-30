@@ -49,8 +49,6 @@ export class MatrixMessageWireDispatchGuards {
       guard?: MatrixMessageWireDispatchGuard;
       assertCurrent?: () => void;
       currentnessRejected?: true;
-      wireAttempts: number;
-      wireStatus?: number;
     }
   >();
 
@@ -86,25 +84,9 @@ export class MatrixMessageWireDispatchGuards {
 
   beforeRequest(resource: RequestInfo | URL, init?: RequestInit): Promise<void> | undefined {
     const dispatch = resolveMessageWireDispatch(resource, init);
-    const entry = dispatch ? this.guards.get(dispatch.transactionId) : undefined;
-    if (entry) {
-      entry.wireAttempts += 1;
-      entry.wireStatus = undefined;
-    }
-    return dispatch ? Promise.resolve(entry?.guard?.(dispatch)) : undefined;
-  }
-
-  recordResponse(resource: RequestInfo | URL, init: RequestInit | undefined, status: number): void {
-    const dispatch = resolveMessageWireDispatch(resource, init);
-    const entry = dispatch ? this.guards.get(dispatch.transactionId) : undefined;
-    if (entry) {
-      entry.wireStatus = status;
-    }
-  }
-
-  hasSingleWireRefusal(transactionId: string): boolean {
-    const entry = this.guards.get(transactionId);
-    return entry?.wireAttempts === 1 && entry.wireStatus === 403;
+    return dispatch
+      ? Promise.resolve(this.guards.get(dispatch.transactionId)?.guard?.(dispatch))
+      : undefined;
   }
 
   async run<T>(params: {
@@ -113,14 +95,13 @@ export class MatrixMessageWireDispatchGuards {
     assertCurrent?: () => void;
     run: () => Promise<T>;
   }): Promise<T> {
-    if (!params.transactionId) {
+    if (!params.transactionId || (!params.guard && !params.assertCurrent)) {
       return await params.run();
     }
     if (this.guards.has(params.transactionId)) {
       throw new Error(`Matrix transaction ${params.transactionId} already has a dispatch guard`);
     }
     this.guards.set(params.transactionId, {
-      wireAttempts: 0,
       guard: params.guard,
       assertCurrent: params.assertCurrent,
     });

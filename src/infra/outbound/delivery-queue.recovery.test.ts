@@ -674,13 +674,13 @@ describe("delivery-queue recovery", () => {
     syscall: "read",
   });
   it.each([
-    ["pre-connect failure", [preConnectFailure], undefined, undefined],
     [
-      "misleading prose",
+      "misleading diagnostic",
       [new PlatformMessageNotDispatchedError("chat not found", { cause: undefined })],
       undefined,
       undefined,
     ],
+    ["pre-connect failure", [preConnectFailure], undefined, undefined],
     ["not dispatched after suppression", [notDispatched], "adapter_returned_no_send", undefined],
     ["unmarked failure", [new Error("network down")], undefined, "unmarked"],
     ["transient-first batch", [notDispatched, permanentRejection], undefined, undefined],
@@ -1015,139 +1015,12 @@ describe("delivery-queue recovery", () => {
   });
 
   it.each([
-    "returned",
-    "legacy string",
-    "legacy user string",
-    "legacy error",
-    "legacy user error",
-    "wrapped legacy error",
-    "thrown",
-  ] as const)(
-    "preserves eligible fallback for inconclusive results but not definitive thrown refusals: %s",
-    async (mode) => {
-      const id = await enqueueUnknown({
-        text: "possibly delivered original",
-        delivery: { retryAmbiguousFinalText: true },
-        queue: { recoveryState: "send_attempt_started", ambiguousTransportError: true },
-      });
-      using _ = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
-      const reconcile = vi.fn();
-      if (mode === "thrown") {
-        reconcile.mockRejectedValue(
-          new PlatformMessageNotDispatchedError("lookup denied", {
-            cause: undefined,
-            retryable: false,
-          }),
-        );
-      } else if (mode === "legacy string" || mode === "legacy user string") {
-        reconcile.mockRejectedValue(mode === "legacy string" ? "chat not found" : "user not found");
-      } else if (
-        mode === "legacy error" ||
-        mode === "legacy user error" ||
-        mode === "wrapped legacy error"
-      ) {
-        const error = new Error(mode === "legacy user error" ? "user not found" : "chat not found");
-        reconcile.mockRejectedValue(
-          mode === "wrapped legacy error" ? new Error("lookup failed", { cause: error }) : error,
-        );
-      } else {
-        reconcile.mockResolvedValue({
-          status: "unresolved",
-          retryable: false,
-          error: "lookup denied",
-        });
-      }
-      installReconciler(reconcile);
-      const { auditEvents, unsubscribe } = captureAuditEvents();
-      try {
-        await recover({ deliver });
-        expect(reconcile).toHaveBeenCalledOnce();
-        if (mode !== "thrown") {
-          expect(deliver).toHaveBeenCalledOnce();
-        } else {
-          expect(deliver).not.toHaveBeenCalled();
-        }
-        expectPayloadAudits(auditEvents, id, [{ outcome: "unknown" }]);
-        await expectRemoved(id);
-        await closeStateDatabaseForTest();
-        await recover({ deliver });
-        expect(deliver).toHaveBeenCalledTimes(mode === "thrown" ? 0 : 1);
-      } finally {
-        unsubscribe();
-      }
-    },
-  );
-
-  it("reopens a pending pre-connect lookup and confirms the original send without replay", async () => {
-    const id = await enqueueUnknown({
-      text: "original",
-      delivery: { retryAmbiguousFinalText: true },
-      queue: { ambiguousTransportError: true },
-    });
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
-    const reconcile = vi
-      .fn()
-      .mockRejectedValueOnce(
-        Object.assign(new Error("chat not found"), { code: "ECONNREFUSED", syscall: "connect" }),
-      )
-      .mockResolvedValue(reconciledSent("original-platform-id"));
-    installReconciler(reconcile);
-    await recover({ deliver });
-    await expectPending({ id, retryCount: 1 });
-    expect(deliver).not.toHaveBeenCalled();
-    await closeStateDatabaseForTest();
-    clock.mockReturnValue(Date.now() + 60_000);
-    await recover({ deliver });
-    expect(reconcile).toHaveBeenCalledTimes(2);
-    expect(deliver).not.toHaveBeenCalled();
-    await expectRemoved(id);
-  });
-
-  it.each([
     [
-      "permanent",
-      new PlatformMessageNotDispatchedError("lookup denied", {
-        cause: undefined,
-        retryable: false,
-      }),
-      undefined,
-    ],
-    ["legacy exact refusal", new Error("chat not found"), undefined],
-    ["legacy missing user", new Error("user not found"), undefined],
-    [
-      "wrapped missing user",
-      new Error("lookup failed", { cause: new Error("user not found") }),
-      undefined,
-    ],
-    [
-      "missing user pre-connect",
-      Object.assign(new Error("user not found"), { code: "ECONNREFUSED", syscall: "connect" }),
-      1,
-    ],
-    [
-      "pre-connect before legacy prose",
-      Object.assign(new Error("chat not found"), { code: "ECONNREFUSED", syscall: "connect" }),
-      1,
-    ],
-    [
-      "wrapped legacy refusal",
-      new Error("lookup failed: chat not found", { cause: new Error("chat not found") }),
-      undefined,
-    ],
-    [
-      "wrapped timeout",
-      new Error("lookup failed: chat not found", { cause: new Error("lookup timed out") }),
-      1,
-    ],
-    ["misleading prose", new Error("lookup timed out: chat not found"), 1],
-    ["legacy exact string", "chat not found", undefined],
-    ["legacy missing user string", "user not found", undefined],
-    ["longer string", "lookup timed out: chat not found", 1],
-    [
-      "typed retryable",
+      "retryable marker",
       new PlatformMessageNotDispatchedError("chat not found", { cause: undefined }),
       1,
     ],
+    ["permanent", new Error("chat not found"), undefined],
     ["transient", new Error("provider lookup timed out"), 1],
   ] as const)(
     "classifies a thrown %s unknown-send reconciliation with the delivery error policy",
@@ -1288,71 +1161,17 @@ describe("delivery-queue recovery", () => {
       }
     },
   );
-  it.each([false, true])(
-    "scopes rejection cleanup without invoking unknown-send callbacks (retryable: %s)",
-    async (retryable) => {
-      const id = await enqueue();
-      const afterUnknownSendTerminal = vi.fn();
-      const afterRejectedDelivery = vi.fn();
-      const afterCommit = vi.fn();
-      installReconciler(
-        vi.fn(),
-        { afterUnknownSendTerminal, afterRejectedDelivery },
-        { send: { lifecycle: { afterCommit } } },
+  it("terminalizes permanent provider errors without backoff", async () => {
+    const id = await enqueue({ channel: "matrix", to: "!room:example" });
+    deliver = vi
+      .fn()
+      .mockRejectedValue(
+        new Error("MatrixError: [403] User @bot:example not in room !room:example"),
       );
-      deliver.mockRejectedValue(
-        retryable
-          ? new PlatformMessageNotDispatchedError("temporary", { cause: undefined })
-          : permanentRejection,
-      );
-      await recover({ deliver });
-      expect(afterUnknownSendTerminal).not.toHaveBeenCalled();
-      expect(afterCommit).not.toHaveBeenCalled();
-      if (retryable) {
-        await expectPending({ id, retryCount: 1 });
-        expect(afterRejectedDelivery).not.toHaveBeenCalled();
-      } else {
-        await expectRemoved(id);
-        expect(afterRejectedDelivery).toHaveBeenCalledOnce();
-        expect(afterRejectedDelivery.mock.calls[0]?.[0]).toMatchObject({ queueId: id });
-      }
-    },
-  );
-
-  it.each([
-    ["msteams", "user:user-aad", "No conversation reference found for user:user-aad"],
-    ["matrix", "!room:example", "MatrixError: [403] User @bot:example not in room !room:example"],
-    ["telegram", "123", "400: Bad Request: chat not found"],
-    ["line", "cabcdef0123456789abcdef0123456789", "Recipient is not a valid LINE id"],
-  ])(
-    "retires a permanent %s refusal once and releases the next delivery to the same destination",
-    async (channel, to, message) => {
-      const first = await enqueue({ channel, to, payloads: [{ text: "first" }] });
-      const later = await enqueue({ channel, to, payloads: [{ text: "later" }] });
-      const refusal = new PlatformMessageNotDispatchedError(message, {
-        cause: undefined,
-        retryable: false,
-      });
-      deliver = vi
-        .fn()
-        .mockRejectedValueOnce(
-          channel === "telegram" ? new Error(message, { cause: refusal }) : refusal,
-        )
-        .mockResolvedValue([{ channel, messageId: "later-message" }]);
-      const { result } = await recover({ deliver });
-      expect(result).toMatchObject({ failed: 1, recovered: 1 });
-      expect(deliver).toHaveBeenCalledTimes(2);
-      expect(deliver.mock.calls.map(([params]) => params.payloads)).toEqual([
-        [{ text: "first" }],
-        [{ text: "later" }],
-      ]);
-      await expectRemoved(first);
-      expect(readOutboundQueueStatus(tmpDir(), later)).toBeUndefined();
-      await closeStateDatabaseForTest();
-      await recover({ deliver });
-      expect(deliver).toHaveBeenCalledTimes(2);
-    },
-  );
+    expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
+    expect(deliver).toHaveBeenCalledOnce();
+    await expectRemoved(id);
+  });
   it("persists a nested channel rejection as the only terminal across recovery restart", async () => {
     const operationId = "operation-channel-permanent-rejection";
     const scope = await conversation(operationId);

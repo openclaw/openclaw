@@ -302,13 +302,6 @@ function summarizeDirectCronDeliveryError(error: unknown): string {
   }
 }
 
-function isTransientDirectCronDeliveryError(error: unknown): boolean {
-  const typedRetryability = deliveryRecovery.resolveDeliveryNotSentRetryability(error);
-  if (typedRetryability !== undefined) {
-    return typedRetryability;
-  }
-  return deliveryRecovery.isProvenDeliveryNotSentError(error);
-}
 export async function retryTransientDirectCronDelivery<T>(params: {
   jobId: string;
   label?: string;
@@ -341,7 +334,7 @@ export async function retryTransientDirectCronDelivery<T>(params: {
     shouldRetry: (err) =>
       params.signal?.aborted !== true &&
       (params.deadlineAtMs === undefined || Date.now() < params.deadlineAtMs) &&
-      isTransientDirectCronDeliveryError(err) &&
+      deliveryRecovery.isRetryableDeliveryNotSentError(err) &&
       (params.shouldRetryError?.(err) ?? true),
     onRetry: async ({ attempt, maxAttempts, delayMs, err }) => {
       await logCronDeliveryWarn(

@@ -179,12 +179,6 @@ function resolveToken(explicit: string | undefined, params: { accountId: string;
   return params.token.trim();
 }
 
-function applyTelegramDestinationGuidance(error: unknown, message: string): void {
-  if (error instanceof PlatformMessageNotDispatchedError && !error.retryable) {
-    error.message = message;
-  }
-}
-
 async function resolveChatId(
   to: string,
   params: { api: TelegramApiOverride; verbose?: boolean },
@@ -203,7 +197,7 @@ async function resolveChatId(
     );
   }
   try {
-    const chat = await getChat.call(params.api, lookupTarget).catch(rethrowTelegramSendError);
+    const chat = await getChat.call(params.api, lookupTarget);
     const resolved = normalizeTelegramChatId(String(chat?.id ?? ""));
     if (!resolved) {
       throw new Error(`resolved chat id is not numeric (${String(chat?.id ?? "")})`);
@@ -214,10 +208,6 @@ async function resolveChatId(
     return resolved;
   } catch (err) {
     const detail = formatErrorMessage(err);
-    applyTelegramDestinationGuidance(
-      err,
-      `Telegram recipient ${lookupTarget} could not be resolved. Check the Telegram username or numeric chat ID, start the bot for a DM, and verify the bot token.`,
-    );
     throw new Error(
       `Telegram recipient ${lookupTarget} could not be resolved to a numeric chat ID (${detail})`,
       { cause: err },
@@ -395,25 +385,12 @@ function wrapTelegramChatNotFoundError(err: unknown, params: { chatId: string; i
         "Fix: Add the bot to the channel/group, or check that it has not been removed/blocked/kicked by the user.",
         `Input was: ${JSON.stringify(params.input)}.`,
       ].join(" "),
-      {
-        cause:
-          err instanceof PlatformMessageNotDispatchedError && !err.retryable
-            ? new PlatformMessageNotDispatchedError(
-                `Telegram send failed: bot is not a member of the chat, was blocked, or was kicked (chat_id=${params.chatId}). Fix: Add the bot to the channel/group, or check that it has not been removed/blocked/kicked by the user.`,
-                { cause: err.cause, retryable: false },
-              )
-            : err,
-      },
     );
   }
 
   if (!CHAT_NOT_FOUND_RE.test(errorMsg)) {
     return err;
   }
-  applyTelegramDestinationGuidance(
-    err,
-    `Telegram send failed: chat not found (chat_id=${params.chatId}). Fix: Start the bot in a DM, verify the destination and bot token, or use the new group ID after a migration.`,
-  );
   return new Error(
     [
       `Telegram send failed: chat not found (chat_id=${params.chatId}).`,

@@ -2,10 +2,9 @@ import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events.js
 import { EventType, MatrixError, MsgType, Preset } from "matrix-js-sdk/lib/matrix.js";
 import { EventStatus } from "matrix-js-sdk/lib/models/event-status.js";
 import type { Direction } from "matrix-js-sdk/lib/models/event-timeline.js";
-import type { ChannelMessageUnknownSendContext } from "openclaw/plugin-sdk/channel-outbound";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import type { MatrixSyncIngressHandler } from "../client/file-sync-store.js";
-import { formatMatrixErrorReason, rethrowMatrixRoomPreparationError } from "../errors.js";
+import { formatMatrixErrorReason } from "../errors.js";
 import { MATRIX_REACTION_EVENT_TYPE } from "../reaction-common.js";
 import { MatrixClientBase } from "./client-base.js";
 import { matrixEventToRaw, parseMxc } from "./event-helpers.js";
@@ -183,10 +182,10 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     content: MessageEventContent,
     transactionId?: string,
     beforeWireDispatch?: (dispatch: MatrixMessageWireDispatch) => Promise<void>,
-    unknownSendContext?: ChannelMessageUnknownSendContext,
   ): Promise<string> {
     const assertCurrent = captureMatrixSendContext(this)?.assertCurrent;
-    const wireTransactionId = transactionId ?? this.client.makeTxnId();
+    const wireTransactionId =
+      transactionId ?? (beforeWireDispatch || assertCurrent ? this.client.makeTxnId() : undefined);
     return await this.sendQueue.enqueue(roomId, () =>
       this.messageWireDispatchGuards.run({
         transactionId: wireTransactionId,
@@ -229,24 +228,13 @@ export abstract class MatrixClientCore extends MatrixClientBase {
               );
             }
           }
-          let sendStarted = false;
-          const sent = await this.withPreparedRoom(roomId, content, () => {
-            sendStarted = true;
-            return this.client.sendMessage(
+          const sent = await this.withPreparedRoom(roomId, content, () =>
+            this.client.sendMessage(
               roomId,
               { ...content } as RoomMessageEventContent,
               wireTransactionId,
-            );
-          }).catch((error: unknown) => {
-            if (
-              !sendStarted ||
-              (!unknownSendContext &&
-                this.messageWireDispatchGuards.hasSingleWireRefusal(wireTransactionId))
-            ) {
-              rethrowMatrixRoomPreparationError(error);
-            }
-            throw error;
-          });
+            ),
+          );
           return sent.event_id;
         },
       }),
