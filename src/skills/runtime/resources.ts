@@ -79,17 +79,24 @@ function isMissingDiscoveredSkillRoot(error: unknown): error is SkillTreeDirecto
   );
 }
 
+function isDirectorySkillInstruction(filePath: string): boolean {
+  const fileName = path.win32.basename(filePath);
+  return CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((marker) => marker === fileName);
+}
+
 export async function resolveExplicitSkillResource(
   selection: ExplicitSkillSelection,
 ): Promise<Skill | null> {
   const skillDir = path.dirname(selection.path);
   const rootRealPath = await fs.realpath(skillDir);
+  const fileName = path.basename(selection.path);
   const skill = loadSingleSkillDirectory({
     skillDir,
     rootRealPath,
-    fileName: CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.find(
-      (name) => name === path.basename(selection.path),
-    ),
+    fileName,
+    fallbackName: isDirectorySkillInstruction(fileName)
+      ? undefined
+      : path.basename(fileName, ".md"),
     source: "openclaw-resources",
     maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
   })?.skill;
@@ -118,11 +125,19 @@ export async function readSkillResourceFiles(
   },
 ): Promise<SkillLibraryFile[] | null> {
   try {
-    return await readSkillBundleTree(skill.baseDir, shouldSyncSkillPath, {
-      symlinks: "follow-within-root",
-      allowHardlinks: (rootRealPath) => allowsShippedSkillHardlinks(skill, rootRealPath),
-      assertFileAccess: options.assertFileAccess,
-    });
+    const directoryInstruction = isDirectorySkillInstruction(skill.filePath);
+    const instructionPath = path.resolve(skill.filePath);
+    return await readSkillBundleTree(
+      skill.baseDir,
+      (entryPath) =>
+        shouldSyncSkillPath(entryPath) &&
+        (directoryInstruction || path.resolve(entryPath) === instructionPath),
+      {
+        symlinks: "follow-within-root",
+        allowHardlinks: (rootRealPath) => allowsShippedSkillHardlinks(skill, rootRealPath),
+        assertFileAccess: options.assertFileAccess,
+      },
+    );
   } catch (error) {
     if (options.allowMissingRoot && isMissingDiscoveredSkillRoot(error)) {
       log.warn("Skipping stale discovered skill during worker resource preparation.", {
@@ -508,11 +523,15 @@ export async function materializeSkillResources(
         { name: skill.name, filePath: skill.sourcePath ?? filePath },
         "workspace",
       );
+      const directoryInstruction = isDirectorySkillInstruction(skill.sourcePath ?? filePath);
       for (const source of skill.sourcePath ? [virtualPath, skill.sourcePath] : [virtualPath]) {
-        pathMappings.push(
-          [source, filePath, skill.name],
-          [source.slice(0, -path.win32.basename(source).length), `${baseDir}${path.sep}`],
-        );
+        pathMappings.push([source, filePath, skill.name]);
+        if (directoryInstruction) {
+          pathMappings.push([
+            source.slice(0, -path.win32.basename(source).length),
+            `${baseDir}${path.sep}`,
+          ]);
+        }
       }
       resolvedSkills.push({
         name: skill.name,
