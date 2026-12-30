@@ -1031,6 +1031,11 @@ it("prefers an explicit final over a draft and keeps silent split answers hidden
   expect(projectStable([assistant([text("Draft."), note, final], fields)])).toEqual([
     assistant([final], fields),
   ]);
+  const mixed = assistant([note, final], { ...fields, phase: "commentary" });
+  for (const includeCommentaryFallbacks of [true, false]) {
+    const rows = projectStable([mixed], { includeCommentaryFallbacks });
+    expect(extractProjectedAssistantPhaseText(rows.at(-1))).toBe(final.text);
+  }
   expect(
     projectStable([assistant([note, text("NO_REPLY")], fields)], {
       includeCommentaryFallbacks: true,

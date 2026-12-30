@@ -257,11 +257,10 @@ export function resolveAssistantMessagePhase(message: unknown): AssistantPhase |
   if (entry && isPendingSplitAnswer(entry)) {
     return "commentary";
   }
-  const direct = normalizeAssistantPhase(entry?.phase);
-  if (Boolean(blocks.commentary.length) === Boolean(blocks.final_answer.length)) {
-    return direct;
+  if (blocks.final_answer.length) {
+    return "final_answer";
   }
-  return blocks.commentary.length ? "commentary" : "final_answer";
+  return blocks.commentary.length ? "commentary" : normalizeAssistantPhase(entry?.phase);
 }
 
 export function readAssistantTextBlocksForPhase(

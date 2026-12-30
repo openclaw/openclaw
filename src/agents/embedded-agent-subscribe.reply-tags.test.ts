@@ -56,6 +56,23 @@ const unfenced = (chunks: string[], marker: string) =>
   chunks.flatMap((chunk) => chunk.split("\n").filter((line) => !line.startsWith(marker))).join("");
 
 describe("fenced block streaming", () => {
+  it("keeps literal tool XML across signed answer blocks", async () => {
+    const { emit, subscription, chunks } = fenceHarness();
+    const parts = ["~~~xml", "<tool_call>{}</tool_call>\n~~~"];
+    const message = {
+      ...textAssistant(""),
+      content: parts.map((text, index) => ({
+        type: "text" as const,
+        text,
+        textSignature: JSON.stringify({ v: 1, phase: "final_answer", id: String(index) }),
+      })),
+    };
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emit({ type: "message_end", message });
+    await subscription.waitForPendingEvents();
+    expect(chunks().join("").trim()).toBe(parts.join("\n"));
+  });
+
   it.each([
     ["```", "ts", "const n = 1;"],
     ["~~~", "ts", "const n = 1;"],

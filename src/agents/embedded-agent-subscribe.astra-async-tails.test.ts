@@ -1374,6 +1374,22 @@ it.each([
     delivered: ["Counter B."],
   },
   {
+    text: '[TOOL_RESULT] {"output":"<think>"} [ /TOOL_RESULT]<final>Counter B.</final>',
+    recover: false,
+    delivered: ["Counter B."],
+  },
+  {
+    text: "<relevant-memories><think></relevant-memories><final>Counter B.</final>",
+    recover: false,
+    delivered: ["Counter B."],
+  },
+  {
+    text: ["~~~ts\nexample\n~~~", "[Tool Result for ID lookup]\nHidden result", "Counter B."],
+    enforce: false,
+    recover: false,
+    delivered: ["~~~ts\nexample\n~~~\nCounter B."],
+  },
+  {
     text: ["[Tool Result for ID lookup]\nHidden result", "Counter B."],
     enforce: false,
     recover: false,

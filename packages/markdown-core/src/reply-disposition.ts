@@ -24,8 +24,10 @@ const stripTools = (text: string, preserveUnclosed = false) =>
   });
 
 export function stripClosedToolPayloads(source: string): string {
-  const text = source.includes("</") ? stripTools(source, true) : source;
-  return text.includes("[/") ? stripLegacyBracketToolCallBlocks(text) : text;
+  if (!source.includes("<")) {
+    return source;
+  }
+  return stripLegacyBracketToolCallBlocks(stripTools(stripRelevantMemoriesTags(source), true));
 }
 
 const delivery = orderDeliveryStages<(text: string) => string>({

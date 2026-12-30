@@ -81,16 +81,18 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
       parts.push({ separator, index });
       rawText += part;
       const preparedStart = protocol.sourceText.length;
-      const source = insideReplyBlock(state)
-        ? part
-        : stripClosedToolPayloads(stripBlockResult(part));
-      protocol.consume(source, {
+      const preparedFinal = phase === "final_answer" && !ctx.params.enforceFinalTag;
+      const protectedBlock = insideReplyBlock(state, separator);
+      const source = protectedBlock ? part : stripBlockResult(part);
+      if (!source && part) {
+        return "";
+      }
+      protocol.consume(preparedFinal || protectedBlock ? source : stripClosedToolPayloads(source), {
         final: final && options?.final !== false,
         textBlock: true,
         remainingFromLast: remaining,
       });
       const preparedPart = protocol.sourceText.slice(preparedStart);
-      const preparedFinal = phase === "final_answer" && !ctx.params.enforceFinalTag;
       const hidden = index !== undefined && nativeToolMarkerBlocks.has(index);
       const visible = hidden
         ? ""

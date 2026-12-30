@@ -81,13 +81,11 @@ type ReplyBlockState = {
   reasoningDepth?: number;
 };
 
-export function insideReplyBlock(state: ReplyBlockState): boolean {
-  return Boolean(
-    state.pendingFenceFragment ||
-    state.fence?.open ||
-    state.inlineCode?.open ||
-    state.reasoningDepth,
-  );
+export function insideReplyBlock(state: ReplyBlockState, separator: string): boolean {
+  if (state.pendingFenceFragment) {
+    return !separator;
+  }
+  return Boolean(state.fence?.open || state.inlineCode?.open || state.reasoningDepth);
 }
 
 export function stripBlockResult(text: string): string {
@@ -140,19 +138,19 @@ export function assembleReplyBlocks(
       fence: code?.fenceState,
       inlineCode: code?.inlineState,
     };
-    const block = insideReplyBlock(state) ? raw : stripBlockResult(raw);
-    if (block !== raw) {
-      assembled ??= blocks.slice();
-      assembled[index] = block;
-    }
     const separator =
       index > 0
-        ? replyBlockSeparator(state, block, () =>
+        ? replyBlockSeparator(state, raw, () =>
             remainingFromLast
               ? [...blocks.slice(index, -1), remainingFromLast()].join("\n")
               : blocks.slice(index).join("\n"),
           )
         : "";
+    const block = insideReplyBlock(state, separator) ? raw : stripBlockResult(raw);
+    if (block !== raw) {
+      assembled ??= blocks.slice();
+      assembled[index] = block;
+    }
     if (index > 0 && !separator) {
       assembled ??= blocks.slice();
       assembled[owner] = (assembled[owner] ?? "") + block;
