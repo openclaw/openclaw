@@ -849,6 +849,15 @@ function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): voi
   }
   replyDispatchPublication.remove(invalidatedConfiguredAgentIds);
   const transaction = authPublication.enqueue(invalidatedOwners, event.profileSetChanged);
+  const deferred = pendingModelRuntimeReplacement?.degraded
+    ? pendingModelRuntimeReplacement.deferredAgentIds
+    : undefined;
+  if (
+    deferred?.size &&
+    invalidatedOwners.every(({ input }) => input.agentId && deferred.has(input.agentId))
+  ) {
+    return;
+  }
   if (getBlockingReplacement()) {
     authPublication.adoptTransaction(transaction, getBlockingReplacement()!.gateId);
     notifyPreparedModelRuntimePublication({ phase: "invalidated" });
