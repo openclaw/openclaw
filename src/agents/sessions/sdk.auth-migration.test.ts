@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import { access, mkdir, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,7 +14,10 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import * as contextWorker from "../../config/sessions/session-transcript-read-worker-runtime.js";
-import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/transcript-write-context.js";
+import {
+  assertOwnedTranscriptWriteCommit,
+  SessionTranscriptWriterClaimReboundError,
+} from "../../config/sessions/transcript-write-context.js";
 import { snapshotFiles } from "../../infra/state-migrations.caller-mode.test-helpers.js";
 import { autoMigrateLegacyState } from "../../infra/state-migrations.doctor.js";
 import { inspectLegacyAgentDir } from "../../infra/state-migrations.legacy-sessions.js";
@@ -29,6 +33,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import {
   noteAuthProfileFileWrite,
   refreshAuthProfileFileState,
@@ -44,6 +49,7 @@ import {
 } from "../auth-profiles/sqlite.js";
 import type { ApiKeyCredential, AuthProfileStore } from "../auth-profiles/types.js";
 import { getAgentDir } from "../config.js";
+import { createProviderReplaySessionState } from "../embedded-agent-runner/replay-session-state.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { hasModelFallbackStop } from "../failover-error.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
@@ -699,6 +705,65 @@ async function createPersistenceExtensionSession(manager: SessionManager, cwd: s
   }
   return { session, api: loadedApi, runtime: extensions.runtime };
 }
+
+it.each(["extension", "replay"])(
+  "releases a closed %s manager while a child keeps its write context",
+  async (source) => {
+    await withOpenClawTestState({ label: "write-guard-lifetime" }, async (state) => {
+      const target = sessionTarget(state, "write-guard-lifetime");
+      await seedTarget(target);
+      async function finishWrite() {
+        const manager = await SessionManager.openAsync(target, state.workspaceDir);
+        let child: AsyncResource | undefined;
+        function inheritWrite() {
+          child = new AsyncResource("delayed-session-write");
+          assertOwnedTranscriptWriteCommit(target);
+        }
+        if (source === "extension") {
+          const { session, api } = await createPersistenceExtensionSession(
+            manager,
+            state.workspaceDir,
+          );
+          try {
+            session.subscribe((event) => {
+              if (event.type === "session_info_changed") {
+                inheritWrite();
+              }
+            });
+            await api.setSessionNameAsync("New name");
+          } finally {
+            session.dispose();
+          }
+        } else {
+          const replay = createProviderReplaySessionState(manager);
+          const append = manager.appendCustomEntryAsync.bind(manager);
+          manager.appendCustomEntryAsync = async (...args) => {
+            inheritWrite();
+            return append(...args);
+          };
+          try {
+            await replay.state.appendCustomEntryAsync("fixture", {});
+          } finally {
+            replay.close();
+          }
+        }
+        if (!child) {
+          throw new Error("Missing inherited write context");
+        }
+        return { child, manager: new WeakRef(manager) };
+      }
+      const { child, manager } = await finishWrite();
+      try {
+        const commit = () => child.runInAsyncScope(() => assertOwnedTranscriptWriteCommit(target));
+        expect(commit).toThrow(source === "extension" ? /stale/ : /no longer active/);
+        await expectCollected(manager);
+        expect(commit).toThrow(SessionTranscriptWriterClaimReboundError);
+      } finally {
+        child.emitDestroy();
+      }
+    });
+  },
+);
 
 it("awaits extension entry, name, and label persistence before publishing their results", async () => {
   await withOpenClawTestState({ label: "extension-awaited-persistence" }, async (state) => {

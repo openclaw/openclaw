@@ -1,5 +1,4 @@
 import { sameSessionTranscriptTargetBinding } from "../../../config/sessions/transcript-target-binding.js";
-import { withSessionTranscriptWriteAssertion } from "../../../config/sessions/transcript-write-context.js";
 import { withSessionManagerWriteAssertion } from "../session-manager-write-admission.js";
 import type { SessionManager } from "../session-manager.js";
 import type { ExtensionActions, ExtensionActionsV2, ExtensionRuntime } from "./types.js";
@@ -18,9 +17,7 @@ function bindPersistenceScope(
         throw new Error("Extension session manager changed before metadata persistence");
       }
     };
-    return withSessionManagerWriteAssertion(manager, assertCurrent, () =>
-      target ? withSessionTranscriptWriteAssertion(target, assertCurrent, action) : action(),
-    );
+    return withSessionManagerWriteAssertion(manager, assertCurrent, action, target);
   };
 }
 
