@@ -4,6 +4,7 @@ import {
   isInsideMarkdownCodeRegion as isInsideCode,
   stripLinesOutsideCode,
 } from "./markdown-code-regions.js";
+import { scanReasoningTags } from "./reasoning-tag-syntax.js";
 import { createQuotedStringScanner, parseXmlTagAt } from "./xml-tag-at.js";
 
 const MEMORY_TAG_RE = /<\s*(\/?)\s*relevant[-_]memories\b[^<>]*>/gi;
@@ -254,19 +255,33 @@ export function stripAssistantInternalTraceLines(text: string, preserveClosers =
   if (!INTERNAL_TRACE_HEAD_RE.test(text)) {
     return text;
   }
-  return stripLinesOutsideCode(text, (line) => {
-    if (!INTERNAL_TRACE_LINE_RE.test(line.trim())) {
-      return false;
-    }
-    if (preserveClosers) {
-      const quoted = createQuotedStringScanner(line, 0);
-      for (const close of line.matchAll(/<\s*\//g)) {
-        if (!quoted(close.index)) {
-          return false;
-        }
+  const isTrace = (line: string) => INTERNAL_TRACE_LINE_RE.test(line.trim());
+  if (!preserveClosers || !/<\s*\//.test(text)) {
+    return stripLinesOutsideCode(text, isTrace);
+  }
+  let cursor = 0;
+  let depth = 0;
+  return stripLinesOutsideCode(text, isTrace, (line, offset, regions) => {
+    for (const tag of scanReasoningTags(text.slice(cursor, offset)).tags) {
+      if (!tag.isSelfClosing && !isInsideCode(cursor + tag.index, regions)) {
+        depth = Math.max(0, depth + (tag.isClose ? -1 : 1));
       }
     }
-    return true;
+    cursor = offset + line.length;
+    const quoted = createQuotedStringScanner(line, 0);
+    let suffix = "";
+    for (const close of line.matchAll(/<\s*\/\s*[^<>]+>/g)) {
+      if (quoted(close.index) || isInsideCode(offset + close.index, regions)) {
+        continue;
+      }
+      if (depth > 0 && scanReasoningTags(close[0]).tags[0]?.isClose) {
+        depth--;
+        suffix += close[0];
+      } else if (!depth && /^<\s*\/\s*final\s*>$/i.test(close[0])) {
+        suffix += close[0];
+      }
+    }
+    return suffix;
   });
 }
 

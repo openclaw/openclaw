@@ -87,14 +87,16 @@ export function findMarkdownCodeRegions(
 export function stripLinesOutsideCode(
   text: string,
   shouldStrip: (line: string) => boolean,
+  replace?: (line: string, offset: number, regions: MarkdownCodeRegion[]) => string,
 ): string {
-  return projectLinesOutsideCode(text, shouldStrip, 0).text;
+  return projectLinesOutsideCode(text, shouldStrip, 0, replace).text;
 }
 
 export function projectLinesOutsideCode(
   text: string,
   shouldStrip: (line: string) => boolean,
   retainStart: number,
+  replace?: (line: string, offset: number, regions: MarkdownCodeRegion[]) => string,
 ) {
   let regions: MarkdownCodeRegion[] | undefined;
   let retainedOutputStart = retainStart;
@@ -106,10 +108,11 @@ export function projectLinesOutsideCode(
     ) {
       return raw;
     }
+    const replacement = replace?.(line, offset, regions) ?? "";
     if (offset < retainStart) {
-      retainedOutputStart -= raw.length;
+      retainedOutputStart -= raw.length - replacement.length;
     }
-    return "";
+    return replacement;
   });
   return { text: projected, retainStart, retainedOutputStart };
 }

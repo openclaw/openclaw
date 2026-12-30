@@ -6,6 +6,7 @@ import {
   startsCompleteFence,
   type FenceScanState,
 } from "./fences.js";
+import { findFinalTagMatches } from "./final-tags.js";
 import { parseReasoningTagAt } from "./reasoning-tag-syntax.js";
 
 function isPotentialTrailingFinalTagFragment(fragment: string): boolean {
@@ -91,14 +92,20 @@ export function replyBlockSeparator(
     return "\n";
   }
   const open = state.fence?.open;
-  if (!open || scanFenceSpans(state.pendingFenceFragment, state.fence).state.open) {
+  if (!open) {
+    return "";
+  }
+  if (
+    !state.pendingFenceFragment.trimStart().startsWith(open.markerChar) ||
+    !next.startsWith(open.markerChar)
+  ) {
+    return "\n";
+  }
+  if (scanFenceSpans(state.pendingFenceFragment, state.fence).state.open) {
     return "";
   }
   const line = next.split("\n", 1)[0] ?? "";
-  if (
-    !line.startsWith(open.markerChar) ||
-    scanFenceSpans(state.pendingFenceFragment + line, state.fence).state.open
-  ) {
+  if (scanFenceSpans(state.pendingFenceFragment + line, state.fence).state.open) {
     return "\n";
   }
   return isMarkdownFenceOpener(line) && startsCompleteFence(remaining?.() ?? next) ? "\n" : "";
@@ -154,10 +161,33 @@ function replyBlockSeparators(
   return separators;
 }
 
+function separateFinalFence(parts: readonly string[]): readonly string[] {
+  if (!parts.some((part) => part.includes("<")) || !parts.some((part) => /[`~]/.test(part))) {
+    return parts;
+  }
+  const text = parts.join("");
+  const opening = findFinalTagMatches(text)[0];
+  if (!opening || opening.isClose || opening.isSelfClosing) {
+    return parts;
+  }
+  let end = opening.index + opening.text.length;
+  if (!text.startsWith("~~~", end) && !text.startsWith("```", end)) {
+    return parts;
+  }
+  for (const [index, part] of parts.entries()) {
+    if (end < part.length) {
+      return end === 0 ? parts : parts.with(index, part.slice(0, end) + "\n" + part.slice(end));
+    }
+    end -= part.length;
+  }
+  return parts;
+}
+
 export function assembleReplyBlocks(
-  source: readonly string[],
+  parts: readonly string[],
   remainingFromLast?: () => string,
 ): readonly string[] {
+  const source = separateFinalFence(parts);
   if (source.length < 2) {
     return source;
   }

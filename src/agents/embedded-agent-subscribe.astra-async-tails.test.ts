@@ -1355,6 +1355,16 @@ it.each<{
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
   {
+    text: ["<final>~~~text", "[Tool Result for ID example]\nliteral output", "~~~\n</final>"],
+    recover: false,
+    delivered: ["~~~text\n[Tool Result for ID example]\nliteral output\n~~~"],
+  },
+  {
+    text: ["<final>\n````md\n```", "literal output\n````\n</final>"],
+    recover: false,
+    delivered: ["````md\n```\nliteral output\n````"],
+  },
+  {
     text: "<final>~~~xml\n</final>\n~~~\n</final>",
     recover: false,
     delivered: ["~~~xml\n</final>\n~~~"],
@@ -1510,6 +1520,10 @@ it.each<{
       "<final>Counter B.</final>",
     ],
     "Tool result: <think>\n<final>Counter B.</final>",
+    "Tool result: <output><think></output>\n<final>Counter B.</final>",
+    "<final>Counter B.\nTool result: <think>quoted</think>\n</final>",
+    "<final>Counter B.\nTool result: <output><think></output></final>\nOutside.",
+    "<think>Checking.\nTool result: <output><think></output></think>\n<final>Counter B.</final>",
     "<think>I saw [TOOL_RESULT] {}</think><final>Counter B.</final>",
     "<think>I saw [Tool Result for ID lookup] earlier.</think><final>Counter B.</final>",
     ["<think>I saw", "[Tool Result for ID lookup] earlier.</think><final>Counter B.</final>"],
