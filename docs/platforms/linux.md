@@ -41,9 +41,15 @@ Or mark the AppImage executable and run it. AppImages need FUSE 2
 (`sudo apt install libfuse2`, or `libfuse2t64` on Ubuntu 24.04+); without it,
 run with `APPIMAGE_EXTRACT_AND_RUN=1`.
 
-AppImages update themselves. The `.deb` does not add an APT repository, so
-install new versions yourself. Updating the app does not change an existing
-Gateway service.
+AppImages update themselves. If you chose an AppImage to open `openclaw://`
+links, **run the updated AppImage once at the original path before moving or
+renaming it**. This lets OpenClaw recognize the app you chose. If you already
+moved it and links stopped working, put it back under its original filename,
+run it once, then move it and launch it again. Use a path without spaces if
+`xdg-open` cannot launch it.
+
+The `.deb` does not add an APT repository, so install new versions yourself.
+Updating the app does not change an existing Gateway service.
 
 ### Desktop compatibility
 
