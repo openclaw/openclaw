@@ -399,10 +399,12 @@ class ChatController internal constructor(
     val settingsSnapshots = mutableMapOf<String, SessionSettingsSnapshot>()
     var selectedHistory: ChatSessionEntry? = null
 
+    fun historyFor(entry: ChatSessionEntry): ChatSessionEntry? = selectedHistory?.takeIf { it.key == entry.key && (it.sessionId == null || entry.sessionId == null || it.sessionId == entry.sessionId) }
+
     fun observeHistory(entry: ChatSessionEntry) {
-      val previous = selectedHistory
+      val previous = historyFor(entry)
       selectedHistory =
-        if (previous == null || previous.key != entry.key || (previous.sessionId != null && entry.sessionId != null && previous.sessionId != entry.sessionId)) {
+        if (previous == null) {
           entry
         } else {
           mergeChatSessionEntry(previous, entry, preserveExistingContextUsageWithoutTotal = true, replaceRunActivity = true)
@@ -5568,7 +5570,7 @@ class ChatController internal constructor(
               val activeSessionKey = _sessionKey.value
               val activeIndex = result.indexOfFirst { it.key == activeSessionKey }
               if (activeIndex >= 0) {
-                refresh.selectedHistory?.takeIf { it.key == activeSessionKey }?.let { history ->
+                refresh.historyFor(result[activeIndex])?.let { history ->
                   result[activeIndex] =
                     mergeChatSessionEntry(
                       result[activeIndex],
