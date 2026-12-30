@@ -469,7 +469,7 @@ describe("chat.history cursor catch-up", () => {
       const { context, storePath } = await createCursorSession([]);
       const scope = currentScope(storePath);
       const manager = await SessionManager.openAsync(scope);
-      const { agent, reads } = captureBlockedReply(text, enforce, "Counter B.", followUp);
+      const { agent, reads, requests } = captureBlockedReply(text, enforce, "Counter B.", followUp);
       agent.subscribe(async (event) => {
         if (event.type !== "message_end") {
           return;
@@ -485,6 +485,9 @@ describe("chat.history cursor catch-up", () => {
       });
       await agent.prompt("Where is the counter?");
       expect(reads).toHaveLength(19);
+      if (Array.isArray(text)) {
+        expect(requests).toHaveLength(2);
+      }
       const saved = (await SessionManager.openAsync(scope)).getBranch();
       if (text === "Checking again. <final>Counter B.</final>") {
         expect(

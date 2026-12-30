@@ -1,6 +1,7 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { consumeLineBreak, skipHorizontalWhitespace } from "../../tool-call-repair/src/grammar.js";
 import {
+  INTERNAL_TRACE_LINE_RE,
   scanLegacyBracketToolCallBlocks,
   stripMinimaxToolCallXml,
   stripRelevantMemoriesTags,
@@ -202,7 +203,9 @@ export function stripBlockToolResults(
   let index = 0;
   for (const match of source.matchAll(TOOL_RESULT_HEADER)) {
     const start = match.index;
+    const lineStart = source.lastIndexOf("\n", start) + 1;
     if (
+      INTERNAL_TRACE_LINE_RE.test(source.slice(lineStart, start).trim()) ||
       isInsideCode(start, hidden) ||
       regions.some(
         (region) =>

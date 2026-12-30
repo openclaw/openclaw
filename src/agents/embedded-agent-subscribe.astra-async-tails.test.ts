@@ -1428,6 +1428,8 @@ it.each<{
   },
   ...[
     ["[Tool Result for ID lookup]\n<fi", "<final>Counter B.</final>"],
+    ["[Tool Result for ID lookup]\n~~~text\nhidden", "<fi", "nal>Counter B.</final>"],
+    ['Tool result: {"content":"[Tool Result for ID old]"}\n<final>Counter B.', "</final>"],
     ["[Tool Result for ID lookup", "]\ninternal output", "<final>Counter B.</final>"],
     [
       "[Tool Result for ID file]\n~~~text\npartial",

@@ -104,13 +104,10 @@ export function replyBlockSeparator(
   return isMarkdownFenceOpener(line) && startsCompleteFence(remaining?.() ?? next) ? "\n" : "";
 }
 
-export function assembleReplyBlocks(
+function replyBlockSeparators(
   source: readonly string[],
   remainingFromLast?: () => string,
 ): readonly string[] {
-  if (source.length < 2) {
-    return source;
-  }
   const separators: string[] = [];
   let pendingTagFragment: string | undefined;
   let pendingFenceFragment: string | undefined;
@@ -143,13 +140,27 @@ export function assembleReplyBlocks(
       ? buildCodeSpanIndex(tag.text, code?.inlineState, code?.fenceState)
       : spans;
   }
+  return separators;
+}
+
+export function assembleReplyBlocks(
+  source: readonly string[],
+  remainingFromLast?: () => string,
+): readonly string[] {
+  if (source.length < 2) {
+    return source;
+  }
+  let separators = replyBlockSeparators(source, remainingFromLast);
   const blocks = source.some((part) => /\[Tool Result for ID/i.test(part))
     ? stripBlockToolResults(source, separators)
     : source;
+  if (blocks !== source) {
+    separators = replyBlockSeparators(blocks, remainingFromLast);
+  }
   let assembled: string[] | undefined;
   let owner = 0;
   for (let index = 1; index < blocks.length; index++) {
-    if (separators[index] || blocks[index - 1] !== source[index - 1]) {
+    if (separators[index]) {
       owner = index;
       continue;
     }
