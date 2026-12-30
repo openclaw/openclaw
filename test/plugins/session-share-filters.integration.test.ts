@@ -7,6 +7,7 @@ import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/se
 import * as transcriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../src/agents/entered-gate.test-support.js";
 import {
   assignSessionOwner,
   replaceSessionEntry,
@@ -17,7 +18,6 @@ import { SessionEntryChangedDuringReadError } from "../../src/config/sessions/se
 import { sessionStoreLane } from "../../src/config/sessions/session-transcript-worker-resources.js";
 import type { InternalSessionEntry as SessionEntry } from "../../src/config/sessions/types.js";
 import { createPluginRuntime } from "../../src/plugins/runtime/index.js";
-import { createDeferredCore } from "../../src/shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../../src/state/openclaw-agent-db.paths.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { linkEmail, syncGitHubIdentity } from "../../src/state/user-profile-writes.worker.js";
@@ -27,28 +27,8 @@ import { commandFixture } from "./session-share.test-support.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-function createReadGate(label: string) {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
-  return {
-    hold() {
-      entered.resolve();
-      return release.promise;
-    },
-    waitForHold(pending: Promise<unknown>) {
-      return Promise.race([
-        entered.promise,
-        pending.then(() => {
-          throw new Error(`${label} was not held`);
-        }),
-      ]);
-    },
-    release: release.resolve,
-  };
-}
-
 function holdSelectedEntries(agentId?: string) {
-  const gate = createReadGate(agentId === undefined ? "Selected-entry read" : "Second store read");
+  const gate = createEnteredGate();
   const { pool } = sessionStoreLane;
   const run = pool.run.bind(pool);
   const held = vi.spyOn(pool, "run").mockImplementation(async (input, controls) => {
@@ -203,7 +183,7 @@ describe("session-share source publication filters", () => {
           (error: unknown) => ({ error }),
         );
         try {
-          await gate.waitForHold(pending);
+          await gate.waitForEntry(pending, "Second store read was not held");
           if (writer === "local") {
             replaceSessionEntrySync(first, { ...entry, category: "Private" });
           } else {
@@ -286,7 +266,7 @@ describe("session-share source publication filters", () => {
         { type: "userMessage", text: "Shared question" },
       ]);
       for (const change of ["config", "membership"]) {
-        const gate = createReadGate("Transcript");
+        const gate = createEnteredGate();
         const readPage = transcriptRuntime.readSessionTranscriptCatalogPage;
         const held = vi
           .spyOn(transcriptRuntime, "readSessionTranscriptCatalogPage")
@@ -297,7 +277,7 @@ describe("session-share source publication filters", () => {
           });
         const pending = fixture.read(scope.sessionKey);
         try {
-          await gate.waitForHold(pending);
+          await gate.waitForEntry(pending, "Transcript was not held");
           if (change === "config") {
             fixture.select({ involvingProfileId: person.id });
           } else {
@@ -407,7 +387,7 @@ describe("session-share source publication filters", () => {
         entries.map((entry) => entry.sessionKey),
       );
       try {
-        await gate.waitForHold(pending);
+        await gate.waitForEntry(pending, "Selected-entry read was not held");
         capturedEnv.OPENCLAW_STATE_DIR = env.OPENCLAW_STATE_DIR + "/changed-contents";
         params.env = { ...env, OPENCLAW_STATE_DIR: env.OPENCLAW_STATE_DIR + "/replaced-env" };
         params.involvingProfileId = "";
@@ -441,7 +421,7 @@ describe("session-share source publication filters", () => {
           },
         );
         fixture.select({ groups: ["Team"], involvingProfileId: person.id });
-        const gate = createReadGate("Final worker");
+        const gate = createEnteredGate();
         const original = fixture.runtime.agent.session.withSessionEntriesAsync;
         let calls = 0;
         vi.spyOn(fixture.runtime.agent.session, "withSessionEntriesAsync").mockImplementation(
@@ -455,7 +435,7 @@ describe("session-share source publication filters", () => {
         const pending = command === "list" ? fixture.list() : fixture.read(sessionKey);
         const rejected = expect(pending).rejects.toThrow("no longer shared");
         try {
-          await gate.waitForHold(pending);
+          await gate.waitForEntry(pending, "Final worker was not held");
           fixture.select({ groups: [], involvingProfileId: person.id });
         } finally {
           gate.release();
@@ -496,7 +476,7 @@ describe("session-share source publication filters", () => {
         (entries) => entries,
       );
       try {
-        await gate.waitForHold(pending);
+        await gate.waitForEntry(pending, "Selected-entry read was not held");
         const committed = JSON.parse(
           execFileSync(
             process.execPath,
