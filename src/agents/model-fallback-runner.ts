@@ -4,7 +4,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { assertAdmittedRunOperatorAuthority, assertModelPolicy } from "./admitted-run-context.js";
 import { externalCliDiscoveryScoped } from "./auth-profiles/external-cli-discovery.js";
-import { hasQuotaReserves, QUOTA_RESERVE_ERROR_CODE } from "./auth-profiles/quota-reserve.js";
+import { QUOTA_RESERVE_ERROR_CODE } from "./auth-profiles/quota-reserve.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
 import {
   FailoverError,
@@ -289,20 +289,6 @@ async function runWithModelFallbackInternal<T>(
     let quotaRequiresAuthPreparation = false;
     let eligiblePin: string | undefined;
     if (authRuntime && authStore) {
-      const route = hasQuotaReserves(params.cfg)
-        ? plan.profilesFor(candidate, authStore, authRuntime)
-        : undefined;
-      if (route && !route.pin && !route.usesExplicitApiKey) {
-        const { refreshAuthProfileQuotaReserves } =
-          await import("./auth-profiles/quota-reserve-refresh.js");
-        await refreshAuthProfileQuotaReserves({
-          cfg: params.cfg,
-          store: authStore,
-          agentDir: params.agentDir,
-          providers: [candidate.provider],
-          route: { modelId: candidate.model },
-        });
-      }
       const { authSelection, profileIds, unavailableReason, pin } = plan.profilesFor(
         candidate,
         authStore,
@@ -316,7 +302,7 @@ async function runWithModelFallbackInternal<T>(
         !authRuntime.hasRuntimeAvailableProviderAuth(authSelection)
           ? unavailableReason
           : undefined;
-      const quota = await authRuntime.maybeReprobeWhamBlockedProfiles({
+      const quota = candidateHarnessAuth.skipsProviderAuthCooldown ? undefined : await authRuntime.maybeReprobeWhamBlockedProfiles({
         store: authStore,
         profileIds,
         agentDir: params.agentDir,

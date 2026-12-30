@@ -1,3 +1,4 @@
+import { resolveSharedNativeLoginRoute } from "./support.js";
 import { randomUUID } from "node:crypto";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -243,7 +244,7 @@ async function resolveHarnessCompactApiKey(params: {
       });
   const usesPickedProfile =
     compactParams.authProfileIdSource === "user" && Boolean(compactParams.authProfileId);
-  if (!reusableRuntimeAuthPlan && !usesPickedProfile) {
+  if (!reusableRuntimeAuthPlan && !usesPickedProfile && !resolveSharedNativeLoginRoute({harness: initialHarness,provider,modelId,config:compactParams.config,agentId:params.agentId})) {
     await refreshAuthProfileQuotaReserves({
       cfg: compactParams.config,
       store: runtimeAuthProfileStore,

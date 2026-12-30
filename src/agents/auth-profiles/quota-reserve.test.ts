@@ -351,7 +351,10 @@ describe("auth profile quota reserve", () => {
       authStoreMocks.state.store = store;
       const agentDir = state.agentDir();
       const sessionEntry = createAutomaticSessionEntry();
+      await resolveSession({ agentDir, sessionEntry, cfg: reservePrimary });
+      expect(fetchMock).not.toHaveBeenCalled();
       const nextTurn = async () => {
+        await refreshAuthProfileQuotaReserves({cfg:reservePrimary,store,agentDir,providers:["openai"],route:{modelId:"gpt-5.5"}});
         const profileId = await resolveSession({ agentDir, sessionEntry, cfg: reservePrimary });
         const { attempts } = prepareAuthFixture({
           provider: "openai",
