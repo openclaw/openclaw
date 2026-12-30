@@ -527,6 +527,24 @@ describe("origin warnings", () => {
     },
   );
 
+  it.each([
+    ["2026.7.35", ["M1"], true],
+    ["2026.7.35", ["*"], false],
+    ["2026.12.23", ["M1"], false],
+  ])(
+    "asks about people in groupAllowFrom in a config from %s with %j",
+    async (lastTouchedVersion, groupAllowFrom, asked) => {
+      installed.records = { "openclaw-qqbot": { version: "2.0.5" } };
+      const access = { groupPolicy: "allowlist", groupAllowFrom, allowFrom: ["M9"] };
+      const notes = await collectWarnings({
+        meta: { lastTouchedVersion },
+        channels: { qqbot: { appId: "app-1", ...access } },
+      });
+      const text = "move them to channels.qqbot.groupSenderAllowFrom";
+      expect(notes.some((entry) => entry.includes(text))).toBe(asked);
+    },
+  );
+
   it("notes QQBot accounts whose allowFrom names no one", async () => {
     const locked = "openclaw:approval-disabled";
     const silent = { appId: "app-1", dmPolicy: "allowlist", allowFrom: [locked] };

@@ -319,6 +319,7 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenCl
   const olderConfig =
     compareOpenClawVersions(configBeforeRepair.meta?.lastTouchedVersion, "2026.8.1") === -1 &&
     isQQBotMovedToTencent(cfg);
+  const entriesBefore = listQQBotConfigEntries(getRecord(configBeforeRepair.channels?.qqbot) ?? {});
   for (const { entry, path: entryPath } of accounts) {
     const listed = normalizeLegacyAllowFrom(entry.allowFrom);
     const accessGroups = listed.filter((id) => /^accessgroup:/iu.test(id));
@@ -336,7 +337,8 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenCl
       note(sanitizeDoctorNote(text), "QQBot");
     }
     const groups = normalizeLegacyAllowFrom(entry.groupAllowFrom);
-    const named = groups.length > 0 ? groups : listed;
+    const before = entriesBefore.find((item) => item.path === entryPath)?.entry ?? entry;
+    const named = groups.length > 0 ? groups : normalizeLegacyAllowFrom(before.allowFrom);
     if (
       olderConfig &&
       (entry.groupPolicy ?? "open") === "open" &&
@@ -345,6 +347,14 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenCl
       named.some((id) => id !== APPROVALS_DISABLED_SENTINEL)
     ) {
       const text = `Everyone in a group can use this bot. If you restored this config from before QQBot 2, list the people who may use it in ${entryPath}.groupSenderAllowFrom, and keep only people in ${entryPath}.allowFrom who may also approve requests.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
+    if (
+      olderConfig &&
+      entry.groupPolicy === "allowlist" &&
+      groups.some((id) => id !== "*" && !people.includes(id))
+    ) {
+      const text = `QQBot 2 reads the IDs in ${entryPath}.groupAllowFrom as groups, not people. If you restored this config from before QQBot 2, move them to ${entryPath}.groupSenderAllowFrom, then remove groupAllowFrom and groupPolicy there. Otherwise the bot doesn't answer these people in groups.`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
     if (

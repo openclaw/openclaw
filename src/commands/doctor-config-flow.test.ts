@@ -600,12 +600,11 @@ describe("doctor config flow", () => {
     "warns about open QQBot groups after preflight saved a config from %s",
     async (lastTouchedVersion, warned) => {
       installRecords.value = { "openclaw-qqbot": { source: "npm", version: "2.0.5" } };
-      preflightFacts.value = { rosterMigrationSource: { meta: { lastTouchedVersion } } };
+      const channels = { qqbot: { appId: "app-1", allowFrom: ["M1"] } };
+      preflightFacts.value = { rosterMigrationSource: { meta: { lastTouchedVersion }, channels } };
+      const saved = { appId: "app-1", allowFrom: ["openclaw:approval-disabled"] };
       await inspectConfig({
-        config: {
-          meta: { lastTouchedVersion: "2026.12.23" },
-          channels: { qqbot: { appId: "app-1", allowFrom: ["M1"] } },
-        },
+        config: { meta: { lastTouchedVersion: "2026.12.23" }, channels: { qqbot: saved } },
       });
 
       const notes = terminalNoteMock.mock.calls.map(([message]) => message);
