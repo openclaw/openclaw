@@ -440,6 +440,21 @@ describe("chat.history cursor catch-up", () => {
       replies: ["Checking again. Counter B."],
     },
     { text: ["<fin", "al>Counter B.</final>"], enforce: true, replies: ["Counter B."] },
+    {
+      text: [
+        "NO_",
+        {
+          type: "text" as const,
+          text: "Checking.",
+          textSignature: JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
+        },
+        "REPLY",
+      ],
+      enforce: false,
+      progress: "Checking.",
+      replies: ["NO_\nREPLY"],
+    },
+    { text: ["NO_REPLY"], enforce: false, replies: [] },
     { text: ["<final>Counter B.</fi", "nal>"], enforce: true, replies: ["Counter B."] },
     {
       text: "Checking again. <final>NO_REPLY [[reply_to_current]]</final>",
@@ -465,7 +480,7 @@ describe("chat.history cursor catch-up", () => {
     },
   ])(
     "reopens a blocked call without publishing control text: $text (enforced=$enforce, follow-up=$followUp)",
-    async ({ text, enforce, replies, followUp }) => {
+    async ({ text, enforce, replies, followUp, progress }) => {
       const { context, storePath } = await createCursorSession([]);
       const scope = currentScope(storePath);
       const manager = await SessionManager.openAsync(scope);
@@ -511,9 +526,17 @@ describe("chat.history cursor catch-up", () => {
       const history = await callChat<History>(context, "chat.history");
       expect(history.ok).toBe(true);
       const messages = history.payload!.messages;
+      const assistants = messages.filter((row) => asOptionalRecord(row)?.role === "assistant");
+      if (progress) {
+        expect(
+          assistants
+            .filter((row) => resolveAssistantReplyPhase(row) === "commentary")
+            .map((row) => extractText(row)),
+        ).toEqual([progress]);
+      }
       expect(
-        messages
-          .filter((row) => asOptionalRecord(row)?.role === "assistant")
+        assistants
+          .filter((row) => !progress || resolveAssistantReplyPhase(row) !== "commentary")
           .flatMap((row) => extractText(row) || []),
       ).toEqual(replies);
     },

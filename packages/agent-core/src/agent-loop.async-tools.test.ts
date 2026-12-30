@@ -861,6 +861,44 @@ it("starts an independent synchronous call before an async sibling settles when 
   expect(results(persisted)).toHaveLength(2);
 });
 
+it("delivers consecutive signed text completions in order before settling the answer", async () => {
+  const blocks = ["Checking.", "Counter B."].map((text, index) => ({
+    type: "text" as const,
+    text,
+    textSignature: JSON.stringify({
+      v: 1,
+      id: "item-" + index,
+      phase: index ? "final_answer" : "commentary",
+    }),
+  }));
+  const received: unknown[] = [];
+  await runAgentLoop(
+    [fixtures.user("Where is the counter?")],
+    { systemPrompt: "", messages: [], tools: [fixtures.makeTool("lookup")] },
+    { ...fixtures.config, toolRepeatGuard: true, toolRepeatRecoveryAttempts: 1 },
+    (event) => {
+      if (event.type === "message_update" && event.assistantMessageEvent.type === "text_end") {
+        const update = event.assistantMessageEvent;
+        received.push([update.contentIndex, update.content, event.holdForToolSettlement === true]);
+      } else if (event.type === "message_end" && event.message.role === "assistant") {
+        received.push("settled");
+      }
+    },
+    undefined,
+    () =>
+      fixtures.reply(fixtures.makeAssistantMessage(blocks), [
+        { type: "start", partial: fixtures.makeAssistantMessage([]) },
+        ...blocks.map(({ text }, contentIndex) => ({
+          type: "text_end" as const,
+          contentIndex,
+          content: text,
+          partial: fixtures.makeAssistantMessage(blocks.slice(0, contentIndex + 1)),
+        })),
+      ]),
+  );
+  expect(received).toEqual([[0, "Checking.", true], [1, "Counter B.", false], "settled"]);
+});
+
 it("forwards unchanged updates while isolating provider message snapshots", async () => {
   const message = fixtures.makeAssistantMessage([
     { type: "thinking", thinking: "synthetic thought" },

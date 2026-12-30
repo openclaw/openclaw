@@ -668,6 +668,7 @@ export function sanitizeChatHistoryMessage(
             sanitizedPhases.length < entry.content.length &&
             sanitizedPhases.length > 1
           ) {
+            entry.display ??= !isSilentAssistantTranscriptMessage(entry);
             delete entry.openclawSplitAnswer;
           }
           entry.content = sanitizedPhases;

@@ -418,12 +418,9 @@ function isSilentAssistantFromFacts(
   );
   const selected = final.length > 0 ? final : blocks.filter((block) => !block.ignored);
   if (split && selected.length > 1) {
-    const tagged = readTaggedReplyControl(
-      joinSelectedReplyBlocks(blocks, selected, (block) => block.raw ?? ""),
-    );
-    if (tagged) {
-      return tagged.text === undefined;
-    }
+    const assembled = joinSelectedReplyBlocks(blocks, selected, (block) => block.raw ?? "");
+    const tagged = readTaggedReplyControl(assembled);
+    return tagged ? tagged.text === undefined : isSilentReplyText(assembled);
   }
   return (
     !selected.some((block) => block.text === null) &&

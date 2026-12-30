@@ -62,6 +62,18 @@ it.each([
   ).toBe(false);
 });
 
+it.each([commentary, { type: "thinking", thinking: "Checking." }])(
+  "keeps untagged text separate across $type",
+  (middle) => {
+    const message = {
+      ...assistant([{ type: "text", text: "NO_" }, middle, { type: "text", text: "REPLY" }]),
+      openclawSplitAnswer: true,
+    };
+    expect(phaseText(message)).toBe("NO_\nREPLY");
+    expect(isSilentAssistantTranscriptMessage(message)).toBe(false);
+  },
+);
+
 it("does not join a split silence token through a thinking block", () => {
   const message = {
     ...assistant([
