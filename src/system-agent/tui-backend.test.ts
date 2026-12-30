@@ -142,7 +142,10 @@ type TestBackend = Omit<TuiBackend, "loadHistory" | "onEvent"> & {
     messages: Array<{ content: Array<{ text: string }> }>;
     thinkingLevel: string;
   }>;
-  onEvent?: (event: { event: string; payload?: { state?: string; errorMessage?: string } }) => void;
+  onEvent?: (event: {
+    event: string;
+    payload?: { state?: string; errorMessage?: string; localPolicyBlocked?: true };
+  }) => void;
   engine: Pick<SystemAgentChatEngine, "handle" | "dispose">;
   dispose: () => Promise<void>;
   setRequestExitHandler: (handler: () => void) => void;
@@ -255,8 +258,12 @@ describe("runSystemAgentTui", () => {
           ? { text: "Refused.", action: "none", policyBlocked: true }
           : { text: "Allowed.", action: "none" };
       const done = Promise.withResolvers<void>();
+      const refusals: number[] = [];
       let completed = 0;
       backend.onEvent = ({ payload }) => {
+        if (payload?.localPolicyBlocked) {
+          refusals.push(completed);
+        }
         if (payload?.state === "final" && ++completed === 102) {
           done.resolve();
         }
@@ -267,6 +274,7 @@ describe("runSystemAgentTui", () => {
       await send(backend, "private input");
       await send(backend, "follow up");
       await done.promise;
+      expect(refusals).toEqual([100]);
 
       const retained = await history(backend, 500);
       expect(retained.messages.map((entry) => entry.content[0]?.text)).not.toContain(

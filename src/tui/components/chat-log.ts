@@ -13,6 +13,7 @@ export type ChatLogOperations = {
   [
     Method in
       | "addLiveUser"
+      | "dropPendingUser"
       | "startTool"
       | "updateToolResult"
       | "addSystem"

@@ -23,6 +23,7 @@ import type {
 } from "../tui/tui-backend.js";
 import { SYSTEM_AGENT_ID } from "./agent-id.js";
 import { SystemAgentChatEngine, type SystemAgentChatEngineOptions } from "./chat-engine.js";
+import type { SystemAgentChatReply } from "./chat-wizard-host.js";
 import {
   SYSTEM_AGENT_ERROR_HISTORY_TEXT,
   systemAgentErrorPasteOffset,
@@ -279,10 +280,10 @@ class SystemAgentTuiBackend implements TuiBackend {
     });
   }
 
-  private emitFinal(runId: string, sessionKey: string, text: string): void {
+  private emitFinal(runId: string, sessionKey: string, reply: SystemAgentChatReply): void {
     const assistant = message(
       "assistant",
-      text || "OpenClaw listened and found nothing to change.",
+      reply.text || "OpenClaw listened and found nothing to change.",
     );
     this.appendMessage(assistant);
     this.emit("chat", {
@@ -290,6 +291,7 @@ class SystemAgentTuiBackend implements TuiBackend {
       sessionKey,
       state: "final",
       message: assistant,
+      ...(reply.policyBlocked ? { localPolicyBlocked: true } : {}),
     });
   }
 
@@ -328,7 +330,7 @@ class SystemAgentTuiBackend implements TuiBackend {
       } else if (reply.action === "exit") {
         queueMicrotask(() => this.requestExit?.());
       }
-      this.emitFinal(runId, sessionKey, reply.text);
+      this.emitFinal(runId, sessionKey, reply);
     } catch (error) {
       if (isSystemAgentInferenceUnavailableError(error)) {
         materializeErrorStack(error);
