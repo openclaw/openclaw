@@ -1193,10 +1193,11 @@ describe("createTelegramBot", () => {
     const resolveMedia = vi
       .spyOn(telegramMediaResolver, "resolveMedia")
       .mockImplementation(async ({ ctx }) => {
-        if (!ctx.message?.photo) {
+        const fileId = ctx.message?.photo?.[0]?.file_id;
+        if (!fileId) {
           return null;
         }
-        return ctx.message.media_group_id ? writeSavedPhoto() : await download.promise;
+        return fileId === "photo-475" ? await download.promise : writeSavedPhoto();
       });
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     replySpy.mockResolvedValue(undefined);
@@ -1242,7 +1243,9 @@ describe("createTelegramBot", () => {
     configureNativeGroupStop();
     const resolveMedia = vi
       .spyOn(telegramMediaResolver, "resolveMedia")
-      .mockImplementation(async ({ ctx }) => (ctx.message?.text ? null : writeSavedPhoto()));
+      .mockImplementation(async ({ ctx }) =>
+        ctx.message?.voice || ctx.message?.document ? writeSavedPhoto() : null,
+      );
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     replySpy.mockResolvedValue(undefined);
     const chat = { id: nextForumCacheChatId(), type: "supergroup", title: "OpenClaw Ops" };
@@ -1258,7 +1261,6 @@ describe("createTelegramBot", () => {
         });
       await send(477, "listen to this", {});
       await send(478, "", {
-        text: undefined,
         ...media,
         forward_origin: { type: "hidden_user", date: 500, sender_user_name: "Original A" },
       });
