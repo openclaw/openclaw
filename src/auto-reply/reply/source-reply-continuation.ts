@@ -16,6 +16,7 @@ import {
   type ReplyPayload,
 } from "../reply-payload.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
+import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 import { runOutsideAdmittedTurnScopes } from "./queue/drain-admission-scope.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 import type { YieldedSourceReply } from "./session-event-contract.js";
@@ -174,13 +175,18 @@ export function prepareSourceReplyContinuation(
       if (handover.signal.aborted) {
         return;
       }
-      await deliverAnswer(
+      const taken = await deliverAnswer(
         resumed
           ? { kind: "completed" }
           : reply.wasStopped?.()
             ? { kind: "aborted" }
             : { kind: "failed", error: "The command did not resume the chat." },
       );
+      for (const payload of taken ? reply.finals : []) {
+        if (!taken!.includes(payload)) {
+          await settleReplyPendingFinalDelivery(payload, "suppressed", ["unknown"]);
+        }
+      }
     };
   };
   completion.markAccepted(runId);

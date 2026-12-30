@@ -262,6 +262,28 @@ it("records a file as suppressed when the request took no text", async () => {
   expect(onDelivered).not.toHaveBeenCalled();
 });
 
+it("closes the record of a file when two commands end in the same wake", async () => {
+  const source = request();
+  const commands = ["folded-one", "folded-two"].map((id) => startCommand(id, "folded-run"));
+  await yieldFor("folded-run", source, commands);
+  const { delivery } = wakeDelivery(commands[0]!);
+  const file = { mediaUrl: "file:///chart.png" };
+  await delivery.deliver(file, "final");
+  await delivery.confirmSources();
+  expect(source).not.toHaveBeenCalled();
+  vi.mocked(settleReplyPendingFinalDelivery).mockClear();
+  for (const command of commands) {
+    markExitNoticeAdopted(command);
+    settleNotifyOnExit(command);
+    deleteSession(command.id);
+  }
+  await new Promise(setImmediate);
+  expect(source).toHaveBeenCalledOnce();
+  expect(vi.mocked(settleReplyPendingFinalDelivery).mock.calls).toEqual([
+    [file, "suppressed", ["unknown"]],
+  ]);
+});
+
 it.each(["rejects it", "still waits"])(
   "leaves the record open when the request %s",
   async (reason) => {
