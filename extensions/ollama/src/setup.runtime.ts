@@ -406,10 +406,7 @@ function resolveOllamaFallbackRejection(
   if (isOllamaNonChatModel(model)) {
     return `Ollama model ${model.name} does not support chat`;
   }
-  if (
-    requireInspection &&
-    (model.showInspectionFailed || typeof model.contextWindow !== "number")
-  ) {
+  if (requireInspection && model.showInspectionFailed) {
     return `Ollama could not check ${model.name}`;
   }
   const projected = applyAgentDefaultModelPrimary(
@@ -681,7 +678,7 @@ async function prepareOllamaNonInteractiveConfig(
         fallbackConfig,
         baseUrl,
         await inspectAvailableModel(availableName),
-        preparingReset,
+        Boolean(resetDiscovery),
       );
       if (rejection) {
         fallbackRejection ??= rejection;
@@ -742,7 +739,12 @@ async function prepareOllamaNonInteractiveConfig(
   const model = await inspectAvailableModel(defaultModelId);
   requireOllamaChatModel(model);
   if (preparingReset) {
-    const rejection = resolveOllamaFallbackRejection(fallbackConfig, baseUrl, model, true);
+    const rejection = resolveOllamaFallbackRejection(
+      fallbackConfig,
+      baseUrl,
+      model,
+      Boolean(resetDiscovery),
+    );
     if (rejection) {
       throw new Error(
         [

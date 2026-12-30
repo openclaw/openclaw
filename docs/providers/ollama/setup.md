@@ -91,7 +91,8 @@ sidebarTitle: "Setup"
     - Embedding-only models cannot be the chat default.
 
     Fallback selection checks saved limits as well as the advertised window,
-    including native `num_ctx` overrides. Review the model's
+    including native `num_ctx` overrides. If Ollama omits the model's context limit,
+    setup uses its usual default. Review the model's
     [context settings](/providers/ollama/advanced) if it is skipped. `num_ctx`
     overrides in OpenAI-compatible mode are not checked.
 

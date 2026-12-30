@@ -1027,6 +1027,35 @@ describe("Ollama non-interactive onboarding", () => {
     expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/team-model:latest" });
   });
 
+  it("rejects failed preflight inspection but tolerates later metadata loss", async () => {
+    let showFails = true;
+    const { configure, runtime } = startNonInteractive({
+      tags: ["gemma4:latest"],
+      showResponse: () =>
+        showFails
+          ? new Response(null, { status: 503 })
+          : jsonResponse({
+              capabilities: ["completion"],
+              model_info: { "gemma.context_length": 32_768 },
+            }),
+    });
+    const validate = () =>
+      validateOllamaNonInteractive({
+        authChoice: "ollama",
+        config: {},
+        baseConfig: {},
+        opts: {},
+        runtime,
+        resolveApiKey: async () => null,
+      });
+    await expect(validate()).rejects.toThrow("Ollama could not check gemma4:latest");
+    showFails = false;
+    await expect(validate()).resolves.toBe(true);
+    showFails = true;
+    const config = await configure({ reset: true });
+    expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/gemma4:latest" });
+  });
+
   it("requires verified cloud access before reset without telling an unverified host to sign in", async () => {
     const { runtime } = startNonInteractive({
       tags: ["kimi-k2.5:cloud"],
