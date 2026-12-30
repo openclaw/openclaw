@@ -53,15 +53,27 @@ const NEXT_TOOL_HEADER = /\r?\n(?=\[Tool (?:Call:|Result for ID)[^\]]*\])/i;
 
 function structuredResultEnd(input: string, headerEnd: number): number | null {
   const payload = input.slice(headerEnd).trimStart();
-  if (!/^[{["]/.test(payload) || /^\[Tool (?:Call:|Result for ID)/i.test(payload)) {
+  if (!/^[{["]/.test(payload)) {
     return null;
   }
-  return consumeJsonish(input, headerEnd);
+  const end = consumeJsonish(input, headerEnd);
+  if (end === null) {
+    return null;
+  }
+  try {
+    JSON.parse(input.slice(headerEnd, end));
+    return end;
+  } catch {
+    return null;
+  }
 }
 
 function resultEnd(input: string, headerEnd: number, end: number): number {
   const structured = structuredResultEnd(input, headerEnd);
-  if (structured !== null) {
+  if (
+    structured !== null &&
+    (structured >= end || /^[ \t]*(?:[\r\n<]|$)/.test(input.slice(structured, end)))
+  ) {
     return structured;
   }
   const next = input.slice(headerEnd, end).search(NEXT_TOOL_HEADER);

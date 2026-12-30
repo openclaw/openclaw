@@ -346,6 +346,19 @@ describe("stripDowngradedToolCallText", () => {
 });
 
 describe("extractAssistantVisibleText", () => {
+  it("routes a held split tool lead to commentary instead of the answer", () => {
+    const message = {
+      content: [
+        { type: "text", text: "Checking." },
+        { type: "toolCall", id: "lookup", name: "lookup", arguments: {} },
+      ],
+      openclawSplitAnswer: true,
+      stopReason: "toolUse",
+    };
+    expect.soft(extractAssistantCommentaryText(message)).toBe("Checking.");
+    expect(extractAssistantVisibleText(message)).toBe("");
+  });
+
   it("separates signed narration from a split answer without changing normal display", () => {
     const progress = {
       type: "text" as const,

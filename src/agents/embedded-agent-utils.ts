@@ -4,11 +4,10 @@ import { joinFenceLookahead } from "../../packages/markdown-core/src/reply-block
 import type { AssistantHistoryMessage, ThinkingContent } from "../llm/types.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import {
-  assistantBlockPhase,
-  inferSplitAnswerPhase,
   isAssistantTextContentBlockType,
   normalizeAssistantPhase,
   parseAssistantTextSignature,
+  readAssistantTextBlocksForPhase,
   type AssistantPhase,
 } from "../shared/chat-message-content.js";
 import { assistantVisibleTextFilters } from "../shared/text/assistant-visible-text.js";
@@ -163,25 +162,31 @@ function prepareEmbeddedAssistantTextForPhase(
     return () => "";
   }
 
-  const inferFinal = inferSplitAnswerPhase(msg);
+  const splitBlocks =
+    msg.openclawSplitAnswer === true
+      ? new Set<unknown>(readAssistantTextBlocksForPhase(msg, requestedPhase))
+      : undefined;
   let hasExplicitPhasedTextBlocks = false;
   let hasFinalAnswerText = false;
-  for (const block of msg.content) {
-    if (!block || typeof block !== "object") {
-      continue;
-    }
-    const record = block as { type?: unknown; text?: unknown; textSignature?: unknown };
-    if (!isAssistantTextContentBlockType(record.type)) {
-      continue;
-    }
-    const phase = assistantBlockPhase(inferFinal, record);
-    hasExplicitPhasedTextBlocks ||= Boolean(phase);
-    hasFinalAnswerText ||= phase === "final_answer" && typeof record.text === "string";
-    if (hasExplicitPhasedTextBlocks && (requestedPhase === "commentary" || hasFinalAnswerText)) {
-      break;
+  if (!splitBlocks) {
+    for (const block of msg.content) {
+      if (!block || typeof block !== "object") {
+        continue;
+      }
+      const record = block as { type?: unknown; text?: unknown; textSignature?: unknown };
+      if (!isAssistantTextContentBlockType(record.type)) {
+        continue;
+      }
+      const phase = parseAssistantTextSignature(record)?.phase;
+      hasExplicitPhasedTextBlocks ||= Boolean(phase);
+      hasFinalAnswerText ||= phase === "final_answer" && typeof record.text === "string";
+      if (hasExplicitPhasedTextBlocks && (requestedPhase === "commentary" || hasFinalAnswerText)) {
+        break;
+      }
     }
   }
   const selectedPhase =
+    !splitBlocks &&
     requestedPhase === "final_answer" &&
     !hasFinalAnswerText &&
     (hasExplicitPhasedTextBlocks || messagePhase !== "final_answer")
@@ -196,9 +201,13 @@ function prepareEmbeddedAssistantTextForPhase(
     if (!isAssistantTextContentBlockType(record.type) || typeof record.text !== "string") {
       continue;
     }
-    const resolvedPhase =
-      assistantBlockPhase(inferFinal, record) ??
-      (hasExplicitPhasedTextBlocks ? undefined : messagePhase);
+    if (splitBlocks && !splitBlocks.has(block)) {
+      continue;
+    }
+    const resolvedPhase = splitBlocks
+      ? requestedPhase
+      : (parseAssistantTextSignature(record)?.phase ??
+        (hasExplicitPhasedTextBlocks ? undefined : messagePhase));
     if (resolvedPhase !== selectedPhase) {
       continue;
     }

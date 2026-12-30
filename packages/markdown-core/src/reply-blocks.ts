@@ -96,7 +96,14 @@ export function replyBlockSeparator(
     return "\n";
   }
   const open = state.fence?.open;
+  const line = next.split("\n", 1)[0] ?? "";
   if (!open) {
+    if (
+      isMarkdownFenceOpener(state.pendingFenceFragment) &&
+      !isMarkdownFenceOpener(state.pendingFenceFragment + line)
+    ) {
+      return "\n";
+    }
     return "";
   }
   if (
@@ -105,7 +112,6 @@ export function replyBlockSeparator(
   ) {
     return "\n";
   }
-  const line = next.split("\n", 1)[0] ?? "";
   if (scanFenceSpans(state.pendingFenceFragment + line, state.fence).state.open) {
     if (!remaining || next !== line || !/^(?:`+|~+)$/.test(line)) {
       return "\n";
