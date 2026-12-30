@@ -674,4 +674,37 @@ describe("dynamic tool execution helpers", () => {
       highSurrogate,
     );
   });
+
+  it("keeps a native skills_read timeout pending when execution start is unknown", async () => {
+    const observeToolTerminal = createContractToolTerminalObserver(
+      "codex-unknown-start-skill-timeout",
+    );
+    const result = await expireTool({
+      call: toolCall("skills_read", { name: "missing-skill" }),
+      toolBridge: {
+        handleToolCall: vi.fn(pendingTool),
+        isCoreTool: (toolName) => toolName === "skills_read",
+      },
+      observeToolTerminal,
+    });
+    expect(result).toMatchObject({
+      success: false,
+      executionStarted: true,
+      sideEffectEvidence: true,
+    });
+    expect(result.terminalResolution?.lastToolError).toMatchObject({
+      toolName: "skills_read",
+    });
+
+    const afterWrite = observeToolTerminal({
+      toolName: "write",
+      arguments: { path: "DECISIONS.md", content: "updated\n" },
+      executionStarted: true,
+      coreTool: true,
+      outcome: "success",
+    });
+    expect(afterWrite.lastToolError).toMatchObject({
+      toolName: "skills_read",
+    });
+  });
 });

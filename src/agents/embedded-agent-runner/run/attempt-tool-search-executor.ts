@@ -16,7 +16,7 @@ import { isCodeModeControlTool } from "../../code-mode-control-tools.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
-import { readToolEffectReceipt } from "../../tool-effect-receipt.js";
+import { readToolEffectReceipt, readToolExecutionRefusal } from "../../tool-effect-receipt.js";
 import { isToolResultError, readToolResultDetails } from "../../tool-result-error.js";
 import { completedCatalogReadResults } from "../../tool-search-read-receipts.js";
 import { retainToolSearchImplementation } from "../../tool-search-scheduling.js";
@@ -137,7 +137,8 @@ export function createSubscribedToolSearchExecutor(params: {
     const startOrder = nestedStartOrder++;
     const manager = params.sessionManager;
     const afterEntryId = manager.getAppendParentId();
-    if (toolParams.source === "openclaw" && toolParams.sourceName === "core") {
+    const isNativeCoreTool = toolParams.coreTool === true;
+    if (isNativeCoreTool) {
       recordStructuredReplayTrustForToolCall(
         toolParams.toolCallId,
         // SAFETY: The catalog owner classified this registered instance as a native core tool.
@@ -154,6 +155,7 @@ export function createSubscribedToolSearchExecutor(params: {
           !isToolUsageWrapper(toolParams.toolName)
             ? toolParams.toolId
             : undefined,
+        coreTool: isNativeCoreTool,
         toolCallId: toolParams.toolCallId,
         parentToolCallId: toolParams.parentToolCallId,
         args: lifecycleArgs,
@@ -162,6 +164,12 @@ export function createSubscribedToolSearchExecutor(params: {
           "hideFromChannelProgress" in toolParams.tool &&
           toolParams.tool.hideFromChannelProgress === true,
         onTerminal: async (terminal) => {
+          const executionStarted =
+            terminal.executionStarted !== false && terminal.effectReceipt.state !== "not_started";
+          toolParams.onSettledExecution?.({
+            executionStarted,
+            executedArguments: terminal.executedArguments,
+          });
           const nested = createNestedToolActivity({
             runId: attempt.runId,
             scopeId: activityScope,
@@ -242,7 +250,9 @@ export function createSubscribedToolSearchExecutor(params: {
                 signal.throwIfAborted();
                 const preparer = getInternalToolExecutionPreparer(toolParams.tool);
                 if (!preparer) {
-                  onImplementationStart();
+                  if (readToolExecutionRefusal(toolParams.tool.execute)?.pureGate !== true) {
+                    onImplementationStart();
+                  }
                   // SAFETY: toClientToolDefinitions pre-binds client dispatch to the native execution contract.
                   return await (toolParams.tool as AnyAgentTool).execute(
                     toolParams.toolCallId,

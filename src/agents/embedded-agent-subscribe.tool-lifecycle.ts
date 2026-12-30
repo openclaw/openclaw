@@ -20,6 +20,7 @@ type ToolTerminal = {
   result: unknown;
   readSanitizedResult: () => unknown;
   isError: boolean;
+  executionStarted?: boolean;
   executedArguments: unknown;
   effectReceipt: ToolEffectReceipt;
 };
@@ -29,6 +30,7 @@ type EmbeddedToolLifecycleParams<T> = {
   toolCallId: string;
   parentToolCallId?: string;
   toolUsageId?: string;
+  coreTool?: boolean;
   args: unknown;
   replaySafe?: boolean;
   hideFromChannelProgress?: boolean;
@@ -97,12 +99,14 @@ export function createEmbeddedToolLifecycleRunner(
         endEvent,
         readSanitizedResult,
         toolParams.toolUsageId ?? null,
+        toolParams.coreTool,
       );
       const accepted = await record("activity", () =>
         toolParams.onTerminal?.({
           result,
           readSanitizedResult,
           isError: terminal.isError,
+          executionStarted: terminal.executionStarted,
           executedArguments: terminal.executedArguments ?? toolParams.args,
           effectReceipt: terminal.effectReceipt,
         }),

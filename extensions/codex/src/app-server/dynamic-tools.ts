@@ -126,6 +126,7 @@ export type CodexDynamicToolBridge = {
   specs: CodexDynamicToolSpec[];
   resultContentSourceForTool: (toolName: string) => AnyAgentTool["resultContentSource"];
   sideEffectOwnerKeyForTool: (toolName: string) => string | undefined;
+  isCoreTool: (toolName: string) => boolean;
   hideFromChannelProgressForTool: (toolName: string) => boolean | undefined;
   handleToolCall: (
     params: CodexDynamicToolCallParams,
@@ -298,6 +299,10 @@ export function createCodexDynamicToolBridge(params: {
     sideEffectOwnerKeyForTool: (toolName) => {
       const tool = toolMap.get(toolName)?.tool;
       return tool ? getPluginToolSideEffectOwnerKey(tool) : undefined;
+    },
+    isCoreTool: (toolName) => {
+      const tool = toolMap.get(toolName)?.tool;
+      return Boolean(tool && !getPluginToolMeta(tool) && !getChannelAgentToolMeta(tool as never));
     },
     hideFromChannelProgressForTool: (toolName) =>
       toolMap.get(toolName)?.tool.hideFromChannelProgress,

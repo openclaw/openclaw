@@ -105,6 +105,7 @@ export async function prepareToolExecutionEnd(
   evt: Extract<AgentEvent, { type: "tool_execution_end" }>,
   readResult: () => unknown,
   nestedToolUsageId?: string | null,
+  nestedCoreTool?: boolean,
 ) {
   const toolName = normalizeToolPolicyName(evt.toolName);
   const toolCallId = evt.toolCallId;
@@ -220,6 +221,11 @@ export async function prepareToolExecutionEnd(
     isToolError && evt.executionStarted === false && evt.errorKind === "argument-validation"
       ? createToolValidationErrorSummary(toolName)
       : undefined;
+  const coreTool =
+    nestedCoreTool !== undefined
+      ? nestedCoreTool
+      : ctx.params.coreBuiltinToolNames?.has(evt.toolName) === true ||
+        ctx.params.coreBuiltinToolNames?.has(toolName) === true;
   const terminal = (ctx.params.observeToolTerminal ?? resolveFallbackToolTerminalObserver(ctx))({
     toolCallId,
     toolName,
@@ -234,6 +240,7 @@ export async function prepareToolExecutionEnd(
           ownerMutation: { ownerKey: callSummary.ownerKey },
         }
       : {}),
+    ...(coreTool ? { coreTool: true } : {}),
     ...(isToolError
       ? {
           failure: {

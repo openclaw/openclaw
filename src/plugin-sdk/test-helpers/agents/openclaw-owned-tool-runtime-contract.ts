@@ -161,14 +161,18 @@ export function createTerminalPresentationContractTool(
 }
 
 export function createOwnerBackedContractTool(
-  params: ContractToolParams & { pluginId: string; trustedLocalMedia?: boolean },
+  params: ContractToolParams & {
+    pluginId: string;
+    sideEffecting?: boolean;
+    trustedLocalMedia?: boolean;
+  },
 ): AnyAgentTool {
   const tool = createContractTool(params, `${params.name} owner contract tool`);
   tool.parameters = { type: "object", properties: {}, additionalProperties: true };
   setPluginToolMeta(tool, {
     pluginId: params.pluginId,
     optional: false,
-    sideEffecting: true,
+    sideEffecting: params.sideEffecting ?? true,
     ...(params.trustedLocalMedia === true ? { trustedLocalMedia: true } : {}),
   });
   return tool;
