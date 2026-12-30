@@ -180,10 +180,12 @@ export function scanLegacyBracketToolCallBlocks(
     }
     const payloadStart = openStart + openMatch[0].length;
     const isResult = openMatch[1]?.toUpperCase() === "RESULT";
-    const quoted = /^\s*(?:(?:tool|result|output|content)\s*(?:=>|:)\s*)?[{["']/i.test(
+    const label = /^\s*(?:(?:tool|result|output|content)\s*(?:=>|:)\s*)?/i.exec(
       text.slice(payloadStart),
-    )
-      ? createQuotedStringScanner(text, payloadStart)
+    );
+    const valueStart = payloadStart + (label?.[0].length ?? 0);
+    const quoted = /[{["']/.test(text.charAt(valueStart))
+      ? createQuotedStringScanner(text, valueStart)
       : undefined;
     const closeRe = isResult ? /\[\s*\/\s*TOOL_RESULT\s*\]/gi : /\[\s*\/\s*TOOL_CALL\s*\]/gi;
     closeRe.lastIndex = payloadStart;
@@ -193,7 +195,7 @@ export function scanLegacyBracketToolCallBlocks(
         if (!isInsideCode(closeMatch.index, codeRegions)) {
           break;
         }
-        const value = text.slice(payloadStart, closeMatch.index).trim();
+        const value = text.slice(valueStart, closeMatch.index).trimEnd();
         if (/^[{["]/.test(value) && consumeJsonish(value, 0) === value.length) {
           break;
         }

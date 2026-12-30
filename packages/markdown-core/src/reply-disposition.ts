@@ -1,5 +1,6 @@
 import {
   plainToolCallTransform,
+  protectClosedReasoning,
   stripAssistantInternalTraceLines,
   stripInvisibleAssistantText,
   stripLegacyBracketToolCallBlocks,
@@ -14,19 +15,31 @@ import {
 } from "./downgraded-tool-call-text.js";
 import { visibleFinalText } from "./final-tags.js";
 import { stripDeliveryDirectives } from "./inline-reply-tags.js";
+import { findMarkdownCodeRegions } from "./markdown-code-regions.js";
 import { stripModelSpecialTokens } from "./model-special-token-transform.js";
 import { stripReasoningTagsFromMarkdown } from "./reasoning-tags-batch.js";
 import { assembleReplyBlocks, assembleReplyFences } from "./reply-blocks.js";
 import { isInternalFormattingArtifact, isSilentReplyText } from "./reply-tokens.js";
-import { stripToolCallXmlTags } from "./tool-call-xml-transform.js";
+import { stripToolCallXmlTagsInternal } from "./tool-call-xml-transform.js";
 import { trimTextPreservingCode } from "./trim-code-text.js";
 
 const stripTools = (text: string, preserveUnclosed = false) =>
-  stripToolCallXmlTags(text, {
-    stripFunctionCallsXmlPayloads: true,
-    stripFunctionResponseAfterPluralToolCalls: true,
-    preserveUnclosed,
-  });
+  stripToolCallXmlTagsInternal(
+    text,
+    {
+      stripFunctionCallsXmlPayloads: true,
+      stripFunctionResponseAfterPluralToolCalls: true,
+      preserveUnclosed,
+    },
+    false,
+    (input) => {
+      const regions = findMarkdownCodeRegions(input);
+      if (preserveUnclosed) {
+        protectClosedReasoning(input, regions);
+      }
+      return regions;
+    },
+  );
 
 function deliveryStages(preserveUnclosed: boolean) {
   return orderDeliveryStages<(text: string) => string>({
