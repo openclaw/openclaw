@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import type { WebPushAgentSelection } from "../../app/web-push.runtime.ts";
 import { ModalDialog } from "../../components/modal-dialog.tsx";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
@@ -119,6 +120,10 @@ export function NotificationAgentsRow(props: AgentRowProps) {
   );
 }
 
+function normalizeAgentSearchText(value: string): string {
+  return foldSearchCase(value.toLocaleLowerCase()).normalize("NFC");
+}
+
 function AgentSelectionDialog(
   props: AgentRowProps & {
     selection: Selection;
@@ -145,10 +150,10 @@ function AgentSelectionDialog(
     return missing.length ? rows.concat(missing) : rows;
   });
   const rows = createMemo(() => {
-    const search = query().trim().toLocaleLowerCase();
+    const search = normalizeAgentSearchText(query().trim());
     return search
       ? options().filter((agent) =>
-          [agent.name, agent.id].some((value) => value.toLocaleLowerCase().includes(search)),
+          [agent.name, agent.id].some((value) => normalizeAgentSearchText(value).includes(search)),
         )
       : options();
   });

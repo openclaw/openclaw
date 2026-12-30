@@ -625,6 +625,61 @@ it("reuses selection membership across searches and allows replacement at the ra
   expect(save).toHaveBeenCalledWith([...retained, "support-eu"]);
 });
 
+it("matches composed and decomposed accented agent names and saves exact IDs", () => {
+  const accentedCatalog = {
+    agentsLoading: false,
+    agentsError: null,
+    agentsList: {
+      defaultId: "alpha-1",
+      mainKey: "main",
+      scope: "per-sender" as const,
+      agents: [
+        { id: "alpha-1", name: "Caf\u00e9" },
+        { id: "beta-2", name: "Resume\u0301" },
+        { id: "support-eu", name: "Support" },
+      ],
+    },
+  };
+  const save = vi.fn();
+  const view = mountSolid(() => (
+    <NotificationAgentsRow
+      setting="notifications.account.agents"
+      agentCatalog={accentedCatalog}
+      agentIds={[]}
+      onChange={save}
+    />
+  ));
+  const open = () => {
+    view.getByRole("button", { name: "Choose notification agents" }).click();
+    flush();
+    change(select(view.container, "Notify for"), "specific");
+    flush();
+  };
+  const filter = (value: string) => {
+    const search = view.getByRole("searchbox") as HTMLInputElement;
+    search.value = value;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+  };
+  for (const [query, matchName, excludedNames, expectedId] of [
+    ["cafe\u0301", "Caf\u00e9 alpha-1", ["Resume\u0301 beta-2", "Support support-eu"], "alpha-1"],
+    ["CAFE\u0301", "Caf\u00e9 alpha-1", ["Resume\u0301 beta-2", "Support support-eu"], "alpha-1"],
+    ["resum\u00e9", "Resume\u0301 beta-2", ["Caf\u00e9 alpha-1", "Support support-eu"], "beta-2"],
+    ["fe\u0301", "Caf\u00e9 alpha-1", ["Resume\u0301 beta-2", "Support support-eu"], "alpha-1"],
+  ] as const) {
+    open();
+    filter(query);
+    for (const excluded of excludedNames) {
+      expect(view.queryByRole("checkbox", { name: excluded })).toBeNull();
+    }
+    view.getByRole("checkbox", { name: matchName }).click();
+    flush();
+    view.getByRole("button", { name: "Save" }).click();
+    flush();
+    expect(save).toHaveBeenLastCalledWith([expectedId]);
+  }
+});
+
 it("retains unresolved saved agents through catalog refresh and submission", async () => {
   const [available, setAvailable] = createSignal<
     NonNullable<NotificationProps["notificationAgents"]>
