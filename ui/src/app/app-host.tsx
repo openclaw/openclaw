@@ -275,24 +275,28 @@ export class ShellOwner
           .catch(() => undefined);
         void this.shellGateway.reconcileServerUiPrefs(context.runtimeConfig);
       });
+      let draftOpener: HTMLElement | null = null;
       const updateRoute = () => {
         const next = selectShellRouteState(runtime.router.getState());
         if (!equalShellRouteState(this.routeState, next)) {
-          const previous = this.routeState.committedRouteId;
+          if (next.routeId !== this.routeState.routeId) {
+            draftOpener =
+              next.routeId === "new-session" &&
+              this.routeState.committedRouteId &&
+              !this.shellNavigation.composerFocusRequested &&
+              !this.navDrawerOpen &&
+              isMobileBrowserPlatform()
+                ? activeElement(this.element)
+                : null;
+          }
           this.shellNavigation.updateRouteState(next);
-          if (
-            previous &&
-            previous !== "new-session" &&
-            next.committedRouteId === "new-session" &&
-            !this.shellNavigation.composerFocusRequested &&
-            !this.navDrawerOpen &&
-            isMobileBrowserPlatform()
-          ) {
-            const trigger = activeElement(this.element);
+          if (draftOpener && next.committedRouteId === "new-session") {
+            const trigger = draftOpener;
+            draftOpener = null;
             void this.updateComplete.then(() => {
               if (
-                trigger &&
                 trigger !== document.body &&
+                !this.shellNavigation.composerFocusRequested &&
                 !document.openClawModalLayers?.size &&
                 this.isConnected &&
                 this.context === context &&

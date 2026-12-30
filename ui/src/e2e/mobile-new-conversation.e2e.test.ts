@@ -136,6 +136,12 @@ suite.define(() => {
             source === "shortcut" ? ".new-session-page__message:focus" : "#control-ui-main:focus",
           )
           .waitFor();
+        if (source === "header" || source === "sessions" || source === "dashboards") {
+          await page.goBack();
+          await page.locator(selector).press("Enter");
+          await page.locator(".new-session-page__message").waitFor();
+          await page.locator("#control-ui-main:focus").waitFor();
+        }
       },
     );
   });
