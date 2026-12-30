@@ -3192,9 +3192,9 @@ private fun ToolActivityItem(
         }
       }
     }
-    if (expanded && kind == CompletedToolKind.Command) {
+    if (expanded && expandable && kind == CompletedToolKind.Command) {
       CompletedCommandOutput(command, resultPresentation, tool.detail.takeIf { command == null })
-    } else if (expanded) {
+    } else if (expanded && expandable) {
       tool.detail?.let { detail ->
         Text(
           text = detail,

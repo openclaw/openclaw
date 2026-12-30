@@ -96,6 +96,20 @@ class ChatMessageContentParsingTest {
       ),
       parseChatMessageContent(content),
     )
+    val legacy = "[openclaw] missing tool result in session history; inserted synthetic error result for transcript repair."
+    for ((wire, synthetic) in listOf(
+      """{"type":"toolResult","toolCallId":"repair","name":"exec","isError":true,"content":[{"type":"text","text":"aborted"}],"details":{"openclawSyntheticMissingToolResult":true}}""" to true,
+      """{"type":"toolResult","toolCallId":"real","name":"exec","isError":true,"content":[{"type":"text","text":"aborted"}],"details":{"openclawSyntheticMissingToolResult":"true"}}""" to false,
+      """{"type":"toolResult","toolCallId":"legacy","name":"exec","isError":true,"content":[{"type":"text","text":"$legacy"}]}""" to true,
+      """{"type":"toolResult","toolCallId":"text","name":"exec","isError":false,"content":[{"type":"text","text":"$legacy"}]}""" to false,
+      """{"type":"toolResult","toolCallId":"error","name":"exec","isError":true,"content":[{"type":"text","text":"Real failure output."}]}""" to false,
+    )) {
+      val activity = checkNotNull(parseChatMessageContent(Json.parseToJsonElement(wire))?.toolActivity)
+      assertEquals(synthetic, activity.isSyntheticMissingResult)
+      val saved = Json.encodeToJsonElement(ChatToolActivity.serializer(), activity)
+      assertEquals(false, saved.jsonObject.containsKey("isSyntheticMissingResult"))
+      assertEquals(activity.copy(isSyntheticMissingResult = false), Json.decodeFromJsonElement(ChatToolActivity.serializer(), saved))
+    }
   }
 
   @Test

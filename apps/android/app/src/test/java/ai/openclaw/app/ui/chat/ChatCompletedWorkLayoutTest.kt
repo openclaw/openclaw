@@ -366,6 +366,8 @@ class ChatCompletedWorkLayoutTest {
         ?.result,
     )
     confirmed.assert(hasText("Commands"))
+    composeRule.onNode(hasText(nativeString("Script execution")) and hasClickAction()).performClick()
+    composeRule.onNodeWithText("aborted").assertIsDisplayed()
     composeRule.runOnIdle {
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:confirmed-script","kind":"tool","phase":"end","title":"Exec","toolCallId":"confirmed-script","name":"exec","summary":"Outcome unknown"}}""")
     }
@@ -380,6 +382,8 @@ class ChatCompletedWorkLayoutTest {
     capture("explicit-live-completion")
     assertions.checkSucceeds { confirmed.assert(hasText("Ran commands")) }
     assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Ran a script")).assertIsDisplayed() }
+    assertions.checkSucceeds { composeRule.onNode(hasText(nativeString("Ran a script")) and hasClickAction()).assertDoesNotExist() }
+    assertions.checkSucceeds { composeRule.onNodeWithText("aborted").assertDoesNotExist() }
     assertEquals(stored, model.chatMessages.value)
     resetLiveTools()
     showToolResults(emptyList())
@@ -604,7 +608,9 @@ class ChatCompletedWorkLayoutTest {
     worked.performClick()
     toolGroup().assert(hasText("Ran commands")).performClick()
     val scriptRow = composeRule.onNodeWithText(nativeString("Ran a script")).assertIsDisplayed()
+    assertions.checkSucceeds { scriptRow.assert(hasClickAction().not()) }
     if (scriptRow.fetchSemanticsNode().config.contains(SemanticsActions.OnClick)) scriptRow.performClick()
+    assertions.checkSucceeds { composeRule.onNodeWithText("aborted").assertDoesNotExist() }
     composeRule.onNodeWithText(EARLIER).assertIsDisplayed()
     composeRule.onNodeWithText(FINAL).assertIsDisplayed()
     capture("mixed-provisional-expanded")
