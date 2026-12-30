@@ -55,6 +55,7 @@ async function readFailure(
     contention: received instanceof SqliteReadOnlyInspectionContentionError,
     refused: isPrivateDirectoryCreationRefused(received),
     capacity: isSqliteSnapshotCapacityError(received),
+    message: received instanceof Error ? received.message : undefined,
   };
 }
 
@@ -65,6 +66,7 @@ type FailureOptions = {
   allocationRefused?: boolean;
   capacity?: boolean;
   cleanupMessages?: string[];
+  typed?: boolean;
 };
 async function expectWorkerFailure(
   error: unknown,
@@ -76,6 +78,7 @@ async function expectWorkerFailure(
     refused,
     capacity = false,
     cleanupMessages,
+    typed = true,
   }: FailureOptions = {},
 ): Promise<void> {
   if (refused) {
@@ -88,6 +91,7 @@ async function expectWorkerFailure(
       {
         ...process,
         argv: [process.execPath, "worker", "--openclaw-sqlite-readonly-child", mode, "/db"],
+        env: { ...process.env, OPENCLAW_SQLITE_READONLY_TYPED_FAILURES: typed ? "1" : undefined },
         stdin: new PassThrough(),
         stdout: new PassThrough(),
       },
@@ -115,16 +119,20 @@ async function expectWorkerFailure(
     ok: false,
     message,
     ...(cleanupMessages ? { cleanup: { messages: cleanupMessages } } : {}),
-    ...(capacity ? { capacity: true } : {}),
-    ...(contention ? { contention: true } : {}),
-    ...(allocationRefused ? { allocationRefused: true } : {}),
+    ...(typed && capacity ? { capacity: true } : {}),
+    ...(typed && contention ? { contention: true } : {}),
+    ...(typed && allocationRefused ? { allocationRefused: true } : {}),
   });
   expect(write).toHaveBeenCalledExactlyOnceWith(stdout, expect.any(Function));
   expect(process.exitCode).toBe(1);
+  if (!typed) {
+    return;
+  }
   expect(await readFailure(stdout, mode)).toEqual({
     contention,
     refused: contention && allocationRefused,
     capacity,
+    message: `SQLite read-only worker ${message}`,
   });
   if (capacity) {
     expect(await readFailure(stdout, mode, "exited unsuccessfully", 1)).toMatchObject({
@@ -377,3 +385,59 @@ it.each([
     expect(received).not.toBeInstanceOf(SqliteReadOnlyInspectionContentionError);
   },
 );
+
+it.each([
+  [new SqliteSnapshotCapacityError("full"), "SQLite snapshot capacity unavailable: full"],
+  [new SourceChangedError("changed"), "Retryable SQLite inspection contention: changed"],
+])("preserves the released one-shot envelope without opt-in: %s", async (error, message) => {
+  await expectWorkerFailure(error, message, { typed: false });
+});
+
+it("preserves released allocation refusal and contention together", async () => {
+  await expectWorkerFailure(
+    codedError({ errcode: 5 }),
+    "Retryable SQLite inspection contention: SQLite snapshot directory creation refused: failure (errcode=5)",
+    { mode: "staging-create", typed: false, refused: true },
+  );
+});
+
+it("projects cleanup diagnostics into the released failure shape without enabling retries", async () => {
+  const { projectSqliteReadOnlyWorkerResult, isSqliteReadOnlyWorkerResult } =
+    await import("./sqlite-readonly-worker-protocol.js");
+  const result = projectSqliteReadOnlyWorkerResult(
+    {
+      ok: false,
+      message: "operation failed",
+      errcode: 5,
+      capacity: true,
+      contention: true,
+      allocationRefused: true,
+      cleanup: { messages: ["cleanup denied", "read failed"] },
+    },
+    false,
+  );
+  expect(result).toEqual({
+    ok: false,
+    errcode: 5,
+    message: "operation failed\nSQLite snapshot cleanup failed: cleanup denied; read failed",
+  });
+  expect(Object.keys(result).toSorted()).toEqual(["errcode", "message", "ok"]);
+  expect(isSqliteReadOnlyWorkerResult(result)).toBe(true);
+  expect(await readFailure(JSON.stringify(result), "staging-create")).toMatchObject({
+    capacity: false,
+    contention: false,
+    refused: false,
+  });
+});
+
+it("preserves cleanup diagnostics through the legacy one-shot worker boundary", async () => {
+  const { SqliteSnapshotCleanupError } = await import("./sqlite-lifecycle-errors.js");
+  await expectWorkerFailure(
+    new AggregateError(
+      [new Error("read failed"), new SqliteSnapshotCleanupError("cleanup denied")],
+      "read and cleanup failed",
+    ),
+    "read and cleanup failed\nSQLite snapshot cleanup failed: read and cleanup failed; cleanup denied; read failed",
+    { mode: "sync", typed: false },
+  );
+});

@@ -26,6 +26,7 @@ import {
 import type { PreparedSqliteReadOnlyLocation } from "./sqlite-readonly-location.types.js";
 import {
   createSqliteReadOnlyWorkerFailure,
+  projectSqliteReadOnlyWorkerResult,
   isSqliteSnapshotStagingMode,
   type SqliteReadOnlyWorkerResult,
 } from "./sqlite-readonly-worker-protocol.js";
@@ -250,7 +251,10 @@ export async function inspectSqliteReadOnlyLocation(
   }
 }
 
-export async function runSqliteReadOnlyInspection(args: string[]): Promise<void> {
+export async function runSqliteReadOnlyInspection(
+  args: string[],
+  typedFailures = false,
+): Promise<void> {
   const staged = args[0] === "staged-sync" || args[0] === "staged-async";
   const directory = staged ? args[2] : undefined;
   let prepared: PreparedSqliteReadOnlyLocation | undefined;
@@ -269,7 +273,10 @@ export async function runSqliteReadOnlyInspection(args: string[]): Promise<void>
       process.exitCode = 1;
     }
     await new Promise<void>((resolve, reject) => {
-      process.stdout.write(JSON.stringify(result), (error) => (error ? reject(error) : resolve()));
+      process.stdout.write(
+        JSON.stringify(projectSqliteReadOnlyWorkerResult(result, typedFailures)),
+        (error) => (error ? reject(error) : resolve()),
+      );
     });
     delivered = true;
     if (prepared) {

@@ -12,6 +12,8 @@ import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { sqliteReadOnlyWorkerRequestArgs } from "./sqlite-readonly-worker-protocol.js";
 import {
+  reclaimAbandonedSqliteSnapshots,
+  runSqliteReadOnlyWorkerOnce,
   captureSqliteReadOnlyWorkerLaunch,
   createScopedSqliteReadOnlyWorker,
   readSqliteInspectionBudgetAsync,
@@ -633,3 +635,57 @@ it("reports the missing cwd for an actual worker startup failure", async () => {
     { cwd, env: { ...process.env }, transport: { kind: "native" }, retainLifetime: false },
   );
 });
+
+it.each(["staging-sweep", "task-delivery-recovery"] as const)(
+  "preserves released worker positional arity for %s",
+  async (mode) => {
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    vi.mocked(execFile).mockImplementationOnce((executable, argv, options, callback) => {
+      const args = Array.from(argv ?? []);
+      const request = args.slice(args.indexOf("--openclaw-sqlite-readonly-child") + 1);
+      expect(request).toEqual(
+        mode === "staging-sweep"
+          ? ["staging-sweep"]
+          : [
+              "task-delivery-recovery",
+              path.resolve("/db"),
+              path.resolve("/recovery"),
+              path.resolve("/source"),
+            ],
+      );
+      return actual.execFile(
+        executable,
+        [
+          "--input-type=module",
+          "-e",
+          `
+        const args = process.argv.slice(1);
+        if (args.length !== (args[0] === "staging-sweep" ? 1 : 4)) process.exit(2);
+        process.stdout.write(JSON.stringify(args[0] === "staging-sweep"
+          ? { ok: true, reclamation: { removed: 0, bytes: 0, skipped: 0 } }
+          : { ok: true, taskDeliveryRecovery: { count: 1, payloadSha256: "a".repeat(64) } }));
+      `,
+          ...request,
+        ],
+        options,
+        callback,
+      );
+    });
+    const result =
+      mode === "staging-sweep"
+        ? await reclaimAbandonedSqliteSnapshots(new AbortController().signal)
+        : await runSqliteReadOnlyWorkerOnce("/db", {
+            mode,
+            recoveryDirectory: "/recovery",
+            sourcePath: "/source",
+          });
+    expect(result).toEqual(
+      mode === "staging-sweep"
+        ? { removed: 0, bytes: 0, skipped: 0 }
+        : { count: 1, payloadSha256: "a".repeat(64) },
+    );
+    expect(vi.mocked(execFile).mock.calls[0]?.[2]).toMatchObject({
+      env: expect.objectContaining({ OPENCLAW_SQLITE_READONLY_TYPED_FAILURES: "1" }),
+    });
+  },
+);

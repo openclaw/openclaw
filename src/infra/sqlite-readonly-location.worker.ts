@@ -22,6 +22,8 @@ import type { PreparedSqliteReadOnlyLocation } from "./sqlite-readonly-location.
 import { sqliteReadOnlyOperations } from "./sqlite-readonly-operation-registry.js";
 import {
   createSqliteReadOnlyWorkerFailure,
+  projectSqliteReadOnlyWorkerResult,
+  SQLITE_READONLY_TYPED_FAILURES_ENV,
   SQLITE_READONLY_WORKER_MAX_BUFFER,
   SQLITE_READONLY_SESSION_READY_ARG,
   isSqliteSnapshotStagingMode,
@@ -31,7 +33,7 @@ import type { SqliteStagingToken } from "./sqlite-staging-token.js";
 import { assertExistingDatabaseIdentity } from "./sqlite-worker-identity.js";
 import { createSqliteWorkerTransferOwner } from "./sqlite-worker-transfer.js";
 
-function runSession(): void {
+function runSession(typedFailures: boolean): void {
   const stagingTokens = new Map<string, SqliteStagingToken>();
   let busy = false;
   let closeRequested = false;
@@ -102,10 +104,23 @@ function runSession(): void {
       stop(true);
     }
   };
+  const projectReply = (
+    id: number,
+    inspected: SqliteReadOnlyWorkerResult,
+  ): SqliteReadOnlyWorkerResult => {
+    const projected = projectSqliteReadOnlyWorkerResult(inspected, typedFailures);
+    return Buffer.byteLength(JSON.stringify({ id, result: projected })) >
+      SQLITE_READONLY_WORKER_MAX_BUFFER
+      ? { ok: false, message: "exceeded its output buffer" }
+      : projected;
+  };
   const fail = (id: number, error: unknown) => {
     send(
       id,
-      createSqliteReadOnlyWorkerFailure(error, formatSqliteReadOnlyInspectionFailure(error)),
+      projectReply(
+        id,
+        createSqliteReadOnlyWorkerFailure(error, formatSqliteReadOnlyInspectionFailure(error)),
+      ),
       true,
     );
   };
@@ -302,10 +317,7 @@ function runSession(): void {
         }),
       )
       .then((inspected) => {
-        const result: SqliteReadOnlyWorkerResult =
-          Buffer.byteLength(JSON.stringify(inspected)) > SQLITE_READONLY_WORKER_MAX_BUFFER
-            ? { ok: false, message: "exceeded its output buffer" }
-            : inspected;
+        const result = projectReply(id, inspected);
         send(id, result, !result.ok && !staging, () => {
           if (prepared) {
             releaseSnapshotTempDirectory(prepared.cleanupRoot ?? path.dirname(prepared.location));
@@ -332,13 +344,14 @@ function runSession(): void {
 if (process.argv[2] === SQLITE_READONLY_CHILD_ARG) {
   routeLogsToStderr();
   useConnectionScopedSqliteDatabaseAdmissionFacts();
+  const typedFailures = process.env[SQLITE_READONLY_TYPED_FAILURES_ENV] === "1";
   if (process.argv[3] === "session" && process.send) {
-    runSession();
+    runSession(typedFailures);
   } else {
     process.stdout.on("error", () => {});
     const args = process.argv.slice(3);
     void import("./sqlite-readonly-location.inspection.js")
-      .then(({ runSqliteReadOnlyInspection }) => runSqliteReadOnlyInspection(args))
+      .then(({ runSqliteReadOnlyInspection }) => runSqliteReadOnlyInspection(args, typedFailures))
       .catch((error: unknown) => {
         process.exitCode = 1;
         process.stderr.write(`${formatSqliteReadOnlyInspectionFailure(error)}\n`);

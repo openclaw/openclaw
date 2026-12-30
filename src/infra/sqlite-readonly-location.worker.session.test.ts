@@ -61,7 +61,7 @@ beforeEach(() => {
   owners.inspection.mockImplementation((run: () => unknown) => run());
 });
 
-async function openSession(ready = true) {
+async function openSession(ready = true, typed = true) {
   const events = new EventEmitter();
   const disconnected = once(events, "disconnect");
   const retired = once(events, "retired");
@@ -75,6 +75,7 @@ async function openSession(ready = true) {
       "session",
       ...(ready ? [SQLITE_READONLY_SESSION_READY_ARG] : []),
     ],
+    env: { ...process.env, OPENCLAW_SQLITE_READONLY_TYPED_FAILURES: typed ? "1" : undefined },
     exitCode: undefined,
     exit: vi.fn(() => {
       throw new Error("unexpected forced process exit");
@@ -397,3 +398,85 @@ it.each(["capacity", "contention", "allocation-refusal"] as const)(
     expect(isPrivateDirectoryCreationRefused(failure)).toBe(kind === "allocation-refusal");
   },
 );
+
+it("preserves the released session failure envelope without opt-in", async () => {
+  const { SqliteSnapshotCapacityError } = await import("./sqlite-snapshot-capacity-error.js");
+  owners.prepareCopy.mockImplementationOnce(() => {
+    throw new SqliteSnapshotCapacityError("full");
+  });
+  const session = await openSession(true, false);
+  session.events.emit("message", { id: 1, args: ["sync", "/db"] });
+  const [reply] = await session.sent;
+  expect(reply).toEqual({
+    id: 1,
+    result: { ok: false, message: "SQLite snapshot capacity unavailable: full" },
+  });
+  await session.disconnected;
+});
+
+it("preserves released session allocation refusal and contention together", async () => {
+  const { markPrivateDirectoryCreationRefused } = await import("./private-directory-creation.js");
+  const error = Object.assign(new Error("busy"), { errcode: 5 });
+  markPrivateDirectoryCreationRefused(error);
+  owners.createToken.mockImplementationOnce(() => {
+    throw error;
+  });
+  const session = await openSession(true, false);
+  session.events.emit("message", { id: 1, args: ["staging-create", "/private"] });
+  const [reply] = await session.sent;
+  expect(reply).toEqual({
+    id: 1,
+    result: {
+      ok: false,
+      message:
+        "Retryable SQLite inspection contention: SQLite snapshot directory creation refused: busy (errcode=5)",
+    },
+  });
+  session.events.emit("message", "close");
+  await session.disconnected;
+});
+
+it.each([-1, 0, 1])("bounds the legacy IPC envelope at the byte limit (%s)", async (delta) => {
+  const { SqliteSnapshotCapacityError } = await import("./sqlite-snapshot-capacity-error.js");
+  const limit = 1024 * 1024;
+  const overhead = Buffer.byteLength(
+    JSON.stringify({
+      id: 1,
+      result: { ok: false, message: "SQLite snapshot capacity unavailable: " },
+    }),
+  );
+  const message = "é" + "x".repeat(limit + delta - overhead - 2);
+  owners.prepareCopy.mockRejectedValueOnce(new SqliteSnapshotCapacityError(message));
+  const session = await openSession(true, false);
+  session.events.emit("message", { id: 1, args: ["sync", "/db"] });
+  const [reply] = await session.sent;
+  expect(Buffer.byteLength(JSON.stringify(reply))).toBeLessThanOrEqual(limit);
+  expect(reply.result).toEqual({
+    ok: false,
+    message:
+      delta > 0 ? "exceeded its output buffer" : `SQLite snapshot capacity unavailable: ${message}`,
+  });
+  await session.disconnected;
+});
+
+it("preserves cleanup diagnostics for a legacy session host", async () => {
+  const { SqliteSnapshotCleanupError } = await import("./sqlite-lifecycle-errors.js");
+  owners.prepareCopy.mockRejectedValueOnce(
+    new AggregateError(
+      [new Error("read failed"), new SqliteSnapshotCleanupError("cleanup denied")],
+      "read and cleanup failed",
+    ),
+  );
+  const session = await openSession(true, false);
+  session.events.emit("message", { id: 1, args: ["sync", "/db"] });
+  const [reply] = await session.sent;
+  expect(reply).toEqual({
+    id: 1,
+    result: {
+      ok: false,
+      message:
+        "read and cleanup failed\nSQLite snapshot cleanup failed: read and cleanup failed; cleanup denied; read failed",
+    },
+  });
+  await session.disconnected;
+});

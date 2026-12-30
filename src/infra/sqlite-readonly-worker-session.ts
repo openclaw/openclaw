@@ -31,6 +31,7 @@ import {
   isSqliteSnapshotStagingMode,
   readSqliteReadOnlyWorkerValue,
   SQLITE_READONLY_SESSION_READY_ARG,
+  SQLITE_READONLY_TYPED_FAILURES_ENV,
   SQLITE_READONLY_STDERR_TAIL_CHARS,
   SQLITE_READONLY_WORKER_MAX_BUFFER,
   type SqliteReadOnlyWorkerMode,
@@ -95,7 +96,7 @@ export function createSqliteReadOnlyWorkerSession(
     ? [...host.argv]
     : [...host.argv, SQLITE_READONLY_SESSION_READY_ARG];
   const spawnOptions: SpawnOptions = {
-    env,
+    env: { ...env, [SQLITE_READONLY_TYPED_FAILURES_ENV]: "1" },
     ...(transport.kind === "native" && cwd === tryProcessCwd() ? {} : { cwd }),
     stdio: ["ignore", "pipe", "pipe", "ipc"],
     windowsHide: true,

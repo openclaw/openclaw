@@ -41,6 +41,7 @@ import {
 import { createSqliteReadOnlyWorkerPool } from "./sqlite-readonly-worker-pool.js";
 import {
   SQLITE_READONLY_WORKER_MAX_BUFFER,
+  SQLITE_READONLY_TYPED_FAILURES_ENV,
   readSqliteReadOnlyWorkerValue,
   sqliteReadOnlyWorkerRequestArgs,
   type SqliteReadOnlyWorkerOptions,
@@ -454,7 +455,10 @@ export function runOneShotSqliteInspection<T>(
 ): Promise<T> {
   assertChildRuntimeAvailable();
   const pathname = params.mode === "staging-sweep" ? "snapshot staging" : params.pathname;
-  const env = withSelectedSqliteLibraryEnv(params.env ?? resolveNodeCompileCacheEnv());
+  const env = {
+    ...withSelectedSqliteLibraryEnv(params.env ?? resolveNodeCompileCacheEnv()),
+    [SQLITE_READONLY_TYPED_FAILURES_ENV]: "1",
+  };
   const executable = process.execPath;
   const cwd = params.cwd ?? tryProcessCwd();
   const broker =
@@ -650,7 +654,10 @@ export function runSqliteReadOnlyWorkerSync(
       encoding: "utf8",
       windowsHide: true,
       stdio: "pipe",
-      env: withSelectedSqliteLibraryEnv(resolveNodeCompileCacheEnv()),
+      env: {
+        ...withSelectedSqliteLibraryEnv(resolveNodeCompileCacheEnv()),
+        [SQLITE_READONLY_TYPED_FAILURES_ENV]: "1",
+      },
       maxBuffer: SQLITE_READONLY_WORKER_MAX_BUFFER,
       timeout: timeoutMs,
       killSignal: "SIGKILL",
