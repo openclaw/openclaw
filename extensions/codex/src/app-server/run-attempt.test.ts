@@ -699,7 +699,6 @@ describe("runCodexAppServerAttempt", () => {
       return [createRuntimeDynamicTool("message")];
     });
     const warning = vi.spyOn(embeddedAgentLog, "warn");
-    // No oneShotCliRun: an ordinary (long-lived) run.
     params.disableTools = false;
     params.runtimePlan = createCodexRuntimePlanFixture();
     setCodexTestModelSupportsTools(params, true);
