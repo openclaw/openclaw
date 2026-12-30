@@ -9,12 +9,16 @@ const SCRIPT_PATH = "scripts/github/resolve-openclaw-ref.sh";
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 let remoteRepo: string;
 let remoteSha: string;
+let ancestorSha: string;
 
 beforeAll(() => {
   const repo = tempDirs.make("openclaw-ref-remote-");
   const git = (...args: string[]) => repoGit(repo, ...args);
   initGit(repo, { name: "Test User", email: "test-user" });
   git("commit", "--allow-empty", "-qm", "seed");
+  ancestorSha = git("rev-parse", "HEAD");
+  git("-c", "tag.gpgSign=false", "tag", "v2026.6.20");
+  git("commit", "--allow-empty", "-qm", "tip");
   for (const ref of ["release/test", "ambiguous"]) {
     git("branch", ref);
   }
@@ -61,6 +65,20 @@ it.each([
   const result = runResolver(remoteRepo, ["--ref", ref ?? remoteSha.toUpperCase()]);
   expect(result).toMatchObject({ status: 0, stderr: "" });
   expectOutput(result.stdout, kind, ref === null);
+});
+
+it("only fast-resolves an exact advertised branch tip when requested", () => {
+  const resolve = (remote: string, sha: string) =>
+    runResolver(remote, ["--ref", sha, "--expected-sha", sha, "--check-branch-tip"]);
+  const tip = resolve(remoteRepo, remoteSha.toUpperCase());
+  expect(tip.status).toBe(0);
+  expectOutput(tip.stdout, "sha");
+  const ancestor = resolve(remoteRepo, ancestorSha);
+  expect(ancestor.status).toBe(0);
+  expect(ancestor.stdout).toContain("fallback=true");
+  const unavailable = resolve(join(remoteRepo, "missing.git"), remoteSha);
+  expect(unavailable.status).toBe(0);
+  expectOutput(unavailable.stdout, "sha", true);
 });
 
 it("writes fallback outputs for unresolved refs when a caller supplies an expected SHA", () => {

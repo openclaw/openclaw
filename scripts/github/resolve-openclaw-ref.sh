@@ -9,15 +9,15 @@ REMOTE_URL="${OPENCLAW_REF_REMOTE:-https://github.com/openclaw/openclaw.git}"
 REF=""
 EXPECTED_SHA=""
 FALLBACK_OK=0
+CHECK_BRANCH_TIP=0
 GITHUB_OUTPUT_FILE="${GITHUB_OUTPUT:-}"
 
 usage() {
   cat >&2 <<'EOF'
-Usage: resolve-openclaw-ref.sh --ref <ref> [--expected-sha <sha>] [--fallback-ok] [--github-output <file>]
+Usage: resolve-openclaw-ref.sh --ref <ref> [--expected-sha <sha>] [--fallback-ok] [--check-branch-tip] [--github-output <file>]
 
-Fast-resolves OpenClaw branch and tag refs with git ls-remote. Full commit SHAs
-are returned as fallback refs so callers can decide whether to run deeper
-reachability validation.
+Fast-resolves OpenClaw branch and tag refs with git ls-remote. Full SHAs
+require fallback validation unless --check-branch-tip confirms a branch tip.
 EOF
 }
 
@@ -30,6 +30,10 @@ while [[ $# -gt 0 ]]; do
     --expected-sha)
       EXPECTED_SHA="${2:-}"
       shift 2
+      ;;
+    --check-branch-tip)
+      CHECK_BRANCH_TIP=1
+      shift
       ;;
     --fallback-ok)
       FALLBACK_OK=1
@@ -156,10 +160,18 @@ if [[ "$REF" =~ ^[0-9a-fA-F]{40}$ ]]; then
     echo "Ref SHA ${REF} does not match expected SHA ${EXPECTED_SHA}." >&2
     exit 1
   fi
-  write_output sha "$(lower_sha "$REF")"
+  sha="$(lower_sha "$REF")"
+  write_output sha "$sha"
   write_output ref_kind sha
-  write_output fast false
-  write_output fallback true
+  if [[ "$CHECK_BRANCH_TIP" -eq 1 ]] &&
+    git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=10 ls-remote --heads "$REMOTE_URL" |
+      awk -v sha="$sha" '$1 == sha && $2 ~ /^refs\/heads\// { found = 1 } END { exit !found }'; then
+    write_output fast true
+    write_output fallback false
+  else
+    write_output fast false
+    write_output fallback true
+  fi
   exit 0
 fi
 
