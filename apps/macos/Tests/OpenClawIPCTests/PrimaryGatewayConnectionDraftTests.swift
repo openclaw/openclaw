@@ -27,6 +27,8 @@ struct PrimaryGatewayConnectionDraftTests {
             ],
             defaults: [
                 "gatewayPort": nil,
+                pauseDefaultsKey: nil,
+                GatewayLaunchAgentManager.resumeCommandKey: nil,
                 hostsLocalGatewayWithRemotePrimaryKey: hostsLocalGateway,
                 "openclaw.remotePrimaryFingerprint": nil,
                 primaryGatewayDeferredFingerprintKey: nil,
@@ -60,9 +62,18 @@ struct PrimaryGatewayConnectionDraftTests {
             format: .xml, options: 0).write(to: plist)
     }
 
-    @Test func managedGatewaySwitchesCLIToRemote() async throws {
+    @Test(arguments: [false, true])
+    func managedGatewaySwitchesCLIToRemote(paused: Bool) async throws {
         try await self.withSavedConnection(remote: [:], localPort: 18789, mode: "local") { state, _ in
-            try self.installService(executable: CLIInstaller.managedExecutableLocation(), port: 18789)
+            if paused {
+                let root = CLIInstaller.installPrefix()
+                let prefix = ["\(root)/tools/node/bin/node", "\(root)/lib/node_modules/openclaw/openclaw.mjs"]
+                let command = try GatewayLaunchAgentManager.resumeData(for: .init(prefix: prefix, sqliteLibrary: nil))
+                AppDefaults.standard.set(command, forKey: GatewayLaunchAgentManager.resumeCommandKey)
+                AppDefaults.standard.set(true, forKey: pauseDefaultsKey)
+            } else {
+                try self.installService(executable: CLIInstaller.managedExecutableLocation(), port: 18789)
+            }
             let draft = PrimaryGatewayConnectionDraft(state: state)
             draft.transport = .direct
             draft.input = self.savedURL

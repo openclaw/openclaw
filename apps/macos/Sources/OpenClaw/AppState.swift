@@ -1188,8 +1188,12 @@ extension AppState {
 extension AppState {
     private static func preservesLocalMode(_ root: [String: Any]) -> Bool {
         guard ConnectionModeResolver.fileMode(root["gateway"] as? [String: Any]) == "local" else { return false }
-        return GatewayProcessManager.shared.installation(
-            for: GatewayEnvironment.gatewayPort(root: root), whenMissing: .external) != .managed
+        let manager = GatewayProcessManager.shared
+        let pausedService = AppDefaults.standard.bool(forKey: pauseDefaultsKey) &&
+            (try? manager.retainedServiceIntent()) != nil
+        return manager.installation(
+            for: GatewayEnvironment.gatewayPort(root: root),
+            whenMissing: pausedService ? .managed : .external) != .managed
     }
 
     static func syncedGatewayRoot(
