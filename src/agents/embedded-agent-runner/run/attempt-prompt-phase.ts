@@ -591,6 +591,7 @@ export async function runEmbeddedAttemptPromptPhase(
                 runId: attempt.runId,
                 isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
                 projectedHistory: preparedStreamRuntime.history.projectedHistory === true,
+                modelSwitch: preparedStreamRuntime.history.modelSwitch,
                 shortenedHistory:
                   forkHistoryBounded ||
                   preparedStreamRuntime.history.windowedHistory === true ||

@@ -47,7 +47,7 @@ const DELEGATE = "Delegate this to helpers";
 const helperTask = (index: number) => `Helper task number ${index}`;
 const helperResult = (index: number) => `Full result of helper ${index}, line one.\nLine two.`;
 
-type RequestKind = "answer" | "notes" | "ping" | "summary";
+type RequestKind = "answer" | "notes" | "ping" | "refused" | "summary";
 const requests: RequestKind[] = [];
 const answers: string[] = [];
 const summaryBodies: string[] = [];
@@ -57,6 +57,9 @@ let helpers = 0;
 let measured = 1_000;
 let answerText = "Short answer.";
 let contextWindow = WINDOW;
+let otherWindow: number | undefined;
+let usesFallback = false;
+let primaryDown = false;
 let timeoutSeconds: number | undefined;
 let plugins: "memory" | undefined;
 let retention: "short" | "none" = "short";
@@ -153,6 +156,14 @@ const chat = createChatFixture("background-compaction", {
         ...config.agents?.defaults,
         ...(timeoutSeconds ? { compaction: { timeoutSeconds } } : {}),
         ...(background ? {} : { compaction: { idle: false } }),
+        ...(usesFallback
+          ? {
+              model: {
+                primary: model.modelRef,
+                fallbacks: [`${model.providerId}/${OTHER_MODEL}`],
+              },
+            }
+          : {}),
         models: Object.fromEntries(
           [model.modelRef, `${model.providerId}/${OTHER_MODEL}`].map((ref) => [
             ref,
@@ -184,7 +195,7 @@ const chat = createChatFixture("background-compaction", {
             api: "anthropic-messages" as const,
             reasoning: false,
             input: ["text" as const],
-            contextWindow,
+            contextWindow: id === OTHER_MODEL ? (otherWindow ?? contextWindow) : contextWindow,
             maxTokens,
             cost: price,
           })),
@@ -193,6 +204,17 @@ const chat = createChatFixture("background-compaction", {
     },
   }),
   respond: async (body, _sessionId, response) => {
+    if (primaryDown && (JSON.parse(body) as { model: string }).model !== OTHER_MODEL) {
+      requests.push("refused");
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          type: "error",
+          error: { type: "authentication_error", message: "invalid x-api-key" },
+        }),
+      );
+      return undefined;
+    }
     if (countsOutput) {
       const { max_tokens: requested } = JSON.parse(body) as { max_tokens: number };
       const kind = body.includes(SUMMARY_REQUEST) ? "summary" : "answer";
@@ -369,6 +391,9 @@ beforeEach(async () => {
   price = FREE;
   plugins = undefined;
   contextWindow = WINDOW;
+  otherWindow = undefined;
+  usesFallback = false;
+  primaryDown = false;
   timeoutSeconds = undefined;
   retention = "short";
   requests.length = 0;
@@ -412,7 +437,7 @@ afterAll(stop, 120_000);
 /** Cases without plugins share one Gateway. */
 const start = async (selected?: typeof plugins) => {
   plugins = selected;
-  const wanted = `${plugins}/${retention}/${contextWindow}/${timeoutSeconds}/${maxTokens}/${background}/${price.input}/${helpers > 0}`;
+  const wanted = `${plugins}/${retention}/${contextWindow}/${timeoutSeconds}/${maxTokens}/${background}/${price.input}/${helpers > 0}/${otherWindow}/${usesFallback}`;
   if (running !== wanted) {
     await stop();
     await chat.start();
@@ -2042,6 +2067,84 @@ it("sends another model every message of a chat that fits", async () => {
   expect(requests).toEqual(["answer", "answer"]);
   expect(compactions(key)).toBe(0);
 }, 180_000);
+
+it("returns to the first model without a summary when nothing was sent in between", async () => {
+  contextWindow = 1_000_000;
+  summaries = "write";
+  await start();
+  const key = "agent:main:switch-back";
+  await fillTasks(key, 300_000);
+  const previous = stored(key)!.model;
+  await switchModel(key);
+  await switchModel(key, previous);
+
+  await send(key, "Asked on the first model again", 300_000);
+  expect(requests).toEqual(["answer"]);
+  expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: previous });
+  expect(missingTasks(answers.at(-1)!)).toEqual([]);
+  expect(compactions(key)).toBe(0);
+}, 180_000);
+
+it("sends the whole large chat when the previous model writes no summary", async () => {
+  contextWindow = 1_000_000;
+  summaries = "fail";
+  await start();
+  const key = "agent:main:switch-refused";
+  await fillTasks(key, 300_000);
+  await switchModel(key);
+
+  await send(key, "Asked on the new model", 300_000);
+  expect(requests).toEqual(["summary", "answer"]);
+  expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
+  expect(missingTasks(answers.at(-1)!)).toEqual([]);
+  expect(compactions(key)).toBe(0);
+}, 180_000);
+
+it("summarizes with the previous model when the chat does not fit the new one", async () => {
+  contextWindow = 1_000_000;
+  otherWindow = 100_000;
+  summaries = "write";
+  await start();
+  const key = "agent:main:switch-smaller";
+  await fillTasks(key, 150_000);
+  const previous = stored(key)!.model;
+  await switchModel(key);
+
+  await send(key, "Asked on the new model", 20_000);
+  expect(requests).toEqual(["summary", "answer"]);
+  expect(JSON.parse(summaryBodies.at(-1)!)).toMatchObject({ model: previous });
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it.each(["with a ready summary", "without one"])(
+  "hands the chat to a fallback %s and drops nothing",
+  async (summary) => {
+    const ready = summary === "with a ready summary";
+    contextWindow = ready ? 400_000 : 1_000_000;
+    usesFallback = true;
+    summaries = "write";
+    await start();
+    const key = `agent:main:fallback-${summary.replaceAll(" ", "-")}`;
+    await fillTasks(key, 310_000);
+    if (ready) {
+      await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+    }
+    const written = summaryBodies.length;
+    primaryDown = true;
+
+    await send(key, "Asked while the first model is down", 20_000);
+    expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
+    expect(summaryBodies).toHaveLength(written);
+    expect(compactions(key)).toBe(ready ? 1 : 0);
+    if (ready) {
+      expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    } else {
+      expect(missingTasks(answers.at(-1)!)).toEqual([]);
+    }
+  },
+  180_000,
+);
 
 it("has the previous model summarize a large chat before another model answers", async () => {
   contextWindow = 1_000_000;
