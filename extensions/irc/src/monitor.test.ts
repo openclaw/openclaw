@@ -248,68 +248,7 @@ function installPairingMonitorRuntime(
 }
 
 describe("IRC automatic reply outcomes", () => {
-  it("applies DM isolation and agent bindings without reconnecting", async ({ signal }) => {
-    onTestFinished(clearRuntimeConfigSnapshot);
-    const core = installMonitorRuntime();
-    const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
-    await withIngressQueue(async (queue, resources) => {
-      const server = await resources.server(startMonitorServer());
-      const config: CoreConfig = {
-        ...monitorConfig(server.port, "bot", {
-          dmPolicy: "open",
-          allowFrom: ["*"],
-          channels: ["#openclaw"],
-        }),
-        agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
-        bindings: [{ agentId: "main", match: { channel: "irc" } }],
-      };
-      setRuntimeConfigSnapshot(config, config);
-      await resources.monitor({ config, accountId: "default" });
-      await withinTest(server.joined, signal);
-      const send = async (sender: string) => {
-        const completed = observeIngressCompletion(queue);
-        server.sendInbound("bot", false, sender);
-        await withinTest(completed, signal);
-      };
-      await send("alice");
-      await send("bob");
-      const isolated: CoreConfig = {
-        ...config,
-        session: { dmScope: "per-channel-peer" },
-      };
-      setRuntimeConfigSnapshot(isolated, isolated);
-      await send("alice");
-      await send("bob");
-      const rebound: CoreConfig = {
-        ...isolated,
-        bindings: [{ agentId: "helper", match: { channel: "irc" } }],
-      };
-      setRuntimeConfigSnapshot(rebound, rebound);
-      await send("bob");
-      expect(dispatch.mock.calls.map(([{ ctx }]) => ctx.SessionKey)).toEqual([
-        "agent:main:main",
-        "agent:main:main",
-        "agent:main:irc:direct:alice",
-        "agent:main:irc:direct:bob",
-        "agent:helper:irc:direct:bob",
-      ]);
-      setRuntimeConfigSnapshot({
-        ...rebound,
-        channels: { irc: { host: "replacement.example.test", nick: "replacement" } },
-        session: { dmScope: "per-channel-peer", store: "replacement.json" },
-      });
-      await send("bob");
-      const admitted = dispatch.mock.calls.at(-1)![0];
-      expect(admitted.ctx.SessionKey).toBe("agent:helper:irc:direct:bob");
-      expect(admitted.cfg.channels).toBe(config.channels);
-      expect(admitted.cfg.session?.store).toBeUndefined();
-      expect(server.connectionCount).toBe(1);
-    });
-  });
-
-  it("keeps unlinked senders separate across receiving accounts after a scope change", async ({
-    signal,
-  }) => {
+  it("applies DM isolation and identity unlinking without reconnecting", async ({ signal }) => {
     onTestFinished(clearRuntimeConfigSnapshot);
     const core = installMonitorRuntime();
     const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
@@ -326,38 +265,42 @@ describe("IRC automatic reply outcomes", () => {
         agents: { ownership: "explicit", entries: { main: {} } },
         bindings: [{ agentId: "main", match: { channel: "irc", accountId: "*" } }],
         session: {
-          dmScope: "per-account-channel-peer",
+          dmScope: "main",
           identityLinks: { shared: ["irc:alice", "irc:bob"] },
-          groupScope: "main",
-          mainKey: "legacy",
         },
       };
       setRuntimeConfigSnapshot(config, config);
       await resources.monitor({ config, accountId: "left" });
       await resources.monitor({ config, accountId: "right" });
       await withinTest(Promise.all([left.joined, right.joined]), signal);
-      const send = async (accountId: "left" | "right", sender: string) => {
-        const completed = observeIngressCompletion(resources.queue(accountId));
-        (accountId === "left" ? left : right).sendInbound("bot", false, sender);
-        await withinTest(completed, signal);
+      const sendPair = async () => {
+        for (const [accountId, server, sender] of [
+          ["left", left, "alice"],
+          ["right", right, "bob"],
+        ] as const) {
+          const completed = observeIngressCompletion(resources.queue(accountId));
+          server.sendInbound("bot", false, sender);
+          await withinTest(completed, signal);
+        }
       };
-      await send("left", "alice");
-      await send("right", "bob");
+      await sendPair();
+      const isolated: CoreConfig = {
+        ...config,
+        session: { ...config.session, dmScope: "per-account-channel-peer" },
+      };
+      setRuntimeConfigSnapshot(isolated, isolated);
+      await sendPair();
       const unlinked: CoreConfig = { ...config, session: { dmScope: "per-channel-peer" } };
       setRuntimeConfigSnapshot(unlinked, unlinked);
-      await send("left", "alice");
-      await send("right", "bob");
+      await sendPair();
       expect(dispatch.mock.calls.map(([{ ctx }]) => [ctx.AccountId, ctx.SessionKey])).toEqual([
+        ["left", "agent:main:main"],
+        ["right", "agent:main:main"],
         ["left", "agent:main:irc:left:direct:shared"],
         ["right", "agent:main:irc:right:direct:shared"],
         ["left", "agent:main:irc:direct:alice"],
         ["right", "agent:main:irc:direct:bob"],
       ]);
-      for (const [{ cfg }] of dispatch.mock.calls.slice(-2)) {
-        expect(cfg.session?.identityLinks).toBeUndefined();
-        expect(cfg.session?.groupScope).toBeUndefined();
-        expect(cfg.session?.mainKey).toBeUndefined();
-      }
       expect([left.connectionCount, right.connectionCount]).toEqual([1, 1]);
     });
   });

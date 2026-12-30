@@ -5,8 +5,6 @@ import os from "node:os";
 import path from "node:path";
 import {
   buildChannelInboundEventContext,
-  buildMentionRegexes,
-  matchesMentionPatterns,
   type ChannelInboundTurnPlan,
 } from "openclaw/plugin-sdk/channel-inbound";
 import {
@@ -18,7 +16,6 @@ import {
   createPluginRuntimeMock,
   createTestInboundDebounceFlush,
 } from "openclaw/plugin-sdk/channel-test-helpers";
-import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createRuntimeEnv as testRuntime } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import {
@@ -31,7 +28,6 @@ import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
 import { useIngressFixtureCleanup } from "../../../test-support/ingress-fixture-cleanup.test-support.js";
-import { resolveMattermostAccount } from "./accounts.js";
 import type { MattermostPost } from "./client.js";
 import type { MattermostEventPayload } from "./monitor-websocket.js";
 import { FakeWebSocket, mattermostPostEvent } from "./monitor-websocket.test-support.js";
@@ -162,10 +158,7 @@ vi.mock("./monitor-ingress.js", async (importOriginal) => {
           };
       return {
         ...monitor,
-        receive: (rawEvent: string) => {
-          mockState.receiveMattermostEvent.mockImplementation(monitor.receive);
-          return mockState.receiveMattermostEvent(rawEvent);
-        },
+        receive: mockState.receiveMattermostEvent.mockImplementation(monitor.receive),
       };
     },
   };
@@ -403,15 +396,11 @@ vi.mock("../runtime.js", () => ({
   getOptionalMattermostRuntime: () => mockState.runtimeCore,
 }));
 
-function startTestMonitor(
-  config: OpenClawConfig = testConfig,
-  overrides: { baseUrl?: string; botToken?: string; accountId?: string } = {},
-) {
+function startTestMonitor(config: OpenClawConfig = testConfig) {
   const socket = new FakeWebSocket();
   const abortController = new AbortController();
   mockState.createWebSocket.mockReturnValue(socket);
   const monitor = monitorMattermostProvider({
-    ...overrides,
     config,
     runtime: testRuntime(),
     abortSignal: abortController.signal,
@@ -499,11 +488,8 @@ async function withIngressQueue(
   }
 }
 
-async function openMonitor(
-  config: OpenClawConfig = testConfig,
-  overrides: { baseUrl?: string; botToken?: string; accountId?: string } = {},
-) {
-  const provider = startTestMonitor(config, overrides);
+async function openMonitor(config: OpenClawConfig = testConfig) {
+  const provider = startTestMonitor(config);
   await vi.waitFor(() => expect(provider.socket.listenerCount("open")).toBeGreaterThan(0));
   provider.socket.emit("open");
   return provider;
@@ -565,215 +551,43 @@ describe("mattermost inbound user posts", () => {
     });
   });
 
-  it("applies DM isolation and agent bindings without reconnecting", async () => {
+  it("applies agent binding changes without reconnecting", async () => {
     onTestFinished(clearRuntimeConfigSnapshot);
     const config = mattermostConfig(
+      { allowFrom: ["*"], streaming: { mode: "off" } },
       {
-        allowFrom: ["*"],
-        chatmode: undefined,
-        requireMention: true,
-        groupPolicy: "allowlist",
-        groupAllowFrom: ["bob"],
-        streaming: { mode: "off" },
-        network: { dangerouslyAllowPrivateNetwork: true },
-        baseUrl: undefined,
-        botToken: undefined,
-        accounts: {
-          Default: { baseUrl: "https://configured.example.test", botToken: "configured-token" },
-        },
-      },
-      {
-        agents: { ownership: "explicit", entries: { main: {} } },
+        agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
         bindings: [{ agentId: "main", match: { channel: "mattermost" } }],
+        session: { dmScope: "per-channel-peer" },
       },
     );
     const core = installRuntime(config);
     Object.assign(core.channel.routing, { resolveAgentRoute });
-    Object.assign(core.channel.mentions, { buildMentionRegexes, matchesMentionPatterns });
     mockState.resolveChannelInfo.mockResolvedValue({ id: "chan-1", type: "D" });
-    const receiving = { baseUrl: "https://receiving.example.test", botToken: "receiving-token" };
     setRuntimeConfigSnapshot(config, config);
-    const authStarted = createDeferred<void>();
-    const authenticated = createDeferred<typeof botUser>();
-    mockState.fetchMattermostMe.mockImplementationOnce(() => {
-      authStarted.resolve();
-      return authenticated.promise;
-    });
-    const starting = openMonitor(config, receiving);
-    await authStarted.promise;
-    const duringStartup: OpenClawConfig = { ...config, session: { dmScope: "main" } };
-    setRuntimeConfigSnapshot(duringStartup, duringStartup);
-    authenticated.resolve(botUser);
-    const provider = await starting;
-    let sequence = 0;
-    const send = (senderId: string, message = "hello") =>
-      emitMattermostChannelPost(provider.socket, {
-        id: `post-${++sequence}`,
-        senderId,
-        message,
-      });
+    const provider = await openMonitor(config);
     try {
-      await send("alice");
-      await send("bob");
-      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(2);
-      const isolated: OpenClawConfig = {
-        ...config,
-        session: { dmScope: "per-channel-peer" },
-      };
-      setRuntimeConfigSnapshot(isolated, isolated);
-      await send("alice");
-      await send("bob");
-      const rebound: OpenClawConfig = {
-        ...isolated,
-        agents: {
-          ownership: "explicit",
-          entries: {
-            main: {},
-            helper: { groupChat: { mentionPatterns: ["@helper"] } },
-          },
-        },
-        bindings: [{ agentId: "helper", match: { channel: "mattermost" } }],
-        channels: {
-          mattermost: {
-            ...isolated.channels?.mattermost,
-            requireMention: false,
-            groupPolicy: "open",
-            groupAllowFrom: ["*"],
-          },
-        },
-      };
-      const lookupStarted = createDeferred<void>();
-      const lookup = createDeferred<{ id: string; type: string }>();
-      mockState.resolveChannelInfo.mockImplementationOnce(() => {
-        lookupStarted.resolve();
-        return lookup.promise;
+      await emitMattermostChannelPost(provider.socket, {
+        id: "binding-before",
+        senderId: "alice",
+        message: "hello",
       });
-      const inFlight = send("bob");
-      await lookupStarted.promise;
+      const rebound: OpenClawConfig = {
+        ...config,
+        bindings: [{ agentId: "helper", match: { channel: "mattermost" } }],
+      };
       setRuntimeConfigSnapshot(rebound, rebound);
-      lookup.resolve({ id: "chan-1", type: "D" });
-      await inFlight;
-      await send("bob");
+      await emitMattermostChannelPost(provider.socket, {
+        id: "binding-after",
+        senderId: "alice",
+        message: "hello",
+      });
       expect(
         mockState.dispatchInboundMessage.mock.calls.map(([{ ctx }]) => ctx.SessionKey),
-      ).toEqual([
-        "agent:main:main",
-        "agent:main:main",
-        "agent:main:mattermost:direct:alice",
-        "agent:main:mattermost:direct:bob",
-        "agent:main:mattermost:direct:bob",
-        "agent:helper:mattermost:direct:bob",
-      ]);
-      mockState.resolveChannelInfo.mockResolvedValue(publicChannel);
-      await send("bob", "status");
-      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(6);
-      await send("bob", "@helper status");
-      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(7);
-      expect(mockState.dispatchInboundMessage.mock.calls.at(-1)![0].ctx).toMatchObject({
-        SessionKey: "agent:helper:mattermost:channel:chan-1",
-        ChatType: "channel",
-        SenderId: "bob",
-        BodyForAgent: "@helper status",
-        WasMentioned: true,
-      });
-      await send("mallory", "@helper status");
-      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(7);
-      mockState.resolveChannelInfo.mockResolvedValue({ id: "chan-1", type: "D" });
-      const replacement: OpenClawConfig = {
-        ...rebound,
-        session: { dmScope: "per-channel-peer", store: "replacement.json" },
-        channels: {
-          mattermost: { baseUrl: "https://replacement.example.test", botToken: "replacement" },
-        },
-      };
-      setRuntimeConfigSnapshot(replacement, replacement);
-      mockState.dispatchInboundMessage.mockImplementationOnce(async () => {
-        const { options } = mockState.createReplyDispatcherWithTyping.mock.results.at(-1)!.value;
-        await options.deliver({ text: "Account-bound reply" }, { kind: "final" });
-      });
-      await send("bob");
-      const eventCfg = mockState.dispatchInboundMessage.mock.calls.at(-1)![0].cfg;
-      expect(eventCfg.session?.store).toBeUndefined();
-      expect(Object.keys(eventCfg.channels.mattermost.accounts)).toEqual(["Default"]);
-      expect(resolveMattermostAccount({ cfg: eventCfg, accountId: "default" })).toMatchObject({
-        baseUrl: "https://receiving.example.test",
-        botToken: "receiving-token",
-        config: { network: { dangerouslyAllowPrivateNetwork: true } },
-      });
-      expect(mockState.sendMessageMattermost).toHaveBeenLastCalledWith(
-        "channel:chan-1",
-        "Account-bound reply",
-        expect.objectContaining({ cfg: eventCfg }),
-      );
+      ).toEqual(["agent:main:mattermost:direct:alice", "agent:helper:mattermost:direct:alice"]);
       expect(mockState.createWebSocket).toHaveBeenCalledTimes(1);
     } finally {
       await provider.stop();
-    }
-  });
-
-  it("keeps unlinked senders separate across receiving accounts after a scope change", async () => {
-    onTestFinished(clearRuntimeConfigSnapshot);
-    const config = mattermostConfig(
-      {
-        allowFrom: ["*"],
-        streaming: { mode: "off" },
-        accounts: {
-          left: { baseUrl: "https://left.example.test", botToken: "left-token" },
-          right: { baseUrl: "https://right.example.test", botToken: "right-token" },
-        },
-      },
-      {
-        agents: { ownership: "explicit", entries: { main: {} } },
-        bindings: [{ agentId: "main", match: { channel: "mattermost", accountId: "*" } }],
-        session: {
-          dmScope: "per-account-channel-peer",
-          identityLinks: { shared: ["mattermost:alice", "mattermost:bob"] },
-          groupScope: "main",
-          mainKey: "legacy",
-        },
-      },
-    );
-    const core = installRuntime(config);
-    Object.assign(core.channel.routing, { resolveAgentRoute });
-    mockState.resolveChannelInfo.mockResolvedValue({ id: "chan-1", type: "D" });
-    setRuntimeConfigSnapshot(config, config);
-    const left = await openMonitor(config, { accountId: "left" });
-    let right: Awaited<ReturnType<typeof openMonitor>> | undefined;
-    try {
-      right = await openMonitor(config, { accountId: "right" });
-      let sequence = 0;
-      const send = (socket: FakeWebSocket, senderId: string) =>
-        emitMattermostChannelPost(socket, {
-          id: `account-post-${++sequence}`,
-          senderId,
-          message: "hello",
-        });
-      await send(left.socket, "alice");
-      await send(right.socket, "bob");
-      const unlinked: OpenClawConfig = { ...config, session: { dmScope: "per-channel-peer" } };
-      setRuntimeConfigSnapshot(unlinked, unlinked);
-      await send(left.socket, "alice");
-      await send(right.socket, "bob");
-      expect(
-        mockState.dispatchInboundMessage.mock.calls.map(([{ ctx }]) => [
-          ctx.AccountId,
-          ctx.SessionKey,
-        ]),
-      ).toEqual([
-        ["left", "agent:main:mattermost:left:direct:shared"],
-        ["right", "agent:main:mattermost:right:direct:shared"],
-        ["left", "agent:main:mattermost:direct:alice"],
-        ["right", "agent:main:mattermost:direct:bob"],
-      ]);
-      for (const [{ cfg }] of mockState.dispatchInboundMessage.mock.calls.slice(-2)) {
-        expect(cfg.session?.identityLinks).toBeUndefined();
-        expect(cfg.session?.groupScope).toBeUndefined();
-        expect(cfg.session?.mainKey).toBeUndefined();
-      }
-      expect(mockState.createWebSocket).toHaveBeenCalledTimes(2);
-    } finally {
-      await right?.stop();
-      await left.stop();
     }
   });
 

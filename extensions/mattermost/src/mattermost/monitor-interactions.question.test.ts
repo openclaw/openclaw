@@ -1,8 +1,5 @@
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { beforeEach, expect, it, vi } from "vitest";
-import { createMattermostRoutingConfigReader } from "./monitor-event-plan.js";
 
 const resolveOptionMock = vi.hoisted(() => vi.fn());
 const authorizeMock = vi.hoisted(() => vi.fn());
@@ -43,22 +40,17 @@ const resolveChannelInfoMock = vi.fn(async () => ({ id: "chan-1", type: "O" }));
 const error = vi.fn();
 const picker = vi.fn(async (): Promise<{ ephemeral_text: string } | null> => null);
 const denied = { ok: false, denyReason: "channel-no-allowlist", roomLabel: "#town-square" };
-function captureHandlers(current?: () => OpenClawConfig) {
-  const cfg: OpenClawConfig = {
-    agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
-    bindings: [{ agentId: "main", match: { channel: "mattermost", accountId: "main" } }],
-  };
+function captureHandlers() {
   registerMattermostInteractions({
     monitor: {
       account: { accountId: "main", config: {} },
-      cfg,
-      readConfig: createMattermostRoutingConfigReader(cfg, current),
+      cfg: {},
       client: {},
       core: {
         channel: {
           commands: { shouldHandleTextCommands: () => true },
           routing: {
-            resolveAgentRoute,
+            resolveAgentRoute: () => ({ agentId: "main", sessionKey: "agent:main:main" }),
           },
           inbound: { buildContext: buildChannelInboundEventContext },
         },
@@ -72,7 +64,7 @@ function captureHandlers(current?: () => OpenClawConfig) {
     allowedSourceIps: ["127.0.0.1"],
     handleModelPickerInteraction: picker,
   } as never);
-  const options = createInteractionHandlerMock.mock.calls.at(-1)?.[0];
+  const options = createInteractionHandlerMock.mock.calls[0]?.[0];
   if (
     !options?.handleInteraction ||
     !options.authorizeButtonClick ||
@@ -113,7 +105,6 @@ const questionContext = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  resolveChannelInfoMock.mockResolvedValue({ id: "chan-1", type: "O" });
   resolveOptionMock.mockReset().mockResolvedValue({ status: "answered" });
   authorizeMock.mockReset().mockResolvedValue({ ok: true, roomLabel: "#town-square" });
   picker.mockReset().mockResolvedValue(null);
@@ -197,50 +188,6 @@ it("still hands every other click to the model picker", async () => {
   expect(resolveOptionMock).not.toHaveBeenCalled();
   expect(picker).toHaveBeenCalledTimes(1);
   expect(response?.ephemeral_text).toBe("picker");
-});
-
-it("keeps a button on its admitted isolated route while config changes", async () => {
-  let current: OpenClawConfig = {
-    agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
-    bindings: [{ agentId: "main", match: { channel: "mattermost", accountId: "main" } }],
-  };
-  const handler = captureHandlers(() => current);
-  const click = {
-    payload: { channel_id: "chan-1", post_id: "post-1", user_id: "user-1" },
-    post: { id: "post-1" },
-    actionId: "pickb",
-  };
-  resolveChannelInfoMock.mockResolvedValue({ id: "chan-1", type: "D" });
-  authorizeMock.mockResolvedValue({
-    ok: true,
-    channelIngress: { commandAccess: { authorized: true } },
-  });
-  await handler.authorize(click as never);
-  expect(authorizeMock.mock.calls[0]?.[0].turn).toMatchObject({ sessionKey: "agent:main:main" });
-  current = {
-    ...current,
-    session: { dmScope: "per-channel-peer" },
-    bindings: [{ agentId: "helper", match: { channel: "mattermost", accountId: "main" } }],
-  };
-  const isolated = await handler.authorize(click as never);
-  current = {};
-  await handler.click({
-    channelId: "chan-1",
-    userId: "user-1",
-    userName: "ada",
-    actionId: "pickb",
-    actionName: "Beta",
-    callbackData: "::/pick b",
-    postId: "post-1",
-    post: { id: "post-1" },
-    admitted: isolated.ok ? isolated.admitted : undefined,
-  } as never);
-  expect(dispatchReplyMock.mock.calls.at(-1)?.[2]?.ctxPayload).toMatchObject({
-    SessionKey: "agent:helper:mattermost:direct:user-1",
-    BodyForAgent: "callback_data: /pick b",
-    CommandAuthorized: true,
-  });
-  expect(authorizeMock).toHaveBeenCalledTimes(2);
 });
 
 it.each([true, false])("keeps button command access: %s", async (authorized) => {

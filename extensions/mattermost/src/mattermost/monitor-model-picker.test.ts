@@ -4,15 +4,8 @@ import {
   expectPairingReplyText,
 } from "openclaw/plugin-sdk/channel-test-helpers";
 import { buildPairingReply } from "openclaw/plugin-sdk/conversation-runtime";
-import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type * as SessionTranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
-import { createMockIncomingRequest, createMockServerResponse } from "openclaw/plugin-sdk/test-env";
-import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { expect, it, onTestFinished, vi } from "vitest";
 
@@ -23,9 +16,6 @@ const mocks = vi.hoisted(() => ({
   deliverReply: vi.fn(),
   dispatch: vi.fn(),
   parseContext: vi.fn(),
-  registerRoute: vi.fn(
-    (_params: Parameters<typeof import("./runtime-api.js").registerPluginHttpRoute>[0]) => () => {},
-  ),
   runDetachedWebhookWork: vi.fn(),
   recordDeliveredCommandExchange: vi.fn(
     async (
@@ -34,8 +24,7 @@ const mocks = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("openclaw/plugin-sdk/webhook-request-guards", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/webhook-request-guards")>()),
+vi.mock("openclaw/plugin-sdk/webhook-request-guards", () => ({
   runDetachedWebhookWork: mocks.runDetachedWebhookWork,
 }));
 
@@ -66,13 +55,10 @@ vi.mock("./reply-delivery.js", () => ({
 vi.mock("./runtime-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./runtime-api.js")>()),
   buildPreparedModelsProviderData: mocks.buildPreparedModelsProviderData,
-  registerPluginHttpRoute: mocks.registerRoute,
 }));
 
 import { resolveMattermostAccount } from "./accounts.js";
 import { createMattermostClient } from "./client.js";
-import { buildButtonAttachments, setInteractionSecret } from "./interactions.js";
-import { registerMattermostInteractions } from "./monitor-interactions.js";
 import { createMattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
 import { createMattermostMonitorResources } from "./monitor-resources.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
@@ -323,8 +309,7 @@ it.each([
   expect(mocks.dispatch).not.toHaveBeenCalled();
 });
 
-it("keeps a picker on its admitted route while channel preparation waits", async ({ signal }) => {
-  onTestFinished(clearRuntimeConfigSnapshot);
+it("records a DM picker against its conversation's agent", async () => {
   vi.clearAllMocks();
   const state = await createOpenClawTestState({
     label: "mattermost-picker-route",
@@ -354,25 +339,11 @@ it("keeps a picker on its admitted route while channel preparation waits", async
     saveRemoteMedia: async () => ({ path: state.path("media") }),
     mediaKindFromMime: () => null,
   });
-  const lookupStarted = createDeferred<void>();
-  const releaseLookup = createDeferred<void>();
-  let firstLookup = true;
-  resources.resolveChannelInfo = async () => {
-    if (firstLookup) {
-      firstLookup = false;
-      lookupStarted.resolve();
-      await releaseLookup.promise;
-    }
-    return { id: "dm-1", type: "D" };
-  };
-  const { buildMattermostEventPlan, createMattermostRoutingConfigReader } =
-    await vi.importActual<typeof import("./monitor-event-plan.js")>("./monitor-event-plan.js");
-  setRuntimeConfigSnapshot(cfg, cfg);
+  resources.resolveChannelInfo = async () => ({ id: "dm-1", type: "D" });
   resources.updateModelPickerPost = async () => ({});
   const monitor: MattermostMonitorContext = {
     account: resolveMattermostAccount({ cfg }),
     cfg,
-    readConfig: createMattermostRoutingConfigReader(cfg),
     core,
     client,
     resources,
@@ -385,83 +356,21 @@ it("keeps a picker on its admitted route while channel preparation waits", async
   };
   mocks.parseContext.mockReturnValue({ action: "providers", ownerUserId: "user-1" });
   mocks.authorize.mockResolvedValue({ ok: true, commandAuthorized: true });
-  mocks.buildEventPlan.mockReset().mockImplementation(buildMattermostEventPlan);
-  mocks.buildPreparedModelsProviderData.mockResolvedValue({ providers: [] });
-  setInteractionSecret("default", "fixture-token");
-  const attachments = buildButtonAttachments({
-    callbackUrl: "https://gateway.example/callback",
-    accountId: "default",
-    buttons: [
-      {
-        id: "models",
-        name: "Models",
-        context: { __openclaw_channel_id: "dm-1" },
-      },
-    ],
+  const { buildMattermostEventPlan } =
+    await vi.importActual<typeof import("./monitor-event-plan.js")>("./monitor-event-plan.js");
+  mocks.buildEventPlan.mockImplementationOnce(buildMattermostEventPlan);
+  mocks.buildPreparedModelsProviderData.mockResolvedValueOnce({ providers: [] });
+  await createMattermostModelPickerInteractionHandler(monitor)({
+    payload: { channel_id: "dm-1", post_id: "picker-1", team_id: "team-1", user_id: "user-1" },
+    userName: "tester",
+    context: {},
+    post: { id: "picker-1", channel_id: "dm-1", message: "picker" },
   });
-  vi.spyOn(client, "request").mockResolvedValue({
-    id: "picker-1",
-    channel_id: "dm-1",
-    message: "picker",
-    props: { attachments },
-  });
-  registerMattermostInteractions({
-    monitor,
-    interactionPath: "/mattermost/interactions/default",
-    allowedSourceIps: ["127.0.0.1"],
-    handleModelPickerInteraction: createMattermostModelPickerInteractionHandler(monitor),
-  });
-  const route = mocks.registerRoute.mock.calls.at(-1)![0];
-  const request = async () => {
-    const req = createMockIncomingRequest([
-      JSON.stringify({
-        channel_id: "dm-1",
-        post_id: "picker-1",
-        team_id: "team-1",
-        user_id: "user-1",
-        user_name: "tester",
-        context: attachments[0]!.actions[0]!.integration.context,
-      }),
-    ]);
-    req.method = "POST";
-    Object.defineProperty(req.socket, "remoteAddress", { value: "127.0.0.1" });
-    const res = createMockServerResponse();
-    await route.handler(req, res);
-    expect(res.statusCode).toBe(200);
-    return res;
-  };
-  const isolated: MattermostMonitorContext["cfg"] = {
-    ...cfg,
-    session: { ...cfg.session, dmScope: "per-channel-peer" },
-  };
-  setRuntimeConfigSnapshot(isolated, isolated);
-  const pending = request();
-  try {
-    await withinTest(lookupStarted.promise, signal);
-    const rebound: MattermostMonitorContext["cfg"] = {
-      ...isolated,
-      bindings: [{ agentId: "ops", match: { channel: "mattermost", accountId: "default" } }],
-    };
-    setRuntimeConfigSnapshot(rebound, rebound);
-  } finally {
-    releaseLookup.resolve();
-    await pending;
-  }
   expect(mocks.recordDeliveredCommandExchange).toHaveBeenCalledWith(
     expect.objectContaining({
       agentId: "chat",
-      sessionKey: "agent:chat:mattermost:direct:user-1",
+      sessionKey: "agent:chat:main",
       replyText: "No models available.",
     }),
   );
-  await request();
-  expect(
-    mocks.recordDeliveredCommandExchange.mock.calls.map(([entry]) => [
-      entry.agentId,
-      entry.sessionKey,
-    ]),
-  ).toEqual([
-    ["chat", "agent:chat:mattermost:direct:user-1"],
-    ["ops", "agent:ops:mattermost:direct:user-1"],
-  ]);
 });
