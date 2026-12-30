@@ -15,6 +15,7 @@ import type { PreparedSqliteReadOnlyLocation } from "../infra/sqlite-readonly-lo
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
+import type { OpenClawStateReadAuthority } from "./openclaw-state-read.types.js";
 
 export const artifactPreservingReads = resolveGlobalSingleton(
   Symbol.for("openclaw.artifactPreservingStateReads"),
@@ -57,17 +58,29 @@ export function cliStateReadTimeoutMs(): number | undefined {
     : undefined;
 }
 
+export function remainingStateReadAdmissionMs(deadlineAtMs: number | undefined): number {
+  return deadlineAtMs === undefined
+    ? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS
+    : Math.max(0, deadlineAtMs - Date.now());
+}
+
 export function prepareStateReadAdmission<T>(
   databasePath: string,
-  signal: AbortSignal,
+  { signal, cliAdmissionDeadlineAtMs }: OpenClawStateReadAuthority,
   prepare: () => Promise<T>,
 ): () => Promise<T> {
-  const busyTimeoutMs =
-    cliStateReadTimeoutMs() ??
-    (isStartupConfigStateRead() ? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS : undefined);
-  return busyTimeoutMs === undefined
-    ? prepare
-    : () => withStateDatabaseColdAdmissionAsync({ databasePath, signal, busyTimeoutMs }, prepare);
+  if (cliAdmissionDeadlineAtMs === undefined && !isStartupConfigStateRead()) {
+    return prepare;
+  }
+  return () =>
+    withStateDatabaseColdAdmissionAsync(
+      {
+        databasePath,
+        signal,
+        busyTimeoutMs: remainingStateReadAdmissionMs(cliAdmissionDeadlineAtMs),
+      },
+      prepare,
+    );
 }
 
 export function withArtifactPreservingStateReads<T>(

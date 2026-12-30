@@ -319,6 +319,7 @@ class StateReadTransport {
           liveStateReads: context.liveStateReads,
         },
         databasePath: context.admission.databasePath,
+        cliAdmissionDeadlineAtMs: authority.cliAdmissionDeadlineAtMs,
         location,
         checkFreshAdmission,
         expectedIdentity,
@@ -371,11 +372,7 @@ class StateReadTransport {
         }
       };
       const task = pool.pool.runTask(
-        prepareStateReadAdmission(
-          context.admission.databasePath,
-          authority.signal,
-          prepareDispatch,
-        ),
+        prepareStateReadAdmission(context.admission.databasePath, authority, prepareDispatch),
         {
           signal: authority.signal,
           inputBytes: requestBytes(request),

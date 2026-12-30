@@ -12,6 +12,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { PostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
 import { createSqliteFamilyEngines } from "../infra/database-engine/selection-fixture.test-support.js";
 import type { DatabaseEngineSelection } from "../infra/database-engine/types.js";
+import { StateDatabaseAdmissionPendingError } from "../infra/gateway-state-owner-errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { closePostgresPool } from "../infra/postgres-sync/pool.js";
 import type { BridgeWorkerData } from "../infra/postgres-sync/protocol.js";
@@ -510,6 +511,25 @@ describe.each([
   });
 
   if (command.type === "backup.runs") {
+    it("does not restart an expired CLI admission window at the worker", async () => {
+      freshAdmission.mockImplementationOnce(() => {
+        throw new StateDatabaseAdmissionPendingError(request.databasePath, "Schema lease pending");
+      });
+      const reply = await mock.handler(
+        {
+          ...request,
+          command,
+          checkFreshAdmission: true,
+          cliAdmissionDeadlineAtMs: Date.now() - 1,
+        },
+        channel,
+      );
+
+      expect(reply).toMatchObject({ ok: false, message: "Schema lease pending" });
+      expect(freshAdmission).toHaveBeenCalledOnce();
+      expect(mock.open).not.toHaveBeenCalled();
+    });
+
     it("checks the filesystem policy once while loading a registered handler", async () => {
       const filesystem = await import("../infra/sqlite-wal-filesystem.js");
       const { stateReadRegistry } = await import("./openclaw-state-read-operation-registry.js");

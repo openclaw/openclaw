@@ -91,6 +91,7 @@ export type OpenClawStateReadLocation = {
 };
 
 export type OpenClawStateReadAuthority = {
+  cliAdmissionDeadlineAtMs?: number;
   signal: AbortSignal;
   assertCurrent(this: void): void;
 };
@@ -257,6 +258,7 @@ export type OpenClawStateReadCommand =
       conflictBindings: readonly WorkerPlacementConflictBinding[];
     };
 export type OpenClawStateReadRequest = {
+  cliAdmissionDeadlineAtMs?: number;
   postgresTrace?: PostgresTrace;
   context: SqliteWorkerStateContext;
   databasePath: string;

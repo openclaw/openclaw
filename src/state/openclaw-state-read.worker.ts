@@ -22,8 +22,8 @@ import { serveOwnedWorkerTasks } from "../infra/worker-task-server.js";
 import { ownedWorkerBytes } from "../infra/worker-transfer-bytes.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { pluginMetadataReadOperations } from "../plugins/plugin-metadata-state.read.worker.js";
+import { remainingStateReadAdmissionMs } from "./artifact-preserving-state-reads.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
-import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 import { openDoctorStateSchemaReadAdmission } from "./openclaw-state-db-doctor-schema.js";
 import {
   closeIdleOpenClawStateReadConnections,
@@ -152,7 +152,10 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       const quarantineStorePath = resolveQuarantineStorePath(input.context.environment);
       if (input.checkFreshAdmission) {
         withStateDatabaseColdAdmission(
-          { databasePath: input.databasePath, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
+          {
+            databasePath: input.databasePath,
+            busyTimeoutMs: remainingStateReadAdmissionMs(input.cliAdmissionDeadlineAtMs),
+          },
           () =>
             openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(
               input.databasePath,
