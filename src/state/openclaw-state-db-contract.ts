@@ -111,7 +111,7 @@ export const LAZY_ADDITIVE_STATE_INDEXES = [
   "idx_session_inbox_open",
 ] as const;
 export const OPENCLAW_SQLITE_BUSY_TIMEOUT_MS = 5_000;
-export const OPENCLAW_REPLACE_INSTALL_GUIDANCE =
+export const REPLACE_INSTALL_GUIDANCE =
   "To replace this one, see https://docs.openclaw.ai/install. If this device runs a node, see https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand.";
 export const OPENCLAW_DATABASE_SCHEMA_DOCS_URL =
   "https://docs.openclaw.ai/reference/database-schemas";

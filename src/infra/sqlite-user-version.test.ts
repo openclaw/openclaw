@@ -6,7 +6,7 @@ vi.mock("../version.js", async (importOriginal) => {
   return { ...actual, resolveRuntimeServiceCommit: () => "aaaaaaa" };
 });
 import { OpenClawDatabaseSchemaPreflightError } from "../state/openclaw-database-preflight.messages.js";
-import { OPENCLAW_REPLACE_INSTALL_GUIDANCE } from "../state/openclaw-state-db-contract.js";
+import { REPLACE_INSTALL_GUIDANCE } from "../state/openclaw-state-db-contract.js";
 import { VERSION } from "../version.js";
 import { enableNodeSqliteKyselyStatementCache } from "./kysely-sync-cache-state.js";
 import {
@@ -70,7 +70,7 @@ it.each(["runtime", "doctor-maintenance"] as const)("handles %s writers", (kind)
     expect(error.message.includes("newer than this Gateway")).toBe(newer);
     expect(error.message).not.toContain("doctor --fix");
     expect(error.message).not.toContain("openclaw update");
-    expect(error.message.includes(OPENCLAW_REPLACE_INSTALL_GUIDANCE)).toBe(newer);
+    expect(error.message.includes(REPLACE_INSTALL_GUIDANCE)).toBe(newer);
     const writerShown =
       kind === "runtime" ? Boolean(writer) : Boolean(writer) && writer !== VERSION;
     expect(error.message.includes("It was written")).toBe(writerShown);
@@ -92,7 +92,7 @@ it.each(["runtime", "doctor-maintenance"] as const)("handles %s writers", (kind)
       expect(preflight.message.includes("Use a build that supports these schemas")).toBe(!newer);
       expect(preflight.message).not.toContain("at least as new as the writer");
       expect(preflight.message).not.toContain("openclaw update");
-      expect(preflight.message.includes(OPENCLAW_REPLACE_INSTALL_GUIDANCE)).toBe(newer);
+      expect(preflight.message.includes(REPLACE_INSTALL_GUIDANCE)).toBe(newer);
     }
   }
 });
@@ -108,5 +108,5 @@ it("keeps recommending openclaw update when only an agent database is newer", ()
     },
   ]);
   expect(message).toContain("or run openclaw update");
-  expect(message).not.toContain(OPENCLAW_REPLACE_INSTALL_GUIDANCE);
+  expect(message).not.toContain(REPLACE_INSTALL_GUIDANCE);
 });
