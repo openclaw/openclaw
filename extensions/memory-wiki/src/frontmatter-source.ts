@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import YAML, { type Document, type Scalar, type ScalarTag } from "yaml";
+import { WIKI_PAGE_GROUPS } from "./wiki-page-kinds.js";
 
 const FRONTMATTER_PATTERN = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const CR_FRONTMATTER_PATTERN =
@@ -21,7 +22,7 @@ export function matchWikiFrontmatter(content: string) {
     return match;
   }
   const source = candidate[1]!.replace(/\r\n?/g, "\n");
-  if (/^[ \t\n]*#{1,6}(?:[ \t]|\n|$)/.test(source)) {
+  if (/^[ \t]*(?:\n|#{1,6}(?:[ \t]|\n|$))/.test(source)) {
     return match;
   }
   const doc = YAML.parseDocument(source);
@@ -33,7 +34,7 @@ export function matchWikiFrontmatter(content: string) {
     return [candidate[0], source] as const;
   }
   const id = doc.get("id");
-  if (typeof id !== "string" || !id.trim()) {
+  if (typeof id !== "string" || !WIKI_PAGE_GROUPS.some(({ kind }) => id.startsWith(kind + "."))) {
     return match;
   }
   return [candidate[0], source] as const;

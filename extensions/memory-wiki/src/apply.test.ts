@@ -15,6 +15,17 @@ function mutate(config: Parameters<typeof apply>[0]["config"], mutation: unknown
 const synthesis = { title: "Alpha *Synthesis* #", body: "Summary.", sourceIds: ["source.alpha"] };
 
 describe("applyMemoryWikiMutation", () => {
+  it("preserves a CR ticket starting with an ID when updating the page status", async () => {
+    const { config, write, read } = await createVault();
+    const target = "sources/report.md";
+    const body = "---\r\rid: TICKET-417\rstatus: Copperleaf is ready.\r\r---\rNext paragraph.";
+    await write(target, body);
+    await mutate(config, { op: "metadata", lookup: target, status: "review" });
+    const updated = parseWikiMarkdown(await read(target));
+    expect(updated.frontmatter.status).toBe("review");
+    expect(updated.body).toContain(body);
+  });
+
   it.each([
     ["---\r# Release handoff\r", "TICKET-417"],
     ["---\r# Release handoff\r\r", "TICKET-417"],
