@@ -8724,12 +8724,12 @@ class ChatController internal constructor(
     val content = obj["content"]
     if (content !is JsonArray && content.asJsonStringOrNull() == null && obj["text"].asJsonStringOrNull() == null) throw InvalidHistoryCursor()
     val parsed = parseMessage(obj) ?: throw InvalidHistoryCursor()
+    val entryId = parsed.entryId ?: payload.nonBlankString("messageId") ?: throw InvalidHistoryCursor()
     val message =
       parsed.copy(
-        entryId = parsed.entryId ?: payload.nonBlankString("messageId"),
-        streamFallbackItemId = parsed.streamFallbackItemId ?: if (parsed.phase == "commentary") singleSignedTextItemId(obj) else null,
+        entryId = entryId,
+        streamFallbackItemId = parsed.streamFallbackItemId ?: if (parsed.phase == "commentary") singleCommentaryItemId(obj, entryId) else null,
       )
-    if (message.entryId == null) throw InvalidHistoryCursor()
     return mergeHistoryMessages(messages, listOf(message))
   }
 
@@ -9634,12 +9634,42 @@ internal fun parseChatMessageContent(el: JsonElement): ChatMessageContent? {
 
 private fun parseTextSignature(signature: String): JsonObject? = runCatching { Json.parseToJsonElement(signature).asObjectOrNull() }.getOrNull()?.takeIf { it["v"] == JsonPrimitive(1) }
 
-private fun singleSignedTextItemId(obj: JsonObject): String? {
-  val block = obj["content"].asArrayOrNull()?.singleOrNull().asObjectOrNull() ?: return null
-  if (block["type"].asStringOrNull() !in setOf("text", "input_text", "output_text") || block["text"].asJsonStringOrNull().isNullOrBlank()) return null
+private fun signedTextItemId(block: JsonObject): String? {
   val signature = block["textSignature"].asJsonStringOrNull() ?: return null
   val id = if (signature.startsWith("{")) parseTextSignature(signature)?.get("id").asJsonStringOrNull() else signature
   return id?.trim()?.takeIf(String::isNotEmpty)
+}
+
+private fun singleCommentaryItemId(
+  obj: JsonObject,
+  entryId: String,
+): String? {
+  if (obj["stopReason"].asJsonStringOrNull() == "error" || obj["errorMessage"].asJsonStringOrNull() != null) return null
+  var groupId: String? = null
+  var projectsFallback = false
+  for (element in obj["content"].asArrayOrNull() ?: return null) {
+    val block = element.asObjectOrNull() ?: return null
+    when (block["type"].asJsonStringOrNull()) {
+      "text", "input_text", "output_text" -> {
+        val text = block["text"].asJsonStringOrNull() ?: return null
+        val signedId = signedTextItemId(block)
+        val itemId = signedId ?: entryId.trim()
+        if (groupId != null && groupId != itemId) return null
+        groupId = itemId
+        if (signedId != null && text.isNotBlank()) projectsFallback = true
+      }
+
+      "image", "audio", "video", "attachment", "attachment_error" -> {
+        if (groupId == null) return null
+        projectsFallback = true
+      }
+
+      else -> {
+        return null
+      }
+    }
+  }
+  return groupId.takeIf { projectsFallback }
 }
 
 private fun parseChatAssistantPhase(

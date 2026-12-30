@@ -425,14 +425,28 @@ class ChatControllerHistoryCursorTest {
       assertEquals(listOf(null, "d1", "d2"), requests.map { it["cursor"]?.jsonPrimitive?.content })
     }
 
-  private fun savedNote(item: String) = """{"role":"assistant","content":[{"type":"text","text":"Same text"}],"openclawStreamFallback":{"source":"segment","itemId":"$item"},"__openclaw":{"id":"message-1"}}"""
+  private val noteText = """{"type":"text","text":"Same text"}"""
+
+  private fun savedNote(
+    item: String,
+    content: String = noteText,
+  ) = """{"role":"assistant","content":[$content],"openclawStreamFallback":{"source":"segment","itemId":"$item"},"__openclaw":{"id":"message-1"}}"""
 
   @Test
   fun onlyASingleSignedProgressNoteKeepsItsLiveIdAfterCursorReset() =
     runTest {
-      for (items in listOf(listOf("fragment-a"), listOf("fragment-a", "fragment-b"))) {
-        val blocks = items.joinToString(",") { """{"type":"text","text":"Same text","textSignature":"{\"v\":1,\"id\":\"$it\"}"}""" }
-        val live = """{"role":"assistant","phase":"commentary","display":true,"content":[$blocks],"__openclaw":{"id":"message-1"}}"""
+      fun displayedNote(
+        blocks: String,
+        extra: String,
+      ) = """{"role":"assistant","phase":"commentary","display":true,"content":[$blocks],"__openclaw":{"id":"message-1"}$extra}"""
+
+      fun checkHandoff(
+        blocks: String,
+        history: String,
+        vararg items: String?,
+        extra: String = "",
+      ) {
+        val live = displayedNote(blocks, extra)
         val reset = CompletableDeferred<String>()
         var snapshot = page("", """, "deltaCursor":"d1"""")
         val controller =
@@ -448,14 +462,45 @@ class ChatControllerHistoryCursorTest {
         val pending = controller.messages.value.single()
         assertFalse(pending.isSyntheticDisplay)
 
-        snapshot = page(items.joinToString(",", transform = ::savedNote), """, "deltaCursor":"d2"""")
+        snapshot = page(history, """, "deltaCursor":"d2"""")
         reset.complete("""{"kind":"reset"}""")
         runCurrent()
         val saved = controller.messages.value
-        assertTrue(saved.all { it.isSyntheticDisplay })
-        assertEquals(items, saved.map { it.streamFallbackItemId })
+        assertEquals(items.toList(), saved.map { it.streamFallbackItemId })
+        assertEquals(items.map { it != null }, saved.map { it.isSyntheticDisplay })
         assertEquals(items.size, saved.map { it.id }.distinct().size)
-        assertEquals(items.size == 1, saved.any { it.id == pending.id })
+        val visible = saved.filter { it.content.isNotEmpty() }
+        assertTrue(visible.isNotEmpty())
+        if (visible.size == 1) {
+          assertEquals(pending.content, visible.single().content)
+          assertEquals(pending.id, visible.single().id)
+        } else {
+          assertTrue(saved.none { it.isSyntheticDisplay && it.id == pending.id })
+        }
+      }
+
+      fun signed(item: String) = """{"type":"text","text":"Same text","textSignature":"{\"v\":1,\"id\":\"$item\"}"}"""
+      val first = signed("a")
+      val second = signed("b")
+      val image = """{"type":"image","url":"/media/proof.png","mimeType":"image/png"}"""
+      val separateImage = """{"role":"assistant","content":[$image],"__openclaw":{"id":"message-1"}}"""
+      val a = savedNote("a")
+      val b = savedNote("b")
+      val withImage = savedNote("a", "$noteText,$image")
+      checkHandoff(first, a, "a")
+      checkHandoff("$first,$second", "$a,$b", "a", "b")
+      checkHandoff("$first,$image", withImage, "a")
+      checkHandoff("$first,$image,$first", savedNote("a", "$noteText,$image,$noteText"), "a")
+      checkHandoff("$image,$first", "$a,$separateImage", "a", null)
+      checkHandoff("$first,$image,$second", "$withImage,$b", "a", "b")
+      val media = "$noteText,$image"
+      val projected = savedNote("message-1", media)
+      checkHandoff(media, projected, "message-1")
+      val aborted = ",\"stopReason\":\"aborted\""
+      val emptyAbort = displayedNote("", aborted)
+      checkHandoff(media, "$projected,$emptyAbort", "message-1", null, extra = aborted)
+      for (extra in listOf(",\"stopReason\":\"error\"", ",\"errorMessage\":\"\"")) {
+        checkHandoff(media, displayedNote(media, extra), null, extra = extra)
       }
     }
 
