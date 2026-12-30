@@ -207,15 +207,6 @@ function readIndexedLogicalParents(
   );
 }
 
-function hasActiveLabels(projection: CurrentTranscriptProjection): boolean {
-  const labels = selectActiveTranscriptIdentityRows(projection.database)
-    .select("identity.seq")
-    .where("identity.session_id", "=", projection.resolved.sessionId)
-    .where("identity.event_type", "=", "label")
-    .limit(1);
-  return executeSqliteQueryTakeFirstSync(projection.database.db, labels) !== undefined;
-}
-
 export type SessionTranscriptActiveContextReadOptions = SessionTranscriptContextSelection & {
   maxMaterializedBytes?: number;
   carryCustomEntries?: boolean;
@@ -689,8 +680,8 @@ export function createSessionTranscriptActiveContextReader(
       bounded.truncated &&
       !projection.hasUnindexedPrefix &&
       fitted.rows.some(isReplaced) &&
-      !hasActiveLabels(projection) &&
-      !hasForkRowsStoredBeforeParents(projection);
+      // A label may point at a replaced message, and a late row loses its link across the gap.
+      !hasForkRowsStoredBeforeParents(projection, { orActiveLabel: true });
     const contextRows = omitsReplaced ? fitted.rows.filter((row) => !isReplaced(row)) : fitted.rows;
     const contextSequences = contextRows.map((row) => row.seq);
     const serializedBytes = contextRows.reduce(
