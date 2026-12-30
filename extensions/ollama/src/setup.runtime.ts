@@ -493,12 +493,7 @@ export async function validateOllamaNonInteractive(
       name: availableName,
       capabilities: inspectedModel.capabilities ?? listedModel?.capabilities,
     });
-  } else if (
-    models.every(isOllamaNonChatModel) ||
-    !(await enrichOllamaModelsWithContext(baseUrl, models)).some((model) =>
-      isUsableOllamaChatModel(ctx.config, baseUrl, model),
-    )
-  ) {
+  } else if (models.every(isOllamaNonChatModel)) {
     throw new Error(
       `No Ollama chat models are available at ${baseUrl}.\nPull a chat model first, then re-run setup.`,
     );

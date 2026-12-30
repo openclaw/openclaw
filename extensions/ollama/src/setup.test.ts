@@ -1160,44 +1160,31 @@ describe("Ollama non-interactive onboarding", () => {
     expect(result.models?.providers?.ollama?.apiKey).toBe("ollama-local");
   });
 
-  it.each([2_048, 8_192, undefined])(
-    "checks installed context before reset without pulling: %s",
-    async (contextWindow) => {
-      const { configure, runtime, fetchMock } = startNonInteractive({
-        tags: ["plain-chat"],
-        showResponse: () =>
-          jsonResponse({
-            capabilities: ["completion"],
-            ...(contextWindow === undefined
-              ? {}
-              : { model_info: { "llama.context_length": contextWindow } }),
-          }),
-      });
-      const validation = validateOllamaNonInteractive({
+  it("allows reset to download the default when only an undersized model is installed", async () => {
+    const { configure, runtime, fetchMock } = startNonInteractive({
+      tags: ["plain-chat"],
+      show: { "plain-chat": 2_048, gemma4: 131_072 },
+      capabilities: { "plain-chat": ["completion"], gemma4: ["completion", "tools"] },
+    });
+    await expect(
+      validateOllamaNonInteractive({
         authChoice: "ollama",
         config: {},
         baseConfig: {},
         opts: {},
         runtime,
         resolveApiKey: async () => null,
-      });
-      if (contextWindow === 2_048) {
-        await expect(validation).rejects.toThrow("No Ollama chat models");
-      } else {
-        await expect(validation).resolves.toBe(true);
-      }
-      const pulls = () =>
-        fetchMock.mock.calls
-          .filter(([input]) => requestUrl(input).endsWith("/api/pull"))
-          .map(([, init]) => JSON.parse(requestBodyText(init?.body)).model);
-      expect(pulls()).toEqual([]);
-      if (contextWindow !== 2_048) {
-        const config = await configure();
-        expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/gemma4" });
-        expect(pulls()).toEqual(["gemma4"]);
-      }
-    },
-  );
+      }),
+    ).resolves.toBe(true);
+    const pulls = () =>
+      fetchMock.mock.calls
+        .filter(([input]) => requestUrl(input).endsWith("/api/pull"))
+        .map(([, init]) => JSON.parse(requestBodyText(init?.body)).model);
+    expect(pulls()).toEqual([]);
+    const config = await configure();
+    expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/gemma4" });
+    expect(pulls()).toEqual(["gemma4"]);
+  });
 
   it("uses the smallest capable discovered model as the non-interactive default", async () => {
     const { fetchMock, configure } = startNonInteractive({

@@ -81,9 +81,6 @@ sidebarTitle: "Setup"
     - If a download fails, setup skips installed fallback models below the
       4,000-token chat minimum, including saved native per-model `num_ctx` limits.
       Unknown context windows use the usual default.
-    - With `--reset` and no named model, at least one installed chat model must
-      meet that minimum before configuration is reset. This check never downloads
-      a model; any needed download happens after reset, using the normal setup rules.
     - If Ollama cannot be reached, setup stops without saving.
     - Cloud tags such as `gemma4:cloud` need `ollama signin` on the Ollama host.
     - Embedding-only models cannot be the chat default.
