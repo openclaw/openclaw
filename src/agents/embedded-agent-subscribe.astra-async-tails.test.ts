@@ -1607,6 +1607,8 @@ it.each<{
       "<final>Counter B.</final>",
     ],
     "Tool result: <think>\n<final>Counter B.</final>",
+    ["[Tool Result for ID lookup]\n<fi", "<final>Counter B.</final> [[reply_to_", "current]]"],
+    '<tool_call>{"query":"<relevant-memories>"}</tool_call><final>Counter B.</final><relevant-memories>internal output</relevant-memories>',
     '[Tool Result for ID lookup]\n{"output":"<final>internal output</final>"}\n<final>Counter B.</final>',
     "<think>Checking.\nTool result: couldn't open file</think>\n<final>Counter B.</final>",
     "[TOOL_RESULT] output: couldn't read the file [/TOOL_RESULT]\n<final>Counter B.</final>",

@@ -161,15 +161,15 @@ function replyBlockSeparators(
       ? buildCodeSpanIndex(tag.text, code?.inlineState, code?.fenceState)
       : spans;
   }
-  return separators;
+  return controlSeparators(source, separators);
 }
 
-function joinSplitControls(
+function controlSeparators(
   parts: readonly string[],
   separators: readonly string[],
 ): readonly string[] {
   if (parts.length < 2 || !parts.some((part) => /[<[]/.test(part))) {
-    return parts;
+    return separators;
   }
   const text = parts.join("");
   const reply = createInlineReplyTagReader(text);
@@ -221,7 +221,7 @@ function joinSplitControls(
       boundary += parts[index]?.length ?? 0;
     }
   }
-  return adjusted ? mergeReplyFragments(parts, adjusted) : parts;
+  return adjusted ?? separators;
 }
 
 function separateFinalFence(
@@ -282,14 +282,10 @@ export function assembleReplyBlocks(
   if (source !== parts) {
     separators = replyBlockSeparators(source, remainingFromLast);
   }
-  const joined = joinSplitControls(source, separators);
-  if (joined !== source) {
-    separators = replyBlockSeparators(joined, remainingFromLast);
-  }
-  const blocks = joined.some((part) => part.includes("["))
-    ? stripBlockToolResults(joined, separators)
-    : joined;
-  if (blocks !== joined) {
+  const blocks = source.some((part) => part.includes("["))
+    ? stripBlockToolResults(source, separators)
+    : source;
+  if (blocks !== source) {
     separators = replyBlockSeparators(blocks, remainingFromLast);
   }
   return mergeReplyFragments(blocks, separators);

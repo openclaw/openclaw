@@ -5,6 +5,7 @@ import {
   stripLinesOutsideCode,
 } from "./markdown-code-regions.js";
 import { scanReasoningTags } from "./reasoning-tag-syntax.js";
+import { stripToolCallXmlTagsInternal } from "./tool-call-xml-transform.js";
 import { createQuotedStringScanner, parseXmlTagAt } from "./xml-tag-at.js";
 
 const MEMORY_TAG_RE = /<\s*(\/?)\s*relevant[-_]memories\b[^<>]*>/gi;
@@ -228,6 +229,14 @@ export function stripRelevantMemoriesTags(
   MEMORY_TAG_RE.lastIndex = 0;
 
   const codeRegions = findCodeRegions(text);
+  stripToolCallXmlTagsInternal(
+    text,
+    { stripFunctionCallsXmlPayloads: true },
+    false,
+    () => codeRegions,
+    undefined,
+    (start, end) => codeRegions.push({ start, end, block: false }),
+  );
   let result = "";
   let lastIndex = 0;
   let memoryStart: number | undefined;
