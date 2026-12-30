@@ -43,13 +43,26 @@ it.each(["configured SQLite path", "default session store"] as const)(
     }),
 );
 
-it.each(["once", "continuously"] as const)(
+it("does not start a cold discovery worker after shutdown", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const prepare = vi.spyOn(workerResources, "prepareSessionStoreCandidatesInWorker");
+    const reason = new Error("shutting down");
+    const storePath = state.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
+    const config = maintenanceConfig(storePath);
+    await expect(
+      runSessionColdStorageMaintenance({ config, signal: AbortSignal.abort(reason) }),
+    ).rejects.toBe(reason);
+    expect(prepare).not.toHaveBeenCalled();
+  }));
+
+it.each(["once", "continuously", "before shutdown"] as const)(
   "bounds registry discovery retry when the registry changes %s before archival",
   async (churn) =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const storePath = state.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
       const fixture = await createSessionColdStorageFixture(storePath);
       setTranscriptActivity(fixture.options, historicalId, 1);
+      const controller = new AbortController();
       const discover = workerResources.withSessionHistoryWorkerReadCandidates;
       let discoveryAttempts = 0;
       vi.spyOn(workerResources, "withSessionHistoryWorkerReadCandidates").mockImplementation(
@@ -58,10 +71,14 @@ it.each(["once", "continuously"] as const)(
             candidates,
             async (discovery) => {
               discoveryAttempts++;
+              expect(args[1]).toBe(controller.signal);
               return operation({
                 ...discovery,
                 readTargetInventory: async (request) => {
                   const result = await discovery.readTargetInventory(request);
+                  if (churn === "before shutdown" && discoveryAttempts === 2) {
+                    controller.abort(new Error("shutdown during discovery"));
+                  }
                   if (churn === "continuously" || discoveryAttempts === 1) {
                     const agentId = `discovery-race-${discoveryAttempts}`;
                     registerOpenClawAgentDatabase({
@@ -80,12 +97,15 @@ it.each(["once", "continuously"] as const)(
 
       const maintenance = runSessionColdStorageMaintenance({
         config: maintenanceConfig(storePath),
+        signal: controller.signal,
       });
       if (churn === "once") {
         await expect(maintenance).resolves.toEqual({
           archivedTranscripts: 1,
           externalizedTranscripts: 0,
         });
+      } else if (churn === "before shutdown") {
+        await expect(maintenance).rejects.toThrow("shutdown during discovery");
       } else {
         await expect(maintenance).rejects.toThrow(
           "Cold maintenance deferred after two agent database registry changes during target discovery",
