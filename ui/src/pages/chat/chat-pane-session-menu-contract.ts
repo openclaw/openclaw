@@ -25,6 +25,7 @@ export type HeaderMenuAction =
   | { kind: "fork"; title?: string }
   | { kind: "continue-in-terminal" }
   | { kind: "move-to-project" }
+  | { kind: "stop-all" }
   | { kind: "stop-cloud-worker" }
   | { kind: "plugin"; id: string };
 export type HeaderMenuActionKind = HeaderMenuAction["kind"];
@@ -34,6 +35,7 @@ export type HeaderSessionOperation = Exclude<
   {
     kind:
       | "move-session"
+      | "stop-all"
       | "stop-cloud-worker"
       | "open-in"
       | "copy-session-id"

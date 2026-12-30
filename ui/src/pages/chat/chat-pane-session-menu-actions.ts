@@ -12,6 +12,7 @@ import type {
   SidebarSessionMutationScope,
   SidebarSessionMutationResult,
 } from "../../components/app-sidebar-session-types.ts";
+import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { showInputDialog } from "../../components/input-dialog.tsx";
 import { hasSessionArchiveDescendants } from "../../components/session-menu-descendants.ts";
 import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
@@ -26,8 +27,10 @@ import {
   isNativeCatalogAdoptionSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { runSessionNavigationAction } from "../../lib/sessions/session-menu-navigation.ts";
+import { buildSessionRequestParams } from "../../lib/sessions/session-requests.ts";
 import { showToast } from "../../lib/toast.ts";
 import { runControlUiPluginAction } from "../../plugins/control-ui-actions.ts";
+import { canStopAllChatWork } from "./chat-pane-native-session-actions.ts";
 import type {
   ChatHeaderSessionActionSource,
   ChatHeaderWorkspaceDataOwner,
@@ -201,6 +204,64 @@ export async function loadHeaderWorkspaceData(
   await Promise.all(loads);
 }
 
+async function stopAllChatWork(
+  owner: ReturnType<ChatHeaderSessionActionSource["readOwner"]>,
+  row: GatewaySessionRow,
+) {
+  const scope = owner.captureHeaderSessionActionScope();
+  if (!scope) {
+    return;
+  }
+  const outcome = owner.headerOutcomeOwner;
+  const { key, agentId, sessionId } = row;
+  const isCurrent = () => {
+    const current = owner.state && selectedChatSessionRow(owner.state);
+    return (
+      owner.isHeaderSessionActionCurrent(scope, outcome) &&
+      current?.key === key &&
+      current.agentId === agentId &&
+      current.sessionId === sessionId &&
+      canStopAllChatWork(owner.context, current)
+    );
+  };
+  if (!isCurrent()) {
+    return;
+  }
+  try {
+    const confirmed = await showConfirmDialog({
+      title: t("chat.sessionHeader.stopAll.title", { title: owner.resolveHeaderSessionTitle(row) }),
+      message: t("chat.sessionHeader.stopAll.message"),
+      confirmLabel: t("chat.sessionHeader.stopAll.confirm"),
+      danger: true,
+      signal: scope.signal,
+      canConfirm: isCurrent,
+    });
+    if (!confirmed || !isCurrent()) {
+      return;
+    }
+    const receipt = await scope.client.request<{ ok: boolean; found: boolean; failures: string[] }>(
+      "sessions.forceKill",
+      buildSessionRequestParams(key, agentId),
+    );
+    if (!owner.isHeaderSessionActionCurrent(scope, outcome)) {
+      return;
+    }
+    const accepted =
+      receipt?.ok === true &&
+      receipt.found === true &&
+      Array.isArray(receipt.failures) &&
+      receipt.failures.length === 0;
+    showToast({
+      severity: accepted ? "info" : "warning",
+      message: accepted
+        ? t("chat.sessionHeader.stopAll.requested")
+        : t("chat.sessionHeader.stopAll.incomplete"),
+    });
+  } catch (error) {
+    owner.publishHeaderError(error, outcome);
+  }
+}
+
 export async function runChatHeaderSessionAction(
   owner: ReturnType<ChatHeaderSessionActionSource["readOwner"]>,
   action: HeaderMenuAction,
@@ -252,6 +313,9 @@ export async function runChatHeaderSessionAction(
       }),
     );
     return;
+  }
+  if (action.kind === "stop-all") {
+    return stopAllChatWork(owner, row);
   }
   if (action.kind === "move-to-project") {
     return moveHeaderSessionToProject(owner, row);

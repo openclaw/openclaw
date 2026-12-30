@@ -21,6 +21,17 @@ const hasMoveProjects = createSharedOwnerProjection(
     catalog.snapshot.result?.projects.some((project) => project.source !== "workspace") ?? false,
 );
 
+export function canStopAllChatWork(
+  context: ApplicationContext,
+  row: GatewaySessionRow | undefined,
+) {
+  return Boolean(
+    row?.sessionId &&
+    (row.hasActiveRun || row.status === "running" || row.status === "queued") &&
+    canCallGatewayMethod(context.gateway.snapshot, "sessions.forceKill", "operator.admin"),
+  );
+}
+
 export class ChatPaneNativeSessionActions {
   private readonly memo = new ChatPaneHeaderMemo<HeaderMenuSessionAction[]>();
 
@@ -33,6 +44,7 @@ export class ChatPaneNativeSessionActions {
     const enabled = context.nativeConversation?.supportsSessionActions;
     const pluginActions = enabled && row ? pluginSessionMenuActions(context.plugins, row) : [];
     const stopAction = resolveCloudWorkerStopAction(row?.placement);
+    const canStopAll = canStopAllChatWork(context, row);
     const canStop = Boolean(
       enabled &&
       stopAction &&
@@ -57,6 +69,7 @@ export class ChatPaneNativeSessionActions {
         canMoveToProject,
         ...pluginActions.flatMap(({ id, label, disabled }) => [id, label, disabled]),
         canStop,
+        canStopAll,
         row?.key,
         stopAction?.copyKey,
         context,
@@ -82,6 +95,17 @@ export class ChatPaneNativeSessionActions {
           icon: "plug",
           onActivate: () => onAction({ kind: "plugin", id: action.id }),
         })),
+        ...(canStopAll
+          ? [
+              {
+                id: "stop-all",
+                label: t("chat.sessionHeader.stopAll.action"),
+                icon: "stop" as const,
+                variant: "danger" as const,
+                onActivate: () => onAction({ kind: "stop-all" }),
+              },
+            ]
+          : []),
         ...(canStop && stopAction
           ? [
               {

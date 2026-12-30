@@ -90,6 +90,15 @@ const enChatSession = {
       current: "Reactions on this message",
     },
     sessionHeader: {
+      stopAll: {
+        action: "Stop all work…",
+        title: "Stop all work in {title}?",
+        message:
+          "This interrupts tasks, voice requests, subagents and commands in this chat and discards its queued messages. Commands may lose unsaved work. Completed actions can’t be undone.",
+        confirm: "Stop all work",
+        requested: "Stop requested. Some work may still be finishing.",
+        incomplete: "Some work may still be running. Check this chat before trying again.",
+      },
       sideChat: "Side chat",
       people: "People",
       participants: "Participants",
