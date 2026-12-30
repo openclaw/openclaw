@@ -163,6 +163,18 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(held.absentMobileUiRoute?.otherwiseCallable).toBe(false);
     input.preparedToolBase.toolsRaw.splice(1, 1, mobileUi);
 
+    catalog.mockClear();
+    input.attempt.sessionForkRequest = {
+      ownOutputLimit: false,
+      cachedReply: true,
+      pin: { prefix: "Pinned", tools: [mobileUi] },
+    };
+    const replay = await render();
+    expect(toolNames(replay.uncompactedEffectiveTools)).toEqual(["nodes", "mobile_ui"]);
+    expect(replay.absentMobileUiRoute).toBeUndefined();
+    expect(catalog).not.toHaveBeenCalled();
+    input.attempt.sessionForkRequest = undefined;
+
     catalog.mockResolvedValue({
       nodes: [{ ...android, commands: ["mobile.ui.observe"], connected: true }],
       connectedNodes: [],

@@ -112,8 +112,14 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   const tools = await withRuntimeToolSchemaQuarantine((record) =>
     normalizeTools(toolsEnabled ? toolsRaw : [], record),
   );
+  const replaysToolListing =
+    params.attempt.memoryFlushPin ||
+    params.attempt.sessionForkRequest?.pin ||
+    params.attempt.sessionForkRequest?.preparedRequest;
   const absentMobileUiRoute =
-    tools.some(isBuiltInMobileUiTool) && (await localCatalogRulesOutMobileUi())
+    !replaysToolListing &&
+    tools.some(isBuiltInMobileUiTool) &&
+    (await localCatalogRulesOutMobileUi())
       ? { otherwiseCallable: false }
       : undefined;
   phases.mark("attempt.bundle-tools.mcp-config");
