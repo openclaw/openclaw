@@ -77,10 +77,20 @@ suite.define(() => {
       const gateway = await installMockGateway(page, { sessionKey, historyMessages: [original] });
       await page.goto(`${suite.server.baseUrl}chat`);
       await gateway.waitForRequest("sessions.messages.subscribe");
+      const headerStyle = (header: Locator) =>
+        header.evaluate((node) => {
+          const { color, fontWeight } = getComputedStyle(node);
+          return { color, fontWeight };
+        });
+      const inlineHeader = await headerStyle(page.locator(".markdown-table th").first());
+      expect(inlineHeader.fontWeight).toBe("600");
       await exactButton(page, "Expand table").click();
       const dialog = page.getByRole("dialog", { name: "Expanded table" });
       const close = exactButton(dialog, "Close expanded table");
       await polledFocus(close).toBe(true);
+      expect(await headerStyle(page.locator(".markdown-table-dialog th").first())).toEqual(
+        inlineHeader,
+      );
 
       const note = message("user", "table-note", 2, [{ type: "text", text: "One more note." }]);
       await gateway.setHistoryMessages([original, note]);

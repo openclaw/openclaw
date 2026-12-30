@@ -1519,7 +1519,8 @@
   color: var(--text-strong);
 }
 
-.chat-thread .chat-text .markdown-table :where(th) {
+.chat-thread .chat-text .markdown-table :where(th),
+.chat-thread .markdown-table-dialog.chat-text :where(th) {
   color: var(--text-strong);
   font-weight: 600;
 }
