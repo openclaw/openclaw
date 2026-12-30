@@ -107,6 +107,24 @@ const shared = [
 const erase = { from: "draft", to: "" };
 const recreate = { from: "placeholder", to: "draft" };
 const textCases = [
+  ...[
+    { name: "whole block", to: "  ", live: true },
+    { name: "blank only", to: "\t\n", live: false },
+    { name: "before visible suffix", to: "  ", live: true, suffix: "answer" },
+    { name: "before later snapshot", to: "  ", live: false, suffix: "answer", bound: 100 },
+    { name: "visible inside padding", to: "  x  ", live: true, bound: 20 },
+    { name: "raw whitespace", initial: "  ", to: "  ", live: true },
+    { name: "whitespace becomes visible", initial: "  ", to: "x", live: true, bound: 20 },
+  ].map(({ name, to, live, suffix = "", bound, initial = "draft" }) => ({
+    outcome: "snapshot visibility / " + name,
+    initial,
+    raw: initial + suffix,
+    visible: to + suffix,
+    id: "m",
+    transforms: initial === to ? [] : [{ from: initial, to }],
+    live,
+    bound,
+  })),
   ...["Draft: ", "Draft: obsolete"].map((initial) => ({
     outcome: "same-index revision after " + initial.trim(),
     initial,

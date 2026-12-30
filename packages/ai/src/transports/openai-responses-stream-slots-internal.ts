@@ -701,7 +701,7 @@ function settleTextRanges(
   const ends = sorted.flatMap((position) => [position, position]);
   ends.push(raw.length);
   const visible = project(raw, ends, "settled");
-  if (visible === "") {
+  if (visible !== undefined && !/\S/u.test(visible)) {
     return;
   }
   const mapped = new Map<number, { lower: number; upper: number }>();
@@ -725,9 +725,9 @@ function settleTextRanges(
     const to = mapped.get(end);
     const status =
       (!candidate.part && start === 0 && end === raw.length && visible) ||
-      (from && to && from.upper < to.lower)
+      (visible !== undefined && from && to && /\S/u.test(visible.slice(from.upper, to.lower)))
         ? "visible"
-        : !from || !to || from.lower < to.upper
+        : visible === undefined || !from || !to || /\S/u.test(visible.slice(from.lower, to.upper))
           ? "ambiguous"
           : "hidden";
     const previous = visibility.get(candidate);
@@ -1130,7 +1130,12 @@ export function createResponsesOutputTracker(
         : undefined;
       for (const candidate of entries) {
         const seed = candidate.part;
-        if (!sameMessage || !seed || !sameIdentity(seed.itemId, completed.id)) {
+        if (
+          !sameMessage ||
+          !seed ||
+          !sameIdentity(seed.itemId, completed.id) ||
+          (!project && !/\S/u.test(seed.text))
+        ) {
           candidates.delete(candidate);
           continue;
         }
