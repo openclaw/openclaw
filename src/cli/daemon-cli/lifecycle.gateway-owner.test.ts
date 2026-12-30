@@ -213,10 +213,14 @@ it("restarts the selected foreground owner before reporting healthy recovery", a
   expect(after).toBeLessThan(lifecycleTestRuntime.writeJson.mock.invocationCallOrder[0]!);
 });
 
-it.each(["scheduled", "failed"] as const)(
-  "hands the update restart to the native service after its startup maintenance (%s)",
-  async (outcome) => {
-    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+it.each([
+  ["scheduled", "1"],
+  ["failed", "1"],
+  ["scheduled", ""],
+] as const)(
+  "hands the restart to the native service after its startup maintenance (%s, update=%s)",
+  async (outcome, updateMarker) => {
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", updateMarker);
     service.readRuntime.mockResolvedValue({ status: "running", pid: owner.pid });
     if (outcome === "scheduled") {
       service.restart.mockResolvedValue({ outcome });
@@ -245,5 +249,23 @@ it.each(["scheduled", "failed"] as const)(
     }
     expect(mocks.readOwner).toHaveBeenCalledTimes(2);
     expect(service.restart).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["running", "stopped"] as const)(
+  "waits for a starting service without an owner before restarting it (%s)",
+  async (status) => {
+    service.readRuntime.mockResolvedValue({ status, pid: owner.pid });
+    mocks.readOwner.mockReturnValue(undefined);
+    mocks.waitForGatewayHealthyListener.mockClear();
+
+    const { runDaemonRestart } = await import("./lifecycle.js");
+    await expect(runDaemonRestart({ json: true })).resolves.toBe(true);
+
+    const restarted = service.restart.mock.invocationCallOrder[0]!;
+    const waits = mocks.waitForGatewayHealthyListener.mock.invocationCallOrder.filter(
+      (order) => order < restarted,
+    );
+    expect(waits).toHaveLength(status === "running" ? 1 : 0);
   },
 );
