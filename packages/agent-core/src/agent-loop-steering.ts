@@ -11,7 +11,7 @@ import { isOpenClawSystemUpdateMessage, orderSystemUpdateMessages } from "./oper
 import type { AgentContext, AgentLoopConfig, AgentMessage } from "./types.js";
 
 export function isUserInput(message: AgentMessage): boolean {
-  return message.role === "user" && !message.operatorMessage;
+  return message.role === "user" && !message.operatorMessage && !message.synthetic;
 }
 
 export async function commitInputMessages(

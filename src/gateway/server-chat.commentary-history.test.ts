@@ -78,7 +78,7 @@ it.each(["marked", "unmarked", "unsigned"])(
   },
 );
 
-it.each(["before", "after", "both"] as const)(
+it.each(["before", "after", "both", "between"] as const)(
   "keeps progress %s the lookup in saved order",
   (position) => {
     const lookup = { type: "toolCall", id: "lookup-1", name: "lookup", arguments: {}, async: true };
@@ -90,9 +90,10 @@ it.each(["before", "after", "both"] as const)(
       openclawSplitAnswer: true,
       endTurn: false,
       content: [
-        ...(position !== "after" ? [before] : []),
+        ...(position === "before" || position === "both" ? [before] : []),
         lookup,
         ...(position !== "before" ? [after] : []),
+        ...(position === "between" ? [{ ...lookup, id: "lookup-2" }] : []),
       ],
       __openclaw: { id: "pending", runId: "current" },
     };
@@ -100,9 +101,14 @@ it.each(["before", "after", "both"] as const)(
     for (const includeCommentaryFallbacks of [true, false]) {
       const rows = projectChatDisplayMessages([pending], { includeCommentaryFallbacks });
       expect(rows.flatMap((row) => row.content)).toEqual([
-        ...(includeCommentaryFallbacks && position !== "after" ? [before] : []),
+        ...(includeCommentaryFallbacks && (position === "before" || position === "both")
+          ? [before]
+          : []),
         expect.objectContaining({ type: "toolCall", id: "lookup-1" }),
         ...(includeCommentaryFallbacks && position !== "before" ? [after] : []),
+        ...(position === "between"
+          ? [expect.objectContaining({ type: "toolCall", id: "lookup-2" })]
+          : []),
       ]);
       expect(rows.filter((row) => isCompletedAssistantReply(row, "current"))).toEqual([]);
       expect(rows.some((row) => hasTerminalRunOutcome(row, "current"))).toBe(false);

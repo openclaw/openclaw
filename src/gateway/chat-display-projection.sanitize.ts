@@ -757,7 +757,8 @@ export function sanitizeChatHistoryMessages(
   const next: unknown[] = [];
   for (const original of messages) {
     let message = original;
-    let toolPosition: number | undefined;
+    const start = next.length;
+    const toolsBefore: number[] = [];
     if (opts?.includeCommentaryFallbacks === true) {
       const projection = projectAssistantCommentaryFallbacks(
         message,
@@ -767,9 +768,6 @@ export function sanitizeChatHistoryMessages(
       message = projection.message;
       changed ||= message !== original;
       for (const [index, commentary] of projection.fallbacks.entries()) {
-        if (index === projection.beforeTools) {
-          toolPosition = next.length;
-        }
         changed = true;
         const hasMediaFacts = hasTranscriptMediaFacts(readRecord(commentary) ?? {});
         if (!hasMediaFacts && shouldDropAssistantHistoryMessage(commentary)) {
@@ -780,6 +778,7 @@ export function sanitizeChatHistoryMessages(
           maxChars,
           opts?.toolResultMaxChars,
         );
+        toolsBefore.push(projection.toolsBefore[index] ?? 0);
         next.push(projected.message);
       }
     }
@@ -789,10 +788,44 @@ export function sanitizeChatHistoryMessages(
     }
     const res = sanitizeChatHistoryMessage(message, maxChars, opts?.toolResultMaxChars);
     changed ||= res.changed;
-    if (toolPosition === undefined) {
+    const row = readRecord(res.message);
+    if (!toolsBefore.at(-1) || !row || !Array.isArray(row.content)) {
       next.push(res.message);
-    } else {
-      next.splice(toolPosition, 0, res.message);
+      continue;
+    }
+    const progress = next.splice(start);
+    const lastTool = row.content.findLastIndex((item) =>
+      isToolHistoryBlockType(readRecord(item)?.type),
+    );
+    let cursor = 0;
+    let tools = 0;
+    for (const [index, fallback] of progress.entries()) {
+      const first = cursor;
+      const count = toolsBefore[index] ?? 0;
+      while (cursor < row.content.length && tools < count) {
+        if (isToolHistoryBlockType(readRecord(row.content[cursor++])?.type)) {
+          tools++;
+        }
+      }
+      if (cursor > first) {
+        if (cursor > lastTool) {
+          next.push(first === 0 ? row : { ...row, content: row.content.slice(first) });
+          cursor = row.content.length;
+        } else {
+          next.push({
+            role: "assistant",
+            stopReason: "toolUse",
+            openclawSplitAnswer: true,
+            content: row.content.slice(first, cursor),
+            timestamp: row.timestamp,
+            __openclaw: row["__openclaw"],
+          });
+        }
+      }
+      next.push(fallback);
+    }
+    if (cursor < row.content.length) {
+      next.push({ ...row, content: row.content.slice(cursor) });
     }
   }
   return changed ? next : messages;

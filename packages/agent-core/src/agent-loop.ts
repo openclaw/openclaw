@@ -101,6 +101,13 @@ export async function runAgentLoop(
   const state = { context: { ...context, messages: [...context.messages] } };
   const promptContext = prompts.filter(isOpenClawSystemUpdateMessage);
   const inputPrompts = prompts.filter((message) => !isOpenClawSystemUpdateMessage(message));
+  if (config.resumeToolRepeatInput) {
+    const index = inputPrompts.findIndex(isUserInput);
+    const retry = inputPrompts[index];
+    if (retry?.role === "user") {
+      inputPrompts[index] = { ...retry, synthetic: true };
+    }
+  }
   const missingRecovery =
     !repeatState.recovery &&
     context.messages.findLast(
@@ -112,13 +119,8 @@ export async function runAgentLoop(
   }
   await emit({ type: "agent_start" });
   await emit({ type: "turn_start" });
-  let resumeInput = config.resumeToolRepeatInput;
   await commitInputMessages(inputPrompts, state.context, config, emit, newMessages, signal, () => {
-    if (resumeInput) {
-      resumeInput = false;
-    } else {
-      resetToolRepeatState(repeatState);
-    }
+    resetToolRepeatState(repeatState);
   });
   if (
     inputPrompts.length > 0 &&

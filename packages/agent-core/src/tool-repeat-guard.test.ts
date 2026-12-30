@@ -1047,6 +1047,44 @@ describe("agent loop repeat guard", () => {
     },
   );
 
+  it("requires retained recovery after an internal retry pauses on an independent result", async () => {
+    const state = createToolRepeatState();
+    const executed: string[] = [];
+    const tools = [makeTool("read", executed), makeTool("inspect", executed)];
+    const policy = { enabled: true, recoveryAttempts: 1, state };
+    const initial = captureAgent(
+      tools,
+      {
+        prepareNextTurnWithContext: ({ toolResults }) =>
+          toolResults.some((row) => row.toolCallId === "denied") ? { stop: true } : undefined,
+      },
+      [
+        Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+        [makeCall("read", "denied")],
+      ],
+    );
+    setInternalToolRepeatPolicy(initial.agent, policy);
+    await initial.agent.prompt("Check.");
+    const retry = captureAgent(tools, { prepareNextTurnWithContext: () => ({ stop: true }) }, [
+      [makeCall("inspect", "other")],
+    ]);
+    retry.agent.state.messages = structuredClone(initial.agent.state.messages);
+    setInternalToolRepeatPolicy(retry.agent, { ...policy, resumeInput: true });
+    await retry.agent.prompt("Continue this input");
+    expect(retry.agent.state.messages.at(-1)).toMatchObject({
+      role: "toolResult",
+      toolCallId: "other",
+    });
+    const copy = captureAgent(tools, {}, [[makeCall("read", "retry")], answer]);
+    copy.agent.state.messages = structuredClone(retry.agent.state.messages);
+    setInternalToolRepeatPolicy(copy.agent, { enabled: true, recoveryAttempts: 1 });
+    await expect(copy.agent.continue()).rejects.toMatchObject({ role: "toolResult" });
+    expect(copy.requests).toHaveLength(0);
+    expect(executed.filter((name) => name === "read")).toHaveLength(19);
+    await copy.agent.prompt("New input");
+    expect(executed.filter((name) => name === "read")).toHaveLength(20);
+  });
+
   it("keeps the exhausted stop if the queued steer is withdrawn before commit", async () => {
     const { agent, requests } = captureAgent(
       [makeTool("read")],
