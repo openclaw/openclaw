@@ -1,10 +1,21 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import type { ChatSendStatusActions } from "./components/chat-message-send-status-view.tsx";
+
+export type ChatQueueRetryActions = {
+  onRetryQueuedMessage?: (id: string) => void;
+  editingQueuedMessageId?: string | null;
+  queuedMessageAction?: {
+    id: string;
+    label?: string;
+    waitingForPlacement?: boolean;
+    onAction?: () => void;
+    onDiscard?: () => void;
+  };
+};
 
 export function chatQueueRetryAction(
   status: { id: string; state: ChatQueueItem["sendState"] },
-  actions: ChatSendStatusActions,
+  actions: ChatQueueRetryActions,
 ) {
   if (
     status.id === actions.editingQueuedMessageId ||

@@ -4,30 +4,25 @@ import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-sessio
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import type { PendingSteer } from "../chat-pending-inputs.ts";
-import { chatQueueRetryAction, isChatSendReconnecting } from "../chat-send-presentation.ts";
+import {
+  chatQueueRetryAction,
+  isChatSendReconnecting,
+  type ChatQueueRetryActions,
+} from "../chat-send-presentation.ts";
 import type { readPendingSendStatus } from "../chat-thread-items.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 registerEnglishCatalog(registerChatSessionEnglish);
 
-export type ChatSendStatusActions = {
+export type ChatSendStatusActions = ChatQueueRetryActions & {
   onSteerNow?: (runId: string) => void;
   connected?: boolean;
-  onRetryQueuedMessage?: (id: string) => void;
-  editingQueuedMessageId?: string | null;
   failedMessageEdit?: {
     ids: ReadonlySet<string>;
     onEdit: (id: string, source: "transcript") => void;
   };
   retryPositions?: ReadonlyMap<string, number>;
   onDiscardQueuedMessage?: (id: string) => void;
-  queuedMessageAction?: {
-    id: string;
-    label?: string;
-    waitingForPlacement?: boolean;
-    onAction?: () => void;
-    onDiscard?: () => void;
-  };
 };
 
 type SendStatus = ReturnType<typeof readPendingSendStatus>;

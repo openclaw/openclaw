@@ -33,8 +33,8 @@ import type { PaneOutboxRecovery } from "../chat-outbox-recovery.tsx";
 import type { ChatPaneModelControl } from "../chat-pane-model-control.tsx";
 import type { ChatRealtimeView } from "../chat-realtime.ts";
 import type { ChatRunStartupStatus } from "../chat-run-startup.ts";
+import type { ChatQueueControlHost } from "../chat-send-contract.ts";
 import type { ChatSessionStateSnapshot } from "../chat-session-state-snapshot.ts";
-import type { ChatPageHost } from "../chat-state-host.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
 import type { ChatInputHistoryKeyInput } from "../input-history.ts";
@@ -76,7 +76,7 @@ export type ChatQueueControls<Edit = ChatQueuedEditProps> = {
 type ChatQueueBinding = Pick<ChatQueuedEditProps, "editingId" | "source"> & {
   bind: (
     controls: (
-      state: ChatPageHost,
+      state: ChatQueueControlHost,
       edit: QueuedMessageEdit | null,
       blocked: boolean,
     ) => ChatQueueControls,

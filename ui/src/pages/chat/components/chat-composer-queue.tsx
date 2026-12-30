@@ -32,11 +32,11 @@ import { mutateChatPendingInput } from "../chat-pending-inputs.ts";
 import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "../chat-progress.ts";
 import { isSteerableQueuedMessage } from "../chat-queue.ts";
 import { clearChatQueue, resumeChatQueue, resumeStoredChatOutboxes } from "../chat-send-actions.ts";
+import type { ChatQueueControlHost } from "../chat-send-contract.ts";
 import {
   describeChatQueueAttachmentLabels,
   isChatSendReconnecting,
 } from "../chat-send-presentation.ts";
-import type { ChatPageHost } from "../chat-state-host.ts";
 import {
   activeQueuedMessageEdit,
   cancelQueuedMessageEdit,
@@ -387,7 +387,7 @@ function setDropTarget(event: DragEvent, active: boolean): void {
 const ChatQueue = renderChatQueueSolid;
 
 function bindQueueControls(
-  state: ChatPageHost,
+  state: ChatQueueControlHost,
   edit: QueuedMessageEdit | null,
   blocked: boolean,
 ): ChatQueueControls {
