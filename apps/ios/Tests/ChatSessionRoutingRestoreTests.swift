@@ -387,6 +387,132 @@ struct ChatSessionRoutingRestoreTests {
         await app.operatorSession.disconnect()
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func `cold discovery failure permits only the restored Home`(saved: Bool) async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let owner = app.chatPresentation
+        let gate = RoutingRestoreGate()
+        defer {
+            gate.release()
+            owner.viewModel?.detachTransport()
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: fixture.gatewayID, agentId: nil)
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: fixture.gatewayID, sessionKey: nil)
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        if saved { GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: fixture.gatewayID, agentId: "bravo") }
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        owner.sync(appModel: app, restoring: [])
+        let home = try #require(owner.viewModel)
+        home.input = "Continue here"
+        try await fixture.connectRoster(gate: gate)
+        owner.sync(appModel: app)
+        #expect(!app.allowsChatSubmission(in: home))
+        await app.refreshGatewayOverviewIfConnected()
+        try #require(app.showsGatewayAgentRosterRetry)
+        #expect(owner.viewModel === home)
+        #expect(home.sessionKey == (saved ? "agent:bravo:main" : "main"))
+        #expect(home.input == "Continue here")
+        #expect(app.allowsChatSubmission(in: home))
+        #expect(!app.allowsChatSubmission(in: home, forDraft: true))
+        #expect(!app.canStartNewChat)
+        app.openChat(sessionKey: "agent:other:main")
+        owner.sync(appModel: app)
+        let linked = try #require(owner.viewModel)
+        #expect(!app.allowsChatSubmission(in: linked))
+        app.gatewayAgents = []
+        app.openChat(sessionKey: nil)
+        owner.sync(appModel: app)
+        let excluded = try #require(owner.viewModel)
+        #expect(!app.allowsChatSubmission(in: excluded))
+        await app.operatorSession.disconnect()
+    }
+
+    @Test(arguments: ["restricted", "empty", "profile"])
+    @MainActor func `relaunch keeps the last automatic Home but never grants an excluded default`(state: String) async throws {
+        let initial = try RoutingRestoreFixture()
+        let restarted = try RoutingRestoreFixture()
+        let gate = RoutingRestoreGate()
+        gate.release()
+        let app = restarted.model
+        defer {
+            app.chatPresentation.viewModel?.detachTransport()
+            initial.close()
+            restarted.close()
+        }
+        _ = try await initial.seed("main")
+        try await initial.connectRoster(gate: gate, empty: state == "empty", profile: "first")
+        await initial.model.refreshGatewayOverviewIfConnected()
+        await initial.model.refreshSidebarAgentRoster()
+        try #require(initial.model.selectedAgentId == nil)
+        try #require(initial.model.hasEmptyGatewayAgentRoster == (state == "empty"))
+        await initial.model.operatorSession.disconnect()
+        app.connectedGatewayID = initial.gatewayID
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        try #require(app.gatewayDefaultAgentId == "alpha")
+        #expect(app.selectedAgentId == nil)
+        if state == "empty" {
+            #expect(!app.canStartNewChat)
+        } else {
+            #expect(app.mainSessionKey == "agent:bravo:main")
+        }
+        try await restarted.connectRoster(gate: gate, profile: state == "profile" ? "second" : "first")
+        await app.refreshGatewayOverviewIfConnected()
+        try #require(app.showsGatewayAgentRosterRetry)
+        app.chatPresentation.sync(appModel: app, restoring: [])
+        let chat = try #require(app.chatPresentation.viewModel)
+        #expect(app.allowsChatSubmission(in: chat) == (state == "restricted"))
+        #expect(!app.canStartNewChat)
+        await app.operatorSession.disconnect()
+    }
+
+    @Test @MainActor func `automatic Home refreshes Share independently of an invited conversation`() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let gate = RoutingRestoreGate()
+        gate.release()
+        defer {
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: fixture.gatewayID, sessionKey: nil)
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        try await fixture.connectRoster(gate: gate, shareSwitch: true)
+        await app.refreshGatewayOverviewIfConnected()
+        await app.refreshSidebarAgentRoster()
+        try #require(app.mainSessionKey == "agent:bravo:main")
+        try #require(ShareGatewayRelaySettings.saveConfig(ShareGatewayRelayConfig(
+            gatewayURLString: "ws://roster.invalid",
+            gatewayStableID: fixture.gatewayID,
+            token: nil,
+            password: nil,
+            sessionKey: "agent:bravo:main")))
+        app.openChat(sessionKey: "agent:alpha:dashboard:invited")
+        await app.refreshSidebarAgentRoster()
+        #expect(app.selectedAgentId == nil)
+        #expect(app.chatSessionKey == "agent:alpha:dashboard:invited")
+        #expect(app.mainSessionKey == "agent:charlie:main")
+        app.updateShareRelayRouteIfConfigured()
+        let relay = try #require(ShareGatewayRelaySettings.loadConfig())
+        #expect(relay.sessionKey == "agent:charlie:main")
+        #expect(relay.deliveryChannel == "fixture")
+        #expect(relay.deliveryTo == "charlie-inbox")
+        await app.refreshSidebarAgentRoster()
+        let returned = try #require(ShareGatewayRelaySettings.loadConfig())
+        #expect(returned.sessionKey == "agent:bravo:main")
+        #expect(returned.deliveryChannel == nil)
+        #expect(returned.deliveryTo == nil)
+        await app.refreshSidebarAgentRoster()
+        let canonical = try #require(ShareGatewayRelaySettings.loadConfig())
+        #expect(canonical.sessionKey == "main")
+        #expect(canonical.deliveryChannel == "fixture")
+        #expect(canonical.deliveryTo == "alpha-inbox")
+        await app.operatorSession.disconnect()
+    }
+
     @Test(arguments: ["automatic", "saved", "qualified"], [false, true])
     @MainActor func `only the same profile can resume a verified Home after failed discovery`(
         route: String, changedProfile: Bool) async throws
@@ -1142,7 +1268,13 @@ private final class RoutingRestoreFixture {
         return identity
     }
 
-    func connectRoster(gate: RoutingRestoreGate, failRefresh: Bool = false) async throws {
+    func connectRoster(
+        gate: RoutingRestoreGate,
+        failRefresh: Bool = false,
+        shareSwitch: Bool = false,
+        empty: Bool = false,
+        profile: String? = nil) async throws
+    {
         let app = self.model
         let requests = Mutex(0)
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
@@ -1155,6 +1287,23 @@ private final class RoutingRestoreFixture {
                 return count
             }
             if attempt == 3 { await gate.didLoad() }
+            if (empty && attempt == 2) || (shareSwitch && attempt == 5) {
+                let agents = empty ? "[]" : #"[{"id":"alpha"}]"#
+                let data = #"{"scope":"per-sender","mainKey":"main","defaultId":"alpha","agents":\#(agents)}"#
+                socket.emitReceiveSuccess(.string(#"{"type":"res","id":"\#(id)","ok":true,"payload":\#(data)}"#))
+                return
+            }
+            if shareSwitch, method == "sessions.list" || attempt == 3 {
+                let data = method == "sessions.list"
+                    ? #"""
+                    {"sessions":[
+                      {"key":"agent:charlie:main","lastChannel":"fixture","lastTo":"charlie-inbox"},
+                      {"key":"agent:alpha:main","lastChannel":"fixture","lastTo":"alpha-inbox"}]}
+                    """#
+                    : #"{"scope":"per-sender","mainKey":"main","defaultId":"alpha","agents":[{"id":"charlie"}]}"#
+                socket.emitReceiveSuccess(.string(#"{"type":"res","id":"\#(id)","ok":true,"payload":\#(data)}"#))
+                return
+            }
             let payload = attempt < 2 || (failRefresh && attempt == 3)
                 ? #""ok":false,"error":{"code":"UNAVAILABLE","message":"Denied"}"#
                 : #""ok":true,"payload":{"scope":"per-sender","mainKey":"main","# +
@@ -1169,7 +1318,7 @@ private final class RoutingRestoreFixture {
         })
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
         options.allowStoredDeviceAuth = false
-        options.deviceAuthGatewayID = self.gatewayID
+        options.deviceAuthGatewayID = app.connectedGatewayID
         try await app.operatorSession.connect(
             url: #require(URL(string: "ws://roster.invalid")),
             credentials: .init(),
@@ -1178,13 +1327,14 @@ private final class RoutingRestoreFixture {
             onConnected: {},
             onDisconnected: { _ in },
             onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
-        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.apply(.connected(GatewaySessionInfo(profileID: profile)), to: .operator, route: nil)
     }
 
     func close() {
         self.model.testChatSessionRoutingRestoreHandler = nil
         self.model.testChatSessionRoutingRestoreRequestHandler = nil
         for gatewayID in self.seededGatewayIDs {
+            GatewaySettingsStore.saveLastHome(nil, stableID: gatewayID)
             try? self.databases.removeGatewayData(gatewayID: gatewayID)
         }
         self.model.voiceWake.stop()

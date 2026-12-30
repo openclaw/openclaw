@@ -897,6 +897,24 @@ enum GatewaySettingsStore {
 }
 
 extension GatewaySettingsStore {
+    struct LastHome: Codable, Sendable {
+        let contract: String
+        let profileID: String?
+        let agentID: String?
+    }
+
+    private static let lastHomePrefix = "gateway.lastHome."
+
+    static func lastHome(stableID: String) -> LastHome? {
+        guard let value = self.loadGatewayDefault(prefix: self.lastHomePrefix, stableID: stableID) else { return nil }
+        return try? JSONDecoder().decode(LastHome.self, from: Data(value.utf8))
+    }
+
+    static func saveLastHome(_ home: LastHome?, stableID: String) {
+        let value = home.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) }
+        self.saveGatewayDefault(value, prefix: self.lastHomePrefix, stableID: stableID)
+    }
+
     private static let selectedAgentDefaultsPrefix = "gateway.selectedAgentId."
     private static let focusedChatSessionDefaultsPrefix = "gateway.focusedChatSessionKey."
 
