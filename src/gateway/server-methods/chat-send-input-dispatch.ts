@@ -569,6 +569,7 @@ export async function handleChatSendWithStorage(
       diagnostics,
       finishDecision,
       operatorAuthority: admission.operatorAuthority,
+      requesterOrigin: userTurn.baseInput.requesterOrigin,
       target: messageInjectionTarget,
       sourceRef: admission.sourceRef,
       abortSignal: activeRunAbort.controller.signal,

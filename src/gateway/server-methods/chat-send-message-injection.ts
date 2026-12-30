@@ -5,6 +5,10 @@ import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-con
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { bindWorkerToolPreparation } from "../../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
+import {
+  resolveRequesterPrincipalKey,
+  type RequesterOrigin,
+} from "../../agents/requester-origin.js";
 import { resolveCommandAuthorizationAsync } from "../../auto-reply/command-auth.js";
 import { resolveEnvelopeFormatOptions } from "../../auto-reply/envelope.js";
 import type { GetReplyOptions } from "../../auto-reply/get-reply-options.types.js";
@@ -40,7 +44,10 @@ import { hasStagedMediaFacts } from "../../media/media-facts.js";
 import { finalizeRuntimePromptImages } from "../../media/runtime-prompt-image-provenance.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
-import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
+import type {
+  ReplyToolAuthorityOverlay,
+  SessionControllerInput,
+} from "../../sessions/session-controller.contracts.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import {
   finalizeReplyMessageInjectionAttempt,
@@ -98,6 +105,26 @@ export async function prepareChatSendSteerDocumentContext(input: {
     });
 }
 
+/**
+ * A connection without login has no operator authority, so chat.send leaves its caller unnamed.
+ * Name one that holds operator.admin as the requester its own turns record.
+ */
+function nameCapturedRequester(
+  caller: ReplyToolAuthorityOverlay,
+  scopes: readonly string[] | undefined,
+  requesterOrigin: RequesterOrigin | undefined,
+): ReplyToolAuthorityOverlay {
+  const principal = (overlay: ReplyToolAuthorityOverlay) =>
+    resolveRequesterPrincipalKey({ ...overlay, messageChannel: overlay.originatingChannel });
+  const requester = resolveRequesterPrincipalKey({ requesterOrigin });
+  if (!scopes?.includes("operator.admin") || !requester || principal(caller)) {
+    return caller;
+  }
+  const named = { ...caller, senderId: requesterOrigin?.senderId ?? undefined };
+  // The same sender on another channel or account is a different requester.
+  return principal(named) === requester ? named : caller;
+}
+
 export function createChatSendMessageInjectionStarter(params: {
   target: ReplyMessageInjectionTarget | undefined;
   finishDecision?: () => void;
@@ -125,6 +152,7 @@ export function createChatSendMessageInjectionStarter(params: {
   logGateway: GatewayRequestContext["logGateway"];
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  requesterOrigin?: RequesterOrigin;
   diagnostics?: ChatSendDiagnostics;
 }) {
   const { p, rawMessage, supportsTaskSuggestions, activeSteer } = params.request;
@@ -273,7 +301,7 @@ export function createChatSendMessageInjectionStarter(params: {
         cfg,
         commandAuthorized: ctx.CommandAuthorized === true,
       });
-      const overlay = resolveInboundReplyToolAuthorityOverlay({
+      const inbound = resolveInboundReplyToolAuthorityOverlay({
         ctx,
         sessionEntry: {
           spawnedBy: entry?.spawnedBy,
@@ -285,6 +313,11 @@ export function createChatSendMessageInjectionStarter(params: {
         operatorAuthority: params.operatorAuthority,
         disableTools: false,
       });
+      const overlay = nameCapturedRequester(
+        inbound,
+        ctx.GatewayClientScopes,
+        params.requesterOrigin,
+      );
       const {
         traceAuthorized: _trace,
         allowCollaborativeSteering: _collaboration,
