@@ -10,6 +10,7 @@ import {
   migrateBoundedStateSchema,
   runStateSchemaMigrationTransaction,
   writeCurrentStateSchemaMetadata,
+  assertOpenClawStateDatabaseForMaintenance,
 } from "./openclaw-state-db-maintenance.js";
 import { readStateSchemaContentVersion } from "./openclaw-state-db-schema-version.js";
 import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./openclaw-state-db.js";
@@ -199,6 +200,7 @@ it("takes a database at the withdrawn v43 back to v42 on a normal open, also aft
     before = rows(db);
     const withdrawn = markers(db);
     expect(withdrawn).toEqual({ user: 43, meta: 43, content: 43, index: undefined });
+    assertOpenClawStateDatabaseForMaintenance(db, { pathname });
     const refused = new Error("v43 withdrawal commit refused");
     const withCommit = () => {
       throw refused;
