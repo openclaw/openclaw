@@ -572,6 +572,54 @@ describe("Bedrock reasoning replay", () => {
     ]);
   });
 
+  const gpt = "us.openai.gpt-6.2-sol";
+  const opaque = { reasoningContent: { redactedContent: Uint8Array.of(1, 2, 3) } };
+  const use = { toolUse: { toolUseId: "lookup", name: "read", input: {} } };
+  it.each([
+    { id: gpt, signature: "AQID", expected: [opaque, use] },
+    { id: "eu.openai.gpt-6.1-sol-v1:0", signature: "AQID", expected: [opaque, use] },
+    { id: opaqueProfile, signature: "AQID", expected: [opaque, use] },
+    { id: gpt, signature: "", expected: [use] },
+    { id: gpt, signature: "bad!", expected: [use] },
+    { id: "openai.gpt-oss-120b-1:0", signature: "AQID", expected: [use] },
+    { id: "amazon.nova-micro-v1:0", signature: "AQID", expected: [use] },
+  ])(
+    "replays stored reasoning before tools for $id ($signature)",
+    async ({ id, signature, expected }) => {
+      const model = bedrockModel({
+        id,
+        params: id === opaqueProfile ? { canonicalModelId: gpt } : undefined,
+      });
+      const messages: Context["messages"] = [
+        ...userContext().messages,
+        {
+          ...replayAssistant<AssistantMessage["content"][number]>(id, [
+            { type: "thinking", thinking: "", redacted: true, thinkingSignature: signature },
+            { type: "toolCall", id: "lookup", name: "read", arguments: {} },
+          ]),
+          usage: createZeroUsageFixture(),
+          stopReason: "toolUse",
+          timestamp: 1,
+        },
+        toolResult("lookup", [textBlock("done")], "read", false, 2),
+      ];
+      const replay = await captureMessages(model, { messages, tools: [readTool] });
+      expect(replay[1]?.content).toEqual(expected);
+      if (id === gpt && signature === "AQID") {
+        const textReplay = await capturePayload(model, { messages });
+        expect(textReplay.toolConfig).toBeUndefined();
+        expect(textReplay.messages?.[1]?.content).toEqual([
+          opaque,
+          wireText("[Assistant tool call]: read({})"),
+        ]);
+        expect(textReplay.messages?.[2]?.content).toEqual([
+          wireText("[Tool result: read]:"),
+          wireText("done"),
+        ]);
+      }
+    },
+  );
+
   const nova = "amazon.nova-micro-v1:0";
   const fable = "anthropic.claude-fable-5";
   const signatureOnly = {
