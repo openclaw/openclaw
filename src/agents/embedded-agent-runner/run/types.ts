@@ -123,6 +123,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   githubPublicationAvailable?: boolean;
   disableToolSearch?: true;
   compactionForbidden?: boolean;
+  reuseChatPrompt?: boolean;
   sessionReadScopeKey?: string;
   admittedRunContext: NonNullable<RunEmbeddedAgentParams["admittedRunContext"]>;
   prepareSessionProjectGuidance?: (canCreateSessions?: boolean) => Promise<string | undefined>;

@@ -36,6 +36,7 @@ const enPreferences = {
     appearance: {
       lobsterVisits: en.quickSettings.appearance.lobsterVisits,
       lobsterVisitsOn: "Drops by occasionally",
+      lobsterVisitsMobile: "Visits are unavailable in mobile browsers.",
       lobsterVisitsThemeHidden:
         "The lobster stays home while the {theme} theme is active. Other visitors still drop by.",
       lobsterVisitsOff: "Never visits",
