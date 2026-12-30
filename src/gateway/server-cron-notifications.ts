@@ -145,15 +145,16 @@ async function runGatewayCronFailureRepair(
       receipt.cancel();
       throw error;
     });
+    const ownerTold = outcome.delivered || outcome.answerConfirmed;
     if (
       outcome.status === "cancelled" ||
       !outcome.executionStarted ||
-      (outcome.status === "failed" && !outcome.delivered)
+      (outcome.status === "failed" && !ownerTold)
     ) {
       throw new Error(`Cron failure repair did not run: ${outcome.error ?? outcome.status}`);
     }
     const current = context.cron.getJob(request.jobId);
-    if (outcome.delivered && current && resolveCronJobConfigRevision(current) === revision) {
+    if (ownerTold && current && resolveCronJobConfigRevision(current) === revision) {
       request.onOwnerTold?.();
     }
   }, "cron:failure-repair");

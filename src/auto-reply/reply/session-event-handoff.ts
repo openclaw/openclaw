@@ -291,6 +291,7 @@ export function enqueueSessionEventForHost(
   let sourceDeliveryOutcome: SourceDeliveryOutcome | undefined;
   let sourceReplyDelivery: ReplyDeliveryState = "missing";
   let answerOwed = false;
+  let answerConfirmed: true | undefined;
   let reportFinished = false;
   let automationResult: SessionEventOutcome["automationResult"];
   let settlement: "settling" | "finished" | undefined;
@@ -646,6 +647,7 @@ export function enqueueSessionEventForHost(
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
         delivered: delivery.delivered,
+        answerConfirmed,
         conversationResultCommitted,
         deliveryAttempted: delivery.deliveryAttempted,
         deliveryAmbiguous: delivery.deliveryAmbiguous,
@@ -704,7 +706,10 @@ export function enqueueSessionEventForHost(
       (options.execDelivery?.reportRoute !== undefined &&
         sourceReplyDelivery === "delivered" &&
         !hasUnansweredSteeredUserInput(operation)),
-    onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
+    onDelivered: () => {
+      answerConfirmed = true;
+      setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false);
+    },
   });
   const deliveredReplies: ReplyPayload[] = [];
   let attachReplyMedia: ((payloads: ReplyPayload[]) => Promise<void>) | undefined;

@@ -94,7 +94,9 @@ it.each([
   { delivered: true, changed: false, told: 1 },
   { delivered: true, changed: true, told: 0 },
   { delivered: false, changed: false, told: 0 },
-])("reports whether the repair left it to the owner", async ({ delivered, changed, told }) => {
+  { delivered: false, answerConfirmed: true as const, changed: false, told: 1 },
+  { delivered: false, answerConfirmed: true as const, changed: true, told: 0 },
+])("reports whether the repair left it to the owner", async ({ changed, told, ...reply }) => {
   const job = (message: string) => makeCronJob({ payload: { kind: "agentTurn", message } });
   let current = job("Old format");
   mocks.enqueueSessionEventForHost.mockReturnValue({
@@ -104,7 +106,7 @@ it.each([
       if (changed) {
         current = job("New format");
       }
-      return { status: "completed", executionStarted: true, delivered };
+      return { status: "completed", executionStarted: true, ...reply };
     }),
     cancel: () => true,
   });
