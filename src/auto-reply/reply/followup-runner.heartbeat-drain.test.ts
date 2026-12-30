@@ -93,6 +93,8 @@ it("cleanup wakes the registered source runner only after its operation clears",
     operation.freezeAbort();
     const cleanup = cleanupReplyAgentRun({
       blockReplyPipeline: null,
+      // Continuation: no post-compaction delegates to re-persist for this turn.
+      postCompactionDelegatesToPreserve: [],
       releaseSourceAdmission: () => sourceRelease.promise,
       providedReplyOperation: operation,
       replyOperation: operation,

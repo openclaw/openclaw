@@ -105,9 +105,10 @@ export type CompactEmbeddedAgentSessionParams = Pick<
   customInstructions?: string;
   tokenBudget?: number;
   force?: boolean;
-  trigger?: "budget" | "overflow" | "manual";
+  trigger?: "budget" | "overflow" | "manual" | "volitional";
   modelCallUrgency?: ModelCallUrgency;
   diagId?: string;
+  traceparent?: string;
   attempt?: number;
   maxAttempts?: number;
   /** @internal Refreshes the host watchdog when delegated native compaction makes progress. */

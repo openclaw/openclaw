@@ -31,6 +31,14 @@ import { registerArchiveCancellationTests } from "./subagent-registry.archive-ca
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
+// Archive deferral reads the custody projection; the sweep's session delete
+// asks authoritative custody (RFC §5.4.6).
+const hasLiveOrRecentlyDispatchedContinuationWorkMock = vi.hoisted(() =>
+  vi.fn<(_sessionKey: string) => boolean>(() => false),
+);
+const hasLiveContinuationCustodyMock = vi.hoisted(() =>
+  vi.fn<(_sessionKey: string) => Promise<boolean>>(async () => false),
+);
 const deleteSession = vi.hoisted(() => vi.fn(async () => ({})));
 
 const noop = () => {};
@@ -88,6 +96,11 @@ vi.mock("../../runtime-plugins.js", async () => {
   };
 });
 
+// mock-isolation: Live custody checks come from the test; the real store reads continuation custody.
+vi.mock("../../../auto-reply/continuation/work-store.js", () => ({
+  hasLiveContinuationCustody: hasLiveContinuationCustodyMock,
+  hasLiveOrRecentlyDispatchedContinuationWork: hasLiveOrRecentlyDispatchedContinuationWorkMock,
+}));
 vi.mock("../announce/subagent-announce.js", () => ({
   captureSubagentCompletionReply: vi.fn<
     typeof import("../announce/subagent-announce.js").captureSubagentCompletionReply
@@ -157,6 +170,8 @@ describe("subagent registry archive behavior", () => {
     vi.mocked(loadAgentRuntimePluginRegistryHandle).mockReset();
     vi.mocked(captureSubagentCompletionReply).mockReset();
     vi.mocked(runSubagentAnnounceFlow).mockReset();
+    hasLiveOrRecentlyDispatchedContinuationWorkMock.mockReset().mockReturnValue(false);
+    hasLiveContinuationCustodyMock.mockReset().mockResolvedValue(false);
     vi.mocked(getAgentRunContext).mockReset().mockReturnValue(undefined);
     vi.mocked(hasLiveAgentRunContext).mockReset().mockReturnValue(false);
     await mod.resetSubagentRegistryForTests({ persist: false });

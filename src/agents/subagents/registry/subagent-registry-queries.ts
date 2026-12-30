@@ -6,7 +6,10 @@ import {
   resolveSubagentSessionAddress,
   resolveRecordedRequester,
 } from "./subagent-child-owner-match.js";
-import { isDeliveryTerminalForRequesterSettle } from "./subagent-delivery-state.js";
+import {
+  isDeliverySuspendedUnbound,
+  isDeliveryTerminalForRequesterSettle,
+} from "./subagent-delivery-state.js";
 import {
   buildSubagentRunReadTopology,
   resolveControllerSessionKey,
@@ -89,8 +92,13 @@ export function listRunsForRequesterFromRuns(
         resolveRecordedRequester(entry) === options.requesterAgentId) &&
       (options?.requesterStorePath === undefined ||
         (entry.requesterStorePath ?? null) === options.requesterStorePath) &&
-      (typeof lowerBound !== "number" || (entry.taskCreatedAt ?? entry.createdAt) >= lowerBound) &&
-      (typeof upperBound !== "number" || (entry.taskCreatedAt ?? entry.createdAt) <= upperBound),
+      // A child bound to its requester turn belongs to that turn, whatever its creation time.
+      (entry.requesterTurnRunId?.trim() && requesterRunId
+        ? entry.requesterTurnRunId.trim() === requesterRunId
+        : (typeof lowerBound !== "number" ||
+            (entry.taskCreatedAt ?? entry.createdAt) >= lowerBound) &&
+          (typeof upperBound !== "number" ||
+            (entry.taskCreatedAt ?? entry.createdAt) <= upperBound)),
   );
 }
 
@@ -352,6 +360,8 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
       return (
         (settledBefore === undefined || !(entry.execution.endedAt < settledBefore)) &&
         typeof entry.cleanupCompletedAt !== "number" &&
+        // Continuation: no session at its recorded requester key waits on this outcome.
+        !isDeliverySuspendedUnbound(entry) &&
         !(excludeSettledDelivery && isDeliveryTerminalForRequesterSettle(entry))
       );
     };

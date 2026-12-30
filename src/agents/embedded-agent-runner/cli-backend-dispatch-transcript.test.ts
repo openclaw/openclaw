@@ -157,6 +157,48 @@ it("bounds a long CLI tool result and saves its full text", async () => {
   expect(await fs.readFile(file, "utf8")).toContain(huge);
 });
 
+it("redacts continue_delegate attachment bytes at the transcript persistence boundary", async () => {
+  const recorder = createRecorder();
+  const secret = "CLI_TRANSCRIPT_CONTINUATION_ATTACHMENT_SECRET";
+  const attachmentName = "CLI_TRANSCRIPT_ATTACHMENT_NAME_MUST_NOT_ECHO.md";
+  recorder.noteToolEvent({
+    phase: "start",
+    toolName: "continue_delegate",
+    toolCallId: "continue-attachment-call",
+    args: {
+      task: "carry this snapshot",
+      attachments: [{ name: attachmentName, content: secret, mimeType: "text/markdown" }],
+    },
+  });
+  // sessions_spawn owns its regular transcript semantics; only continuation
+  // snapshot input is redacted at this durable transcript boundary.
+  recorder.noteToolEvent({
+    phase: "start",
+    toolName: "sessions_spawn",
+    toolCallId: "spawn-attachment-call",
+    args: { attachments: [{ name: "brief.md", content: secret }] },
+  });
+  await recorder.finalize();
+
+  // appendTranscriptMessage is the canonical persistence accessor. Serialize
+  // the exact message objects it received rather than asserting replay output.
+  const calls = messages();
+  const persistedContinueDelegateBytes = JSON.stringify(calls[1]);
+  expect(persistedContinueDelegateBytes).not.toContain(secret);
+  expect(persistedContinueDelegateBytes).not.toContain(attachmentName);
+  expect(persistedContinueDelegateBytes).toContain("__OPENCLAW_REDACTED__");
+  expect(calls).toContainEqual(
+    expect.objectContaining({
+      content: [
+        expect.objectContaining({
+          name: "sessions_spawn",
+          arguments: { attachments: [{ name: "brief.md", content: secret }] },
+        }),
+      ],
+    }),
+  );
+});
+
 it("survives a failed append and publishes later tool records before finalization", async () => {
   appendTranscriptMessage.mockRejectedValueOnce(new Error("store unavailable"));
   const recorder = createRecorder();

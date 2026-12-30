@@ -137,6 +137,7 @@ export async function runCliFallbackCandidate(
     sessionKey: turn.sessionKey,
     onTerminalEvent: turn.followupRun.run.internalEventExecution?.onTerminalEvent,
     startedAt: cliLifecycleStartedAt,
+    isContinuationWake: turn.isContinuationWake,
     getLifecycleGeneration: () => params.lifecycleGeneration,
     resolveTerminationFields: (error) =>
       resolveReplyOperationTerminationFields(error, params.runAbortSignal, turn.replyOperation),

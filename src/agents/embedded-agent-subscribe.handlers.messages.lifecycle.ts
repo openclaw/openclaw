@@ -37,6 +37,7 @@ import {
   resolveAssistantStreamItemId,
   scopeAssistantMessageToStreamBlock,
   shouldSuppressDeterministicApprovalOutput,
+  stripContinuationSignalFromDisplayText,
 } from "./embedded-agent-subscribe.handlers.messages.stream.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { appendRawStream } from "./embedded-agent-subscribe.raw-stream.js";
@@ -253,7 +254,10 @@ export function handleMessageEnd(
       ? extractAssistantThinking(assistantMessage) || extractThinkingFromTaggedText(getRawText())
       : "";
   ctx.resetPartialReplyDirectives();
-  const parsedText = parseReplyDirectives(text);
+  const parsedRawText = parseReplyDirectives(text);
+  const displayText = stripContinuationSignalFromDisplayText(parsedRawText.text);
+  const parsedText =
+    displayText === parsedRawText.text ? parsedRawText : { ...parsedRawText, text: displayText };
   recordPendingAssistantReplyDirectives(ctx.state, parsedText);
   const cleanedText = parsedText.text;
   const { mediaUrls } = resolveSendableOutboundReplyParts(parsedText, { text: "" });

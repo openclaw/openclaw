@@ -35,7 +35,27 @@ const runtimeServiceMocks = vi.hoisted(() => {
     })),
     countPendingDeliveryQueueEntries: vi.fn(async () => 0),
     drainPendingDeliveries: vi.fn<DrainPendingDeliveries>(async () => undefined),
+    waitForContinuationBootFenceReady: vi.fn(async () => {}),
+    whenContinuationCustodyReady: vi.fn(async () => undefined),
     recoverPendingProducedSessionDeliveries: vi.fn(async () => undefined),
+    recoverPendingContinuationDelegates: vi.fn(async () => ({
+      sessions: 0,
+      dispatched: 0,
+      rejected: 0,
+    })),
+    requeueAwaitingNextCompactionDelegates: vi.fn(async () => ({ requeued: 0 })),
+    recoverAndReleaseStagedPostCompactionDelegates: vi.fn(async () => ({
+      sessions: 0,
+      dispatched: 0,
+      failed: 0,
+    })),
+    recoverPendingContinuationWork: vi.fn(async () => ({
+      sessions: 0,
+      dispatched: 0,
+      failed: 0,
+      reaped: 0,
+      terminalNotices: 0,
+    })),
     deliverQueuedSessionDelivery: vi.fn(async () => undefined),
     settleQueuedSessionDelivery: vi.fn(async () => undefined),
     deliverOutboundPayloads: vi.fn(),
@@ -84,6 +104,36 @@ vi.mock("./server-restart-sentinel.js", async (importOriginal) => ({
   recoverPendingProducedSessionDeliveries:
     runtimeServiceMocks.recoverPendingProducedSessionDeliveries,
   settleQueuedSessionDelivery: runtimeServiceMocks.settleQueuedSessionDelivery,
+}));
+
+// mock-isolation: Startup delegate recovery is recorded without reading continuation custody.
+vi.mock("../auto-reply/continuation/delegate-dispatch-recovery.js", () => ({
+  recoverPendingContinuationDelegates: runtimeServiceMocks.recoverPendingContinuationDelegates,
+  requeueAwaitingNextCompactionDelegates:
+    runtimeServiceMocks.requeueAwaitingNextCompactionDelegates,
+  recoverAndReleaseStagedPostCompactionDelegates:
+    runtimeServiceMocks.recoverAndReleaseStagedPostCompactionDelegates,
+}));
+
+// mock-isolation: Startup work recovery is recorded without reading continuation custody.
+vi.mock("../auto-reply/continuation/work-dispatch.js", () => ({
+  recoverPendingContinuationWork: runtimeServiceMocks.recoverPendingContinuationWork,
+}));
+
+// Custody boot's own worker reads (phase A and the retention
+// prune) answer at once here, like the recovery owners above. A real worker
+// reply arrives over a MessagePort that fake-timer advances do not wait for,
+// which would leave recovery's root-work admission open across these tests.
+vi.mock("../auto-reply/continuation/custody/custody-store.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../auto-reply/continuation/custody/custody-store.js")>()),
+  whenContinuationCustodyReady: runtimeServiceMocks.whenContinuationCustodyReady,
+  pruneContinuationRecords: async () => ({ deletedRecordIds: [] }),
+}));
+
+// mock-isolation: Outbound recovery starts at once here; the boot fence has its own cases.
+vi.mock("../state/continuation-settlement-boot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/continuation-settlement-boot.js")>()),
+  waitForContinuationBootFenceReady: runtimeServiceMocks.waitForContinuationBootFenceReady,
 }));
 
 vi.mock("./channel-health-monitor.js", () => ({
@@ -155,7 +205,9 @@ export function createMaintenanceHandles() {
   return {
     stopPeriodicTasks: vi.fn(async () => {}),
     startMediaCleanup: vi.fn(async () => undefined),
+
     stopMediaCleanup: vi.fn(async () => "drained" as const),
+
     skillUsageCleanup: vi.fn(async () => {}),
   };
 }
@@ -178,6 +230,8 @@ export function resetRuntimeServiceMocks() {
   runtimeServiceMocks.countPendingDeliveryQueueEntries.mockReset().mockResolvedValue(0);
   runtimeServiceMocks.drainPendingDeliveries.mockReset();
   runtimeServiceMocks.drainPendingDeliveries.mockResolvedValue(undefined);
+  runtimeServiceMocks.waitForContinuationBootFenceReady.mockReset().mockResolvedValue(undefined);
+  runtimeServiceMocks.whenContinuationCustodyReady.mockReset().mockResolvedValue(undefined);
   runtimeServiceMocks.recoverPendingProducedSessionDeliveries.mockClear();
   runtimeServiceMocks.deliverQueuedSessionDelivery.mockClear();
   runtimeServiceMocks.settleQueuedSessionDelivery.mockClear();

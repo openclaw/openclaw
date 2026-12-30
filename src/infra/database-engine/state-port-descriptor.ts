@@ -1,3 +1,4 @@
+import { STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import { CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS } from "../../state/openclaw-state-db-additive-columns.js";
 import {
   DOCTOR_OWNED_STATE_TABLES,
@@ -10,6 +11,10 @@ import {
 } from "../../state/openclaw-state-db-engine.js";
 import { assertOpenClawStateDatabaseForMaintenance } from "../../state/openclaw-state-db-maintenance.js";
 import { ensureFirstUseAdditiveStateColumnsForStrictMigration } from "../../state/openclaw-state-db-schema-additive.js";
+import {
+  STATE_CONTINUATION_LINEAGE_TABLES,
+  withLegacyContinuationLineage,
+} from "../../state/openclaw-state-db-schema-continuation-lineage.js";
 import { withLegacyStateHeadLayout } from "../../state/openclaw-state-db-schema-v26-layout.js";
 import { withLegacyStateWriteIndexes } from "../../state/openclaw-state-db-schema-v27-indexes.js";
 import { withLegacyPublicationDraft } from "../../state/openclaw-state-db-schema-v28-publication.js";
@@ -86,8 +91,8 @@ function createStatePortDescriptor(
     }
     if (
       backup ||
-      OPENCLAW_STATE_SCHEMA_VERSION !== 43 ||
-      ![24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42].includes(
+      OPENCLAW_STATE_SCHEMA_VERSION !== STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION ||
+      ![24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43].includes(
         sourceVersion,
       )
     ) {
@@ -111,6 +116,9 @@ function createStatePortDescriptor(
   const legacyApprovalProfile = sourceVersion < 41;
   const legacyWorkerLoss = sourceVersion < 42;
   const legacyIndexesV42 = sourceVersion < 43;
+  const legacyLineage = sourceVersion < STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION;
+  const laterLineageTable = (name: string) =>
+    legacyLineage && STATE_CONTINUATION_LINEAGE_TABLES.some((table) => table === name);
   const currentCatalog: PostgresCatalogFact[] = [
     ...statePostgresRuntime.expectedCatalog.map((fact) =>
       legacyIndexesV42 &&
@@ -122,6 +130,10 @@ function createStatePortDescriptor(
     ...(source?.expectedCatalog ?? []),
   ].filter(
     (fact) =>
+      !laterLineageTable(fact.table) &&
+      (!legacyLineage ||
+        !isColumn(fact) ||
+        !["owner_lineage_id", "obligation_state"].includes(fact.value.name)) &&
       (!legacyWorkerLoss ||
         fact.table !== "worker_session_placements" ||
         !isColumn(fact) ||
@@ -185,7 +197,8 @@ function createStatePortDescriptor(
     (fact): fact is typeof fact & { value: string[] } => fact.kind === "primaryKey",
   );
   const sourceSql = (sql: string, schemaSql = sql) => {
-    const indexed = legacyIndexesV42 ? withLegacyStateIndexesV42(sql) : sql;
+    const lineage = legacyLineage ? withLegacyContinuationLineage(sql) : sql;
+    const indexed = legacyIndexesV42 ? withLegacyStateIndexesV42(lineage) : lineage;
     const loss = legacyWorkerLoss ? withLegacyWorkerLossRecovery(indexed) : indexed;
     const approval = legacyApprovalProfile ? withLegacyApprovalProfile(loss) : loss;
     const bootstrap = hasBootstrapDeferred
@@ -220,6 +233,7 @@ function createStatePortDescriptor(
       )
       .filter(
         (table) =>
+          !laterLineageTable(table.name) &&
           (!legacyWorkspace || table.name !== "local_workspace_manifest_nodes") &&
           (!legacyCas || !WORKSPACE_CAS_TABLES.some((name) => name === table.name)),
       );

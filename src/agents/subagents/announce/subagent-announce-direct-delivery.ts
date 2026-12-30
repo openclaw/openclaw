@@ -1,8 +1,10 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { matchesContinuationRequesterSession } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { resolveQueueSettings } from "../../../auto-reply/reply/queue.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
 import { bindInProcessSessionRun } from "../../../gateway/in-process-session-run.js";
+import { isExpectedExistingSessionChangedError } from "../../../gateway/server-methods/agent-expected-session.js";
 import { resolveExternalBestEffortDeliveryTarget } from "../../../infra/outbound/best-effort-delivery.js";
 import { stringifyRouteThreadId } from "../../../plugin-sdk/channel-route.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -51,6 +53,7 @@ import {
   loadRequesterSessionEntry,
   withSubagentRequesterDelivery,
 } from "./subagent-announce-delivery.runtime.js";
+import { withDirectAnnounceContinuationFields } from "./subagent-announce-direct-delivery.continuation.js";
 import {
   createDirectAnnounceResponseClassifier,
   executeAnnounceResponseDecision,
@@ -118,6 +121,12 @@ async function sendSubagentAnnounceDirectlyBound(
     );
     const requesterEntry = requester.entry;
     const requesterAgentId = requester.agentId;
+    if (
+      params.expectedRequesterTarget &&
+      !matchesContinuationRequesterSession(requesterEntry, params.expectedRequesterTarget)
+    ) {
+      return { delivered: false, path: "none", reason: "requester_incarnation_mismatch" };
+    }
     const operatorAuthority =
       getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority;
     const participating = operatorAuthority?.participationCeiling !== undefined;
@@ -234,12 +243,16 @@ async function sendSubagentAnnounceDirectlyBound(
         params.directOrigin?.channel,
       sessionEntry: requesterEntry,
     });
+    // Continuation-bound completions (expectedRequesterTarget) decline active-turn
+    // steering and use the fenced PreparedSessionRun Gateway admission path so the
+    // session that asked is enforced atomically at admission.
     if (
       !participating &&
       !parentOnly &&
       !params.requireDirectDelivery &&
       params.expectsCompletionMessage &&
-      params.controllerInput
+      params.controllerInput &&
+      !params.expectedRequesterTarget
     ) {
       let steer: SessionControllerSteerResult;
       try {
@@ -367,7 +380,7 @@ async function sendSubagentAnnounceDirectlyBound(
         sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
         sourceTool: params.sourceTool ?? "subagent_announce",
       },
-      ...(directReplyMode ? { sourceReplyDeliveryMode: directReplyMode } : {}),
+      ...withDirectAnnounceContinuationFields(directReplyMode, params),
       idempotencyKey: params.directIdempotencyKey,
     };
     const boundRequesterSessionId = requesterSessionBound
@@ -411,6 +424,24 @@ async function sendSubagentAnnounceDirectlyBound(
     try {
       if (!isCompletionAdmissionAllowed()) {
         throw new SourceOwnerChangedError();
+      }
+      if (params.expectedRequesterTarget) {
+        let admissionMatches: boolean;
+        try {
+          const freshRequester = await loadRequesterSessionEntry(
+            params.targetRequesterSessionKey,
+            params.requesterAgentId,
+          );
+          admissionMatches = matchesContinuationRequesterSession(
+            freshRequester.entry,
+            params.expectedRequesterTarget,
+          );
+        } catch {
+          admissionMatches = false;
+        }
+        if (!admissionMatches) {
+          return { delivered: false, path: "none", reason: "requester_incarnation_mismatch" };
+        }
       }
       directAnnounceResponse = await runAnnounceAgentCall({
         agentToolCaller: requesterToolCaller,
@@ -487,6 +518,9 @@ async function sendSubagentAnnounceDirectlyBound(
       }
       if (err instanceof SourceOwnerChangedError) {
         return { delivered: false, path: "none", reason: "source_owner_changed" };
+      }
+      if (params.expectedRequesterTarget && isExpectedExistingSessionChangedError(err)) {
+        return { delivered: false, path: "none", reason: "requester_incarnation_mismatch" };
       }
       if (hasAnnounceSendEvidence(err)) {
         throw err;

@@ -67,6 +67,7 @@ it("inherits current host identity on cold compilation and real cache restoratio
       builtAt: "2026-11-01T00:00:00.000Z",
       modelCatalogUpdatedAt: "2026-10-30T00:00:00.000Z",
       buildId: "host-first",
+      capabilities: ["continuation-turn-start-fence"],
     };
     const secondHost = {
       ...firstHost,

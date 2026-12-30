@@ -1,16 +1,27 @@
 import crypto from "node:crypto";
+import { resolveContextTokensForModel } from "../../agents/context.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { evaluateRequestCompactionGuards } from "../../agents/tools/request-compaction-tool.js";
 import {
   combineAgentRunTerminalOutcomes,
   type AgentRunTerminalOutcome,
 } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { captureSessionGoalBudget } from "../../config/sessions/goals-transitions.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withBeforeAgentReplyObserver } from "../../plugins/before-agent-reply.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { defaultRuntime } from "../../runtime.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import { resolveLiveContinuationRuntimeConfig } from "../continuation/config.js";
+import {
+  checkContextPressure,
+  emitPersistedContextPressure,
+  resolveRecordedToolNames,
+} from "../continuation/context-pressure.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { withAgentTurnCompletion } from "./agent-runner-completion.js";
@@ -23,17 +34,29 @@ import {
 import { executeAgentTurn } from "./agent-runner-execution.js";
 import { markPostCompactionModelFailurePayload } from "./agent-runner-failure-reply.js";
 import {
+  followupRunsBuiltInCompaction,
+  resolveFollowupAgentRuntimeId,
+  resolveFollowupContextTokens,
+} from "./agent-runner-memory-runtime.js";
+import { computeRequestCompactionContextUsage } from "./agent-runner-post-compaction-release.js";
+import {
   accountAgentTurnCompaction,
   prepareRejectedGoalUsage,
 } from "./agent-runner-result-accounting.js";
 import { finalizeReplyAgentRun } from "./agent-runner-result.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { createFollowupRunner } from "./followup-runner.js";
+import { resolveBuiltInCompactionTrigger } from "./memory-flush-plan.js";
+import { evaluateNoOpRearmAdmission, type NoOpRearmWakeClass } from "./no-op-rearm-guard.js";
 import {
   buildRecoverablePendingFinalDeliveryText,
   normalizePendingFinalDeliveryPayloads,
 } from "./pending-final-delivery.js";
-import { claimNextQueuedFollowupRequestFrom, enqueueFollowupRun } from "./queue.js";
+import {
+  claimNextQueuedFollowupRequestFrom,
+  enqueueFollowupRun,
+  type FollowupRun,
+} from "./queue.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import type { PendingReplyDelivery } from "./reply-input-admission.js";
 import {
@@ -119,7 +142,13 @@ export function continueStalledReplyTurn({
 
 type ExecutePreparedReplyAgentRunInput = Omit<
   FinalizeReplyAgentRunInput,
-  "activeSessionEntry" | "preflightCompactionApplied" | "execution" | "runId" | "runStartedAt"
+  | "activeSessionEntry"
+  | "preflightCompactionApplied"
+  | "execution"
+  | "noOpRearmWakeClass"
+  | "replySessionKey"
+  | "runId"
+  | "runStartedAt"
 > &
   Pick<
     RunReplyAgentParams,
@@ -130,6 +159,7 @@ type ExecutePreparedReplyAgentRunInput = Omit<
     recordPendingDelivery: (delivery: PendingReplyDelivery) => Promise<void>;
     resolveVisibleReplyDelivery: () => Promise<boolean>;
     getActiveSessionEntry: () => SessionEntry | undefined;
+    isContinuationWake: boolean;
     onCompactionNoticePayload: (payload: ReplyPayload) => void;
     preflightCompactionApplied: boolean;
     setRunFollowupTurn: (runner: FinalizeReplyAgentRunInput["runFollowupTurn"]) => void;
@@ -137,6 +167,39 @@ type ExecutePreparedReplyAgentRunInput = Omit<
     shouldEmitToolResult: () => boolean;
     traceAgentPhase: <T>(name: string, run: () => Promise<T> | T) => Promise<T>;
   };
+
+/** The built-in runtime reports its compaction trigger; others keep window ratios. */
+function resolveBuiltInContextPressure(params: {
+  cfg: OpenClawConfig;
+  defaultModel: string;
+  followupRun: FollowupRun;
+  sessionEntry: SessionEntry;
+  sessionKey: string;
+}) {
+  const { cfg, followupRun, sessionEntry, sessionKey } = params;
+  const provider = followupRun.run.provider;
+  const model = followupRun.run.model ?? params.defaultModel;
+  const runtimeId = resolveFollowupAgentRuntimeId(params);
+  if (!followupRunsBuiltInCompaction(params, runtimeId)) {
+    return undefined;
+  }
+  const contextWindowTokens = resolveFollowupContextTokens(params, runtimeId);
+  return {
+    contextWindowTokens,
+    compactionTriggerTokens: resolveBuiltInCompactionTrigger({
+      cfg,
+      contextWindowTokens,
+    }),
+    admittedToolNames: resolveRecordedToolNames(sessionEntry),
+    isRequestCompactionAdmitted: (entry: SessionEntry) =>
+      evaluateRequestCompactionGuards({
+        sessionKey,
+        contextUsageOrigin: "live_runner",
+        getContextUsage: () =>
+          computeRequestCompactionContextUsage({ entry, cfg, provider, model }),
+      }).admitted,
+  };
+}
 
 export async function executePreparedReplyAgentRun(
   context: ExecutePreparedReplyAgentRunInput,
@@ -190,9 +253,12 @@ async function executePreparedReplyAgentRunWithCompletion(
     activeSessionStore,
     admitUserTurn,
     recordPendingDelivery,
+    cfg,
+    continuation,
     defaultModel,
     followupRun,
     getActiveSessionEntry,
+    isContinuationWake,
     opts,
     replyOperation,
     replyThreadingOverride,
@@ -222,10 +288,87 @@ async function executePreparedReplyAgentRunWithCompletion(
   setRunFollowupTurn(runFollowupTurn);
 
   replyOperation.setPhase("running");
+  const replySessionKey = sessionKey ?? followupRun.run.sessionKey;
+  // Evaluate continuation context pressure and persist the early-warning band
+  // before the provider request. Must run for every turn (not only continuation
+  // wakes) so the next turn's pre-provider gate sees an up-to-date band.
+  activeSessionEntry = getActiveSessionEntry() ?? activeSessionEntry;
+  if (activeSessionEntry && sessionKey) {
+    const { enabled, contextPressureThreshold, earlyWarningBand } =
+      resolveLiveContinuationRuntimeConfig(cfg);
+    const pressure = {
+      sessionEntry: activeSessionEntry,
+      sessionKey,
+      agentId: followupRun.run.agentId,
+      contextPressureThreshold,
+      contextWindowTokens:
+        resolveContextTokensForModel({
+          cfg,
+          provider: followupRun.run.provider,
+          model: defaultModel,
+          fallbackContextTokens: activeSessionEntry.contextTokens ?? DEFAULT_CONTEXT_TOKENS,
+          allowAsyncLoad: false,
+        }) ?? DEFAULT_CONTEXT_TOKENS,
+      earlyWarningBand,
+      postCompaction: preflightCompactionApplied,
+      ...(enabled
+        ? resolveBuiltInContextPressure({
+            cfg,
+            defaultModel,
+            followupRun,
+            sessionEntry: activeSessionEntry,
+            sessionKey,
+          })
+        : undefined),
+    };
+    if (storePath) {
+      try {
+        await emitPersistedContextPressure({
+          ...pressure,
+          continuationEnabled: enabled,
+          storePath,
+          expectedSessionId: activeSessionEntry.sessionId,
+        });
+      } catch (err) {
+        defaultRuntime.log(`context-pressure band persistence failed (non-fatal): ${String(err)}`);
+      }
+    } else if (enabled) {
+      checkContextPressure(pressure);
+    }
+  }
+
+  await continuation.resetContinuationChainForFreshTurn();
+  activeSessionEntry = getActiveSessionEntry() ?? activeSessionEntry;
+
   const runStartedAt = Date.now();
   await admitUserTurn(followupRun.userTurnTranscriptRecorder);
   activeSessionEntry = getActiveSessionEntry();
   const admittedGoalBudget = captureSessionGoalBudget(activeSessionEntry?.goal);
+
+  // Pre-provider no-op replay guard. This is the visible-turn and
+  // continuation (getReplyFromConfig) provider path; suppress a self-rearm wake
+  // before buying the turn when the per-session no-op streak is tripped. The
+  // finally block completes the reply operation and typing on the early return.
+  let noOpRearmWakeClass: NoOpRearmWakeClass | undefined;
+  if (replySessionKey) {
+    const admission = evaluateNoOpRearmAdmission({
+      sessionKey: replySessionKey,
+      provenance: followupRun.run.inputProvenance,
+      inboundEventKind: followupRun.currentInboundEventKind,
+      messageId: followupRun.messageId,
+      eventTimestampMs: followupRun.currentInboundEventTimestampMs,
+      isContinuationWake,
+    });
+    noOpRearmWakeClass = admission.wake;
+    if (!admission.admit) {
+      if (admission.diagnostic) {
+        defaultRuntime.log?.(admission.diagnostic.message);
+      }
+      // Silent suppression: no provider turn, no visible reply. The finally block
+      // completes the reply operation and typing, identical to a NO_REPLY turn.
+      return returnWithQueuedFollowupDrain(undefined);
+    }
+  }
   await admitFollowupRunLifecycle(followupRun);
   const runOutcome = await withBeforeAgentReplyObserver(
     {
@@ -358,7 +501,9 @@ async function executePreparedReplyAgentRunWithCompletion(
     opts: executionOpts,
     activeSessionEntry,
     admittedGoalBudget,
+    noOpRearmWakeClass,
     preflightCompactionApplied,
+    replySessionKey,
     runFollowupTurn,
     execution,
     runId: runOutcome.runId,

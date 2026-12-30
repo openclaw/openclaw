@@ -62,12 +62,18 @@ type RestartStorePreparation = Pick<RestartResumeParams, "signal" | "log"> & {
 
 function hasPendingRequesterChild(sessionKey: string): boolean {
   for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
+    if (child.delivery?.status === "discarded" && !child.requesterSettleWake) {
+      continue;
+    }
     if (
       child.requesterSettleWake ||
       (child.lateExecCompletion?.pendingMessage !== undefined &&
         !child.lateExecCompletion.settled) ||
       child.delivery?.status === "pending" ||
-      child.delivery?.status === "in_progress"
+      child.delivery?.status === "in_progress" ||
+      child.continuationElectionPending === true ||
+      (child.execution.outcome?.status === "ok" &&
+        child.continuationBracketResolvedAt === undefined)
     ) {
       return true;
     }

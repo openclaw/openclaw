@@ -153,6 +153,7 @@ export {
   replaceSessionEntrySync,
   resolveSessionEntryAccessTarget,
   resolveSessionEntryCandidateTarget,
+  resolveSessionEntryFromStore,
   resolveSessionEntrySelection,
   updateResolvedSessionEntry,
   upsertSessionEntryCore,
@@ -179,6 +180,7 @@ export {
   updateSessionLastRoute,
 } from "./session-accessor.entry-mutation.js";
 export { assignSessionOwner } from "./session-accessor.sqlite-owner.js";
+export { captureSessionRecipientAuthority } from "./session-sharing-store.async.js";
 export { updateSessionProfileInvolvementAsync } from "./session-involvement-store.js";
 export { MAX_SESSION_PARTICIPANTS } from "./session-entry-provenance.js";
 export type { RecordSessionParticipantResult } from "./session-accessor.sqlite-participants.native.js";
@@ -197,11 +199,11 @@ export {
   applySessionPatchProjection,
   cleanupPluginHostSessionStore,
   cleanupSessionLifecycleArtifactsCore,
-  deleteSessionEntryLifecycle,
+  deleteSessionEntryLifecyclePinned as deleteSessionEntryLifecycle,
   purgeDeletedAgentSessionEntries,
-  resetSessionEntryLifecycle,
-  rollbackAgentHarnessSessionEntryLifecycle,
-  rollbackPluginOwnedSessionEntryLifecycle,
+  resetSessionEntryLifecyclePinned as resetSessionEntryLifecycle,
+  rollbackAgentHarnessSessionEntryLifecyclePinned as rollbackAgentHarnessSessionEntryLifecycle,
+  rollbackPluginOwnedSessionEntryLifecyclePinned as rollbackPluginOwnedSessionEntryLifecycle,
 } from "./session-accessor.lifecycle.js";
 export { listSessionBranches } from "./session-accessor.sqlite-branch-list.js";
 export {

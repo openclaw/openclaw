@@ -344,6 +344,7 @@ export async function buildPreparedCompactionRuntime(
           clientCaps: params.clientCaps,
           pinnedWidgetAuthoring: params.pinnedWidgetAuthoring,
           oneShotCliRun: params.oneShotCliRun,
+          senderIsOwner: params.senderIsOwner,
           allowGatewaySubagentBinding: params.allowGatewaySubagentBinding,
           sessionProjectMoveEligible: isSessionProjectMoveEligible(
             params.config,
@@ -355,6 +356,9 @@ export async function buildPreparedCompactionRuntime(
           sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
           modelHasVision: effectiveModel.input?.includes("image") ?? false,
           modelCompat: extractModelCompat(effectiveModel),
+          // Compaction is nested maintenance, not an active turn owner; it cannot
+          // schedule or drain continuation work without corrupting the parent turn.
+          disableContinuationTools: true,
           skillUsagePaths,
           skillInstructionDeliveryCache,
           conversationCapabilityProfile: runtimeCapabilityProfile,

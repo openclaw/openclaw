@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry } from "../../config/sessions.js";
 import {
@@ -13,11 +14,22 @@ export type ExpectedExistingSessionConstraint = {
   lifecycleRevision?: string | null;
 };
 
+const EXPECTED_EXISTING_SESSION_CHANGED_REASON = "expected_existing_session_changed";
+
 export class ExpectedExistingSessionChangedError extends Error {
+  readonly details = { reason: EXPECTED_EXISTING_SESSION_CHANGED_REASON } as const;
   constructor(message: string) {
     super(message);
     this.name = "ExpectedExistingSessionChangedError";
   }
+}
+
+export function isExpectedExistingSessionChangedError(err: unknown): boolean {
+  if (err instanceof ExpectedExistingSessionChangedError) {
+    return true;
+  }
+  const details = asOptionalRecord(asOptionalRecord(err)?.details);
+  return details?.reason === EXPECTED_EXISTING_SESSION_CHANGED_REASON;
 }
 
 export function resolveExpectedExistingSessionConstraint(params: {

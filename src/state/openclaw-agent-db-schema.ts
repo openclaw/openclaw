@@ -39,6 +39,10 @@ import {
 import { AGENT_COLD_ARCHIVE_CHUNKS_SQL } from "./openclaw-agent-cold-archive-chunks-schema.js";
 import { migrateAgentColdNavigationInTransaction } from "./openclaw-agent-cold-navigation-schema.js";
 import {
+  migrateAgentContinuationLineageInTransaction,
+  planContinuationLineageStep,
+} from "./openclaw-agent-continuation-lineage-schema.js";
+import {
   AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
   AGENT_CREATION_OPERATIONS_SQL,
 } from "./openclaw-agent-creation-operations-schema.js";
@@ -94,6 +98,7 @@ import {
   migrateConversationDeliveryTargetColumn,
   migrateSessionAccessVersionSteps,
   migrateSessionCreatorNamespaces,
+  migrateSessionRecipientAuthorityInTransaction,
   migrateSessionTranscriptActiveProjection,
   migrateSessionTranscriptGenerations,
 } from "./openclaw-agent-db-session-migrations.js";
@@ -112,6 +117,7 @@ import {
   migrateAgentPendingInputEndingsInTransaction,
 } from "./openclaw-agent-pending-input-endings-schema.js";
 import { interruptHistoricalPendingInputs } from "./openclaw-agent-pending-inputs-schema.js";
+import { planRecipientAuthorityStep } from "./openclaw-agent-recipient-authority-schema.js";
 import { migrateSessionEntrySnapshotsInTransaction } from "./openclaw-agent-session-snapshots-migration.js";
 import {
   SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION,
@@ -254,17 +260,28 @@ function ensureAgentSchema(
         created = true;
         return;
       }
+      const isLegacyForkV42WithRecipientAuthority =
+        !isEmptyDatabase &&
+        previousVersion === AGENT_TOOL_USAGE_SCHEMA_VERSION &&
+        !tableExists(db, "agent_tool_usage") &&
+        tableExists(db, "session_recipient_authority");
+      const effectivePreviousVersion = isLegacyForkV42WithRecipientAuthority
+        ? AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION
+        : previousVersion;
       const crossesVersion = (version: number) =>
-        !isEmptyDatabase && previousVersion < version && targetVersion >= version;
+        !isEmptyDatabase && effectivePreviousVersion < version && targetVersion >= version;
       const requiresCanonicalWriterMigration = crossesVersion(
         CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION,
       );
       const requiresStorageMigration = crossesVersion(AGENT_STORAGE_SCHEMA_VERSION);
       const requiresSnapshotMigration = crossesVersion(SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION);
       const requiresTrajectoryMigration = crossesVersion(AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION);
+      // Continuation: historical step DDL leaves continuation lineage and recipient authority to their own steps.
+      const lineageStep = planContinuationLineageStep(crossesVersion, schemaSql);
+      const authorityStep = planRecipientAuthorityStep(crossesVersion, lineageStep.stepSchemaSql);
       const trajectorySchemaSql = requiresTrajectoryMigration
-        ? withoutTrajectoryPayloadColumns(schemaSql)
-        : schemaSql;
+        ? withoutTrajectoryPayloadColumns(authorityStep.stepSchemaSql)
+        : authorityStep.stepSchemaSql;
       const storageSchemaSql = requiresSnapshotMigration
         ? withoutSessionEntrySnapshotsSchema(trajectorySchemaSql)
         : trajectorySchemaSql;
@@ -328,6 +345,13 @@ function ensureAgentSchema(
           migrateAgentPendingInputEndingsInTransaction(db);
         }
         migrateSessionAccessVersionSteps(db, crossesVersion);
+        // Continuation's recipient authority follows every upstream step.
+        if (authorityStep.required) {
+          migrateSessionRecipientAuthorityInTransaction(db);
+        }
+        if (lineageStep.required) {
+          migrateAgentContinuationLineageInTransaction(db);
+        }
         if (previousVersion < CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION) {
           repairCanonicalSqliteIndexes(db, pathname, schemaSql, { checkRebuiltTables });
         }
@@ -361,7 +385,7 @@ function ensureAgentSchema(
         assertAgentSchemaVersion(
           db,
           { agentId, pathname, version: previousVersion },
-          getOpenClawAgentMigrationSchema(previousVersion),
+          getOpenClawAgentMigrationSchema(effectivePreviousVersion),
         );
         if (!versionMigrationOnly) {
           ensureSessionAdditiveColumns(db);
@@ -459,7 +483,10 @@ function ensureAgentSchema(
       migrateSessionNodesAndWindows(db, previousVersion);
       maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
       ensureSessionAdditiveColumns(db);
-      if (targetVersion >= 18 && previousVersion < 18) {
+      // Structure-gated rather than version-gated: some databases already marked
+      // 18 retain the legacy actor_type key. The rebuild returns once
+      // identity_namespace exists.
+      if (targetVersion >= 18) {
         migrateSessionParticipantsSchema(db, pathname);
       }
       if (targetVersion >= 19) {

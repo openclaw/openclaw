@@ -96,7 +96,7 @@ it.for([
     const at = (file: string) => path.join(root, file);
     const cli = (file: string) => path.join(preparedCli.root, "scripts", file);
     const stdout = createBoundedChildOutput();
-    const stderr = createBoundedChildOutput();
+    const stderr = createBoundedChildOutput(256 * 1024);
     fs.mkdirSync(at("test/scripts"), { recursive: true });
     fs.symlinkSync(path.join(repoRoot, "test/helpers"), at("test/helpers"), "junction");
     for (const name of ["vitest", "tsconfig"]) {

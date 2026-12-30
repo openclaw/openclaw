@@ -1,6 +1,9 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { prepareSubagentContinuationAccounting } from "../agents/subagent-announce.continuation.accounting.js";
+import { loadSessionEntryByKey } from "../agents/subagents/announce/subagent-announce-delivery.runtime.js";
+import { readSubagentRunAnnounceResult } from "../agents/subagents/announce/subagent-announce-output.js";
 import {
   childStatusTarget,
   mutateRequesterCompletionBatch,
@@ -35,6 +38,16 @@ import {
   isRequesterSettleMemberReady,
   isYieldedSubagentRun,
 } from "../agents/subagents/registry/subagent-run-liveness.js";
+import { quarantineBracketElection } from "../auto-reply/continuation/bracket-election-quarantine.js";
+import { isHeldContinuationQuarantine } from "../auto-reply/continuation/custody/custody-record-codec.js";
+import { listContinuationRecords } from "../auto-reply/continuation/custody/custody-store.js";
+import {
+  UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+  matchesContinuationRequesterSession,
+} from "../auto-reply/continuation/delegate-fold-payment.js";
+import { continuationBracketDelegateRecordId } from "../auto-reply/continuation/delegate-store.js";
+import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
+import { getRuntimeConfig, getRuntimeConfigSnapshot } from "../config/config.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import {
   hasCommittedRequesterSettleInput,
@@ -44,6 +57,7 @@ import type { PendingInputScope } from "../config/sessions/session-pending-input
 import { parseSessionPendingInputMessage } from "../config/sessions/session-pending-input-value.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import { isRestartResumeEntryOutOfScope } from "../config/sessions/session-restart-resume-scope.js";
+import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import {
   acquireTranscriptLease,
@@ -62,6 +76,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef } from "../sessions/chat-ref.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
 import { GatewayOperatorAccessDeniedError } from "./operator-access-policy.js";
 import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
@@ -136,7 +151,8 @@ export async function prepareRestartCompletionCustody(
   assertCurrent();
   const entriesByKey = new Map(entries.map((summary) => [summary.sessionKey, summary]));
   const recovered: SubagentRunRecord[] = [];
-  let settledWithoutNotice = 0;
+  let settledStaleWithoutNotice = 0;
+  let settledIdentityUnprovenWithoutNotice = 0;
   for (const { sessionKey, entry } of entries) {
     if (isRestartResumeEntryOutOfScope(entry)) {
       continue;
@@ -152,15 +168,21 @@ export async function prepareRestartCompletionCustody(
         log,
       });
       recovered.push(...outcome.recovered);
-      settledWithoutNotice += outcome.settledWithoutNotice;
+      settledStaleWithoutNotice += outcome.settledStaleWithoutNotice;
+      settledIdentityUnprovenWithoutNotice += outcome.settledIdentityUnprovenWithoutNotice;
     } catch (error) {
       signal.throwIfAborted();
       log.warn(`Restart completion recovery failed for ${sessionKey}: ${String(error)}`);
     }
   }
-  if (settledWithoutNotice > 0) {
+  if (settledStaleWithoutNotice > 0) {
     log.warn(
-      `Restart completion recovery settled ${settledWithoutNotice} refused results older than 7 days without a chat notice; their results remain in the subagent run records.`,
+      `Restart completion recovery settled ${settledStaleWithoutNotice} refused results older than 7 days without a chat notice; their results remain in the subagent run records.`,
+    );
+  }
+  if (settledIdentityUnprovenWithoutNotice > 0) {
+    log.warn(
+      `Restart completion recovery settled ${settledIdentityUnprovenWithoutNotice} refused results without a chat notice because the original requester incarnation could not be proven; their results remain in the subagent run records.`,
     );
   }
   const recoveredByRuntimeKey = new Map<object, SubagentRunRecord[]>();
@@ -303,32 +325,379 @@ export async function prepareRestartCompletionCustody(
   };
 }
 
+export function selectPendingRequesterCompletionRuns(
+  sessionKey: string,
+  agentId: string,
+  continuationEnabled = false,
+): SubagentRunRecord[] {
+  return [...getSubagentRunsForRequesterSession(sessionKey)].filter(
+    (child) =>
+      child.requesterAgentId === agentId &&
+      subagentRuns.isCompletionAuthorityRetired(child) &&
+      !(child.delivery?.status === "discarded" && child.requesterSettleWake === undefined) &&
+      ((isYieldedSubagentRun(child) && owesRequesterCompletion(child)) ||
+        child.continuationElectionPending === true ||
+        (typeof child.execution.endedAt === "number" &&
+          child.cleanupCompletedAt === undefined &&
+          (continuationEnabled ||
+            child.continuationBracketPresence === "present" ||
+            child.continuationCustodyArmed !== false)) ||
+        child.requesterSettleWake !== undefined ||
+        child.delivery?.status === "pending" ||
+        child.delivery?.status === "in_progress" ||
+        child.delivery?.status === "failed"),
+  );
+}
+
+const CONTINUATION_CUSTODY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const PERSISTED_LATE_BRACKET_SCAN_LIMIT = 50;
+const PERSISTED_LATE_BRACKET_FOLLOWUP_LIMIT = 20;
+const scannedPersistedLateBracketRequesters = new Set<string>();
+const persistedLateBracketScanCursors = new Map<string, string>();
+const scheduledPersistedLateBracketFollowUps = new Set<string>();
+
+function compareCodepoint(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function schedulePersistedLateBracketFollowUpScan(
+  sessionKey: string,
+  agentId: string,
+  remainingPasses = PERSISTED_LATE_BRACKET_FOLLOWUP_LIMIT,
+): void {
+  const requesterBootKey = `${agentId}\0${sessionKey}`;
+  if (remainingPasses <= 0 || scheduledPersistedLateBracketFollowUps.has(requesterBootKey)) {
+    return;
+  }
+  scheduledPersistedLateBracketFollowUps.add(requesterBootKey);
+  const timer = setTimeout(() => {
+    scheduledPersistedLateBracketFollowUps.delete(requesterBootKey);
+    void scanCompletedRunsForPersistedLateBracketsDetailed(sessionKey, agentId)
+      .then((result) => {
+        if (!result.hadUnavailable && !result.hitCap) {
+          scannedPersistedLateBracketRequesters.add(requesterBootKey);
+        } else if (result.hitCap) {
+          schedulePersistedLateBracketFollowUpScan(sessionKey, agentId, remainingPasses - 1);
+        }
+      })
+      .catch(() => {
+        // Best-effort follow-up scan; next restart or recovery will retry.
+      });
+  }, 50);
+  timer.unref?.();
+}
+
+function readDurableSubagentBracketResolvedAt(runId: string): number | undefined {
+  try {
+    const row: unknown = openOpenClawStateDatabase()
+      .db.prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+      .get(runId);
+    if (!isRecord(row) || typeof row.payload_json !== "string") {
+      return undefined;
+    }
+    const parsed: unknown = JSON.parse(row.payload_json);
+    if (!isRecord(parsed)) {
+      return undefined;
+    }
+    if (typeof parsed.continuationBracketResolvedAt === "number") {
+      return parsed.continuationBracketResolvedAt;
+    }
+    if (
+      isRecord(parsed.parentCompletion) &&
+      typeof parsed.parentCompletion.continuationBracketResolvedAt === "number"
+    ) {
+      return parsed.parentCompletion.continuationBracketResolvedAt;
+    }
+  } catch {
+    // State DB unavailable or subagent_runs missing.
+  }
+  return undefined;
+}
+
+async function scanCompletedRunsForPersistedLateBracketsDetailed(
+  sessionKey: string,
+  agentId: string,
+  now = Date.now(),
+  maxRuns = PERSISTED_LATE_BRACKET_SCAN_LIMIT,
+): Promise<{ reopened: SubagentRunRecord[]; hadUnavailable: boolean; hitCap: boolean }> {
+  const reopened: SubagentRunRecord[] = [];
+  let hadUnavailable = false;
+  let hitCap = false;
+  let inspected = 0;
+  const cursorKey = `${agentId}\0${sessionKey}`;
+  const eligible = [...getSubagentRunsForRequesterSession(sessionKey)]
+    .filter(
+      (child) =>
+        child.requesterAgentId === agentId &&
+        subagentRuns.isCompletionAuthorityRetired(child) &&
+        typeof child.execution.endedAt === "number" &&
+        child.cleanupCompletedAt !== undefined &&
+        child.execution.outcome?.status === "ok" &&
+        child.continuationBracketResolvedAt === undefined,
+    )
+    .toSorted(
+      (a, b) =>
+        (a.continuationLateBracketScanAt ?? 0) - (b.continuationLateBracketScanAt ?? 0) ||
+        compareCodepoint(a.runId, b.runId),
+    );
+  const lastCursorRunId = persistedLateBracketScanCursors.get(cursorKey);
+  const hasNeverScanned = eligible.some(
+    (child) => child.continuationLateBracketScanAt === undefined,
+  );
+  const startIndex =
+    !hasNeverScanned && lastCursorRunId !== undefined
+      ? eligible.findIndex((child) => compareCodepoint(child.runId, lastCursorRunId) > 0)
+      : 0;
+  const ordered =
+    startIndex > 0 ? [...eligible.slice(startIndex), ...eligible.slice(0, startIndex)] : eligible;
+  let lastInspectedRunId: string | undefined;
+  for (const cachedChild of ordered) {
+    if (inspected >= maxRuns) {
+      hitCap = true;
+      break;
+    }
+    inspected += 1;
+    lastInspectedRunId = cachedChild.runId;
+    // Read the durable row from SQLite so a warm-registry cache never misses a
+    // prune-time continuationBracketResolvedAt backfill committed directly in state.db.
+    const durableResolvedAt = readDurableSubagentBracketResolvedAt(cachedChild.runId);
+    if (durableResolvedAt !== undefined) {
+      subagentRuns.set(cachedChild.runId, {
+        ...cachedChild,
+        continuationBracketResolvedAt: durableResolvedAt,
+      });
+      continue;
+    }
+    const child = cachedChild;
+    if (
+      child.cleanupCompletedAt === undefined ||
+      child.continuationBracketResolvedAt !== undefined
+    ) {
+      continue;
+    }
+    const bracketRecordId = continuationBracketDelegateRecordId(child.childSessionKey, child.runId);
+    const existingRecords = await listContinuationRecords({
+      ownerSessionKey: child.childSessionKey,
+    });
+    const existingBracket = existingRecords.find((record) => record.recordId === bracketRecordId);
+    if (existingBracket) {
+      // A durable HOLD or an active (queued/running) custody record is NEVER resolution evidence.
+      if (isHeldContinuationQuarantine(existingBracket)) {
+        const stamped = await mutateSubagentRuns([child.runId], (rows) => {
+          const current = rows.get(child.runId);
+          if (!current) {
+            return { value: undefined };
+          }
+          const next: SubagentRunRecord = {
+            ...current,
+            continuationLateBracketScanAt: now,
+          };
+          return { value: next, postimages: new Map([[next.runId, next]]) };
+        });
+        if (stamped) {
+          subagentRuns.set(stamped.runId, stamped);
+        }
+        continue;
+      }
+      const isTerminalResolved =
+        (existingBracket.status === "succeeded" ||
+          existingBracket.status === "failed" ||
+          existingBracket.status === "cancelled") &&
+        typeof existingBracket.endedAt === "number" &&
+        existingBracket.endedAt < Number.MAX_SAFE_INTEGER;
+      if (!isTerminalResolved) {
+        continue;
+      }
+      // Backfill prune-surviving tombstone ONLY from retained authoritative terminal resolution evidence.
+      const resolvedAt = existingBracket.endedAt;
+      const backfilled = await mutateSubagentRuns([child.runId], (rows) => {
+        const current = rows.get(child.runId);
+        if (!current || current.continuationBracketResolvedAt !== undefined) {
+          return { value: undefined };
+        }
+        const next: SubagentRunRecord = {
+          ...current,
+          continuationBracketResolvedAt: resolvedAt,
+        };
+        return { value: next, postimages: new Map([[next.runId, next]]) };
+      });
+      if (backfilled) {
+        subagentRuns.set(backfilled.runId, backfilled);
+      }
+      continue;
+    }
+    const isPastRetention = child.cleanupCompletedAt < now - CONTINUATION_CUSTODY_RETENTION_MS;
+    let sourceUnavailable = false;
+    let detectedSignal:
+      | { kind: "delegate"; task: string; delayMs?: number; mode?: "post-compaction" }
+      | undefined;
+    try {
+      const raw = await readSubagentRunAnnounceResult(child, () => child);
+      // Mirror-only display evidence has no raw continuationParts and must NEVER stamp resolved.
+      if (raw.authoritativeSourceUnavailable || !raw.continuationParts?.length) {
+        sourceUnavailable = true;
+      } else {
+        const match = raw.continuationParts
+          .map((part) => stripContinuationSignal(part).signal)
+          .find((signal) => signal?.kind === "delegate");
+        if (match?.kind === "delegate") {
+          detectedSignal = match;
+        }
+      }
+    } catch {
+      sourceUnavailable = true;
+    }
+    if (sourceUnavailable) {
+      hadUnavailable = true;
+      if (isPastRetention) {
+        // Past custody retention with an unreadable or mirror-only transcript: do NOT clear
+        // cleanupCompletedAt, do NOT stamp resolved, and do NOT set ordinary pending.
+        // Persist the durable scan timestamp so fresh-process restarts advance past this row.
+        const stamped = await mutateSubagentRuns([child.runId], (rows) => {
+          const current = rows.get(child.runId);
+          if (!current) {
+            return { value: undefined };
+          }
+          const next: SubagentRunRecord = {
+            ...current,
+            continuationLateBracketScanAt: now,
+          };
+          return { value: next, postimages: new Map([[next.runId, next]]) };
+        });
+        if (stamped) {
+          subagentRuns.set(stamped.runId, stamped);
+        }
+        continue;
+      }
+    } else if (!detectedSignal) {
+      // Authoritative raw transcript is readable with genuine raw parts and proven bracket-free:
+      // tombstone so future cold restarts do not rescan this settled run.
+      const resolvedAt = child.cleanupCompletedAt;
+      const backfilled = await mutateSubagentRuns([child.runId], (rows) => {
+        const current = rows.get(child.runId);
+        if (!current || current.continuationBracketResolvedAt !== undefined) {
+          return { value: undefined };
+        }
+        const next: SubagentRunRecord = {
+          ...current,
+          continuationBracketResolvedAt: resolvedAt,
+        };
+        return { value: next, postimages: new Map([[next.runId, next]]) };
+      });
+      if (backfilled) {
+        subagentRuns.set(backfilled.runId, backfilled);
+      }
+      continue;
+    }
+    // Legacy ambiguous history: cleanupCompletedAt predates the 7-day custody retention window
+    // and no tombstone or custody row remains, so prior resolution is unknowable. Never re-elect
+    // and never invent a resolution — preserve custody in a durable HOLD via quarantineBracketElection.
+    if (detectedSignal && isPastRetention) {
+      const requesterAgentId = child.requesterAgentId ?? agentId;
+      await quarantineBracketElection({
+        ownerSessionKey: child.childSessionKey,
+        bracket: {
+          task: detectedSignal.task,
+          ...(detectedSignal.delayMs !== undefined ? { delayMs: detectedSignal.delayMs } : {}),
+          ...(detectedSignal.mode !== undefined ? { mode: detectedSignal.mode } : {}),
+          originRunId: child.runId,
+        },
+        ambiguous: [],
+        requester: {
+          sessionKey: child.requesterSessionKey,
+          agentId: requesterAgentId,
+        },
+        failureReason:
+          `Run ${child.runId} completed cleanup before the 7-day custody retention window ` +
+          "without a resolution tombstone or retained custody record: prior resolution is unknowable.",
+      });
+      continue;
+    }
+    const updated = await mutateSubagentRuns([child.runId], (rows) => {
+      const current = rows.get(child.runId);
+      if (!current) {
+        return { value: undefined };
+      }
+      const next: SubagentRunRecord = {
+        ...current,
+        completion: {
+          required: current.expectsCompletionMessage === true,
+          ...current.completion,
+          terminalReply: current.completion?.terminalReply ?? { disposition: "empty" },
+        },
+        continuationElectionPending: true,
+        cleanupHandled: false,
+        cleanupCompletedAt: undefined,
+      };
+      return { value: next, postimages: new Map([[next.runId, next]]) };
+    });
+    if (updated) {
+      subagentRuns.set(updated.runId, updated);
+      reopened.push(updated);
+    }
+  }
+  if (hitCap && lastInspectedRunId !== undefined) {
+    persistedLateBracketScanCursors.set(cursorKey, lastInspectedRunId);
+  } else {
+    persistedLateBracketScanCursors.delete(cursorKey);
+  }
+  return { reopened, hadUnavailable, hitCap };
+}
+
+export async function scanCompletedRunsForPersistedLateBrackets(
+  sessionKey: string,
+  agentId: string,
+  now = Date.now(),
+  maxRuns = PERSISTED_LATE_BRACKET_SCAN_LIMIT,
+): Promise<SubagentRunRecord[]> {
+  return (
+    await scanCompletedRunsForPersistedLateBracketsDetailed(sessionKey, agentId, now, maxRuns)
+  ).reopened;
+}
+
 async function recoverRequesterCompletionCustody(params: {
   context: GatewayRequestContext;
   agentId: string;
   sessionKey: string;
   storePath: string;
   env?: NodeJS.ProcessEnv;
-  entry: Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision" | "archivedAt">;
+  entry: Pick<
+    InternalSessionEntry,
+    "sessionId" | "lifecycleRevision" | "continuationChainId" | "archivedAt"
+  >;
   assertCurrent: () => void;
   log: RestartResumeParams["log"];
-}): Promise<{ recovered: SubagentRunRecord[]; settledWithoutNotice: number }> {
+}): Promise<{
+  recovered: SubagentRunRecord[];
+  settledStaleWithoutNotice: number;
+  settledIdentityUnprovenWithoutNotice: number;
+}> {
   const { context, entry, agentId, sessionKey, storePath, assertCurrent, log } = params;
   if (entry.archivedAt !== undefined) {
-    return { recovered: [], settledWithoutNotice: 0 };
+    return {
+      recovered: [],
+      settledStaleWithoutNotice: 0,
+      settledIdentityUnprovenWithoutNotice: 0,
+    };
   }
-  const pending = [...getSubagentRunsForRequesterSession(sessionKey)].filter(
-    (child) =>
-      child.requesterAgentId === agentId &&
-      subagentRuns.isCompletionAuthorityRetired(child) &&
-      ((isYieldedSubagentRun(child) && owesRequesterCompletion(child)) ||
-        child.requesterSettleWake !== undefined ||
-        child.delivery?.status === "pending" ||
-        child.delivery?.status === "in_progress" ||
-        child.delivery?.status === "failed"),
-  );
+  const continuationEnabled =
+    getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true;
+  const requesterBootKey = `${agentId}\0${sessionKey}`;
+  if (!scannedPersistedLateBracketRequesters.has(requesterBootKey)) {
+    const scanResult = await scanCompletedRunsForPersistedLateBracketsDetailed(sessionKey, agentId);
+    if (!scanResult.hadUnavailable && !scanResult.hitCap) {
+      scannedPersistedLateBracketRequesters.add(requesterBootKey);
+    } else if (scanResult.hitCap) {
+      schedulePersistedLateBracketFollowUpScan(sessionKey, agentId);
+    }
+  }
+  const pending = selectPendingRequesterCompletionRuns(sessionKey, agentId, continuationEnabled);
   if (!pending.length) {
-    return { recovered: [], settledWithoutNotice: 0 };
+    return {
+      recovered: [],
+      settledStaleWithoutNotice: 0,
+      settledIdentityUnprovenWithoutNotice: 0,
+    };
   }
   const recovered: SubagentRunRecord[] = [];
   const refused: SubagentRunRecord[] = [];
@@ -409,7 +778,11 @@ async function recoverRequesterCompletionCustody(params: {
     };
     for (const observed of pending) {
       const child = getCurrentSubagentRunOwner(subagentRuns, observed);
-      if (!child || (child.delivery?.status === "delivered" && !child.requesterSettleWake)) {
+      if (
+        !child ||
+        ((child.delivery?.status === "delivered" || child.delivery?.status === "discarded") &&
+          !child.requesterSettleWake)
+      ) {
         continue;
       }
       let authority: { authority: AdmittedRunOperatorAuthority; release: () => void } | undefined;
@@ -478,36 +851,52 @@ async function recoverRequesterCompletionCustody(params: {
         authority?.release();
       }
     }
+    let settledStaleWithoutNotice = 0;
+    let settledIdentityUnprovenWithoutNotice = 0;
+    const assertLeaseCurrent = () => {
+      assertCurrent();
+      requester.assertCurrent();
+    };
+    const expectedRequesterTarget = {
+      sessionId: entry.sessionId,
+      ...(entry.continuationChainId ? { chainId: entry.continuationChainId } : {}),
+      ...(entry.lifecycleRevision ? { lifecycleRevision: entry.lifecycleRevision } : {}),
+    };
+    for (const group of [
+      { rows: refused, notice: RESTART_COMPLETION_REFUSED_NOTICE },
+      {
+        rows: sourceUnavailable,
+        notice: operatorRefusalText(
+          "requester-source-unavailable",
+          "deliver a background task's result",
+        ),
+      },
+    ]) {
+      if (!group.rows.length) {
+        continue;
+      }
+      try {
+        const settled = await settleRefusedRestartCompletions({
+          chat: { agentId, sessionKey, storePath, sessionId: entry.sessionId },
+          expectedRequesterTarget,
+          refused: group.rows,
+          notice: group.notice,
+          cfg: getRuntimeConfig(),
+          assertCurrent: assertLeaseCurrent,
+          log,
+        });
+        settledStaleWithoutNotice += settled.staleWithoutNotice;
+        settledIdentityUnprovenWithoutNotice += settled.identityUnprovenWithoutNotice;
+      } catch (error) {
+        // Recovered siblings keep their custody; the refused rows stay pending for the next restart.
+        assertCurrent();
+        log.warn(`Restart completion refusal settlement failed in ${sessionKey}: ${String(error)}`);
+      }
+    }
+    return { recovered, settledStaleWithoutNotice, settledIdentityUnprovenWithoutNotice };
   } finally {
     target?.release();
   }
-  let settledWithoutNotice = 0;
-  for (const group of [
-    { rows: refused, notice: RESTART_COMPLETION_REFUSED_NOTICE },
-    {
-      rows: sourceUnavailable,
-      notice: operatorRefusalText(
-        "requester-source-unavailable",
-        "deliver a background task's result",
-      ),
-    },
-  ]) {
-    if (!group.rows.length) {
-      continue;
-    }
-    try {
-      settledWithoutNotice += await settleRefusedRestartCompletions({
-        chat: { agentId, sessionKey, storePath, sessionId: entry.sessionId },
-        refused: group.rows,
-        notice: group.notice,
-        assertCurrent,
-      });
-    } catch (error) {
-      assertCurrent();
-      log.warn(`Restart completion refusal settlement failed in ${sessionKey}: ${String(error)}`);
-    }
-  }
-  return { recovered, settledWithoutNotice };
 }
 
 function latestRecordedTime(child: SubagentRunRecord): number {
@@ -524,53 +913,194 @@ function latestRecordedTime(child: SubagentRunRecord): number {
   return times.length ? Math.max(...times) : child.createdAt;
 }
 
+// Missing historical chain/unnamed-root evidence is never treated as a proved original (for charge OR notice).
+function matchesOriginalRequesterSession(
+  child: SubagentRunRecord,
+  entry: { sessionId: string; lifecycleRevision?: string },
+): boolean {
+  return (
+    child.completionRequesterSessionId !== undefined &&
+    Boolean(child.completionRequesterContinuationChainId) &&
+    matchesContinuationRequesterSession(entry, {
+      sessionId: child.completionRequesterSessionId,
+      lifecycleRevision: child.completionRequesterLifecycleRevision,
+    })
+  );
+}
+
+function matchesOriginalRequesterIncarnation(
+  child: SubagentRunRecord,
+  entry: { sessionId: string; lifecycleRevision?: string; chainId?: string },
+): boolean {
+  if (!matchesOriginalRequesterSession(child, entry)) {
+    return false;
+  }
+  const recordedRequesterChainId = child.completionRequesterContinuationChainId;
+  if (recordedRequesterChainId === UNNAMED_ROOT_REQUESTER_CHAIN_ID) {
+    return entry.chainId === undefined;
+  }
+  return entry.chainId === recordedRequesterChainId;
+}
+
 async function settleRefusedRestartCompletions(params: {
   chat: { agentId: string; sessionKey: string; storePath: string; sessionId: string };
+  expectedRequesterTarget: { sessionId: string; chainId?: string; lifecycleRevision?: string };
   refused: readonly SubagentRunRecord[];
   notice: string;
+  cfg: ReturnType<typeof getRuntimeConfig>;
   assertCurrent: () => void;
-}): Promise<number> {
-  const { chat, refused, notice, assertCurrent } = params;
+  log: RestartResumeParams["log"];
+}): Promise<{ staleWithoutNotice: number; identityUnprovenWithoutNotice: number }> {
+  const { chat, expectedRequesterTarget, refused, notice, cfg, assertCurrent, log } = params;
+  // Decouple continuation fold accounting from delivery refusal per member:
+  // one failing fold stays pending alone without blocking debt-free siblings.
+  const settleable: SubagentRunRecord[] = [];
+  for (const child of refused) {
+    assertCurrent();
+    const isOriginalOccupant = matchesOriginalRequesterIncarnation(child, expectedRequesterTarget);
+    // Preserve every recorded requester evidence field on unproven holds (even when sessionId is absent).
+    const childExpectedRequesterTarget = isOriginalOccupant
+      ? expectedRequesterTarget
+      : child.completionRequesterSessionId ||
+          child.completionRequesterContinuationChainId ||
+          child.completionRequesterLifecycleRevision
+        ? {
+            ...(child.completionRequesterSessionId
+              ? { sessionId: child.completionRequesterSessionId }
+              : {}),
+            ...(child.completionRequesterContinuationChainId
+              ? { chainId: child.completionRequesterContinuationChainId }
+              : {}),
+            ...(child.completionRequesterLifecycleRevision
+              ? { lifecycleRevision: child.completionRequesterLifecycleRevision }
+              : {}),
+          }
+        : undefined;
+    try {
+      const recordedUsage = child.completion?.usage ?? child.collectorCompletion?.usage;
+      await prepareSubagentContinuationAccounting({
+        enabled: true,
+        childSessionKey: child.childSessionKey,
+        childRunId: child.runId,
+        ...(child.childSessionIdentity ? { childSessionIdentity: child.childSessionIdentity } : {}),
+        ...(child.completion?.usageAbsentAtTerminal
+          ? { childUsageAbsentAtTerminal: true }
+          : recordedUsage
+            ? { childUsageTokens: recordedUsage.inputTokens + recordedUsage.outputTokens }
+            : {}),
+        requesterSessionKey: child.requesterSessionKey,
+        ...(child.requesterAgentId ? { requesterAgentId: child.requesterAgentId } : {}),
+        ...(childExpectedRequesterTarget
+          ? { expectedRequesterTarget: childExpectedRequesterTarget }
+          : {}),
+        ...(!isOriginalOccupant ? { requesterIdentityUnproven: true } : {}),
+        task: child.task,
+        queueCutoff: {},
+        cfg,
+        loadEntry: (key) =>
+          loadSessionEntryByKey(
+            key,
+            key === child.childSessionKey ? child.childAgentId : child.requesterAgentId,
+          ),
+        invalidateSessionEntry: () => {},
+      });
+      settleable.push(child);
+    } catch (error) {
+      assertCurrent();
+      log.warn(
+        `Restart completion continuation accounting failed for ${child.runId} in ${chat.sessionKey}; keeping run pending: ${String(error)}`,
+      );
+    }
+  }
+  if (!settleable.length) {
+    return { staleWithoutNotice: 0, identityUnprovenWithoutNotice: 0 };
+  }
   const now = Date.now();
-  const recent = refused.filter(
+  const identityProven = settleable.filter((child) =>
+    matchesOriginalRequesterSession(child, expectedRequesterTarget),
+  );
+  const identityUnprovenWithoutNotice = settleable.length - identityProven.length;
+  const recent = identityProven.filter(
     (child) => now - latestRecordedTime(child) <= REFUSED_NOTICE_MAX_AGE_MS,
   );
+  const staleWithoutNotice = identityProven.length - recent.length;
   if (recent.length) {
-    const resultsKey = sha256Hex(
+    const notifiedRunIdDigests = new Set<string>();
+    const notifiedResultsKeys = new Set<string>();
+    try {
+      const existingEvents = await loadSessionTranscriptEvents(chat);
+      for (const event of existingEvents) {
+        if (
+          isRecord(event) &&
+          event.type === "custom_message" &&
+          event.customType === "openclaw.system-note" &&
+          isRecord(event.details) &&
+          event.details.source === REFUSED_NOTICE_SOURCE
+        ) {
+          if (typeof event.details.resultsKey === "string") {
+            notifiedResultsKeys.add(event.details.resultsKey);
+          }
+          if (Array.isArray(event.details.runIdDigests)) {
+            for (const digest of event.details.runIdDigests) {
+              if (typeof digest === "string") {
+                notifiedRunIdDigests.add(digest);
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Fall through to the atomic transcript report guard if the transcript does not exist yet.
+    }
+    const allResultsKey = sha256Hex(
       recent
         .map((child) => child.runId)
         .toSorted()
         .join("\n"),
     );
-    const result = await runWithoutOwnedSessionTranscriptWrites(() =>
-      appendSessionTranscriptReport(chat, {
-        kind: "custom",
-        customTypes: ["openclaw.system-note"],
-        selectReport: (latest) => {
-          return isRecord(latest?.details) &&
-            latest.details.source === REFUSED_NOTICE_SOURCE &&
-            latest.details.resultsKey === resultsKey
-            ? undefined
-            : {
-                customType: "openclaw.system-note",
-                content: notice,
-                display: true,
-                details: { source: REFUSED_NOTICE_SOURCE, resultsKey },
-              };
-        },
-      }),
-    );
-    if (!result.ok) {
-      throw new Error(
-        `Restart completion refusal notice could not be appended: ${result.error.code}`,
-      );
+    const unnotified = notifiedResultsKeys.has(allResultsKey)
+      ? []
+      : recent.filter((child) => !notifiedRunIdDigests.has(sha256Hex(child.runId)));
+    if (unnotified.length) {
+      const sortedRunIds = unnotified.map((child) => child.runId).toSorted();
+      const resultsKey = sha256Hex(sortedRunIds.join("\n"));
+      const runIdDigests = sortedRunIds.map((id) => sha256Hex(id));
+      if (!notifiedResultsKeys.has(resultsKey)) {
+        const result = await runWithoutOwnedSessionTranscriptWrites(() =>
+          appendSessionTranscriptReport(chat, {
+            kind: "custom",
+            customTypes: ["openclaw.system-note"],
+            selectReport: (latest) => {
+              return isRecord(latest?.details) &&
+                latest.details.source === REFUSED_NOTICE_SOURCE &&
+                latest.details.resultsKey === resultsKey
+                ? undefined
+                : {
+                    customType: "openclaw.system-note",
+                    content: notice,
+                    display: true,
+                    details: {
+                      source: REFUSED_NOTICE_SOURCE,
+                      resultsKey,
+                      runIdDigests,
+                    },
+                  };
+            },
+          }),
+        );
+        if (!result.ok) {
+          throw new Error(
+            `Restart completion refusal notice could not be appended: ${result.error.code}`,
+          );
+        }
+      }
     }
   }
   await mutateSubagentRuns(
-    refused.map((child) => child.runId),
+    settleable.map((child) => child.runId),
     (rows) => {
       const postimages = new Map<string, SubagentRunRecord>();
-      for (const child of refused) {
+      for (const child of settleable) {
         const current = rows.get(child.runId);
         if (!current || !isSameSubagentRunOwner(current, child)) {
           continue;
@@ -578,6 +1108,8 @@ async function settleRefusedRestartCompletions(params: {
         const next: SubagentRunRecord = {
           ...current,
           suppressCompletionDelivery: true,
+          continuationBracketResolvedAt: current.continuationBracketResolvedAt ?? now,
+          continuationElectionPending: undefined,
           delivery: {
             ...current.delivery,
             status: "discarded",
@@ -594,5 +1126,5 @@ async function settleRefusedRestartCompletions(params: {
     },
     { assertCurrent },
   );
-  return refused.length - recent.length;
+  return { staleWithoutNotice, identityUnprovenWithoutNotice };
 }

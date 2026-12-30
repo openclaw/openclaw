@@ -15,8 +15,10 @@ import type { SessionActorReducer } from "../../config/sessions/session-actor-co
 import { reduceSessionActorEntry } from "../../config/sessions/session-actor-reducers.js";
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import { logVerbose } from "../../globals.js";
+import { emitContinuationCompactionReleasedSpan } from "../../infra/continuation-tracer.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
+import { defaultRuntime } from "../../runtime.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
@@ -26,16 +28,25 @@ import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import { resolveFallbackTransition } from "../fallback-state.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeVerboseLevel } from "../thinking.js";
+import type { ReplyPayload } from "../types.js";
 import type { AgentTurnCompletion } from "./agent-runner-completion.types.js";
+import { scheduleReplyContinuation } from "./agent-runner-continuation-schedule.js";
+import { createReplyContinuationController } from "./agent-runner-continuation.js";
 import { resolveFallbackOriginModel } from "./agent-runner-core.js";
 import type {
   AgentTurnCompaction,
   AgentTurnExecutionResult,
 } from "./agent-runner-execution.types.js";
+import {
+  extractTurnContinuationSignal,
+  recordReplyNoOpRearmOutcome,
+  settleReplayUnsafeContinuationRequests,
+} from "./agent-runner-result-continuation.js";
 import { buildReplyDiagnosticsPayload } from "./agent-runner-result-diagnostics.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import type { FollowupExecutionResult } from "./followup-turn-execution.js";
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
+import { dispatchPostCompactionDelegates } from "./post-compaction-delegate-dispatch.js";
 import { refreshQueuedFollowupSession } from "./queue.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { buildReplyUsageState, recordReplyUsageState } from "./reply-usage-state.js";
@@ -51,10 +62,15 @@ type AgentTurnAccountingContext = Pick<
   | "activeSessionStore"
   | "blockReplyPipeline"
   | "cfg"
+  | "continuation"
   | "defaultModel"
   | "followupRun"
+  | "getActiveSessionEntry"
+  | "noOpRearmWakeClass"
+  | "opts"
   | "pendingToolTasks"
   | "preflightCompactionApplied"
+  | "replySessionKey"
   | "resolvedVerboseLevel"
   | "execution"
   | "runId"
@@ -126,10 +142,15 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     activeSessionStore,
     blockReplyPipeline,
     cfg,
+    continuation,
     defaultModel,
     followupRun,
+    getActiveSessionEntry,
+    noOpRearmWakeClass,
+    opts,
     pendingToolTasks,
     preflightCompactionApplied,
+    replySessionKey,
     resolvedVerboseLevel,
     execution,
     runId,
@@ -200,6 +221,40 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       tasks: pendingToolTasks,
     });
   }
+
+  recordReplyNoOpRearmOutcome({ noOpRearmWakeClass, opts, replySessionKey, runId, runResult });
+
+  // --- Continuation signal extraction (docs/design/continue-work-signal-v2.md §3.1) ---
+  // Tool-based `continue_work` elections arrive on the run outcome as
+  // `continueWorkRequests`; bracket signals live in the payload text.
+  const replayUnsafeIncompleteTurn =
+    runResult.meta?.error?.kind === "incomplete_turn" && runResult.meta?.replayInvalid === true;
+  const effectiveContinueWorkRequests = await settleReplayUnsafeContinuationRequests({
+    continueWorkRequests: execution.continueWorkRequests ?? [],
+    replayUnsafeIncompleteTurn,
+    sessionKey,
+    runId,
+    runStartedAt,
+  });
+  // Recheck after inference so a disabled -> enabled hot reload cannot revive
+  // stale depth, cost, or chain identity at the next enforcement point.
+  await continuation.resetContinuationChainForFreshTurn();
+  // The completion owner holds this turn's staged bookkeeping; re-read through it
+  // so a chain reset is visible without discarding the owner's projection.
+  activeSessionEntry = completion
+    ? await completion.refresh()
+    : (getActiveSessionEntry() ?? activeSessionEntry);
+  const { extraction: continuationExtraction, internalBracketTraceparent } =
+    extractTurnContinuationSignal({
+      cfg,
+      payloads: payloadArray,
+      firstWorkRequest: effectiveContinueWorkRequests[0],
+      rawContinuationText: replayUnsafeIncompleteTurn ? undefined : execution.rawContinuationText,
+      sessionKey,
+      inheritedTraceparent: followupRun.run.traceparent,
+    });
+  const effectiveContinuationSignal = continuationExtraction.signal;
+  const continuationWorkReason = continuationExtraction.workReason;
 
   const usage = runResult.meta?.agentMeta?.usage;
   const promptTokens = runResult.meta?.agentMeta?.promptTokens;
@@ -555,15 +610,21 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   return {
     activeSessionEntry,
     autoCompactionCount,
+    compactionCount,
     compactionNotice,
     expectedSession,
     configuredFallbackModel,
     contextTokensUsed,
+    continuationExtractionFromBracket: continuationExtraction.fromBracket,
+    continuationWorkReason,
     hasDirectlySentBlockReply,
     directBlockDeliveries,
+    effectiveContinuationSignal,
+    effectiveContinueWorkRequests,
     fallbackAttempts,
     fallbackExhausted,
     fallbackTransition,
+    internalBracketTraceparent,
     modelUsed,
     payloadArray,
     preserveUserFacingSessionState,
@@ -613,6 +674,17 @@ export async function accountFollowupTurn(params: {
   if (turn.queued.goalContinuation) {
     completion?.patch({ kind: "goal-continuation", goalId: turn.queued.goalContinuation.goalId });
   }
+  const storePath = turn.session.kind === "session" ? turn.session.storePath : undefined;
+  const getActiveSessionEntry = () => turn.session.current();
+  const continuation = createReplyContinuationController({
+    cfg: turn.config,
+    sessionKey,
+    storePath,
+    isContinuationWake: false,
+    activeSessionStore: turn.sessionStore,
+    getActiveSessionEntry,
+    setActiveSessionEntry: (entry) => turn.session.publish(entry),
+  });
   const resolvedVerboseLevel =
     normalizeVerboseLevel(
       turn.queued.run.verboseLevelOverride ??
@@ -625,12 +697,17 @@ export async function accountFollowupTurn(params: {
     activeSessionStore: turn.sessionStore,
     blockReplyPipeline: null,
     cfg: turn.config,
+    continuation,
     defaultModel: defaults.defaultModel,
     followupRun: turn.queued,
+    getActiveSessionEntry,
+    noOpRearmWakeClass: undefined,
+    opts: defaults.opts,
     pendingToolTasks: execution.pendingToolTasks,
     replyOperation: turn.operation,
     completion,
     preflightCompactionApplied: turn.preflightCompactionApplied,
+    replySessionKey: turn.queued.run.sessionKey ?? defaults.sessionKey ?? sessionKey,
     resolvedVerboseLevel,
     execution: settled,
     runId: execution.execution.runId,
@@ -638,7 +715,7 @@ export async function accountFollowupTurn(params: {
     sessionCtx: execution.sessionCtx,
     sessionKey,
     shouldInjectGroupIntro: false,
-    storePath: turn.session.kind === "session" ? turn.session.storePath : undefined,
+    storePath,
   });
   const queueKey = turn.queued.run.sessionKey ?? defaults.sessionKey ?? sessionKey;
   const entry = accounting.activeSessionEntry;
@@ -655,16 +732,67 @@ export async function accountFollowupTurn(params: {
       nextSessionFile: queueKey,
     });
   }
+  let compactionNotice: ReplyPayload | undefined;
+  if (accounting.autoCompactionCount > 0) {
+    const count = accounting.compactionCount;
+    const refreshed = accounting.activeSessionEntry;
+    if (sessionKey) {
+      const { queuedDelegates } = await dispatchPostCompactionDelegates({
+        cfg: turn.config,
+        compactionCount: count,
+        continuationSignalKind: accounting.effectiveContinuationSignal?.kind,
+        followupRun: turn.queued,
+        postCompactionDelegatesToPreserve: continuation.postCompactionDelegatesToPreserve,
+        releaseTraceparent: settled.compactionTraceparent,
+        sessionEntry: refreshed,
+        sessionKey,
+        sessionStore: turn.sessionStore,
+        storePath,
+      });
+      emitContinuationCompactionReleasedSpan({
+        releasedCount: queuedDelegates,
+        compactionId: count,
+        traceparent: settled.compactionTraceparent,
+        log: (message) => defaultRuntime.log(message),
+      });
+    }
+    if (accounting.verboseEnabled) {
+      const suffix = count !== undefined ? ` (count ${count})` : "";
+      compactionNotice = setReplyPayloadMetadata(
+        { text: `🧹 Auto-compaction complete${suffix}.` },
+        { hostNotice: true },
+      );
+    }
+  }
+  // The caller runs this after the terminal completion commits, so a wake is never
+  // armed for a turn whose bookkeeping rolled back or failed to settle.
+  const scheduleContinuation = async () => {
+    await scheduleReplyContinuation({
+      cfg: turn.config,
+      sessionKey,
+      followupRun: turn.queued,
+      runId: execution.execution.runId,
+      usage: accounting.usage,
+      effectiveContinuationSignal: accounting.effectiveContinuationSignal,
+      continuationExtractionFromBracket: accounting.continuationExtractionFromBracket,
+      effectiveContinueWorkRequests: accounting.effectiveContinueWorkRequests,
+      continuationWorkReason: accounting.continuationWorkReason,
+      internalBracketTraceparent: accounting.internalBracketTraceparent,
+      continuation,
+      getActiveSessionEntry,
+    });
+    turn.session.publish(getActiveSessionEntry());
+  };
   const diagnosticsPayload = await buildReplyDiagnosticsPayload({
     activeSessionEntry: accounting.activeSessionEntry,
     followupRun: turn.queued,
     accounting,
     cfg: turn.config,
-    storePath: turn.session.kind === "session" ? turn.session.storePath : undefined,
+    storePath,
     userText: turn.queued.prompt,
     resolvedVerboseLevel,
     resolvedBlockStreamingBreak: turn.queued.run.blockReplyBreak,
     preflightCompactionApplied: turn.preflightCompactionApplied,
   });
-  return { ...accounting, diagnosticsPayload };
+  return { ...accounting, compactionNotice, diagnosticsPayload, scheduleContinuation };
 }

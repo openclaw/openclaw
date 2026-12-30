@@ -63,5 +63,6 @@ export {
   isValidDiagnosticTraceId,
   normalizeDiagnosticTraceContext,
   parseDiagnosticTraceparent,
+  runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 export { getActivePropagatedDiagnosticTraceContext as getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-propagation.js";

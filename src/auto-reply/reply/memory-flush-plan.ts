@@ -11,6 +11,7 @@ import {
   type MemoryFlushToolsPlan,
 } from "../../plugins/memory-state.js";
 import type { ReplyPayload } from "../types.js";
+import { resolveCompactionThreshold } from "./memory-flush.js";
 
 const log = createSubsystemLogger("auto-reply/memory-flush");
 const DEFAULT_MEMORY_FLUSH_SOFT_TOKENS = 4_000;
@@ -110,6 +111,24 @@ export function resolveMemoryFlushPlanForRun(
       reserveTokensFloor: resolution.plan.reserveTokensFloor ?? timing.reserveTokensFloor,
     },
   };
+}
+
+/** The built-in runtime's compaction trigger for context-pressure reporting. */
+export function resolveBuiltInCompactionTrigger(params: {
+  cfg: OpenClawConfig;
+  contextWindowTokens: number;
+}): number {
+  const { cfg, contextWindowTokens } = params;
+  const reserveTokensFloor =
+    resolveMemoryFlushPlanForRun({ cfg, contextWindowTokens })?.plan.reserveTokensFloor ??
+    resolveEffectiveCompactionReserveTokens({
+      contextTokenBudget: contextWindowTokens,
+      reserveTokens: DEFAULT_AGENT_COMPACTION_RESERVE_TOKENS_FLOOR,
+    });
+  return resolveCompactionThreshold({
+    contextWindowTokens,
+    reserveTokensFloor,
+  });
 }
 
 export function memoryFlushResultIsSilent(result: {

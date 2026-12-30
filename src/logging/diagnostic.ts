@@ -7,12 +7,20 @@ import {
   areDiagnosticsEnabledForProcess,
   emitInternalDiagnosticEvent as emitDiagnosticEvent,
   isDiagnosticsEnabled,
+  type DiagnosticContinuationQueueMetrics,
   type DiagnosticEventPayload,
   type DiagnosticPhaseSnapshot,
 } from "../infra/diagnostic-events.js";
 import type { GatewayScheduler, GatewayScheduledJob } from "../infra/gateway-scheduler.js";
 import { emitChildProcessSpawnSample } from "../process/spawn-diagnostics.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import {
+  emitDiagnosticContinuationQueueSample,
+  formatContinuationQueueLogSuffix,
+  hasContinuationQueueActivity,
+  hasContinuationQueueMotion,
+  safeGetDiagnosticContinuationQueueMetrics,
+} from "./diagnostic-continuation-queue-log.js";
 import {
   captureDiagnosticSessionOperation,
   describeMailboxWait,
@@ -70,7 +78,6 @@ import {
   pruneDiagnosticSessionStates,
   touchDiagnosticSessionState,
   type SessionRef,
-  type SessionState,
 } from "./diagnostic-session-state.js";
 import {
   installDiagnosticStabilityFatalHook,
@@ -80,6 +87,12 @@ import {
   startDiagnosticStabilityRecorder,
   stopDiagnosticStabilityRecorder,
 } from "./diagnostic-stability.js";
+import {
+  getDiagnosticWorkSnapshot,
+  hasOpenDiagnosticWork,
+  resolveDiagnosticQueuedBacklog,
+  type DiagnosticWorkSnapshot,
+} from "./diagnostic-work-snapshot.js";
 
 export { diagnosticLogger, logSessionStateChange } from "./diagnostic-runtime.js";
 
@@ -98,15 +111,6 @@ const MEMORY_PRESSURE_INTERVAL_MS = 1_000;
 const loadStuckSessionRecoveryRuntime = createLazyRuntimeModule(
   () => import("./diagnostic-stuck-session-recovery.runtime.js"),
 );
-
-type DiagnosticWorkSnapshot = {
-  activeCount: number;
-  waitingCount: number;
-  queuedCount: number;
-  activeLabels: string[];
-  waitingLabels: string[];
-  queuedLabels: string[];
-};
 
 type StartDiagnosticHeartbeatOptions = {
   getConfig?: () => OpenClawConfig;
@@ -145,60 +149,6 @@ async function recoverStuckSession(
     });
 }
 
-function pushLimitedDiagnosticLabel(labels: string[], state: SessionState, now: number): void {
-  const label = state.sessionKey ?? state.sessionId ?? "unknown";
-  const ageSeconds = Math.round(Math.max(0, now - state.lastActivity) / 1000);
-  const activity = getDiagnosticSessionActivitySnapshot(
-    { sessionId: state.sessionId, sessionKey: state.sessionKey },
-    now,
-  );
-  if (labels.length >= 5) {
-    return;
-  }
-  const workKind = activity.activeWorkKind ? `/${activity.activeWorkKind}` : "";
-  const lastProgress = activity.lastProgressReason ? ` last=${activity.lastProgressReason}` : "";
-  labels.push(
-    `${label}(${state.state}${workKind},q=${state.queueDepth},age=${ageSeconds}s${lastProgress})`,
-  );
-}
-
-function resolveDiagnosticQueuedBacklog(state: SessionState): number {
-  return Math.max(
-    0,
-    state.queueDepth - (state.state === "processing" && state.activeQueuedTurn ? 1 : 0),
-  );
-}
-
-function getDiagnosticWorkSnapshot(now = Date.now()): DiagnosticWorkSnapshot {
-  let activeCount = 0;
-  let waitingCount = 0;
-  let queuedCount = 0;
-  const activeLabels: string[] = [];
-  const waitingLabels: string[] = [];
-  const queuedLabels: string[] = [];
-
-  for (const state of diagnosticSessionStates.values()) {
-    if (state.state === "processing") {
-      activeCount += 1;
-      pushLimitedDiagnosticLabel(activeLabels, state, now);
-    } else if (state.state === "waiting") {
-      waitingCount += 1;
-      pushLimitedDiagnosticLabel(waitingLabels, state, now);
-    }
-    const queuedBacklog = resolveDiagnosticQueuedBacklog(state);
-    if (queuedBacklog > 0) {
-      pushLimitedDiagnosticLabel(queuedLabels, state, now);
-    }
-    queuedCount += queuedBacklog;
-  }
-
-  return { activeCount, waitingCount, queuedCount, activeLabels, waitingLabels, queuedLabels };
-}
-
-function hasOpenDiagnosticWork(snapshot: DiagnosticWorkSnapshot): boolean {
-  return snapshot.activeCount > 0 || snapshot.waitingCount > 0 || snapshot.queuedCount > 0;
-}
-
 function hasRecentDiagnosticActivity(now: number): boolean {
   const lastActivityAt = getLastDiagnosticActivityAt();
   return lastActivityAt > 0 && now - lastActivityAt <= RECENT_DIAGNOSTIC_ACTIVITY_MS;
@@ -211,6 +161,7 @@ function formatOptionalDiagnosticMetric(value: number | undefined): string {
 function emitDiagnosticLivenessWarning(
   sample: DiagnosticLivenessSample,
   work: DiagnosticWorkSnapshot,
+  continuationQueue: DiagnosticContinuationQueueMetrics | undefined,
   now: number,
 ): void {
   const phase = getCurrentDiagnosticPhase();
@@ -235,15 +186,17 @@ function emitDiagnosticLivenessWarning(
     phase ? ` phase=${phase}` : ""
   }${recentPhaseSummary ? ` recentPhases=${recentPhaseSummary}` : ""}${
     workLabelSummary ? ` work=[${workLabelSummary}]` : ""
-  }`;
+  }${formatContinuationQueueLogSuffix(continuationQueue)}`;
   const hasBlockingWork = work.waitingCount > 0 || work.queuedCount > 0;
   const hasPersistentDegradation = sample.degradedSinceMs !== undefined;
   const hasSustainedEventLoopDelay =
     (sample.eventLoopDelayP99Ms ?? 0) >= DEFAULT_LIVENESS_EVENT_LOOP_DELAY_WARN_MS;
+  const hasContinuationQueueWarn = hasContinuationQueueMotion(continuationQueue);
   if (
     hasPersistentDegradation ||
     hasBlockingWork ||
-    (hasOpenDiagnosticWork(work) && hasSustainedEventLoopDelay)
+    (hasOpenDiagnosticWork(work) && hasSustainedEventLoopDelay) ||
+    hasContinuationQueueWarn
   ) {
     diag.warn(message);
   } else {
@@ -269,6 +222,7 @@ function emitDiagnosticLivenessWarning(
     activeWorkLabels: work.activeLabels,
     waitingWorkLabels: work.waitingLabels,
     queuedWorkLabels: work.queuedLabels,
+    ...(hasContinuationQueueActivity(continuationQueue) ? { continuationQueue } : {}),
   });
   markActivity();
 }
@@ -580,16 +534,24 @@ export function startGatewayDiagnosticHeartbeat(
     }
     pruneDiagnosticSessionStates(now, true);
     const work = getDiagnosticWorkSnapshot(now);
+    const continuationQueue = safeGetDiagnosticContinuationQueueMetrics(now);
     const rawLivenessSample = (opts?.sampleLiveness ?? sampleDiagnosticLiveness)(now, work);
     const livenessSample = inStartupGrace ? null : rawLivenessSample;
     const shouldEmitLivenessEvent =
       livenessSample !== null && shouldEmitDiagnosticLivenessEvent(now);
     const shouldEmitLivenessWarning =
       livenessSample !== null &&
-      shouldEmitDiagnosticLivenessWarning(now, hasOpenDiagnosticWork(work));
+      shouldEmitDiagnosticLivenessWarning(
+        now,
+        hasOpenDiagnosticWork(work) || hasContinuationQueueActivity(continuationQueue),
+      );
+    const hasContinuationActivity = hasContinuationQueueActivity(continuationQueue);
     const shouldEmitLivenessReport = shouldEmitLivenessEvent || shouldEmitLivenessWarning;
     const shouldRecordMemorySample =
-      shouldEmitLivenessReport || hasRecentDiagnosticActivity(now) || hasOpenDiagnosticWork(work);
+      shouldEmitLivenessReport ||
+      hasRecentDiagnosticActivity(now) ||
+      hasOpenDiagnosticWork(work) ||
+      hasContinuationActivity;
     sampleMemory(shouldRecordMemorySample, opts);
 
     if (!shouldRecordMemorySample) {
@@ -597,7 +559,11 @@ export function startGatewayDiagnosticHeartbeat(
     }
 
     if (shouldEmitLivenessReport && livenessSample) {
-      emitDiagnosticLivenessWarning(livenessSample, work, now);
+      emitDiagnosticLivenessWarning(livenessSample, work, continuationQueue, now);
+    }
+
+    if (hasContinuationActivity) {
+      emitDiagnosticContinuationQueueSample(continuationQueue);
     }
 
     emitDiagnosticEvent({

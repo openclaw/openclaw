@@ -8,6 +8,7 @@ import {
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
+import { isMirroredAssistantTranscriptMessage } from "../../sessions/transcript-delivery-mirror.js";
 import {
   readSessionTranscriptFailureRunId,
   readSessionTranscriptRunId,
@@ -15,6 +16,7 @@ import {
 import { isVisibleTranscriptRecord } from "../../sessions/transcript-record-visibility.js";
 import {
   isAssistantResultEventForRun,
+  isEligibleRawContinuationBracketEventForRun,
   isVisibleAssistantResultEventForRun,
 } from "../../sessions/transcript-visible-record.js";
 import {
@@ -115,12 +117,13 @@ export async function readTranscriptArchiveFinalInWorker(
     }
     database.db.exec("BEGIN"); // sqlite-allow-raw: keep archive identities and bytes in one read snapshot.
     transactionOpen = true;
-    const archives = listTranscriptArchivesFromDatabase(
+    const listedArchives = listTranscriptArchivesFromDatabase(
       database,
       plan.logicalAgentId,
       [plan.sessionId ?? plan.sessionKey],
       [],
-    ).toReversed();
+    );
+    const archives = plan.earliestRawBracket ? listedArchives : listedArchives.toReversed();
     const result: TranscriptArchiveReadResult = {};
     for (const archive of archives) {
       if (
@@ -151,7 +154,21 @@ export async function readTranscriptArchiveFinalInWorker(
         row.encoding === "zstd",
         archive.sessionId,
         (event) => {
+          if (plan.earliestRawBracket) {
+            if (!result.event && isEligibleRawContinuationBracketEventForRun(event, plan.runId)) {
+              result.event = event;
+              hasTerminalResult = true;
+            }
+            return;
+          }
           if (!isAssistantResultEventForRun(event, plan.runId)) {
+            return;
+          }
+          if (
+            plan.excludeMirrors &&
+            isRecord(event) &&
+            isMirroredAssistantTranscriptMessage(event.message)
+          ) {
             return;
           }
           hasTerminalResult = true;

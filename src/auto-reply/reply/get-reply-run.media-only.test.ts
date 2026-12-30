@@ -69,6 +69,11 @@ import {
 } from "./get-reply-run-helpers.js";
 import { runPreparedReply } from "./get-reply-run.js";
 import {
+  registerMediaOnlyContinuationCases,
+  requireRunReplyAgentCall,
+  useActualSystemEventDrain,
+} from "./get-reply-run.media-only.continuation.test-support.js";
+import {
   bindOwnerIngress,
   createOwnerIngress,
 } from "./get-reply-run.owner-ingress.test-support.js";
@@ -216,10 +221,15 @@ vi.mock("../../config/sessions/paths.js", async (importOriginal) => {
     ...actual,
     resolveSessionFilePathCore: vi.fn().mockReturnValue("/tmp/session.jsonl"),
     resolveSessionFilePathOptions: vi.fn().mockReturnValue({}),
-    resolveSessionStorePathCore: vi.fn().mockReturnValue("/tmp/session-store"),
+    // Continuation resolves the agent-scoped store before session-id filtering.
+    resolveSessionStorePathCore: vi.fn().mockReturnValue("/tmp/sessions.json"),
   };
 });
 
+// Continuation adoption mocks load in the hoisted phase, before any static dependency.
+const { resetContinuationMocks, sessionSystemEventsMocks } = await vi.hoisted(
+  () => import("./get-reply-run.media-only.system-events.test-support.js"),
+);
 const loadSessionEntryMock = vi.hoisted(() => vi.fn());
 vi.mock("../../gateway/session-sharing-preparation.js", async (importOriginal) => {
   const actual =
@@ -254,6 +264,7 @@ vi.mock("../../gateway/session-sharing-preparation.js", async (importOriginal) =
 });
 const updateAmbientTranscriptWatermarkMock = vi.hoisted(() => vi.fn().mockResolvedValue(null));
 
+// mock-isolation: Session entries come from the test; the real accessor reads SQLite.
 vi.mock("../../config/sessions/session-accessor.js", () => ({
   listSessionEntriesCore: vi.fn().mockReturnValue([]),
   loadSessionEntry: loadSessionEntryMock,
@@ -339,9 +350,8 @@ vi.mock("./queue/settings-runtime.js", () => ({
   resolveQueueSettings: vi.fn().mockReturnValue({ mode: "steer" }),
 }));
 
-vi.mock("./session-system-events.js", () => ({
-  drainFormattedSystemEvents: vi.fn().mockResolvedValue(undefined),
-}));
+// mock-isolation: System-event drains are scripted per case, reaching the real prepare only when a case opts in.
+vi.mock("./session-system-events.js", () => sessionSystemEventsMocks);
 
 // mock-isolation: reply orchestration uses fixture model overrides without opening host session stores.
 vi.mock("../../sessions/stored-model-overrides.js", () => {
@@ -422,20 +432,6 @@ function runPrepared(overrides: Partial<ReplyRunParams> = {}) {
 
 function createConfig(overrides: Partial<ReplyRunParams["cfg"]> = {}): ReplyRunParams["cfg"] {
   return { session: {}, channels: {}, agents: { defaults: {} }, ...overrides };
-}
-
-async function useActualSystemEventDrain() {
-  const actual = await vi.importActual<typeof import("./session-system-events.js")>(
-    "./session-system-events.js",
-  );
-  vi.mocked(drainFormattedSystemEvents).mockImplementation(actual.drainFormattedSystemEvents);
-}
-
-function requireRunReplyAgentCall(index = 0) {
-  return expectDefined(
-    vi.mocked(runReplyAgent).mock.calls.at(index)?.[0],
-    `runReplyAgent call ${index}`,
-  );
 }
 
 function expectTurnText(call: ReturnType<typeof requireRunReplyAgentCall>, text: string) {
@@ -799,6 +795,7 @@ describe("runPreparedReply media-only handling", () => {
   beforeEach(async () => {
     loadSessionEntryMock.mockReset();
     vi.clearAllMocks();
+    resetContinuationMocks();
     resetPreparedReplySessionStore();
     vi.mocked(buildSourceConversationContexts).mockReturnValue(conversationModes());
     vi.mocked(buildInboundUserContext).mockReset().mockReturnValue({ text: "", hasHistory: false });
@@ -812,6 +809,8 @@ describe("runPreparedReply media-only handling", () => {
     vi.useRealTimers();
     resetSystemEventsForTest();
   });
+
+  registerMediaOnlyContinuationCases(vi.mocked(resolveAgentTurnAttachments));
 
   it("passes approved elevated defaults to the runner", async () => {
     await runPrepared({

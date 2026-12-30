@@ -56,7 +56,7 @@ export type EmbeddedAgentRunResult = {
 export type EmbeddedAgentCompactResult = {
   ok: boolean;
   compacted: boolean;
-  compactionKind?: "context-engine" | "native-harness";
+  compactionKind?: "context-engine" | "native-harness" | "volitional";
   reason?: string;
   failure?: {
     reason?: string;

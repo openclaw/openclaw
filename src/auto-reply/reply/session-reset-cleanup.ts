@@ -22,11 +22,16 @@ import {
   getSessionControllerOperation,
   stopReplyOperationForRestart,
 } from "../../sessions/session-controller.js";
-import {
-  captureSessionTarget,
-  type SessionTarget,
-} from "../../sessions/session-controller.lifecycle.js";
+import type { SessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { isReplyOperationPreBackendPhase } from "../../sessions/session-controller.state.js";
+import { abortContinuationDispatchClaims } from "../continuation/continuation-dispatch-claims.js";
+import { clearDelegateDispatchHedge } from "../continuation/delegate-dispatch-hedge.js";
+import {
+  cancelSessionContinuations,
+  retireReplacedHeadContinuations,
+} from "../continuation/session-reset.js";
+import { clearTrackedContinuationTimers } from "../continuation/state.js";
+import { clearContinuationWorkDispatch } from "../continuation/work-dispatch.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
 
 export class SessionResetCleanupError extends Error {}
@@ -152,70 +157,89 @@ export async function stopSessionResetWork(
   return stopped;
 }
 
-export function clearCommittedSessionResetRuntimeState(params: {
-  previousSessionEntry: Pick<SessionEntry, "sessionId"> | undefined;
-  storePath: string;
-  agentId: string;
-  sessionKey: string;
-  signal?: AbortSignal;
-  onError: (error: unknown) => void;
-}): void {
-  if (!params.previousSessionEntry) {
-    return;
-  }
-  try {
-    clearSessionResetRuntimeState([params.sessionKey, params.previousSessionEntry.sessionId], {
-      cause: "reset",
-      activeReplySessionId: params.previousSessionEntry.sessionId,
-      controllerTarget: captureSessionTarget({
-        storeScope: params.storePath,
-        sessionKey: params.sessionKey,
-        agentId: params.agentId,
-        incarnation: params.previousSessionEntry.sessionId,
-      }),
-      agentId: params.agentId,
-      sessionKey: params.sessionKey,
-      assertCurrent: () => params.signal?.throwIfAborted(),
-    });
-  } catch (error) {
-    params.onError(error);
-  }
+type SessionRuntimeCleanupReason = "new" | "reset" | "delete" | "idle" | "daily";
+
+function interruptsContinuationAuthority(reason: SessionRuntimeCleanupReason): boolean {
+  return reason === "new" || reason === "reset" || reason === "delete";
 }
 
-export function clearSessionResetRuntimeState(
+/**
+ * Reset clears only keys the resetting agent owns: custody, follow-up mailboxes,
+ * claims and timers for another agent's qualified key stay put. An unqualified
+ * key (raw `global`, a legacy alias, a session id) names no agent and counts as
+ * the resetting agent's own. Custody and mailboxes under a raw shared key carry
+ * no agent dimension, so that case is NOT proven cross-agent safe: another
+ * agent's work under the same raw key is cleared too. Known ambiguity.
+ */
+function isOwnedByResettingAgent(key: string, agentId: string): boolean {
+  const owner = parseAgentSessionKey(key)?.agentId;
+  return !owner || owner === normalizeAgentId(agentId);
+}
+
+/**
+ * Clears queued follow-ups, retained sends and pending system events visible to the
+ * resetting agent.
+ */
+export async function clearSessionResetRuntimeState(
   keys: Array<string | undefined>,
   opts: {
-    cause: "reset" | "deleted";
     agentId: string;
     controllerTarget?: SessionTarget;
     sessionKey: string;
+    reason: SessionRuntimeCleanupReason;
     activeReplySessionId?: string;
     assertCurrent: () => void;
   },
-): void {
+): Promise<void> {
   opts.assertCurrent();
+  const ownedKeys = [
+    ...new Set(keys.flatMap((key) => (typeof key === "string" && key.trim() ? [key.trim()] : []))),
+  ].filter((key) => isOwnedByResettingAgent(key, opts.agentId));
+  const interruptContinuations = interruptsContinuationAuthority(opts.reason);
+  if (interruptContinuations) {
+    // Durable authority must close before timers, waiters, or queues are destroyed.
+    // A persistence failure leaves every transient claim path intact for retry. Delete ends
+    // the session's custody; /new and /reset end only what the replaced head owned, and the
+    // elections they keep are re-armed once the reset settles.
+    const endCustody =
+      opts.reason === "delete" ? cancelSessionContinuations : retireReplacedHeadContinuations;
+    for (const key of ownedKeys) {
+      await endCustody(key, opts.assertCurrent);
+    }
+    opts.assertCurrent();
+  }
+
   clearEmbeddedSessionPromptStates([opts.activeReplySessionId]);
   clearPreparedEmbeddedAgentSettings([opts.activeReplySessionId]);
   if (opts.activeReplySessionId) {
     clearPromptCacheObservations(opts.activeReplySessionId);
   }
   const cleared = clearSessionQueues(
-    keys,
-    opts.cause === "deleted" ? "delete" : "reset",
+    ownedKeys,
+    opts.reason === "delete" ? "delete" : "reset",
     opts.controllerTarget,
     undefined,
     opts.assertCurrent,
   );
-  stopRetainedSessionSends({ agentId: opts.agentId, sessionKeys: cleared }, opts.cause);
+  stopRetainedSessionSends(
+    { agentId: opts.agentId, sessionKeys: cleared },
+    opts.reason === "delete" ? "deleted" : "reset",
+  );
   for (const key of cleared) {
     opts.assertCurrent();
+    if (interruptContinuations) {
+      abortContinuationDispatchClaims(key);
+      clearContinuationWorkDispatch(key);
+      clearDelegateDispatchHedge(key);
+      clearTrackedContinuationTimers(key);
+    }
     const owner = parseAgentSessionKey(key)?.agentId;
     if (owner && owner !== normalizeAgentId(opts.agentId)) {
       continue;
     }
     clearSystemEvents(
       resolveSystemEventQueueKey(key, opts.agentId),
-      opts.cause === "reset" ? createCausedAbortError("reset") : undefined,
+      opts.reason === "delete" ? undefined : createCausedAbortError("reset"),
     );
   }
 

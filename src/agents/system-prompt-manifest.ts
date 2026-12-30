@@ -104,10 +104,11 @@ export const SYSTEM_PROMPT_SECTIONS = [
   },
   {
     id: "tool_workflow",
-    owner: "system-prompt.ts, delegation-guidance.ts, system-prompt-policy-sections.ts",
+    owner:
+      "system-prompt.ts, delegation-guidance.ts, system-prompt-policy-sections.ts, system-prompt-continuation.ts",
     region: "dynamic",
     includedWhen:
-      "exec/process, sessions, automations, screen, media tools; plugin command guidance",
+      "exec/process, sessions, automations, screen, media, continue_delegate tools; plugin command guidance",
     budgetBytes: 1_536,
   },
   {
@@ -291,6 +292,13 @@ export const SYSTEM_PROMPT_SECTIONS = [
     region: "dynamic",
     includedWhen: "watched group sessions",
     budgetBytes: 4_096,
+  },
+  {
+    id: "continuation",
+    owner: "system-prompt-continuation.ts",
+    region: "dynamic",
+    includedWhen: "continuation enabled (main guide, or chain delegation for sub-agents)",
+    budgetBytes: 5_632,
   },
   {
     id: "automations",

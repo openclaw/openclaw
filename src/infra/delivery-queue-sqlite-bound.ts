@@ -8,7 +8,11 @@ import {
   nextDeliveryQueueTombstoneExpiryAdmission,
 } from "./delivery-queue-cache.js";
 import { deriveDeliveryQueueRetentionColumns } from "./delivery-queue-retention-columns.js";
-import type { DeliveryQueueEntryState } from "./delivery-queue-sqlite.types.js";
+import type { DeliveryQueueSqliteRow } from "./delivery-queue-sqlite-codec.js";
+import {
+  DELIVERY_QUEUE_FAILED_RECEIPT_STATE,
+  type DeliveryQueueEntryState,
+} from "./delivery-queue-sqlite.types.js";
 import {
   createSqliteQueryCache,
   executeSqliteQuerySync,
@@ -27,7 +31,26 @@ import { runSqliteSingleStatementSync } from "./sqlite-transaction.js";
 type QueueStatus = "pending" | "failed" | "completed";
 export type DeliveryQueueReadMode = "pending" | "unfinished" | "all";
 type DeliveryQueueTable = OpenClawStateKyselyDatabase["delivery_queue_entries"];
-const COMPLETED_TOMBSTONE_RETENTION_MS = 30 * 24 * 60 * 60_000;
+// Ordinary receipts carry no producer policy: a completed tombstone, or a failed receipt its caller
+// opted into. Both fence their exact id against a second write for 30 days. One window for both, so
+// an id that settled as failed is fenced exactly as long as one that settled as delivered: a
+// duplicate inside it is a duplicate either way, and neither outcome reopens the id sooner.
+const ORDINARY_RECEIPT_RETENTION_MS = 30 * 24 * 60 * 60_000;
+function isOrdinaryReceipt(eb: ExpressionBuilder<DeliveryQueueDatabase, "delivery_queue_entries">) {
+  return eb.or([
+    eb.and([
+      eb("status", "=", "completed"),
+      eb.or([
+        eb("recovery_state", "is", null),
+        eb("recovery_state", "not in", ["completed_permanent", "completed_bounded"]),
+      ]),
+    ]),
+    eb.and([
+      eb("status", "=", "failed"),
+      eb("recovery_state", "=", DELIVERY_QUEUE_FAILED_RECEIPT_STATE),
+    ]),
+  ]);
+}
 function boundedDeliveryReceipts(db: EngineConnection) {
   return getNodeSqliteKysely<DeliveryQueueDatabase>(db)
     .selectFrom("delivery_queue_entries")
@@ -48,6 +71,7 @@ export type DeliveryQueueDatabase = Pick<OpenClawStateKyselyDatabase, "delivery_
 const deliveryQueueRowColumns = [
   "id",
   "entry_json",
+  "entry_kind",
   "enqueued_at",
   "retry_count",
   "last_attempt_at",
@@ -55,11 +79,6 @@ const deliveryQueueRowColumns = [
   "platform_send_started_at",
   "recovery_state",
 ] as const;
-
-type DeliveryQueueSqliteRow = Pick<
-  Selectable<DeliveryQueueTable>,
-  (typeof deliveryQueueRowColumns)[number]
->;
 
 type DeliveryQueueRowMetadata = {
   entryKind?: string;
@@ -73,7 +92,7 @@ export type UpsertDeliveryQueueEntryParams = {
   queueName: string;
   entry: DeliveryQueueEntryState;
   metadata?: DeliveryQueueRowMetadata;
-  status?: QueueStatus;
+  status?: QueueStatus | "held";
   stateDir?: string;
   insertOnly?: boolean;
   updatePendingOnly?: boolean;
@@ -137,6 +156,7 @@ export function pruneDeliveryQueueTombstones(
       ),
   );
   if ((result.numAffectedRows ?? 0n) > 0n) {
+    // Ordinary receipts, failed ones included, never reach the dead-letter count.
     publishSqliteDatabaseAdmission(db, failedDeliveryQueueHealthAdmission, undefined);
   }
   const ordinaryPruned = prefix ? false : pruneOrdinaryDeliveryReceipts(db, now);
@@ -170,14 +190,8 @@ export function pruneDeliveryQueueTombstoneAges(db: EngineConnection, now: numbe
     const ordinary = queueDb
       .selectFrom("delivery_queue_entries")
       .select("enqueued_at")
-      .select((eb) => eb.val(COMPLETED_TOMBSTONE_RETENTION_MS).as("max_age_ms"))
-      .where("status", "=", "completed")
-      .where((eb) =>
-        eb.or([
-          eb("recovery_state", "is", null),
-          eb("recovery_state", "not in", ["completed_permanent", "completed_bounded"]),
-        ]),
-      );
+      .select((eb) => eb.val(ORDINARY_RECEIPT_RETENTION_MS).as("max_age_ms"))
+      .where(isOrdinaryReceipt);
     const [row] = executeSqliteQuerySync(
       db,
       queueDb
@@ -216,12 +230,8 @@ export function pruneDeliveryQueueTombstoneAges(db: EngineConnection, now: numbe
               eb("enqueued_at", "<", eb(eb.val(now), "-", eb.ref("retention_max_age_ms"))),
             ]),
             eb.and([
-              eb("status", "=", "completed"),
-              eb("enqueued_at", "<", now - COMPLETED_TOMBSTONE_RETENTION_MS),
-              eb.or([
-                eb("recovery_state", "is", null),
-                eb("recovery_state", "not in", ["completed_permanent", "completed_bounded"]),
-              ]),
+              eb("enqueued_at", "<", now - ORDINARY_RECEIPT_RETENTION_MS),
+              isOrdinaryReceipt(eb),
             ]),
           ]),
         ),
@@ -241,6 +251,7 @@ export function terminalizeBoundDeliveryQueueEntry(
   failedEntry: DeliveryQueueEntryState | undefined,
   now: number,
   expectedStatus: "pending" | "failed" = "pending",
+  lastError?: string,
 ): boolean {
   const queueDb = getNodeSqliteKysely<DeliveryQueueDatabase>(db);
   const expected = { queue_name: queueName, id, status: expectedStatus, entry_json: expectedJson };
@@ -257,7 +268,7 @@ export function terminalizeBoundDeliveryQueueEntry(
           target: null,
           account_id: null,
           last_attempt_at: null,
-          last_error: null,
+          last_error: lastError ?? null,
           platform_send_started_at: null,
           recovery_state: failedEntry.recoveryState ?? null,
           entry_json: entryJson,
@@ -277,16 +288,10 @@ export function terminalizeBoundDeliveryQueueEntry(
   return changed;
 }
 
+/** Ordinary receipts, failed ones included, past their fixed retention window. */
 function isExpiredOrdinaryReceipt(now: number) {
   return (eb: ExpressionBuilder<DeliveryQueueDatabase, "delivery_queue_entries">) =>
-    eb.and([
-      eb("status", "=", "completed"),
-      eb("enqueued_at", "<", now - COMPLETED_TOMBSTONE_RETENTION_MS),
-      eb.or([
-        eb("recovery_state", "is", null),
-        eb("recovery_state", "not in", ["completed_permanent", "completed_bounded"]),
-      ]),
-    ]);
+    eb.and([eb("enqueued_at", "<", now - ORDINARY_RECEIPT_RETENTION_MS), isOrdinaryReceipt(eb)]);
 }
 
 function pruneOrdinaryDeliveryReceipts(db: EngineConnection, now: number): boolean {
@@ -389,6 +394,7 @@ export function bindDeliveryQueueEntry(
       enqueued_at: params.entry.enqueuedAt,
       updated_at: now,
       failed_at: status === "failed" ? now : null,
+      owner_lineage_id: null,
     },
   };
 }

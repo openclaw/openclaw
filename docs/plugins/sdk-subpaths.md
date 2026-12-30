@@ -328,6 +328,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/collection-runtime` | Small bounded cache helpers |
     | `plugin-sdk/diagnostic-flags` | `isDiagnosticFlagEnabled` |
     | `plugin-sdk/diagnostic-runtime` | Diagnostic flag, event, trace-context, and low-cardinality dimension normalization helpers |
+    | `plugin-sdk/continuation-tracer-runtime` | Private official-plugin runtime; the continuation tracer registry (`getContinuationTracer`, `setContinuationTracer`, `resetContinuationTracer`, `noopTracer`) and its `Span` and `Tracer` types, which the diagnostics OpenTelemetry exporter installs its adapter into. Not for third-party plugins. |
     | `plugin-sdk/error-runtime` | Error graph, formatting, unknown-value coercion, shared error classification helpers, `PlatformMessageNotDispatchedError`, `isApprovalNotFoundError` |
     | `plugin-sdk/proxy-capture` | Debug proxy configuration, [async capture](/plugins/sdk-subpaths#asynchronous-proxy-capture), lifecycle helpers, and deprecated synchronous APIs |
     | `plugin-sdk/string-coerce-runtime` | Browser-safe coercion, normalization, timestamps, and UTF-16 truncation |

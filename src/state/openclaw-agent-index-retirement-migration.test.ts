@@ -78,7 +78,8 @@ function indexDefinitions(database: DatabaseSync) {
 function retained(database: DatabaseSync) {
   return {
     nodes: rows(database, "SELECT * FROM session_nodes ORDER BY session_key").map(
-      ({ archive_undo_marker: _archiveUndoMarker, ...node }) => node,
+      ({ archive_undo_marker: _archiveUndoMarker, owner_lineage_id: _ownerLineageId, ...node }) =>
+        node,
     ),
     reactions: rows(database, "SELECT * FROM session_reactions ORDER BY identity_id"),
   };

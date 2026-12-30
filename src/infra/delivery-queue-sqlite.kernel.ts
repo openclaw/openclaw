@@ -24,12 +24,14 @@ import {
   upsertBoundDeliveryQueueEntryInDatabase,
 } from "./delivery-queue-sqlite-bound.js";
 import {
+  DELIVERY_QUEUE_FAILED_RECEIPT_STATE,
   hasLiveDeliveryQueueClaim,
   inferDeliveryQueueFailureRetention,
   parseDeliveryQueueCompletionRetention,
   projectDeliveryQueueTerminalEntry,
   resolveDeliveryQueueAttemptCount,
   type DeliveryQueueEntryState,
+  type DeliveryQueueFailureRetention,
 } from "./delivery-queue-sqlite.types.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { OUTBOUND_EXECUTABLE_QUEUE_NAMES } from "./outbound/delivery-queue-namespaces.js";
@@ -258,7 +260,7 @@ export function completeDeliveryQueueEntryInDatabase(
 function pruneBoundedDeliveryQueueTombstones(
   database: OpenClawStateDatabase,
   queueName: string,
-  retention: ReturnType<typeof parseDeliveryQueueCompletionRetention>,
+  retention: DeliveryQueueFailureRetention | undefined,
 ): void {
   if (typeof retention === "object") {
     runSqliteImmediateTransactionSync(
@@ -396,6 +398,14 @@ export function countFailedDeliveryQueueEntriesInDatabase(
         ];
       })
       .where("status", "=", "failed")
+      // A failed receipt records an expected refusal, not a delivery that failed: it ages out
+      // with ordinary receipts and stays readable by id, but never raises the dead-letter warning.
+      .where((eb) =>
+        eb.or([
+          eb("recovery_state", "is", null),
+          eb("recovery_state", "!=", DELIVERY_QUEUE_FAILED_RECEIPT_STATE),
+        ]),
+      )
       .groupBy("queue_name")
       .orderBy("queue_name", "asc"),
   ).rows;
@@ -445,6 +455,8 @@ export type TerminalizePendingDeliveryQueueEntryParams = {
   id: string;
   entry: DeliveryQueueEntryState;
   expectedStatus?: "pending" | "failed";
+  /** Opt-in: keep an ordinary failed receipt where the entry's own facts would delete the row. */
+  keepFailedReceipt?: true;
 };
 
 export function prepareDeliveryQueueTerminalEntry(
@@ -455,7 +467,10 @@ export function prepareDeliveryQueueTerminalEntry(
   }
   const now = Date.now();
   const expectedJson = JSON.stringify(params.entry);
-  const retention = inferDeliveryQueueFailureRetention(params.entry, params.id, params.queueName);
+  // The receipt lives only in the projection: the entry stays the persisted original the CAS matches.
+  const retention =
+    inferDeliveryQueueFailureRetention(params.entry, params.id, params.queueName) ??
+    (params.keepFailedReceipt ? "receipt" : undefined);
   const failedEntry = retention
     ? projectDeliveryQueueTerminalEntry(params.entry, now, "failed", retention)
     : undefined;
@@ -472,9 +487,10 @@ export function prepareDeliveryQueueTerminalEntry(
 
 export function terminalizePendingDeliveryQueueEntryInDatabase(
   database: OpenClawStateDatabase,
-  prepared: ReturnType<typeof prepareDeliveryQueueTerminalEntry>,
+  prepared: ReturnType<typeof prepareDeliveryQueueTerminalEntry> & { lastError?: string },
 ): TerminalizePendingDeliveryQueueEntryResult {
-  const { queueName, id, expectedJson, failedEntry, now, expectedStatus, retention } = prepared;
+  const { queueName, id, expectedJson, failedEntry, now, expectedStatus, retention, lastError } =
+    prepared;
   if (
     !terminalizeBoundDeliveryQueueEntry(
       database.db,
@@ -484,10 +500,26 @@ export function terminalizePendingDeliveryQueueEntryInDatabase(
       failedEntry,
       now,
       expectedStatus,
+      lastError,
     )
   ) {
     return { status: "not_pending" };
   }
   pruneBoundedDeliveryQueueTombstones(database, queueName, retention);
   return { status: "terminalized", retained: retention !== undefined };
+}
+
+/** Dead-letter an undecodable row, matching its exact persisted text instead of a re-encoding. */
+export function terminalizeInvalidDeliveryQueueEntryInDatabase(
+  database: OpenClawStateDatabase,
+  params: TerminalizePendingDeliveryQueueEntryParams & {
+    expectedEntryJson: string;
+    lastError: string;
+  },
+): TerminalizePendingDeliveryQueueEntryResult {
+  return terminalizePendingDeliveryQueueEntryInDatabase(database, {
+    ...prepareDeliveryQueueTerminalEntry(params),
+    expectedJson: params.expectedEntryJson,
+    lastError: params.lastError,
+  });
 }

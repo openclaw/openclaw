@@ -152,9 +152,11 @@ export function projectCompactionAccountingPatch(
   current: InternalSessionEntry,
   params: {
     amount?: number;
-    compactionKind?: "context-engine" | "native-harness";
+    compactionKind?: "context-engine" | "native-harness" | "server-endpoint" | "volitional";
     now?: number;
     tokensAfter?: number | null;
+    newSessionId?: string;
+    sessionKey?: string;
     transcriptByteCompactionLatch?: InternalSessionEntry["transcriptByteCompactionLatch"] | null;
   },
 ): Partial<InternalSessionEntry> {
@@ -172,10 +174,18 @@ export function projectCompactionAccountingPatch(
       ? { transcriptByteCompactionLatch: params.transcriptByteCompactionLatch ?? undefined }
       : {}),
     ...(incrementBy > 0 || tokensAfter !== undefined ? SESSION_RUN_USAGE_CLEAR_PATCH : {}),
+    lastContextPressureBand: undefined,
     ...(incrementBy > 0 ? { contextBudgetStatus: undefined } : {}),
   };
   if (params.compactionKind === "context-engine") {
     clearAllCliSessions(patch);
+  }
+  if (params.newSessionId && params.newSessionId !== current.sessionId) {
+    patch.sessionId = params.newSessionId;
+    patch.usageFamilyKey = current.usageFamilyKey ?? params.sessionKey;
+    patch.usageFamilySessionIds = Array.from(
+      new Set([...(current.usageFamilySessionIds ?? []), current.sessionId, params.newSessionId]),
+    );
   }
   if (tokensAfter !== undefined) {
     Object.assign(patch, {

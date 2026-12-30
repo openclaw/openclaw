@@ -1060,9 +1060,10 @@ describe("sessions_send dispatch admission", () => {
       true,
       params.childSessionKey,
     );
-    const registerSpy = vi
-      .spyOn(subagentRegistry, "registerSubagentRun")
-      .mockResolvedValue(undefined);
+    const registerSpy = vi.spyOn(subagentRegistry, "registerSubagentRun").mockResolvedValue({
+      status: "new-row-committed",
+      attempted: { runId, childSessionKey: params.childSessionKey, generation: 1, createdAt: 1 },
+    });
     let cleanup: (() => Promise<void>) | undefined;
     try {
       cleanup = await params.setup?.();

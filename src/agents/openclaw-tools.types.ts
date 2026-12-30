@@ -18,6 +18,7 @@ import type { ConversationRecallContext } from "./conversation-recall.types.js";
 import type { EmbeddedRunFastModeParam } from "./embedded-agent-runner/run/types.js";
 import type { ExecPolicyOverrides, ExecSessionDefaults } from "./exec-defaults.js";
 import type { InstalledSkill } from "./installed-skill-catalog.js";
+import type { ContinuationRunToolOptions } from "./openclaw-tools.continuation.types.js";
 import type { ModelAwareToolContext } from "./openclaw-tools.model-context.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 import type { SandboxContext } from "./sandbox/types.js";
@@ -170,6 +171,7 @@ export type OpenClawToolsOptions = {
   processScopeKey?: string;
   inputProvenance?: InputProvenance;
 } & OpenClawSharedToolsOptions &
+  ContinuationRunToolOptions &
   AgentRunClientContext &
   AgentRunMessageContext &
   SpawnedToolContext &

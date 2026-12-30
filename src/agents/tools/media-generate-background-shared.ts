@@ -24,6 +24,7 @@ import {
   getAgentRunLifecycleGeneration,
   registerAgentRunContext,
 } from "../../infra/agent-run-registry.js";
+import { formatActiveContinuationTraceparent } from "../../infra/continuation-tracer.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureGatewayContextResolver } from "../../plugins/runtime/gateway-context-binding.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -378,6 +379,7 @@ async function createMediaGenerationTaskRun(
       resolveGatewayContext,
       requester,
       taskLabel: params.prompt,
+      traceparent: formatActiveContinuationTraceparent(),
     };
     touchMediaGenerationTaskRunContext(handle);
     return handle;

@@ -58,6 +58,7 @@ import {
 import { withEnvAsync } from "../../test-utils/env.js";
 import { mockFirstRecordArg } from "../../test-utils/mock-call-assertions.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { useContinuationCustodyTestState } from "../continuation/custody/custody.test-support.js";
 import type { MsgContext } from "../templating.js";
 import { markTranscriptCommand } from "../transcript-command.js";
 import { buildCommandContextForTest as buildCommandContext } from "./commands-context.test-support.js";
@@ -427,55 +428,6 @@ describe("initSessionState guarded initialization", () => {
       message:
         'Session "agent:main:telegram:chat:archived" is archived. Restore it before starting new work.',
     });
-  });
-
-  it("waits for real settlement when reply cancellation throws after committing abort", async () => {
-    const storePath = await makeStorePath("openclaw-session-init-reset-cancel-failure-");
-    const sessionKey = "agent:main:matrix:channel:cancel-failure";
-    const sessionId = "committed-reset-session";
-    await seedSession(storePath, sessionKey, {
-      sessionId,
-      updatedAt: Date.now(),
-    });
-    const cancellationAttempted = createDeferred();
-    const cancel = vi.fn(() => {
-      cancellationAttempted.resolve();
-      throw new Error("backend cancellation failed");
-    });
-    const activeReply = createReplyOperation({
-      sessionKey,
-      sessionId,
-      resetTriggered: false,
-    });
-    activeReply.attachBackend({ kind: "embedded", cancel, isStreaming: () => false });
-    activeReply.setPhase("running");
-
-    try {
-      const initialization = initSessionState({
-        ctx: {
-          Body: "/new",
-          RawBody: "/new",
-          CommandBody: "/new",
-          From: "@owner:example.test",
-          To: "!cancel-failure:example.test",
-          ChatType: "channel",
-          SessionKey: sessionKey,
-          Provider: "matrix",
-          Surface: "matrix",
-        },
-        cfg: { session: { store: storePath, idleMinutes: 999 } } as OpenClawConfig,
-        commandAuthorized: true,
-      });
-      await cancellationAttempted.promise;
-      activeReply.complete();
-      const reset = await initialization;
-
-      expect(reset.resetTriggered).toBe(true);
-      expect(cancel).toHaveBeenCalledWith("restart");
-      expect(isSessionRunActiveForKey(sessionKey)).toBe(false);
-    } finally {
-      activeReply.complete();
-    }
   });
 });
 
@@ -1504,6 +1456,7 @@ describe("initSessionState RawBody", () => {
 });
 
 describe("initSessionState reset policy", () => {
+  useContinuationCustodyTestState();
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(2026, 0, 18, 5, 30, 0));
@@ -1696,6 +1649,7 @@ describe("initSessionState reset policy", () => {
 });
 
 describe("initSessionState browser tab cleanup", () => {
+  useContinuationCustodyTestState();
   it("includes the peer-scoped runtime key for direct-message cleanup", async () => {
     const storePath = await makeStorePath("openclaw-tab-cleanup-peer-key-");
     const canonicalKey = "agent:main:main";

@@ -59,7 +59,7 @@ export function prepareCronRunContinuationCleanup(
   };
 }
 
-export function resolveSessionEventReplyOptions(
+function resolveScheduledSessionReplyOptions(
   options: Pick<SessionEventOptions, "scheduledAutomation" | "replyExpectation">,
 ): Pick<
   GetReplyOptions,
@@ -86,6 +86,14 @@ export function resolveSessionEventReplyOptions(
           bootstrapContextMode: payload.lightContext ? "lightweight" : "full",
         }
       : {}),
+  };
+}
+
+/** Continuation (karmaterminal): a delegate return or notice keeps its trigger and parent run. */
+export function resolveSessionEventReplyOptions(options: SessionEventOptions) {
+  return {
+    ...resolveScheduledSessionReplyOptions(options),
+    ...options.continuation,
   };
 }
 

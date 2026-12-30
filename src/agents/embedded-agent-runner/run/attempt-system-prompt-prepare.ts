@@ -47,6 +47,7 @@ import {
   callableAgentToolNames,
   type buildConfiguredAgentSystemPrompt,
 } from "../../system-prompt-config.js";
+import { stripSubagentLaunchPolicy } from "../../system-prompt-continuation.js";
 import { buildSystemPromptReport, measureSystemPromptText } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import type { ToolSearchConfig } from "../../tool-search-protocol.js";
@@ -456,6 +457,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       config: attempt.config,
       spawnDepth: preparedSessionEntry?.spawnDepth,
       persistent: extraPrompt.persistent,
+      // Continuation (karmaterminal): embedded children get one continuation guide built from
+      // their callable tools, not a second copy from their launch envelope.
+      launchRemainder: stripSubagentLaunchPolicy,
     }),
     buildModelToolsUnavailablePrompt(params.modelToolsEnabled),
   ]);
@@ -521,6 +525,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       activeProjectKeys,
       projectKey,
       promptContribution,
+      continuationEnabled: attempt.config?.agents?.defaults?.continuation?.enabled === true,
     },
   };
   const attemptSystemPrompt = await buildAttemptSystemPrompt(promptInputs);

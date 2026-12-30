@@ -1,0 +1,145 @@
+import type { DatabaseSync } from "node:sqlite";
+import { STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import { ensureColumn, tableExists } from "./openclaw-state-db-schema-helpers.js";
+import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+
+const BEGIN_MARKER = "-- BEGIN CONTINUATION LINEAGE STATE\n";
+const END_MARKER = "-- END CONTINUATION LINEAGE STATE";
+
+function extractStateContinuationLineageSchemaSql(
+  schema: string = OPENCLAW_STATE_SCHEMA_SQL,
+): string {
+  const start = schema.indexOf(BEGIN_MARKER);
+  const end = schema.indexOf(END_MARKER, Math.max(start, 0));
+  if (start < 0 || end < 0) {
+    throw new Error("Canonical state schema markers are missing for continuation lineage state");
+  }
+  return schema.slice(start + BEGIN_MARKER.length, end).trim();
+}
+
+export const STATE_CONTINUATION_LINEAGE_TABLES = [
+  "session_owner_heads",
+  "session_owner_lineage_members",
+  "session_owner_transition_intents",
+  "session_owner_lineage_edges",
+  "delivery_adoption_receipts",
+  "continuation_payload_transfers",
+] as const;
+
+export const stateContinuationLineageMigration = {
+  version: STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+  tables: [
+    "delivery_queue_entries",
+    "subagent_runs",
+    "continuation_records",
+    ...STATE_CONTINUATION_LINEAGE_TABLES,
+  ],
+  columns: [
+    "delivery_queue_entries.owner_lineage_id",
+    "subagent_runs.owner_lineage_id",
+    "continuation_records.owner_lineage_id",
+    "continuation_records.obligation_state",
+  ],
+  migrate(db: DatabaseSync, previousVersion: number): boolean {
+    if (previousVersion >= STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION) {
+      return false;
+    }
+    if (tableExists(db, "delivery_queue_entries")) {
+      ensureColumn(db, "delivery_queue_entries", "owner_lineage_id TEXT");
+    }
+    if (tableExists(db, "subagent_runs")) {
+      ensureColumn(db, "subagent_runs", "owner_lineage_id TEXT");
+    }
+    if (tableExists(db, "continuation_records")) {
+      ensureColumn(db, "continuation_records", "owner_lineage_id TEXT");
+      ensureColumn(db, "continuation_records", "obligation_state TEXT");
+      db.exec(`
+        UPDATE continuation_records
+        SET
+          obligation_state = CASE
+            WHEN phase = 'Held after session reset: payload released' THEN 'held_reset_released'
+            WHEN phase = 'Held: interrupted notice refused (requester replaced)' THEN 'held_unproved'
+            WHEN terminal_notice_pending IS NOT NULL THEN 'owed'
+            ELSE obligation_state
+          END,
+          terminal_notice_pending = CASE
+            WHEN phase = 'Held after session reset: payload released' THEN NULL
+            ELSE terminal_notice_pending
+          END
+        WHERE obligation_state IS NULL;
+      `);
+    }
+    db.exec(extractStateContinuationLineageSchemaSql());
+    return true;
+  },
+  applied: "Continuation same-owner lineage and atomic settlement state tables",
+};
+
+const STATE_CONTINUATION_LINEAGE_INDEXES = [
+  "idx_session_owner_lineage_members_owner",
+  "idx_delivery_adoption_receipts_owner",
+] as const;
+
+export function stateContinuationLineagePostgresSql(postgres: string): string {
+  const statements: string[] = [];
+  for (const table of STATE_CONTINUATION_LINEAGE_TABLES) {
+    const match = new RegExp(`CREATE TABLE "${table}" \\([\\s\\S]*?\\n\\);\\n`).exec(postgres);
+    if (!match) {
+      throw new Error(`Generated PostgreSQL state schema lacks ${table}`);
+    }
+    statements.push(match[0]);
+  }
+  for (const index of STATE_CONTINUATION_LINEAGE_INDEXES) {
+    const match = new RegExp(`CREATE (?:UNIQUE )?INDEX "${index}"[^;]*;\\n`).exec(postgres);
+    if (match) {
+      statements.push(match[0]);
+    }
+  }
+  return statements.join("\n");
+}
+
+export function withLegacyContinuationLineage(schema: string): string {
+  let out = schema;
+  // SQLite reverse transform
+  const start = out.indexOf(`\n${BEGIN_MARKER}`);
+  const end = out.indexOf(END_MARKER, Math.max(start, 0));
+  if (start >= 0 && end >= 0) {
+    const afterEnd = end + END_MARKER.length;
+    out = out.slice(0, start) + out.slice(out.startsWith("\n", afterEnd) ? afterEnd + 1 : afterEnd);
+  }
+  out = out
+    .replace(
+      "  failed_at INTEGER,\n  owner_lineage_id TEXT,\n  PRIMARY KEY (queue_name, id)",
+      "  failed_at INTEGER,\n  PRIMARY KEY (queue_name, id)",
+    )
+    .replace(
+      "  payload_json TEXT NOT NULL DEFAULT '{}',\n  owner_lineage_id TEXT\n) STRICT;",
+      "  payload_json TEXT NOT NULL DEFAULT '{}'\n) STRICT;",
+    )
+    .replace(
+      "  owner_lineage_id TEXT,\n  obligation_state TEXT,\n  CHECK ((status IN ('succeeded', 'failed', 'cancelled')) = (ended_at IS NOT NULL)),",
+      "  CHECK ((status IN ('succeeded', 'failed', 'cancelled')) = (ended_at IS NOT NULL)),",
+    );
+
+  // The database port passes generated slices that no longer carry the markers.
+  for (const table of STATE_CONTINUATION_LINEAGE_TABLES) {
+    out = out.replace(
+      new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\([\\s\\S]*?\\n\\) STRICT;\\n*`),
+      "",
+    );
+  }
+  for (const index of STATE_CONTINUATION_LINEAGE_INDEXES) {
+    out = out.replace(new RegExp(`CREATE INDEX IF NOT EXISTS ${index}\\b[^;]*;\\n*`), "");
+  }
+
+  // PostgreSQL reverse transform
+  for (const table of STATE_CONTINUATION_LINEAGE_TABLES) {
+    out = out.replace(new RegExp(`CREATE TABLE "${table}" \\([\\s\\S]*?\\n\\);\\n\\n?`), "");
+  }
+  for (const index of STATE_CONTINUATION_LINEAGE_INDEXES) {
+    out = out.replace(new RegExp(`CREATE (?:UNIQUE )?INDEX "${index}"[^;]*;\\n\\n?`), "");
+  }
+  return out
+    .replaceAll('  "owner_lineage_id" text COLLATE "C",\n', "")
+    .replaceAll('  "obligation_state" text COLLATE "C",\n', "");
+}

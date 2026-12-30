@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import {
   createReasoningTagTextPartitioner,
   type ReasoningTagTextPartitioner,
@@ -7,6 +8,7 @@ import {
   parseInlineDirectives,
   stripInlineDirectiveTagsForDelivery,
 } from "../../utils/directive-tags.js";
+import { stripContinuationSignal } from "../continuation/signal.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../tokens.js";
 import { stripMixedSilentReplyTokens } from "./mixed-silent-reply-tokens.js";
 import type { ReplyDirectiveParseResult } from "./reply-directives.js";
@@ -22,6 +24,39 @@ export type StreamingDirectiveAccumulator = {
   consume(raw: string, options?: ConsumeOptions): ReplyDirectiveParseResult | null;
   reset(): void;
 };
+
+const TRAILING_CONTINUATION_SIGNAL_PATTERNS = [
+  /\[\[\s*CONTINUE_DELEGATE:\s*(?:(?!\]\])[\s\S])+?\s*\]\]\s*$/,
+  /\[\[\s*CONTINUE_WORK(?::\d+)?\s*\]\]\s*$/,
+  /\bCONTINUE_WORK(?::\d+)?\s*$/,
+] as const;
+const TRAILING_CONTINUATION_TOKEN_RE = /([A-Z_][A-Z_0-9:]*)(\s*)$/;
+const CONTINUE_WORK_BARE_TOKEN = "CONTINUE_WORK";
+
+function resolveTrailingContinuationSignalStart(text: string): number | undefined {
+  for (const pattern of TRAILING_CONTINUATION_SIGNAL_PATTERNS) {
+    const match = pattern.exec(text);
+    if (match) {
+      return text.length - match[0].length;
+    }
+  }
+  return undefined;
+}
+
+function resolveTrailingContinuationPrefixStart(text: string): number | undefined {
+  const match = text.match(TRAILING_CONTINUATION_TOKEN_RE);
+  if (!match) {
+    return undefined;
+  }
+  const token = expectDefined(match[1], "continuation token capture");
+  if (!token.startsWith("CONT")) {
+    return undefined;
+  }
+  if (!CONTINUE_WORK_BARE_TOKEN.startsWith(token) && !/^CONTINUE_WORK:\d*$/.test(token)) {
+    return undefined;
+  }
+  return text.length - match[0].length;
+}
 
 export const streamingMediaPrefix =
   /(?:^|[\r\n])[^\S\r\n]*(?:[*_]{1,2}|`+[^\S\r\n]*)?(?:MEDIA:|(?:MEDIA|MEDI|MED|ME|M)$)/iu;
@@ -47,6 +82,16 @@ export const splitTrailingDirective = (
   const lastLine = text.slice(mediaLineStart);
   if (streamingMediaPrefix.test(lastLine)) {
     bufferStart = Math.min(bufferStart, mediaLineStart);
+  }
+
+  const continuationSignalStart = resolveTrailingContinuationSignalStart(text);
+  if (continuationSignalStart !== undefined && continuationSignalStart < bufferStart) {
+    bufferStart = continuationSignalStart;
+  } else {
+    const continuationPrefixStart = resolveTrailingContinuationPrefixStart(text);
+    if (continuationPrefixStart !== undefined && continuationPrefixStart < bufferStart) {
+      bufferStart = continuationPrefixStart;
+    }
   }
 
   if (bufferStart >= text.length) {
@@ -219,6 +264,12 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
 
     const parsed = combined.includes("[[") ? parseInlineDirectives(combined) : undefined;
     let text = parsed && (parsed.hasReplyTag || parsed.hasAudioTag) ? parsed.text : combined;
+    if (text) {
+      const continuation = stripContinuationSignal(text);
+      if (continuation.signal) {
+        text = continuation.text;
+      }
+    }
     if (hadPendingTail && heldSeparator && text.startsWith("[")) {
       text = heldSeparator + text;
     }

@@ -156,7 +156,17 @@ describe("spawn context-engine resource custody", () => {
     resolveEngine.mockReset();
     completeLaunchCleanup.mockReset();
     settleLaunchFailure.mockReset();
-    registerRun.mockReset();
+    registerRun
+      .mockReset()
+      .mockImplementation((record: { runId: string; childSessionKey: string }) => ({
+        status: "new-row-committed",
+        attempted: {
+          runId: record.runId,
+          childSessionKey: record.childSessionKey,
+          generation: 1,
+          createdAt: Date.now(),
+        },
+      }));
     vi.stubEnv("OPENCLAW_TEST_FAST", "1");
   });
 
@@ -341,6 +351,13 @@ describe("spawn context-engine resource custody", () => {
         expect(fixture.database.isOpen).toBe(true);
         nativeCleanup.release();
         await vi.advanceTimersByTimeAsync(0);
+        if (outcome === "failure") {
+          // Continuation's session-cleanup gate reads durable custody (work store,
+          // descendant runs, staged delegates) through the database worker before
+          // the failed launch settles; fake timers cannot flush that real I/O.
+          await vi.waitFor(() => expect(settleLaunchFailure).toHaveBeenCalled());
+          await vi.advanceTimersByTimeAsync(0);
+        }
 
         expect(scheduler.isSwarmRunActive(result.runId!)).toBe(true);
         expect(fixture.retired).not.toHaveBeenCalled();

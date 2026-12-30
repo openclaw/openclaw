@@ -3,6 +3,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import { stateWorkerResourceReceiptMigration } from "../../state/openclaw-state-db-schema-v37-resource-receipts.js";
 import { resolveSchemaMigrationBackupTables } from "../../state/schema-migration-backup-scope.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
@@ -337,3 +338,11 @@ it("preserves schema 33/34 workspace inputs and ports shared digests and fingerp
     "schema_meta",
   ]);
 });
+
+it.each([1, 2, 3])(
+  "describes the shared schema %i below the current one, also after a renumbering",
+  async (below) => {
+    const version = OPENCLAW_STATE_SCHEMA_VERSION - below;
+    expect((await loadStatePortDescriptor(version)).version).toBe(version);
+  },
+);

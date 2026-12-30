@@ -25,6 +25,7 @@ import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
 import { captureSqliteSchemaFacts } from "../infra/sqlite-schema-admission.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { VERSION } from "../version.js";
+import { STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateRuntimeSchemaAdmission,
   publishStateRuntimeSchemaAdmission,
@@ -34,6 +35,10 @@ import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { stateEngineInput } from "./openclaw-state-db-engine-input.js";
 import { openTrackedStateDatabase } from "./openclaw-state-db-handle.js";
+import {
+  stateContinuationLineagePostgresSql,
+  withLegacyContinuationLineage,
+} from "./openclaw-state-db-schema-continuation-lineage.js";
 import { withLegacyPublicationDraft } from "./openclaw-state-db-schema-v28-publication.js";
 import { withLegacyLocalWorkspaceManifests } from "./openclaw-state-db-schema-v31-workspace-manifests.js";
 import {
@@ -180,9 +185,17 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     postgres: stateEngineSchema.postgres,
     postgresFragments: stateEngineSchema.postgresFragments,
   };
-  const statePostgresSchemaV42 = {
+  const statePostgresSchemaV43 = {
     ...statePostgresSchema,
-    postgres: withLegacyStateIndexesV42(statePostgresSchema.postgres),
+    postgres: withLegacyContinuationLineage(statePostgresSchema.postgres),
+    postgresFragments: statePostgresSchema.postgresFragments.map((fragment) => ({
+      ...fragment,
+      sql: withLegacyContinuationLineage(fragment.sql),
+    })),
+  };
+  const statePostgresSchemaV42 = {
+    ...statePostgresSchemaV43,
+    postgres: withLegacyStateIndexesV42(statePostgresSchemaV43.postgres),
   };
   const statePostgresSchemaV41 = {
     ...statePostgresSchemaV42,
@@ -195,7 +208,7 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
   const v39Postgres = withLegacyWorkerProvisionSource(statePostgresSchemaV40.postgres);
   const v39WithoutBootstrapDeferred = withLegacyWorkspaceBootstrapDeferred(v39Postgres);
   const statePostgresSchemaV39 = {
-    ...statePostgresSchema,
+    ...statePostgresSchemaV40,
     postgres: v39Postgres,
     postgresWithoutOptionalColumn: {
       table: "workspace_setup_state",
@@ -204,7 +217,7 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     },
   };
   const statePostgresSchemaV38 = {
-    ...statePostgresSchema,
+    ...statePostgresSchemaV40,
     postgres: withLegacyWorkerRetention(v39WithoutBootstrapDeferred),
   };
   const statePostgresSchemaV37 = {
@@ -446,8 +459,38 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     {
       version: 43,
       fromSchema: statePostgresSchemaV42,
-      schema: statePostgresSchema,
+      schema: statePostgresSchemaV43,
       sql: `${stateIndexRetirementMigration.postgres} ${statePostgresVersionSql(43)}`,
+    },
+    {
+      version: STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+      fromSchema: statePostgresSchemaV43,
+      schema: statePostgresSchema,
+      sql: `ALTER TABLE delivery_queue_entries ADD COLUMN owner_lineage_id text COLLATE "C";
+        ALTER TABLE subagent_runs ADD COLUMN owner_lineage_id text COLLATE "C";
+        DO $continuation$
+        BEGIN
+          IF to_regclass('continuation_records') IS NOT NULL THEN
+            ALTER TABLE continuation_records ADD COLUMN owner_lineage_id text COLLATE "C";
+            ALTER TABLE continuation_records ADD COLUMN obligation_state text COLLATE "C";
+            UPDATE continuation_records
+            SET
+              obligation_state = CASE
+                WHEN phase = 'Held after session reset: payload released' THEN 'held_reset_released'
+                WHEN phase = 'Held: interrupted notice refused (requester replaced)' THEN 'held_unproved'
+                WHEN terminal_notice_pending IS NOT NULL THEN 'owed'
+                ELSE obligation_state
+              END,
+              terminal_notice_pending = CASE
+                WHEN phase = 'Held after session reset: payload released' THEN NULL
+                ELSE terminal_notice_pending
+              END
+            WHERE obligation_state IS NULL;
+          END IF;
+        END;
+        $continuation$;
+        ${stateContinuationLineagePostgresSql(statePostgresSchema.postgres)}
+        ${statePostgresVersionSql(STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION)}`,
     },
   ];
 }

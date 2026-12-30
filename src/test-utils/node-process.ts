@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { resolveForwardedNodeCompilerArgs } from "../bootstrap/node-compiler-args.js";
 import { resolveNodeRuntimeExecutable } from "../infra/node-runtime-executable.js";
 
 type NodeEvalArgsOptions = {
@@ -23,6 +24,41 @@ export function resolveTestNodeExecPath(env?: NodeJS.ProcessEnv): string {
     return nodePath;
   }
   throw new Error("Unable to locate a Node executable while running tests under Bun");
+}
+
+/** The runner and the parent's reviewed compiler flags that start an OpenClaw-owned Node child. */
+export function resolveTestNodeCommand(env?: NodeJS.ProcessEnv): string[] {
+  return [resolveTestNodeExecPath(env), ...resolveForwardedNodeCompilerArgs()];
+}
+
+/**
+ * Makes this process look like a Node parent started with `flags`, even when the suite runs on
+ * Bun, so the children it starts show what a flagged Node parent passes on. Returns the restore.
+ */
+export function actAsNodeParent(flags: readonly string[]): () => void {
+  const saved = Object.getOwnPropertyDescriptors(process);
+  const { bun: _bun, ...versions } = process.versions;
+  Object.defineProperties(process, {
+    execArgv: { configurable: true, value: [...flags] },
+    execPath: { configurable: true, value: resolveTestNodeExecPath() },
+    versions: { configurable: true, value: versions },
+  });
+  return () =>
+    void Object.defineProperties(process, {
+      execArgv: saved.execArgv!,
+      execPath: saved.execPath!,
+      versions: saved.versions!,
+    });
+}
+
+/** Runs `run` as a Node parent started with `flags`; see {@link actAsNodeParent}. */
+export async function withNodeParent<T>(flags: readonly string[], run: () => Promise<T>) {
+  const restore = actAsNodeParent(flags);
+  try {
+    return await run();
+  } finally {
+    restore();
+  }
 }
 
 export function createNodeEvalArgs(source: string, options: NodeEvalArgsOptions = {}): string[] {

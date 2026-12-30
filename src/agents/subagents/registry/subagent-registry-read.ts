@@ -29,9 +29,11 @@ import {
   getSubagentSessionReadLookup,
   subagentRuns,
 } from "./subagent-registry-memory.js";
+import { listAncestorSessionKeysFromRuns } from "./subagent-registry-queries.continuation.js";
 import {
   buildLatestSubagentRunReadIndexFromRuns,
   getLatestSubagentRunForChild,
+  buildScopedSubagentRunReadIndexFromRuns,
   getLatestSubagentRunByChildSessionKeyFromRuns,
   getSubagentRunByChildSessionKeyFromRuns,
   listRunsForControllerFromRuns,
@@ -45,6 +47,7 @@ import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import {
   getSubagentSessionListRunsSnapshotForChildSessions,
   getSubagentRunsSnapshotForChildSession,
+  getSubagentRunsSnapshotForRead,
   getSubagentSessionListRunsSnapshotForRead,
   getSubagentSessionListRunsSnapshotForSessions,
   prepareSubagentSessionListReadCache,
@@ -57,6 +60,7 @@ import {
   latestSubagentRun,
 } from "./subagent-run-generation.js";
 import {
+  hasSubagentRunEnded,
   isRetainedUnendedSubagentRun,
   isSubagentRunAwaitingStart,
   isSubagentRunLive,
@@ -76,6 +80,15 @@ export type SubagentRootRequester = {
 
 export function restartSessionOwnerKey(owner: Required<SubagentRootRequester>): string {
   return JSON.stringify([owner.agentId, owner.storePath, owner.sessionKey]);
+}
+
+/** A shutdown-settled child has an outcome to deliver, not work to resume. */
+export function hasTerminalSubagentRunForChildSession(
+  sessionKey: string,
+  agentId: string,
+): boolean {
+  const latest = latestSubagentRun(getSubagentRunsForChildSession(sessionKey, agentId));
+  return latest !== undefined && hasSubagentRunEnded(latest) && latest.pauseReason === undefined;
 }
 
 export async function resolveRootSubagentRequester(
@@ -537,6 +550,39 @@ export async function countPendingDescendantRuns(
   ).countPendingDescendantRuns(rootSessionKey, options);
 }
 
+/**
+ * Counts active descendant runs for a requester/session tree through the prepared reader.
+ * Continuation-owned delete cleanup uses this to defer deletion while descendants still
+ * depend on the child session.
+ */
+export async function countActiveDescendantRuns(
+  rootSessionKey: string,
+  requesterAgentId?: string,
+): Promise<number> {
+  await prepareSubagentSessionListReadCache();
+  if (!requesterAgentId) {
+    return buildSubagentSessionListReadIndex(Date.now(), [
+      rootSessionKey,
+    ]).countActiveDescendantRuns(rootSessionKey);
+  }
+  // A raw session key such as `global` names a different session under every agent, so
+  // count only the descendants this agent's session requested.
+  const runs = getSubagentSessionListRunsSnapshotForSessions(subagentRuns, [rootSessionKey], {
+    cfg: getRuntimeConfigSnapshot({ capture: true }),
+    requesterAgentId,
+  });
+  return buildScopedSubagentRunReadIndexFromRuns(
+    runs,
+    rootSessionKey,
+    requesterAgentId,
+    undefined,
+    undefined,
+    {
+      now: Date.now(),
+    },
+  ).countActiveDescendantRuns(rootSessionKey);
+}
+
 export async function resolveRequesterForChildSession(
   childSessionKey: string,
   childAgentId?: string,
@@ -546,6 +592,7 @@ export async function resolveRequesterForChildSession(
   requesterOrigin?: DeliveryContext;
 } | null> {
   const resolved = getLatestSubagentRunForChild(
+    // Only this child's runs: a full snapshot here puts every read on the Gateway loop (#154727).
     await getSubagentRunsSnapshotForChildSession(subagentRuns, childSessionKey, childAgentId),
     { childSessionKey, childAgentId },
   );
@@ -564,6 +611,7 @@ export async function shouldIgnorePostCompletionAnnounceForSession(
   childAgentId?: string,
 ): Promise<boolean> {
   return shouldIgnorePostCompletionAnnounceForSessionFromRuns(
+    // Only this child's runs: a full snapshot here puts every read on the Gateway loop (#154727).
     await getSubagentRunsSnapshotForChildSession(subagentRuns, childSessionKey, childAgentId),
     childSessionKey,
     childAgentId,
@@ -594,6 +642,23 @@ export function listSubagentRunsForRequester(
       : lookup
           .selectReadScope([requesterSessionKey], lookup, false)
           .map((runId) => subagentRuns.get(runId)!),
+  );
+}
+
+/** Lists ancestor session keys for a session, walking the requester chain. */
+export function listAncestorSessionKeys(sessionKey: string): string[] {
+  return listAncestorSessionKeysFromRuns(getSubagentRunsSnapshotForRead(subagentRuns), sessionKey);
+}
+
+/** Prefer the child's unended run, else its latest; child-scoped async read (feature seam). */
+export async function getSubagentRunByChildSessionKey(
+  childSessionKey: string,
+  childAgentId?: string,
+): Promise<SubagentRunRecord | null> {
+  return getSubagentRunByChildSessionKeyFromRuns(
+    await getSubagentRunsSnapshotForChildSession(subagentRuns, childSessionKey, childAgentId),
+    childSessionKey,
+    childAgentId,
   );
 }
 

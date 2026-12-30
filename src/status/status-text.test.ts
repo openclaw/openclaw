@@ -65,7 +65,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
-import { buildStatusText, buildStatusReplyParts } from "./status-text.js";
+import { buildStatusReplyParts, buildStatusText } from "./status-text.js";
 
 const mocks = vi.hoisted(() => ({ cost: vi.fn(), usage: vi.fn() }));
 vi.mock(import("../infra/session-cost-usage.js"), async (original) => ({
@@ -78,6 +78,7 @@ vi.mock(import("../infra/provider-usage.js"), async (original) => ({
 }));
 
 type Params = Parameters<typeof buildStatusText>[0];
+
 const entry = (patch: Partial<Entry> = {}): Entry => ({
   sessionId: "status",
   updatedAt: 0,

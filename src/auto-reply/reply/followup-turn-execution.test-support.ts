@@ -18,13 +18,16 @@ vi.mock("./agent-runner-execution.js", () => ({
 vi.mock("../../config/sessions/session-accessor.js", async () => {
   const { bindSessionPendingInputSources, withSessionPendingInputPersistence } =
     await import("../../config/sessions/session-accessor.pending-inputs.js");
-  const { loadSessionEntry, patchSessionEntryTarget, replaceSessionEntry } =
+  const { loadSessionEntry, patchSessionEntryCore, patchSessionEntryTarget, replaceSessionEntry } =
     await import("../../config/sessions/session-accessor.sqlite-entry.js");
   const { persistSessionTranscriptTurn } =
     await import("../../config/sessions/session-accessor.transcript-turn.js");
+  // Continuation (karmaterminal): post-compaction delegate delivery binds patchSessionEntryCore
+  // at module load.
   return {
     bindSessionPendingInputSources,
     loadSessionEntry,
+    patchSessionEntryCore,
     patchSessionEntryTarget,
     persistSessionTranscriptTurn,
     replaceSessionEntry,

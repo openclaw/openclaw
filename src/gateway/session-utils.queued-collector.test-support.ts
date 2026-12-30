@@ -322,6 +322,7 @@ export function useQueuedCollectorFixture() {
       completionOwnerSessionKey: requesterSessionKey,
       creationPolicy,
       modelPatch: {},
+      continuationPatch: {},
       swarmGroupId: groupId,
       collect: true,
     });

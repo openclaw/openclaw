@@ -11,6 +11,10 @@ import {
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { appendMeetingTranscriptUtterance } from "../transcripts/store-sqlite.js";
 import {
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+} from "./openclaw-schema-versions.js";
+import {
   migrateBoundedStateSchema,
   runStateSchemaMigrationTransaction,
   writeCurrentStateSchemaMetadata,
@@ -63,7 +67,11 @@ function legacy() {
   };
 }
 
-function expectRows(db: DatabaseSync, fixture: ReturnType<typeof legacy>, version: 41 | 43) {
+function expectRows(
+  db: DatabaseSync,
+  fixture: ReturnType<typeof legacy>,
+  version: 41 | typeof OPENCLAW_STATE_SCHEMA_VERSION,
+) {
   expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: version });
   expect(db.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
     schema_version: version,
@@ -89,6 +97,7 @@ it("upgrades v41 without rewriting approval, repository, or placement rows", asy
         [
           ...SCHEMA_MIGRATION_BACKUP_TABLES.state[42]!,
           "meeting_transcript_sessions",
+          ...SCHEMA_MIGRATION_BACKUP_TABLES.state[STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION]!,
           "schema_meta",
           "config_machine_state",
         ],
@@ -105,7 +114,7 @@ it("upgrades v41 without rewriting approval, repository, or placement rows", asy
     ('idx_state_leases_expiry', 'idx_meeting_transcript_sessions_id')`)
       .all(),
   ).toEqual([{ name: "idx_state_leases_expiry" }]);
-  expectRows(db, fixture, 43);
+  expectRows(db, fixture, OPENCLAW_STATE_SCHEMA_VERSION);
 });
 
 it("restores meetings and their next sequence without resurrecting a released lease", async () => {
@@ -134,7 +143,7 @@ it("restores meetings and their next sequence without resurrecting a released le
   const tables = resolveSchemaMigrationBackupTables({
     kind: "state",
     foundVersion: 41,
-    supportedVersion: 43,
+    supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
   });
   await createScopedMigrationSnapshot({
     sourcePath: pathname,
@@ -196,9 +205,9 @@ it("rolls back the v42 column and all version markers on commit refusal", async 
         env: options.env,
         versionMigrationOnly: true,
       });
-      expect(steps).toHaveLength(2);
+      expect(steps).toHaveLength(OPENCLAW_STATE_SCHEMA_VERSION - 41);
       writeCurrentStateSchemaMetadata(db, 2);
-      expectRows(db, fixture, 43);
+      expectRows(db, fixture, OPENCLAW_STATE_SCHEMA_VERSION);
     };
     expect(() => runStateSchemaMigrationTransaction(db, pathname, migrate, { withCommit })).toThrow(
       refused,

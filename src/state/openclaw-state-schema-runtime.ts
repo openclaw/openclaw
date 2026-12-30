@@ -1,4 +1,5 @@
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
+import { STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   DOCTOR_OWNED_STATE_TABLES,
   FIRST_USE_STATE_INDEXES,
@@ -6,6 +7,7 @@ import {
   LAZY_ADDITIVE_STATE_INDEXES,
   LAZY_ADDITIVE_STATE_TABLES,
 } from "./openclaw-state-db-contract.js";
+import { withLegacyContinuationLineage } from "./openclaw-state-db-schema-continuation-lineage.js";
 import { withLegacyStateHeadLayout } from "./openclaw-state-db-schema-v26-layout.js";
 import { withLegacyStateWriteIndexes } from "./openclaw-state-db-schema-v27-indexes.js";
 import { withLegacyLocalWorkspaceManifests } from "./openclaw-state-db-schema-v31-workspace-manifests.js";
@@ -89,6 +91,37 @@ export function withLegacySessionInbox(schema: string): string {
   return schema.replace(`${inbox}\n\n`, "");
 }
 
+// Continuation (karmaterminal): the fold-cohort target incarnation table was added after R7.
+export function withLegacyContinuationFoldCohortTargets(schema: string): string {
+  const start = schema.indexOf("CREATE TABLE IF NOT EXISTS continuation_fold_cohort_targets (");
+  const endMarker =
+    "  amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1)),\n  target_agent_id TEXT\n) STRICT, WITHOUT ROWID;\n\n";
+  const end = schema.indexOf(endMarker, start);
+  if (start < 0 || end < 0) {
+    throw new Error(
+      "Canonical state schema markers are missing for continuation fold cohort targets",
+    );
+  }
+  return `${schema.slice(0, start)}${schema.slice(end + endMarker.length)}`;
+}
+
+// Continuation (karmaterminal): the fold-cohort tables came after every v42 layout a released
+// reader pinned, the fork's own earlier v42 builds included.
+export function withLegacyContinuationFoldCohorts(schema: string): string {
+  const withoutTargets = schema.includes(
+    "CREATE TABLE IF NOT EXISTS continuation_fold_cohort_targets (",
+  )
+    ? withLegacyContinuationFoldCohortTargets(schema)
+    : schema;
+  const start = withoutTargets.indexOf("CREATE TABLE IF NOT EXISTS continuation_fold_cohorts (");
+  const endMarker = "  ON continuation_fold_cohort_members(cohort_id, record_id);\n\n";
+  const end = withoutTargets.indexOf(endMarker, start);
+  if (start < 0 || end < 0) {
+    throw new Error("Canonical state schema markers are missing for continuation fold cohorts");
+  }
+  return `${withoutTargets.slice(0, start)}${withoutTargets.slice(end + endMarker.length)}`;
+}
+
 export function withLegacyWebPushOpenClawIdGrants(schema: string): string {
   const grants = extractSqliteTableSchema(schema, "web_push_subscription_openclaw_id_grants");
   return schema.replace(`\n${grants}\n`, "");
@@ -97,9 +130,11 @@ export function withLegacyWebPushOpenClawIdGrants(schema: string): string {
 export function getOpenClawStatePredecessorSchema(version: number): string {
   let schema = OPENCLAW_STATE_SCHEMA_SQL;
   for (const [introduced, transform] of [
+    [STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION, withLegacyContinuationLineage],
     [43, withLegacyStateIndexesV42],
     [42, withLegacyWebPushOpenClawIdGrants],
     [42, withLegacySubagentMaintenanceProtected],
+    [42, withLegacyContinuationFoldCohorts],
     [42, withLegacySessionInbox],
     [42, withLegacyWorkshopActivity],
     [42, withLegacyWorkerLossRecovery],

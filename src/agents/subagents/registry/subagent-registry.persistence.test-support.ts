@@ -23,6 +23,59 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 type SessionStore = Record<string, Record<string, unknown>>;
 
+export function expectFields(value: unknown, expected: Record<string, unknown>): void {
+  if (!value || typeof value !== "object") {
+    throw new Error("expected fields object");
+  }
+  const record = value as Record<string, unknown>;
+  for (const [key, expectedValue] of Object.entries(expected)) {
+    expect(record[key], key).toEqual(expectedValue);
+  }
+}
+
+export function createPersistedEndedRun(params: {
+  runId: string;
+  childSessionKey: string;
+  task: string;
+  cleanup: "keep" | "delete";
+  expectsCompletionMessage?: boolean;
+}) {
+  const now = Date.now();
+  return {
+    version: 2,
+    runs: {
+      [params.runId]: {
+        runId: params.runId,
+        childSessionKey: params.childSessionKey,
+        requesterSessionKey: "agent:main:main",
+        requesterDisplayKey: "main",
+        task: params.task,
+        cleanup: params.cleanup,
+        createdAt: now - 2,
+        startedAt: now - 1,
+        endedAt: now,
+        ...(params.expectsCompletionMessage === undefined
+          ? {}
+          : { expectsCompletionMessage: params.expectsCompletionMessage }),
+      },
+    },
+  };
+}
+
+export async function flushQueuedRegistryWork(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+export async function waitForRegistryWork(
+  predicate: () => boolean | Promise<boolean>,
+): Promise<void> {
+  await vi.waitFor(async () => expect(await predicate()).toBe(true), {
+    interval: 1,
+    timeout: 5_000,
+  });
+}
+
 export async function prepareSubagentRequesterFixture(
   run: SubagentRunRecord,
   fixture: { stateDir?: string; entries?: Record<string, SessionEntry>; storePath?: string },
@@ -200,6 +253,16 @@ export function writeChildSession(
     defaultSessionId,
     lifecycleRevision,
   });
+}
+
+/** Seeds each run's child session so restore does not orphan the run. */
+export async function writeRunChildSessions(
+  stateDir: string,
+  runs: ReadonlyArray<{ runId: string; childSessionKey: string }>,
+) {
+  await Promise.all(
+    runs.map((run) => writeChildSession(stateDir, run.childSessionKey, `session-${run.runId}`)),
+  );
 }
 
 export function createOrphanedRequiredDelivery(

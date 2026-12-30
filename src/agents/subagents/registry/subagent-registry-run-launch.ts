@@ -37,25 +37,26 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
   SubagentRegistryMutationRejectedError,
-  waitForPendingSubagentKillClaim,
 } from "./subagent-registry-persistence.js";
 import { resolveSwarmWaitOwnerSessionKeys } from "./subagent-registry-queries.js";
 import { registerRequiredQueuedSubagent } from "./subagent-registry-queued-registration.js";
+import { planQueuedSubagentRunStart } from "./subagent-registry-run-launch-queued.js";
 import {
   createFailedQueuedRun,
   createSubagentRegistrationRecord,
   type RegisterSubagentRunParams,
 } from "./subagent-registry-run-launch-record.js";
 import { SubagentRecoveryManager } from "./subagent-registry-run-recovery.js";
+import * as spawnAcceptance from "./subagent-registry-spawn-acceptance.js";
 import { prepareSubagentRegistrationRows } from "./subagent-registry-state.js";
 import { startRequesterWaitTyping } from "./subagent-registry-typing.js";
 import type {
   RegisterSubagentRunOptions,
+  SubagentRegistrationOwnership,
   SubagentRegistrationScope,
   SubagentRunRecord,
 } from "./subagent-registry.types.js";
 import {
-  bindSubagentRunRuntimeKey,
   compareSubagentRunGeneration,
   getSubagentRunRuntimeKey,
   isSameSubagentRunOwner,
@@ -63,6 +64,27 @@ import {
   nextSubagentRunGeneration,
 } from "./subagent-run-generation.js";
 import { isSubagentStartStopped } from "./subagent-stop-mark.js";
+
+export type { RegisterSubagentRunParams } from "./subagent-registry-run-launch-record.js";
+export type {
+  SubagentRegistrationIdentity,
+  SubagentRegistrationOwnership,
+} from "./subagent-registry.types.js";
+
+class SubagentRegistrationError extends AggregateError {
+  constructor(
+    errors: unknown[],
+    message: string,
+    readonly registrationOwnership: Exclude<
+      SubagentRegistrationOwnership,
+      { status: "new-row-committed" }
+    >,
+  ) {
+    super(errors, message);
+    this.name = "SubagentRegistrationError";
+    this.cause = errors[0];
+  }
+}
 
 export class SubagentLaunchManager extends SubagentRecoveryManager {
   private findRunByIdentity(runId: string): SubagentRunRecord | undefined {
@@ -75,12 +97,16 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
   readonly registerSubagentRun = async (
     registerParams: RegisterSubagentRunParams,
     options: RegisterSubagentRunOptions = {},
-  ): Promise<void> => {
+  ): Promise<SubagentRegistrationOwnership> => {
     const runId = registerParams.runId.trim();
     const childSessionKey = registerParams.childSessionKey.trim();
     const requesterSessionKey = registerParams.requesterSessionKey.trim();
+    const now = Date.now();
     if (!runId || !childSessionKey || !requesterSessionKey) {
-      return;
+      return {
+        status: "unknown",
+        attempted: { runId, childSessionKey, generation: 0, createdAt: now },
+      };
     }
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
     const cfg = this.options.getRuntimeConfig();
@@ -116,6 +142,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
     let initialFailure: unknown;
     let registrationSettled = false;
     let activated = false;
+    let replayedOwner: SubagentRunRecord | undefined;
     const currentEntry = () =>
       registered && getCurrentSubagentRunOwner(this.options.runs, registered);
     const registryCurrent = () => {
@@ -301,6 +328,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
               );
             }
             subagentRuns.runWithCompletionAuthority(previous, () => options.assertCurrent?.());
+            replayedOwner = previous;
             return { value: undefined };
           }
           if (selected ? !isSameSubagentRunOwner(previous, selected) : previous !== undefined) {
@@ -367,6 +395,8 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
               return;
             }
             registered = entry;
+            // The launch owner holds the arm until its final acceptance owner decides.
+            spawnAcceptance.holdSubagentSpawnAcceptance(entry);
             bindGatewayContextResolver(entry, gatewayContextResolver);
             options.retainAdmission?.(
               this.captureAdmissionRejection(entry, options.admissionSessionEffects),
@@ -416,7 +446,22 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
         },
       );
       if (!result) {
-        return;
+        // The replayed row is the committed owner; a missing generation reads as 0, like
+        // "unknown", so an owned rollback against it fails closed instead of matching.
+        return replayedOwner
+          ? {
+              status: "new-row-committed",
+              attempted: {
+                runId: replayedOwner.runId,
+                childSessionKey: replayedOwner.childSessionKey,
+                generation: replayedOwner.generation ?? 0,
+                createdAt: replayedOwner.createdAt,
+              },
+            }
+          : {
+              status: "unknown",
+              attempted: { runId, childSessionKey, generation: 0, createdAt: now },
+            };
       }
       const published = currentEntry();
       if (!published) {
@@ -466,6 +511,15 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
           requesterAgentId: current.requesterAgentId,
         });
       }
+      return {
+        status: "new-row-committed",
+        attempted: {
+          runId: published.runId,
+          childSessionKey: published.childSessionKey,
+          generation: published.generation ?? 0,
+          createdAt: published.createdAt,
+        },
+      };
     } catch (error) {
       if (!queuedScope) {
         initialOutcome =
@@ -477,6 +531,8 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
             : "refused";
         initialFailure = error;
       }
+      // Failed after publication: no caller owns the arm, so release it to the sweeper.
+      spawnAcceptance.releaseSubagentSpawnAcceptanceHold(registered);
       if (!registerParams.queued && registered && !activated) {
         subagentRuns.retireCompletionAuthority(registered);
         if (registryCurrent() && currentEntry()) {
@@ -489,6 +545,34 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
         error.outcome === "not-committed"
       ) {
         subagentRuns.releaseCompletionAuthority(registered);
+      }
+      if (!registered && initialOutcome === "refused") {
+        // The registry mutation was refused before publication, so the attempted row never
+        // replaced its predecessor; carry that ownership to the accepted-spawn rollback owner.
+        const attempted = {
+          runId,
+          childSessionKey,
+          generation: plannedEntry?.generation ?? 0,
+          createdAt: plannedEntry?.createdAt ?? now,
+        };
+        throw new SubagentRegistrationError(
+          [error],
+          error instanceof Error
+            ? error.message
+            : `Subagent registration persistence failed: ${runId}`,
+          selected
+            ? {
+                status: "predecessor-restored",
+                attempted,
+                predecessor: {
+                  runId: selected.runId,
+                  childSessionKey: selected.childSessionKey,
+                  generation: selected.generation,
+                  createdAt: selected.createdAt,
+                },
+              }
+            : { status: "no-new-row", attempted },
+        );
       }
       throw error;
     } finally {
@@ -525,68 +609,14 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
     const context = captureOpenClawStateWorkerContext();
     const started = await mutateSubagentRuns(
       [selected.runId, nextRunId],
-      (rows) => {
-        const current = rows.get(selected.runId);
-        if (
-          !current ||
-          !isSameSubagentRunOwner(current, selected) ||
-          !isAgentEventLifecycleGenerationCurrent(acceptedLifecycleGeneration)
-        ) {
-          return { value: undefined };
-        }
-        const lifecycleStarted =
-          current.execution.status === "running" &&
-          typeof current.execution.startedAt === "number" &&
-          current.swarmLaunchPending === true;
-        const terminalBeforeAcceptance =
-          current.collectorCompletion !== undefined && current.swarmLaunchPending === true;
-        if (
-          hasSubagentKill(current) ||
-          isSubagentStartStopped(current) ||
-          waitForPendingSubagentKillClaim(current, context.admission) ||
-          (current.swarmLaunchPending === true &&
-            typeof current.execution.endedAt === "number" &&
-            current.collectorCompletion === undefined) ||
-          (!terminalBeforeAcceptance && current.execution.status !== "queued" && !lifecycleStarted)
-        ) {
-          return { value: undefined };
-        }
-        if (nextRunId !== current.runId && rows.get(nextRunId)) {
-          throw new SubagentRegistryMutationRejectedError(
-            `collector gateway run id already exists: ${nextRunId}`,
-          );
-        }
-        const entry = { ...current };
-        entry.swarmRunId ??= current.runId;
-        entry.schedulerSlotId ??= entry.swarmRunId;
-        entry.runId = nextRunId;
-        if (!terminalBeforeAcceptance) {
-          const startedAt =
-            current.execution.status === "running" ? current.execution.startedAt : undefined;
-          entry.execution = {
-            ...entry.execution,
-            status: "running",
-            acceptedAt: Date.now(),
-            lifecycleGeneration: acceptedLifecycleGeneration,
-            suppressSessionEffects: undefined,
-            startedAt,
-          };
-          entry.sessionStartedAt =
-            typeof startedAt === "number" ? (entry.sessionStartedAt ?? startedAt) : undefined;
-        }
-        entry.swarmLaunchPending = false;
-        bindSubagentRunRuntimeKey(entry, getSubagentRunRuntimeKey(current));
-        const postimages = new Map<string, SubagentRunRecord | null>([[nextRunId, entry]]);
-        if (selected.runId !== nextRunId) {
-          postimages.set(selected.runId, null);
-        }
-        return {
-          value: { source: current, entry, terminalBeforeAcceptance },
-          postimages,
-          removalReason: "run_rekeyed",
-          ...(current.runId !== nextRunId ? { rekeys: new Map([[current.runId, nextRunId]]) } : {}),
-        };
-      },
+      (rows) =>
+        planQueuedSubagentRunStart(
+          rows,
+          selected,
+          nextRunId,
+          acceptedLifecycleGeneration,
+          context.admission,
+        ),
       {
         runs: this.options.runs,
         context,
@@ -639,16 +669,22 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
             return { value: false };
           }
           entry = createFailedQueuedRun(current, error);
+          // The failed launch is settled; a dispatched marker has nothing left to guard.
+          delete entry.launchDispatch;
           updateSwarmCollectorCompletion(entry, this.options.getRuntimeConfig(), prepared);
         } else {
           const endedAt = current.execution.endedAt;
           if (!current.collect || typeof endedAt !== "number") {
             return { value: false };
           }
-          if (current.collectorCompletion) {
+          if (current.collectorCompletion && !current.launchDispatch) {
             return { value: true };
           }
           entry = { ...current };
+          delete entry.launchDispatch;
+          if (current.collectorCompletion) {
+            return { value: true, postimages: new Map([[entry.runId, entry]]) };
+          }
           prepareTerminatedCollectorLaunch(
             entry,
             endedAt,

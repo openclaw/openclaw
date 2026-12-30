@@ -30,7 +30,10 @@ import {
   appendTranscriptEventInTransaction,
   sanitizeTranscriptMessageForStorage,
 } from "./session-accessor.sqlite-transcript-store.js";
-import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
+import {
+  assertTranscriptContinuationWriteAllowed,
+  resolveTranscriptAppendRefusal,
+} from "./session-accessor.sqlite-transcript-write-guard.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import {
   assertOwnedTranscriptWriteCommit,
@@ -91,6 +94,7 @@ export function prepareTranscriptRewriteSync(
         }
         assertActive();
         assertOwnedTranscriptWriteCommit(fencedScope);
+        assertTranscriptContinuationWriteAllowed(current, resolved, fencedScope);
         const fresh = readSessionEntryRow(current, resolved.sessionKey);
         const refusal = resolveTranscriptAppendRefusal(fresh?.entry, resolved, fencedScope);
         if (refusal) {

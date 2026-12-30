@@ -228,6 +228,7 @@ describe("production lint suppressions", () => {
         "src/agents/tool-schema-hints.ts|unicorn/no-array-sort|1",
         "src/agents/tool-search-prepared-catalog.ts|unicorn/prefer-structured-clone|1",
         "src/agents/tools/media-generate-tool-actions-shared.ts|unicorn/prefer-structured-clone|1",
+        "src/agents/tools/request-compaction-tool.ts|eslint/no-underscore-dangle|4",
         "src/boards/board-layout.ts|unicorn/no-array-sort|1",
         "src/channels/plugins/channel-runtime-surface.types.ts|typescript/no-unnecessary-type-parameters|1",
         "src/channels/plugins/config-schema.ts|typescript/no-generated-empty-object-type|1",

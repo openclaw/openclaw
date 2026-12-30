@@ -20,6 +20,16 @@ import {
   getPluginValueInstance,
 } from "../plugins/plugin-instance-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+/**
+ * Owns tool preparation/finalization, adjusted-param replay state, terminal
+ * results, diagnostics around execution, and wrapper metadata.
+ */
+import { isProvenReadOnlyTool } from "../state/continuation-effect-ledger.js";
+import {
+  claimActiveContinuationEffect,
+  completeActiveContinuationEffect,
+  recordActiveContinuationTimeoutBarrier,
+} from "../state/continuation-turn-context.js";
 import { copyBeforeToolCallWrapperMetadata } from "./agent-tool-metadata.js";
 import {
   captureAgentToolExecutionBudget,
@@ -87,6 +97,7 @@ import {
   normalizeCodeModeExecBeforeHookParams,
   reconcileCodeModeExecBeforeHookParams,
 } from "./code-mode-control-tools.js";
+import { prepareContinuationRouteClearance } from "./continuation-route-clearance.js";
 import { createGatewayToolPolicyAssertion } from "./gateway-tool-policy.js";
 import { rebindHeldParticipationTool } from "./participation-access-hold.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
@@ -254,6 +265,7 @@ export function wrapToolWithBeforeToolCallHook(
   if (!execute) {
     return tool;
   }
+  const forwardedExecute = execute as ForwardedToolExecution;
   const toolName = tool.name || "tool";
   const toolOwnerPluginId = getPluginToolMeta(tool)?.pluginId;
   const admitExecution = captureAgentToolExecutionBudget();
@@ -481,6 +493,15 @@ export function wrapToolWithBeforeToolCallHook(
                 }
               : onUpdate;
           const args = [toolCallId, executeParams, signal, reportUpdate, ...executionArgs];
+          const claimToolName = tool.name || "tool";
+          const routeHint = {
+            agentId: inputContext?.agentId,
+            sessionKey: inputContext?.sessionKey,
+            turnRunId: inputContext?.runId,
+          };
+          const routeClearance = isProvenReadOnlyTool(claimToolName)
+            ? undefined
+            : await prepareContinuationRouteClearance(routeHint, signal);
           const invoke = () =>
             runWithBoundAgentToolSourceExecutionScope(tool, () => {
               signal?.throwIfAborted();
@@ -498,6 +519,15 @@ export function wrapToolWithBeforeToolCallHook(
               assertGatewayToolPolicy(executeParams);
               admitExecution?.();
               onImplementationStart?.();
+              const continuationClaim = isProvenReadOnlyTool(claimToolName)
+                ? undefined
+                : claimActiveContinuationEffect({
+                    effectKind: "tool",
+                    conflictScopeKey: `tool:${claimToolName}`,
+                    payload: { toolName: claimToolName, args: executeParams },
+                    routeHint,
+                    routeClearance,
+                  });
               recordToolExecutionStarted(toolCallId, ctx?.runId);
               liveness = startToolExecutionLiveness(
                 eventBase,
@@ -526,10 +556,19 @@ export function wrapToolWithBeforeToolCallHook(
                 }
                 return skillUseScope.run(() => {
                   attempt?.start();
-                  const run = () => (execute as ForwardedToolExecution)(...args);
-                  return trace && diagnosticIdentity.toolSource === "mcp"
-                    ? runWithDiagnosticTraceContext(trace, run)
-                    : run();
+                  const runProm = trace
+                    ? runWithDiagnosticTraceContext(trace, () => forwardedExecute(...args))
+                    : forwardedExecute(...args);
+                  return Promise.resolve(runProm).then(
+                    (res) => {
+                      completeActiveContinuationEffect(continuationClaim, "confirmed_succeeded");
+                      return res;
+                    },
+                    (err: unknown) => {
+                      recordActiveContinuationTimeoutBarrier(continuationClaim);
+                      throw err;
+                    },
+                  );
                 });
               });
             });

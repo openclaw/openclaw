@@ -60,6 +60,7 @@ title: "Agent schema history"
 | 48      | Trajectory archive tables                                  | `v2026.12.15` |
 | 49      | Smaller PostgreSQL cache indexes for open voice sessions   | Unreleased    |
 | 50      | SQLite index of helper result run IDs                      | Unreleased    |
+| 51      | Continuation: recipient authority for named returns        | `Unreleased`  |
 
 Version 3 never shipped. Versions 2 and 4-8 first appeared in `v2026.7.2-beta.1`, and version 9 in `v2026.7.2-beta.2`.
 
@@ -86,6 +87,10 @@ Development databases that have session tables and a schema version below 8 cann
 4. Upgrade the copy.
 
 ## Version notes
+
+### Agent schema 51
+
+Continuation adds `session_recipient_authority`: one recipient-authority generation per session key for delayed named returns. It survives session materialization and deletion. Gateway startup or `openclaw doctor --fix` creates the table in the transaction that advances the version, and imports valid UUID-v4 epochs from earlier session entries. Invalid values never create authority; malformed session entries stay for Doctor to repair. Doctor backs up only the new table for this step. Older builds refuse schema 51: to roll back, restore the pre-upgrade backup with its matching build.
 
 ### Agent schema 50
 
@@ -172,5 +177,6 @@ Sandboxes of channel and unknown creators get new, separate resources. The old o
 Agent schema 18 changes how session participants are stored.
 
 - Gateway startup or `openclaw doctor --fix` runs the migration. Active writers and unknown table shapes block it.
+- A database whose version already reads 18 but still has the old key is rebuilt too.
 - Membership and contribution counts are kept. Unknown historical input times and channel domains stay unknown.
 - A session accepts up to 32 identities. Longer histories are kept. A reset keeps participants; deleting the session removes them.

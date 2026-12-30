@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { brotliCompressSync, gzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { isNodeCompilerArg } from "../../node-runtime-env.mjs";
 import { collectRuntimeImportClosure } from "../../scripts/lib/runtime-import-closure.mts";
 import {
   isDirectScriptExecution,
@@ -447,8 +448,14 @@ process.exitCode = 0;\n`,
       "src/gateway/assets/session-card/InstrumentSerif-Regular.ttf",
     ];
     writeFiles(root, Object.fromEntries(posterFonts.map((font) => [font, "initial font bytes"])));
+    // Its Settings stub only records the Node flags it started with.
+    const settingsExecArgv = path.join(root, "settings-execargv.jsonl");
+    const preload = path.join(root, "preload.cjs");
     writeFiles(root, {
-      "scripts/build-plugin-control-ui.mts": "export {};\n",
+      "preload.cjs": "",
+      "scripts/build-plugin-control-ui.mts": `import fs from "node:fs";
+fs.appendFileSync(${JSON.stringify(settingsExecArgv)}, JSON.stringify(process.execArgv) + "\\n");
+`,
       ...Object.fromEntries(validatorNames.map((file) => [`scripts/${file}`, "export {};\n"])),
     });
     build.vite(`
@@ -469,18 +476,33 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   console.log("fixture-bundler-ran");
 }
 `);
-    const run = async (expectedExit = 0, privateQa = false) => {
-      const result = await build.run({
-        BUILD_ALL_CACHE_ROOT: cacheRoot === "explicit" ? path.join(root, "cache") : undefined,
-        OPENCLAW_BUILD_CACHE: "1",
-        OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS: "1",
-        OPENCLAW_CONTROL_UI_BUILD_ID: "cache-test",
-        OPENCLAW_BUILD_PRIVATE_QA: privateQa ? "1" : "0",
-      });
+    const run = async (expectedExit = 0, privateQa = false, nodeArgs: string[] = []) => {
+      const result = await build.run(
+        {
+          BUILD_ALL_CACHE_ROOT: cacheRoot === "explicit" ? path.join(root, "cache") : undefined,
+          OPENCLAW_BUILD_CACHE: "1",
+          OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS: "1",
+          OPENCLAW_CONTROL_UI_BUILD_ID: "cache-test",
+          OPENCLAW_BUILD_PRIVATE_QA: privateQa ? "1" : "0",
+        },
+        [...nodeArgs, "scripts/ui.js", "build"],
+      );
       expectExit(result, expectedExit);
       return result.stdout;
     };
-    expect(await run()).toContain("fixture-bundler-ran");
+    // A seat's node shim adds compiler flags; the Settings child keeps them, never preloads (#1546).
+    expect(await run(0, false, ["--no-opt", "--require", preload])).toContain(
+      "fixture-bundler-ran",
+    );
+    const settingsRuns = fs
+      .readFileSync(settingsExecArgv, "utf8")
+      .trim()
+      .split("\n")
+      .map((line): string[] => JSON.parse(line));
+    expect(settingsRuns.map((execArgv) => execArgv.filter(isNodeCompilerArg))).toEqual([
+      ["--no-opt"],
+    ]);
+    expect(settingsRuns.flat()).not.toContain(preload);
     const cachedHtml = path.join(
       root,
       cacheRoot === "explicit" ? "cache" : ".artifacts/build-all-cache",
@@ -592,7 +614,7 @@ for (const [file, bytes] of Object.entries(${JSON.stringify(buildFiles(buildId))
   fs.mkdirSync(path.dirname(path.join(out, file)), { recursive: true });
   fs.writeFileSync(path.join(out, file), bytes);
 }
-console.log(JSON.stringify({ tool: "vite", out, args }));
+console.log(JSON.stringify({ tool: "vite", out, args, execArgv: process.execArgv }));
 process.exitCode = ${viteExit};
 `);
     for (const [validator, name] of [
@@ -607,7 +629,7 @@ import path from "node:path";
 const args = process.argv.slice(2);
 const out = args.includes("--dist") ? args[args.indexOf("--dist") + 1]
   : args.find(arg => !arg.startsWith("--")) ?? path.resolve("dist/control-ui");
-console.log(JSON.stringify({ tool: ${JSON.stringify(name)}, out, args }));
+console.log(JSON.stringify({ tool: ${JSON.stringify(name)}, out, args, execArgv: process.execArgv }));
 if (out && !fs.existsSync(path.join(out, "index.html"))) throw new Error("missing staged index");
 `,
       );
@@ -637,7 +659,11 @@ fs.renameSync = function(from, to) {
 require("node:module").syncBuiltinESMExports();
 `,
     );
-    const args = ["--require", fsGuard, "scripts/ui.js", "build", "--mode", "fixture with spaces"];
+    // A seat's node shim adds compiler flags; children started on this runtime bypass it (#1546).
+    const args = [
+      "--no-opt",
+      ...["--require", fsGuard, "scripts/ui.js", "build", "--mode", "fixture with spaces"],
+    ];
     if (seedSiblings) {
       for (const name of [
         ...liveUiBuildSiblings,
@@ -685,7 +711,12 @@ require("node:module").syncBuiltinESMExports();
       const staging = calls[0].out;
       expect(path.dirname(staging)).toBe(path.join(root, "dist"));
       expect(staging).not.toBe(output);
-      expect(calls).toEqual([
+      // Each child keeps the parent's reviewed compiler flags, never its preloads.
+      for (const { execArgv } of calls) {
+        expect(execArgv.filter(isNodeCompilerArg)).toEqual(["--no-opt"]);
+        expect(execArgv).not.toContain(fsGuard);
+      }
+      expect(calls.map(({ execArgv: _execArgv, ...call }) => call)).toEqual([
         {
           tool: "vite",
           out: staging,

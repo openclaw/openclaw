@@ -145,9 +145,15 @@ export interface SessionTranscriptReadTarget {
   storePath: string;
 }
 
+/** Captured on the host and checked inside the worker's transcript write transaction. */
+export type TranscriptContinuationTurnState =
+  | { kind: "active-turn"; turnRunId: string }
+  | { kind: "no-active-turn" };
+
 export type SessionTranscriptWriteScope = Omit<SessionTranscriptAccessScope, "sessionId"> & {
   sessionId?: string;
   expectedWriterRunId?: string;
+  continuationTurnState?: TranscriptContinuationTurnState;
   expectedLifecycleRevision?: string;
   expectedOwner?: Pick<SessionEntry, "lifecycleRevision" | "activeWriterRunId">;
 };

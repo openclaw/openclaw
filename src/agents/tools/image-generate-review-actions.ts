@@ -128,7 +128,7 @@ export async function createImageGenerateReviewActionResult(params: {
   const candidates = entries.filter(
     (entry) =>
       entry != null &&
-      entry.kind !== "systemEvent" &&
+      (entry.kind === "agentTurn" || entry.kind === "mediaCandidate") &&
       entry.sessionKey === requesterKey &&
       entry.requesterBinding?.agentId === agentId &&
       sessionDeliveryRequesterMatchesConfiguredStore(

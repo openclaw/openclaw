@@ -82,7 +82,18 @@ export function registerQueuedRegistrationClaimCases() {
 
   it("waits outside row admission for released and reacquired kill claims before settlement", async () => {
     await withQueuedRegistrationFixture(async (f) => {
-      await f.register();
+      const ownership = await f.register();
+      const entry = f.current();
+      // Required queued registration resolves with the committed row's ownership.
+      expect(ownership).toEqual({
+        status: "new-row-committed",
+        attempted: {
+          runId: entry.runId,
+          childSessionKey: entry.childSessionKey,
+          generation: entry.generation,
+          createdAt: entry.createdAt,
+        },
+      });
       const kill = killControls(f);
       const first = await kill.claim();
       let completed = false;

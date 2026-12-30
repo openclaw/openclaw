@@ -59,6 +59,10 @@ import { SecretStoreValidationError } from "../secrets/store/secret-store-valida
 import { ModelSelectionLockedError } from "../sessions/model-selection-error.js";
 import { SkillUploadRequestError } from "../skills/lifecycle/upload-store-error.js";
 import { SkillLibraryError, type SkillLibraryErrorCode } from "../skills/skill-library-error.js";
+import {
+  ContinuationEffectBlockedError,
+  type ContinuationEffectBlockedReason,
+} from "./continuation-effect-blocked-error.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "./openclaw-agent-db-migration-required.js";
 import { OpenClawStateDatabaseSchemaMigrationRequiredError } from "./openclaw-state-db-schema-migration-required.js";
 import { OpenClawStateLeaseError } from "./openclaw-state-lease-error.js";
@@ -96,6 +100,12 @@ function isMessageOnlyErrorIdentity(node: { type?: unknown }): node is MessageOn
 type ErrorVariant =
   | MessageOnlyErrorIdentity
   | { type: "aggregate" | "error" }
+  | {
+      type: "continuation-effect-blocked";
+      reason: ContinuationEffectBlockedReason;
+      existingOpId?: string;
+      pendingActionId?: string;
+    }
   | { type: "mcp-oauth-corruption" }
   | { type: "sandbox-state-owner-required" }
   | { type: "state-maintenance-scope" }
@@ -179,6 +189,8 @@ type SharedErrorField =
   | "currentWorkspacePath"
   | "databasePath"
   | "environmentId"
+  | "existingOpId"
+  | "pendingActionId"
   | "goalCode"
   | "holderPid"
   | "kind"
@@ -206,6 +218,14 @@ type WithSharedErrorFields<T> = T extends unknown
 export type ErrorIdentity = WithSharedErrorFields<ErrorVariant>;
 
 export function identifyError(error: Error): ErrorIdentity {
+  if (error instanceof ContinuationEffectBlockedError) {
+    return {
+      type: "continuation-effect-blocked",
+      reason: error.reason,
+      existingOpId: error.existingOpId,
+      pendingActionId: error.pendingActionId,
+    };
+  }
   if (error instanceof SandboxStateOwnerRequiredError) {
     return { type: "sandbox-state-owner-required" };
   }
@@ -374,6 +394,12 @@ export function createError(node: ErrorIdentity & { message: string }): Error {
     return new ErrorType(node.message);
   }
   switch (node.type) {
+    case "continuation-effect-blocked":
+      return new ContinuationEffectBlockedError({
+        reason: node.reason,
+        existingOpId: node.existingOpId,
+        pendingActionId: node.pendingActionId,
+      });
     case "sandbox-state-owner-required":
       return new SandboxStateOwnerRequiredError();
     case "session-worktree-owner-mismatch":

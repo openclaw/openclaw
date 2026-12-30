@@ -54,6 +54,10 @@ export const FIRST_USE_STATE_TABLES = [
   "execution_owner_lifecycle_bindings",
   "outbound_message_execution_bindings",
   "outbound_message_progress",
+  "continuation_records",
+  "continuation_fold_cohorts",
+  "continuation_fold_cohort_members",
+  "continuation_fold_cohort_targets",
 ] as const;
 export const FIRST_USE_STATE_INDEXES = [
   "idx_sandbox_persistent_execs_container",
@@ -79,6 +83,9 @@ export const FIRST_USE_STATE_INDEXES = [
   "outbound_message_execution_bindings_execution_event_idx",
   "outbound_message_progress_occurred_idx",
   "outbound_message_progress_run_occurred_idx",
+  "idx_continuation_records_owner",
+  "idx_continuation_records_due",
+  "idx_continuation_fold_cohort_members_cohort",
 ] as const;
 export const LAZY_ADDITIVE_STATE_TABLES = [
   ...FIRST_USE_STATE_TABLES,

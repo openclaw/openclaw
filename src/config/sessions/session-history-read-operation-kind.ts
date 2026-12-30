@@ -28,6 +28,8 @@ const historyReadKinds = [
   "session-pending-input-receipts",
   "session-pending-input-orphans",
   "session-pending-input-source",
+  "session-row-availability",
+  "continuation-route-block",
 ] as const;
 const historyReadKindSet: ReadonlySet<string> = new Set(historyReadKinds);
 

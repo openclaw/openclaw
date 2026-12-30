@@ -16,6 +16,8 @@ import { migrateLegacySessionCreator } from "./creator-namespace-migration.js";
 import { STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS } from "./openclaw-agent-db-additive-columns.js";
 import type { DB } from "./openclaw-agent-db.generated.js";
 import { migrateAgentMemberAccessInTransaction } from "./openclaw-agent-member-access-schema.js";
+import { sessionRecipientAuthoritySchemaSql } from "./openclaw-agent-recipient-authority-schema.js";
+import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { AGENT_TRAJECTORY_ARCHIVE_SQL } from "./openclaw-agent-trajectory-archive-schema.js";
 import { agentTranscriptReportRunsSql } from "./openclaw-agent-transcript-report-runs-schema.js";
 import {
@@ -412,6 +414,66 @@ export function ensureSessionAdditiveColumns(db: DatabaseSync): void {
       END;
     `);
   }
+}
+
+/**
+ * Continuation schema step (AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION): creates the authority
+ * table and moves valid entry-local epochs to it.
+ */
+export function migrateSessionRecipientAuthorityInTransaction(db: DatabaseSync): void {
+  // sqlite-allow-raw -- Versioned schema DDL precedes the epoch data migration.
+  db.exec(sessionRecipientAuthoritySchemaSql(OPENCLAW_AGENT_SCHEMA_SQL));
+  if (migrateSessionRecipientAuthority(db)) {
+    // Removing a legacy field fires the canonical entry-update trigger.
+    // Settle valid rows again while malformed Doctor-owned rows remain rejected.
+    ensureSessionEntryValidityProjection(db);
+  }
+}
+
+const ENTRY_LOCAL_RECIPIENT_EPOCH =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+
+/**
+ * Moves the unshipped entry-local return epoch to its logical session-key owner. Like the
+ * creator migration below, entry JSON is parsed and rewritten in JavaScript, its writer,
+ * so the epoch's shape is checked here rather than with SQLite JSON functions.
+ * @internal Directly tested; production runs it from this module's migration step.
+ */
+export function migrateSessionRecipientAuthority(db: DatabaseSync): boolean {
+  if (!readSqliteTableColumns(db, "session_nodes")) {
+    return false;
+  }
+  const rows = db
+    .prepare(
+      "SELECT session_key, entry_json FROM session_nodes WHERE entry_json LIKE '%recipientAuthorityEpoch%'",
+    )
+    // SAFETY: The query selects the two declared, non-null TEXT columns without projection casts.
+    .all() as Array<{ session_key: string; entry_json: string }>;
+  const importEpoch = db.prepare(
+    `INSERT INTO session_recipient_authority (session_key, epoch, created_at, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT (session_key) DO NOTHING`,
+  );
+  const removeEpoch = db.prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?");
+  // Run results carry the connection's last rowid, which can exceed 2^53.
+  importEpoch.setReadBigInts(true);
+  removeEpoch.setReadBigInts(true);
+  let removed = false;
+  for (const row of rows) {
+    const entry = safeParseJsonRecord(row.entry_json);
+    if (!entry || !Object.hasOwn(entry, "recipientAuthorityEpoch")) {
+      continue;
+    }
+    const { recipientAuthorityEpoch: epoch, ...rest } = entry;
+    if (typeof epoch === "string" && ENTRY_LOCAL_RECIPIENT_EPOCH.test(epoch)) {
+      const now = Date.now();
+      importEpoch.run(row.session_key, epoch, now, now);
+    }
+    // A malformed epoch is dropped too; only a valid one moves.
+    removeEpoch.run(JSON.stringify(rest), row.session_key);
+    removed = true;
+  }
+  return removed;
 }
 
 export function migrateConversationDeliveryTargetColumn(db: DatabaseSync): void {

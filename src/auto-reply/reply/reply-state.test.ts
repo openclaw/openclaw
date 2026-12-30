@@ -189,6 +189,89 @@ it("resolveContextTokens uses provider-specific limits for the same model id", (
 });
 
 describe("incrementCompactionCount", () => {
+  it("increments compaction count and clears the continuation context-pressure band", async () => {
+    const entry = {
+      sessionId: "s1",
+      updatedAt: Date.now(),
+      compactionCount: 2,
+      lastContextPressureBand: 90,
+    } as SessionEntry;
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    const sessionKey = "main";
+    const sessionStore = { [sessionKey]: entry };
+    await seedCompaction(storePath, sessionKey, entry);
+
+    const count = await incrementCompactionCount({
+      sessionEntry: entry,
+      sessionStore,
+      sessionKey,
+      storePath,
+    });
+    expect(count).toBe(3);
+    expect(sessionStore[sessionKey]).toMatchObject({ sessionId: "s1", compactionCount: 3 });
+    const storedEntry = loadStoredEntry(storePath, sessionKey);
+    expect(storedEntry).toMatchObject({
+      sessionId: "s1",
+      compactionCount: 3,
+    });
+    expect(storedEntry.lastContextPressureBand).toBeUndefined();
+  });
+
+  it.each([
+    {
+      action: "clears",
+      compactionKind: "context-engine" as const,
+      expectedIds: undefined,
+    },
+    {
+      action: "preserves",
+      compactionKind: "native-harness" as const,
+      expectedIds: { "claude-cli": "claude-session", "codex-cli": "codex-session" },
+    },
+    {
+      action: "preserves",
+      compactionKind: "server-endpoint" as const,
+      expectedIds: { "claude-cli": "claude-session", "codex-cli": "codex-session" },
+    },
+  ])("$action CLI bindings after $compactionKind compaction", async (testCase) => {
+    const entry = {
+      sessionId: "s1",
+      updatedAt: Date.now(),
+      cliSessionIds: { "claude-cli": "claude-session", "codex-cli": "codex-session" },
+      cliSessionBindings: {
+        "claude-cli": { sessionId: "claude-session" },
+        "codex-cli": { sessionId: "codex-session" },
+      },
+      claudeCliSessionId: "claude-session",
+    } as SessionEntry;
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    const sessionKey = "main";
+    const sessionStore = { [sessionKey]: entry };
+    await seedCompaction(storePath, sessionKey, entry);
+
+    await incrementCompactionCount({
+      sessionEntry: entry,
+      sessionStore,
+      sessionKey,
+      storePath,
+      compactionKind: testCase.compactionKind,
+    });
+
+    const stored = loadStoredEntry(storePath, sessionKey);
+    expect(stored.cliSessionIds).toEqual(testCase.expectedIds);
+    expect(stored.cliSessionBindings).toEqual(
+      testCase.expectedIds
+        ? {
+            "claude-cli": { sessionId: "claude-session" },
+            "codex-cli": { sessionId: "codex-session" },
+          }
+        : undefined,
+    );
+    expect(stored.claudeCliSessionId).toBe(
+      testCase.compactionKind === "context-engine" ? undefined : "claude-session",
+    );
+  });
+
   it("persists incognito compaction metadata only in the scoped store", async () => {
     const tmp = sessionDirs.make();
     const durableStorePath = path.join(tmp, "sessions.json");

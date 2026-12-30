@@ -240,6 +240,8 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
                 config: cfg,
                 prompt,
                 model: typeof hookConfig?.model === "string" ? hookConfig.model : undefined,
+                // Slug generation is a one-off utility run with no delegate queue.
+                drainsContinuationDelegateQueue: false,
                 timeoutMs,
                 runId,
                 disableTools: true,

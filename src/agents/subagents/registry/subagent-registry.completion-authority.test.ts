@@ -209,7 +209,7 @@ describe("registered completion source custody", () => {
               options,
             );
           });
-        let pending: Promise<void> | undefined;
+        let pending: Promise<unknown> | undefined;
         try {
           pending = Promise.resolve(
             registerSubagentRun(

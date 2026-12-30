@@ -16,23 +16,14 @@ import {
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
 } from "../../agents/reply-completion.js";
-import {
-  deriveContextPromptTokens,
-  hasBillableUsage,
-  toDiagnosticUsage,
-} from "../../agents/usage.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
-import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
-import {
-  createChildDiagnosticTraceContext,
-  freezeDiagnosticTraceContext,
-} from "../../infra/diagnostic-trace-context.js";
 import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { formatUltrafastFallbackNotice } from "../../shared/fast-mode.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
-import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
+import { resolveLiveContinuationRuntimeConfig } from "../continuation/config.js";
+import { resolveQueuedDelegateCounts } from "../continuation/delegate-store.js";
 import {
   buildFallbackClearedNotice,
   buildFallbackNotice,
@@ -65,6 +56,7 @@ import {
 } from "./agent-runner-reminder-guard.js";
 import type { AccountedAgentTurn } from "./agent-runner-result-accounting.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
+import { emitReplyAgentUsageDiagnostic } from "./agent-runner-usage-diagnostic.js";
 import { resolveResponseUsageLine } from "./agent-runner-usage-line.js";
 import {
   canCompleteMessagingToolDuplicate,
@@ -105,7 +97,6 @@ export async function prepareReplyAgentPayloads(state: {
     replyToChannel,
     replyToMode,
     returnWithQueuedFollowupDrain,
-    runStartedAt,
     runtimePolicySessionKey,
     sessionCtx,
     sessionKey,
@@ -114,16 +105,15 @@ export async function prepareReplyAgentPayloads(state: {
   } = context;
   const {
     configuredFallbackModel,
-    contextTokensUsed,
     hasDirectlySentBlockReply,
     directBlockDeliveries,
+    effectiveContinuationSignal,
     fallbackAttempts,
     fallbackExhausted,
     fallbackTransition,
     modelUsed,
     payloadArray,
     preserveUserFacingSessionState,
-    promptTokens,
     providerUsed,
     replyUsageState,
     runId,
@@ -492,42 +482,20 @@ export async function prepareReplyAgentPayloads(state: {
     ),
   );
 
-  const diagnosticUsage = runResult.meta?.agentMeta?.diagnosticUsage ?? usage;
-  if (isDiagnosticsEnabled(cfg) && hasBillableUsage(diagnosticUsage)) {
-    const contextUsedTokens = deriveContextPromptTokens({
-      lastCallUsage: runResult.meta?.agentMeta?.lastCallUsage,
-      promptTokens,
-      usage,
-    });
-    const costUsd = await estimateAggregateUsageCostAsync({
-      usage: diagnosticUsage,
-      prepareCost: async () => (await accounting.preparePricing()).resolve(providerUsed, modelUsed),
-    });
-    emitTrustedDiagnosticEvent({
-      type: "model.usage",
-      ...(runResult.diagnosticTrace
-        ? {
-            trace: freezeDiagnosticTraceContext(
-              createChildDiagnosticTraceContext(runResult.diagnosticTrace),
-            ),
-          }
-        : {}),
-      sessionKey,
-      sessionId: followupRun.run.sessionId,
-      channel: replyToChannel,
-      agentId: followupRun.run.agentId,
-      provider: providerUsed,
-      model: modelUsed,
-      usage: toDiagnosticUsage(diagnosticUsage),
-      lastCallUsage: runResult.meta?.agentMeta?.lastCallUsage,
-      context: {
-        limit: contextTokensUsed,
-        ...(contextUsedTokens !== undefined ? { used: contextUsedTokens } : {}),
-      },
-      costUsd,
-      durationMs: Date.now() - runStartedAt,
-    });
-  }
+  // Report usage before any early return so silent replies still emit it (#152396).
+  await emitReplyAgentUsageDiagnostic(state);
+
+  // A tool-only continuation turn may have no visible text while still needing
+  // delegate consumption/persistence below. Exact counts: before custody hydration or
+  // after an unresolved write the projection is unknown, and reading that as zero
+  // would drop committed work.
+  const queuedDelegateCounts =
+    resolveLiveContinuationRuntimeConfig(cfg).enabled && sessionKey
+      ? await resolveQueuedDelegateCounts(sessionKey)
+      : undefined;
+  const hasQueuedDelegateWork =
+    queuedDelegateCounts !== undefined &&
+    (queuedDelegateCounts.pending > 0 || queuedDelegateCounts.stagedPostCompaction > 0);
 
   if (opts?.onRawLlmResponse) {
     const finalDiagnosticResponse = resolveDiagnosticModelResponse(runResult);
@@ -542,13 +510,16 @@ export async function prepareReplyAgentPayloads(state: {
     automationNoChange,
     quietFinal,
   );
+  // Continuation work must reach completion (which arms it) even when nothing is visible.
   if (
-    (quietFinal && sourcePayloads.length === 0) ||
-    (!strandedFinal &&
-      completion.outcome !== "delivered" &&
-      payloadArray.length === 0 &&
-      fallbackNoticePayloads.length === 0 &&
-      !additionalPayload)
+    !hasQueuedDelegateWork &&
+    !effectiveContinuationSignal &&
+    ((quietFinal && sourcePayloads.length === 0) ||
+      (!strandedFinal &&
+        completion.outcome !== "delivered" &&
+        payloadArray.length === 0 &&
+        fallbackNoticePayloads.length === 0 &&
+        !additionalPayload))
   ) {
     return finishEmptyReply();
   }
@@ -585,14 +556,18 @@ export async function prepareReplyAgentPayloads(state: {
     completion.outcome !== "pending" &&
     completion.outcome !== "blocked" &&
     shouldAppendRefusalToMediaOnlyReply(terminalFailure, sourceTerminalCandidates);
+  // A continuation signal or queued delegate work is the turn's pending answer, never a
+  // missing reply.
+  const continuationWorkPending = Boolean(effectiveContinuationSignal) || hasQueuedDelegateWork;
   if (hasTerminalReply && !appendRefusalToMedia) {
     replyPayloads = terminalCandidates;
   } else {
-    if (!hasTerminalReply && !waitingStatusPayload && !strandedFinal) {
+    if (!hasTerminalReply && !waitingStatusPayload && !strandedFinal && !continuationWorkPending) {
       recordMissingReply();
     }
-    if (additionalPayload) {
-      const added = await buildFinalPayloads([additionalPayload]);
+    const notice = continuationWorkPending ? terminalNotice : additionalPayload;
+    if (notice) {
+      const added = await buildFinalPayloads([notice]);
       if (added.length > 0) {
         replyPayloads = [...terminalCandidates, ...added];
       }
@@ -618,13 +593,21 @@ export async function prepareReplyAgentPayloads(state: {
   const hasVisibleReplyPayload = replyPayloads.some(
     (payload) => payload.isError || !isReplyPayloadStatusNotice(payload),
   );
+  // Track whether the agent reply was purely a continuation signal (stripped to empty).
+  // Used later to suppress verbose/usage augmentation that would break silent continuation.
+  const wasSilentContinuation = replyPayloads.length === 0 && Boolean(effectiveContinuationSignal);
+  // A continuation-only reply (e.g. bare CONTINUE_WORK) or a tool-only delegate turn has no
+  // visible payload but still needs the continuation handling below, so it never finishes
+  // as an empty reply here.
   if (
     !strandedFinal &&
     completion.outcome !== "delivered" &&
     (replyPayloads.length === 0 ||
       (!hasVisibleReplyPayload &&
         !blockReplyPipeline?.didStream() &&
-        !successfulSideEffectDelivery))
+        !successfulSideEffectDelivery)) &&
+    !effectiveContinuationSignal &&
+    !hasQueuedDelegateWork
   ) {
     return finishEmptyReply();
   }
@@ -703,5 +686,6 @@ export async function prepareReplyAgentPayloads(state: {
     reminderNoteAppended: guardedReplyPayloads !== replyPayloads,
     guardedReplyPayloads,
     responseUsageLine,
+    wasSilentContinuation,
   };
 }

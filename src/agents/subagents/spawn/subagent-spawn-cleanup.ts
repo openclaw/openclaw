@@ -2,7 +2,6 @@ import { asNullableRecord, isStringArray } from "@openclaw/normalization-core/re
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import { bindGatewayLifecycleRequest } from "../../../gateway/server-lifecycle-runtime-context.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
-import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
@@ -185,6 +184,12 @@ function isDefinitiveAbortMiss(response: unknown, gatewayRunId: string): boolean
   );
 }
 
+// Deleting by key alone could remove a newer generation; only a frozen session
+// identity (id + lifecycle revision) is safe to delete against.
+function hasFrozenSessionIdentity(options?: SessionCleanupOptions): boolean {
+  return Boolean(options?.expectedSessionId && options.expectedLifecycleRevision);
+}
+
 type SessionCleanupOptions = {
   childAgentId?: string;
   isCurrent?: () => boolean;
@@ -248,41 +253,17 @@ export async function cleanupFailedSpawnBeforeAgentStart(params: {
     }
   }
   if (waitForSessionDeletion) {
+    // Waiting lets a provisional claim rebind the key; afterwards only a frozen
+    // generation is safe to delete.
+    if (!hasFrozenSessionIdentity(sessionCleanupOptions)) {
+      return { attachmentsRemoved, sessionDeleted: false };
+    }
     await waitForCleanup?.();
   }
   return {
     attachmentsRemoved,
     sessionDeleted: await cleanupProvisionalSession(childSessionKey, sessionCleanupOptions),
   };
-}
-
-export async function terminateFailedRegistrationRun(params: {
-  childSessionKey: string;
-  gatewayRunId: string;
-  expectedSessionId?: string;
-  expectedLifecycleRevision?: string;
-  isCleanupCurrent: () => boolean;
-  isAbortCurrent: () => boolean;
-  cleanupOwner?: ReturnType<typeof bindSubagentSpawnCleanup>;
-}): Promise<string | undefined> {
-  const deleteSessionOnMiss = params.isCleanupCurrent();
-  if (!deleteSessionOnMiss && params.cleanupOwner?.terminateAcceptedRun) {
-    const termination = await params.cleanupOwner.terminateAcceptedRun();
-    if (termination.status !== "settled") {
-      return (
-        `Child termination is not confirmed: ${formatErrorMessage(termination.error)}. ` +
-        "Its session is retained; stop the child by its run ID or restart the Gateway."
-      );
-    }
-  } else {
-    await terminateAcceptedCollectorRun({
-      ...params,
-      isCurrent: deleteSessionOnMiss ? params.isCleanupCurrent : params.isAbortCurrent,
-      sessionCleanup: deleteSessionOnMiss ? "delete-on-abort-miss" : "preserve",
-      ...(params.cleanupOwner ? { callGateway: params.cleanupOwner.callGateway } : {}),
-    });
-  }
-  return undefined;
 }
 
 async function requestAcceptedRunAbort(params: AcceptedRunAbortParams): Promise<unknown> {
@@ -330,6 +311,9 @@ export async function terminateAcceptedCollectorRun(params: {
     if (params.sessionCleanup === "preserve") {
       throw error;
     }
+  }
+  if (!hasFrozenSessionIdentity(params)) {
+    throw new Error("Gateway did not confirm accepted child termination");
   }
   const cleanup = await requestProvisionalSessionCleanup(params.childSessionKey, {
     isCurrent: params.isCurrent,

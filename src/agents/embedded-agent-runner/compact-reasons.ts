@@ -14,13 +14,16 @@ import type { EmbeddedAgentCompactResult } from "./types.js";
 const COMPACTION_PROVIDER_4XX = new Set([400, 401, 403, 429]);
 const COMPACTION_PROVIDER_5XX = new Set([500, 502, 503, 504]);
 const COMPACTION_TEXT_REASONS: ReadonlyArray<
-  readonly [reason: string, fragments: readonly string[], match?: "all"]
+  readonly [reason: CompactionReasonCode, fragments: readonly string[], match?: "all"]
 > = [
   [
     "unshrinkable_request",
     ["estimated foreground request budget still exceeds", "no complete recent message fits beside"],
   ],
   ["no_compactable_entries", ["nothing to compact", "no real conversation messages"]],
+  // Surfaced when DEFAULT_PROVIDER/DEFAULT_MODEL fallback hits an unsupported
+  // model, e.g. volitional compaction without provider/model passed.
+  ["unknown_model", ["unknown model"]],
   ["below_threshold", ["below threshold", "already under target"]],
   ["already_compacted", ["already compacted", "already_compacted"]],
   ["deferred_background", ["deferred to background"]],
@@ -29,6 +32,49 @@ const COMPACTION_TEXT_REASONS: ReadonlyArray<
   ["summary_failed", ["summary"]],
   ["timeout", ["timed out", "timeout"]],
 ];
+
+/**
+ * Closed union of compaction-attempt outcomes returned by
+ * {@link classifyCompactionReason}. Replaces the prior bare `string` return,
+ * which forced consumers to substring-match on free-form messages.
+ *
+ * Add new variants here when the classifier learns a new shape.
+ */
+export type CompactionReasonCode =
+  | "unknown"
+  | "unshrinkable_request"
+  | "no_compactable_entries"
+  | "unknown_model"
+  | "below_threshold"
+  | "already_compacted"
+  | "deferred_background"
+  | "live_context_still_exceeds_target"
+  | "transcript_persistence_failed"
+  | "transcript_mutation_conflict"
+  | "guard_blocked"
+  | "summary_failed"
+  | "timeout"
+  | "auth_failed"
+  | "provider_error_4xx"
+  | "provider_error_5xx";
+
+/**
+ * Reason codes that mean "compaction did not run, but for a legitimate
+ * non-error cause" — caller should treat the request as gracefully skipped
+ * rather than as a failure.
+ *
+ * The request-compaction tool reports these as a graceful skip.
+ */
+const SKIP_CODES: ReadonlySet<CompactionReasonCode> = new Set([
+  "no_compactable_entries",
+  "below_threshold",
+  "already_compacted",
+  "deferred_background",
+]);
+
+export function isCompactionSkipCode(code: CompactionReasonCode): boolean {
+  return SKIP_CODES.has(code);
+}
 
 export function buildCompactionFailureResult(
   reason: string,
@@ -108,7 +154,7 @@ export function classifyCompactionReason(
   reason?: string,
   status?: number,
   error?: unknown,
-): string {
+): CompactionReasonCode {
   if (isSqliteTranscriptMutationConflict(error)) {
     return "transcript_mutation_conflict";
   }
@@ -124,7 +170,7 @@ export function classifyCompactionReason(
   }
   const providerStatus =
     status ?? extractFailoverHttpStatus(reason, { includeLabeledStatus: true });
-  let providerClass: string | undefined;
+  let providerClass: CompactionReasonCode | undefined;
   if (providerStatus !== undefined && COMPACTION_PROVIDER_4XX.has(providerStatus)) {
     providerClass = "provider_error_4xx";
   } else if (providerStatus !== undefined && COMPACTION_PROVIDER_5XX.has(providerStatus)) {

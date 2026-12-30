@@ -59,6 +59,7 @@ import {
 } from "./compaction-runtime.js";
 import { createRunRecoveryDiagId } from "./helpers.js";
 import type { CompactedTurnRetry } from "./internal-params.js";
+import { emitRecoveryContextPressure } from "./recovery-context-pressure.js";
 
 function renderRecoverySideEffectCaution(
   attempt: EmbeddedRunCompactionRecoveryInput["attempt"],
@@ -364,6 +365,8 @@ export async function recoverEmbeddedRunOverflow(
     return await retry();
   }
   log.warn(`context overflow detected; compacting once for ${provider}/${model}`);
+  await emitRecoveryContextPressure(input, observedOverflowTokens ?? contextTokenBudget + 1);
+  input.assertRecoveryActive();
   const compaction = await compactEmbeddedRunForRecovery(input, {
     tokenBudget: contextTokenBudget,
     diagId,

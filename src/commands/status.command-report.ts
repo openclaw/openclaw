@@ -8,6 +8,7 @@ import type { TableColumn } from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { areRuntimeModelRefsEquivalent } from "../agents/model-runtime-aliases.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import type { OpenClawConfig } from "../config/types.js";
 import { formatMissingChildRuntimeWarning } from "../infra/child-runtime-viability.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.js";
@@ -31,10 +32,48 @@ import { statusOverviewTableColumns } from "./status-all/report-tables.js";
 import { appendStatusReportLines, appendStatusReportTable } from "./status-all/text-report.js";
 import { resolveStatusDatabaseEngines } from "./status-database-engines.js";
 import { buildStatusCommandOverviewRows } from "./status-overview-rows.ts";
+import { formatContinuationBannerValue } from "./status.continuation-banner.ts";
 import { formatPromptCacheCompact, formatTokensCompact } from "./status.format.js";
 import type { StatusScanResult } from "./status.scan-result.ts";
 import { formatUpdateAvailableHint } from "./status.update.js";
 import { shortenText } from "./text-format.js";
+
+async function resolveStatusContinuationValue(
+  cfg: OpenClawConfig,
+  recentSessionKeys: string[],
+): Promise<string | undefined> {
+  try {
+    // Route through the lazy-runtime boundary so continuation singletons
+    // dedupe with the static graph and don't split across chunks.
+    const lazy = await import("../auto-reply/continuation/lazy.runtime.js");
+    // The status scan already loaded this config; a cold CLI has no published runtime snapshot.
+    const continuation = lazy.resolveContinuationRuntimeConfig(cfg);
+
+    // docs/design/continue-work-signal-v2.md §6.3 — surface runtime continuation state.
+    // Custody counters are read from the state database on this cold CLI
+    // path; in-memory counters live only in the gateway process.
+    let pendingRecent = 0;
+    let stagedRecent = 0;
+    if (continuation.enabled) {
+      try {
+        const counts = await lazy.countQueuedDelegatesForSessions(recentSessionKeys);
+        pendingRecent = counts.pending;
+        stagedRecent = counts.staged;
+      } catch {
+        // Custody may be unreadable on this cold CLI path; retain config-only status.
+      }
+    }
+    return formatContinuationBannerValue({
+      enabled: continuation.enabled,
+      maxChainLength: continuation.maxChainLength,
+      maxDelegatesPerTurn: continuation.maxDelegatesPerTurn,
+      pendingDelegatesRecent: pendingRecent,
+      postCompactionStagedRecent: stagedRecent,
+    });
+  } catch {
+    return undefined;
+  }
+}
 
 const statusHealthColumns: TableColumn[] = [
   { key: "Item", header: "Item", minWidth: 10 },
@@ -81,6 +120,10 @@ export async function buildStatusCommandReportLines(
     ...params,
     backupFreshness,
     osLabel: params.osSummary.label,
+    continuationValue: await resolveStatusContinuationValue(
+      params.surface.cfg,
+      params.summary.sessions.recent.flatMap((session) => (session.key ? [session.key] : [])),
+    ),
   });
 
   const sessionsColumns = [

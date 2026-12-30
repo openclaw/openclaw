@@ -6,6 +6,7 @@ import {
   backfillSessionConversations,
   ensureSessionAdditiveColumns,
   migrateConversationDeliveryTargetColumn,
+  migrateSessionRecipientAuthority,
 } from "./openclaw-agent-db-session-migrations.js";
 import { expectRow, readRows } from "./openclaw-state-db-fixtures.test-support.js";
 
@@ -98,6 +99,67 @@ describe("agent DB conversation migration", () => {
       "SELECT route_context_json, last_seen_at FROM session_conversations WHERE session_id = 'session-a'",
       { route_context_json: null, last_seen_at: 1 },
     );
+  });
+
+  it("moves only valid entry-local recipient epochs and strips malformed fields", () => {
+    const sqlite = requireNodeSqlite();
+    using database = new sqlite.DatabaseSync(":memory:");
+    database.exec(`
+      CREATE TABLE session_nodes (
+        session_key TEXT PRIMARY KEY,
+        entry_json TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE session_recipient_authority (
+        session_key TEXT PRIMARY KEY,
+        epoch TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+      INSERT INTO session_nodes (session_key, entry_json) VALUES
+        ('agent:main:valid', '{"recipientAuthorityEpoch":"11111111-1111-4111-8111-111111111111","label":"valid"}'),
+        ('agent:main:malformed-object', '{"recipientAuthorityEpoch":{"bad":true},"label":"malformed-object"}'),
+        ('agent:main:malformed-scalar', '{"recipientAuthorityEpoch":42,"label":"malformed-scalar"}'),
+        ('agent:main:malformed-text', '{"recipientAuthorityEpoch":"not-a-uuid","label":"malformed-text"}'),
+        ('agent:main:malformed-uuid', '{"recipientAuthorityEpoch":"11111111-1111-4111-7111-111111111111","label":"malformed-uuid"}'),
+        ('agent:main:missing', '{"label":"missing"}');
+    `);
+
+    migrateSessionRecipientAuthority(database);
+
+    expect(
+      database
+        .prepare("SELECT session_key, epoch FROM session_recipient_authority ORDER BY session_key")
+        .all(),
+    ).toEqual([
+      {
+        session_key: "agent:main:valid",
+        epoch: "11111111-1111-4111-8111-111111111111",
+      },
+    ]);
+    expect(
+      database
+        .prepare("SELECT session_key, entry_json FROM session_nodes ORDER BY session_key")
+        .all(),
+    ).toEqual([
+      {
+        session_key: "agent:main:malformed-object",
+        entry_json: '{"label":"malformed-object"}',
+      },
+      {
+        session_key: "agent:main:malformed-scalar",
+        entry_json: '{"label":"malformed-scalar"}',
+      },
+      {
+        session_key: "agent:main:malformed-text",
+        entry_json: '{"label":"malformed-text"}',
+      },
+      {
+        session_key: "agent:main:malformed-uuid",
+        entry_json: '{"label":"malformed-uuid"}',
+      },
+      { session_key: "agent:main:missing", entry_json: '{"label":"missing"}' },
+      { session_key: "agent:main:valid", entry_json: '{"label":"valid"}' },
+    ]);
   });
 
   it("backfills direct targets and shared-main participants", () => {

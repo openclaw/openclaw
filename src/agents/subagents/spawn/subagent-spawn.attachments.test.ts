@@ -1,6 +1,8 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db-cache.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
@@ -136,6 +138,95 @@ it.each([
   expectAttachmentError(result, "attachments_invalid_base64_or_too_large");
 });
 
+it("accepts whitespace-wrapped base64 and stages the decoded bytes", async () => {
+  const bytes = Buffer.from("line-wrapped attachment bytes\n".repeat(8));
+  const wrapped = ` ${bytes.toString("base64").replace(/.{1,76}/g, "$&\r\n")}\t`;
+  const result = await subagentSpawnModule.spawnSubagentDirect(
+    {
+      task: "test",
+      attachments: [{ name: "wrapped.bin", content: wrapped, encoding: "base64" }],
+    },
+    ctx,
+  );
+
+  expect(result.status, result.error).toBe("accepted");
+  expect(result.attachments?.count).toBe(1);
+  expectDefined(result.attachments?.relDir, "attachment receipt");
+  const stagedFile = path.join(stagedDir(result), "wrapped.bin");
+  expect(fs.readFileSync(stagedFile)).toEqual(bytes);
+});
+
+it("bounds whitespace-padded base64 at twice the encoded file ceiling", async () => {
+  configOverride = createSubagentSpawnTestConfig(workspaceDirOverride, {
+    tools: {
+      sessions_spawn: {
+        attachments: {
+          enabled: true,
+          maxFiles: 50,
+          maxFileBytes: 1024,
+          maxTotalBytes: 5 * 1024 * 1024,
+        },
+      },
+    },
+  });
+  // maxFileBytes=1024 encodes to at most 1368 base64 characters, so the raw
+  // text may carry whitespace up to 2736 characters before it is stripped.
+  const spawnPadded = (rawLength: number) =>
+    subagentSpawnModule.spawnSubagentDirect(
+      {
+        task: "test",
+        attachments: [
+          {
+            name: "padded.bin",
+            content: validContent.padEnd(rawLength, " "),
+            encoding: "base64",
+          },
+        ],
+      },
+      ctx,
+    );
+
+  const accepted = await spawnPadded(2736);
+  expect(accepted.status, accepted.error).toBe("accepted");
+  await expect(spawnPadded(2737)).resolves.toMatchObject({
+    status: "error",
+    error: expect.stringContaining("attachments_invalid_base64_or_too_large"),
+  });
+});
+
+it.each([
+  {
+    limit: "maxFileBytes",
+    configured: { maxFileBytes: 2 * 1024 * 1024 },
+    sizes: [1024 * 1024 + 1],
+  },
+  {
+    limit: "maxTotalBytes",
+    configured: { maxTotalBytes: 6 * 1024 * 1024 },
+    sizes: Array.from({ length: 6 }, () => 1024 * 1024),
+  },
+])("honors a configured $limit above the default", async ({ configured, sizes }) => {
+  configOverride = createSubagentSpawnTestConfig(workspaceDirOverride, {
+    tools: { sessions_spawn: { attachments: { enabled: true, ...configured } } },
+  });
+  const result = await subagentSpawnModule.spawnSubagentDirect(
+    {
+      task: "test",
+      attachments: sizes.map((size, index) => ({
+        name: `large-${index}.txt`,
+        content: "x".repeat(size),
+      })),
+    },
+    ctx,
+  );
+
+  expect(result.status, result.error).toBe("accepted");
+  expect(result.attachments).toMatchObject({
+    count: sizes.length,
+    totalBytes: sizes.reduce((total, size) => total + size, 0),
+  });
+});
+
 it.each(["foo/bar", "..", ".manifest.json", "receipt<final>.jpg", "", "foo\nbar"])(
   "rejects invalid attachment name %j",
   async (name) => {
@@ -149,7 +240,46 @@ it.each(["foo/bar", "..", ".manifest.json", "receipt<final>.jpg", "", "foo\nbar"
 );
 
 it("rejects a raw-valid path list whose wrapped prompt exceeds the budget", async () => {
-  const result = await spawnWithName(`${"n".repeat(4000)}.bin`);
+  // Measure the staged directory and wrapper overhead from a real spawn, then pick
+  // portable basenames (<=255 bytes) whose raw path list stays under 4096 while the
+  // wrapped block exceeds it. A raw-length check would accept this input.
+  const probeName = "probe.bin";
+  const probe = await spawnWithName(probeName);
+  expect(probe.status).toBe("accepted");
+  const probeBlock =
+    /Staged attachment file paths[^\n]*\n<prompt-data>\n([^\n]*)\n<\/prompt-data>/.exec(
+      getChildSystemPrompt(),
+    );
+  const probePath = expectDefined(probeBlock?.[1], "probe staged path");
+  const wrapperOverhead = expectDefined(probeBlock?.[0], "probe block").length - probePath.length;
+  const dirLength = probePath.length - probeName.length - 1;
+  callGatewayMock.mockClear();
+
+  const budget = 4096;
+  const targetRaw = budget - Math.ceil(wrapperOverhead / 2);
+  const count = Math.ceil(targetRaw / (dirLength + 2 + 240));
+  const nameBudget = targetRaw - (count - 1) - count * (dirLength + 1);
+  const baseLength = Math.floor(nameBudget / count);
+  const nameLengths = Array.from({ length: count }, (_, index) =>
+    index === count - 1 ? nameBudget - baseLength * (count - 1) : baseLength,
+  );
+  const attachments = nameLengths.map((length, index) => {
+    const prefix = `${String(index).padStart(2, "0")}-`;
+    return {
+      name: `${prefix}${"n".repeat(length - prefix.length - ".bin".length)}.bin`,
+      content: validContent,
+      encoding: "base64" as const,
+    };
+  });
+  const rawLength =
+    attachments.reduce((sum, { name }) => sum + dirLength + 1 + name.length, 0) + count - 1;
+  expect(Math.max(...attachments.map(({ name }) => Buffer.byteLength(name)))).toBeLessThanOrEqual(
+    255,
+  );
+  expect(rawLength).toBeLessThan(budget);
+  expect(rawLength + wrapperOverhead).toBeGreaterThan(budget);
+
+  const result = await subagentSpawnModule.spawnSubagentDirect({ task: "test", attachments }, ctx);
   expectAttachmentError(result, "attachments_prompt_paths_exceeded");
   expect(result.error).toContain("maxChars=4096");
 });
@@ -157,6 +287,85 @@ it("rejects a raw-valid path list whose wrapped prompt exceeds the budget", asyn
 it("duplicate name returns attachments_duplicate_name", async () => {
   const result = await spawn([attachment("file.txt"), attachment("file.txt")]);
   expectAttachmentError(result, "attachments_duplicate_name");
+});
+
+it.each([
+  ["non-object member", [null]],
+  ["non-string content", [{ name: "file.txt", content: 42 }]],
+  ["unknown encoding", [{ name: "file.txt", content: "MATERIALIZER_SECRET", encoding: "hex" }]],
+  ["non-string mimeType", [{ name: "file.txt", content: "data", mimeType: 42 }]],
+])("rejects malformed runtime attachment shape: %s", async (_label, attachments) => {
+  const result = await subagentSpawnModule.spawnSubagentDirect(
+    {
+      task: "test",
+      attachments: attachments as never,
+    },
+    ctx,
+  );
+
+  expect(result.status).toBe("error");
+  expect(result.error).toMatch(/attachments_invalid_member/);
+  expect(JSON.stringify(result)).not.toContain("MATERIALIZER_SECRET");
+});
+
+async function spawnWithForcedMaterializationFailure(params: {
+  continuation: boolean;
+  attachmentNames?: string[];
+}) {
+  const attachmentId = "00000000-0000-4000-8000-000000000001";
+  const attachmentNames = params.attachmentNames ?? ["MATERIALIZATION_FILENAME_MUST_NOT_ECHO.txt"];
+  const collisionName = expectDefined(attachmentNames.at(-1), "collision attachment name");
+  const randomUuid = vi.spyOn(crypto, "randomUUID").mockReturnValue(attachmentId);
+  try {
+    // Attachments stage under the Gateway-owned per-session root, so the
+    // conflict must be planted at the resolved staged path, not the workspace.
+    // mintSpawnSessionKey uses the same mocked randomUUID as attachmentId.
+    const childSessionKey = `agent:main:subagent:${attachmentId}`;
+    // 0o700 so the private-file store admits the staged tree and the failure
+    // is the intended target conflict, not an insecure-permissions rejection.
+    const stagedRoot = resolveSubagentSessionAttachmentRootDir({
+      agentId: "main",
+      childSessionKey,
+    });
+    fs.mkdirSync(path.join(stagedRoot, attachmentId, collisionName), {
+      recursive: true,
+      mode: 0o700,
+    });
+
+    const result = await subagentSpawnModule.spawnSubagentDirect(
+      {
+        task: "test materialization failure redaction",
+        attachments: attachmentNames.map((name) => ({ name, content: "snapshot" })),
+        ...(params.continuation
+          ? {
+              drainsContinuationDelegateQueue: true,
+              continuationChainState: {
+                count: 1,
+                startedAt: Date.now(),
+                tokens: 0,
+                chainId: "materialization-failure",
+              },
+            }
+          : {}),
+      },
+      ctx,
+    );
+    return { result, attachmentId, attachmentNames };
+  } finally {
+    randomUuid.mockRestore();
+  }
+}
+
+it("fully redacts continuation materialization failures", async () => {
+  const { result, attachmentId, attachmentNames } = await spawnWithForcedMaterializationFailure({
+    continuation: true,
+  });
+
+  expect(result).toEqual({ status: "error", error: "attachments_materialization_failed" });
+  const serialized = JSON.stringify(result);
+  expect(serialized).not.toContain(attachmentNames[0]);
+  expect(serialized).not.toContain(attachmentId);
+  expect(serialized).not.toContain(workspaceDirOverride);
 });
 
 it("renders sandbox paths from the reserved read-only mount", async () => {
@@ -199,6 +408,112 @@ it("renders an instruction-shaped filename inside prompt data", async () => {
   expect(childSystemPrompt).not.toContain("&amp;");
   const outsideData = childSystemPrompt.replace(/<prompt-data>[\s\S]*?<\/prompt-data>/, "");
   expect(outsideData).not.toContain(instructionName);
+});
+
+it("materializes continuation delegate input in the staged attachment root", async () => {
+  const attachmentContent = "continuation child input";
+  const result = await subagentSpawnModule.spawnSubagentDirect(
+    {
+      task: "read delegated input",
+      drainsContinuationDelegateQueue: true,
+      continuationChainState: {
+        count: 1,
+        startedAt: Date.now(),
+        tokens: 0,
+        chainId: "attachment-chain",
+      },
+      attachments: [{ name: "handoff.txt", content: attachmentContent }],
+      attachMountPath: "handoff",
+    },
+    ctx,
+  );
+
+  expect(result.status).toBe("accepted");
+  // Attachments stage under the Gateway-owned root, never the child workspace.
+  const relDir = result.attachments?.relDir ?? "";
+  expect(relDir).toMatch(/^\.openclaw\/attachments\/[0-9a-f-]{36}$/);
+  const stagedFile = path.join(stagedDir(result), "handoff.txt");
+  expect(fs.readFileSync(stagedFile, "utf8")).toBe(attachmentContent);
+  expect(fs.existsSync(path.join(workspaceDirOverride, ".openclaw", "attachments"))).toBe(false);
+});
+
+it("re-evaluates attachment policy when queued continuation input reaches spawn", async () => {
+  const queuedAttachments = [{ name: "handoff.txt", content: "queued child input" }];
+  configOverride = createSubagentSpawnTestConfig(workspaceDirOverride, {
+    tools: {
+      sessions_spawn: {
+        attachments: {
+          enabled: false,
+          maxFiles: 50,
+          maxFileBytes: 1 * 1024 * 1024,
+          maxTotalBytes: 5 * 1024 * 1024,
+        },
+      },
+    },
+  });
+
+  const result = await subagentSpawnModule.spawnSubagentDirect(
+    {
+      task: "read delegated input after policy reload",
+      drainsContinuationDelegateQueue: true,
+      continuationChainState: {
+        count: 1,
+        startedAt: Date.now(),
+        tokens: 0,
+        chainId: "attachment-policy-change",
+      },
+      attachments: queuedAttachments,
+    },
+    ctx,
+  );
+
+  expect(result).toMatchObject({
+    status: "forbidden",
+    error: expect.stringContaining("attachments are disabled for sessions_spawn"),
+  });
+  expect(fs.existsSync(path.join(workspaceDirOverride, ".openclaw", "attachments"))).toBe(false);
+  expect(callGatewayMock).not.toHaveBeenCalledWith(expect.objectContaining({ method: "agent" }));
+});
+
+it("fails closed at child spawn if policy changes after a snapshot was accepted", async () => {
+  const attachmentContent = "POLICY_CHANGED_SNAPSHOT_MUST_NOT_ECHO";
+  const snapshot = [{ name: "handoff.txt", content: attachmentContent }];
+
+  const accepted = await subagentSpawnModule.spawnSubagentDirect(
+    {
+      task: "accept the snapshot under the original policy",
+      attachments: snapshot,
+    },
+    ctx,
+  );
+  expect(accepted.status).toBe("accepted");
+
+  configOverride = createSubagentSpawnTestConfig(workspaceDirOverride, {
+    tools: { sessions_spawn: { attachments: { enabled: false } } },
+  });
+  callGatewayMock.mockClear();
+
+  const result = await subagentSpawnModule.spawnSubagentDirect(
+    {
+      task: "materialize the previously accepted snapshot",
+      attachments: snapshot,
+    },
+    ctx,
+  );
+
+  expect(result).toMatchObject({
+    status: "forbidden",
+    error:
+      "attachments are disabled for sessions_spawn (enable tools.sessions_spawn.attachments.enabled)",
+  });
+  expect(JSON.stringify(result)).not.toContain(attachmentContent);
+  // The provisional child is deliberately cleaned up after the current
+  // policy rejects materialization; no child agent run begins.
+  expect(
+    callGatewayMock.mock.calls.filter(
+      ([request]) => (request as { method?: string }).method === "agent",
+    ),
+  ).toHaveLength(0);
 });
 
 it("stages and removes only host-owned attachments despite a symlinked workspace parent", async () => {

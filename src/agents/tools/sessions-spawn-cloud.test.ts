@@ -353,6 +353,10 @@ describe("visible session placement and authority", () => {
       if (failure === "registration-failed") {
         throw new Error("registration unavailable");
       }
+      return {
+        status: "new-row-committed" as const,
+        attempted: { runId: "cloud-run", childSessionKey: key, generation: 1, createdAt: 0 },
+      };
     });
     const config = withSpawnTestModel({
       session: { store: storePath },
@@ -490,7 +494,10 @@ describe("visible session placement and authority", () => {
     const tool = createSessionsSpawnTool({
       config,
       callGateway: callGateway as never,
-      registerRun: vi.fn(async () => {}),
+      registerRun: vi.fn(async () => ({
+        status: "new-row-committed" as const,
+        attempted: { runId: "device-run", childSessionKey: key, generation: 1, createdAt: 0 },
+      })),
       countActiveRuns: () => 0,
     });
     const result = await withCloudGateway(() =>
@@ -592,7 +599,15 @@ describe("visible session placement and authority", () => {
         const spawnTool = createSessionsSpawnTool({
           ...options,
           callGateway: callGateway as never,
-          registerRun: vi.fn(async () => {}),
+          registerRun: vi.fn(async (params: { runId: string; childSessionKey: string }) => ({
+            status: "new-row-committed" as const,
+            attempted: {
+              runId: params.runId,
+              childSessionKey: params.childSessionKey,
+              generation: 1,
+              createdAt: 0,
+            },
+          })),
           countActiveRuns: () => 0,
         });
         return {
@@ -664,7 +679,7 @@ describe("visible session placement and authority", () => {
       const tool = createSessionsSpawnTool({
         config,
         callGateway: callGateway as never,
-        registerRun: vi.fn(async () => {}),
+        registerRun: vi.fn(),
         countActiveRuns: () => 0,
       });
       const result = await withCloudGateway(() =>
@@ -733,7 +748,15 @@ describe("visible session placement and authority", () => {
       const tool = createSessionsSpawnTool({
         config,
         callGateway: callGateway as never,
-        registerRun: vi.fn(async () => {}),
+        registerRun: vi.fn(async () => ({
+          status: "new-row-committed" as const,
+          attempted: {
+            runId: `${kind}-repo-run`,
+            childSessionKey: key,
+            generation: 1,
+            createdAt: 0,
+          },
+        })),
         countActiveRuns: () => 0,
       });
       const result = await withCloudGateway(() =>

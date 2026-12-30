@@ -22,8 +22,10 @@ import {
   openOpenClawAgentDatabase,
 } from "./openclaw-agent-db.js";
 import {
+  AGENT_SEARCH_CASE_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
+  agentReaderFloor,
 } from "./openclaw-schema-versions.js";
 import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
@@ -190,8 +192,10 @@ describe("startup canonical ownership", () => {
     retireSqliteDatabaseAdmissionForPath(agentPath);
     {
       using agent = new DatabaseSync(agentPath);
+      // Continuation (karmaterminal): the fork's previous version published its own strict floor.
       agent.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
-        UPDATE schema_meta SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
+        UPDATE schema_meta SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1},
+          min_reader = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
         PRAGMA wal_checkpoint(TRUNCATE);`);
     }
     const log = { info: vi.fn(), warn: vi.fn() };
@@ -201,6 +205,41 @@ describe("startup canonical ownership", () => {
       });
     });
     openOpenClawAgentDatabase(options);
+    expect(readSqliteDatabaseIntegrityVerification(agentPath)).toBeUndefined();
+    closeOpenClawAgentDatabasesForTest();
+    retireSqliteDatabaseAdmissionForPath(agentPath);
+    openOpenClawAgentDatabase(options);
+    expect(readSqliteDatabaseIntegrityVerification(agentPath)).toBeUndefined();
+  });
+
+  it("does not carry full verification across the strict agent authority step", async () => {
+    const stateDir = dirs.make("openclaw-upgrade-authority-verification-", os.tmpdir());
+    const env = upgradeEnvironment(stateDir);
+    fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, "{}");
+    const options = { agentId: "main", env };
+    const agentPath = openOpenClawAgentDatabase(options).path;
+    closeOpenClawAgentDatabasesForTest();
+    await closeOpenClawStateDatabaseAsync();
+    retireSqliteDatabaseAdmissionForPath(agentPath);
+    {
+      // Model the v47 file, including its reader floor and the absence of the authority table.
+      using agent = new DatabaseSync(agentPath);
+      agent.exec(`DROP TABLE session_recipient_authority;
+        PRAGMA user_version = ${AGENT_SEARCH_CASE_SCHEMA_VERSION};
+        UPDATE schema_meta SET schema_version = ${AGENT_SEARCH_CASE_SCHEMA_VERSION},
+          min_reader = ${agentReaderFloor(undefined, AGENT_SEARCH_CASE_SCHEMA_VERSION)};
+        PRAGMA wal_checkpoint(TRUNCATE);`);
+    }
+    const log = { info: vi.fn(), warn: vi.fn() };
+    await withUpgradeLock(env, async (lock) => {
+      await expect(lock.run(() => upgradeStateDirectory({ env, log }))).resolves.toEqual({
+        status: "upgraded",
+      });
+    });
+    const upgraded = openOpenClawAgentDatabase(options);
+    expect(upgraded.db.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+    });
     expect(readSqliteDatabaseIntegrityVerification(agentPath)).toBeUndefined();
     closeOpenClawAgentDatabasesForTest();
     retireSqliteDatabaseAdmissionForPath(agentPath);

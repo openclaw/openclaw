@@ -59,6 +59,11 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
       ? `Spawn subagent/ACP (ACP ids from acp.allowedAgents${availableTools.has("agents_list") ? ", not agents_list" : ""})`
       : "Spawn subagent",
     sessions_yield: "End turn; await subagent events",
+    continue_work:
+      "Ask for a later turn here, even if this reply is quiet. Asking doesn't end this turn.",
+    continue_delegate:
+      "Hand off a task; choose an announcement, a quiet return, or a quiet return with a turn request.",
+    request_compaction: "Summarize older context after this turn.",
     subagents: "Subagent status/cancel",
     session_status: "Session/model/usage/time/status; model override",
     skill_workshop: "Author reusable skills",

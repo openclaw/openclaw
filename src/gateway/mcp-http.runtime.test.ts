@@ -115,6 +115,17 @@ describe("resolveMcpLoopbackScopedTools", () => {
     expect(new Set(uncapped?.excludeToolNames)).toContain("read");
   });
 
+  it("excludes self-scheduling continuation controls but keeps continue_delegate", async () => {
+    resolveGatewayScopedTools.mockImplementation((params: { excludeToolNames?: Set<string> }) => {
+      const names = ["continue_work", "request_compaction", "continue_delegate", "message"];
+      return scopedToolFixture(names.filter((name) => !params.excludeToolNames?.has(name)));
+    });
+
+    const scoped = await resolveExact(scopeParams());
+
+    expect(toolNames(scoped)).toEqual(["continue_delegate", "message"]);
+  });
+
   it("never lists a tool the grant excludes, even a granted host-owned one", async () => {
     await resolvePolicy(
       scopeParams({ toolsAllow: ["*"], excludedToolNames: ["sessions_yield", "exec"] }),

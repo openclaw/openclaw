@@ -240,6 +240,8 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   UntrustedStructuredContext?: UntrustedStructuredContextEntry[];
   InputProvenance?: InputProvenance;
   InternalTurnSource?: "heartbeat" | "cron" | "exec" | "event" | "progress-card-refresh";
+  /** Producer-owned terminal policy for a scoped internal event. */
+  InternalEventReplyExpectation?: "optional";
   OwnerAllowFrom?: Array<string | number>;
   SenderName?: string;
   SenderId?: string;

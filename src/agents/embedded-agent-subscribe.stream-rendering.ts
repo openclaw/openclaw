@@ -26,6 +26,7 @@ import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import {
   shouldSuppressSourceReplyOutput,
   shouldSuppressDeterministicApprovalOutput,
+  stripContinuationSignalFromDisplayText,
 } from "./embedded-agent-subscribe.handlers.messages.stream.js";
 import type {
   EmbeddedAgentSubscribeContext,
@@ -468,6 +469,11 @@ export function createStreamRendering({
       markBlockReplyTextHandled();
       return;
     }
+    // The chunker buffers RAW streamed text, so a turn cut off mid-marker
+    // ("Done.\nCONTINUE_WOR") reaches a reply with the partial control token
+    // still attached when message_end flushes the buffer. Every other display
+    // path already applies this strip; the chunker was the one that did not.
+    chunk = stripContinuationSignalFromDisplayText(chunk);
     let splitResult: ReplyDirectiveParseResult = {
       text: chunk,
       replyToTag: false,

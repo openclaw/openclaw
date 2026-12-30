@@ -35,7 +35,6 @@ import {
   resolveProjectedSessionContextBudgetStatus,
   resolveSessionPluginStatusLines,
   resolveSessionPluginTraceLines,
-  type SessionEntry,
   type SessionScope,
 } from "../config/sessions.js";
 import { resolveTimestamp } from "../config/sessions/lifecycle-timestamps.js";
@@ -53,7 +52,6 @@ import type {
   MessagePresentationTableCell,
 } from "../interactive/payload.js";
 import { formatFastModeStatusValue } from "../shared/fast-mode.js";
-import { resolveStatusTtsSnapshot } from "../tts/status-config.js";
 import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
 import { formatUsd } from "../utils/usage-format.js";
 import { resolveRuntimeServiceCommit, VERSION } from "../version.js";
@@ -64,6 +62,7 @@ import {
   formatEstimatedContextBudgetTokens,
 } from "./status-context-format.js";
 import { formatStatusEndpoint } from "./status-model-endpoint.js";
+import { formatContinuationStatusLine, formatVoiceModeLine } from "./status-session-lines.js";
 import {
   formatTokensPairValue,
   formatCacheHitValue,
@@ -123,6 +122,7 @@ type StatusArgs = StatusMessageUsageArgs & {
   queue?: QueueStatus;
   mediaDecisions?: ReadonlyArray<MediaUnderstandingDecision>;
   subagentsLine?: string;
+  continuationLine?: string;
   pluginHealthLine?: string;
   channelFeatureLine?: string;
 };
@@ -259,48 +259,6 @@ const formatMediaUnderstandingLine = (decisions?: ReadonlyArray<MediaUnderstandi
     return null;
   }
   return `📎 Media: ${parts.join(" · ")}`;
-};
-
-const formatVoiceModeLine = (
-  config?: OpenClawConfig,
-  sessionEntry?: SessionEntry,
-  agentId?: string,
-  preparedTtsPreferences?: PreparedTtsPreferences,
-): string | null => {
-  if (!config) {
-    return null;
-  }
-  const snapshot = resolveStatusTtsSnapshot({
-    cfg: config,
-    preparedTtsPreferences,
-    sessionAuto: sessionEntry?.ttsAuto,
-    agentId,
-  });
-  if (!snapshot) {
-    return null;
-  }
-  const parts = [`🔊 Voice: ${snapshot.autoMode}`, `provider=${snapshot.provider}`];
-  if (snapshot.persona) {
-    parts.push(`persona=${snapshot.persona}`);
-  }
-  if (snapshot.displayName) {
-    parts.push(`name=${snapshot.displayName}`);
-  }
-  if (snapshot.model) {
-    parts.push(`model=${snapshot.model}`);
-  }
-  if (snapshot.voice) {
-    parts.push(`voice=${snapshot.voice}`);
-  }
-  if (snapshot.baseUrl) {
-    parts.push(
-      snapshot.customBaseUrl
-        ? `endpoint=custom(${snapshot.baseUrl})`
-        : `endpoint=${snapshot.baseUrl}`,
-    );
-  }
-  parts.push(`limit=${snapshot.maxLength}`, `summary=${snapshot.summarize ? "on" : "off"}`);
-  return parts.join(" · ");
 };
 
 export type StatusMessageParts = ReturnType<typeof buildStatusMessageParts>;
@@ -636,6 +594,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
     args.agentId,
     args.preparedTtsPreferences,
   );
+  const continuationLine = args.continuationLine ?? formatContinuationStatusLine(args);
 
   const text = [
     [versionLine, cronNow?.timeLine, uptimeLine],
@@ -656,7 +615,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
       mediaLine,
       args.usageLine,
     ],
-    [`🧵 Session: ${sessionValue}`, args.subagentsLine],
+    [`🧵 Session: ${sessionValue}`, args.subagentsLine, continuationLine],
     [
       `⚙️ Execution: ${execution}`,
       `🤖 Runtime: ${agentRuntimeLabel}`,
@@ -696,6 +655,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
   pushStatusRow("📚 Context", `${contextMeter}${contextUsageLabel}`);
   pushStatusRow("🧹 Compactions", compactionValue);
   pushStatusRow("🧵 Session", sessionValue);
+  pushStatusRow("🔄 Continuation", continuationLine?.replace(/^🔄 Continuation:\s*/, ""));
   pushStatusRow("⚙️ Execution", execution);
   pushStatusRow("Runtime", agentRuntimeLabel);
   pushStatusRow("🎛️ Modes", modesValue);

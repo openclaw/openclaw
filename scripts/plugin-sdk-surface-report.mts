@@ -193,12 +193,14 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
     ),
     publicExports: readPluginSdkSurfaceBudgetEnv(
       "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_EXPORTS",
-      3985,
+      // +11: continuation runtime, trace, channel ingress, system event, and diagnostics contracts.
+      3996,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
       "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_FUNCTION_EXPORTS",
-      2294,
+      // +4: continuation callable contracts.
+      2298,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(

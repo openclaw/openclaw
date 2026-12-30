@@ -40,6 +40,9 @@ const state = vi.hoisted(() => ({
   execute: vi.fn(),
   recordFailure: vi.fn(),
   resolveDecision: vi.fn(),
+  withCompletion: undefined as
+    | undefined
+    | ((params: unknown, consume: (completion: unknown) => Promise<unknown>) => Promise<unknown>),
   route: vi.fn(),
 }));
 
@@ -89,6 +92,20 @@ vi.mock("../../sessions/session-run-error.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../sessions/session-run-error.js")>()),
   recordGatewaySessionRunFailure: state.recordFailure,
 }));
+
+vi.mock("./agent-runner-completion.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./agent-runner-completion.js")>();
+  return {
+    ...actual,
+    withAgentTurnCompletion: (
+      params: Parameters<typeof actual.withAgentTurnCompletion>[0],
+      consume: Parameters<typeof actual.withAgentTurnCompletion>[1],
+    ) =>
+      state.withCompletion
+        ? state.withCompletion(params, consume as (completion: unknown) => Promise<unknown>)
+        : actual.withAgentTurnCompletion(params, consume),
+  };
+});
 
 vi.mock("./route-reply.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./route-reply.js")>()),
@@ -234,7 +251,10 @@ describe("createFollowupRunner", () => {
         ...createExecution(),
         execution: createSettledExecution(),
       });
-      state.account.mockResolvedValueOnce(createAccounting());
+      state.account.mockResolvedValueOnce({
+        ...createAccounting(),
+        scheduleContinuation: async () => {},
+      });
       state.resolveDecision.mockImplementationOnce(resolveFollowupDeliveryDecision);
       const onQueuedFollowupSettled = vi.fn();
       await createRunner({ opts: { onQueuedFollowupSettled } })(turn.queued);
@@ -773,7 +793,10 @@ describe("createFollowupRunner", () => {
     admitTurn(turn, execution);
     state.account.mockImplementation(async () => {
       order.push("accounted");
-      return { payloadArray: [{ text: "raw accounting reply" }] };
+      return {
+        payloadArray: [{ text: "raw accounting reply" }],
+        scheduleContinuation: async () => {},
+      };
     });
     state.resolveDecision.mockImplementation(() => {
       order.push("decision");
@@ -831,6 +854,50 @@ describe("createFollowupRunner", () => {
       expect.objectContaining({ payloads: decision.payloads }),
     );
   });
+
+  it.each([
+    { name: "commits", fails: false },
+    { name: "fails to settle", fails: true },
+  ])(
+    "arms continuation only after the terminal completion commits (completion $name)",
+    async ({ fails }) => {
+      const order: string[] = [];
+      state.withCompletion = async (_params, consume) =>
+        consume({
+          current: () => turn.session.current(),
+          refresh: async () => turn.session.current(),
+          patch: () => undefined,
+          complete: async () => {
+            order.push("completion-committed");
+            if (fails) {
+              throw new Error("terminal accounting failed to settle");
+            }
+            return turn.session.current();
+          },
+        });
+      state.admit.mockResolvedValue({ kind: "admitted", turn });
+      state.execute.mockResolvedValue(createExecution());
+      state.account.mockResolvedValue({
+        scheduleContinuation: async () => {
+          order.push("continuation-scheduled");
+        },
+      });
+      state.resolveDecision.mockResolvedValue({ kind: "suppress", reason: "silent" });
+      state.deliver.mockResolvedValue({ kind: "completed", payloads: [] });
+      try {
+        await createFollowupRunner({
+          typingMode: "never",
+          defaultModel: "claude",
+        })(turn.queued);
+      } finally {
+        state.withCompletion = undefined;
+      }
+
+      expect(order).toEqual(
+        fails ? ["completion-committed"] : ["completion-committed", "continuation-scheduled"],
+      );
+    },
+  );
 
   it.each(["delivered", "filtered", "delivery-failed", "completion-failed"])(
     "closes queued continuation adoption after its delivery owner settles (%s)",

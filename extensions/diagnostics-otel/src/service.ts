@@ -22,6 +22,10 @@ import {
   ATTR_SERVICE_NAMESPACE,
   ATTR_SERVICE_VERSION,
 } from "@opentelemetry/semantic-conventions";
+import {
+  setContinuationTracer,
+  type Tracer,
+} from "openclaw/plugin-sdk/continuation-tracer-runtime";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginService, PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { registerUnhandledRejectionHandler } from "openclaw/plugin-sdk/runtime-env";
@@ -29,6 +33,8 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { createContinuationOtelTracerAdapter } from "./continuation-tracer-adapter.js";
+import { resetContinuationTracerIfOwned } from "./continuation-tracer-ownership.js";
 import { hasPreloadedOtelSdk } from "./service-content-normalization.js";
 import type { ControlUiTelemetryRelay } from "./service-control-ui-relay.js";
 import { createDiagnosticsEventHandler, type DiagnosticHandlers } from "./service-events.js";
@@ -212,6 +218,7 @@ type DiagnosticsOtelState = {
   unregisterOwnedSdkRuntime?: (() => void) | null;
   unregisterUnhandledRejectionHandler?: (() => void) | null;
   retireExporterRoutes?: (preserveFailures?: boolean) => void;
+  installedContinuationTracer?: Tracer | null;
 };
 
 export function createDiagnosticsOtelService(
@@ -240,6 +247,14 @@ export function createDiagnosticsOtelService(
       current.unsubscribe,
       current.stopActiveTrustedSpans,
       current.unregisterOwnedSdkRuntime,
+      current.installedContinuationTracer
+        ? () => {
+            const continuationTracer = current.installedContinuationTracer;
+            if (continuationTracer) {
+              resetContinuationTracerIfOwned(continuationTracer);
+            }
+          }
+        : null,
     );
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<void>((resolve) => {
@@ -645,6 +660,16 @@ export function createDiagnosticsOtelService(
         "log.record": (evt, metadata) => recordLogEvent?.(evt, metadata),
         "security.event": (evt, metadata) => recordLogEvent?.(evt, metadata),
       } satisfies DiagnosticHandlers;
+
+      if (tracesActive) {
+        const continuationTracer = createContinuationOtelTracerAdapter({
+          ...(active.traceProvider ? { tracerProvider: active.traceProvider } : {}),
+          resolveSpanContext: diagnosticsTrace.resolveTrustedSpanContext,
+          resolveParentContext: diagnosticsTrace.resolveTrustedParentContext,
+        });
+        setContinuationTracer(continuationTracer);
+        active.installedContinuationTracer = continuationTracer;
+      }
 
       active.unsubscribe = subscribe(
         createDiagnosticsEventHandler({

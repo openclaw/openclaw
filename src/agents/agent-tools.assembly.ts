@@ -30,7 +30,7 @@ import {
 } from "./agent-tools.memory-flush.js";
 import { filterToolsByMessageProvider } from "./agent-tools.message-provider-policy.js";
 import { applyModelProviderToolPolicy } from "./agent-tools.model-provider-policy.js";
-import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
+import { type InternalCodingToolsOptions, withContinuationOpts } from "./agent-tools.options.js";
 import type { CodingToolAssembly } from "./agent-tools.preparation.js";
 import {
   getActiveAgentRingZeroTools,
@@ -488,7 +488,7 @@ export function* assembleOpenClawCodingTools(
       ? mergeAgentRingZeroTools(
           ringZeroTools,
           yield {
-            ...pluginToolOptions,
+            ...withContinuationOpts(options, pluginToolOptions),
             existingToolNames,
             requireCronCreationPlan:
               options?.trigger === "user" && Boolean(options.sessionKey) && !options.jobId,

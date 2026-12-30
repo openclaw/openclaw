@@ -3,6 +3,8 @@ import type { ConfigFileSnapshot } from "../config/types.openclaw.js";
 import * as mocks from "./update-cli-mocks.test-support.js";
 import * as update from "./update-cli-modules.test-support.js";
 import { createUpdateFixtureAssertions } from "./update-cli-shared-fixture.test-support.js";
+import * as transport from "./update-cli/update-command-transport.test-support.js";
+export const { cliArgs, compilerArgs, isCliCommand, isGatewayCommand } = transport;
 
 await vi.hoisted(() => import("./update-cli-mocks.test-support.js"));
 
@@ -24,15 +26,13 @@ export const packageInstallCommandCall = () =>
 export const freshRestartCalls = () =>
   vi
     .mocked(update.runCommandWithTimeout)
-    .mock.calls.filter(([argv]) => argv[2] === "gateway" && argv[3] === "restart");
+    .mock.calls.filter(([argv]) => isCliCommand(argv, undefined, "gateway", "restart"));
 
 export const gatewayCommandCall = (entryPath: string, action: "install" | "restart") =>
-  commandCalls().find(
-    ([argv]) => argv[1] === entryPath && argv[2] === "gateway" && argv[3] === action,
-  );
+  commandCalls().find(([argv]) => isCliCommand(argv, entryPath, "gateway", action));
 
 export const completionCommandCall = () =>
-  commandCalls().find(([argv]) => argv[2] === "completion");
+  commandCalls().find(([argv]) => isCliCommand(argv, undefined, "completion"));
 
 export const {
   syncPluginCall,

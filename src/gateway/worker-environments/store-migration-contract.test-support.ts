@@ -6,6 +6,7 @@ import { loadStatePortDescriptor } from "../../infra/database-engine/state-port-
 import { runSqliteReadOperationSync } from "../../infra/sqlite-schema-facts.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
 import { stateEngineSchema } from "../../state/openclaw-state-db-engine.js";
+import { stateContinuationLineageMigration } from "../../state/openclaw-state-db-schema-continuation-lineage.js";
 import { stateTemplateNamesMigration } from "../../state/openclaw-state-db-schema-v36-template-names.js";
 import { stateWorkerDiskMigrations } from "../../state/openclaw-state-db-schema-v38-repository-disk.js";
 import {
@@ -133,6 +134,7 @@ export function registerWorkerStoreMigrationTests(version: 36 | 38 | 39) {
           [
             "worker_environments",
             "operator_approvals",
+            ...stateContinuationLineageMigration.tables,
             "worker_session_placements",
             "meeting_transcript_sessions",
             "schema_meta",

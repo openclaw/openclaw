@@ -43,6 +43,7 @@ import {
   SESSION_ENTRY_MAINTENANCE_INTERVAL_MS,
   canDeferMaintenance,
   capturePendingSessionMaintenanceAgeChanges,
+  logProtectedMaintenanceOverflow,
   observeSessionEntryMaintenanceAgeChanges,
   restartSessionMaintenanceAgeScan,
   updateSessionEntryMaintenanceAgeFact,
@@ -660,6 +661,7 @@ async function runPendingMaintenance(
           "SQLite automatic maintenance activity changed during age publication",
         );
       }
+      logProtectedMaintenanceOverflow(databasePath, owner.ageFact, maintenance);
     }
     owner.rejections = 0;
     if (noFinalization && !owner.ageFact && isCurrent()) {

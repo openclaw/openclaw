@@ -281,6 +281,7 @@ function readSessionEntryPage(
     ? ({
         ...canonicalFields,
         archivedAt: true,
+        continuationChainId: true,
         acp: { state: true },
         modelSelectionLocked: true,
         createdVia: true,

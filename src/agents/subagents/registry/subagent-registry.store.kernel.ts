@@ -6,6 +6,7 @@ import { createSqliteSchemaEnsurer } from "../../../infra/sqlite-schema-ensure.j
 import { getAdmittedSqliteSchemaFacts } from "../../../infra/sqlite-schema-facts.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { recordSessionStateEventsInDatabase } from "../../../sessions/session-state-events.kernel.js";
+import { assertNoCommittedLateBracketBeforeCleanupPublish } from "../../../state/late-subagent-bracket-cleanup-guard.worker.js";
 import type { OpenClawStateDatabase } from "../../../state/openclaw-state-db-contract.js";
 import { ensureColumn, readTableColumns } from "../../../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../../state/openclaw-state-db.generated.js";
@@ -71,6 +72,9 @@ export function writeSubagentRunValuesInDatabase(
     ensureColumn(db, "subagent_runs", "requester_store_path TEXT");
     ensureColumn(db, "subagent_runs", "controller_store_path TEXT");
   }
+  for (const row of values) {
+    assertNoCommittedLateBracketBeforeCleanupPublish(db, row);
+  }
   let includeMaintenanceProtected = hasMaintenanceProtectedColumn(db);
   if (values.length > 0 && !isPostgresSqlConnection(db)) {
     if (!includeMaintenanceProtected) {
@@ -89,6 +93,7 @@ export function writeSubagentRunValuesInDatabase(
         requester_store_path: row.requester_store_path,
         controller_store_path: row.controller_store_path,
         created_at: row.created_at,
+        owner_lineage_id: row.owner_lineage_id,
         payload_json: row.payload_json,
       };
       if (includeMaintenanceProtected) {

@@ -23,15 +23,20 @@ import {
   type SessionDeliveryRecoveryLogger,
   type SettleSessionDeliveryFn,
 } from "../infra/session-delivery-queue-recovery.js";
-import type { QueuedSessionDelivery } from "../infra/session-delivery-queue.records.js";
+import {
+  isContinuationSessionDelivery,
+  type QueuedSessionDelivery,
+} from "../infra/session-delivery-queue.records.js";
 import { isPendingControlPlaneUpdateRestartSentinel } from "../infra/update-control-plane-sentinel.js";
 import { renderUpdateRunNotice } from "../infra/update-run-conversation-notice.js";
 import { recordUpdateRunVerificationAsync as recordUpdateRunVerification } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { deliverQueuedGeneratedMediaCompletion } from "./server-restart-sentinel-agent-delivery.js";
+import { deliverQueuedSessionDeliveryCore } from "./server-restart-sentinel-delivery.js";
 import {
   deliverRestartSentinelNotice,
   enqueueRestartSentinelNotice,
@@ -73,10 +78,28 @@ export const settleQueuedSessionDelivery: SettleSessionDeliveryFn = async (
 export async function deliverQueuedSessionDelivery(params: {
   deps: CliDeps;
   entry: QueuedSessionDelivery;
-  queueContext: OpenClawStateWorkerContext;
+  queueContext?: OpenClawStateWorkerContext;
+  stateDir?: string;
   resolveGatewayContext?: import("./server-methods/types.js").GatewayContextResolver;
 }) {
-  params.queueContext.admission.assertCurrent();
+  const queueContext =
+    params.queueContext ??
+    (params.stateDir === undefined
+      ? captureOpenClawStateWorkerContext()
+      : captureOpenClawStateWorkerContext({
+          env: { ...process.env, OPENCLAW_STATE_DIR: params.stateDir },
+        }));
+  queueContext.admission.assertCurrent();
+  if (isContinuationSessionDelivery(params.entry)) {
+    // Continuation's delivery core lives in server-restart-sentinel-delivery.ts.
+    await deliverQueuedSessionDeliveryCore({
+      deps: params.deps,
+      entry: params.entry,
+      queueContext,
+      resolveGatewayContext: params.resolveGatewayContext,
+    });
+    return;
+  }
   if (params.entry.kind !== "agentTurn" || !params.entry.expectedMediaUrls?.length) {
     return;
   }
@@ -89,6 +112,7 @@ export async function deliverQueuedSessionDelivery(params: {
       ...params,
       ...queuedEntry.requesterBinding,
       entry: queuedEntry,
+      queueContext,
       canonicalKey: queuedEntry.requesterBinding.sessionKey,
     });
     return;
@@ -98,13 +122,14 @@ export async function deliverQueuedSessionDelivery(params: {
     await resolveGatewaySessionStoreTargetInWorker({
       cfg,
       key: queuedEntry.sessionKey,
-      env: params.queueContext.environment,
-      assertActive: () => params.queueContext.admission.assertCurrent(),
+      env: queueContext.environment,
+      assertActive: () => queueContext.admission.assertCurrent(),
     });
-  params.queueContext.admission.assertCurrent();
+  queueContext.admission.assertCurrent();
   await deliverQueuedGeneratedMediaCompletion({
     ...params,
     entry: queuedEntry,
+    queueContext,
     canonicalKey,
     agentId,
     storePath,
@@ -119,7 +144,7 @@ export async function recoverPendingProducedSessionDeliveries(params: {
   maxEnqueuedAt?: number;
   resolveGatewayContext?: import("./server-methods/types.js").GatewayContextResolver;
 }) {
-  await recoverPendingSessionDeliveries({
+  return await recoverPendingSessionDeliveries({
     queueContext: params.queueContext,
     deliver: (entry, { queueContext }) =>
       deliverQueuedSessionDelivery({ ...params, entry, queueContext }),

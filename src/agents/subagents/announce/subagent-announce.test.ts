@@ -34,7 +34,10 @@ const subagentRegistryRuntimeMock = vi.hoisted(() => ({
   shouldIgnorePostCompletionAnnounceForSession: vi.fn(() => false),
   isSubagentSessionRunActive: vi.fn(() => true),
   countPendingDescendantRuns: vi.fn(() => 0),
+  // Continuation cleanup counts live descendants before deleting a child session.
+  countActiveDescendantRuns: vi.fn(async () => 0),
   getLatestSubagentRunByChildSessionKey: vi.fn(() => undefined),
+  getLatestLiveSubagentRunByChildSessionKey: vi.fn(() => undefined),
   listSubagentRunsForRequester: vi.fn<() => SubagentRunRecord[]>(() => []),
   replaceSubagentRunAfterSteerCore: vi.fn(() => true),
   resolveRequesterForChildSession: vi.fn(() => null),
@@ -81,6 +84,22 @@ vi.mock("./subagent-announce-delivery.js", () => ({
     readEntry("/tmp/sessions.json", sessionKey) ?? { sessionId: sessionKey },
 }));
 
+// Child-session cleanup consults continuation custody before deleting; these
+// seam tests own no custody state, so it reports none (custody behaviour is
+// covered by the continuation custody suites).
+vi.mock("../../../auto-reply/continuation/work-store.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../auto-reply/continuation/work-store.js")>()),
+  hasLiveContinuationCustody: vi.fn(async () => false),
+}));
+vi.mock(
+  "../../../auto-reply/continuation/delegate-store-post-compaction.js",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("../../../auto-reply/continuation/delegate-store-post-compaction.js")
+    >()),
+    failStagedPostCompactionDelegatesForCleanup: vi.fn(async () => 0),
+  }),
+);
 vi.mock("../registry/subagent-registry-read.js", () => subagentRegistryRuntimeMock);
 vi.mock("../registry/subagent-registry.js", () => subagentRegistryRuntimeMock);
 import { outputTesting } from "./subagent-announce-overrides.test-support.js";
@@ -190,6 +209,7 @@ describe("subagent announce seam flow", () => {
         cleanup: "keep",
         createdAt: 1,
         cleanupCompletedAt: 3,
+        continuationCustodyArmed: false,
         execution: { status: "terminal", endedAt: 2, outcome: { status: "ok" } },
         delivery: { status: "delivered" },
         completion: { required: true, terminalReply: { disposition } },
@@ -363,6 +383,7 @@ describe("subagent announce seam flow", () => {
         startedAt,
         endedAt: startedAt + 60_000,
         outcome: { status: "ok" },
+        continuationCustodyArmed: false,
       });
       using _ = vi.spyOn(Date, "now").mockReturnValue(startedAt + 60_000);
 

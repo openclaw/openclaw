@@ -61,6 +61,7 @@ import {
 } from "./get-reply-run-helpers.js";
 import { waitForPreparedReplyQueue } from "./get-reply-run-queue.js";
 import { formatThreadHistoryNote, formatThreadStarterNote } from "./inbound-meta.js";
+import { prepareManagedDeliveryTurn } from "./managed-delivery-turn-lifecycle.js";
 import { resolveFallbackThinkingPolicy } from "./model-runtime-normalization.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
@@ -71,7 +72,11 @@ import {
   isSlackDirectRoutedThreadTurn,
   resolveRoutedDeliveryThreadId,
 } from "./routed-delivery-thread.js";
-import { drainFormattedSystemEvents } from "./session-system-events.js";
+import {
+  adoptPreparedSystemEvents,
+  type PreparedManagedSystemEventDelivery,
+} from "./session-system-event-adoption.js";
+import { prepareFormattedSystemEvents } from "./session-system-events.js";
 import { getReplySystemEventContext } from "./system-event-session-key.js";
 
 export async function prepareReplyRunAdmission(context: PreparedReplyRunContext) {
@@ -216,7 +221,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       ctx.InputProvenance?.kind === "internal_system" &&
       ctx.InputProvenance.sourceTool === "tool_handoff"
     );
-  const drainedSystemEventBlocks: string[] = [];
+  const drainedSystemEventBlocks: Array<{ key?: string; text: string }> = [];
+  const seenSystemEventBlockKeys = new Set<string>();
+  const managedSystemEventDeliveries = new Map<string, PreparedManagedSystemEventDelivery>();
   const drainSystemEventBlocks = async () => {
     if (useFastReplyRuntime) {
       return;
@@ -232,8 +239,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         continue;
       }
       const isCurrentSession = systemEventSessionKey === sessionKey;
+      // The staged prepare (adopted later) still runs only while preparation is live.
       assertPreparationActive();
-      const eventsBlock = await drainFormattedSystemEvents({
+      const prepared = await prepareFormattedSystemEvents({
         cfg,
         agentId,
         sessionKey: systemEventSessionKey,
@@ -241,9 +249,13 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         isNewSession: isCurrentSession && isNewSession,
         events: producerOwnedSelection ? (eventContext?.events ?? []) : eventContext?.events,
       });
-      if (eventsBlock) {
-        drainedSystemEventBlocks.push(eventsBlock);
-      }
+      await adoptPreparedSystemEvents({
+        prepared,
+        recorder: opts?.userTurnTranscriptRecorder,
+        managedDeliveries: managedSystemEventDeliveries,
+        seenBlockKeys: seenSystemEventBlockKeys,
+        blocks: drainedSystemEventBlocks,
+      });
     }
   };
   const rebuildPromptBodies = () =>
@@ -251,7 +263,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       context.buildPromptBodies({
         prefixedBody: prefixedBodyBase,
         threadContextNote,
-        systemEventBlocks: drainedSystemEventBlocks,
+        systemEventBlocks: drainedSystemEventBlocks.map((block) => block.text),
         media: opts?.media,
       }),
     );
@@ -565,6 +577,16 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     shouldFollowup,
     resetTriggered: effectiveResetTriggered,
   });
+  // Continuation (karmaterminal): a continue_work wake runs its own turn now or is refused (RFC
+  // §5.4.2). Queued or steered, its driver cannot see it run and runs it again; it never interrupts
+  // an active turn either. Refusing before the system-event drain consumes nothing.
+  if (
+    opts?.continuationTrigger === "work-wake" &&
+    (isActive || activeRunQueueAction === "enqueue-followup")
+  ) {
+    opts.onWorkWakeRefused?.();
+    return finishReplyPreparation(typing);
+  }
   if (isActive && activeRunQueueAction === "run-now") {
     const queueReply = await waitForPreparedReplyQueue({
       activeSessionId: activeSessionId ?? preparedSessionState.sessionId,
@@ -626,8 +648,17 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       return { kind: "reply", reply: queueReply } as const;
     }
   }
-  await traceRunPhase("reply.drain_system_events", () => drainSystemEventBlocks());
   const promptBodies = await rebuildPromptBodies();
+  // Continuation: the system-event drain runs from execute, after admission, so only a turn that
+  // actually runs adopts managed deliveries (session-system-event-adoption.ts).
+  const refreshSystemEventPromptBodies = async () => {
+    await traceRunPhase("reply.drain_system_events", () => drainSystemEventBlocks());
+    if (getReplySystemEventContext(opts)?.requireDelivery && !managedSystemEventDeliveries.size) {
+      throw new Error("No authorized continuation notice remains for this turn.");
+    }
+    const managedDeliveries = prepareManagedDeliveryTurn(managedSystemEventDeliveries);
+    return { ...(await rebuildPromptBodies()), managedDeliveries };
+  };
 
   return {
     kind: "ready",
@@ -638,6 +669,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     thinkingCatalog,
     skillsSnapshot,
     promptBodies,
+    managedSystemEventDeliveries,
     isRoomEvent,
     providedReplyOperation,
     preparedSessionState,
@@ -662,6 +694,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     isActive,
     authProfileId,
     authProfileIdSource,
+    refreshSystemEventPromptBodies,
   } as const;
 }
 

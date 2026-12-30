@@ -2,7 +2,10 @@ import { constants, type DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "../infra/node-sqlite.js";
-import { runSqliteIntegrityCheckSync } from "../infra/sqlite-integrity.js";
+import {
+  runSqliteIntegrityCheckSync,
+  sqliteIntegrityCheckSteps,
+} from "../infra/sqlite-integrity.js";
 import { captureSqliteSchemaFacts } from "../infra/sqlite-schema-admission.js";
 import { parseSqliteTableDefinition } from "../infra/sqlite-schema-contract-assembly.js";
 import {
@@ -11,13 +14,13 @@ import {
   quoteSqliteIdentifier,
 } from "../infra/sqlite-schema-sql.js";
 import { AGENT_COLD_NAVIGATION_SCHEMA_VERSION as target } from "./openclaw-agent-db-contract.js";
-import { agentDatabaseIntegrityBeforeMutationSteps } from "./openclaw-agent-db-schema-admission.js";
 import {
   assertOpenClawAgentSchemaContains,
   getOpenClawAgentMigrationSchema,
 } from "./openclaw-agent-db-schema-helpers.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { assertOpenClawMigrationWitnessPreserved } from "./openclaw-migration-witness.js";
+import { AGENT_ARCHIVE_UNDO_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   resolveSchemaMigrationBackupTables,
   resolveSchemaMigrationIntegrityCheck,
@@ -225,11 +228,17 @@ it("scopes a requested pending-input mutation check before crossing from v38 to 
   await withFixture("integrity-scope.sqlite", async ({ database }) => {
     const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
     try {
-      for (const check of agentDatabaseIntegrityBeforeMutationSteps(
+      // Continuation (karmaterminal): the startup gate's crossing to the current schema also
+      // includes recipient authority, so this checks the crossing to upstream's own 45.
+      for (const check of sqliteIntegrityCheckSteps(
         database,
-        "main",
         database.location()!,
-        { integrityCheck: "quick" },
+        undefined,
+        resolveSchemaMigrationIntegrityCheck({
+          kind: "agent",
+          foundVersion: predecessor,
+          supportedVersion: AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+        }),
       )) {
         runSqliteIntegrityCheckSync(check);
       }

@@ -11,7 +11,10 @@ export { LEGACY_PARTICIPANT_OPTIONAL_COLUMNS } from "./openclaw-agent-schema-his
 
 const MIGRATION_TABLE = "session_participants_identity_migration";
 export function migrateSessionParticipantsSchema(database: DatabaseSync, pathname: string): void {
-  if (!tableExists(database, "session_participants")) {
+  if (
+    !tableExists(database, "session_participants") ||
+    tableHasColumn(database, "session_participants", "identity_namespace")
+  ) {
     return;
   }
   assertSqliteSchemaContains(database, pathname, LEGACY_PARTICIPANTS_SCHEMA, {

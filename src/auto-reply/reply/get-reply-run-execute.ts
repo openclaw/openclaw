@@ -121,15 +121,8 @@ export async function executePreparedReplyRun(
     authProfileId,
     authProfileIdSource,
   } = state;
-  const {
-    prefixedCommandBody,
-    queuedBody,
-    transcriptBody,
-    transcriptCommandBody,
-    media: promptMedia,
-    inboundMediaIndexes,
-    currentInboundContext,
-  } = state.promptBodies;
+  // The text bodies are re-read below after the system-event refresh.
+  const { media: promptMedia, inboundMediaIndexes } = state.promptBodies;
   const {
     params,
     runtimePolicySessionKey,
@@ -288,6 +281,11 @@ export async function executePreparedReplyRun(
       extractedFileImages: opts?.extractedFileImages,
     }),
   );
+  // Continuation: system-event bodies refresh here, after admission, and managed-delivery turn
+  // adoption binds in managed-delivery-turn-lifecycle.ts.
+  const refreshed = await state.refreshSystemEventPromptBodies();
+  const { prefixedCommandBody, queuedBody, transcriptBody, transcriptCommandBody } = refreshed;
+  const { currentInboundContext, managedDeliveries } = refreshed;
   const sourceMessageId =
     normalizeOptionalString(sessionCtx.MessageSidFull) ??
     normalizeOptionalString(sessionCtx.MessageSid);
@@ -394,6 +392,7 @@ export async function executePreparedReplyRun(
           senderIsOwner: command.senderIsOwner,
           requesterOrigin,
           ...(inputIdempotencyKey ? { idempotencyKey: inputIdempotencyKey } : {}),
+          ...managedDeliveries.turnInput(opts),
           provenance: inputProvenance ?? readDirectChannelInputProvenance(ctx),
           ...(Object.keys(transport).length > 0 ? { transport } : {}),
           ...(userTurnMediaForPersistence.length > 0 ? { media: userTurnMediaForPersistence } : {}),
@@ -795,6 +794,11 @@ export async function executePreparedReplyRun(
     : undefined;
   const cronCreatorAuthorityCapability =
     inheritedCronCreatorAuthorityCapability ?? createdCronCreatorAuthorityCapability;
+  // Bind only once nothing but the run remains. A throw while the run is assembled
+  // (e.g. a provider plugin hook) leaves the adoption claims unbound: they lapse with
+  // their lease and the pending sweep replays each row once. Accepted edge: up to one
+  // lease of delay after a visible turn failure.
+  const managedTurn = managedDeliveries.bind(followupRun, opts, userTurnTranscriptRecorder);
   const execute = async () => {
     const result = await runReplyAgent({
       ...params,
@@ -817,12 +821,12 @@ export async function executePreparedReplyRun(
       opts:
         authorityRunId || cronCreatorAuthorityCapability || providerNotice
           ? {
-              ...opts,
+              ...managedTurn.opts,
               ...(authorityRunId ? { runId: authorityRunId } : {}),
               ...(cronCreatorAuthorityCapability ? { cronCreatorAuthorityCapability } : {}),
               ...(providerNotice ? { providerNotice } : {}),
             }
-          : opts,
+          : managedTurn.opts,
       sessionEntry: preparedSessionState.sessionEntry,
       runtimePolicySessionKey,
       resolvedVerboseLevel: resolvedVerboseLevel ?? "off",
@@ -832,6 +836,7 @@ export async function executePreparedReplyRun(
       typingMode,
       resetTriggered: effectiveResetTriggered,
       replyThreadingOverride: replyThreading,
+      isContinuationWake: context.isContinuationWake,
       replyOperation: providedReplyOperation,
     });
     // A thrown terminal failure can bypass the runner's final payload builder.
@@ -845,8 +850,8 @@ export async function executePreparedReplyRun(
   return createdCronCreatorAuthorityCapability
     ? runWithCronCreatorAuthorityCapability(
         createdCronCreatorAuthorityCapability,
-        execute,
+        () => managedTurn.run(execute),
         opts?.abortSignal,
       )
-    : execute();
+    : managedTurn.run(execute);
 }

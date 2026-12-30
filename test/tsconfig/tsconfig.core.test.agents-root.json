@@ -20,6 +20,8 @@
     "../../src/agents/code-mode*.test.tsx",
     "../../src/agents/model-*.test.ts",
     "../../src/agents/model-*.test.tsx",
+    "../../src/agents/prepared-model*.test.ts",
+    "../../src/agents/prepared-model*.test.tsx",
     "../../src/agents/prepared-model-runtime*.test.ts",
     "../../src/agents/prepared-model-runtime*.test.tsx",
     "../../src/agents/session-*.test.ts",
@@ -29,6 +31,8 @@
     "../../src/agents/workspace-access.test.ts",
     "../../src/agents/workspace-bootstrap-policy.test.ts",
     "../../src/agents/workspace-input-attachments.test.ts",
-    "../../src/agents/workspace-memory-client.test.ts"
+    "../../src/agents/workspace-memory-client.test.ts",
+    "../../src/agents/embedded-agent-*.test.ts",
+    "../../src/agents/embedded-agent-*.test.tsx"
   ]
 }

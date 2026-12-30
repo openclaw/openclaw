@@ -432,6 +432,17 @@ const reviewed = new Map([
 
 const reviewedOperations = new Map([
   [
+    "src/auto-reply/continuation/custody/custody-store.kernel.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["selectRecords"],
+        evidence:
+          "Worker list and boot reads run in custody-store.worker.ts. The one host caller is the CLI one-shot `openclaw continuations fence-status`: custody-store.ts listContinuationRecordsReadOnly over an artifact-preserving read-only snapshot, refused while a Gateway or embedded agent owns the state.",
+      },
+    ],
+  ],
+  [
     "src/cron/store/save.kernel.ts",
     [
       {
@@ -811,6 +822,17 @@ const reviewedOperations = new Map([
         ],
         evidence:
           "Entry deletion is reached by worker/maintenance lifecycle, reclamation, purge and finalization kernels, or cleanup-utils.ts offline reset. Legacy deletion and window rehome also serve replacement-state and Doctor legacy repair. Lifecycle/replacement dispatch durable main-thread work to workers after memory exits; legacy mutation requires doctor-fix, while startup, onboarding and agent creation use detect.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-accessor.sqlite-recipient-authority.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["advanceSessionRecipientAuthorityInTransaction"],
+        evidence:
+          "The in-transaction epoch advance runs only inside its writer's transaction. Sharing-worker writers: capture (session-recipient-authority.worker.ts), membership removal (session-sharing-store.native.ts, worker-only) and owner assignment (assignSessionOwner; its only production caller is session-sharing-store.worker.ts). Visibility narrowing (session-accessor.sqlite-entry-mutation.ts) commits in session-entry-patch.worker.ts or session-meta-entry.worker.ts and is refused on the main thread. Deletion goes through deleteSessionEntryRows (reviewed above). Main-thread execution is limited to Doctor/migration maintenance owners, reclamation-run.ts's native branch (hasNativeReclamationOwner) and resetSessionStore from cleanup-utils.ts offline reset; the Gateway runtime main thread has no caller.",
       },
     ],
   ],
@@ -3859,6 +3881,12 @@ const workerModules = new Set([
   "src/audit/message-delivery-audit-store.ts",
   "src/audit/message-delivery-progress-store.ts",
   "src/audit/message-execution-binding.ts",
+
+  // Runtime custody SQL runs in custody-store.worker.ts and custody-store.worker-handoffs.ts,
+  // reached only through custody-store.worker.ts <- openclaw-state-worker-runtime.ts. The one
+  // host reader is the CLI one-shot listing reviewed in reviewedOperations.
+  "src/auto-reply/continuation/custody/custody-store.kernel.ts",
+  "src/auto-reply/continuation/custody/custody-fold-cohorts.kernel.ts", // Only custody-store.worker.ts commands run fold-cohort SQL.
 
   "src/channels/message/ingress-queue-health.kernel.ts",
   "src/channels/message/ingress-queue-prune.kernel.ts",

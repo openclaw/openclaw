@@ -255,6 +255,11 @@ const loaders = {
     import("./session-repository-workspaces.worker.js").then(
       (m) => m.repositoryWorkspaceOperations,
     ),
+  // Continuation (karmaterminal): durable continuation custody, RFC §5.4.2.
+  continuationCustody: () =>
+    import("../auto-reply/continuation/custody/custody-store.worker.js").then(
+      (m) => m.continuationCustodyOperations,
+    ),
 };
 
 export type RegisteredStateWorkerOperations = WorkerOperationsFromLoaders<typeof loaders>;

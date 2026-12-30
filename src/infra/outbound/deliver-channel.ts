@@ -20,6 +20,11 @@ import {
   withPluginRuntimeRegistryScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
+import {
+  claimActiveContinuationEffect,
+  completeActiveContinuationEffect,
+  recordActiveContinuationTimeoutBarrier,
+} from "../../state/continuation-turn-context.js";
 import { formatErrorMessage } from "../errors.js";
 import type {
   ChannelHandler,
@@ -228,7 +233,31 @@ function createPluginHandler(
       if (preparationFailure) {
         throw preparationFailure.error;
       }
-      return send();
+      const continuationClaim = claimActiveContinuationEffect({
+        effectKind: "channel_egress",
+        conflictScopeKey: `channel:${params.channel}:${params.to}`,
+        payload: {
+          channel: params.channel,
+          to: params.to,
+          kind: "kind" in route ? route.kind : undefined,
+          text: "text" in route ? route.text : undefined,
+          mediaUrl: "mediaUrl" in route ? route.mediaUrl : undefined,
+        },
+        routeHint: {
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+        },
+      });
+      return send().then(
+        (result) => {
+          completeActiveContinuationEffect(continuationClaim, "confirmed_succeeded");
+          return result;
+        },
+        (err: unknown) => {
+          recordActiveContinuationTimeoutBarrier(continuationClaim);
+          throw err;
+        },
+      );
     };
     return params.withDirectAdapterHandoff
       ? await params.withDirectAdapterHandoff(initiate)

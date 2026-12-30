@@ -1,4 +1,5 @@
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
+import { isAcceptedSpawnCustodyRow } from "./subagent-registry-spawn-acceptance.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { hasPendingRequesterTurnResult } from "./subagent-requester-turn-custody.js";
 
@@ -24,7 +25,10 @@ export function subagentSweepAt(entry: SubagentRunRecord): number {
     needsSubagentActivation(entry) ||
     entry.delivery?.status === "pending" ||
     entry.delivery?.status === "in_progress" ||
-    entry.delivery?.status === "suspended"
+    entry.delivery?.status === "suspended" ||
+    // Continuation (karmaterminal, H1 v4): settled rows can still hold an arm or rollback
+    // custody, and only the sweeper decides those.
+    isAcceptedSpawnCustodyRow(entry)
   ) {
     return 0;
   }

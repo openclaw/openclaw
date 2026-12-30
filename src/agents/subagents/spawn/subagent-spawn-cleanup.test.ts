@@ -7,9 +7,16 @@ import { getRpcSource } from "../../../sessions/session-controller.rpc-sources.j
 import { createDeferredCore } from "../../../shared/deferred.js";
 import {
   bindSubagentSpawnCleanup,
+  cleanupFailedSpawnBeforeAgentStart,
   cleanupProvisionalSession,
   terminateAcceptedCollectorRun,
 } from "./subagent-spawn-cleanup.js";
+import type { SubagentGatewayRequest } from "./subagent-spawn-gateway.js";
+
+// Mirrors the module-local GatewayCall parameter. Declaring it keeps
+// callGateway.mock.calls a one-element tuple so request assertions can
+// destructure it instead of indexing an empty tuple.
+type GatewayRequest = SubagentGatewayRequest;
 
 function sessionChangedError(): Error {
   return Object.assign(new Error("session changed"), {
@@ -64,6 +71,25 @@ function setupCleanup(dispatchSessionMethod: () => Promise<unknown>) {
   return { cleanup, register };
 }
 
+it("resolves only when termination is confirmed and rejects after one failed attempt", async () => {
+  const confirmedGateway = vi.fn(async () => ({
+    ok: true,
+    aborted: true,
+    runIds: ["gateway-run"],
+  }));
+  await expect(
+    terminate({ sessionCleanup: "preserve", callGateway: confirmedGateway }),
+  ).resolves.toBeUndefined();
+
+  const unavailableGateway = vi.fn(async () => {
+    throw new Error("gateway unavailable");
+  });
+  await expect(
+    terminate({ sessionCleanup: "preserve", callGateway: unavailableGateway }),
+  ).rejects.toThrow("gateway unavailable");
+  expect(unavailableGateway).toHaveBeenCalledOnce();
+});
+
 it("retains its physical RPC source across cleanup and refuses a same-ID successor", async () => {
   const response = createDeferredCore<{ aborted: boolean; runIds: string[] }>();
   const dispatchSessionMethod = vi.fn(() => response.promise);
@@ -115,6 +141,67 @@ it("requires both frozen session identities before deletion", async () => {
   expect(callGateway).not.toHaveBeenCalled();
 });
 
+// An abort miss falls through to exact-session deletion only for a frozen identity;
+// deleting by key alone could remove a successor generation.
+it("never deletes by key alone when the accepted run's session identity is not frozen", async () => {
+  const callGateway = vi.fn(async (_request: GatewayRequest) => ({
+    ok: true,
+    aborted: false,
+    runIds: [],
+  }));
+
+  await expect(
+    terminate({ expectedSessionId: identity.expectedSessionId, callGateway }),
+  ).rejects.toThrow("Gateway did not confirm accepted child termination");
+
+  expect(callGateway).toHaveBeenCalledOnce();
+  expect(callGateway.mock.calls[0]?.[0]).toMatchObject({ method: "chat.abort" });
+});
+
+it("skips waited provisional deletion without a frozen session identity", async () => {
+  const callGateway = vi.fn();
+  const waitForCleanup = vi.fn(async () => {});
+
+  await expect(
+    cleanupFailedSpawnBeforeAgentStart({
+      childSessionKey,
+      waitForSessionDeletion: true,
+      waitForCleanup,
+      expectedLifecycleRevision: identity.expectedLifecycleRevision,
+      callGateway,
+    }),
+  ).resolves.toEqual({ attachmentsRemoved: true, sessionDeleted: false });
+
+  expect(waitForCleanup).not.toHaveBeenCalled();
+  expect(callGateway).not.toHaveBeenCalled();
+});
+
+// Termination is the ONLY place the live ownership predicate is consumed. When
+// ownership flips after acceptance but before cleanup, termination makes one
+// bounded attempt and must not delete a successor-owned session or retry.
+it("makes one bounded attempt and deletes nothing once cleanup ownership has flipped", async () => {
+  const callGateway = vi.fn(async (_request: GatewayRequest) => ({
+    ok: true,
+    aborted: false,
+    runIds: [],
+  }));
+
+  await terminate({ ...identity, isCurrent: () => false, callGateway });
+
+  // No successor-owned session deletion.
+  expect(
+    callGateway.mock.calls.filter(
+      ([request]) => (request as { method?: string }).method === "sessions.delete",
+    ),
+  ).toHaveLength(0);
+  // Bounded: termination makes a single attempt, so there is no second abort either.
+  expect(
+    callGateway.mock.calls.filter(
+      ([request]) => (request as { method?: string }).method === "chat.abort",
+    ).length,
+  ).toBeLessThanOrEqual(1);
+});
+
 it("reports uncertain termination while retaining the accepted child", async () => {
   const failure = new Error("gateway unavailable");
   const dispatchSessionMethod = vi.fn(async () => {
@@ -144,6 +231,13 @@ it("reports uncertain termination while retaining the accepted child", async () 
   }
 });
 
+// Termination resolves when the accepted run is stopped or provably no longer
+// ours, and rejects when that is unconfirmed; the rollback, sweep and collector
+// consumers translate the rejection into their kept-custody outcome. In the
+// successor case the abort confirmed a DIFFERENT run, so deletion was attempted
+// and refused with session-changed, which proves a successor owns the session:
+// resolved. Either way the point is the bound: exactly one abort plus one guarded
+// deletion, and no successor-owned session was deleted.
 it.each([
   ["missing run", { ok: true, aborted: false, runIds: [] }, false],
   [

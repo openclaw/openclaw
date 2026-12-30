@@ -290,10 +290,13 @@ describe("Doctor canonical pending-input repair", () => {
       });
       {
         using old = new DatabaseSync(filename);
+        // Continuation (karmaterminal): upstream's 42 has no recipient-authority table
+        // (AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION).
         if (tableHasColumn(old, "schema_meta", "min_reader")) {
           old.exec("ALTER TABLE schema_meta DROP COLUMN min_reader");
         }
         old.exec(`
+          DROP TABLE session_recipient_authority;
           ALTER TABLE session_members DROP COLUMN access;
           ALTER TABLE session_pending_inputs DROP COLUMN end_cause;
           ALTER TABLE session_pending_inputs DROP COLUMN origin_source_json;

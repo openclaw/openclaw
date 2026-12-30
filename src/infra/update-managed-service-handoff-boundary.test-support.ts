@@ -12,7 +12,7 @@ import {
 import { waitForFile } from "../../test/helpers/process-wait.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { writeTriageUpdateFailure } from "../commands/triage-update.js";
-import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { resolveTestNodeCommand, resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { writeRestartSentinel } from "./restart-sentinel.js";
 import * as handoffArtifacts from "./update-managed-service-handoff-artifacts.test-support.js";
 import type { ManagedServiceBoundaryOptions } from "./update-managed-service-handoff-boundary-contract.test-support.js";
@@ -290,7 +290,7 @@ export function createManagedServiceManagerBoundary({
       }
       if (selectedDriverPath) {
         expect(generated.commandArgv).toEqual([
-          resolveTestNodeExecPath(),
+          ...resolveTestNodeCommand(),
           selectedDriverPath,
           "update",
           "--yes",

@@ -52,6 +52,7 @@ import type {
   EffectiveToolInventoryResult,
   ResolveEffectiveToolInventoryParams,
 } from "./tools-effective-inventory.types.js";
+import { buildInventoryContinuationToolOpts } from "./tools/continuation-inventory-opts.js";
 
 function listIncludesTool(list: string[] | undefined, toolName: string): boolean {
   if (!Array.isArray(list)) {
@@ -421,6 +422,11 @@ export async function resolveEffectiveToolInventory(
         groupChannel: params.groupChannel ?? undefined,
         groupSpace: params.groupSpace ?? undefined,
         allowGatewaySubagentBinding: true,
+        // Inventory-only path: register continuation tools via stub callbacks when
+        // enabled so /status and tools-effective reflect the full
+        // docs/design/continue-work-signal-v2.md §2.1 surface.
+        // Runtime side effects still only run on live runner paths.
+        ...buildInventoryContinuationToolOpts(params.cfg),
       },
       undefined,
       diagnostics.onFilter,

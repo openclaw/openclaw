@@ -59,6 +59,8 @@ import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import { createRequesterTranscriptWriter } from "../../test-helpers/requester-transcript-writer.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { createStructuredOutputTool } from "../../tools/structured-output-tool.js";
+import * as announceSources from "../announce/subagent-announce-controller-source.js";
+import * as deliveryRuntime from "../announce/subagent-announce-delivery.runtime.js";
 import { readSubagentRunAnnounceResultUsing } from "../announce/subagent-announce-result.js";
 import {
   captureRequesterContinuationCaller,
@@ -2473,6 +2475,110 @@ describe("subagent registry lifecycle hardening", () => {
     );
   });
 
+  it("settles a pending continuation election after its delivery was dropped", async () => {
+    const entry = createRunEntry({
+      endedAt: 4_000,
+      outcome: { status: "ok" },
+      expectsCompletionMessage: true,
+      suppressCompletionDelivery: true,
+      continuationElectionPending: true,
+    });
+    const runSubagentAnnounceFlow = vi.fn<LifecycleControllerParams["runSubagentAnnounceFlow"]>(
+      async (params) => {
+        params.onContinuationElectionResolved?.({ durableBracketDecision: true });
+        return "delivered";
+      },
+    );
+    const controller = createLifecycleController({ entry, runSubagentAnnounceFlow });
+
+    const join = observeRootWork();
+    expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+    await join();
+
+    expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
+    expect(runSubagentAnnounceFlow.mock.calls[0]?.[0]).toMatchObject({
+      hasPendingContinuationElection: true,
+      suppressRequesterPost: true,
+    });
+    expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+    expect(readLifecycleRun(entry).continuationElectionPending).toBeUndefined();
+  });
+
+  it("keeps an unresolved continuation election open after its delivery was dropped", async () => {
+    const entry = createRunEntry({
+      endedAt: 4_000,
+      outcome: { status: "ok" },
+      expectsCompletionMessage: true,
+      suppressCompletionDelivery: true,
+      continuationElectionPending: true,
+    });
+    const runSubagentAnnounceFlow = vi.fn<LifecycleControllerParams["runSubagentAnnounceFlow"]>(
+      async (params) => {
+        await params.onContinuationElectionUnresolved?.();
+        return "undelivered";
+      },
+    );
+    const controller = createLifecycleController({ entry, runSubagentAnnounceFlow });
+
+    await startFailedCleanup(controller, entry);
+
+    expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
+    expect(readLifecycleRun(entry).continuationElectionPending).toBe(true);
+    expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
+  });
+
+  it("finishes a dropped delivery without the announce flow when no election is owed", async () => {
+    const entry = createRunEntry({
+      endedAt: 4_000,
+      outcome: { status: "ok" },
+      expectsCompletionMessage: true,
+      suppressCompletionDelivery: true,
+      continuationCustodyArmed: false,
+    });
+    const runSubagentAnnounceFlow = vi.fn<LifecycleControllerParams["runSubagentAnnounceFlow"]>(
+      async () => "delivered",
+    );
+    const controller = createLifecycleController({ entry, runSubagentAnnounceFlow });
+
+    const join = observeRootWork();
+    expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+    await join();
+
+    expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
+    expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+  });
+
+  it("finishes cleanup when delivery is dropped while its source is being reserved", async () => {
+    const entry = createRunEntry({
+      endedAt: 4_000,
+      outcome: { status: "ok" },
+      expectsCompletionMessage: true,
+      continuationCustodyArmed: false,
+    });
+    const reserve = vi
+      .spyOn(announceSources, "reserveSubagentCompletionControllerSource")
+      .mockImplementation(async () => {
+        readLifecycleRun(entry).suppressCompletionDelivery = true;
+        return undefined;
+      });
+    onTestFinished(() => reserve.mockRestore());
+    const runSubagentAnnounceFlow = vi.fn<LifecycleControllerParams["runSubagentAnnounceFlow"]>(
+      async () => "delivered",
+    );
+    const controller = createLifecycleController({ entry, runSubagentAnnounceFlow });
+
+    const join = observeRootWork();
+    expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+    await join();
+
+    expect(reserve).toHaveBeenCalledOnce();
+    expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
+    expect(runtimeMocks.log).not.toHaveBeenCalledWith(
+      expect.stringContaining("requester is unavailable"),
+    );
+    expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+  });
+
   it.each([
     {
       name: "failure",
@@ -3576,6 +3682,67 @@ describe("subagent registry lifecycle hardening", () => {
         expect(saved.execution.outcome).toEqual(outcome);
       }
       expect(beforeWrite).toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { requesterSessionKey: "main", recorded: "rev", live: "rev", settles: true },
+    { requesterSessionKey: "agent:main:main", recorded: "rev", live: "rev", settles: true },
+    { requesterSessionKey: "main", recorded: undefined, live: undefined, settles: true },
+    {
+      requesterSessionKey: "main",
+      recorded: "rev",
+      live: "rev",
+      liveChainId: "chain-of-a-later-turn",
+      settles: true,
+    },
+    { requesterSessionKey: "main", recorded: undefined, live: "after-reset", settles: false },
+    {
+      requesterSessionKey: "main",
+      recorded: undefined,
+      live: undefined,
+      liveSessionId: "replacement-session",
+      settles: false,
+    },
+  ])(
+    "give-up for $requesterSessionKey (recorded=$recorded, live=$live, session=$liveSessionId, chain=$liveChainId) settles: $settles",
+    async ({ requesterSessionKey, recorded, live, liveSessionId, liveChainId, settles }) => {
+      const requester = {
+        sessionId: liveSessionId ?? "requester-session",
+        lifecycleRevision: live,
+        continuationChainId: liveChainId ?? "requester-chain",
+        updatedAt: 1,
+      };
+      using entryRead = vi
+        .spyOn(deliveryRuntime, "loadSessionEntryByKey")
+        .mockImplementation(async (key) => (key === "agent:main:main" ? requester : undefined));
+      const entry = createRunEntry({
+        requesterSessionKey,
+        requesterAgentId: "main",
+        completionRequesterSessionId: "requester-session",
+        completionRequesterLifecycleRevision: recorded,
+        completionRequesterContinuationChainId: "requester-chain",
+        endedAt: 4_000,
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        expectsCompletionMessage: true,
+        delivery: { status: "pending" },
+        outcome: { status: "ok" },
+        retainAttachmentsOnKeep: true,
+      });
+      const controller = createLifecycleController({
+        entry,
+        getRuntimeConfig: () => ({ agents: { defaults: { continuation: { enabled: true } } } }),
+      });
+      const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
+      settle.mockClear();
+
+      const join = observeRootWork();
+      await controller.finalizeResumedAnnounceGiveUp({ entry });
+      await join();
+
+      expect(entryRead).toHaveBeenCalledWith("agent:main:main", "main");
+      expect(settle).toHaveBeenCalledTimes(settles ? 1 : 0);
+      expect(readLifecycleRun(entry).delivery?.status).toBe(settles ? "delivered" : "not_required");
     },
   );
 

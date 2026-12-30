@@ -1,8 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { VERSION } from "../version.js";
+import { AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION } from "./openclaw-agent-continuation-lineage-schema.js";
 import { publishAgentSchemaMetadata } from "./openclaw-agent-db-metadata.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "./openclaw-agent-db.generated.js";
+import { AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION } from "./openclaw-agent-recipient-authority-schema.js";
 import { ensureColumn, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 
 type OpenClawAgentMetadataDatabase = {
@@ -15,9 +17,17 @@ export function hasCurrentAgentSchemaMetadata(
   targetVersion: number,
   minReader = targetVersion,
 ): boolean {
-  const lowerFloor = minReader < targetVersion;
+  const strictFloorVersion =
+    targetVersion >= AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
+      ? AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
+      : targetVersion >= AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION
+        ? AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION
+        : 0;
+  const strictFloor = strictFloorVersion > 0;
+  const effectiveMinReader = strictFloor ? Math.max(minReader, strictFloorVersion) : minReader;
+  const lowerFloor = effectiveMinReader < targetVersion;
   const hasFloorColumn = tableHasColumn(db, "schema_meta", "min_reader");
-  if (lowerFloor && !hasFloorColumn) {
+  if ((lowerFloor || strictFloor) && !hasFloorColumn) {
     return false;
   }
   const row = db // sqlite-allow-raw -- Read-only metadata comparison.
@@ -31,7 +41,8 @@ export function hasCurrentAgentSchemaMetadata(
   return (
     row !== undefined &&
     row.schema_version === targetVersion &&
-    (!hasFloorColumn || (row.min_reader ?? null) === (lowerFloor ? minReader : null)) &&
+    (!hasFloorColumn ||
+      (row.min_reader ?? null) === (strictFloor || lowerFloor ? effectiveMinReader : null)) &&
     row.app_version === VERSION &&
     row.agent_id === agentId
   );
@@ -43,12 +54,20 @@ export function persistAgentSchemaMetadata(
   targetVersion: number,
   minReader = targetVersion,
 ): void {
-  const lowerFloor = minReader < targetVersion;
-  if (lowerFloor) {
+  const strictFloorVersion =
+    targetVersion >= AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
+      ? AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
+      : targetVersion >= AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION
+        ? AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION
+        : 0;
+  const strictFloor = strictFloorVersion > 0;
+  const effectiveMinReader = strictFloor ? Math.max(minReader, strictFloorVersion) : minReader;
+  const lowerFloor = effectiveMinReader < targetVersion;
+  if (lowerFloor || strictFloor) {
     ensureColumn(db, "schema_meta", "min_reader INTEGER");
   }
-  const hasFloor = lowerFloor || tableHasColumn(db, "schema_meta", "min_reader");
-  const publishedMinReader = lowerFloor ? minReader : null;
+  const hasFloor = lowerFloor || strictFloor || tableHasColumn(db, "schema_meta", "min_reader");
+  const publishedMinReader = strictFloor || lowerFloor ? effectiveMinReader : null;
   const now = Date.now();
   const metadata = {
     role: "agent" as const,
@@ -80,7 +99,7 @@ export function persistAgentSchemaMetadata(
   publishAgentSchemaMetadata(db, {
     role: "agent",
     schemaVersion: targetVersion,
-    ...(lowerFloor ? { minReader } : {}),
+    ...(strictFloor || lowerFloor ? { minReader: effectiveMinReader } : {}),
     agentId,
   });
 }

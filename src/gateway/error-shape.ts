@@ -21,6 +21,7 @@ import {
   createAgentDatabaseAdmissionErrorShape,
 } from "../state/agent-database-admission.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
+import { ExpectedExistingSessionChangedError } from "./server-methods/agent-expected-session.js";
 
 function readProviderAuthoredDisplayMessage(candidates: unknown[]): string | undefined {
   for (const candidate of candidates) {
@@ -48,6 +49,8 @@ export function errorShapeFromError(
   const { message, ...metadata } = opts ?? {};
   if (error instanceof ConfigReadOnlyError) {
     metadata.details = { code: error.code };
+  } else if (error instanceof ExpectedExistingSessionChangedError) {
+    metadata.details = error.details;
   }
   const outcomeUnknown = hasSqliteWorkerOutcomeUnknown(error);
   const candidates = collectNestedErrorCandidates(error);

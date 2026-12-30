@@ -1,4 +1,5 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { resolveCompletionRequesterContinuationChainId } from "../../auto-reply/continuation/delegate-fold-payment.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import {
   mergeAcceptedSessionSpawnsForRun,
@@ -213,6 +214,11 @@ export async function dispatchSessionsSendFollowup(
               completionRequesterSessionId: replyContext.requesterSession?.sessionId,
               completionRequesterLifecycleRevision:
                 replyContext.requesterSession?.lifecycleRevision,
+              completionRequesterContinuationChainId:
+                replyContext.requesterSession &&
+                !("requesterSessionEntryMissing" in replyContext.requesterSession)
+                  ? resolveCompletionRequesterContinuationChainId(replyContext.requesterSession)
+                  : undefined,
             },
             {
               assertCurrent,

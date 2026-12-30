@@ -332,7 +332,10 @@ export async function executeQueuedContextEngineCompaction(input: {
             compactionTarget: params.trigger === "manual" ? "threshold" : "budget",
             customInstructions: params.customInstructions,
             force: params.force === true || params.trigger === "manual",
-            ...(params.trigger ? { reason: params.trigger } : {}),
+            // An agent-requested compaction has no host-owned reason.
+            ...(params.trigger && params.trigger !== "volitional"
+              ? { reason: params.trigger }
+              : {}),
             runtimeContext,
             runtimeSettings: contextEngineRuntimeSettings,
           },

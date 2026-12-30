@@ -59,6 +59,11 @@ import {
   type CanonicalSessionCandidate,
   type CanonicalSessionCandidateFact,
 } from "./doctor-session-canonical-candidates.js";
+import {
+  canonicalRepairChangesEffectiveOwner,
+  deleteSessionRecipientAuthoritiesForCanonicalRepair,
+  reconcileSessionRecipientAuthorityForCanonicalRepair,
+} from "./doctor-session-recipient-authority-repair.js";
 
 function createCanonicalRepairRemoval(
   candidate: CanonicalSessionCandidate,
@@ -358,6 +363,18 @@ async function repairCanonicalSessionGroupsInSingleDatabase(
         })),
       );
       for (const group of groups) {
+        reconcileSessionRecipientAuthorityForCanonicalRepair({
+          canonicalKey: group.selected.winner.canonicalKey,
+          destination: database,
+          ownerChanged: canonicalRepairChangesEffectiveOwner(group.candidates, group.selected),
+          sources: [
+            {
+              database,
+              sessionKeys: group.candidates.map((candidate) => candidate.sessionKey),
+              winnerSessionKey: group.selected.winner.sessionKey,
+            },
+          ],
+        });
         applyCanonicalDestinationArtifacts({
           copyWinnerAlias: true,
           database,
@@ -461,6 +478,25 @@ async function repairCanonicalSessionGroup(
     agentId: destination.agentId,
     allowCanonicalRepair: true,
     afterUpsertsInTransaction: (destinationDatabase) => {
+      reconcileSessionRecipientAuthorityForCanonicalRepair({
+        canonicalKey: winner.canonicalKey,
+        destination: destinationDatabase,
+        ownerChanged: canonicalRepairChangesEffectiveOwner(candidates, selected),
+        sources: [...byDatabase.entries()].map(([sqlitePath, storeCandidates]) => {
+          const sourceAgentId = storeCandidates[0]?.agentId;
+          if (!sourceAgentId) {
+            throw new Error(`Canonical repair source is empty for ${sqlitePath}`);
+          }
+          return {
+            database:
+              sqlitePath === destination.sqlitePath
+                ? destinationDatabase
+                : openOpenClawAgentDatabase({ agentId: sourceAgentId, path: sqlitePath }),
+            sessionKeys: storeCandidates.map((candidate) => candidate.sessionKey),
+            winnerSessionKey: sqlitePath === winner.sqlitePath ? winner.sessionKey : undefined,
+          };
+        }),
+      });
       applyCanonicalDestinationArtifacts({
         copyWinnerAlias: winnerInDestination,
         database: destinationDatabase,
@@ -497,6 +533,12 @@ async function repairCanonicalSessionGroup(
     const result = await applySessionEntryLifecycleMutation({
       agentId: storeCandidate.agentId,
       allowCanonicalRepair: true,
+      afterUpsertsInTransaction: (database) => {
+        deleteSessionRecipientAuthoritiesForCanonicalRepair(
+          database,
+          storeCandidates.map((candidate) => candidate.sessionKey),
+        );
+      },
       removals: storeCandidates.map((candidate) =>
         createCanonicalRepairRemoval(candidate, {
           archiveRemovedTranscript: true,

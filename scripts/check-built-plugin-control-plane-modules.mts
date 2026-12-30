@@ -6,6 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as ts from "typescript/ast";
 import { API } from "typescript/sync";
+import { isNodeCompilerArg } from "../node-runtime-env.mjs";
 import { resolveNodeRuntimeExecutable } from "../src/infra/node-runtime-executable.ts";
 import { collectSourceCheckoutPluginBuildEntries } from "./lib/bundled-plugin-build-entries.mjs";
 import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
@@ -176,7 +177,7 @@ export function probeBuiltPluginControlPlaneModules(
   const encodedTargets = Buffer.from(JSON.stringify(modules), "utf8").toString("base64url");
   const result = spawnSync(
     resolveNodeRuntimeExecutable() ?? process.execPath,
-    ["-e", REQUIRE_PROBE_SOURCE, encodedTargets],
+    [...process.execArgv.filter(isNodeCompilerArg), "-e", REQUIRE_PROBE_SOURCE, encodedTargets],
     {
       cwd: rootDir,
       encoding: "utf8",

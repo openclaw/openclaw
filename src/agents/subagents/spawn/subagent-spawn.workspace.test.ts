@@ -6,6 +6,7 @@ import {
   installSessionStoreCaptureMock,
   loadSubagentSpawnModuleForTest,
   setupAcceptedSubagentGatewayMock,
+  setupCommittedSubagentRegistrationMock,
 } from "./subagent-spawn.test-helpers.js";
 
 const gateway = vi.fn();
@@ -104,6 +105,7 @@ beforeEach(async () => {
   for (const mock of [gateway, registerRun, updateStore, forkSession, initializeContext]) {
     mock.mockReset();
   }
+  setupCommittedSubagentRegistrationMock(registerRun);
   loadStore.mockReset().mockReturnValue({});
   depth = 0;
   activeChildren = 0;

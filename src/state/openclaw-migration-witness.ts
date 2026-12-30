@@ -33,6 +33,11 @@ import { withoutOutboxEnqueueSequence } from "./openclaw-agent-outbox-sequence-m
 import { AGENT_TOOL_USAGE_SCHEMA_VERSION } from "./openclaw-agent-tool-usage-schema.js";
 import { assertMigrationWitnessRegistryPreserved } from "./openclaw-migration-witness-registry.js";
 import {
+  CONTINUATION_SESSION_NODE_COLUMNS,
+  skipsAdditive,
+  withAdditiveTables,
+} from "./openclaw-migration-witness.continuation.js";
+import {
   type OpenClawMigrationWitness,
   agentSchemaVersions,
   registryRowSchema,
@@ -50,7 +55,7 @@ import { resolveOpenClawRegisteredAgentDatabasePath } from "./openclaw-state-db.
 
 type OpenClawMigrationWitnessOwner = { role: "agent"; agentId: string } | { role: "global" };
 
-const ADDITIVE_AGENT_TABLES = new Map([
+const ADDITIVE_AGENT_TABLES = withAdditiveTables([
   ["session_transcript_cold_archive_chunks", AGENT_COLD_ARCHIVE_CHUNKS_SCHEMA_VERSION],
   ["session_creation_operations", AGENT_CREATION_OPERATIONS_SCHEMA_VERSION],
   ["session_transcript_active_event_facts", AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION],
@@ -66,7 +71,11 @@ const FIRST_USE_AGENT_TABLES = new Set(["session_transcript_cold_cleanup_marks"]
 const derivedMigrationColumns = new Map<string, ReadonlySet<string>>(
   Object.entries({
     ...AGENT_JSON_PREDICATE_COLUMNS,
-    session_nodes: [...AGENT_JSON_PREDICATE_COLUMNS.session_nodes, "archive_undo_marker"],
+    session_nodes: [
+      ...AGENT_JSON_PREDICATE_COLUMNS.session_nodes,
+      "archive_undo_marker",
+      ...CONTINUATION_SESSION_NODE_COLUMNS,
+    ],
     session_windows: ["row_transcript_json", "row_transcript_updated_at"],
     trajectory_runtime_events: ["event_utf8_bytes", "event_payload", "event_codec"],
     session_pending_inputs: ["end_cause", "origin_source_json"],
@@ -511,8 +520,8 @@ export function captureOpenClawMigrationWitness(
         continue;
       }
       schemaHash.update(JSON.stringify(object)).update("\n");
-      const introducedAt = ADDITIVE_AGENT_TABLES.get(object.tbl_name);
-      if (role === "agent" && introducedAt !== undefined && schemaVersion >= introducedAt) {
+      // Continuation (karmaterminal): recipient authority is skipped here too, at every version.
+      if (role === "agent" && skipsAdditive(ADDITIVE_AGENT_TABLES, object, schemaVersion)) {
         continue;
       }
       const indexKey = `${object.tbl_name}.${object.name}`;

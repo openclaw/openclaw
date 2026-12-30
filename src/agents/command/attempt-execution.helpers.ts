@@ -381,6 +381,10 @@ function formatFallbackTurns(
   return lines.join("\n");
 }
 
+/**
+ * Prefer the harvested summary, then retain recent turns within the fallback prompt budget.
+ * @internal Directly tested; production calls it in this module.
+ */
 export async function buildClaudeCliFallbackContextPrelude(
   entry: Parameters<typeof resolveClaudeCliHistoryBinding>[0],
 ): Promise<string> {
@@ -418,6 +422,16 @@ export async function buildClaudeCliFallbackContextPrelude(
     return "";
   }
   return sections.join("\n");
+}
+
+/** Claude CLI context prelude for a fallback retry the caller moved off claude-cli. */
+export async function resolveClaudeCliFallbackPrelude(
+  params: { isFallbackRetry: boolean; sessionEntry: SessionEntry | undefined },
+  isRawModelRun: boolean,
+): Promise<string> {
+  return !isRawModelRun && params.isFallbackRetry
+    ? await buildClaudeCliFallbackContextPrelude(params.sessionEntry)
+    : "";
 }
 
 export function createAcpVisibleTextAccumulator() {

@@ -38,7 +38,9 @@ export function findTranscriptEventMatchingInDatabase(
   }
   const matchesVisibleFinal =
     match.kind === "visible-final"
-      ? createVisibleAssistantResultEventMatcher(match.runId)
+      ? createVisibleAssistantResultEventMatcher(match.runId, {
+          excludeMirrors: match.excludeMirrors,
+        })
       : undefined;
   const read = (projection?: CurrentTranscriptProjection) => {
     if (match.kind === "acp-request" && projection?.hasUnindexedPrefix) {
@@ -71,6 +73,7 @@ export function findTranscriptEventMatchingInDatabase(
         : (event) => matchesTranscriptEvent(event, match, "navigation"),
       {
         diagnostics: request.diagnostics,
+        order: match.kind === "earliest-raw-bracket" ? "asc" : "desc",
         ...(match.kind === "custom-entry" ? { eventType: "custom" } : {}),
       },
     );

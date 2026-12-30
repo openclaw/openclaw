@@ -46,7 +46,7 @@ Settled-turn finalization uses the same configured Codex App Server transport as
 
 An internal system turn that mirrors no prompt and has no transcript recorder, such as the stranded-reply retry after a `message_tool_only` final, anchors its evidence at the turn's first mirrored row; the user turn that produced it stays prior context and is never borrowed as the turn's prompt.
 
-When settled-turn recovery rejects history, the `codex settled-turn finalization context capture failed` warning includes a stable `reason`, such as `item_limit`, `byte_limit`, `field_limit`, `unsupported_user_image`, or `snapshot_invalidated`. Unknown failures use `history_read_failed`. The warning excludes transcript content and exception text. Rejected history remains unavailable for finalization, and completed actions are never replayed.
+When settled-turn recovery rejects history, the `codex settled-turn finalization context capture failed` warning includes a stable `reason`, such as `item_limit`, `byte_limit`, `field_limit`, or `snapshot_invalidated`. Unknown failures use `history_read_failed`. The warning excludes transcript content and exception text. User and tool-result images are not replayed to the finalizer; each appears as a bounded text placeholder that names its media type. Rejected history remains unavailable for finalization, and completed actions are never replayed.
 
 The `codex_app_server.item` agent-event stream includes native item lifecycle events
 and raw function, custom/code-mode, local-shell, and tool-search call receipts.

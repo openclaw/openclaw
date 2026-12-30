@@ -46,6 +46,7 @@ import {
 import { migrateHistoricalStateImports } from "./openclaw-state-db-historical-imports.js";
 import { stateIndexOrderingMigrations } from "./openclaw-state-db-index-ordering-migrations.js";
 import { migrateMeetingTranscriptStartTime } from "./openclaw-state-db-meeting-chronology-migration.js";
+import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-continuation-lineage.js";
 import {
   classifySqliteTableReadError,
   ensureColumn,
@@ -523,6 +524,7 @@ export const versionedStateMigrations = [
   stateApprovalProfileMigration,
   stateWorkerLossRecoveryMigration,
   stateIndexRetirementMigration,
+  stateContinuationLineageMigration,
 ] as const;
 
 export function migrateBoundedStateSchema(
@@ -552,6 +554,7 @@ export function migrateBoundedStateSchema(
     stateApprovalProfileMigration,
     stateWorkerLossRecoveryMigration,
     stateIndexRetirementMigration,
+    stateContinuationLineageMigration,
   ];
   const pending = migrations.filter(({ version }) => version > previousVersion);
   if (
@@ -561,9 +564,9 @@ export function migrateBoundedStateSchema(
     return undefined;
   }
   const tables = new Set(pending.flatMap((migration) => migration.tables));
-  const indexes = getCanonicalSqliteNamedIndexContracts(OPENCLAW_STATE_SCHEMA_SQL).filter((index) =>
-    tables.has(index.tableName),
-  );
+  const indexes = getCanonicalSqliteNamedIndexContracts(
+    resolveOpenClawStateCanonicalSchema(db),
+  ).filter((index) => tables.has(index.tableName));
   const sourceSchema = getOpenClawStatePredecessorSchema(previousVersion);
   if (
     !options.versionMigrationOnly &&

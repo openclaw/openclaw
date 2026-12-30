@@ -28,6 +28,7 @@ import {
   AgentHarnessToolPolicyError,
   isAgentHarnessPreflightError,
   isAgentHarnessThreadBusyRefusal,
+  isAgentHarnessThreadHeldRefusal,
 } from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
@@ -37,8 +38,10 @@ import {
   resolveReplyExpectation,
 } from "../../agents/reply-completion.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
+import { isSqliteTranscriptMutationConflict } from "../../config/sessions/session-mutation-conflict-error.js";
 import { SessionReplayAdmissionConflictError } from "../../config/sessions/work-start-error.js";
 import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { logVerbose } from "../../globals.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
@@ -144,6 +147,7 @@ export async function handleAgentExecutionError(params: {
         sessionKey: turn.sessionKey,
         onTerminalEvent: run.internalEventExecution?.onTerminalEvent,
         startedAt: params.state.turnStartedAtMs,
+        isContinuationWake: turn.isContinuationWake,
         getLifecycleGeneration: () => params.state.lifecycleGeneration,
         resolveTerminationFields: (error) =>
           resolveReplyOperationTerminationFields(
@@ -246,6 +250,21 @@ export async function handleAgentExecutionError(params: {
     kind: "final" as const,
     payload: markAgentRunFailureReplyPayload({ text }),
   });
+  if (
+    turn.followupRun.run.internalEventExecution &&
+    isSqliteTranscriptMutationConflict(err) &&
+    turn.replyOperation?.sourceReplyDelivered === false
+  ) {
+    // A newer writer, such as room input, moved the transcript under this event turn (a
+    // continuation wake or other background event), and its prepared reply cannot rebase over
+    // it. Yield as preemption does: no failed run and no interrupted run to recover (#1475 D3a).
+    // A turn that already answered its source keeps failure settlement.
+    if (turn.replyOperation.supersede()) {
+      logVerbose(
+        `event turn yielded to a newer transcript writer: ${turn.sessionKey ?? turn.followupRun.run.sessionId}`,
+      );
+    }
+  }
   const replyOperationAbortAction = resolveReplyOperationAbortAction(err);
   if (replyOperationAbortAction) {
     return replyOperationAbortAction;
@@ -336,6 +355,7 @@ export async function handleAgentExecutionError(params: {
       defaultRuntime.error(
         `Agent runtime stayed busy; giving up run ${params.runId} after ${params.threadBusyRetry.attempts} retries: ${message}`,
       );
+      turn.opts?.onWorkWakeRefused?.();
       return await settleFailure({ text: exhausted });
     }
     params.threadBusyRetry.attempts += 1;
@@ -353,6 +373,9 @@ export async function handleAgentExecutionError(params: {
     return { kind: "retry" };
   }
   if (isAgentHarnessPreflightError(err)) {
+    if (isAgentHarnessThreadHeldRefusal(err) && !params.nativeWorkStarted) {
+      turn.opts?.onWorkWakeRefused?.();
+    }
     if (turn.followupRun.strandedReplyRetry && err instanceof AgentHarnessToolPolicyError) {
       const text = renderUserFacingText(
         `${err.runtimeLabel ?? "The selected model"} couldn't send this reply with the tools allowed in this chat. Use /model to choose a model from another provider, then ask again. To keep this model, ask an admin to review the chat's reply settings.`,

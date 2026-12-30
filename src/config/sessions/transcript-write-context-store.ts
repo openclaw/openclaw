@@ -4,11 +4,13 @@ import type {
 } from "../../agents/sessions/session-manager-types.js";
 import type { RunToolUsageRecorder } from "../../agents/tool-usage-recorder.js";
 import { AsyncContext } from "../../shared/async-context.js";
+import { getActiveContinuationTurnContext } from "../../state/continuation-turn-context-store.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type {
   SessionTranscriptContextVersion,
   SessionTranscriptWriteScope,
 } from "./session-accessor.sqlite-contract.js";
+import type { TranscriptContinuationTurnState } from "./session-accessor.types.js";
 import type { SessionActor } from "./session-actor-contract.js";
 import type { SessionEntryCohortReader } from "./session-entry-read-runtime.types.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
@@ -80,4 +82,18 @@ export const ownedTranscriptWriteContext = new AsyncContext<
 
 export function runWithoutOwnedSessionTranscriptWrites<T>(run: () => T): T {
   return ownedTranscriptWriteContext.exit(run);
+}
+
+/**
+ * Tells a worker which turn a transcript write belongs to. Call it where the command is sent;
+ * the worker checks the turn inside its write transaction.
+ */
+export function withContinuationTurnState<T extends { scope: SessionTranscriptWriteScope }>(
+  input: T,
+): T {
+  const active = getActiveContinuationTurnContext();
+  const continuationTurnState: TranscriptContinuationTurnState = active
+    ? { kind: "active-turn", turnRunId: active.turnRunId }
+    : { kind: "no-active-turn" };
+  return { ...input, scope: { ...input.scope, continuationTurnState } };
 }

@@ -3,6 +3,7 @@ import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
+import { resolveRuntimeCompilerArgs } from "../infra/runtime-worker-url.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import type { UpdateRunStep } from "../infra/update-run-record.js";
@@ -127,14 +128,13 @@ async function runReleaseCommand(
   timeoutMs: number,
   killGraceMs?: number,
 ) {
-  const childEnv = { ...env };
-  delete childEnv.OPENCLAW_LAUNCHER_IPC;
+  const childEnv = { ...env, OPENCLAW_LAUNCHER_IPC: undefined };
   const runReleaseChildCommand =
     args[0] === "plugins-on-boot"
       ? (await import("../gateway/windows-boot-plugin-command.js")).runWindowsBootPluginCommand
       : runCommandWithTimeout;
   const result = await runReleaseChildCommand(
-    [node, path.join(root, "openclaw.mjs"), "update", ...args],
+    [node, ...resolveRuntimeCompilerArgs(node), path.join(root, "openclaw.mjs"), "update", ...args],
     { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true, killGraceMs },
   );
   return {

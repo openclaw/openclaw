@@ -15,6 +15,7 @@ import type { ToolResultMessage } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
+import { sanitizeTranscriptToolCallBlock } from "../tool-call-shared.js";
 import { boundToolResult } from "./tool-result-bound.js";
 
 const log = createSubsystemLogger("agents/embedded-cli-dispatch");
@@ -152,12 +153,12 @@ export function createCliDispatchTranscriptRecorder(params: {
         enqueue(() =>
           buildZeroUsageAssistantMessage(
             [
-              {
-                type: "toolCall",
+              sanitizeTranscriptToolCallBlock({
+                type: "toolCall" as const,
                 id: toolCallId,
                 name: event.toolName,
                 arguments: event.args ?? {},
-              },
+              }),
             ],
             "toolUse",
             taintedAtStart,

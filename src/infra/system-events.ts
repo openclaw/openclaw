@@ -28,6 +28,7 @@ import {
   type SystemEventCapacity,
   type SystemEventDeparture,
 } from "./system-event-capacity.js";
+import * as managedDelivery from "./system-event-managed-delivery.js";
 import {
   getSystemEventStorePath,
   isSystemEventStoreCurrent,
@@ -35,7 +36,8 @@ import {
   recordSystemEventStoreReplaced,
 } from "./system-event-ownership.js";
 
-export type SystemEvent = {
+// Continuation (karmaterminal): managed delivery fields; see system-event-managed-delivery.ts.
+export type SystemEvent = managedDelivery.ManagedSystemEventFields & {
   id?: string;
   text: string;
   ts: number;
@@ -184,7 +186,8 @@ registerSystemEventStoreOwner(SYSTEM_EVENT_QUEUES_KEY, () => {
   }
 });
 
-type SystemEventOptions = {
+// Continuation (karmaterminal): managed delivery fields; see system-event-managed-delivery.ts.
+type SystemEventOptions = managedDelivery.ManagedSystemEventOptions & {
   sessionKey: string;
   inputProvenance?: InputProvenance;
   sessionStorePath?: string | null;
@@ -226,10 +229,12 @@ function getSessionQueue(sessionKey: string): SessionQueue | undefined {
 }
 
 function cloneSystemEvent(event: SystemEvent): SystemEvent {
-  return {
+  // Continuation: a consumed copy keeps its pool, so restoring it cannot move it to the other pool.
+  return managedDelivery.keepPool(wakeEvents, event, {
     ...event,
     ...(event.deliveryContext ? { deliveryContext: { ...event.deliveryContext } } : {}),
-  };
+    ...(event.recipientAuthority ? { recipientAuthority: { ...event.recipientAuthority } } : {}),
+  });
 }
 
 export function isSystemEventContextChanged(
@@ -325,20 +330,21 @@ function enqueueOwnedSystemEventEntry(
   const matches = (event: SystemEvent) =>
     (event.contextKey ?? null) === normalizedContextKey &&
     areDeliveryContextsEqual(event.deliveryContext, normalizedDeliveryContext);
+  const same = managedDelivery.sameAs(options, sameIdentity, matches);
+  const slot = managedDelivery.resolveSlot(options, entry.queue, same);
   if (options.replace) {
     if (normalizedContextKey === null) {
       throw new Error("replaced system events require a contextKey");
     }
     const matching = entry.queue.filter(matches);
-    if (matching.length === 1 && matching[0] && sameIdentity(matching[0])) {
+    if (matching.length === 1 && matching.every(same)) {
       return rejectDuplicate(trace);
     }
-  } else if (receiptOptions?.allowDuplicate !== true) {
+  } else if (slot === null) {
+    return rejectDuplicate(trace);
+  } else if (!slot && receiptOptions?.allowDuplicate !== true) {
     const duplicate = (event: SystemEvent | undefined) =>
-      event !== undefined &&
-      !turnOwners.get(event)?.automation &&
-      sameIdentity(event) &&
-      matches(event);
+      event !== undefined && !turnOwners.get(event)?.automation && same(event);
     if (
       normalizedContextKey === null ? duplicate(entry.queue.at(-1)) : entry.queue.some(duplicate)
     ) {
@@ -346,7 +352,7 @@ function enqueueOwnedSystemEventEntry(
     }
   }
   const pooled = entry.queue.filter((event) => wakeEvents.has(event) === wake);
-  if (pooled.length >= MAX_EVENTS && !(options.replace && pooled.some(matches))) {
+  if (!slot && pooled.length >= MAX_EVENTS && !(options.replace && pooled.some(matches))) {
     if (receiptOptions?.deferWhenFull) {
       return null;
     }
@@ -383,6 +389,7 @@ function enqueueOwnedSystemEventEntry(
       ...(sessionStorePath === undefined ? {} : { sessionStorePath }),
       contextKey: normalizedContextKey,
       deliveryContext: normalizedDeliveryContext,
+      ...managedDelivery.fields(options),
     },
     readExecRequestOwners(options),
   );
@@ -392,18 +399,21 @@ function enqueueOwnedSystemEventEntry(
   if (identity !== cleaned) {
     systemEventIdentities.set(event, identity);
   }
-  entry.queue.push(event);
+  // A durable row's re-enqueue takes its queued copy's slot; anything else appends.
+  entry.queue.splice(slot?.index ?? entry.queue.length, slot ? 1 : 0, event);
   if (trace) {
     trace.accepted++;
     trace.pending++;
   }
-  retireSystemEvents(replaced, entry, "replaced");
+  retireSystemEvents(slot ? [slot.existing] : replaced, entry, "replaced");
   return event;
 }
 
 export function enqueueSystemEvent(text: string, options: SystemEventOptions) {
   return enqueueOwnedSystemEventEntry(text, options) !== null;
 }
+
+export const enqueueSystemEventRaw = enqueueSystemEvent;
 
 export function claimSystemEventTurn(
   sessionKey: string,
@@ -793,6 +803,7 @@ function matchesConsumedSystemEvent(queued: SystemEvent, consumed: SystemEvent):
     queued.text === consumed.text &&
     queued.ts === consumed.ts &&
     (queued.contextKey ?? null) === (consumed.contextKey ?? null) &&
+    managedDelivery.isSame(queued, consumed, true) &&
     areDeliveryContextsEqual(queued.deliveryContext, consumed.deliveryContext)
   );
 }
@@ -863,6 +874,36 @@ function consumeSelectedSystemEventEntriesCore(
   return selected;
 }
 
+/** Put back entries a consumer could not adopt; see managedDelivery.restore. */
+export function restoreConsumedSystemEventEntries(
+  sessionKey: string,
+  events: readonly SystemEvent[],
+): void {
+  const key = requireSessionKey(sessionKey);
+  const entry = getSessionQueue(key) ?? { queue: [], lastContextKey: null };
+  const queued = new Set(entry.queue);
+  const evicted = managedDelivery.restore(
+    key,
+    entry,
+    events,
+    cloneSystemEvent,
+    MAX_EVENTS,
+    wakeEvents,
+  );
+  for (const event of [...entry.queue, ...evicted]) {
+    const trace = queued.has(event)
+      ? undefined
+      : entry.saturation?.[wakeEvents.has(event) ? "wake" : "passive"];
+    if (trace) {
+      trace.accepted++;
+      trace.pending++;
+    }
+  }
+  retireSystemEvents(evicted, entry);
+  queues.set(key, entry);
+  resetQueueState(key, entry);
+}
+
 export function drainSystemEvents(sessionKey: string): string[] {
   return drainSystemEventsWith(sessionKey, (event) => event.text);
 }
@@ -906,6 +947,7 @@ export function resolveSystemEventDeliveryContext(
 
 export function resetSystemEventsForTest() {
   clearSystemEventQueues(queues);
+  managedDelivery.resetForTest();
 }
 
 export function peekDeliverableSystemEventEntries(sessionKey: string): SystemEvent[] {

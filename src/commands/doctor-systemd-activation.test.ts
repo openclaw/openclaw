@@ -221,7 +221,7 @@ test("an update's Doctor pass migrates live stores without scanning them", async
   });
 }, 300_000);
 
-test("keeps an unrelated orphan session window through an automatic version migration without scanning", async () => {
+test("refuses to activate a store with an orphan session window and leaves it unchanged", async () => {
   const version = OPENCLAW_AGENT_SCHEMA_VERSION - 2;
   await fixture(async (pathname, home) => {
     {
@@ -231,7 +231,9 @@ test("keeps an unrelated orphan session window through an automatic version migr
         VALUES ('orphan', 'orphan', 1, 1);`);
     }
     const scans = await recordIntegrityScans(home);
-    await bootstrap();
+    await expect(bootstrap()).rejects.toThrow(
+      /foreign_key_check failed|cannot be snapshotted safely/,
+    );
     const live = [pathname, resolveDatabasePath({ env: process.env })];
     const liveLocations = new Set([
       ...live,
@@ -240,7 +242,7 @@ test("keeps an unrelated orphan session window through an automatic version migr
     expect((await scans()).filter((location) => liveLocations.has(location))).toEqual([]);
     using db = new DatabaseSync(pathname, { readOnly: true });
     expect(db.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+      user_version: version,
     });
     expect(db.prepare("SELECT session_id FROM session_windows").all()).toEqual([
       { session_id: "orphan" },

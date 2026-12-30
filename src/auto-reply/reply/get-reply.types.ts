@@ -17,6 +17,7 @@ import type { ExecRequestOwner } from "../../infra/exec-request-context.js";
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
 import type { PluginCommandReplyOptions } from "../../plugins/plugin-command-dispatch-contract.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import type { UserTurnInput } from "../../sessions/user-turn-input.types.js";
 import type { ToolGrantOptions } from "../../shared/tool-grant.js";
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
@@ -80,6 +81,13 @@ type InternalReplySessionOptions = {
   scheduledAutomation?: ScheduledSessionAutomation;
   replyExpectation?: "optional";
   internalEventExecution?: SessionEventExecution;
+  /** Continuation (karmaterminal): the returns a wake hands this event turn, with their runs. */
+  continuationInputDeliveries?: UserTurnInput["inputDeliveries"];
+  /**
+   * Continuation (karmaterminal): this work wake was refused, by admission or by a native thread
+   * that stayed busy or held; it neither reached native work nor queued.
+   */
+  onWorkWakeRefused?: () => void;
   sessionPrincipalTurn?: boolean;
   queuedFollowupAbortSignal?: AbortSignal;
   operatorAuthority?: AdmittedRunOperatorAuthority;

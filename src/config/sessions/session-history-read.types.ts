@@ -136,7 +136,8 @@ export type SessionTranscriptEventMatch =
   | { kind: "canvas-widget"; docId: string }
   | { kind: "acp-request"; requestId?: string }
   | { kind: "memory-import" }
-  | { kind: "visible-final"; runId: string }
+  | { kind: "visible-final"; runId: string; excludeMirrors?: boolean }
+  | { kind: "earliest-raw-bracket"; runId: string }
   | {
       kind: "idempotency";
       key: string;

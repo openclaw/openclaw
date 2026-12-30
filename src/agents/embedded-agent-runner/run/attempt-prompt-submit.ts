@@ -8,6 +8,7 @@ import {
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
 import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
+import { markUserTurnInputDispatched } from "../../../sessions/user-turn-transcript-input-run.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
@@ -337,6 +338,10 @@ export async function submitEmbeddedAttemptPrompt(input: {
           }
           input.startProviderRequestPreparation?.();
           const stream = await baseStreamFn(model, requestContext, requestOptions);
+          // Continuation (karmaterminal): the provider accepted the request; its input is consumed.
+          if (foregroundRequest) {
+            markUserTurnInputDispatched(projectionRecorder);
+          }
           const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {
             // Later turns of this model's run keep the view only when its replies record it.

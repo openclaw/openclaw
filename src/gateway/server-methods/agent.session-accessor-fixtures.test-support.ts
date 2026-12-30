@@ -5,7 +5,7 @@ import type {
   listSessionParticipantsReadOnly,
 } from "../../config/sessions/session-accessor.js";
 import type { ResetSessionEntryLifecycleMutation } from "../../config/sessions/session-accessor.lifecycle-types.js";
-import type { resetSessionEntryLifecycle } from "../../config/sessions/session-accessor.lifecycle.js";
+import type { resetSessionEntryLifecyclePinned } from "../../config/sessions/session-accessor.lifecycle.js";
 import type { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import type { readTranscriptMutationStateInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-state.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -57,7 +57,7 @@ type SessionAccessorMocks = {
   >;
   applySessionEntryReplacements: Mock;
   persistSessionTranscriptTurn: Mock;
-  resetSessionEntryLifecycle: Mock<typeof resetSessionEntryLifecycle>;
+  resetSessionEntryLifecycle: Mock<typeof resetSessionEntryLifecyclePinned>;
   patchSessionEntryTarget: Mock;
   updateSessionStore: Mock;
 };

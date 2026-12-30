@@ -3,6 +3,11 @@ import type {
   ChannelMessageUnknownSendReconciliationResult,
 } from "../../channels/message/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  claimActiveContinuationEffect,
+  completeActiveContinuationEffect,
+  recordActiveContinuationTimeoutBarrier,
+} from "../../state/continuation-turn-context.js";
 import { sleep } from "../../utils/sleep.js";
 import {
   captureDeliveryQueueStateContext,
@@ -775,36 +780,77 @@ async function drainQueuedEntry(
     );
     releaseWriterAuthority = release;
     let dispatchAdmitted = false;
-    const result = await deliver({
-      ...deliveryParams,
-      deliveryQueueOwner: owner,
-      assertDirectAdapterHandoff: () => {
-        deliveryParams.assertDirectAdapterHandoff?.();
-        generation?.assertCurrent();
-      },
-      onPayloadDeliveryOutcome: collectPayloadOutcome,
-      onMessageSentEvent: (event, sourceIndex) => messageSentEvents.push({ sourceIndex, event }),
-      onPlatformSendStart: async () => {
-        platformSendStarted = true;
-      },
-      onDeliveryResult: async (deliveryResult) => {
-        if (!deliveredResults.includes(deliveryResult)) {
-          deliveredResults.push(deliveryResult);
+    type ActiveContinuationClaim = NonNullable<ReturnType<typeof claimActiveContinuationEffect>>;
+    const pendingContinuationClaims: ActiveContinuationClaim[] = [];
+    let settledViaResultCallback = 0;
+    let result: unknown;
+    try {
+      result = await deliver({
+        ...deliveryParams,
+        deliveryQueueOwner: owner,
+        assertDirectAdapterHandoff: () => {
+          deliveryParams.assertDirectAdapterHandoff?.();
+          generation?.assertCurrent();
+        },
+        onPayloadDeliveryOutcome: collectPayloadOutcome,
+        onMessageSentEvent: (event, sourceIndex) => messageSentEvents.push({ sourceIndex, event }),
+        onPlatformSendStart: async () => {
+          platformSendStarted = true;
+        },
+        onDeliveryResult: async (deliveryResult) => {
+          const completedClaim = pendingContinuationClaims.shift();
+          if (completedClaim) {
+            completeActiveContinuationEffect(completedClaim, "confirmed_succeeded");
+            settledViaResultCallback += 1;
+          }
+          if (!deliveredResults.includes(deliveryResult)) {
+            deliveredResults.push(deliveryResult);
+          }
+          postSendState ??= await persistPostSendState();
+        },
+        onPlatformSendDispatch: async () => {
+          await deliveryParams.onPlatformSendDispatch?.();
+          generation?.assertCurrent();
+          const claimed = claimActiveContinuationEffect({
+            effectKind: "channel_egress",
+            conflictScopeKey: `queue-recovery:${entry.channel}:${entry.to}`,
+            payload: {
+              entryId: entry.id,
+              channel: entry.channel,
+              to: entry.to,
+              partIndex: deliveredResults.length + pendingContinuationClaims.length,
+            },
+            routeHint: {
+              agentId: entry.mirror?.agentId,
+              sessionKey: entry.mirror?.sessionKey,
+            },
+          });
+          if (claimed) {
+            pendingContinuationClaims.push(claimed);
+          }
+          if (dispatchAdmitted) {
+            return;
+          }
+          if (opts.shouldContinue?.() === false) {
+            throw new OutboundDeliveryAdmissionClosedError();
+          }
+          // One admitted attempt owns its complete adapter fanout. Later parts
+          // must settle even when shutdown starts after the first dispatch.
+          dispatchAdmitted = true;
+        },
+      });
+    } catch (err) {
+      const definitePreSendFailure = isProvenDeliveryNotSentError(err);
+      while (pendingContinuationClaims.length > 0) {
+        const failedClaim = pendingContinuationClaims.shift();
+        if (definitePreSendFailure) {
+          completeActiveContinuationEffect(failedClaim, "confirmed_failed");
+        } else {
+          recordActiveContinuationTimeoutBarrier(failedClaim);
         }
-        postSendState ??= await persistPostSendState();
-      },
-      onPlatformSendDispatch: async () => {
-        await deliveryParams.onPlatformSendDispatch?.();
-        generation?.assertCurrent();
-        if (dispatchAdmitted) {
-          return;
-        }
-        if (opts.shouldContinue?.() === false) {
-          throw new OutboundDeliveryAdmissionClosedError();
-        }
-        dispatchAdmitted = true;
-      },
-    });
+      }
+      throw err;
+    }
     const results = isOutboundDeliveryResultArray(result) ? result : [];
     const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
     const confirmedBatch =
@@ -815,10 +861,43 @@ async function drainQueuedEntry(
         { results, payloadCount: entry.preparedBatch.sourcePayloadCount, payloadOutcomes },
         entry,
       );
+    const missingDeliveryIdentity = payloadOutcomes.some(hasMissingDeliveryIdentity);
+    const unprovenBatch =
+      missingDeliveryIdentity ||
+      Boolean(
+        entry.cronRunReceipt &&
+        results.length > 0 &&
+        failedOutcomes.length === 0 &&
+        !confirmedBatch,
+      );
+    const returnedResultsProveClaims =
+      entry.preparedBatch.sourcePayloadCount <= 1 ||
+      resolveConfirmedDeliveryEvidence(
+        { results, payloadCount: entry.preparedBatch.sourcePayloadCount, payloadOutcomes },
+        entry,
+      ) !== undefined;
+    let remainingProvenSucceeded =
+      !unprovenBatch && returnedResultsProveClaims && failedOutcomes.length === 0
+        ? Math.max(0, results.length - settledViaResultCallback)
+        : 0;
+    const allFailedOutcomesPreSend =
+      failedOutcomes.length > 0 &&
+      failedOutcomes.every((outcome) => isProvenDeliveryNotSentError(outcome.error));
+    while (pendingContinuationClaims.length > 0) {
+      const claim = pendingContinuationClaims.shift();
+      if (remainingProvenSucceeded > 0) {
+        completeActiveContinuationEffect(claim, "confirmed_succeeded");
+        remainingProvenSucceeded -= 1;
+      } else if (allFailedOutcomesPreSend) {
+        completeActiveContinuationEffect(claim, "confirmed_failed");
+      } else {
+        recordActiveContinuationTimeoutBarrier(claim);
+      }
+    }
     const emptyResend = replay === "blind" && results.length === 0 && failedOutcomes.length === 0;
     if (
       emptyResend ||
-      payloadOutcomes.some(hasMissingDeliveryIdentity) ||
+      missingDeliveryIdentity ||
       (entry.cronRunReceipt &&
         results.length > 0 &&
         failedOutcomes.length === 0 &&

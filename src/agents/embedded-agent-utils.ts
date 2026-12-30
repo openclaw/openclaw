@@ -1,5 +1,7 @@
 import { readAssistantThinkingAppend } from "@openclaw/ai/internal/shared";
 import { createInlineCodeState } from "../../packages/markdown-core/src/code-spans.js";
+import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
+import { splitTrailingDirective } from "../auto-reply/reply/streaming-directives.js";
 import type { AssistantHistoryMessage, ThinkingContent } from "../llm/types.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import {
@@ -44,6 +46,19 @@ function sanitizeAssistantText(
       options,
     ),
   );
+}
+
+function stripContinuationDisplayMarker(text: string): string {
+  const stripped = stripContinuationSignal(text);
+  if (stripped.signal) {
+    return stripped.text;
+  }
+  const trailing = splitTrailingDirective(text);
+  return /^\s*(?:\[\[\s*)?CONT/iu.test(trailing.tail) ? trailing.text : text;
+}
+
+function sanitizeAssistantDisplayText(text: string, phase?: AssistantPhase): string {
+  return stripContinuationDisplayMarker(sanitizeAssistantText(text, phase));
 }
 
 export function sanitizeAssistantVisibleStreamText(
@@ -152,7 +167,9 @@ function prepareEmbeddedAssistantTextForPhase(
       return () => "";
     }
     const preparedText = prepareText ? prepareText(msg.content, true, messagePhase) : msg.content;
-    return prepareRender(selectedPhase, () => sanitizeAssistantText(preparedText, messagePhase));
+    return prepareRender(selectedPhase, () =>
+      sanitizeAssistantDisplayText(preparedText, messagePhase),
+    );
   }
   if (!Array.isArray(msg.content)) {
     return () => "";
@@ -208,7 +225,8 @@ function prepareEmbeddedAssistantTextForPhase(
   }
   const groupedParts: { text: string; phase?: AssistantPhase; contentIndex: number }[] = [];
   for (const part of parts) {
-    const text = trimTextPreservingCode(part.text);
+    // A marker ending an earlier item would sit mid-group after joining; strip it per item.
+    const text = trimTextPreservingCode(stripContinuationDisplayMarker(part.text));
     const previous = groupedParts.at(-1);
     if (
       previous &&
@@ -226,7 +244,7 @@ function prepareEmbeddedAssistantTextForPhase(
   return prepareRender(selectedPhase, () =>
     groupedParts
       .map(({ text, phase, contentIndex }) =>
-        nativeToolMarkerBlocks?.has(contentIndex) ? "" : sanitizeAssistantText(text, phase),
+        nativeToolMarkerBlocks?.has(contentIndex) ? "" : sanitizeAssistantDisplayText(text, phase),
       )
       .filter((text) => text.trim())
       .join("\n")

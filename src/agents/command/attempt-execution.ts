@@ -67,8 +67,9 @@ import {
   resolveCommandAuthProfileSelection,
   resolveHarnessAuthProfileSelection,
 } from "./attempt-auth-selection.js";
+import { startAttemptContinuation } from "./attempt-execution.continuation.js";
 import {
-  buildClaudeCliFallbackContextPrelude,
+  resolveClaudeCliFallbackPrelude,
   resolveCompletionToolPolicy,
   resolveFallbackRetryPrompt,
   rebaseExecApprovalContinuationPromptRange,
@@ -81,6 +82,7 @@ import { buildCommandAttemptToolContext } from "./attempt-tool-context.js";
 const log = createSubsystemLogger("agents/agent-command");
 
 export async function runAgentAttempt(params: AgentAttemptParams) {
+  const continuation = startAttemptContinuation(params);
   const selectedAuthProfile = resolveCommandAuthProfileSelection(params);
   const isRawModelRun = params.opts.modelRun === true || params.opts.promptMode === "none";
   const isSubagentAnnounceHandoff = isSubagentAnnounceCompletionHandoff({
@@ -158,11 +160,8 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     isToolAllowedByPolicies("message", Object.values(completionToolPolicies)) &&
     isRuntimeToolAllowed("message", params.opts.toolsAllow);
   const claudeCliFallbackPrelude =
-    !isRawModelRun &&
-    params.isFallbackRetry &&
-    isClaudeCliProvider(params.originalProvider) &&
-    !isClaudeCliProvider(params.providerOverride)
-      ? await buildClaudeCliFallbackContextPrelude(params.sessionEntry)
+    isClaudeCliProvider(params.originalProvider) && !isClaudeCliProvider(params.providerOverride)
+      ? await resolveClaudeCliFallbackPrelude(params, isRawModelRun)
       : "";
   const resolvedPrompt = resolveFallbackRetryPrompt({
     body: params.body,
@@ -680,6 +679,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
       }
     },
     onSessionIdChanged: params.opts.onSessionIdChanged,
+    ...continuation.runOpts(params.providerOverride, authProfileId, effectivePrompt),
   };
   embeddedRunParams.joinObservation = captureReplyMessageJoinObservation({
     run: { ...embeddedRunParams, sessionFile: params.sessionFile },
@@ -690,5 +690,5 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     embeddedRunParams,
     readChannelSourceTurnSameThreadRequired(params.runContext),
   );
-  return runEmbeddedAgent(embeddedRunParams);
+  return continuation.run(() => runEmbeddedAgent(embeddedRunParams));
 }

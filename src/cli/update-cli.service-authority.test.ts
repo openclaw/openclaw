@@ -1,7 +1,11 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { expectNoSideEffects, freshRestartCalls } from "./update-cli-assertions.test-support.js";
+import {
+  cliArgs,
+  expectNoSideEffects,
+  freshRestartCalls,
+} from "./update-cli-assertions.test-support.js";
 import { createUpdateCliFixture } from "./update-cli-fixture.test-support.js";
 import {
   gatewayFixturePid,
@@ -121,9 +125,10 @@ describe("update-cli", () => {
 
       expectNoSideEffects(serviceStart, serviceRestart);
       if (inspection === "unchanged") {
+        const argv = cliArgs(entrypoint, "gateway", "restart", "--preserve-definition", "--json");
         expect(freshRestartCalls()).toEqual([
           [
-            [process.execPath, entrypoint, "gateway", "restart", "--preserve-definition", "--json"],
+            [process.execPath, ...argv],
             expect.objectContaining({ cwd: process.cwd(), baseEnv: {} }),
           ],
         ]);

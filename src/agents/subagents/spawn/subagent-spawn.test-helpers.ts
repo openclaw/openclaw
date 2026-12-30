@@ -273,6 +273,23 @@ export function setupAcceptedSubagentGatewayMock(callGatewayMock: MockImplementa
   });
 }
 
+/** Mock the common successful run-registration result. */
+export function setupCommittedSubagentRegistrationMock(registerMock: {
+  mockImplementation: (
+    implementation: (record: { runId: string; childSessionKey: string }) => unknown,
+  ) => unknown;
+}) {
+  registerMock.mockImplementation((record) => ({
+    status: "new-row-committed",
+    attempted: {
+      runId: record.runId,
+      childSessionKey: record.childSessionKey,
+      generation: 1,
+      createdAt: Date.now(),
+    },
+  }));
+}
+
 async function mutateEmptyStore(_storePath: string, mutator: SessionStoreMutator) {
   const store: SessionStore = {};
   await mutator(store);
@@ -349,6 +366,9 @@ export async function loadSubagentSpawnModuleForTest(params: {
   forkSessionFromParentMock?: MockFn;
   resolveContextEngineMock?: MockFn;
   registerSubagentRunMock?: MockFn;
+  recordAcceptedSubagentSpawnRollbackMock?: MockFn;
+  releaseAcceptedSubagentSpawnRollbackMock?: MockFn;
+  rollbackSubagentRunRegistrationMock?: MockFn;
   startQueuedSubagentRunMock?: MockFn;
   settleFailedQueuedSubagentLaunchMock?: MockFn;
   completeCollectorLaunchCleanupMock?: MockFn;
@@ -357,6 +377,7 @@ export async function loadSubagentSpawnModuleForTest(params: {
   resolveAgentConfig?: (cfg: Record<string, unknown>, agentId: string) => unknown;
   getSubagentDepthFromSessionStore?: (sessionKey: string, opts?: unknown) => number;
   countActiveRunsForSession?: (sessionKey: string) => number;
+  prepareSubagentRunsByRunIds?: (runIds: readonly string[]) => Promise<unknown>;
   listSwarmRunsForGroup?: (groupId: string) => unknown[];
   resolveSandboxRuntimeStatus?: (params: {
     cfg?: Record<string, unknown>;
@@ -497,19 +518,54 @@ export async function loadSubagentSpawnModuleForTest(params: {
       params.getSubagentDepthFromSessionStore?.(key, opts) ?? 0,
   }));
 
+  // mock-isolation: Each spawn case scripts registration and swarm queries; the real registry restores and persists runs.
   vi.doMock("../registry/subagent-registry.js", () => ({
     completeCollectorLaunchCleanup:
       params.completeCollectorLaunchCleanupMock ?? vi.fn(async () => {}),
     countActiveRunsForSession: params.countActiveRunsForSession ?? (() => 0),
+    prepareSubagentRunsByRunIds:
+      params.prepareSubagentRunsByRunIds ??
+      (async () => ({
+        consume: (consume: (runs: Map<string, unknown>) => unknown) => ({
+          ready: true,
+          value: consume(new Map()),
+        }),
+      })),
     listSwarmRunsForGroup: params.listSwarmRunsForGroup ?? vi.fn(() => []),
     registerSubagentRun: vi.fn(
       async (record: RegisterSubagentRunParams, options?: RegisterSubagentRunOptions) => {
+        // Registration outcome for a successful registration. Concrete, not
+        // undefined: callers assert on `status` and `attempted`.
+        const committed = (registered: RegisterSubagentRunParams) => ({
+          status: "new-row-committed" as const,
+          attempted: {
+            runId: registered.runId,
+            childSessionKey: registered.childSessionKey,
+            generation: 1,
+            createdAt: Date.now(),
+          },
+        });
+        // Upstream types registration as `Promise<void>`, so upstream tests
+        // express success with a mock that returns nothing. Map that success onto
+        // the ownership result; a throwing or rejecting mock still fails.
+        const register = async (
+          registered: RegisterSubagentRunParams,
+          registerOptions?: RegisterSubagentRunOptions,
+        ) => {
+          if (!params.registerSubagentRunMock) {
+            return committed(registered);
+          }
+          const outcome: unknown = await params.registerSubagentRunMock(
+            registered,
+            registerOptions,
+          );
+          return outcome ?? committed(registered);
+        };
         if (!record.queued || !options?.retainOwnership) {
-          await params.registerSubagentRunMock?.(record, options);
-          return;
+          return await register(record, options);
         }
         let retained = false;
-        await params.registerSubagentRunMock?.(record, {
+        const registration = await register(record, {
           ...options,
           retainOwnership(scope) {
             retained = true;
@@ -525,8 +581,24 @@ export async function loadSubagentSpawnModuleForTest(params: {
             }),
           );
         }
+        // Return the registration result; resolving to undefined would discard the
+        // registration and turn accepted queued spawns into errors.
+        return registration;
       },
     ),
+    // H1 armed registration: the seam defaults to a confirmed acceptance and a
+    // recorded collector launch marker (the registry owner is mocked in this harness).
+    armSubagentLaunchDispatch: vi.fn(async () => true),
+    confirmSubagentSpawnAcceptance: vi.fn(async () => "confirmed" as const),
+    markSubagentLaunchDispatchUncertain: vi.fn(),
+    releaseSubagentSpawnAcceptanceHoldForRun: vi.fn(),
+    recordAcceptedSubagentSpawnRollback:
+      params.recordAcceptedSubagentSpawnRollbackMock ??
+      vi.fn(async () => ({ status: "persisted" })),
+    releaseAcceptedSubagentSpawnRollback:
+      params.releaseAcceptedSubagentSpawnRollbackMock ?? vi.fn(async () => true),
+    rollbackSubagentRunRegistration:
+      params.rollbackSubagentRunRegistrationMock ?? vi.fn(async () => true),
     resetSubagentRegistryForTests,
     settleFailedQueuedSubagentLaunch:
       params.settleFailedQueuedSubagentLaunchMock ?? vi.fn(async () => true),

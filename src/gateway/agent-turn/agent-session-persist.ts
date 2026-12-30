@@ -1,19 +1,18 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
-import { clearCommittedSessionResetRuntimeState } from "../../auto-reply/reply/session-reset-cleanup.js";
+import { clearReplacedSessionRuntimeState } from "../../auto-reply/reply/session-init-reset-cleanup.js";
 import { mergeSessionEntry, type SessionEntry } from "../../config/sessions.js";
 import {
   patchSessionEntryTarget,
   type SessionEntryPatchOptions,
 } from "../../config/sessions/session-accessor.js";
-import { resetSessionEntryLifecycle } from "../../config/sessions/session-accessor.lifecycle.js";
+import { resetSessionEntryLifecyclePinned } from "../../config/sessions/session-accessor.lifecycle.js";
 import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import { createSessionResetBoundaryId } from "../../config/sessions/session-reset-boundary-event.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
@@ -48,6 +47,7 @@ import { resolveAgentSessionWorkStartBlock } from "./agent-handler-helpers.js";
 
 export type AgentSessionPersistResult = {
   sessionEntry?: SessionEntry;
+  consumedContinuationTraceparent?: string;
   resolvedSessionId?: string;
   sessionPersistedBeforeGatewayAdmission: boolean;
   supersededSessionId?: string;
@@ -108,6 +108,7 @@ export async function persistAgentSessionPhase(
     sessionPersistedBeforeGatewayAdmission,
     supersededSessionId,
   } = params.state;
+  let consumedContinuationTraceparent = params.entry?.continuationTraceparent;
   let skipAgentInitialSessionTouch = false;
   let createdNewEntry = false;
   const isDeliveryDenied = (entry: SessionEntry | undefined) =>
@@ -194,7 +195,9 @@ export async function persistAgentSessionPhase(
           throw new Error(creationAuthorizationError.message);
         }
       }
-      const lifecyclePatch = patchBuild.patch;
+      // Carry the authoritative one-shot value before the canonical row clears it.
+      consumedContinuationTraceparent = freshEntry?.continuationTraceparent;
+      const lifecyclePatch = { ...patchBuild.patch, continuationTraceparent: undefined };
       const previousSessionId = normalizeOptionalString(freshEntry?.sessionId);
       const nextSessionId = normalizeOptionalString(lifecyclePatch.sessionId);
       const rotationLineage =
@@ -250,7 +253,7 @@ export async function persistAgentSessionPhase(
     };
     try {
       if (resetReason) {
-        const reset = await resetSessionEntryLifecycle({
+        const reset = await resetSessionEntryLifecyclePinned({
           agentId: params.sessionAgentId,
           storePath: params.storePath,
           target,
@@ -273,22 +276,22 @@ export async function persistAgentSessionPhase(
           afterEntryMutation: ({ nextEntry }) => params.onSessionCommitted?.(nextEntry),
         });
         persisted = reset.nextEntry;
-        const cleanup = () =>
-          clearCommittedSessionResetRuntimeState({
-            previousSessionEntry: reset.previousEntry,
-            agentId: params.sessionAgentId,
-            sessionKey: params.canonicalSessionKey,
-            storePath: params.storePath,
-            onError: (error) =>
-              createSubsystemLogger("gateway").warn(
-                `Failed to clear reset runtime state: ${String(error)}`,
-              ),
-          });
-        if (params.controllerInput) {
-          withSessionControllerSource(params.controllerInput, cleanup);
-        } else {
-          cleanup();
-        }
+        // Continuation: the reply-session reset owner also settles continuation authority.
+        const previousEntry = reset.previousEntry;
+        const cleanup = async () => {
+          if (previousEntry) {
+            await clearReplacedSessionRuntimeState({
+              previousSessionEntry: previousEntry,
+              previousSessionEndReason: resetReason,
+              agentId: params.sessionAgentId,
+              sessionKey: params.canonicalSessionKey,
+              storePath: params.storePath,
+            });
+          }
+        };
+        await (params.controllerInput
+          ? withSessionControllerSource(params.controllerInput, cleanup)
+          : cleanup());
       } else {
         persisted =
           (await patchSessionEntryTarget(
@@ -310,7 +313,9 @@ export async function persistAgentSessionPhase(
         return undefined;
       }
       if (err instanceof ExpectedExistingSessionChangedError) {
-        mutationError = errorShape(ErrorCodes.UNAVAILABLE, err.message);
+        mutationError = errorShape(ErrorCodes.UNAVAILABLE, err.message, {
+          details: err.details,
+        });
       }
       if (mutationError) {
         params.respond(false, undefined, mutationError);
@@ -426,6 +431,7 @@ export async function persistAgentSessionPhase(
       params.canonicalSessionKey === "global");
   return {
     sessionEntry,
+    consumedContinuationTraceparent,
     resolvedSessionId,
     sessionPersistedBeforeGatewayAdmission,
     supersededSessionId,

@@ -100,6 +100,7 @@ export function bindSubagentRunRecord(entry: SubagentRunRecord): SubagentRunSqli
     controller_store_path: normalized.controllerStorePath ?? null,
     maintenance_protected: shouldPreserveSubagentForMaintenance(normalized) ? 1 : 0,
     created_at: normalized.createdAt,
+    owner_lineage_id: null,
     payload_json: JSON.stringify(
       normalized.completionTarget === "parent" ? { parentCompletion: normalized } : normalized,
     ),

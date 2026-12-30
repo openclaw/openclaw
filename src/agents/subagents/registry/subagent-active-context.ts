@@ -9,7 +9,10 @@ import {
 } from "../../tools/sessions-helpers.js";
 import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
 import { isSubagentRunVisibleToSession } from "./subagent-control-scope.js";
-import { hasOutstandingSubagentCompletion } from "./subagent-delivery-state.js";
+import {
+  hasOutstandingSubagentCompletion,
+  isDeliverySuspendedUnbound,
+} from "./subagent-delivery-state.js";
 import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import { buildSubagentList, captureSubagentListReadContext } from "./subagent-list.js";
 import { withSubagentSessionListRead } from "./subagent-registry-read-index.js";
@@ -72,6 +75,8 @@ export async function buildActiveSubagentRuntimeContext(params: {
     params.cfg,
   );
   const isVisible = (entry: SubagentRunReadRecord) =>
+    // Continuation: a suspended-unbound run belongs to no session at its recorded requester key.
+    !isDeliverySuspendedUnbound(entry) &&
     isSubagentRunVisibleToSession(entry, controllerSessionKey, agentId, params.cfg) &&
     ((entry.controllerSessionKey?.trim() === controllerSessionKey &&
       entry.controllerStorePath === storePath) ||

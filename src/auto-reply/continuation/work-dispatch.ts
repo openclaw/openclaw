@@ -1,0 +1,806 @@
+/** Durable same-session continuation_work dispatch. */
+
+import type { SubagentRunLiveness } from "../../agents/subagents/registry/subagent-run-liveness.js";
+import {
+  withoutGatewayToolCallerIdentity,
+  getGatewayToolCallerIdentity,
+} from "../../agents/tools/gateway-caller-context.js";
+import { runOutsideOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
+import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
+import { emitContinuationWorkSpan } from "../../infra/continuation-tracer.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { enqueueSystemEventRaw as enqueueSystemEvent } from "../../infra/system-events.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
+import {
+  withPluginRuntimeGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
+} from "../../plugins/runtime/gateway-request-scope.js";
+import { runWithGatewayDetachedWorkAdmission } from "../../process/gateway-work-admission.js";
+import { clampDelayMs, resolveContinuationRuntimeConfig } from "./config.js";
+import {
+  abortContinuationDispatchClaims,
+  registerContinuationDispatchClaim,
+  resetContinuationDispatchClaimsForTests,
+} from "./continuation-dispatch-claims.js";
+// Continuation (karmaterminal): detached re-entries re-admit on the current plugin generation.
+import { runOnCurrentPluginGeneration } from "./detached-generation.js";
+import { checkContinuationBudget } from "./scheduler.js";
+import type {
+  ChainState,
+  ContinuationRuntimeConfig,
+  ContinuationWorkBatchParams,
+  ContinuationWorkBatchResult,
+  ContinuationWorkScheduleParams,
+  ContinuationWorkScheduleResult,
+} from "./types.js";
+import { computeBusySkipBackoffMs } from "./work-dispatch-backoff.js";
+import {
+  commitFoldedContinuationWork,
+  getContinuationReplyRunRegistry,
+  prepareFoldedContinuationWork,
+  type ContinuationWorkExecutionDirective,
+  type ContinuationWorkIdleRetryTrigger,
+} from "./work-dispatch-execution.js";
+import { partitionSupersededWork } from "./work-dispatch-supersede.js";
+import type { ContinuationWorkReasonCategory, PendingContinuationWork } from "./work-flow-state.js";
+import {
+  captureWorkElectionAuthority,
+  releaseWorkOperatorContinuation,
+  resetWorkOperatorContinuationsForTests,
+  retainWorkOperatorContinuation,
+  executePendingWorkWithOperatorContinuation,
+} from "./work-operator-continuation.js";
+import { refuseStaleContinuationWork } from "./work-recipient-authority.js";
+import { scheduleContinuationWorkBatchWith } from "./work-scheduling-batch.js";
+import { enqueueContinuationWorkForSchedule } from "./work-scheduling-replacement.js";
+import {
+  consumePendingWork,
+  finalizeAnchorPendingWork,
+  hasPendingIdleRetryWork,
+  listPendingWorkSessionKeysForRecovery,
+  markPendingWorkSuperseded,
+  peekSoonestQueuedWorkDueAt,
+  peekSoonestRunningWorkRecoveryDueAt,
+} from "./work-store.js";
+import {
+  deliverPendingTerminalNoticeWithRetry,
+  drainPendingTerminalNotices,
+} from "./work-terminal-notice.js";
+
+export { computeBusySkipBackoffMs } from "./work-dispatch-backoff.js";
+export { partitionSupersededWork } from "./work-dispatch-supersede.js";
+
+const log = createSubsystemLogger("continuation/work-dispatch");
+const HEDGE_DISPATCH_FAILURE_RETRY_MS = 30_000;
+const DISABLED_CONTINUATION_RECHECK_MS = 15_000;
+const MAIN_COMMAND_LANE = "main";
+const RUNNING_WORK_RECOVERY_STALE_MS = 60_000;
+// Guard 2: a matured backlog member is "stale" (superseded-eligible) when it
+// is overdue past this multiple of the configured maxDelayMs. Close bursts stay
+// below the grace and are NOT collapsed; only a genuine stale pile is folded.
+const SUPERSEDED_GRACE_MULTIPLIER = 2;
+
+const workTimers = new Map<string, NodeJS.Timeout>();
+const idleRetryFailureTimers = new Map<string, { fireAt: number; handle: NodeJS.Timeout }>();
+const idleRetryControllers = new Map<string, AbortController>();
+
+type DispatchPendingContinuationWorkParams = {
+  sessionKey: string;
+  recoverRunning?: boolean;
+  includeRunningUpdatedAtOrBefore?: number;
+  includeIdleRetry?: boolean;
+  includeRunningIdleRetry?: boolean;
+};
+
+// Timer and idle-wait callbacks inherit the request context that armed them.
+// Re-enter at fire time so a released parent root cannot reject the new turn.
+export function dispatchPendingContinuationWorkFromDetachedCallback(
+  params: DispatchPendingContinuationWorkParams,
+): Promise<{ dispatched: number; failed: number; reaped: number }> {
+  // The timer inherits the scheduling request's async frame. Keep its Gateway
+  // owner, but never let the settled request's caller or operator grant govern
+  // a newly admitted continuation turn.
+  const requestScope = getPluginRuntimeGatewayRequestScope();
+  const resolveGatewayContext =
+    requestScope?.resolveGatewayContext ?? getGatewayToolCallerIdentity()?.gatewayContextResolver;
+  return runOutsideOperatorToolGatewayAuthority(() =>
+    withoutGatewayToolCallerIdentity(() =>
+      withPluginRuntimeGatewayContextResolver(
+        resolveGatewayContext,
+        () =>
+          runWithGatewayDetachedWorkAdmission(() =>
+            // Continuation (karmaterminal): admit on the plugin generation current at fire time.
+            runOnCurrentPluginGeneration(() => dispatchPendingContinuationWork(params)),
+          ),
+        { inheritRequestScope: false },
+      ),
+    ),
+  );
+}
+
+function clearWorkTimer(sessionKey: string): void {
+  const existing = workTimers.get(sessionKey);
+  if (!existing) {
+    return;
+  }
+  clearTimeout(existing);
+  workTimers.delete(sessionKey);
+}
+
+function clearIdleRetryFailureTimer(sessionKey: string): void {
+  const existing = idleRetryFailureTimers.get(sessionKey);
+  if (!existing) {
+    return;
+  }
+  clearTimeout(existing.handle);
+  idleRetryFailureTimers.delete(sessionKey);
+}
+
+function clearIdleRetryControllersForTests(): void {
+  for (const controller of idleRetryControllers.values()) {
+    controller.abort();
+  }
+  idleRetryControllers.clear();
+}
+
+/**
+ * Cancel timers and idle waiters that can re-drive one session's durable work. Operator custody
+ * belongs to each election, so the boundary that ends an election releases it.
+ */
+export function clearContinuationWorkDispatch(sessionKey: string): void {
+  clearWorkTimer(sessionKey);
+  clearIdleRetryFailureTimer(sessionKey);
+  for (const trigger of [
+    { kind: "reply-run-ended" as const },
+    { kind: "command-lane-idle" as const, lane: MAIN_COMMAND_LANE },
+  ]) {
+    const key = idleRetryTriggerKey(sessionKey, trigger);
+    idleRetryControllers.get(key)?.abort();
+    idleRetryControllers.delete(key);
+  }
+  abortContinuationDispatchClaims(sessionKey);
+}
+
+/** Re-drive a session's kept wakes from custody now (a /new or /reset cleared their timers). */
+export function rearmContinuationWorkDispatch(sessionKey: string): void {
+  armWorkTimer(sessionKey, Date.now(), { includeIdleRetry: true });
+}
+
+function armWorkTimer(
+  sessionKey: string,
+  fireAt: number,
+  options: { includeIdleRetry?: boolean } = {},
+): void {
+  clearWorkTimer(sessionKey);
+  const fireIn = Math.max(0, fireAt - Date.now());
+  log.info(
+    `[continuation:work-hedge-armed] fireIn=${fireIn}ms fireAt=${fireAt} session=${sessionKey}`,
+  );
+  const handle = setTimeout(() => {
+    workTimers.delete(sessionKey);
+    log.info(`[continuation:work-hedge-fired] session=${sessionKey}`);
+    void dispatchPendingContinuationWorkFromDetachedCallback({
+      sessionKey,
+      recoverRunning: true,
+      includeRunningUpdatedAtOrBefore: Date.now() - RUNNING_WORK_RECOVERY_STALE_MS,
+      ...(options.includeIdleRetry ? { includeIdleRetry: true } : {}),
+      includeRunningIdleRetry: true,
+    })
+      .then(() => undefined)
+      .catch((err: unknown) => {
+        const message = formatErrorMessage(err);
+        log.error(`[continuation:work-hedge-error] error=${message} session=${sessionKey}`);
+        // The retry dispatch re-reads custody and re-arms from the soonest record.
+        armWorkTimer(sessionKey, Date.now() + HEDGE_DISPATCH_FAILURE_RETRY_MS, options);
+      });
+  }, fireIn);
+  handle.unref();
+  workTimers.set(sessionKey, handle);
+}
+
+function armIdleRetryFailureTimer(sessionKey: string, fireAt: number): void {
+  const existing = idleRetryFailureTimers.get(sessionKey);
+  if (existing && existing.fireAt <= fireAt) {
+    return;
+  }
+  clearIdleRetryFailureTimer(sessionKey);
+  const fireIn = Math.max(0, fireAt - Date.now());
+  log.info(
+    `[continuation:work-idle-retry-recovery-armed] fireIn=${fireIn}ms fireAt=${fireAt} session=${sessionKey}`,
+  );
+  const handle = setTimeout(() => {
+    idleRetryFailureTimers.delete(sessionKey);
+    log.info(`[continuation:work-idle-retry-recovery-fired] session=${sessionKey}`);
+    void dispatchPendingContinuationWorkFromDetachedCallback({
+      sessionKey,
+      includeIdleRetry: true,
+      recoverRunning: true,
+      includeRunningUpdatedAtOrBefore: Date.now() - RUNNING_WORK_RECOVERY_STALE_MS,
+      includeRunningIdleRetry: true,
+    }).catch((err: unknown) => {
+      const message = formatErrorMessage(err);
+      log.error(
+        `[continuation:work-idle-retry-recovery-error] error=${message} session=${sessionKey}`,
+      );
+      armIdleRetryFailureTimer(sessionKey, Date.now() + HEDGE_DISPATCH_FAILURE_RETRY_MS);
+    });
+  }, fireIn);
+  handle.unref();
+  idleRetryFailureTimers.set(sessionKey, { fireAt, handle });
+}
+
+export function resetContinuationWorkDispatchForTests(): void {
+  resetWorkOperatorContinuationsForTests();
+  for (const handle of workTimers.values()) {
+    clearTimeout(handle);
+  }
+  workTimers.clear();
+  for (const { handle } of idleRetryFailureTimers.values()) {
+    clearTimeout(handle);
+  }
+  idleRetryFailureTimers.clear();
+  clearIdleRetryControllersForTests();
+  resetContinuationDispatchClaimsForTests();
+}
+
+/**
+ * rate curve retained for diagnostics/config compatibility.
+ *
+ * A busy-skip (`requests-in-flight`/`draining`) means the turn never started — a
+ * legit defer, never a failed attempt. Older runtime re-armed via this exp-backoff
+ * curve; changed the primary retry to idle events and uses the ceiling as
+ * the slow hedge. Keep the pure curve for existing config semantics and tests.
+ *
+ * `busySkipCount` is the PRE-increment prior-skip count so the first computed
+ * step yields `baseMs` (factor^0): base, base·f, base·f², … capped at
+ * `ceilingMs`. `factor ** n` overflowing to Infinity is harmless — `Math.min`
+ * clamps it to the ceiling.
+ */
+/**
+ * bucket-1 — orphan-reap verdict for a busy-deferred continuation flow.
+ *
+ * Pure decision over the delegate-flow-gate + a read-time parent-liveness join.
+ * Asymmetric error cost is load-bearing : wrongly culling a busy session is
+ * unrecoverable; parking a zombie is harmless. So ONLY a confident-terminal
+ * parent authorizes the cull — `alive`, `uncertain`, and the no-lineage gate all
+ * quiesce (rate-cap-forever, the Pillar-0 trickle).
+ */
+type BucketOneReapVerdict = "reap" | "rate-cap-forever";
+
+export function bucket1ReapVerdict(
+  parentRunId: string | undefined,
+  parentLiveness: SubagentRunLiveness,
+): BucketOneReapVerdict {
+  // Delegate-flow-gate FIRST: a flow with no spawning lineage (same-session
+  // continue_work, or a recovered row without parentRunId) is never an orphan we
+  // may reap. Never wrongful-reap.
+  if (parentRunId == null) {
+    return "rate-cap-forever";
+  }
+  if (parentLiveness === "confident-terminal") {
+    return "reap";
+  }
+  return "rate-cap-forever";
+}
+
+function idleRetryTriggerKey(
+  sessionKey: string,
+  trigger: ContinuationWorkIdleRetryTrigger,
+): string {
+  return trigger.kind === "reply-run-ended"
+    ? `reply:${sessionKey}`
+    : `lane:${trigger.lane}:${sessionKey}`;
+}
+
+function idleRetryTriggerLabel(
+  trigger: ContinuationWorkIdleRetryTrigger,
+): "reply-run-ended" | "command-lane-idle" {
+  return trigger.kind;
+}
+
+function idleRetryTriggerFromWork(
+  work: PendingContinuationWork,
+): ContinuationWorkIdleRetryTrigger | undefined {
+  if (!work.idleRetry) {
+    return undefined;
+  }
+  return work.idleRetry.trigger === "reply-run-ended"
+    ? { kind: "reply-run-ended" }
+    : { kind: "command-lane-idle", lane: MAIN_COMMAND_LANE };
+}
+
+async function clearIdleRetryForWork(work: PendingContinuationWork): Promise<void> {
+  const idleRetry = work.idleRetry;
+  const trigger = idleRetryTriggerFromWork(work);
+  if (!idleRetry || !trigger) {
+    return;
+  }
+  const key = idleRetryTriggerKey(work.sessionKey, trigger);
+  const controller = idleRetryControllers.get(key);
+  if (!controller) {
+    return;
+  }
+  if (
+    await hasPendingIdleRetryWork(work.sessionKey, {
+      trigger: idleRetry.trigger,
+      ...(work.flowId ? { excludeFlowId: work.flowId } : {}),
+    })
+  ) {
+    return;
+  }
+  // The store read yielded; only abort the controller that is still armed.
+  if (idleRetryControllers.get(key) !== controller) {
+    return;
+  }
+  controller.abort();
+  idleRetryControllers.delete(key);
+}
+
+export function classifyContinuationWorkReason(
+  reason: string | undefined,
+): ContinuationWorkReasonCategory {
+  const normalized = reason?.trim().toLowerCase();
+  if (!normalized) {
+    return "unknown";
+  }
+  const waitMarkers = [
+    "yield",
+    "stand by",
+    "standing by",
+    "all tasks complete",
+    "tasks complete",
+    "external wake",
+    "holding position",
+    "heartbeat",
+    "waiting for",
+    "wait for",
+  ];
+  return waitMarkers.some((marker) => normalized.includes(marker))
+    ? "wait-shaped"
+    : "follow-up-work";
+}
+
+function registerIdleRetry(sessionKey: string, trigger: ContinuationWorkIdleRetryTrigger): void {
+  const key = idleRetryTriggerKey(sessionKey, trigger);
+  if (idleRetryControllers.has(key)) {
+    return;
+  }
+  const controller = new AbortController();
+  idleRetryControllers.set(key, controller);
+  const armedAt = Date.now();
+  log.info(
+    `[continuation:work-idle-retry-armed] trigger=${idleRetryTriggerLabel(trigger)} session=${sessionKey}`,
+  );
+  void (async () => {
+    const idle =
+      trigger.kind === "reply-run-ended"
+        ? await (async () => {
+            const replyRunRegistry = await getContinuationReplyRunRegistry();
+            return await replyRunRegistry.waitForIdle(sessionKey, undefined, {
+              signal: controller.signal,
+            });
+          })()
+        : await (async () => {
+            const { waitForCommandLaneIdle } = await import("../../process/command-queue.js");
+            return (
+              await waitForCommandLaneIdle(trigger.lane, undefined, {
+                signal: controller.signal,
+              })
+            ).idle;
+          })();
+    idleRetryControllers.delete(key);
+    if (!idle || controller.signal.aborted) {
+      return;
+    }
+    log.info(
+      `[continuation:work-idle-retry-fired] trigger=${idleRetryTriggerLabel(trigger)} waitMs=${Date.now() - armedAt} session=${sessionKey}`,
+    );
+    clearIdleRetryFailureTimer(sessionKey);
+    await dispatchPendingContinuationWorkFromDetachedCallback({
+      sessionKey,
+      includeIdleRetry: true,
+    });
+  })().catch((err: unknown) => {
+    idleRetryControllers.delete(key);
+    if (controller.signal.aborted) {
+      return;
+    }
+    const message = formatErrorMessage(err);
+    log.error(
+      `[continuation:work-idle-retry-error] trigger=${idleRetryTriggerLabel(trigger)} error=${message} session=${sessionKey}`,
+    );
+    armIdleRetryFailureTimer(sessionKey, Date.now() + HEDGE_DISPATCH_FAILURE_RETRY_MS);
+  });
+}
+
+function earlierDueAt(left: number | undefined, right: number | undefined): number | undefined {
+  if (left === undefined) {
+    return right;
+  }
+  return right === undefined ? left : Math.min(left, right);
+}
+
+async function armNextWorkTimer(sessionKey: string, dueAt: number): Promise<void> {
+  const soonestQueued = await peekSoonestQueuedWorkDueAt(sessionKey);
+  const runningRecoveryDueAt = await peekSoonestRunningWorkRecoveryDueAt(
+    sessionKey,
+    RUNNING_WORK_RECOVERY_STALE_MS,
+  );
+  const soonest = earlierDueAt(earlierDueAt(dueAt, soonestQueued), runningRecoveryDueAt);
+  armWorkTimer(sessionKey, soonest ?? dueAt);
+}
+
+async function applyExecutionDirective(
+  directive: ContinuationWorkExecutionDirective,
+): Promise<void> {
+  if (directive.kind !== "requeued") {
+    return;
+  }
+  await armNextWorkTimer(directive.sessionKey, directive.dueAt);
+  if (directive.retryTrigger) {
+    registerIdleRetry(directive.sessionKey, directive.retryTrigger);
+  }
+}
+
+function executionPolicyForWork(
+  work: PendingContinuationWork,
+  runtimeConfig: ContinuationRuntimeConfig,
+) {
+  // busySkipBackoff is always set by resolveContinuationRuntimeConfig; the
+  // fallback only covers hand-built fixtures.
+  const backoff = runtimeConfig.busySkipBackoff ?? {
+    baseMs: 1_000,
+    ceilingMs: runtimeConfig.maxDelayMs,
+    factor: 2,
+  };
+  return {
+    reasonCategory: classifyContinuationWorkReason(work.reason),
+    busyRetryDelayMs: computeBusySkipBackoffMs(work.busySkipCount ?? 0, backoff),
+    idleRetryHedgeMs: backoff.ceilingMs,
+    mainCommandLane: MAIN_COMMAND_LANE,
+    ...(runtimeConfig.orphanReapStaleCutoffMs !== undefined
+      ? { orphanReapStaleCutoffMs: runtimeConfig.orphanReapStaleCutoffMs }
+      : {}),
+  };
+}
+
+export async function dispatchPendingContinuationWork(
+  params: DispatchPendingContinuationWorkParams,
+): Promise<{ dispatched: number; failed: number; reaped: number }> {
+  const recoverRunning = params.recoverRunning === true;
+  // honor a hot-disabled continuation feature on the LIVE callback path.
+  // Startup recovery (recoverPendingContinuationWork) already skips disabled
+  // continuation, but an armed work/idle-retry timer that fired before the
+  // operator set agents.defaults.continuation.enabled=false would otherwise
+  // still consume and drive queued work here — buying provider turns after the
+  // feature was disabled. Re-check the live config and bail before consuming or
+  // mutating any queued rows (they stay durable/recoverable if re-enabled);
+  // replace any due work timer with a non-mutating recheck so a hot re-enable
+  // can recover the row without startup or unrelated traffic.
+  const runtimeConfig = resolveContinuationRuntimeConfig();
+  if (!runtimeConfig.enabled) {
+    const recheckAt = Date.now() + DISABLED_CONTINUATION_RECHECK_MS;
+    if (params.includeIdleRetry === true || params.includeRunningIdleRetry === true) {
+      armIdleRetryFailureTimer(params.sessionKey, recheckAt);
+    } else {
+      clearIdleRetryFailureTimer(params.sessionKey);
+      armWorkTimer(params.sessionKey, recheckAt);
+    }
+    return { dispatched: 0, failed: 0, reaped: 0 };
+  }
+  const replyRunRegistry = await getContinuationReplyRunRegistry();
+  const sessionActive = replyRunRegistry.isActive(params.sessionKey);
+  const activeSessionId = sessionActive
+    ? replyRunRegistry.resolveSessionId(params.sessionKey)
+    : undefined;
+  const runningRecoveryBlockedByActiveReply = recoverRunning && sessionActive;
+  if (activeSessionId) {
+    await finalizeAnchorPendingWork(params.sessionKey, Date.now(), {
+      activeSessionId,
+      matureOverdueAnchors: true,
+    });
+  } else {
+    await finalizeAnchorPendingWork(params.sessionKey, Date.now(), { matureOverdueAnchors: true });
+  }
+  const interrupted: PendingContinuationWork[] = [];
+  let works: PendingContinuationWork[];
+  // Claiming takes time. Re-arm from this moment, so a wake that comes due meanwhile still fires.
+  const consumedAsOf = Date.now();
+  try {
+    works = await consumePendingWork(params.sessionKey, {
+      includeRunning: recoverRunning && !runningRecoveryBlockedByActiveReply,
+      includeRunningUpdatedAtOrBefore: params.includeRunningUpdatedAtOrBefore,
+      includeIdleRetry: params.includeIdleRetry === true,
+      includeRunningIdleRetry: params.includeRunningIdleRetry === true,
+      onInterrupted: (work) => interrupted.push(work),
+    });
+  } finally {
+    // A started wake whose delivery was never confirmed ended interrupted, owing one notice, handed
+    // off even when a later record fails the pass: no pass visits a failed record again. A driver
+    // still running it keeps its custody and idle retry until it returns; a crash left none.
+    for (const work of interrupted) {
+      await deliverPendingTerminalNoticeWithRetry(work);
+    }
+  }
+  // Guard 2: fold a stale backlog. Only matured works reach here, so a
+  // batch of >1 means they piled up (the session was busy through the window);
+  // on-time staggered elections drain one-per-poll and never co-arrive.
+  const supersededGraceMs = runtimeConfig.maxDelayMs * SUPERSEDED_GRACE_MULTIPLIER;
+  const { drive: worksToDrive, superseded } = partitionSupersededWork(
+    // The handoff boundary: a wake whose recipient authority moved is refused, never driven.
+    await refuseStaleContinuationWork(works, "wake", releaseWorkOperatorContinuation),
+    supersededGraceMs,
+    Date.now(),
+  );
+  if (superseded.length > 0) {
+    for (const stale of superseded) {
+      await clearIdleRetryForWork(stale);
+      const overdueMs = Date.now() - stale.dueAt;
+      log.info(
+        `[continuation:work-superseded] flowId=${stale.flowId ?? "none"} session=${stale.sessionKey} hop=${stale.hop} overdueMs=${overdueMs} — folded into newer election`,
+      );
+      await markPendingWorkSuperseded(
+        stale,
+        `Superseded by a newer continue_work election after a ${overdueMs}ms stale backlog.`,
+      );
+      releaseWorkOperatorContinuation(stale.flowId);
+    }
+    enqueueSystemEvent(
+      `[system:continuation-note] ${superseded.length} stale continue_work wake(s) were folded into the newest election (backlog coalesce).`,
+      { sessionKey: params.sessionKey, trusted: true },
+    );
+  }
+  const soonestQueued = await peekSoonestQueuedWorkDueAt(params.sessionKey, {
+    after: consumedAsOf,
+  });
+  const runningRecoveryDueAt = await peekSoonestRunningWorkRecoveryDueAt(
+    params.sessionKey,
+    RUNNING_WORK_RECOVERY_STALE_MS,
+  );
+  const soonestRunningRecovery =
+    runningRecoveryDueAt === undefined
+      ? undefined
+      : recoverRunning && runningRecoveryBlockedByActiveReply
+        ? Date.now() + RUNNING_WORK_RECOVERY_STALE_MS
+        : runningRecoveryDueAt;
+  const soonest = earlierDueAt(soonestQueued, soonestRunningRecovery);
+  if (soonest !== undefined) {
+    armWorkTimer(params.sessionKey, soonest);
+  } else {
+    clearWorkTimer(params.sessionKey);
+  }
+
+  let dispatched = 0;
+  let failed = interrupted.length;
+  let reaped = 0;
+  let worksToGrant = worksToDrive;
+  if (sessionActive) {
+    const foldWorks = worksToDrive.filter((work) => work.anchorFinalizedAt !== undefined);
+    worksToGrant = worksToDrive.filter((work) => work.anchorFinalizedAt === undefined);
+    if (foldWorks.length > 0) {
+      const foldCandidates = foldWorks.map((work) => ({
+        work,
+        reasonCategory: classifyContinuationWorkReason(work.reason),
+      }));
+      const foldAttempt = await prepareFoldedContinuationWork(params.sessionKey, foldCandidates, {
+        deliveryTimeoutMs: HEDGE_DISPATCH_FAILURE_RETRY_MS,
+        retryDelayMs: HEDGE_DISPATCH_FAILURE_RETRY_MS,
+      });
+      // Match the durable ordering: transcript proof first, then lifecycle-owned
+      // controller cleanup, then the execution owner's row transitions.
+      for (const work of foldWorks) {
+        await clearIdleRetryForWork(work);
+      }
+      const foldResult = await commitFoldedContinuationWork(
+        params.sessionKey,
+        foldCandidates,
+        foldAttempt,
+      );
+      for (const directive of foldResult.requeues) {
+        await applyExecutionDirective(directive);
+      }
+    }
+  }
+  for (const work of worksToGrant) {
+    await clearIdleRetryForWork(work);
+    const activeDispatch = registerContinuationDispatchClaim({
+      sessionKey: work.sessionKey,
+      ...(work.flowId ? { flowId: work.flowId } : {}),
+    });
+    let directive: ContinuationWorkExecutionDirective;
+    try {
+      directive = await executePendingWorkWithOperatorContinuation(
+        work,
+        executionPolicyForWork(work, runtimeConfig),
+        activeDispatch.controller.signal,
+      );
+    } finally {
+      activeDispatch.release();
+    }
+    if (directive.kind !== "requeued") {
+      releaseWorkOperatorContinuation(work.flowId);
+    }
+    await applyExecutionDirective(directive);
+    if (directive.kind === "dispatched") {
+      dispatched++;
+    } else if (directive.kind === "failed") {
+      failed++;
+    } else if (directive.kind === "reaped") {
+      reaped++;
+    }
+  }
+  return { dispatched, failed, reaped };
+}
+
+export async function scheduleContinuationWork(
+  params: ContinuationWorkScheduleParams,
+): Promise<ContinuationWorkScheduleResult> {
+  const budgetCheck = checkContinuationBudget({
+    chainState: params.chainState,
+    config: params.config,
+    sessionKey: params.sessionKey,
+  });
+  if (budgetCheck) {
+    params.log?.(
+      `[continuation:work-rejected] ${budgetCheck} for ${params.sessionKey}: ${params.chainState.currentChainCount}/${params.config.maxChainLength}`,
+    );
+    return { scheduled: false, capped: true, chainState: params.chainState };
+  }
+
+  const hop = params.chainState.currentChainCount + 1;
+  const delayMs = clampDelayMs(params.request.delaySeconds * 1000, params.config);
+  const nextState: ChainState = {
+    currentChainCount: hop,
+    chainStartedAt: params.chainState.chainStartedAt,
+    accumulatedChainTokens: params.chainState.accumulatedChainTokens,
+    ...(params.chainState.chainId ? { chainId: params.chainState.chainId } : {}),
+  };
+
+  // Active-turn work anchors to that turn's finalization, not the tool-call time.
+  // `reason` remains provenance/rate metadata, never an admission gate.
+  const replyRunRegistry = await getContinuationReplyRunRegistry();
+  if (params.abortSignal?.aborted) {
+    params.request.operatorContinuation?.release();
+    return { scheduled: false, capped: false, chainState: params.chainState };
+  }
+  const { operatorContinuation, recipientAuthority } = await captureWorkElectionAuthority(
+    params.request,
+    params.sessionKey,
+  );
+  // After the capture: a capture that first records the session's authority precedes the election.
+  const electedAt = Date.now();
+  const dueAt = electedAt + delayMs;
+  const electingTurnActive = replyRunRegistry.isActive(params.sessionKey);
+  const recoveryHedgeAt = electedAt + params.config.maxDelayMs;
+  const idleRetry = electingTurnActive
+    ? ({
+        trigger: "reply-run-ended" as const,
+        reasonCategory: classifyContinuationWorkReason(params.request.reason),
+        armedAt: electedAt,
+      } satisfies PendingContinuationWork["idleRetry"])
+    : undefined;
+
+  const work: PendingContinuationWork = {
+    sessionKey: params.sessionKey,
+    hop,
+    delayMs,
+    electedAt,
+    // Anchor-pending dueAt is only the lost-event hedge until finalization.
+    dueAt: electingTurnActive ? recoveryHedgeAt : dueAt,
+    maxChainLength: params.config.maxChainLength,
+    chainStartedAt: params.chainState.chainStartedAt,
+    accumulatedChainTokens: params.chainState.accumulatedChainTokens,
+    ...(params.request.reason ? { reason: params.request.reason } : {}),
+    ...(params.parentRunId ? { parentRunId: params.parentRunId } : {}),
+    ...(params.chainState.chainId ? { chainId: params.chainState.chainId } : {}),
+    ...(params.request.traceparent ? { traceparent: params.request.traceparent } : {}),
+    ...(params.originRunId ? { originRunId: params.originRunId } : {}),
+    ...(params.originTurnId ? { originTurnId: params.originTurnId } : {}),
+    ...(operatorContinuation?.operatorAuthority ? { operatorAuthorityRequired: true } : {}),
+    recipientAuthority,
+    ...(electingTurnActive ? { anchorPending: true } : { anchorFinalizedAt: electedAt }),
+    ...(idleRetry ? { idleRetry } : {}),
+  };
+  const enqueueResult = await enqueueContinuationWorkForSchedule({ work, schedule: params });
+  if (!enqueueResult.scheduled) {
+    operatorContinuation?.release();
+    return enqueueResult;
+  }
+  if (!enqueueResult.work.flowId) {
+    operatorContinuation?.release();
+    throw new Error("continuation work enqueue did not return a durable record ID");
+  }
+  retainWorkOperatorContinuation(
+    enqueueResult.work.flowId,
+    params.sessionKey,
+    operatorContinuation,
+  );
+  for (const superseded of enqueueResult.supersededFlows) {
+    releaseWorkOperatorContinuation(superseded.recordId);
+  }
+  params.onFlowEnqueued?.(enqueueResult.work.flowId);
+  emitContinuationWorkSpan({
+    chainId: params.chainState.chainId,
+    chainStepRemaining: params.config.maxChainLength - hop,
+    delayMs,
+    reason: params.request.reason,
+    traceparent: params.request.traceparent,
+    log: (message) => params.log?.(message),
+  });
+  if (electingTurnActive) {
+    params.log?.(
+      `[continuation:work-parked-on-turn-end] session=${params.sessionKey} hop=${hop} reasonCategory=${idleRetry?.reasonCategory ?? "unknown"}`,
+    );
+    registerIdleRetry(params.sessionKey, { kind: "reply-run-ended" });
+  }
+  // Defer even zero-delay work until callers can persist advanced chain state.
+  await armNextWorkTimer(params.sessionKey, enqueueResult.work.dueAt);
+  return {
+    scheduled: true,
+    capped: false,
+    chainState: nextState,
+    supersededFlows: enqueueResult.supersededFlows,
+  };
+}
+
+/** Schedules one durable custody record per same-turn continue_work election. */
+export async function scheduleContinuationWorkBatch(
+  params: ContinuationWorkBatchParams,
+): Promise<ContinuationWorkBatchResult> {
+  return scheduleContinuationWorkBatchWith(params, scheduleContinuationWork);
+}
+
+export async function recoverPendingContinuationWork(
+  params: {
+    /** The booting Gateway: recovered wakes run under it, as live wakes run under their arming scope. */
+    resolveGatewayContext?: GatewayContextResolver;
+  } = {},
+): Promise<{
+  sessions: number;
+  dispatched: number;
+  failed: number;
+  reaped: number;
+  terminalNotices: number;
+}> {
+  // Disabling continuation must not strand an already-owed terminal notice,
+  // so the debt drains before the enablement gate.
+  const terminalNotices = await drainPendingTerminalNotices();
+  const runtimeConfig = resolveContinuationRuntimeConfig();
+  if (!runtimeConfig.enabled) {
+    return { sessions: 0, dispatched: 0, failed: 0, reaped: 0, terminalNotices };
+  }
+  const sessionKeys = await listPendingWorkSessionKeysForRecovery();
+  // A wake's turn binds a subagent follow-up to its scope's Gateway, and that run's completion
+  // announces through it (#1560). Use the instance's own fenced resolver, as registry activation
+  // does: the startup holder can outlive the instance.
+  const resolveGatewayContext = params.resolveGatewayContext?.()?.resolveGatewayContext;
+  if (sessionKeys.length > 0 && !resolveGatewayContext?.()) {
+    // Driving them anyway would buy turns whose completions cannot be announced. The records stay
+    // as they are, queued or running, for the next boot to recover.
+    log.warn(
+      `[continuation:work-recovery-no-gateway] sessions=${sessionKeys.length} left for the next boot: no Gateway to run recovered wakes under`,
+    );
+    return { sessions: sessionKeys.length, dispatched: 0, failed: 0, reaped: 0, terminalNotices };
+  }
+  const includeRunningUpdatedAtOrBefore = Date.now() - RUNNING_WORK_RECOVERY_STALE_MS;
+  let dispatched = 0;
+  let failed = 0;
+  let reaped = 0;
+  for (const sessionKey of sessionKeys) {
+    const result = await withPluginRuntimeGatewayContextResolver(
+      resolveGatewayContext,
+      () =>
+        dispatchPendingContinuationWork({
+          sessionKey,
+          recoverRunning: true,
+          includeRunningUpdatedAtOrBefore,
+          includeIdleRetry: true,
+        }),
+      { inheritRequestScope: false },
+    );
+    dispatched += result.dispatched;
+    failed += result.failed;
+    reaped += result.reaped;
+  }
+  return { sessions: sessionKeys.length, dispatched, failed, reaped, terminalNotices };
+}

@@ -204,6 +204,7 @@ export type UserTurnTranscriptRecorder = {
   ) => void;
   releasePendingInput?: () => void;
   relinquishPendingInput?: () => void;
+  replaceSessionDeliveryAckIds?: (deliveryIds: readonly string[]) => boolean;
   waitForPendingInputSettlement?: () => Promise<void>;
   replaceTextBeforePersistence?: (text: string) => void;
   confirmSteerTargetRunIdForPersistence?: (

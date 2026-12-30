@@ -34,6 +34,7 @@ import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-t
 import { applySessionActorAppend } from "./session-actor-append.worker.js";
 import { initializeSessionActorContextStats } from "./session-actor-context-stats.worker.js";
 import type { SessionActorAppend } from "./session-actor-contract.js";
+import { bindActorAppendTurn } from "./session-actor-executor.js";
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
 import {
   hydrateSessionActorState,
@@ -485,8 +486,10 @@ it("initializes over a retained transcript and preserves prepared snapshots, rel
         initialWriterRunId: "first-run",
       },
     };
-    const execute = (input: SessionActorAppend, working = state) =>
-      inState(working, () => applySessionActorAppend(input, working, context));
+    const execute = (input: SessionActorAppend, working = state) => {
+      bindActorAppendTurn(input);
+      return inState(working, () => applySessionActorAppend(input, working, context));
+    };
     const metadata = (
       event: typeof append.input.event,
       message: typeof append.input.message = append.input.message,

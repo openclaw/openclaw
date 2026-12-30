@@ -5,6 +5,7 @@ import {
   asOptionalRecord as asRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import {
   createStreamingDirectiveAccumulator,
@@ -485,6 +486,16 @@ export function resolveAssistantTextChunk(params: {
   return "";
 }
 
+/** Removes a completed continuation signal from text bound for a display stream. */
+export function stripContinuationSignalFromDisplayText(text: string): string {
+  const stripped = stripContinuationSignal(text);
+  if (stripped.signal) {
+    return stripped.text;
+  }
+  const trailing = splitTrailingDirective(text);
+  return /^\s*(?:\[\[\s*)?CONT/iu.test(trailing.tail) ? trailing.text : text;
+}
+
 export function createStreamingReplyResolver(): StreamingReplyResolver {
   const rawProjection = createTextProjection([
     downgradedToolCallTextFilter(),
@@ -498,6 +509,8 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
   let settledDirectiveTail = false;
   let settledDirectiveMarked = false;
   let settledDirectiveNotice = false;
+  // Continuation: a prefix whose display dropped a continuation signal keeps the canonical parse.
+  let settledDirectiveStripped = false;
   let literalMarkerSource: string | undefined;
   let literalMarkerOwnership: Parameters<typeof canReuseMarkdownOwnershipForAppend>[2];
   return (params) => {
@@ -622,15 +635,20 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
       !settledDirectiveTail &&
       (!settledDirectiveMarked || literalMarkerSource !== undefined) &&
       !settledDirectiveNotice &&
+      !settledDirectiveStripped &&
       params.next.length === settledDirectiveSource.length + params.appendDelta.length &&
       params.next.endsWith(params.appendDelta) &&
       !params.appendDelta.includes("[[") &&
       !params.appendDelta.endsWith("[") &&
       !streamingMediaPrefix.test(settledDirectiveSource.slice(-1) + params.appendDelta)
     ) {
-      text = settledDirectiveText + params.appendDelta;
-      delta = params.appendDelta;
-      isAppend = true;
+      const settledAppend = settledDirectiveText + params.appendDelta;
+      // Continuation: an append the display strip would change belongs to the canonical parse.
+      if (stripContinuationSignalFromDisplayText(settledAppend) === settledAppend) {
+        text = settledAppend;
+        delta = params.appendDelta;
+        isAppend = true;
+      }
     }
 
     if (text === undefined) {
@@ -649,17 +667,19 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
           audioDirectiveCount += 1;
         },
       });
-      text =
+      const parsedText =
         params.rawDirectiveSource === undefined ? parsed.text : trimTextPreservingCode(parsed.text);
+      text = stripContinuationSignalFromDisplayText(parsedText);
       settledDirectiveSource =
         params.rawDirectiveSource === undefined && params.evtType !== "text_end"
           ? preparedRawText
           : undefined;
-      settledDirectiveText = text;
+      settledDirectiveText = parsedText;
       settledDirectiveTail = Boolean(split?.tail);
       settledDirectiveMarked =
         settledDirectiveSource !== undefined && preparedRawText.includes("[[");
       settledDirectiveNotice = Boolean(parsed.mediaFailures?.length);
+      settledDirectiveStripped = text !== parsedText;
       literalMarkerOwnership = undefined;
       literalMarkerSource =
         source.includes("[[") &&

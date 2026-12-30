@@ -5,6 +5,7 @@ const REPLY_SYSTEM_EVENT_CONTEXT = Symbol("openclaw.reply.systemEventContext");
 type ReplySystemEventContext = {
   sessionKey: string;
   events?: readonly SystemEvent[];
+  requireDelivery?: true;
 };
 
 export function withReplySystemEventContext<T extends object>(

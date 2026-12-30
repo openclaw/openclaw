@@ -4,6 +4,12 @@ import {
   isSessionEntryDataSql,
   observeHostDataSql,
 } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { resetContinuationCustodyProjection } from "../auto-reply/continuation/custody/custody-projection.js";
+import {
+  hydrateContinuationCustody,
+  listContinuationRecords,
+} from "../auto-reply/continuation/custody/custody-store.js";
+import { enqueuePendingWork } from "../auto-reply/continuation/work-store.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.runtime.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { getSessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
@@ -89,6 +95,57 @@ it.each(["reset", "delete"] as const)(
     });
   },
 );
+
+// karmaterminal/openclaw#1271: /reset keeps queued elections for the successor, but an incognito
+// reset deletes the row, so nothing may survive it for a later occupant of the key.
+it("an incognito reset ends the session's queued continuation custody as a delete does", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    await state.writeConfig(cfg);
+    await captureRuntimeConfigAsyncReader()();
+    await hydrateContinuationCustody();
+    try {
+      const created = await createGatewaySession({
+        cfg,
+        incognito: true,
+        displayName: "Private conversation",
+        commandSource: "test",
+        operatorRoleActor: { kind: "system" },
+      });
+      if (!created.ok) {
+        throw new Error(created.error.message);
+      }
+      const now = Date.now();
+      const work = await enqueuePendingWork(
+        {
+          sessionKey: created.key,
+          hop: 1,
+          delayMs: 60_000,
+          electedAt: now,
+          dueAt: now + 60_000,
+          maxChainLength: 8,
+        },
+        { bind: false },
+      );
+      const recordId = work!.flowId!;
+
+      expect(
+        await performGatewaySessionReset({
+          key: created.key,
+          agentId: "main",
+          reason: "reset",
+          commandSource: "test",
+          operatorRoleActor: { kind: "system" },
+          workerPlacementContext: {},
+        }),
+      ).toMatchObject({ ok: true, incognitoDeleted: true });
+      expect((await listContinuationRecords({ recordIds: [recordId] }))[0]).toMatchObject({
+        status: "cancelled",
+      });
+    } finally {
+      resetContinuationCustodyProjection();
+    }
+  });
+});
 
 it("creates a fresh explicit incognito key under authorization captured before its memory owner exists", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

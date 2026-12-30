@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { SQLInputValue } from "node:sqlite";
-import { afterEach, expect, it, vi } from "vitest";
+import { fileURLToPath } from "node:url";
+import * as ts from "typescript/ast";
+import { afterAll, afterEach, expect, it, vi } from "vitest";
+import { createNativeTypeScriptParser } from "../../../scripts/lib/native-typescript.mts";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { listDirectoryTreeStrictSync } from "../../infra/directory-walk.js";
@@ -45,6 +48,9 @@ import {
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { resolveMaintenanceConfigFromInput } from "./store-maintenance.js";
 
+const sourceParser = createNativeTypeScriptParser();
+afterAll(() => sourceParser.close());
+
 const states: OpenClawTestState[] = [];
 const work: Promise<unknown>[] = [];
 const releaseGates: Array<() => void> = [];
@@ -63,6 +69,88 @@ afterEach(async () => {
   for (const state of states.splice(0).toReversed()) {
     await state.cleanup();
   }
+});
+
+const sqliteLifecycleSpecifier = "./session-accessor.sqlite-lifecycle.js";
+
+function isTypeOnlyImportDeclaration(node: ts.ImportDeclaration): boolean {
+  const clause = node.importClause;
+  return Boolean(
+    clause &&
+    (clause.phaseModifier === ts.SyntaxKind.TypeKeyword ||
+      (!clause.name &&
+        clause.namedBindings &&
+        ts.isNamedImports(clause.namedBindings) &&
+        clause.namedBindings.elements.length > 0 &&
+        clause.namedBindings.elements.every((element) => element.isTypeOnly))),
+  );
+}
+
+function isTypeOnlyExportDeclaration(node: ts.ExportDeclaration): boolean {
+  const clause = node.exportClause;
+  return (
+    node.isTypeOnly ||
+    Boolean(
+      clause &&
+      ts.isNamedExports(clause) &&
+      clause.elements.length > 0 &&
+      clause.elements.every((element) => element.isTypeOnly),
+    )
+  );
+}
+
+function readRuntimeImports(relativePath: string): {
+  dynamicImports: Set<string>;
+  staticImports: Set<string>;
+} {
+  const sourcePath = fileURLToPath(new URL(relativePath, import.meta.url));
+  const sourceFile = sourceParser.parseSourceFile(sourcePath, fs.readFileSync(sourcePath, "utf8"));
+  const dynamicImports = new Set<string>();
+  const staticImports = new Set<string>();
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isImportDeclaration(node) &&
+      ts.isStringLiteral(node.moduleSpecifier) &&
+      !isTypeOnlyImportDeclaration(node)
+    ) {
+      staticImports.add(node.moduleSpecifier.text);
+    }
+    if (
+      ts.isExportDeclaration(node) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier) &&
+      !isTypeOnlyExportDeclaration(node)
+    ) {
+      staticImports.add(node.moduleSpecifier.text);
+    }
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length === 1
+    ) {
+      const argument = node.arguments[0];
+      if (
+        argument &&
+        (ts.isStringLiteral(argument) || ts.isNoSubstitutionTemplateLiteral(argument))
+      ) {
+        dynamicImports.add(argument.text);
+      }
+    }
+    node.forEachChild(visit);
+  };
+  visit(sourceFile);
+  return { dynamicImports, staticImports };
+}
+
+it.each([
+  ["session lifecycle facade", "./session-accessor.lifecycle.ts"],
+  ["legacy main-session migration operations", "./legacy-main-session-migration-operations.ts"],
+  // Upstream #163990 folded the eviction runtime into the eviction module.
+  ["history entry eviction", "./session-history-eviction.ts"],
+] as const)("keeps SQLite lifecycle owner lazy for %s", (_label, relativePath) => {
+  const imports = readRuntimeImports(relativePath);
+  expect(imports.staticImports.has(sqliteLifecycleSpecifier)).toBe(false);
+  expect(imports.dynamicImports.has(sqliteLifecycleSpecifier)).toBe(true);
 });
 
 function readRow(databasePath: string, sql: string, ...values: SQLInputValue[]) {

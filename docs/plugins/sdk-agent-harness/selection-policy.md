@@ -38,6 +38,9 @@ property to `"NATIVE_THREAD_BUSY"`. It is not a constructor option, so set it in
 retries for up to 10 minutes, then ends with a resend notice. Leave `code` unset for any refusal that
 can follow native work or that a retry would not clear.
 
+If only a background command holds the native thread, use `"NATIVE_THREAD_HELD"` instead. A person's
+message ends with your `userMessage`; a `continue_work` wake stays queued and tries again later.
+
 ### Debug a surprising choice
 
 Enable `agents/harness` debug logging and inspect the `agent harness selected` record. It

@@ -71,7 +71,13 @@ it("provisions only the ambient owner once in the selected partition without hos
         enabled: false,
         sessionTarget: "session:agent:main:main",
         schedule: { kind: "every", everyMs: 60_000 },
-        payload: { kind: "agentTurn", skipIfScratchEmpty: true },
+        payload: {
+          kind: "agentTurn",
+          message: expect.stringMatching(
+            /this turn supports continue_work, you can ask to revisit it\..*it's fine to stop\.$/u,
+          ),
+          skipIfScratchEmpty: true,
+        },
         delivery: { mode: "announce", target: "owner" },
       });
       expect(job.state.nextRunAtMs).toBeUndefined();
@@ -83,7 +89,11 @@ it("provisions only the ambient owner once in the selected partition without hos
       });
       expect(await readDefaultProactiveJobsAsync(undefined, ["main"])).toEqual([job]);
 
-      const enabled = { ...job, enabled: true };
+      const enabled = {
+        ...job,
+        enabled: true,
+        payload: { kind: "agentTurn" as const, message: "Keep my existing checklist." },
+      };
       const manual = { ...enabled, id: "manual-check" };
       await saveCronJobsStore(storePath, { version: 1, jobs: [manual, enabled] });
       expect(await provision()).toEqual(enabled);

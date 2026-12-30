@@ -7,6 +7,7 @@ import {
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
+import { emitContinuationCompactionReleasedSpan } from "../../infra/continuation-tracer.js";
 import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
@@ -15,6 +16,7 @@ import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { withAgentTurnCompletion } from "./agent-runner-completion.js";
+import { scheduleReplyContinuation } from "./agent-runner-continuation-schedule.js";
 import {
   markBeforeAgentRunBlockedPayloads,
   resolveReplyRunDeliveryContext,
@@ -32,6 +34,7 @@ import {
   normalizePendingFinalDeliveryPayloads,
   normalizePendingFinalRecoveryPayloads,
 } from "./pending-final-delivery.js";
+import { dispatchPostCompactionDelegates } from "./post-compaction-delegate-dispatch.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { enqueueFollowupRun, refreshQueuedFollowupSession } from "./queue.js";
 import { isInternalSourceReplyChannel } from "./source-reply-delivery-mode.js";
@@ -153,7 +156,9 @@ export async function finalizeReplyAgentRun(
         activeIsNewSession,
         activeSessionStore,
         cfg,
+        continuation,
         followupRun,
+        getActiveSessionEntry,
         opts,
         preflightCompactionApplied,
         queueKey,
@@ -165,10 +170,27 @@ export async function finalizeReplyAgentRun(
         runtimePolicySessionKey,
         sessionCtx,
         sessionKey,
+        setActiveSessionEntry,
         storePath,
       } = current;
-      const { autoCompactionCount, runResult, verboseEnabled } = accounting;
-      const { completedSourceReplyDelivery, guardedReplyPayloads, responseUsageLine } = prepared;
+      const {
+        autoCompactionCount,
+        continuationExtractionFromBracket,
+        continuationWorkReason,
+        effectiveContinuationSignal,
+        effectiveContinueWorkRequests,
+        internalBracketTraceparent,
+        runId,
+        runResult,
+        usage,
+        verboseEnabled,
+      } = accounting;
+      const {
+        completedSourceReplyDelivery,
+        guardedReplyPayloads,
+        responseUsageLine,
+        wasSilentContinuation,
+      } = prepared;
       let { activeSessionEntry } = prepared;
 
       let finalPayloads = guardedReplyPayloads;
@@ -208,27 +230,12 @@ export async function finalizeReplyAgentRun(
           prefixNotices.push(accounting.compactionNotice);
         }
       }
-      const trailingPluginStatusPayload = await buildReplyDiagnosticsPayload({
-        activeSessionEntry,
-        followupRun,
-        accounting,
-        cfg,
-        storePath,
-        userText: sessionCtx.commandText || sessionCtx.agentText,
-        resolvedVerboseLevel,
-        resolvedBlockStreamingBreak,
-        preflightCompactionApplied,
-      });
+      // Skip verbose/usage augmentation for silent continuations — a bare
+      // CONTINUE_WORK should produce no user-visible output.
       const isHookBlockedRun = runResult.meta?.error?.kind === "hook_block";
       const rawAssistantText = isHookBlockedRun
         ? undefined
         : (runResult.meta?.finalAssistantRawText ?? runResult.meta?.finalAssistantVisibleText);
-      if (prefixNotices.length > 0) {
-        finalPayloads = [...prefixNotices, ...finalPayloads];
-      }
-      if (trailingPluginStatusPayload) {
-        finalPayloads = [...finalPayloads, trailingPluginStatusPayload];
-      }
       const resolveReplyPolicy = (resolvedSessionKey: string) =>
         resolveSourceReplyPolicy({
           cfg,
@@ -239,16 +246,68 @@ export async function finalizeReplyAgentRun(
           opts,
         });
       const sourceReplyPolicy = sessionKey ? resolveReplyPolicy(sessionKey) : undefined;
-      if (responseUsageLine) {
-        finalPayloads = appendUsageLine(finalPayloads, responseUsageLine, {
-          completedSourceReply:
-            sourceReplyPolicy?.sourceReplyDeliveryMode === "message_tool_only" &&
-            completedSourceReplyDelivery &&
-            prepared.replyCompletion.outcome === "delivered",
+      if (!wasSilentContinuation) {
+        const trailingPluginStatusPayload = await buildReplyDiagnosticsPayload({
+          activeSessionEntry,
+          followupRun,
+          accounting,
+          cfg,
+          storePath,
+          userText: sessionCtx.commandText || sessionCtx.agentText,
+          resolvedVerboseLevel,
+          resolvedBlockStreamingBreak,
+          preflightCompactionApplied,
         });
+        if (prefixNotices.length > 0) {
+          finalPayloads = [...prefixNotices, ...finalPayloads];
+        }
+        if (trailingPluginStatusPayload) {
+          finalPayloads = [...finalPayloads, trailingPluginStatusPayload];
+        }
+        if (responseUsageLine) {
+          finalPayloads = appendUsageLine(finalPayloads, responseUsageLine, {
+            completedSourceReply:
+              sourceReplyPolicy?.sourceReplyDeliveryMode === "message_tool_only" &&
+              completedSourceReplyDelivery &&
+              prepared.replyCompletion.outcome === "delivered",
+          });
+        }
+        if (isHookBlockedRun) {
+          finalPayloads = markBeforeAgentRunBlockedPayloads(finalPayloads);
+        }
       }
-      if (isHookBlockedRun) {
-        finalPayloads = markBeforeAgentRunBlockedPayloads(finalPayloads);
+
+      // Arm continuation only after the terminal completion commits, so a wake is never
+      // visible for a turn whose bookkeeping or final custody rolled back.
+      const settleAndScheduleContinuation = async () => {
+        activeSessionEntry = (await completion?.complete()) ?? activeSessionEntry;
+        setActiveSessionEntry(activeSessionEntry);
+        await scheduleReplyContinuation({
+          cfg,
+          sessionKey,
+          followupRun,
+          runId,
+          usage,
+          effectiveContinuationSignal,
+          continuationExtractionFromBracket,
+          effectiveContinueWorkRequests,
+          continuationWorkReason,
+          internalBracketTraceparent,
+          continuation,
+          getActiveSessionEntry,
+        });
+        activeSessionEntry = getActiveSessionEntry() ?? activeSessionEntry;
+      };
+
+      // Silent continuations should produce no user-visible output.
+      if (wasSilentContinuation) {
+        await settleAndScheduleContinuation();
+        return { result: returnWithQueuedFollowupDrain(undefined), accounting };
+      }
+
+      if (finalPayloads.length === 0 && effectiveContinuationSignal) {
+        await settleAndScheduleContinuation();
+        return { result: returnWithQueuedFollowupDrain(undefined), accounting };
       }
 
       const isStrandedReplyRetryRun = followupRun.strandedReplyRetry === true;
@@ -394,7 +453,7 @@ export async function finalizeReplyAgentRun(
           activeSessionEntry = persistedPendingFinalDelivery;
         }
       }
-      activeSessionEntry = (await completion?.complete()) ?? activeSessionEntry;
+      await settleAndScheduleContinuation();
       const reply = returnWithQueuedFollowupDrain(
         finalPayloads.length <= 1 ? finalPayloads[0] : finalPayloads,
       );
@@ -402,6 +461,25 @@ export async function finalizeReplyAgentRun(
       return { result: reply, accounting };
     },
   );
+  if (completedAccounting.autoCompactionCount > 0 && context.sessionKey) {
+    const { queuedDelegates } = await dispatchPostCompactionDelegates({
+      cfg: context.cfg,
+      compactionCount: completedAccounting.compactionCount,
+      continuationSignalKind: completedAccounting.effectiveContinuationSignal?.kind,
+      followupRun: context.followupRun,
+      postCompactionDelegatesToPreserve: context.continuation.postCompactionDelegatesToPreserve,
+      releaseTraceparent: context.execution.compactionTraceparent,
+      sessionEntry: completedAccounting.activeSessionEntry,
+      sessionKey: context.sessionKey,
+      sessionStore: context.activeSessionStore,
+      storePath: context.storePath,
+    });
+    emitContinuationCompactionReleasedSpan({
+      releasedCount: queuedDelegates,
+      compactionId: completedAccounting.compactionCount,
+      traceparent: context.execution.compactionTraceparent,
+    });
+  }
   markReplyRunStep(context.replyOperation, "turn-successor");
   if (context.sessionKey && context.storePath && context.execution.status === "ok") {
     await enqueueTurnSuccessor({

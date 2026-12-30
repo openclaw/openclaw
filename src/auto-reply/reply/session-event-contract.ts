@@ -37,9 +37,11 @@ import type { SystemEvent } from "../../infra/system-events.js";
 import type { ReplyRunLane } from "../../process/lanes.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyOperationObservation } from "../../sessions/reply-operation-state.js";
+import type { UserTurnInput } from "../../sessions/user-turn-input.types.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import type { GetReplyOptions } from "../get-reply-options.types.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 
 export type SessionEventOutcome = {
@@ -111,6 +113,12 @@ export type ScriptWakeOrigin = {
   gatewayAccessGrant?: import("../../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef;
 };
 
+type SessionEventAdoptedBinding = {
+  runId?: string;
+  sessionId?: string;
+  lifecycleRevision?: string;
+};
+
 type RestartProgressTarget = {
   channel: string;
   to: string;
@@ -139,7 +147,9 @@ export type SessionEventOptions = {
     | "plugin"
     | "tool_handoff"
     | "cron"
-    | "cron_failure_repair";
+    | "cron_failure_repair"
+    // Continuation (karmaterminal): delegate returns and notices (continuation/continuation-wake.ts).
+    | "continuation";
   contextKey?: string;
   sourceTurnId?: string;
   internalPluginId?: string;
@@ -173,13 +183,27 @@ export type SessionEventOptions = {
   expectedTarget?: SessionEventTarget;
   createIfMissing?: true;
   assertAcceptanceCurrent?: () => void;
-  onAdopted?: () => void | Promise<void>;
+  onAdopted?: (admitted?: SessionEventAdoptedBinding) => void | Promise<void>;
   occurrences?: readonly SystemEvent[];
+  guardedNoticeSelection?: readonly SystemEvent[];
   scheduledAutomation?: ScheduledSessionAutomation;
   preserveOccurrenceOnRejection?: true;
   deliver?: boolean;
   suppressErrorDelivery?: true;
+  /**
+   * Host-owned: the producer's prompt permits NO_REPLY; input provenance never selects it.
+   * Continuation sets it only for explicitly silent non-subagent wakes.
+   */
   replyExpectation?: "optional";
+  /**
+   * Continuation (karmaterminal): wake lineage the turn's reply options carry, so a delegate
+   * return keeps its chain budget (see continuation/continuation-wake.ts).
+   */
+  continuation?: Readonly<
+    Pick<GetReplyOptions, "continuationTrigger" | "parentRunId"> & {
+      continuationInputDeliveries?: UserTurnInput["inputDeliveries"];
+    }
+  >;
   assertCurrent?: () => void;
   recoverScriptWake?: { row: SessionPendingInputRow; origin: ScriptWakeOrigin };
   recoverQueuedInput?: SessionPendingInputRow;

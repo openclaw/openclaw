@@ -17,6 +17,7 @@ import {
 import * as planOwner from "../../scripts/lib/ci-node-test-plan.mts";
 import {
   createNodeTestShardBundles,
+  createNodeTestShards,
   createNodeTestVolumeBaseline,
   createSelectedNodeTestShardBundles,
   resolveCanonicalNodeTestConfig,
@@ -536,6 +537,21 @@ it.each(measuredConfigCases)(
     expect(listNodeTestConfigFiles(config)).toBeUndefined();
   },
 );
+
+it("schedules every tracked file the auto-reply reply include collects", () => {
+  // The reply config is only run as include-pattern splits, never whole, so any
+  // subtree file missing from every split would silently never run in CI.
+  const scheduled = new Set(
+    createNodeTestShards({ includeReleaseOnlyPluginShards: true }).flatMap(
+      (shard) => shard.includePatterns ?? [],
+    ),
+  );
+  // Files the reply config actually runs; the include also matches files other
+  // configs own (unit-fast, end-to-end), which those configs schedule.
+  const collected = listMatchedTestFiles(createAutoReplyReplyVitestConfig({}));
+  expect(collected.some((file) => file.startsWith("src/auto-reply/continuation/"))).toBe(true);
+  expect(collected.filter((file) => !scheduled.has(file))).toEqual([]);
+});
 
 it("partitions Gateway volume between native and parallel execution exactly once", () => {
   const config = createGatewayServerVitestConfig({}, true);

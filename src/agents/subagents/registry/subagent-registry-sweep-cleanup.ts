@@ -28,6 +28,7 @@ import {
   assertSubagentRegistryWriteOutcomeKnown,
   mutateSubagentRuns,
 } from "./subagent-registry-persistence.js";
+import { isSubagentSpawnArmed } from "./subagent-registry-spawn-acceptance.js";
 import { SUBAGENT_SESSION_RUN_TTL_MS } from "./subagent-registry-work-index.js";
 import type {
   ContextEngineSubagentEndedParams,
@@ -66,6 +67,8 @@ export function createSubagentSweepContext(
     ) => Iterable<[string, SubagentRunRecord]>;
     warn: (message: string, meta?: Record<string, unknown>) => void;
     runCleanupTail: (runId: string, label: string, run: () => Promise<unknown>) => void;
+    /** Continuation: live continuation work on the child session holds its archive. */
+    shouldDeferArchive: (entry: SubagentRunRecord) => boolean;
   },
   now: number,
   drainSignal: AbortSignal,
@@ -193,8 +196,12 @@ export function createSubagentSweepContext(
     for (const [, entry] of entries) {
       if (
         !hasSettledCleanupObligations(entry) ||
+        // H1: rollback custody and armed spawns are decided by the sweeper's custody branch.
+        entry.acceptedSpawnRollback ||
+        isSubagentSpawnArmed(entry) ||
         !(entry.collect && entry.collectorCompletion
-          ? entry.collectorLaunchCleanupPending || isCollectorArchiveReady(entry, now)
+          ? entry.collectorLaunchCleanupPending ||
+            (isCollectorArchiveReady(entry, now) && !options.shouldDeferArchive(entry))
           : (hasUnfinishedDeleteCleanup(entry) ||
               (entry.archiveAtMs && entry.archiveAtMs <= now)) &&
             !isSessionCleanupDeferred(entry))
@@ -305,6 +312,9 @@ export function createSubagentSweepContext(
     if (!hasUnfinishedDeleteCleanup(entry) && entry.archiveAtMs && entry.archiveAtMs > now) {
       return;
     }
+    if (options.shouldDeferArchive(entry)) {
+      return;
+    }
     let sessionOwnershipChanged: boolean;
     try {
       const result = await removeSession(entry);
@@ -366,6 +376,22 @@ export function createSubagentSweepContext(
         ) {
           continue;
         }
+        // A group archives only as a whole: once any member is replaced or the
+        // membership changes, stop before the next phase instead of finishing it.
+        const isGroupCurrent = () => {
+          const liveGroup = readGroup();
+          return (
+            liveGroup.length === groupEntries.length &&
+            groupEntries.every(([runId, expected]) => {
+              const row = runs.get(runId);
+              return (
+                isCleanupCurrent(row, expected) &&
+                isCollectorArchiveReady(row, now) &&
+                liveGroup.some(([, member]) => isSameSubagentRun(member, expected))
+              );
+            })
+          );
+        };
         for (const [candidateRunId, candidate] of groupEntries) {
           if (drainSignal.aborted) {
             return false;
@@ -378,7 +404,7 @@ export function createSubagentSweepContext(
               ...failure,
             });
           let current = runs.get(candidateRunId);
-          if (!isCleanupCurrent(current, candidate) || !isCollectorArchiveReady(current, now)) {
+          if (!isGroupCurrent() || !isCleanupCurrent(current, candidate)) {
             continue collectorGroups;
           }
           try {
@@ -409,7 +435,7 @@ export function createSubagentSweepContext(
             });
             continue collectorGroups;
           }
-          if (!isCleanupCurrent(runs.get(candidateRunId), candidate)) {
+          if (!isGroupCurrent()) {
             continue collectorGroups;
           }
           readScope.assertRunCurrent(current);

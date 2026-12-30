@@ -1,7 +1,9 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isIntermediateAssistantTranscriptMessage } from "../agents/embedded-agent-runner/message-visibility.js";
 import { extractStoredAssistantText } from "../agents/tools/chat-history-text.js";
+import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
 import type { SessionTranscriptEventMatch } from "../config/sessions/session-history-read.types.js";
+import { resolveRawAssistantAnswerParts } from "../shared/assistant-answer-text.js";
 import {
   isSilentAssistantTranscriptMessage,
   readTerminalSourceReplyDeliveryMirror,
@@ -9,6 +11,7 @@ import {
 import { MODEL_FALLBACK_NOTICE_KIND } from "../shared/model-fallback-notice.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { readNestedToolActivity } from "./nested-tool-activity.js";
+import { isMirroredAssistantTranscriptMessage } from "./transcript-delivery-mirror.js";
 import {
   readSessionTranscriptRunId,
   resolveTerminalAssistantTranscriptRunId,
@@ -44,12 +47,38 @@ export function isVisibleAssistantResultEventForRun(event: unknown, runId: strin
   return Boolean(text?.trim()) && !isSilentAssistantTranscriptMessage(event.message);
 }
 
+export function isEligibleRawContinuationBracketEventForRun(
+  event: unknown,
+  runId: string,
+): boolean {
+  if (!isAssistantResultEventForRun(event, runId) || !isRecord(event)) {
+    return false;
+  }
+  if (isMirroredAssistantTranscriptMessage(event.message)) {
+    return false;
+  }
+  const message = event.message;
+  if (!isRecord(message)) {
+    return false;
+  }
+  const parts = resolveRawAssistantAnswerParts({
+    content: typeof message.text === "string" ? message.text : message.content,
+    stopReason: message.stopReason,
+    phase: message.phase,
+  });
+  return parts.some((part) => stripContinuationSignal(part).signal?.kind === "delegate");
+}
+
 export function createVisibleAssistantResultEventMatcher(
   runId: string,
+  options?: { excludeMirrors?: boolean },
 ): (event: unknown) => boolean {
   let silentFinalSeen = false;
   return (event) => {
     if (!isAssistantResultEventForRun(event, runId) || !isRecord(event)) {
+      return false;
+    }
+    if (options?.excludeMirrors && isMirroredAssistantTranscriptMessage(event.message)) {
       return false;
     }
     if (
@@ -107,6 +136,9 @@ export function matchesTranscriptEvent(
   }
   if (match.kind === "visible-final" && projection !== "navigation") {
     return isVisibleAssistantResultEventForRun(event, match.runId);
+  }
+  if (match.kind === "earliest-raw-bracket" && projection !== "navigation") {
+    return isEligibleRawContinuationBracketEventForRun(event, match.runId);
   }
   const message = asOptionalRecord(asOptionalRecord(event)?.message);
   if (match.kind === "canvas-widget") {

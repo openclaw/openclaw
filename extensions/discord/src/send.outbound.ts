@@ -113,7 +113,10 @@ export async function sendMessageDiscord(
       { cfg, accountId: accountInfo.accountId },
       { defaultKind: "channel" },
     );
-    const { channelId } = await resolveChannelId(rest, recipient, request);
+    const { channelId } = await resolveChannelId(rest, recipient, request, {
+      onPlatformSendDispatch: opts.onPlatformSendDispatch,
+      assertPlatformSendAuthorized: opts.assertPlatformSendAuthorized,
+    });
 
     const channel = await resolveDiscordChannel(rest, channelId);
     const deliveredResults: DiscordSendResult[] = [];
@@ -370,7 +373,10 @@ async function sendDiscordStructuredMessage(
       { cfg, accountId: account.accountId },
       { defaultKind: "channel" },
     );
-    const { channelId } = await resolveChannelId(rest, recipient, request);
+    const { channelId } = await resolveChannelId(rest, recipient, request, {
+      onPlatformSendDispatch: opts.onPlatformSendDispatch,
+      assertPlatformSendAuthorized: opts.assertPlatformSendAuthorized,
+    });
     const content = opts.content?.trim()
       ? rewriteDiscordKnownMentions(opts.content, {
           accountId: account.accountId,

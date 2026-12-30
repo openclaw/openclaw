@@ -23,7 +23,10 @@ import {
   openOpenClawAgentDatabase,
   OPENCLAW_AGENT_SCHEMA_VERSION,
 } from "../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { getOpenClawAgentMigrationSchema } from "../state/openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_V24_SQL } from "../state/openclaw-agent-schema-v24.test-support.js";
+import { AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION } from "../state/openclaw-schema-versions.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION,
@@ -66,6 +69,21 @@ function setSchemaVersion(databasePath: string, version: number): void {
   using db = new DatabaseSync(databasePath);
   db.exec(`PRAGMA user_version = ${version};`);
   db.prepare("UPDATE schema_meta SET schema_version = ? WHERE meta_key = 'primary'").run(version);
+}
+
+function seedHistoricalAgentStore(databasePath: string): void {
+  fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+  using db = new DatabaseSync(databasePath);
+  db.exec(getOpenClawAgentMigrationSchema(AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION));
+  db.exec(`PRAGMA user_version = ${AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION}`);
+  db.prepare(
+    `INSERT INTO schema_meta
+      (meta_key, role, schema_version, agent_id, app_version, created_at, updated_at)
+     VALUES ('primary', 'agent', ?, 'main', '2026.9.4', 1, 1)`,
+  ).run(AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION);
+  db.exec(
+    "INSERT OR IGNORE INTO session_key_contract (id, main_key, updated_at) VALUES (1, 'main', 0)",
+  );
 }
 
 function readDatabase(databasePath: string) {
@@ -222,15 +240,28 @@ it.each([
   async ({ kind, updaterVersion, json }) => {
     await withDoctorState(async (state) => {
       const shared = openOpenClawStateDatabase({ env: state.env }).path;
-      const agent = openOpenClawAgentDatabase({ agentId: "main", env: state.env }).path;
+      const agent =
+        kind === "agent"
+          ? resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env })
+          : openOpenClawAgentDatabase({ agentId: "main", env: state.env }).path;
       createUpdateRun({ trigger: "cli", before: { version: updaterVersion } });
       await closeDatabases();
+      if (kind === "agent") {
+        seedHistoricalAgentStore(agent);
+      }
       const target = kind === "state" ? shared : agent;
       const supported =
         kind === "state" ? OPENCLAW_STATE_SCHEMA_VERSION : OPENCLAW_AGENT_SCHEMA_VERSION;
-      setSchemaVersion(target, supported - 1);
       if (kind === "state") {
+        setSchemaVersion(target, supported - 1);
         executeSql(shared, "DROP TABLE config_machine_state");
+      } else {
+        using historical = new DatabaseSync(agent, { readOnly: true });
+        expect(
+          historical
+            .prepare("SELECT name FROM pragma_table_info('schema_meta') WHERE name = 'min_reader'")
+            .get(),
+        ).toBeUndefined();
       }
       const before = readDatabase(shared);
       const quarantine = state.statePath("state", "openclaw-quarantine.sqlite");
@@ -246,7 +277,13 @@ it.each([
         code: "update-schema-bump-unfenced",
         updaterVersion,
         databases: [
-          { kind, path: target, foundVersion: supported - 1, supportedVersion: supported },
+          {
+            kind,
+            path: target,
+            foundVersion:
+              kind === "state" ? supported - 1 : AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+            supportedVersion: supported,
+          },
         ],
         commands: [
           "openclaw gateway stop",
@@ -274,6 +311,30 @@ it.each([
     });
   },
 );
+
+it("fails closed on a v48 agent store claiming the v49 reader floor", async () => {
+  await withDoctorState(async (state) => {
+    openOpenClawStateDatabase({ env: state.env });
+    createUpdateRun({ trigger: "cli", before: { version: "2026.9.2" } });
+    await closeDatabases();
+    const agent = resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env });
+    seedHistoricalAgentStore(agent);
+    executeSql(
+      agent,
+      `ALTER TABLE schema_meta ADD COLUMN min_reader INTEGER;
+       UPDATE schema_meta SET min_reader = ${OPENCLAW_AGENT_SCHEMA_VERSION}
+       WHERE meta_key = 'primary'`,
+    );
+    const before = fs.readFileSync(agent);
+    const failure = await runDoctorHealthFlow(createDoctorRuntime(), repairOptions).catch(
+      (error: unknown) => error,
+    );
+    expect(failure).toMatchObject({
+      refusal: { kind: "data-at-risk", reason: "incomplete-migration" },
+    });
+    expect(fs.readFileSync(agent)).toEqual(before);
+  });
+});
 
 it.each([
   { driver: "2026.9.2", deferred: true },

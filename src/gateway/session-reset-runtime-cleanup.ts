@@ -3,7 +3,6 @@ import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/inde
 import { retireSessionMcpRuntime } from "../agents/agent-bundle-mcp-tools.js";
 import { clearFinishedSessionsForScopes } from "../agents/bash-process-registry.js";
 import {
-  clearSessionResetRuntimeState,
   prepareSessionResetCleanupGuard,
   SessionResetCleanupError,
   stopSessionResetProcesses,
@@ -16,6 +15,7 @@ import { waitForDiagnosticEventsDrained } from "../infra/diagnostic-events.js";
 import { clearDiagnosticSessionActivity } from "../logging/diagnostic-run-activity-state.js";
 import { toAgentStoreSessionKey } from "../routing/session-key.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
+import { clearSessionScopeRuntimeState } from "./session-reset-runtime-state.js";
 import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
 
 export async function ensureSessionRuntimeCleanup(params: {
@@ -24,7 +24,7 @@ export async function ensureSessionRuntimeCleanup(params: {
   target: GatewaySessionStoreTarget;
   sessionId?: string;
   sessionLifecycleRevision?: string;
-  cause?: "deleted";
+  reason: "new" | "reset" | "delete";
   assertCurrent?: () => void;
 }) {
   let cleanup: Awaited<ReturnType<typeof prepareSessionResetCleanupGuard>>;
@@ -80,9 +80,7 @@ export async function ensureSessionRuntimeCleanup(params: {
     throw error;
   }
   assertCurrent();
-  clearFinishedSessionsForScopes([...queueKeys, params.key]);
-  clearSessionResetRuntimeState(queueKeys, {
-    cause: params.cause ?? "reset",
+  const runtimeStateError = await clearSessionScopeRuntimeState(params, {
     controllerTarget: captureSessionTarget({
       storeScope: params.target.storePath,
       sessionKey: params.target.canonicalKey,
@@ -90,11 +88,14 @@ export async function ensureSessionRuntimeCleanup(params: {
       agentId: params.target.agentId,
       incarnation: params.sessionId,
     }),
-    activeReplySessionId: params.sessionId,
     agentId: params.target.agentId,
+    clearFinishedSessionsForScopes,
     sessionKey: params.target.canonicalKey,
     assertCurrent,
   });
+  if (runtimeStateError) {
+    return runtimeStateError;
+  }
   if (!params.sessionId) {
     assertCurrent();
     await closeTrackedBrowserTabs();

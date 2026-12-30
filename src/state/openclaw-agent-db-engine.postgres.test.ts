@@ -561,6 +561,7 @@ describe.skipIf(!connection)("PostgreSQL pending-input endings migration", () =>
             db.close();
             publishSqliteDatabaseSchemaChange(anchor);
             db = open(agentEngineSchema);
+            // Continuation (karmaterminal): recipient authority follows upstream's steps.
             expect(getPostgresPhysicalFacts(db)?.version).toBe(agentEngineSchema.version);
             expect(db.prepare("SELECT identity_id, access FROM session_members").all()).toEqual([
               { identity_id: "reader", access: null },
@@ -598,6 +599,8 @@ describe.skipIf(!connection)("PostgreSQL pending-input endings migration", () =>
               })),
             );
           }
+          // Continuation (karmaterminal): opening the current schema also runs authority;
+          // the absent-table case runs upstream's step 43 alone.
           expect(db.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
             schema_version: absentPendingTable ? 43 : agentEngineSchema.version,
           });
@@ -718,9 +721,10 @@ it.skipIf(!connection)(
       previousReader.close();
       db.close();
       fixture.invalidate();
-      const reopened = fixture.open(target);
+      const reopened = fixture.open(agentEngineSchema);
+      // Continuation (karmaterminal): the current schema also runs recipient authority.
       expect(getPostgresPhysicalFacts(reopened)).toMatchObject({
-        version: 45,
+        version: agentEngineSchema.version,
         schemaHash: expect.any(String),
       });
       expect(reopened.prepare(retained).all()).toEqual(before);
@@ -728,12 +732,9 @@ it.skipIf(!connection)(
   },
 );
 
-it.skipIf(!connection).each([
-  { created: 43, floor: 43 },
-  { created: 44, floor: 44 },
-])(
-  "keeps the stored reader floor of a PostgreSQL store created at v$created through every later step",
-  ({ created, floor }) => {
+it.skipIf(!connection).each([{ created: 43 }, { created: 44 }])(
+  "raises the reader floor of a PostgreSQL store created at v$created at the strict authority step",
+  ({ created }) => {
     withEngineStoreAdmission(() => {
       const step = agentEngineSchema.postgresMigrations!.find(
         (candidate) => candidate.version === created + 1,
@@ -756,10 +757,11 @@ it.skipIf(!connection).each([
       expect(getPostgresPhysicalFacts(old)).toMatchObject({ version: created, minReader: created });
       old.close();
       fixture.invalidate();
+      // The authority step raises either historical floor to the current strict floor.
       const upgraded = fixture.open(agentEngineSchema);
       expect(getPostgresPhysicalFacts(upgraded)).toMatchObject({
         version: agentEngineSchema.version,
-        minReader: floor,
+        minReader: agentEngineSchema.minReader,
       });
       upgraded.close();
     });

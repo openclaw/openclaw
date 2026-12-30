@@ -1,25 +1,25 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it, type TestFunction } from "vitest";
 import {
-  writeOpenAiResponsesSse,
-  writeOpenAiResponsesText,
-} from "../../test/helpers/openai-responses-sse.js";
+  GATEWAY_CLIENT_MODES,
+  GATEWAY_CLIENT_NAMES,
+} from "../../packages/gateway-protocol/src/client-info.js";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
 } from "../../test/helpers/openclaw-test-instance.js";
 import { isProcessAlive } from "../../test/helpers/process-wait.js";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { connectGatewayClient } from "../gateway/test-helpers.e2e.js";
 import { buildOpenAiResponsesTestModel } from "../gateway/test-openai-responses-model.js";
 import { listUsageCountedTranscriptStats } from "../infra/session-cost-usage-collection.test-support.js";
 import { runExec } from "../process/exec.js";
@@ -49,28 +49,14 @@ import {
   startGatewayCaseControlClient,
   waitForOutputAfter,
 } from "./tui-pty-local-test-support.js";
-import { readRequestBody, writeTuiModelHttpJson } from "./tui-pty-model-http-test-support.js";
+import {
+  startRoutedMockModelServer,
+  type MockModelBehavior,
+  type MockModelRequest,
+  type MockModelServer,
+} from "./tui-pty-mock-model-test-support.js";
 import { buildTuiProcessArgs } from "./tui-pty-process-test-support.js";
 import { startRuntimePty, waitFor, type PtyRun } from "./tui-pty-test-support.js";
-
-type MockModelServer = {
-  baseUrl: string;
-  requests: (modelId?: string) => MockModelRequest[];
-  releaseFirstResponse: (modelId: string) => void;
-  stop: () => Promise<void>;
-};
-
-type MockModelBehavior = {
-  replyText: string;
-  holdFirstResponse?: boolean;
-  invalidEdit?: boolean;
-  followupReplyText?: string;
-};
-
-type MockModelRequest = {
-  authorization?: string;
-  body: Record<string, unknown>;
-};
 
 type GatewayScenario = MockModelBehavior & {
   agentId: string;
@@ -100,6 +86,9 @@ const GATEWAY_SCENARIOS = {
     followupReplyText: "T03_RESUMED_REPLY",
   }),
   followup: gatewayScenario("followup", followup),
+  // The mock model holds only the first response per model id for the shared
+  // server's life, so the Gateway-client collect case needs its own model id.
+  collectGatewayClient: gatewayScenario("gw-collect", followup),
   reconnect: gatewayScenario("reconnect", { replyText: "RECONNECTED_RUN_COMPLETE" }),
 };
 
@@ -130,143 +119,6 @@ async function waitForModelRequests(
 }
 
 type CleanupRegistrar = (cleanup: () => Promise<void>) => void;
-
-async function writeResponsesSse(
-  res: ServerResponse,
-  text: string,
-  completionGate?: Promise<void>,
-) {
-  await completionGate;
-  if (!res.destroyed) {
-    writeOpenAiResponsesText(res, {
-      text,
-      messageId: "msg_tui_pty_local",
-      responseId: "resp_tui_pty_local",
-    });
-  }
-}
-
-async function readJsonRequest(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const raw = await readRequestBody(req);
-  return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-}
-
-async function startRoutedMockModelServer(
-  behaviors: Readonly<Record<string, MockModelBehavior>>,
-): Promise<MockModelServer> {
-  const requests: MockModelRequest[] = [];
-  const requestsByModel = new Map<string, MockModelRequest[]>();
-  const firstResponseGates = new Map(
-    Object.entries(behaviors)
-      .filter(([, behavior]) => behavior.holdFirstResponse)
-      .map(([modelId]) => [modelId, createDeferred()] as const),
-  );
-  const server = createServer((req, res) => {
-    void (async () => {
-      const url = new URL(req.url ?? "/", "http://127.0.0.1");
-      if (req.method === "GET" && (url.pathname === "/healthz" || url.pathname === "/readyz")) {
-        writeTuiModelHttpJson(res, 200, { ok: true });
-        return;
-      }
-      if (req.method === "GET" && url.pathname === "/v1/models") {
-        writeTuiModelHttpJson(res, 200, {
-          data: Object.keys(behaviors).map((id) => ({
-            id,
-            object: "model",
-          })),
-        });
-        return;
-      }
-      if (req.method === "POST") {
-        const body = await readJsonRequest(req);
-        if (url.pathname === "/v1/responses" || url.pathname === "/responses") {
-          const modelId = typeof body.model === "string" ? body.model : "";
-          const request = {
-            authorization: req.headers.authorization,
-            body,
-          };
-          const behavior = behaviors[modelId];
-          if (!behavior) {
-            writeTuiModelHttpJson(res, 400, {
-              error: `unknown mock model: ${modelId || "missing"}`,
-            });
-            return;
-          }
-          const modelRequests = requestsByModel.get(modelId) ?? [];
-          if (!requestsByModel.has(modelId)) {
-            requestsByModel.set(modelId, modelRequests);
-          }
-          const requestIndex = modelRequests.length;
-          requests.push(request);
-          modelRequests.push(request);
-          if (behavior.invalidEdit && requestIndex < 2) {
-            // Hold the retry open until the PTY aborts the failed edit.
-            if (requestIndex === 1) {
-              return;
-            }
-            const item = {
-              type: "function_call",
-              id: "fc_edit",
-              call_id: "call_edit",
-              name: "edit",
-              arguments: "{}",
-              status: "completed",
-            };
-            writeOpenAiResponsesSse(res, [
-              {
-                type: "response.output_item.added",
-                output_index: 0,
-                item: { ...item, status: "in_progress" },
-              },
-              { type: "response.output_item.done", output_index: 0, item },
-              {
-                type: "response.completed",
-                response: { id: "resp_edit", status: "completed", output: [item] },
-              },
-            ]);
-            return;
-          }
-          await writeResponsesSse(
-            res,
-            requestIndex === 0
-              ? behavior.replyText
-              : (behavior.followupReplyText ?? behavior.replyText),
-            requestIndex === 0 ? firstResponseGates.get(modelId)?.promise : undefined,
-          );
-          return;
-        }
-        writeTuiModelHttpJson(res, 404, { error: "not found" });
-        return;
-      }
-      writeTuiModelHttpJson(res, 404, { error: "not found" });
-    })();
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("mock model server did not bind");
-  }
-  return {
-    baseUrl: `http://127.0.0.1:${address.port}`,
-    requests: (modelId) => (modelId ? (requestsByModel.get(modelId) ?? []) : requests),
-    releaseFirstResponse: (modelId) => {
-      firstResponseGates.get(modelId)?.resolve();
-    },
-    stop: async () => {
-      for (const gate of firstResponseGates.values()) {
-        gate.resolve();
-      }
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-        server.closeAllConnections();
-      });
-    },
-  };
-}
 
 function buildMockModelProvider(baseUrl: string, modelIds: string[]): ModelProviderConfig {
   return {
@@ -1532,6 +1384,104 @@ describe("TUI PTY real backends", () => {
         nextResponseOffset,
       );
       await waitForOutputAfter(fixture.run, "| idle", finalResponseOffset);
+    },
+    LOCAL_TEST_TIMEOUT_MS,
+  );
+
+  registerGatewayTest(
+    "keeps two Gateway-client invocations as separate real Gateway collect followup turns",
+    async ({ onTestFinished }) => {
+      const fixture = await startGatewayModeTui("collectGatewayClient", onTestFinished);
+      const terminalObserver = createChatTerminalObserver();
+      // External-user provenance is not a human turn, so these prompts take the collect path,
+      // not the human individual drain. Queued input groups only with its own chat.send's
+      // invocation authority, so collect admits each prompt as its own FIFO followup turn.
+      const queueClient = await connectGatewayClient({
+        url: fixture.gateway.url,
+        token: fixture.gateway.gatewayToken,
+        clientName: GATEWAY_CLIENT_NAMES.TUI,
+        clientDisplayName: "tui-collect-source",
+        mode: GATEWAY_CLIENT_MODES.UI,
+        scopes: ["operator.admin", "operator.read", "operator.write"],
+        onEvent: ({ event, payload }) => {
+          if (event) {
+            terminalObserver.onEvent({ event, payload });
+          }
+        },
+      });
+      try {
+        await queueClient.request("sessions.subscribe", {});
+        await fixture.run.write("/queue collect debounce:250ms\r", { delay: false });
+        await fixture.waitForOutput("Queue mode set to collect.");
+        await fixture.run.write("slow collect parent\r");
+        await waitFor({
+          timeoutMs: LOCAL_OUTPUT_TIMEOUT_MS,
+          read: () => (fixture.mockModel.requests().length === 1 ? true : null),
+          onTimeout: () =>
+            new Error(`first prompt did not reach the model\n${fixture.run.output()}`),
+        });
+        // Admit alpha before submitting beta so the followup turns have a defined order.
+        const queuedRunIds: string[] = [];
+        for (const message of ["collect prompt alpha", "collect prompt beta"]) {
+          const idempotencyKey = randomUUID();
+          const response = await queueClient.request<{ runId?: unknown; status?: unknown }>(
+            "chat.send",
+            {
+              sessionKey: fixture.sessionKey,
+              message,
+              idempotencyKey,
+              systemInputProvenance: { kind: "external_user", sourceChannel: "webchat" },
+            },
+          );
+          expect(response.status).toBe("started");
+          queuedRunIds.push(typeof response.runId === "string" ? response.runId : idempotencyKey);
+        }
+        const queuedTerminalPromises = queuedRunIds.map((runId) =>
+          terminalObserver.waitForFinal({
+            runId,
+            sessionKey: fixture.sessionKey,
+            timeoutMs: LOCAL_OUTPUT_TIMEOUT_MS,
+            onTimeout: () =>
+              new Error(
+                `queued prompt did not complete: expected ${runId}; ` +
+                  `observed ${JSON.stringify(terminalObserver.readFinals(fixture.sessionKey))}\n${fixture.gateway.logs()}\n` +
+                  fixture.run.output(),
+              ),
+          }),
+        );
+        fixture.mockModel.releaseFirstResponse();
+        await Promise.all(queuedTerminalPromises);
+        const requests = fixture.mockModel.requests();
+        expect(
+          requests,
+          `collect emitted ${requests.length} model requests\n${JSON.stringify(
+            requests.map((request) => request.body.input),
+            null,
+            2,
+          )}\n${fixture.gateway.logs()}`,
+        ).toHaveLength(3);
+        // Separate user messages per turn; a merged collect envelope is one message, one turn.
+        const queuedPrompts = requests.slice(1).map((request) =>
+          (request.body.input as Array<{ role?: string; content?: Array<{ text?: string }> }>)
+            .flatMap((item) => (item.role === "user" ? (item.content ?? []) : []))
+            .map(({ text = "" }) => text.slice(text.lastIndexOf("\n") + 1))
+            .filter((line) => line.startsWith("collect prompt")),
+        );
+        expect(queuedPrompts).toEqual([
+          ["collect prompt alpha"],
+          ["collect prompt alpha", "collect prompt beta"],
+        ]);
+        await waitForSynchronizedFrameRows(
+          fixture.run,
+          (frame) => frame.filter((row) => row.includes("FOLLOWUP_RUN_COMPLETE")).length === 2,
+          LOCAL_OUTPUT_TIMEOUT_MS,
+        );
+        const completedOffset = fixture.lastOutputIndex("FOLLOWUP_RUN_COMPLETE");
+        await waitForOutputAfter(fixture.run, "| idle", completedOffset);
+      } finally {
+        await queueClient.stopAndWait();
+        await fixture.cleanup();
+      }
     },
     LOCAL_TEST_TIMEOUT_MS,
   );

@@ -11,6 +11,7 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
+import { createReplyContinuationController } from "./agent-runner-continuation.js";
 import { executePreparedReplyAgentRun } from "./agent-runner-execute.js";
 import {
   createFollowupRun,
@@ -107,6 +108,11 @@ it("settles a reply visibly when the reactivation cohort changes before replacem
       entry = next;
     },
   });
+  const setActiveSessionEntry = (next: InternalSessionEntry | undefined) => {
+    if (next) {
+      entry = next;
+    }
+  };
   const result = await executePreparedReplyAgentRun({
     ...createMinimalRunAgentTurnParams({
       followupRun,
@@ -115,11 +121,21 @@ it("settles a reply visibly when the reactivation cohort changes before replacem
     }),
     ...target,
     ...admission,
+    continuation: createReplyContinuationController({
+      cfg: getRuntimeConfig(),
+      sessionKey,
+      storePath: undefined,
+      isContinuationWake: false,
+      activeSessionStore: undefined,
+      getActiveSessionEntry: () => entry,
+      setActiveSessionEntry,
+    }),
     replyOperation,
     activeIsNewSession: false,
     activeSessionStore: undefined,
     cfg: getRuntimeConfig(),
     defaultModel: "test",
+    isContinuationWake: false,
     queueKey: sessionKey,
     resolvedQueue: { mode: "followup" },
     shouldInjectGroupIntro: false,
@@ -130,6 +146,7 @@ it("settles a reply visibly when the reactivation cohort changes before replacem
     replyToMode: "off",
     typingMode: "never",
     getActiveSessionEntry: () => entry,
+    setActiveSessionEntry,
     onCompactionNoticePayload: () => {},
     resolveVisibleReplyDelivery: async () => false,
     returnWithQueuedFollowupDrain: (value) => value,

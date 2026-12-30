@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SubagentRegistryWriteError } from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import type * as SubagentRegistry from "../../agents/subagents/registry/subagent-registry.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
+import type * as DelegateStore from "../continuation/delegate-store.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { markAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import { accountAgentTurn } from "./agent-runner-result-accounting.js";
@@ -13,6 +14,17 @@ import { resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import { createTurn } from "./followup-delivery.test-helpers.js";
 import type { PendingContinuationSettlement } from "./get-reply.types.js";
 import { createMockFollowupRun } from "./test-helpers.js";
+
+const resolveQueuedCounts = vi.hoisted(() =>
+  vi.fn<typeof DelegateStore.resolveQueuedDelegateCounts>(),
+);
+
+// Only continuation-enabled cases below read queued counts; the rest run with
+// continuation disabled and never reach the resolver.
+vi.mock("../continuation/delegate-store.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof DelegateStore>()),
+  resolveQueuedDelegateCounts: resolveQueuedCounts,
+}));
 vi.mock("../../agents/subagents/registry/subagent-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof SubagentRegistry>()),
   settleRequesterAfterSessionSpawns: settleRequester,
@@ -41,6 +53,9 @@ function createContext(meta: Partial<ResultMeta> = { yielded: true }): FinalizeR
   onTestFinished(() => replyOperation.complete());
   const base = createTestFinalizationContext(followupRun, replyOperation);
   return {
+    // The shared finalization fixture supplies the continuation controller and
+    // session-entry accessors accountAgentTurn reads; with no active entry the
+    // fresh-turn chain reset is a no-op, so these cases assert only delivery.
     ...base,
     activeSessionStore: undefined,
     cfg: {},
@@ -114,6 +129,7 @@ beforeEach(() => {
   context = createContext();
   result = context.execution.result;
   pending.mockReset();
+  resolveQueuedCounts.mockReset();
   settleRequester.mockReset().mockImplementation(async (params) => {
     params.assertCurrent?.();
     await Promise.resolve();
@@ -345,3 +361,24 @@ it.each(["replacement", "rebound key", "rebound session", "retained abort"] as c
     }
   },
 );
+
+describe("empty-reply decision with queued delegate counts", () => {
+  it("finishes a turn with no payloads and exact zero counts as an empty reply", async () => {
+    resolveQueuedCounts.mockResolvedValue({ pending: 0, stagedPostCompaction: 0 });
+    // A turn with nothing to send: no payloads, no yield, no spawns, no
+    // required terminal reply, with continuation enabled for the session.
+    // beforeEach's context owns the session's only active reply operation.
+    result.meta = { durationMs: 0 };
+    context.followupRun.run.terminalReplyExpectation = "optional";
+    context.execution.result.acceptedSessionSpawns = undefined;
+    context.cfg = { agents: { defaults: { continuation: { enabled: true } } } };
+
+    const prepared = await prepareReplyAgentPayloads({
+      context,
+      accounting: await accountAgentTurn(context),
+    });
+
+    expect(resolveQueuedCounts).toHaveBeenCalledWith(context.sessionKey);
+    expect(prepared.kind).toBe("return");
+  });
+});

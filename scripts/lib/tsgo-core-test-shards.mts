@@ -48,7 +48,11 @@ export const TSGO_CORE_TEST_SHARDS = [
     group: "src",
     config: "test/tsconfig/tsconfig.core.test.config-cli.json",
   },
-  { name: "messaging", group: "src", config: "test/tsconfig/tsconfig.core.test.messaging.json" },
+  {
+    name: "messaging-channels",
+    group: "src",
+    config: "test/tsconfig/tsconfig.core.test.messaging-channels.json",
+  },
   { name: "services", group: "src", config: "test/tsconfig/tsconfig.core.test.services.json" },
   { name: "other", group: "src", config: "test/tsconfig/tsconfig.core.test.other.json" },
   {
@@ -112,6 +116,26 @@ export const TSGO_CORE_TEST_SHARDS = [
     name: "ui-components",
     group: "ui",
     config: "test/tsconfig/tsconfig.core.test.ui-components.json",
+  },
+  {
+    // The embedded-agent-* family is 81 roots and took agents-root to 706, past
+    // the same 700-root soft cap; it is a coherent unit, so it shards on its own.
+    name: "agents-embedded",
+    group: "src",
+    config: "test/tsconfig/tsconfig.core.test.agents-embedded.json",
+  },
+  {
+    // src/agents/embedded-agent-runner is 341 roots on its own and took agents-other to 704,
+    // past the same 700-root soft cap that split agents-embedded out of agents-root. It is a
+    // coherent unit, so it shards separately rather than raising the cap.
+    name: "agents-embedded-runner",
+    group: "src",
+    config: "test/tsconfig/tsconfig.core.test.agents-embedded-runner.json",
+  },
+  {
+    name: "messaging-auto-reply",
+    group: "src",
+    config: "test/tsconfig/tsconfig.core.test.messaging-auto-reply.json",
   },
   {
     name: "templates",

@@ -15,6 +15,7 @@ import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import type { ReplyPayload } from "../types.js";
 import { withAgentTurnCompletion } from "./agent-runner-completion.js";
 import type { AgentTurnCompletion } from "./agent-runner-completion.types.js";
+import { createReplyContinuationController } from "./agent-runner-continuation.js";
 import type {
   AgentTurnCompaction,
   AgentTurnExecutionResult,
@@ -74,19 +75,38 @@ export function createTestFinalizationContext(
     queueKey: sessionKey ?? "test",
     resolvedQueue: { mode: "followup" },
   });
+  // Continuation-owned finalize inputs; fixtures with a session store override them.
+  const activeSessionStore: Record<string, SessionEntry> = {};
+  let activeSessionEntry: SessionEntry | undefined;
+  const getActiveSessionEntry = () => activeSessionEntry;
+  const setActiveSessionEntry = (next: SessionEntry | undefined) => {
+    activeSessionEntry = next;
+  };
   return {
     ...reply,
     activeIsNewSession: false,
     activeSessionEntry: undefined,
-    activeSessionStore: {},
+    activeSessionStore,
     blockReplyPipeline: null,
     cfg,
-
+    continuation: createReplyContinuationController({
+      cfg,
+      sessionKey,
+      storePath: undefined,
+      isContinuationWake: false,
+      activeSessionStore,
+      getActiveSessionEntry,
+      setActiveSessionEntry,
+    }),
+    getActiveSessionEntry,
+    setActiveSessionEntry,
+    noOpRearmWakeClass: undefined,
     pendingToolTasks: new Set(),
     preflightCompactionApplied: false,
     replyMediaContext: { normalizePayload: async (payload) => payload },
     replyOperation,
     replyRouteThreadId: undefined,
+    replySessionKey: sessionKey,
     replyToChannel: undefined,
     replyToMode: "off",
     returnWithQueuedFollowupDrain: (value) => value,
@@ -177,6 +197,20 @@ export async function createAgentAccountingPersistenceFixture({
     },
   });
   const sessionStore = { [sessionKey]: entry };
+  let activeSessionEntry: SessionEntry | undefined = entry;
+  const getActiveSessionEntry = () => activeSessionEntry;
+  const setActiveSessionEntry = (next: SessionEntry | undefined) => {
+    activeSessionEntry = next;
+  };
+  const continuation = createReplyContinuationController({
+    cfg,
+    sessionKey,
+    storePath,
+    isContinuationWake: false,
+    activeSessionStore: sessionStore,
+    getActiveSessionEntry,
+    setActiveSessionEntry,
+  });
   const replyOperation = createReplyOperation({
     target: captureSessionTarget({ storeScope: storePath, sessionKey, incarnation: sessionId }),
     sessionId: entry.sessionId,
@@ -187,8 +221,11 @@ export async function createAgentAccountingPersistenceFixture({
   registerOperation(replyOperation);
   const context: FinalizeReplyAgentRunInput & { storePath: string } = {
     ...createTestFinalizationContext(followupRun, replyOperation),
-    activeSessionEntry: entry,
+    activeSessionEntry,
     activeSessionStore: sessionStore,
+    continuation,
+    getActiveSessionEntry,
+    setActiveSessionEntry,
     runId,
     storePath,
   };

@@ -458,6 +458,62 @@ describe("buildAttemptSystemPrompt", () => {
       }),
   );
 
+  // Continuation (karmaterminal): a continuation-enabled child's launch prompt keeps its
+  // chaining guidance once, after the standing policy prepare rebuilds and strips.
+  it("keeps a continuation child's guidance once after its standing policy on launch", async () =>
+    withOpenClawTestState({ label: "continuation-guidance" }, async () => {
+      const config = {
+        agents: { defaults: { subagents: { maxSpawnDepth: 2 }, continuation: { enabled: true } } },
+      };
+      setRuntimeConfigSnapshot(config);
+      const childSessionKey = "agent:main:subagent:continuation-guidance";
+      await upsertSessionEntryCore(
+        { sessionKey: childSessionKey },
+        { sessionId: "continuation-guidance", updatedAt: 1, spawnDepth: 1 },
+      );
+      const child = buildSubagentSpawnEnvelope({
+        completionMode: "announce",
+        spawnMode: "run",
+        childDepth: 1,
+        maxSpawnDepth: 2,
+        task: "Inspect synthetic inputs.",
+        childSessionKey,
+        continuationEnabled: true,
+        toolNames: ["continue_work", "continue_delegate"],
+      });
+      const attemptOverrides = {
+        sessionKey: childSessionKey,
+        promptMode: "minimal" as const,
+        config,
+        cleanupBundleMcpOnRunEnd: true,
+        extraSystemPrompt: `${child.systemPrompt}\n\nKeep the report in JSON.`,
+      };
+      const { prepared } = await preparePermissionPrompt({
+        attemptOverrides,
+        additionalToolNames: ["continue_work", "continue_delegate"],
+      });
+      const system = prepared.systemPromptText;
+      expect(system.match(/(?<!#)# Subagent Context/g)).toHaveLength(1);
+      expect(system.match(/## Continuation Chaining/g)).toHaveLength(1);
+      expect(system.match(/## Self-Continuation/g)).toHaveLength(1);
+      expect(system).not.toContain("Want to take the next step yourself?");
+      expect(system).not.toContain("Want a separate worker?");
+      expect(system).toContain("Keep the report in JSON.");
+      expect(system.indexOf("# Subagent Context")).toBeLessThan(
+        system.indexOf("## Continuation Chaining"),
+      );
+      const restricted = await preparePermissionPrompt({
+        attemptOverrides,
+        additionalToolNames: ["request_compaction"],
+      });
+      const limited = restricted.prepared.systemPromptText;
+      expect(limited).toContain("`request_compaction` asks for a summary");
+      expect(limited).toContain("Keep the report in JSON.");
+      expect(limited).not.toMatch(
+        /Self-Continuation|Continuation Chaining|CONTINUE_WORK:|CONTINUE_DELEGATE:/,
+      );
+    }));
+
   it("keeps watched membership and titles out of the system prefix across turns and refresh", async () => {
     await withOpenClawTestState({ label: "watched-turn-context" }, async () => {
       setRuntimeConfigSnapshot({});

@@ -100,6 +100,7 @@ const unexpected = () => {
 let lifecycleSweeps = 0;
 const sweeper = createSubagentRegistrySweeper({
   runs: subagentRuns,
+  isContinuationCustodyReady: () => true,
   isTerminalTailActive: () => false,
   captureChildCleanupSource: unexpected,
   countPendingDescendantRuns: unexpected,
@@ -108,9 +109,14 @@ const sweeper = createSubagentRegistrySweeper({
     lifecycleSweeps++;
   },
   completeSubagentRunWithRecovery: unexpected,
+  recordAcceptedSubagentSpawnRollback: unexpected,
+  releaseAcceptedSubagentSpawnRollback: unexpected,
+  rollbackSubagentRunRegistration: unexpected,
+  settleFailedQueuedSubagentLaunch: unexpected,
   startSubagentAnnounceCleanupFlow: unexpected,
   resumeRequesterSettleWake: unexpected,
   resumePendingRequesterSettlements: () => false,
+  shouldDeferArchive: unexpected,
   callGateway: unexpected,
   cleanupCollectorLaunchResources: unexpected,
   runContextEngineSubagentEnded: unexpected,

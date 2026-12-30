@@ -10,8 +10,15 @@ import { getAsyncWorkSignal } from "../../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { summarizeSpawnError } from "../../spawn-pipeline.js";
+import { subagentRuns } from "../registry/subagent-registry-memory.js";
+import { classifySubagentDisarmFailure } from "../registry/subagent-registry-spawn-acceptance-writes.js";
 import {
+  armSubagentLaunchDispatch,
   completeCollectorLaunchCleanup,
+  markSubagentLaunchDispatchUncertain,
+  recordAcceptedSubagentSpawnRollback,
+  releaseAcceptedSubagentSpawnRollback,
+  releaseSubagentSpawnAcceptanceHoldForRun,
   settleFailedQueuedSubagentLaunch,
   startQueuedSubagentRun,
 } from "../registry/subagent-registry.js";
@@ -136,7 +143,40 @@ export function createCollectorLaunchCallbacks(params: {
   let launchTerminationConfirmed = false;
   let pendingLaunchTermination: string | undefined;
   let dispatchAttempted = false;
+  const recordRollbackOwner = async (gatewayRunId: string, reason: string, error: unknown) => {
+    // Whatever the record outcome, the dispatched launch is no longer held: custody
+    // (or the still-armed launch marker) is the sweeper's to fail closed.
+    const rollbackOwner = await recordAcceptedSubagentSpawnRollback({
+      runId: childRunId,
+      childSessionKey,
+      gatewayRunId,
+      reason,
+      ...provisionalSessionIdentity,
+      // The recorder stays OWNERSHIP-BLIND. Durable custody must persist even when
+      // live authority is revoked, or the accepted child is orphaned with nothing
+      // for the sweeper to reconcile. The durable
+      // row is fenced by expectedRegistration plus frozen session identity and run
+      // id; the live predicate is consumed only by terminateAcceptedCollectorRun.
+    });
+    releaseSubagentSpawnAcceptanceHoldForRun(childRunId);
+    if (rollbackOwner.status === "persisted") {
+      return error;
+    }
+    const aggregate = new AggregateError(
+      [
+        error,
+        rollbackOwner.status === "rejected"
+          ? new Error(`Accepted collector rollback owner was rejected: ${childRunId}`)
+          : rollbackOwner.error,
+      ],
+      `Accepted collector rollback incomplete: ${childRunId}`,
+    );
+    aggregate.cause = error;
+    return aggregate;
+  };
   let launchRegistered = false;
+  const launchIdempotencyKey = () =>
+    subagentRuns.get(childRunId)?.swarmLaunchIdempotencyKey ?? childRunId;
   const startOnce = async () => {
     await runWithGatewayIndependentRootWorkContinuation(async () => {
       for (
@@ -152,19 +192,41 @@ export function createCollectorLaunchCallbacks(params: {
         }
       };
       assertLaunchCurrent();
+      // H1 §3.4: durable launch marker before dispatch. A failed write dispatches nothing.
+      // A dispatched launch is never relaunched; its start transition disarms it.
+      if (
+        !(await armSubagentLaunchDispatch({
+          runId: childRunId,
+          childSessionKey,
+          idempotencyKey: launchIdempotencyKey(),
+        }))
+      ) {
+        throw new Error("Collector launch marker could not be recorded before dispatch");
+      }
       dispatchAttempted = true;
-      const launch = await params.launchChildRun(assertLaunchCurrent);
+      let launch: Awaited<ReturnType<typeof params.launchChildRun>>;
+      try {
+        launch = await params.launchChildRun(assertLaunchCurrent);
+      } catch (error) {
+        releaseSubagentSpawnAcceptanceHoldForRun(childRunId);
+        throw error;
+      }
       const gatewayRunId = readGatewayRunId(launch.response) ?? childRunId;
       if (registrationScope?.canAcceptLaunch() === false) {
-        await terminateAcceptedCollectorRun({
-          childSessionKey,
-          gatewayRunId,
-          ...provisionalSessionIdentity,
-          isCurrent: canCleanupCreatedSession,
-          ...(callCleanupGateway ? { callGateway: callCleanupGateway } : {}),
-          sessionCleanup: "preserve",
-        });
-        launchTerminationConfirmed = true;
+        try {
+          await terminateAcceptedCollectorRun({
+            childSessionKey,
+            gatewayRunId,
+            ...provisionalSessionIdentity,
+            isCurrent: canCleanupCreatedSession,
+            ...(callCleanupGateway ? { callGateway: callCleanupGateway } : {}),
+            sessionCleanup: "preserve",
+          });
+          launchTerminationConfirmed = true;
+        } finally {
+          // An unconfirmed stop throws; the dispatched launch is released either way.
+          releaseSubagentSpawnAcceptanceHoldForRun(childRunId);
+        }
         throw new Error("Collector registration changed during launch");
       }
       params.recordParticipant();
@@ -182,8 +244,21 @@ export function createCollectorLaunchCallbacks(params: {
         }
         launchRegistered = true;
       } catch (error) {
+        if (classifySubagentDisarmFailure(error) === "uncertain") {
+          // §3.6: the start write may have landed. Never act on the rollback branch:
+          // keep the hold, skip custody and termination, and leave settlement to the
+          // next process restore, which decides by the durable row.
+          markSubagentLaunchDispatchUncertain(childRunId);
+          launchRegistered = true;
+          return;
+        }
         pendingLaunchTermination = gatewayRunId;
-        throw error;
+        // Record the accepted-spawn rollback owner before termination or settlement so
+        // the sweeper can reconcile the accepted child if termination fails or the
+        // process dies mid-cleanup, including while an overlapping Stop is still
+        // publishing. That Stop's staged kill write rebases onto this custody instead of
+        // losing it. Registry writes are async upstream, so the record is awaited here.
+        throw await recordRollbackOwner(gatewayRunId, summarizeSpawnError(error), error);
       }
       await params.emitSpawnLifecycleHooks(gatewayRunId);
     }, "subagents:spawn");
@@ -208,7 +283,13 @@ export function createCollectorLaunchCallbacks(params: {
     sessionCleanup.value.attachmentsRemoved &&
     sessionCleanup.value.sessionDeleted;
   const publishCleanupCompletion = async (cleanup: Awaited<ReturnType<typeof cleanupOnce>>) => {
-    if (cleanupSucceeded(cleanup) && canCleanupCreatedSession?.() !== false) {
+    // A succeeded cleanup is a FACT about a finished exact-session
+    // operation -- it already requires attachmentsRemoved AND sessionDeleted, and that
+    // delete could only have happened through the identity-fenced frozen owner.
+    // Re-checking live currentness here was a TOCTOU trap: authority expiring after an
+    // authorized delete left collectorLaunchCleanupPending true forever even though the
+    // session was gone. The pre-delete gate keeps successor protection.
+    if (cleanupSucceeded(cleanup)) {
       emitSessionLifecycleEvent({
         sessionKey: childSessionKey,
         reason: "delete",
@@ -224,6 +305,18 @@ export function createCollectorLaunchCallbacks(params: {
       if (hasRetainedPluginRuntimeCloseError(error)) {
         throw error;
       }
+    }
+  };
+  // A Stop publishing on this row decides its outcome before the launch owner
+  // terminates, releases custody, or settles; publications can begin while any
+  // of those awaits is in flight, so callers re-check after each await.
+  const waitForStopPublications = async () => {
+    for (
+      let publication = registrationScope?.waitForRetirementPublication();
+      publication;
+      publication = registrationScope?.waitForRetirementPublication()
+    ) {
+      await publication;
     }
   };
   const settleLaunchFailure = async (error: unknown) => {
@@ -248,24 +341,35 @@ export function createCollectorLaunchCallbacks(params: {
         }
         await claim;
       }
-      for (
-        let publication = registrationScope?.waitForRetirementPublication();
-        publication;
-        publication = registrationScope?.waitForRetirementPublication()
-      ) {
-        await publication;
-      }
+      await waitForStopPublications();
+      const failure = error;
       if (pendingLaunchTermination && !launchTerminationConfirmed) {
-        await terminateAcceptedCollectorRun({
+        // Termination rejects when the stop is unconfirmed. Rollback custody was
+        // recorded before it, so the sweeper owns reconciliation of that child.
+        const terminated = await terminateAcceptedCollectorRun({
           childSessionKey,
           gatewayRunId: pendingLaunchTermination,
           ...provisionalSessionIdentity,
           isCurrent: canCleanupCreatedSession,
           ...(callCleanupGateway ? { callGateway: callCleanupGateway } : {}),
-        });
+        }).then(
+          () => true,
+          () => false,
+        );
         launchTerminationConfirmed = true;
+        // Releasing custody supersedes any staged Stop write on this row.
+        await waitForStopPublications();
+        if (terminated) {
+          // The accepted child is proven stopped, so the rollback custody recorded
+          // for the sweeper is discharged; an unconfirmed stop keeps it.
+          await releaseAcceptedSubagentSpawnRollback({
+            runId: childRunId,
+            childSessionKey,
+            gatewayRunId: pendingLaunchTermination,
+          });
+        }
       }
-      const launchError = summarizeSpawnError(error);
+      const launchError = summarizeSpawnError(failure);
       const settleFailure = async () => {
         if (registrationScope) {
           await registrationScope.settleFailedLaunch(launchError);
@@ -304,6 +408,13 @@ export function createCollectorLaunchCallbacks(params: {
         if (launchRegistered) {
           await preparation?.dispose();
         } else if (reason === "cancelled" && params.operatorAuthority?.signal?.aborted) {
+          // The scheduler has already removed the queued launch, so
+          // custody has transferred. Release the operator-source lease HERE, before
+          // awaiting settlement -- releasing only in the `finally` sequenced it after
+          // a settlement that cannot complete while the lease is held, which is the
+          // `sourceHolds: 1` / `collectorCleanupPending: true` liveness seam. Cleanup
+          // proceeds under the independent cleanup owner, never under operator
+          // authority; the `finally` release below stays as an idempotent backstop.
           const [settlement] = await Promise.allSettled([
             settleLaunchFailure(params.operatorAuthority.signal.reason),
           ]);

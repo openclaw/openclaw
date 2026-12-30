@@ -36,6 +36,7 @@ import type {
   SessionActorPhase,
   SessionActorPhaseResults,
 } from "./session-actor-contract.js";
+import { bindActorAppendTurn } from "./session-actor-executor.js";
 import {
   restoreSessionActorCommittedOutcome,
   type SessionActorEntryReference,
@@ -197,6 +198,9 @@ export function createSessionActorWorkerFixture<Database extends OpenClawAgentDa
       outcomeTransfer = createSqliteWorkerTransferCollector("outcome", (value) => {
         transferredOutcome = value;
       });
+      if ("append" in command.input && command.input.append) {
+        bindActorAppendTurn(command.input.append);
+      }
       const value = execute(command);
       assert("kind" in value, "Actor mutation returned a read snapshot");
       lastReply = value;

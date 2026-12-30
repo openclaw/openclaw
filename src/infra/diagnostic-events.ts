@@ -31,6 +31,7 @@ import {
   cloneDiagnosticValueForListener,
   createDiagnosticValueForListeners,
 } from "./diagnostic-event-snapshot.js";
+import type * as Liveness from "./diagnostic-liveness-types.js";
 import type {
   DiagnosticModelCallCompletedEvent,
   DiagnosticModelCallErrorEvent,
@@ -84,6 +85,7 @@ import {
 
 export { isInternalDiagnosticEventMetadata } from "./diagnostic-event-snapshot.js";
 export type { DiagnosticEventMetadata } from "./diagnostic-event-snapshot.js";
+export type * from "./diagnostic-liveness-types.js";
 
 export type { DiagnosticMemoryUsage } from "./diagnostic-process-types.js";
 
@@ -403,25 +405,14 @@ type DiagnosticHeartbeatEvent = DiagnosticBaseEvent & {
   queued: number;
 };
 
-export type DiagnosticLivenessWarningReason = "event_loop_delay" | "event_loop_utilization" | "cpu";
-
-export type DiagnosticPhaseDetails = Record<string, string | number | boolean>;
-
-export type DiagnosticPhaseSnapshot = {
-  name: string;
-  startedAt: number;
-  endedAt?: number;
-  durationMs?: number;
-  cpuUserMs?: number;
-  cpuSystemMs?: number;
-  cpuTotalMs?: number;
-  cpuCoreRatio?: number;
-  details?: DiagnosticPhaseDetails;
+export type DiagnosticContinuationQueueSampleEvent = DiagnosticBaseEvent & {
+  type: "diagnostic.continuation_queue.sample";
+  continuationQueue: Liveness.DiagnosticContinuationQueueMetrics;
 };
 
 type DiagnosticLivenessWarningEvent = DiagnosticBaseEvent & {
   type: "diagnostic.liveness.warning";
-  reasons: DiagnosticLivenessWarningReason[];
+  reasons: Liveness.DiagnosticLivenessWarningReason[];
   intervalMs: number;
   degradedSinceMs?: number;
   eventLoopDelayP99Ms?: number;
@@ -435,14 +426,15 @@ type DiagnosticLivenessWarningEvent = DiagnosticBaseEvent & {
   waiting: number;
   queued: number;
   phase?: string;
-  recentPhases?: DiagnosticPhaseSnapshot[];
+  recentPhases?: Liveness.DiagnosticPhaseSnapshot[];
   activeWorkLabels?: string[];
   waitingWorkLabels?: string[];
   queuedWorkLabels?: string[];
+  continuationQueue?: Liveness.DiagnosticContinuationQueueMetrics;
 };
 
 type DiagnosticPhaseCompletedEvent = DiagnosticBaseEvent &
-  DiagnosticPhaseSnapshot & {
+  Liveness.DiagnosticPhaseSnapshot & {
     type: "diagnostic.phase.completed";
   };
 
@@ -528,6 +520,8 @@ type DiagnosticExecProcessCompletedEvent = DiagnosticBaseEvent & {
   failureKind?: ExecProcessFailureKind;
 };
 
+export type DiagnosticRunFireReason = "timer" | "external-trigger" | "continuation-chain";
+
 type DiagnosticExecApprovalFollowupSuppressedEvent = DiagnosticBaseEvent & {
   type: "exec.approval.followup_suppressed";
   approvalId: string;
@@ -535,7 +529,15 @@ type DiagnosticExecApprovalFollowupSuppressedEvent = DiagnosticBaseEvent & {
   phase: "direct_delivery" | "gateway_preflight";
 };
 
-type DiagnosticRunBaseEvent = DiagnosticBaseEvent & DiagnosticRunScopeFields;
+// Upstream factored the shared run scope into DiagnosticRunScopeFields (which also
+// gains agentId). The continuation feature's two fields are intersected here rather
+// than pushed into that shared type, because they describe run EVENTS and must not
+// widen DiagnosticAgentCommentaryFields, the other consumer of the shared scope.
+type DiagnosticRunBaseEvent = DiagnosticBaseEvent &
+  DiagnosticRunScopeFields & {
+    fireReason?: DiagnosticRunFireReason;
+    parentRunId?: string;
+  };
 
 type DiagnosticRunStartedEvent = DiagnosticRunBaseEvent & {
   type: "run.started";
@@ -683,6 +685,7 @@ export type PublicDiagnosticEventPayload =
   | DiagnosticRunProgressEvent
   | DiagnosticRunExecutionPhaseEvent
   | DiagnosticHeartbeatEvent
+  | DiagnosticContinuationQueueSampleEvent
   | DiagnosticLivenessWarningEvent
   | DiagnosticPhaseCompletedEvent
   | DiagnosticToolLoopEvent
@@ -1463,7 +1466,10 @@ export function createQueuedDiagnosticPhaseEmitter() {
     return undefined;
   }
   const trace = getActiveDiagnosticTraceContext();
-  return (phase: DiagnosticPhaseSnapshot, postgres?: DiagnosticExporterPrivateData["postgres"]) => {
+  return (
+    phase: Liveness.DiagnosticPhaseSnapshot,
+    postgres?: DiagnosticExporterPrivateData["postgres"],
+  ) => {
     const traceInterval = phase.details?.interval === true;
     if (!interested(traceInterval)) {
       return;

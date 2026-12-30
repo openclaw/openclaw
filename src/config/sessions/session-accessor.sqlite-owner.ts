@@ -1,21 +1,31 @@
+import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { jsonScannedValue } from "../../infra/database-engine/json-values.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { withSqliteDatabaseWriteScope } from "../../infra/sqlite-database-admission.js";
+import {
+  beginSessionTransitionJournal,
+  commitSessionTransitionJournal,
+} from "../../state/continuation-lineage-adoption.js";
 import { scanJsonObjectFields } from "../../state/json-predicate-fields.js";
 import { SESSION_OWNER_COLUMN_DEFINITIONS } from "../../state/openclaw-agent-db-additive-columns.js";
 import {
   runOpenClawAgentWriteTransaction,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
-import { ensureColumn } from "../../state/openclaw-state-db-schema-helpers.js";
+import { ensureColumn, tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import {
   publishSessionEntryCacheInvalidation,
   trackSessionEntryCacheWrite,
 } from "./session-accessor.sqlite-entry-cache.js";
+import { getExactSessionEntryQueries } from "./session-accessor.sqlite-entry-query.js";
 import { readExactSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
-import { hasSqliteSessionOwnerColumns } from "./session-accessor.sqlite-owner-projection.js";
+import {
+  hasSqliteSessionOwnerColumns,
+  readSqliteSessionOwner,
+} from "./session-accessor.sqlite-owner-projection.js";
+import { advanceSessionRecipientAuthorityInTransaction } from "./session-accessor.sqlite-recipient-authority.js";
 import {
   getSessionKysely,
   resolveSqliteScope,
@@ -65,6 +75,23 @@ export function replaceSessionOwnerInTransaction(
       ensureColumn(database.db, tableName, `${columnName} ${dataType}`);
     }
   }
+  const previousRow = getExactSessionEntryQueries(database.db).row(sessionKey);
+  const recordedOwner = previousRow && readSqliteSessionOwner(previousRow)?.actor;
+  const previousOwner =
+    recordedOwner ??
+    (previousRow?.created_actor_type
+      ? { type: previousRow.created_actor_type, id: previousRow.created_actor_id ?? undefined }
+      : undefined);
+  const nextOwner =
+    owner?.actor ??
+    (previousRow?.created_actor_type
+      ? { type: previousRow.created_actor_type, id: previousRow.created_actor_id ?? undefined }
+      : undefined);
+  const ownerChanged =
+    previousOwner?.type !== nextOwner?.type ||
+    previousOwner?.id !== nextOwner?.id ||
+    Boolean(recordedOwner && !owner);
+
   let updated: { current_session_id: string; metadata_json: string } | undefined;
   const writeGeneration = trackSessionEntryCacheWrite(database, () =>
     withSqliteDatabaseWriteScope(database.db, [sessionKey], () => {
@@ -89,6 +116,47 @@ export function replaceSessionOwnerInTransaction(
   );
   if (!updated) {
     return false;
+  }
+  if (ownerChanged) {
+    const newEpoch = advanceSessionRecipientAuthorityInTransaction(database, sessionKey);
+    if (tableExists(database.db, "session_transition_journal")) {
+      const now = Date.now();
+      const intentId = `handover:${crypto.randomUUID()}`;
+      const scannedRev = previousRow
+        ? scanJsonObjectFields(previousRow.entry_json, ["lifecycleRevision"]).first.get(
+            "lifecycleRevision",
+          )
+        : undefined;
+      const prevRev = (typeof scannedRev === "string" && scannedRev) || "v0";
+      // SAFETY: SQLite session-owner store executes only on SQLite agent databases.
+      const sqliteDb = database.db as import("node:sqlite").DatabaseSync;
+      const committedSessionId = updated.current_session_id;
+      withSqliteDatabaseWriteScope(database.db, [sessionKey], () => {
+        beginSessionTransitionJournal(sqliteDb, {
+          intentId,
+          agentId: database.agentId,
+          sessionKey,
+          kind: "handover",
+          predecessorSessionId: committedSessionId,
+          predecessorLifecycleRevision: prevRev,
+          predecessorRecipientEpoch: null,
+          now,
+        });
+        try {
+          database.db
+            .prepare(`UPDATE session_nodes SET owner_lineage_id = ? WHERE session_key = ?`)
+            .run(`lin:${crypto.randomUUID()}`, sessionKey);
+        } catch {
+          // Legacy pre-lineage agent DB without owner_lineage_id column.
+        }
+        commitSessionTransitionJournal(sqliteDb, {
+          intentId,
+          committedSessionId,
+          committedLifecycleRevision: prevRev,
+          committedRecipientEpoch: newEpoch,
+        });
+      });
+    }
   }
   const fields = scanJsonObjectFields(updated.metadata_json, ["lifecycleRevision"]);
   const lifecycleRevision = jsonScannedValue(fields.first.get("lifecycleRevision"));

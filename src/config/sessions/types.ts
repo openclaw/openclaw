@@ -37,6 +37,7 @@ import type {
   PendingDeliveryNoticeState,
   PendingFinalDeliveryState,
 } from "./pending-final-delivery-types.js";
+import type { SessionEntryContinuationFields } from "./session-entry-continuation.types.js";
 import type {
   SessionCreatedActor,
   SessionCreatorSource,
@@ -53,6 +54,7 @@ import type { SessionToolOverrides } from "./session-tool-overrides.js";
 import type { PendingSessionWorktree } from "./session-worktree-intent.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 
+export type { SessionPostCompactionDelegate } from "./session-entry-continuation.types.js";
 export type { CliSessionBinding, CliSessionReseedReceipt } from "./cli-session-binding.types.js";
 export type { SessionToolOverrides } from "./session-tool-overrides.js";
 export type { SessionSystemPromptReport } from "./session-system-prompt-report.js";
@@ -229,6 +231,7 @@ export type { SessionGoalStatus } from "../../../packages/gateway-protocol/src/s
 export type SessionGoal = PublicSessionGoal & { budgetWindow?: number };
 
 type SessionEntryCore = SessionEntryProvenance &
+  SessionEntryContinuationFields &
   Pick<SessionRow, "permissionMode" | "sandboxMode" | "nativeRuntimeConsent" | "sessionRoot"> & {
     fullAccessConsentSessionId?: string;
     visibility?: NonNullable<SessionRow["visibility"]>;

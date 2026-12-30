@@ -57,6 +57,7 @@ export function transcriptRewritePreservesAdmission(
   }
   const previousSteerTarget = beforeMetadata?.steerTargetRunId;
   const previousProjection = beforeMetadata?.modelPromptProjection;
+  const previousInputRunId = beforeMetadata?.inputRunId;
   for (const event of [before, after]) {
     if (!isRecord(event) || event.type !== "message" || !isUserMessage(event.message)) {
       return false;
@@ -79,6 +80,15 @@ export function transcriptRewritePreservesAdmission(
         stripFirstNativeIdentity(beforeMetadata, metadata);
       }
       delete metadata.steerTargetRunId;
+      // Continuation (karmaterminal): first naming the run that consumed an input is correlation.
+      if (
+        event === after &&
+        previousInputRunId === undefined &&
+        typeof metadata.inputRunId === "string" &&
+        metadata.inputRunId.length > 0
+      ) {
+        delete metadata.inputRunId;
+      }
       if (event === after && previousProjection === undefined && metadata.modelPromptProjection) {
         const projection = metadata.modelPromptProjection;
         if (

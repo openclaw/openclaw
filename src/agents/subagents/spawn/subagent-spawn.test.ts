@@ -562,13 +562,16 @@ describe("spawnSubagentDirect seam flow", () => {
           await deleteEntered.promise;
         }
         expect(agentCalls).toBe(1);
-        expect(hoisted.settleFailedQueuedSubagentLaunchMock).not.toHaveBeenCalled();
         if (mode === "unconfirmed") {
           await closeSwarmScheduler();
           expect(abortCalls).toBe(1);
           expect(agentCalls).toBe(1);
-          expect(hoisted.settleFailedQueuedSubagentLaunchMock).not.toHaveBeenCalled();
+          // Fork contract: rollback custody recorded before termination keeps the accepted
+          // child with the sweeper, so the launch failure settles once instead of waiting
+          // for shutdown (subagent-registry.rollback-custody-restart.test.ts, terminated=false).
+          expect(hoisted.settleFailedQueuedSubagentLaunchMock).toHaveBeenCalledOnce();
         } else {
+          expect(hoisted.settleFailedQueuedSubagentLaunchMock).not.toHaveBeenCalled();
           allowDeletion.resolve();
           await secondDispatched.promise;
           if (mode === "publication") {

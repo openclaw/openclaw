@@ -1,6 +1,7 @@
 import type { Static } from "typebox";
 import type { AgentParamsSchema } from "../../../packages/gateway-protocol/src/schema/agent.js";
 import type { AgentInternalEvent } from "../../agents/internal-events.js";
+import type { ContinuationTrigger } from "../../auto-reply/types.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { ChatAttachment } from "../chat-attachments.js";
 
@@ -12,4 +13,7 @@ export type AgentRunRequest = Omit<
   internalEvents?: AgentInternalEvent[];
   inputProvenance?: InputProvenance;
   workspaceDir?: string;
+  drainsContinuationDelegateQueue?: boolean;
+  continuationTrigger?: ContinuationTrigger;
+  traceparent?: string;
 };

@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
@@ -255,6 +256,27 @@ async function prepareHistoryRead(
         () => ({ kind: "source" as const, current: false }),
       );
       return () => ({ kind: request.kind, snapshot: read() });
+    }
+    case "session-row-availability": {
+      const { readSessionRowAvailability } =
+        await import("./session-accessor.sqlite-entry-availability.js");
+      return () => ({ kind: request.kind, result: readSessionRowAvailability(request.scope) });
+    }
+    case "continuation-route-block": {
+      const [{ hasContinuationRouteBlock }, { withOpenClawAgentDatabaseReadOnly }] =
+        await Promise.all([
+          import("../../state/continuation-route-block.js"),
+          import("../../state/openclaw-agent-db-readonly.js"),
+        ]);
+      return () => {
+        const { env, ...key } = request.scope;
+        const read = withOpenClawAgentDatabaseReadOnly(
+          // SAFETY: continuation custody exists only on SQLite agent databases.
+          (database) => hasContinuationRouteBlock(database.db as DatabaseSync, key),
+          { agentId: key.agentId, env },
+        );
+        return { kind: request.kind, blocked: read.found ? read.value : undefined };
+      };
     }
     case "transcript-match": {
       const [{ findSessionTranscriptEventInWorker }, { withOpenClawAgentDatabaseReadOnly }] =

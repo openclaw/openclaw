@@ -273,31 +273,33 @@ export function createCodexAttemptServerRequestController(
           if (call.tool === "sessions_yield") {
             await lifecycle.observeTerminalToolInput(call, signal);
           }
-          diagnostics.started();
-          const response = await handleDynamicToolCallWithTimeout({
-            call,
-            toolBridge,
-            signal,
-            timeoutMs: dynamicToolTimeoutMs,
-            toolMeta,
-            toolCallOrdinal,
-            onAgentToolResult: params.onAgentToolResult,
-            observeToolTerminal: params.observeToolTerminal,
-            onFallbackSelected: () => {
-              if (toolCallOrdinal !== undefined) {
-                suppressedDynamicToolOutcomeOrdinals.add(toolCallOrdinal);
-              }
-            },
-            onTimeout: () => {
-              trajectoryRecorder?.recordEvent("tool.timeout", {
-                threadId: call.threadId,
-                turnId: call.turnId,
-                toolCallId: call.callId,
-                name: call.tool,
-                timeoutMs: dynamicToolTimeoutMs,
-              });
-            },
-          });
+          const diagnosticExecution = diagnostics.startExecution(() =>
+            handleDynamicToolCallWithTimeout({
+              call,
+              toolBridge,
+              signal,
+              timeoutMs: dynamicToolTimeoutMs,
+              toolMeta,
+              toolCallOrdinal,
+              onAgentToolResult: params.onAgentToolResult,
+              observeToolTerminal: params.observeToolTerminal,
+              onFallbackSelected: () => {
+                if (toolCallOrdinal !== undefined) {
+                  suppressedDynamicToolOutcomeOrdinals.add(toolCallOrdinal);
+                }
+              },
+              onTimeout: () => {
+                trajectoryRecorder?.recordEvent("tool.timeout", {
+                  threadId: call.threadId,
+                  turnId: call.turnId,
+                  toolCallId: call.callId,
+                  name: call.tool,
+                  timeoutMs: dynamicToolTimeoutMs,
+                });
+              },
+            }),
+          );
+          const response = await diagnosticExecution.execution;
           if (
             call.tool !== "sessions_yield" &&
             call.tool !== "structured_output" &&

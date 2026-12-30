@@ -7,6 +7,8 @@ import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import type { SessionSuspensionParams } from "../../agents/session-suspension.js";
+import type { CompactionRequestBudget } from "../../agents/sessions/compaction/preparation.types.js";
+import type { ContinueWorkRequest } from "../../agents/tools/continue-work-tool.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
@@ -72,6 +74,7 @@ export type AgentFallbackCycleState = {
   liveFallbackNotice?: string;
   goalUsage: RunEntryGoalUsage;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
+  compactionRequestBudget?: CompactionRequestBudget;
   sessionWriter?: Extract<AgentTurnInternalResult, { kind: "settled" }>["sessionWriter"];
   deferredLifecycle: DeferredEmbeddedRunLifecycleManager;
   lifecycleGeneration: string;
@@ -98,6 +101,9 @@ export type AgentFallbackCycleResult =
       fallbackExhausted: boolean;
       fallbackAttempts: RuntimeFallbackAttempt[];
       terminalRunFailed: boolean;
+      continueWorkRequests: ContinueWorkRequest[];
+      compactionTraceparent?: string;
+      rawContinuationText?: string;
     })
   | Extract<AgentTurnInternalResult, { kind: "final" | "aborted" }>;
 

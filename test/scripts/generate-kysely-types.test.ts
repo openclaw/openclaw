@@ -45,6 +45,7 @@ it("packages a runnable generator closure through the published file policy", ()
   const root = tempDirs.make("kysely-package-");
   for (const file of [
     "package.json",
+    "node-runtime-env.mjs",
     "runtime-process-bootstrap.generated.mjs",
     ...entrypoints,
     "scripts/prepare-protocol-validators.mjs",

@@ -145,6 +145,7 @@ export function requesterWakeDriver(inputs: ReturnType<typeof records>[]) {
       const sweeper = createSubagentRegistrySweeper({
         captureChildCleanupSource: controller.captureChildCleanupSource,
         runs: subagentRuns,
+        isContinuationCustodyReady: () => true,
         isTerminalTailActive: controller.isTerminalTailActive,
         countPendingDescendantRuns: (...args) =>
           controller.options.countPendingDescendantRuns(...args),
@@ -163,6 +164,13 @@ export function requesterWakeDriver(inputs: ReturnType<typeof records>[]) {
         detachRequester: vi.fn(async () => {}),
         getRunsForChildSession: () => [],
         getRunsForCollectorGroup: () => [],
+        // Continuation's accepted-spawn custody and archive-deferral members, as in
+        // subagent-registry-sweeper.test-support.ts.
+        recordAcceptedSubagentSpawnRollback: vi.fn(async () => ({ status: "persisted" as const })),
+        releaseAcceptedSubagentSpawnRollback: vi.fn(async () => true),
+        rollbackSubagentRunRegistration: vi.fn(async () => true),
+        settleFailedQueuedSubagentLaunch: vi.fn(async () => true),
+        shouldDeferArchive: vi.fn(() => false),
         warn,
       });
       const settleRootWork = observeRootWork();

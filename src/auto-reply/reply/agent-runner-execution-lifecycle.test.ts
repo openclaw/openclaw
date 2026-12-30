@@ -455,6 +455,7 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
     state.runEmbeddedAgentMock.mockResolvedValueOnce(
       createRunResult("late reply", {
         durationMs: 1,
+        contextManagement: { lastTurnCompactions: 1 },
         agentMeta: {
           sessionId: "session",
           provider: "anthropic",
@@ -531,6 +532,7 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
           }
           return createRunResult("done", {
             durationMs: 1,
+            contextManagement: { lastTurnCompactions: fact ? 99 : index === 1 ? 2 : 0 },
             agentMeta: {
               provider: "anthropic",
               model: "claude",

@@ -109,6 +109,8 @@ export const CODEX_TOOL_POLICY_SAFE_DENY_NAMES = [
   "music_generate",
   "video_generate",
   "tts",
+  // Continuation's delegate tool has no Codex-native counterpart; leaf subagents deny it.
+  "continue_delegate",
   "agents_wait",
   "sessions",
   "sessions_send",

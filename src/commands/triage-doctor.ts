@@ -2,6 +2,7 @@ import { z } from "zod";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { resolveGatewayInstallEntrypoint } from "../daemon/gateway-entrypoint.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
+import { resolveRuntimeCompilerArgs } from "../infra/runtime-worker-url.js";
 import type { UpdateRepairValidation } from "../infra/update-repair-protocol.js";
 import {
   redactSupportString,
@@ -28,10 +29,11 @@ export async function validateTriageDoctor(params: {
   if (!entrypoint) {
     throw new Error("The installed OpenClaw entrypoint is unavailable.");
   }
+  const execPath = isNodeRuntime(process.execPath) ? process.execPath : "node";
   const invocation = resolveOpenClawCliInvocation({
-    execPath: isNodeRuntime(process.execPath) ? process.execPath : "node",
+    execPath,
     entryPath: entrypoint,
-    execArgv: [],
+    execArgv: resolveRuntimeCompilerArgs(execPath),
     args: ["doctor", "--lint", "--json", "--severity-min", "error"],
   });
   const doctorCommand = await runUtf8CommandWithTimeout([invocation.command, ...invocation.args], {

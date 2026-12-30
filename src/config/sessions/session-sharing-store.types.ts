@@ -6,6 +6,10 @@ import type { SessionEntryMetadataReceipt } from "./session-entry-metadata-recei
 import type { SessionActor, SessionOwnerAssignment } from "./session-entry-provenance.js";
 import type { SessionMember, SessionParticipantRecord } from "./session-membership-facts.types.js";
 import type { SessionParticipantIdentity } from "./session-participant-identity.js";
+import type {
+  SessionRecipientAuthority,
+  SessionRecipientAuthorityRecordState,
+} from "./session-recipient-authority-types.js";
 import type { SessionSharingExpectedEntry } from "./session-sharing-authority.types.js";
 import type { SessionEntry, SessionProfileInvolvement } from "./types.js";
 
@@ -144,6 +148,16 @@ export type SessionSharingWorkerOperations = {
     output: StoredSessionSuggestion | null;
   };
   "category.prepare": { input: { scope: SessionAccessScope; from: string }; output: string[] };
+  /** Continuation: insert-if-absent recipient authority; changes no session row. */
+  "authority.capture": {
+    input: { scope: SessionAccessScope; noticeTarget?: true };
+    output: SessionRecipientAuthority;
+  };
+  /** Continuation: the durable recipient-authority row, read without a write transaction. */
+  "authority.read": {
+    input: { scope: SessionAccessScope; noticeTarget?: true };
+    output: SessionRecipientAuthorityRecordState;
+  };
   "category.apply": {
     input: { scope: SessionAccessScope; from: string; to?: string };
     output: Array<{ sessionKey: string; sessionId: string }>;
@@ -180,10 +194,10 @@ export type SessionCollaborationFact = Extract<
 
 export type SessionSharingCommitReceipt = {
   kind: "session-collaboration-committed";
-  type: Exclude<keyof SessionSharingWorkerOperations, "category.prepare">;
+  type: Exclude<keyof SessionSharingWorkerOperations, "category.prepare" | "authority.read">;
   result: SessionSharingWorkerOperations[Exclude<
     keyof SessionSharingWorkerOperations,
-    "category.prepare"
+    "category.prepare" | "authority.read"
   >]["output"];
   publication: SqliteCommitReceipt<readonly SessionCollaborationFact[]>;
   entryMetadata?: readonly SessionEntryMetadataReceipt[];

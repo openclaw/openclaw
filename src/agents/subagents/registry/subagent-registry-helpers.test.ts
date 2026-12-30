@@ -167,6 +167,41 @@ describe("safeRemoveAttachmentsDir", () => {
     await fs.access(siblingDir);
   });
 
+  it("retires a legacy child directory record without traversing it", async () => {
+    const rootDir = tempDirs.make("openclaw-legacy-attachment-");
+    const childDir = path.join(rootDir, "run-legacy");
+    const siblingDir = path.join(rootDir, "run-other");
+    await fs.mkdir(childDir, { recursive: true });
+    await fs.mkdir(siblingDir, { recursive: true });
+    await fs.writeFile(path.join(childDir, "staged.txt"), "staged");
+    await fs.writeFile(path.join(siblingDir, "keep.txt"), "keep");
+
+    // No attachmentId: a record persisted before the Gateway-owned store. Its legacy
+    // paths are untrusted and are retired without any traversal (upstream #146600).
+    await expect(
+      safeRemoveAttachmentsDir(
+        createRunEntry({ attachmentsRootDir: rootDir, attachmentsDir: childDir }),
+      ),
+    ).resolves.toBe(true);
+    await expect(fs.readFile(path.join(childDir, "staged.txt"), "utf8")).resolves.toBe("staged");
+    await expect(fs.readFile(path.join(siblingDir, "keep.txt"), "utf8")).resolves.toBe("keep");
+  });
+
+  it("never traverses a legacy child resolved outside its recorded root", async () => {
+    const rootDir = tempDirs.make("openclaw-legacy-root-");
+    const outsideDir = tempDirs.make("openclaw-legacy-outside-");
+    const sentinel = path.join(outsideDir, "sentinel.txt");
+    await fs.writeFile(sentinel, "must-survive");
+    // Legacy paths are retired without traversal, so an absolute escape can never reach disk.
+    await expect(
+      safeRemoveAttachmentsDir(
+        createRunEntry({ attachmentsRootDir: rootDir, attachmentsDir: outsideDir }),
+      ),
+    ).resolves.toBe(true);
+    await expect(fs.readFile(sentinel, "utf8")).resolves.toBe("must-survive");
+    await expect(fs.readdir(outsideDir)).resolves.toEqual(["sentinel.txt"]);
+  });
+
   it("ignores legacy workspace paths through an external symlink", async () => {
     const workspaceDir = tempDirs.make("openclaw-attachment-root-");
     const externalDir = tempDirs.make("openclaw-attachment-external-");

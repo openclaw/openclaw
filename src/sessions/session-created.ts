@@ -31,30 +31,32 @@ function reportCreationSignalFailure(error: unknown): void {
   log.warn(`failed to record session creation: ${String(error)}`);
 }
 
-export async function recordSessionCreated(
-  cfg: OpenClawConfig,
-  params: {
-    sessionKey: string;
-    entry: SessionEntry;
-    agentId?: string;
-    spawned?: { runId: string; requesterSessionKey: string };
-  },
-): Promise<void> {
-  const agentId = params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey);
+type SessionCreatedParams = {
+  sessionKey: string;
+  entry: SessionEntry;
+  agentId?: string;
+  spawned?: { runId: string; requesterSessionKey: string };
+};
+
+function buildSessionCreatedEvents(
+  params: SessionCreatedParams,
+  agentId: string,
+): SessionStateEventInput[] {
   const actor = resolveSessionCreatorActor(params.entry.createdActor);
-  const event = actor
-    ? {
-        sessionKey: params.sessionKey,
-        sessionId: params.entry.sessionId,
-        agentId,
-        kind: "created" as const,
-        actorType: actor.type,
-        ...(actor.id ? { actorId: actor.id } : {}),
-        dedupeKey: `created:${agentId}:${params.sessionKey}:${params.entry.sessionId}`,
-        summary: "session created",
-      }
-    : undefined;
-  const events: SessionStateEventInput[] = event ? [event] : [];
+  const events: SessionStateEventInput[] = actor
+    ? [
+        {
+          sessionKey: params.sessionKey,
+          sessionId: params.entry.sessionId,
+          agentId,
+          kind: "created" as const,
+          actorType: actor.type,
+          ...(actor.id ? { actorId: actor.id } : {}),
+          dedupeKey: `created:${agentId}:${params.sessionKey}:${params.entry.sessionId}`,
+          summary: "session created",
+        },
+      ]
+    : [];
   if (params.spawned) {
     events.push(
       createSubagentSpawnedEvent({
@@ -65,21 +67,55 @@ export async function recordSessionCreated(
       }),
     );
   }
-  let context: OpenClawStateWorkerContext | undefined;
-  if (events.length > 0) {
-    try {
-      context = captureOpenClawStateWorkerContext();
-    } catch (error) {
-      reportCreationSignalFailure(error);
-    }
+  return events;
+}
+
+function captureCreationContext(): OpenClawStateWorkerContext | undefined {
+  try {
+    return captureOpenClawStateWorkerContext();
+  } catch (error) {
+    reportCreationSignalFailure(error);
+    return undefined;
   }
+}
+
+/** Notify Home of a new logical session and record its trusted creation attribution. */
+export async function recordSessionCreated(
+  cfg: OpenClawConfig,
+  params: SessionCreatedParams,
+): Promise<void> {
+  const agentId = params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey);
+  const events = buildSessionCreatedEvents(params, agentId);
+  const context = events.length > 0 ? captureCreationContext() : undefined;
+  await notifyHomeOfSessionCreated(cfg, { ...params, agentId });
+  if (context) {
+    await recordSessionStateEventsAsync(events, { context });
+  }
+}
+
+/**
+ * Records only the trusted "created" (and optional child-spawned) state events. Callers whose
+ * session may still be rolled back record them at creation and notify Home once accepted.
+ */
+export async function recordSessionCreatedStateEvent(params: SessionCreatedParams): Promise<void> {
+  const agentId = params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey);
+  const events = buildSessionCreatedEvents(params, agentId);
+  const context = events.length > 0 ? captureCreationContext() : undefined;
+  if (context) {
+    await recordSessionStateEventsAsync(events, { context });
+  }
+}
+
+/** Notifies Home of a new session; failures are reported, never thrown. */
+export async function notifyHomeOfSessionCreated(
+  cfg: OpenClawConfig,
+  params: SessionCreatedParams,
+): Promise<void> {
+  const agentId = params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey);
   try {
     await enqueueSessionCreatedNotice({ ...params, cfg, agentId });
   } catch (error) {
     reportCreationSignalFailure(error);
-  }
-  if (context) {
-    await recordSessionStateEventsAsync(events, { context });
   }
 }
 

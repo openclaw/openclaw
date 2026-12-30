@@ -24,6 +24,11 @@ import {
   withoutAgentPostgresColdNavigation,
 } from "./openclaw-agent-cold-navigation-schema.js";
 import {
+  AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+  agentContinuationLineagePostgresSql,
+  withoutAgentContinuationLineagePostgresSchema,
+} from "./openclaw-agent-continuation-lineage-schema.js";
+import {
   AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
   withoutAgentPostgresCreationOperations,
   agentCreationOperationsPostgresMigration,
@@ -58,6 +63,11 @@ import {
   AGENT_PENDING_INPUT_ENDINGS_POSTGRES_MIGRATION_SQL,
   withoutAgentPostgresPendingInputEndings,
 } from "./openclaw-agent-pending-input-endings-schema.js";
+import {
+  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+  sessionRecipientAuthorityPostgresSql,
+  withoutSessionRecipientAuthorityPostgresSchema,
+} from "./openclaw-agent-recipient-authority-schema.js";
 import {
   AGENT_SEARCH_CASE_POSTGRES_SQL,
   AGENT_TEXT_SEARCH_POSTGRES_SQL,
@@ -99,8 +109,11 @@ export function withoutAgentPostgresArchiveUndo(schema: string): string {
 export function createAgentPostgresMigrations(
   agentPostgresSql: string,
 ): StoreSchema["postgresMigrations"] {
+  const agentPostgresAuthoritySql = withoutAgentContinuationLineagePostgresSchema(agentPostgresSql);
+  const agentPostgresV49Sql =
+    withoutSessionRecipientAuthorityPostgresSchema(agentPostgresAuthoritySql);
   const agentPostgresV48Sql = withLegacyAgentCacheIndexes(
-    agentPostgresSql,
+    agentPostgresV49Sql,
     agentPostgresRuntime.v48CacheIndexes,
   );
   const agentPostgresV47Sql = withoutAgentPostgresTrajectoryArchive(agentPostgresV48Sql);
@@ -485,7 +498,7 @@ export function createAgentPostgresMigrations(
       },
       schema: {
         ...transcriptTriggerSchema,
-        postgres: agentPostgresSql,
+        postgres: agentPostgresV49Sql,
         postgresTextSearchVersion: 3,
       },
       sql: `${agentCacheProjectionMigrationSql(agentPostgresRuntime.v48CacheIndexes)}
@@ -499,7 +512,44 @@ export function createAgentPostgresMigrations(
       minReader: AGENT_STRICT_READER_FLOOR,
       fromSchema: {
         ...transcriptTriggerSchema,
-        postgres: agentPostgresSql,
+        postgres: agentPostgresV49Sql,
+        postgresTextSearchVersion: 3,
+      },
+      schema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresV49Sql,
+        postgresTextSearchVersion: 3,
+      },
+      sql: `UPDATE schema_meta SET schema_version = ${AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+      minReader: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+      fromSchema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresV49Sql,
+        postgresTextSearchVersion: 3,
+      },
+      schema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresAuthoritySql,
+        postgresTextSearchVersion: 3,
+      },
+      sql: `${sessionRecipientAuthorityPostgresSql(agentPostgresAuthoritySql)}
+        UPDATE schema_meta SET schema_version = ${AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+      minReader: AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+      fromSchema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresAuthoritySql,
         postgresTextSearchVersion: 3,
       },
       schema: {
@@ -507,7 +557,9 @@ export function createAgentPostgresMigrations(
         postgres: agentPostgresSql,
         postgresTextSearchVersion: 3,
       },
-      sql: `UPDATE schema_meta SET schema_version = ${AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION},
+      sql: `ALTER TABLE session_nodes ADD COLUMN owner_lineage_id text COLLATE "C";
+        ${agentContinuationLineagePostgresSql(agentPostgresSql)}
+        UPDATE schema_meta SET schema_version = ${AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
         WHERE meta_key = 'primary';`,

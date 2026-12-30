@@ -76,6 +76,7 @@ import type {
   AgentTurnInternalResult,
   AgentTurnParams,
 } from "./agent-runner-execution.types.js";
+import { settledCycleContinuationFields } from "./agent-runner-execution.types.js";
 import {
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
@@ -683,6 +684,7 @@ async function executeAgentTurnInternalLoop(
       liveNotice: fallbackCycleState.liveFallbackNotice,
     },
     autoCompactionCount: compaction.count,
+    ...settledCycleContinuationFields(cycle),
     hasDirectlySentBlockReply:
       directBlockDeliveries.some((delivery) => delivery.terminalDeliveryConfirmed === true) ||
       undefined,

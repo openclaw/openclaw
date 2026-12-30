@@ -238,6 +238,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     timestamp?: number,
   ): string {
     prepareSessionManagerSync("appendCustomMessageEntry", this.persistenceTarget, this);
+    this.assertTranscriptWriteActive();
     const entry = this.createCustomMessageEntry(
       { role: "custom", customType, content, display, details, timestamp: timestamp ?? Date.now() },
       this[sessionManagerCaptureCustomMessageWrite]?.(),
@@ -253,7 +254,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     message: CustomMessage,
     filter: CustomMessageWriteFilter | undefined,
   ): CustomMessageEntry | undefined {
-    this.assertTranscriptWriteActive();
+    this.assertTranscriptWorkerWriteActive();
     const { customType, content, display, details, timestamp } = message;
     const entry = this.createEntry(
       { type: "custom_message", customType, content, display, details },
@@ -320,7 +321,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
   async appendLeafControlAsync(params: LeafControlSelection): Promise<SessionLeafControl> {
     const captured = { ...params };
     return await withSessionManagerAppend(this, async (admission) => {
-      this.assertTranscriptWriteActive();
+      this.assertTranscriptWorkerWriteActive();
       this.validateLeafControl(captured);
       if (!admission) {
         return this.appendLeafControlSync(captured);

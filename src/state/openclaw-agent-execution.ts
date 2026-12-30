@@ -67,6 +67,19 @@ export function readPendingOpenClawAgentDatabaseIdentity(pathname: string) {
   return owner && identity ? { agentId: owner.agentId, identity } : undefined;
 }
 
+/** A live owner refuses another state root here, before a read's entry steers a lifecycle write. */
+export function assertOpenClawAgentDatabaseExecutionAdmitted(
+  options: OpenClawAgentDatabaseOptions,
+): void {
+  const pathname = resolveOpenClawAgentSqlitePath(options);
+  const existing =
+    executions.get(pathname) ??
+    executions.get(readDatabasePathIdentitySync(pathname).canonicalPath);
+  if (existing) {
+    assertAgentDatabaseExecutionSharedState(options, existing.sharedDatabaseKey);
+  }
+}
+
 export async function captureAgentDeletionDatabaseExecution(
   options: OpenClawAgentDatabaseOptions,
 ): Promise<OpenClawAgentDatabaseExecution> {

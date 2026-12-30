@@ -1,16 +1,25 @@
+import { hasUnstartedDelegateForRun } from "../../../auto-reply/continuation/delegate-flow-store.js";
+import { matchesContinuationRequesterSession } from "../../../auto-reply/continuation/delegate-fold-payment.js";
+import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
   GatewayDrainingError,
   isGatewayRestartDraining,
 } from "../../../process/gateway-work-admission.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
+import { SUBAGENT_CLEANUP_LATE_BRACKET_CONFLICT_MARKER } from "../../../state/late-subagent-bracket-fence.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
+import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
+import { loadSessionEntryByKey } from "../announce/subagent-announce-delivery.runtime.js";
 import {
   planAnnounceCleanup,
   resolveAnnounceCleanupOutcome,
   type SubagentAnnounceFlowOutcome,
 } from "../announce/subagent-announce-obligation.js";
+import { readSubagentRunAnnounceResult } from "../announce/subagent-announce-output.js";
+import { resolveRequesterStorageKey } from "../announce/subagent-requester-store-key.js";
 import { settleSubagentCompletionInHistory } from "../completion/subagent-completion-admission.store.js";
 import {
   ensureCompletionState,
@@ -81,6 +90,59 @@ export function resumeSubagentAfterDrain(
   }
 }
 
+export function hasUnresolvedContinuationElection(
+  entry: Pick<SubagentRunRecord, "continuationElectionPending">,
+): boolean {
+  return entry.continuationElectionPending === true;
+}
+
+export function isContinuationCustodyApplicable(
+  entry: Pick<
+    SubagentRunRecord,
+    "continuationElectionPending" | "continuationBracketPresence" | "continuationCustodyArmed"
+  >,
+  continuationEnabled = false,
+): boolean {
+  return (
+    continuationEnabled ||
+    getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true ||
+    entry.continuationElectionPending === true ||
+    entry.continuationBracketPresence === "present" ||
+    entry.continuationCustodyArmed !== false
+  );
+}
+
+export function needsContinuationElectionCheck(
+  entry: Pick<
+    SubagentRunRecord,
+    | "continuationElectionPending"
+    | "continuationBracketPresence"
+    | "continuationCustodyArmed"
+    | "cleanupCompletedAt"
+  >,
+  continuationEnabled = false,
+): boolean {
+  if (entry.continuationElectionPending === true) {
+    return true;
+  }
+  return (
+    entry.cleanupCompletedAt === undefined &&
+    isContinuationCustodyApplicable(entry, continuationEnabled)
+  );
+}
+
+function clearUnresolvedContinuationElection(
+  draft: SubagentRunRecord,
+  durableBracketDecision = false,
+): void {
+  if (draft.continuationElectionPending) {
+    draft.continuationElectionPending = undefined;
+  }
+  if (durableBracketDecision && draft.continuationBracketResolvedAt === undefined) {
+    draft.continuationBracketResolvedAt = Date.now();
+  }
+}
+
 function finalizeSkippedRequesterDelivery(
   draft: SubagentRunRecord,
   skipRequesterDelivery: boolean,
@@ -107,6 +169,8 @@ export const finalizeSubagentCleanup = async (
   options?: {
     skipAnnounce?: boolean;
     skipRequesterDelivery?: boolean;
+    continuationElectionResolved?: boolean;
+    durableBracketDecision?: boolean;
   },
 ) => {
   const params = context.options;
@@ -154,6 +218,11 @@ export const finalizeSubagentCleanup = async (
   assertCurrent();
   const skipRequesterDelivery =
     options?.skipRequesterDelivery === true || entry.suppressCompletionDelivery === true;
+  const electionCleared = options?.continuationElectionResolved === true;
+  const durableBracketDecision = options?.durableBracketDecision === true;
+  const recordBracketResolution = (draft: SubagentRunRecord) => {
+    clearUnresolvedContinuationElection(draft, durableBracketDecision);
+  };
   const finishCleanup = (
     skipRequesterSettleWake: boolean,
     completionReason?: SubagentLifecycleEndedReason,
@@ -168,22 +237,37 @@ export const finalizeSubagentCleanup = async (
       skipRequesterSettleWake,
       completionReason,
       finalizeDelivery,
+      durableBracketDecision,
     });
+  const effectiveOutcome: SubagentAnnounceFlowOutcome =
+    hasUnresolvedContinuationElection(entry) && !electionCleared
+      ? "election_unresolved"
+      : electionCleared && announceOutcome === "election_unresolved"
+        ? entry.delivery?.status === "delivered"
+          ? "delivered"
+          : "undelivered"
+        : announceOutcome;
   const action = planAnnounceCleanup({
     expectsCompletionMessage: entry.expectsCompletionMessage,
     skipRequesterDelivery,
-    outcome: announceOutcome,
+    outcome: effectiveOutcome,
     delivered: entry.delivery?.status === "delivered",
   });
   if (action === "not_required") {
-    await finishCleanup(skipRequesterDelivery, undefined, (draft) =>
-      finalizeSkippedRequesterDelivery(draft, skipRequesterDelivery),
-    );
+    await finishCleanup(skipRequesterDelivery, undefined, (draft) => {
+      finalizeSkippedRequesterDelivery(draft, skipRequesterDelivery);
+      if (electionCleared) {
+        recordBracketResolution(draft);
+      }
+    });
     return;
   }
   if (action === "delivered" || action === "requester_waiting") {
     const finalizeDelivery = (draft: SubagentRunRecord) => {
       const delivery = ensureDeliveryState(draft);
+      if (electionCleared) {
+        recordBracketResolution(draft);
+      }
       const shouldCreditDelivery =
         resolveAnnounceCleanupOutcome(action, {
           delivered: delivery.status === "delivered",
@@ -233,6 +317,9 @@ export const finalizeSubagentCleanup = async (
   if (action === "session_queued") {
     await commit(
       (draft) => {
+        if (electionCleared) {
+          recordBracketResolution(draft);
+        }
         draft.cleanupHandled = false;
       },
       () => params.resumedRuns.delete(runtimeKey),
@@ -240,12 +327,36 @@ export const finalizeSubagentCleanup = async (
     return;
   }
 
+  if (action === "retry_election") {
+    // A bracket election whose custody commit failed must be retried by the
+    // registry rather than settled into requester history, even if a later
+    // retry commits a handoff or fails during preparation before coordination.
+    await commit(
+      (draft) => {
+        ensureDeliveryState(draft).lastAttemptAt = Date.now();
+        draft.continuationElectionPending = true;
+        draft.cleanupHandled = false;
+      },
+      () => params.resumedRuns.delete(runtimeKey),
+    );
+    scheduleResumeSubagentRun(
+      context,
+      entry,
+      MIN_ANNOUNCE_RETRY_DELAY_MS,
+      cleanupGeneration,
+      stateContext,
+    );
+    return;
+  }
+
   const expired = Date.now() >= resolveAnnounceDeliveryDeadline(entry, Date.now());
-  const activeDescendantRuns = expired
-    ? 0
-    : await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
-        excludeSettledDelivery: true,
-      });
+  // A delegate this run elected with a delay has no child run to count until it starts.
+  // Settling now would complete this cleanup, and its return would find no requester.
+  const countPendingWork = async () =>
+    (await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
+      excludeSettledDelivery: true,
+    })) + ((await hasUnstartedDelegateForRun(entry.childSessionKey, entry.runId)) ? 1 : 0);
+  const activeDescendantRuns = expired ? 0 : await countPendingWork();
   assertCurrent();
   const remainingAction = planAnnounceCleanup({
     expectsCompletionMessage: entry.expectsCompletionMessage,
@@ -256,28 +367,33 @@ export const finalizeSubagentCleanup = async (
     activeDescendants: activeDescendantRuns,
   });
   if (remainingAction === "history") {
+    if (electionCleared && (hasUnresolvedContinuationElection(entry) || durableBracketDecision)) {
+      await commit((draft) => {
+        recordBracketResolution(draft);
+      });
+    }
     await finalizeResumedAnnounceGiveUp(context, {
       entry,
       cleanup,
       cleanupGeneration,
       completedAt: Date.now(),
       stateContext,
+      continuationElectionResolved: electionCleared,
     });
     return;
   }
   await commit(
     (draft) => {
+      if (electionCleared) {
+        recordBracketResolution(draft);
+      }
       ensureDeliveryState(draft).lastAttemptAt = Date.now();
       draft.wakeOnDescendantSettle = true;
       draft.cleanupHandled = false;
     },
     () => params.resumedRuns.delete(runtimeKey),
   );
-  if (
-    (await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
-      excludeSettledDelivery: true,
-    })) === 0
-  ) {
+  if ((await countPendingWork()) === 0) {
     assertCurrent();
     params.resumeSubagentRun(entry.runId);
   } else {
@@ -299,6 +415,7 @@ export const finalizeResumedAnnounceGiveUp = async (
     cleanupGeneration?: number;
     completedAt?: number;
     stateContext?: OpenClawStateWorkerContext;
+    continuationElectionResolved?: boolean;
     historyRetry?: boolean;
   },
 ) => {
@@ -318,6 +435,56 @@ export const finalizeResumedAnnounceGiveUp = async (
     );
   };
   if (!isCurrent()) {
+    return;
+  }
+  const continuationEnabled =
+    params.getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
+  const hasProvedRequesterTuple = Boolean(
+    entry.completionRequesterSessionId && entry.completionRequesterContinuationChainId,
+  );
+  let liveRequesterMatchesOrigin = hasProvedRequesterTuple;
+  if (continuationEnabled && hasProvedRequesterTuple) {
+    try {
+      const requesterAgentId = resolveSubagentRequesterAgentId(params.getRuntimeConfig(), entry);
+      const liveRequesterEntry = await loadSessionEntryByKey(
+        resolveRequesterStorageKey(
+          params.getRuntimeConfig(),
+          entry.requesterSessionKey,
+          requesterAgentId,
+        ),
+        requesterAgentId,
+      );
+      liveRequesterMatchesOrigin = matchesContinuationRequesterSession(liveRequesterEntry, {
+        sessionId: entry.completionRequesterSessionId!,
+        lifecycleRevision: entry.completionRequesterLifecycleRevision,
+      });
+    } catch {
+      liveRequesterMatchesOrigin = false;
+    }
+  }
+  if (continuationEnabled && !liveRequesterMatchesOrigin) {
+    await finishSubagentCleanup(context, {
+      entry,
+      cleanup: "keep",
+      cleanupGeneration,
+      completedAt,
+      stateContext,
+      isCurrent,
+      skipRequesterSettleWake: true,
+      completionReason: entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
+      finalizeDelivery: (draft) => {
+        clearSubagentPendingDelivery(draft);
+        const delivery = ensureDeliveryState(draft);
+        if (delivery.status !== "delivered") {
+          delivery.status = "not_required";
+          delivery.disposition = undefined;
+        }
+        if (giveUpParams.continuationElectionResolved) {
+          clearUnresolvedContinuationElection(draft, true);
+        }
+      },
+      ...(giveUpParams.continuationElectionResolved ? { durableBracketDecision: true } : {}),
+    });
     return;
   }
   const finishClosedDelivery = () =>
@@ -426,6 +593,19 @@ export const finalizeResumedAnnounceGiveUp = async (
       throw new Error(`subagent completion settlement lost its owner: ${entry.runId}`);
     }
     if (!giveUpParams.historyRetry) {
+      if (giveUpParams.continuationElectionResolved && hasUnresolvedContinuationElection(entry)) {
+        await finishSubagentCleanup(context, {
+          entry,
+          cleanup: cleanup ?? entry.cleanup,
+          cleanupGeneration,
+          completedAt,
+          stateContext,
+          isCurrent,
+          completionReason: entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
+          finalizeDelivery: (draft) => clearUnresolvedContinuationElection(draft, true),
+          durableBracketDecision: true,
+        });
+      }
       return;
     }
   }
@@ -441,11 +621,18 @@ export const finalizeResumedAnnounceGiveUp = async (
     completionReason: entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
     skipRequesterSettleWake: true,
     retainForCleanup: retainCompletedResult,
-    finalizeDelivery: retainCompletedResult
-      ? (draft) => {
-          draft.retireAfterSettle = undefined;
-        }
-      : undefined,
+    finalizeDelivery:
+      retainCompletedResult || giveUpParams.continuationElectionResolved
+        ? (draft) => {
+            if (retainCompletedResult) {
+              draft.retireAfterSettle = undefined;
+            }
+            if (giveUpParams.continuationElectionResolved) {
+              clearUnresolvedContinuationElection(draft, true);
+            }
+          }
+        : undefined,
+    ...(giveUpParams.continuationElectionResolved ? { durableBracketDecision: true } : {}),
   });
 };
 
@@ -462,6 +649,7 @@ async function finishSubagentCleanup(
     retainForCleanup?: boolean;
     completionReason?: SubagentLifecycleEndedReason;
     finalizeDelivery?: (draft: SubagentRunRecord) => void;
+    durableBracketDecision?: boolean;
   },
 ): Promise<void> {
   const { cleanupGeneration, stateContext, isCurrent } = args;
@@ -494,18 +682,129 @@ async function finishSubagentCleanup(
   const cleanupOwnerCurrent = () =>
     (cleanupGeneration === undefined || context.isCleanupGeneration(entry, cleanupGeneration)) &&
     context.isCleanupOwnerCurrent(entry);
-  await context.completeCleanupBookkeeping({
-    runId: entry.runId,
-    entry,
-    cleanup,
-    completedAt: args.completedAt ?? Date.now(),
-    skipRequesterSettleWake: args.skipRequesterSettleWake,
-    retainForCleanup: args.retainForCleanup,
-    stateContext,
-    isCurrent: cleanupOwnerCurrent,
-    finalizeDelivery: args.finalizeDelivery,
-  });
+  const sweepNeedsCustody = async (target: SubagentRunRecord): Promise<boolean> => {
+    try {
+      // Pass target directly (preserving its runtimeOwner symbol) so isSameSubagentRunOwner
+      // succeeds and ordinary bracket-free replies are never falsely retained.
+      const raw = await readSubagentRunAnnounceResult(target, () =>
+        getCurrentSubagentRunOwner(context.options.runs, target),
+      );
+      if (raw.authoritativeSourceUnavailable || !raw.continuationParts?.length) {
+        return true;
+      }
+      return raw.continuationParts.some(
+        (part) => stripContinuationSignal(part).signal?.kind === "delegate",
+      );
+    } catch {
+      return true;
+    }
+  };
+  const shouldSweepTarget = (target: SubagentRunRecord): boolean =>
+    args.durableBracketDecision !== true &&
+    target.execution.outcome?.status === "ok" &&
+    target.continuationBracketResolvedAt === undefined &&
+    isContinuationCustodyApplicable(target);
+  const hadSweepTarget = shouldSweepTarget(entry);
+  const reopenIncompleteForCustody = async (): Promise<void> => {
+    entry = await commitSubagentLifecycleMutation(context, {
+      entry,
+      stateContext,
+      assertCurrent: () => {
+        assertSubagentRegistryWriteSourceCurrent(stateContext);
+        const current = getCurrentSubagentRunOwner(context.options.runs, entry);
+        assertSubagentRegistryWriteOutcomeKnown(
+          [current?.runId ?? entry.runId],
+          stateContext.admission,
+        );
+        if (current) {
+          entry = current;
+        }
+      },
+      mutate: (draft) => {
+        draft.continuationElectionPending = true;
+        draft.cleanupHandled = false;
+        draft.cleanupCompletedAt = undefined;
+      },
+    });
+    scheduleResumeSubagentRun(
+      context,
+      entry,
+      MIN_ANNOUNCE_RETRY_DELAY_MS,
+      cleanupGeneration,
+      stateContext,
+    );
+  };
+  // Pre-commit custody sweep: decide custody BEFORE publishing cleanupCompletedAt or
+  // retiring the row. If a committed bracket is present or the sweep fails/is unavailable,
+  // never publish completion — even if the reopening write fails, cleanup stays incomplete.
+  if (shouldSweepTarget(entry) && cleanupOwnerCurrent() && (await sweepNeedsCustody(entry))) {
+    if (cleanupOwnerCurrent()) {
+      await reopenIncompleteForCustody();
+    }
+    return;
+  }
+  try {
+    await context.completeCleanupBookkeeping({
+      runId: entry.runId,
+      entry,
+      cleanup,
+      completedAt: args.completedAt ?? Date.now(),
+      skipRequesterSettleWake: args.skipRequesterSettleWake,
+      retainForCleanup: args.retainForCleanup,
+      stateContext,
+      isCurrent: cleanupOwnerCurrent,
+      finalizeDelivery: args.finalizeDelivery,
+    });
+  } catch (err) {
+    if (String(err).includes(SUBAGENT_CLEANUP_LATE_BRACKET_CONFLICT_MARKER)) {
+      // A writer committed a raw delegate bracket between the pre-commit sweep and
+      // state.db's BEGIN IMMEDIATE lock; writeSubagentRunValuesInDatabase rolled back
+      // cleanupCompletedAt so completion was never published. Reopen for custody.
+      if (cleanupOwnerCurrent()) {
+        await reopenIncompleteForCustody();
+      }
+      return;
+    }
+    throw err;
+  }
   entry = getCurrentSubagentRunOwner(context.options.runs, entry) ?? entry;
+  // Post-commit sweep (covers a writer that won the state.db fence between the pre-commit
+  // sweep and completeCleanupBookkeeping; never skips memory-compacted resident rows).
+  if (
+    typeof entry.cleanupCompletedAt === "number" &&
+    entry.execution.outcome?.status === "ok" &&
+    entry.continuationBracketResolvedAt === undefined &&
+    (hadSweepTarget || shouldSweepTarget(entry)) &&
+    cleanupOwnerCurrent()
+  ) {
+    if (await sweepNeedsCustody(entry)) {
+      if (cleanupOwnerCurrent()) {
+        await reopenIncompleteForCustody();
+      }
+      return;
+    }
+    // Authoritative raw transcript is proven readable and bracket-free after cleanupCommittedAt:
+    // stamp continuationBracketResolvedAt so future restarts do not rescan.
+    const verifiedAt = entry.cleanupCompletedAt;
+    if (cleanupOwnerCurrent()) {
+      entry = await commitSubagentLifecycleMutation(context, {
+        entry,
+        stateContext,
+        assertCurrent: () => {
+          assertSubagentRegistryWriteSourceCurrent(stateContext);
+          const current = getCurrentSubagentRunOwner(context.options.runs, entry);
+          if (current) {
+            entry = current;
+          }
+        },
+        mutate: (draft) => {
+          if (draft.continuationBracketResolvedAt === undefined) {
+            draft.continuationBracketResolvedAt = verifiedAt;
+          }
+        },
+      });
+    }
+  }
   const endedHookOwnerCurrent = () => {
     assertSubagentRegistryWriteSourceCurrent(stateContext);
     return cleanupOwnerCurrent() && context.sessionEffectsHostCurrent(entry);

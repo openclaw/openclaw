@@ -38,6 +38,7 @@ import {
   type CodexPluginConfig,
 } from "./config.js";
 import { isCodexDynamicToolCallable } from "./dynamic-tool-availability.js";
+import { resolveCodexScheduledWorkToolOptions } from "./dynamic-tool-build-scheduled-work.js";
 import {
   createCodexHostToolSurface,
   resolveCodexToolConstructionPlan,
@@ -112,6 +113,8 @@ type DynamicToolBuildParams = {
   cronCreatorAuthorityUnavailableReason?: OpenClawCodingToolsOptions["cronCreatorAuthorityUnavailableReason"];
   ignoreDisableMessageTool?: boolean;
   ignoreRuntimePlan?: boolean;
+  /** Side threads must not schedule continuation work for the parent turn. */
+  disableContinuationTools?: boolean;
   isHostScopedToolActive?: (toolName: string) => boolean;
   onYieldDetected: (message: string, acknowledgment?: string) => void;
   claimYieldCompletion?: OpenClawCodingToolsOptions["claimYieldCompletion"];
@@ -294,9 +297,7 @@ export async function buildDynamicTools(
       onToolOutcome: params.onToolOutcome,
       isTurnTainted: params.isTurnTainted,
       allocateToolOutcomeOrdinal: params.allocateToolOutcomeOrdinal,
-      cronCreatorToolAllowlistRef: input.cronCreatorToolAllowlistRef,
-      cronCreatorToolAllowlistCaptureRef: input.cronCreatorToolAllowlistCaptureRef,
-      cronCreatorAuthorityUnavailableReason: input.cronCreatorAuthorityUnavailableReason,
+      ...resolveCodexScheduledWorkToolOptions(params, input),
     };
 
     input.onMessageToolTargetResolved?.(options.requireExplicitMessageTarget === true);

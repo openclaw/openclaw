@@ -107,6 +107,11 @@ export const CORE_TOOL_DEFINITIONS = [
     ["session_project"],
     ["agents_wait", { profiles: ["coding"] }],
     ["sessions_yield"],
+    // Continuation tools register only when agents.defaults.continuation.enabled;
+    // listing them keeps Disable All and group policies able to deny them.
+    ["continue_work", { profiles: [] }],
+    ["continue_delegate", { profiles: [] }],
+    ["request_compaction", { profiles: [] }],
     ["subagents"],
     ["session_status", { profiles: ["minimal", "coding", "messaging"] }],
     ["suggest_task", { profiles: ["coding"], runGranted: true }],

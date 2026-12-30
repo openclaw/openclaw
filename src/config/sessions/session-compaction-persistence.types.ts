@@ -10,7 +10,11 @@ export type PreparedCompactionAppend = {
   scope: SessionTranscriptRuntimeTarget &
     Pick<
       SessionTranscriptWriteScope,
-      "env" | "expectedLifecycleRevision" | "expectedWriterRunId" | "expectedOwner"
+      | "continuationTurnState"
+      | "env"
+      | "expectedLifecycleRevision"
+      | "expectedWriterRunId"
+      | "expectedOwner"
     >;
   event: CompactionEntry;
   appendIntent?: "active-branch";

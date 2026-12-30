@@ -42,6 +42,10 @@ import {
 } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import {
+  readTranscriptOwnerLineages,
+  restoreTranscriptOwnerLineagesInTransaction,
+} from "./transcript-owner-lineage.js";
+import {
   readTranscriptStorageEncoding,
   transcriptEventJsonSql,
   type TranscriptPayloadRecord,
@@ -386,6 +390,11 @@ export function copySqliteSessionGenerationRows(params: {
       createdAt: row.created_at,
     });
   }
+  restoreTranscriptOwnerLineagesInTransaction(
+    params.destination,
+    params.sessionId,
+    readTranscriptOwnerLineages(params.source, params.sessionId),
+  );
   for (const row of rewriteWatermarks) {
     executeSqliteQuerySync(
       params.destination.db,

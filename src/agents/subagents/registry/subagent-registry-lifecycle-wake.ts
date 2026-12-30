@@ -467,15 +467,26 @@ export function scheduleRequesterSettleWake(
 ): void {
   const params = context.options;
   const published = params.runs.get(runId);
-  if (published && !isSameSubagentRunOwner(published, observedEntry)) {
+  let entry = published ?? observedEntry;
+  // G2 (H1): the requester is not woken for an unconfirmed spawn; the
+  // confirmation flush replays the wake, a rollback suppresses it.
+  if ((published && !isSameSubagentRunOwner(published, observedEntry)) || entry.spawnAcceptance) {
     return;
   }
-  let entry = published ?? observedEntry;
   const runtimeKey = getSubagentRunRuntimeKey(entry);
   const pendingSettlement = pendingRequesterSettlements.get(runtimeKey);
   const admittedWake = isTerminalDiscardedSubagentRun(entry)
     ? undefined
     : entry.requesterSettleWake;
+  const resetRetentionPending = () =>
+    (admittedWake?.batchRunIds ?? [entry.runId]).some(
+      (id) => params.runs.get(id)?.continuationResetRetention?.state === "pending",
+    );
+  // A reset still deciding the successor owns this completion obligation. Its resolution
+  // resumes this wake after the retained mark commits.
+  if (resetRetentionPending()) {
+    return;
+  }
   const scope = admittedWake
     ? requesterSettleWakeScope(entry, batchScopes)
     : pendingSettlement?.scope;
@@ -554,6 +565,9 @@ export function scheduleRequesterSettleWake(
   const admittedIdentity = captureRequesterSettleRunIdentity(entry);
   const isSourceCurrent = () => {
     try {
+      if (resetRetentionPending()) {
+        return false;
+      }
       assertSubagentRegistryWriteSourceCurrent(stateContext);
       entry = currentSubagentRunOrObserved(params.runs, entry);
       assertSubagentRegistryWriteOutcomeKnown(

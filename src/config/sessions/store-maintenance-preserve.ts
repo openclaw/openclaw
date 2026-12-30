@@ -26,7 +26,10 @@ type PreparedSessionMaintenancePreserveKeys = {
 
 type PrepareSessionMaintenancePreserveKeys = (options: {
   native?: boolean;
+  /** The maintained store's state environment; undefined is the process's own. */
   env?: NodeJS.ProcessEnv;
+  /** The maintained store is an incognito memory store, which owns no durable state. */
+  memory: boolean;
 }) => Promise<PreparedSessionMaintenancePreserveKeys>;
 
 export type PreparedSessionMaintenancePreservation = {
@@ -78,12 +81,27 @@ export function collectActiveSessionWorkAdmissionKeys(params: {
 
 export async function prepareSessionMaintenancePreservation(
   storePath: string,
-  options: { native?: boolean; env?: NodeJS.ProcessEnv } = {},
+  options: {
+    native?: boolean;
+    env?: NodeJS.ProcessEnv;
+    /**
+     * Refuse pins changed while providers prepare. Agent deletion retries once on that
+     * refusal; automatic maintenance must not be refused, so it never sets this.
+     */
+    refusePinChangesDuringPreparation?: true;
+  } = {},
   storePaths: Iterable<string> = [storePath],
 ): Promise<PreparedSessionMaintenancePreservation> {
   const target = resolveExplicitIncognitoAgentSqliteTarget(storePath, { env: options.env });
-  const env = target?.env ?? options.env;
-  const personalPins = await preparePersonalSessionPins({ env });
+  // Pins and providers read the maintained store's state, never the process's ambient root.
+  const store = {
+    native: options.native,
+    env: target?.env ?? options.env,
+    memory: target !== undefined,
+  };
+  const pinsBeforeProviders = options.refusePinChangesDuringPreparation
+    ? await preparePersonalSessionPins({ env: store.env })
+    : undefined;
   const registrations = [...preserveKeysProviders];
   const prepared: PreparedSessionMaintenancePreserveKeys[] = [];
   let disposed = false;
@@ -109,9 +127,14 @@ export async function prepareSessionMaintenancePreservation(
   };
   try {
     for (const registration of registrations) {
-      prepared.push(await registration.prepare({ ...options, env }));
+      prepared.push(await registration.prepare(store));
       assertProvidersCurrent();
     }
+    if (pinsBeforeProviders && !pinsBeforeProviders.isCurrent()) {
+      throw new SqliteSessionMutationConflictError("personal session pins changed");
+    }
+    // Providers may wait on storage; read pins last so that wait cannot outdate the snapshot.
+    const personalPins = await preparePersonalSessionPins({ env: store.env });
     const capture = (
       sessionKeys?: readonly string[],
       operation?: RetainedWorkerTransactionAdmission,

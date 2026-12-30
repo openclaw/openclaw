@@ -49,7 +49,12 @@ export function createArchivedSubagentSweeperRun(
 export function createSubagentSweeperHarness(
   entry = createSubagentSweeperRun(),
   runs = new Map<string, SubagentRunRecord>(),
-  sweeperOptions: Partial<Pick<SweeperOptions, "countPendingDescendantRuns">> = {},
+  {
+    isContinuationCustodyReady = () => true,
+    ...sweeperOptions
+  }: Partial<
+    Pick<SweeperOptions, "countPendingDescendantRuns" | "isContinuationCustodyReady">
+  > = {},
 ) {
   runs.set(entry.runId, entry);
   const execute = stateWorker.runOpenClawStateWorkerOperation;
@@ -107,8 +112,14 @@ export function createSubagentSweeperHarness(
     ...sweeperOptions,
     ...callbacks,
     runs,
+    isContinuationCustodyReady,
     clearPendingLifecycleError: vi.fn(),
+    recordAcceptedSubagentSpawnRollback: vi.fn(async () => ({ status: "persisted" as const })),
+    releaseAcceptedSubagentSpawnRollback: vi.fn(async () => true),
+    rollbackSubagentRunRegistration: vi.fn(async () => true),
+    settleFailedQueuedSubagentLaunch: vi.fn(async () => true),
     resumePendingRequesterSettlements: () => false,
+    shouldDeferArchive: vi.fn(() => false),
     cleanupCollectorLaunchResources: vi.fn(async () => true),
     retireSupersededRun: vi.fn(),
     retireObligations: vi.fn(async () => {}),

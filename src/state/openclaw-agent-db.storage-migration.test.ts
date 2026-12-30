@@ -30,7 +30,10 @@ import {
   OPENCLAW_AGENT_SCHEMA_V22_SQL,
 } from "./openclaw-agent-schema-v22.test-support.js";
 import { assertOpenClawMigrationWitnessPreserved } from "./openclaw-migration-witness.js";
-import { AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import {
+  AGENT_SEARCH_CASE_SCHEMA_VERSION,
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
+} from "./openclaw-schema-versions.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { runOpenClawStateWriteTransaction } from "./openclaw-state-db.js";
 import { OpenClawStateLeaseError } from "./openclaw-state-lease-error.js";
@@ -305,7 +308,7 @@ it.each(["UTF-8", "UTF-16le"] as const)(
         session_nodes: select(
           db,
           "session_nodes",
-          "*, 0 AS snapshot_revision, NULL AS session_started_at, 0 AS has_optional_references, NULL AS archive_undo_marker",
+          "*, 0 AS snapshot_revision, NULL AS session_started_at, 0 AS has_optional_references, NULL AS archive_undo_marker, NULL AS owner_lineage_id",
         ),
       };
       using reader = new DatabaseSync(pathname, { readOnly: true });
@@ -503,6 +506,14 @@ it("upgrades v44 under maintenance custody without issuing or rewriting existing
     expect(readRow(db, "SELECT access FROM session_members WHERE identity_id='reader'")).toEqual({
       access: "suggest",
     });
+    // Continuation (karmaterminal): the recipient-authority step follows upstream's steps, so the
+    // only upgrade a v45 store still needs is to the current version.
+    expect(() => assertCanonicalAgentPersistenceVersion(db, "archive-undo.sqlite")).toThrow(
+      new RegExp(
+        `schema version 45.*upgrade it to schema version ${OPENCLAW_AGENT_SCHEMA_VERSION}`,
+        "u",
+      ),
+    );
     expect(nodes(db)).toEqual(
       before.map((node) => Object.assign(node, { archive_undo_marker: null })),
     );
@@ -637,13 +648,13 @@ it.each([
 });
 
 it.each([undefined, "quick"] as const)(
-  "finishes a version-only v46 upgrade without scanning unchanged session tables (check: %s)",
+  "finishes the v47 archive and authority upgrade without scanning unchanged session tables (check: %s)",
   async (integrityCheck) => {
     await withOpenClawTestState({ scenario: "minimal" }, async ({ path, env }) => {
       const pathname = path("version-only.sqlite");
       using db = new DatabaseSync(pathname);
-      db.exec(getOpenClawAgentMigrationSchema(46));
-      seedVersion(db, 46);
+      db.exec(getOpenClawAgentMigrationSchema(AGENT_SEARCH_CASE_SCHEMA_VERSION));
+      seedVersion(db, AGENT_SEARCH_CASE_SCHEMA_VERSION);
       const entry = { sessionId: "large-0", payload: "x".repeat(1024 * 1024) };
       const insert = db.prepare(
         "INSERT INTO session_nodes(session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, ?, 1)",
@@ -674,6 +685,7 @@ it.each([undefined, "quick"] as const)(
             integrityCheck
               ? [
                   "PRAGMA integrity_check('schema_meta');",
+                  "PRAGMA integrity_check('session_recipient_authority');",
                   "PRAGMA integrity_check('trajectory_archive_runs');",
                   "PRAGMA integrity_check('trajectory_archive_state');",
                   "PRAGMA integrity_check('transcript_report_run_coverage');",

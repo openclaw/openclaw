@@ -292,6 +292,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/codex/src/app-server/side-question.test.ts",
   "extensions/codex/src/app-server/side-question.fork.test.ts",
   "extensions/codex/src/app-server/run-attempt.hook-background-continuation.test.ts",
+  "extensions/codex/src/app-server/side-question.continuation.test.ts",
   "extensions/codex/src/app-server/run-attempt.native-background-outcome.test.ts",
   "extensions/codex/src/app-server/run-attempt.native-config.test.ts",
   "extensions/codex/src/app-server/run-attempt.native-followup-custody.test.ts",
@@ -588,6 +589,9 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/imessage/src/send.sqlite.test.ts",
   "extensions/imessage/src/send.test.ts",
   "extensions/x/src/guest-usage.test.ts",
+  // Continuation custody writes run through the shared-state worker.
+  "extensions/diagnostics-otel/src/codex-dynamic-tool-origin.integration.test.ts",
+  "extensions/diagnostics-otel/src/continuation-tracer-adapter.integration.test.ts",
   "extensions/x/src/client.test.ts",
 ];
 

@@ -11,13 +11,26 @@ import {
   reconcileRetiredSubagentCancellation,
   settleSubagentCompletionInHistory,
 } from "../completion/subagent-completion-admission.store.js";
-import { isDeliverySuspended } from "./subagent-delivery-state.js";
+import { isDeliverySuspended, isDeliverySuspendedUnbound } from "./subagent-delivery-state.js";
 import type { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
-import { subagentRuns } from "./subagent-registry-memory.js";
-import { restoreUncertainSubagentWrites } from "./subagent-registry-persistence.js";
+import { getRecordedSubagentChildAuthority, subagentRuns } from "./subagent-registry-memory.js";
+import {
+  mutateSubagentRuns,
+  restoreUncertainSubagentWrites,
+} from "./subagent-registry-persistence.js";
+import type { createSubagentRunManager } from "./subagent-registry-run-manager.js";
+import {
+  isAcceptedSpawnCustodyRow,
+  isSubagentSpawnArmed,
+} from "./subagent-registry-spawn-acceptance.js";
 import { noticeStalledSubagentRuns } from "./subagent-registry-stall-notice.js";
+import {
+  decideAcceptedSpawnCustodyRow,
+  reconcileAcceptedSpawnRollback,
+  selectNextAcceptedSpawnRollbackCandidate,
+} from "./subagent-registry-sweep-accepted.js";
 import { createSubagentSweepContext } from "./subagent-registry-sweep-cleanup.js";
 import {
   reconcileDurableSubagentKillIntent,
@@ -36,19 +49,30 @@ import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isYieldedSubagentRun } from "./subagent-run-liveness.js";
 export { retireSupersededSubagentRun } from "./subagent-registry-sweeper-retire.js";
 
+/** Fork-owned expiry for a suspended continuation outcome with no requester binding. */
+const CONTINUATION_UNBOUND_SUSPENDED_RETENTION_MS = 7 * 24 * 60 * 60_000;
+
 type CompletionRuntime = ReturnType<typeof createSubagentRegistryCompletionRuntime>;
+type SubagentRunManager = ReturnType<typeof createSubagentRunManager>;
 
 export function createSubagentRegistrySweeper(params: {
   runs: Map<string, SubagentRunRecord>;
+  isContinuationCustodyReady: () => boolean;
   isTerminalTailActive: SubagentLifecycleController["isTerminalTailActive"];
   captureChildCleanupSource: SubagentLifecycleController["captureChildCleanupSource"];
   countPendingDescendantRuns: SubagentLifecycleController["options"]["countPendingDescendantRuns"];
   clearPendingLifecycleError: (runId: string) => void;
   sweepPendingLifecycle: (now: number) => void;
   completeSubagentRunWithRecovery: CompletionRuntime["completeSubagentRunWithRecovery"];
+  recordAcceptedSubagentSpawnRollback: SubagentRunManager["recordAcceptedSubagentSpawnRollback"];
+  releaseAcceptedSubagentSpawnRollback: SubagentRunManager["releaseAcceptedSubagentSpawnRollback"];
+  rollbackSubagentRunRegistration: SubagentRunManager["rollbackSubagentRunRegistration"];
+  settleFailedQueuedSubagentLaunch: SubagentRunManager["settleFailedQueuedSubagentLaunch"];
   startSubagentAnnounceCleanupFlow: SubagentLifecycleController["startSubagentAnnounceCleanupFlow"];
   resumeRequesterSettleWake: SubagentLifecycleController["resumeRequesterSettleWake"];
   resumePendingRequesterSettlements: SubagentLifecycleController["resumePendingRequesterSettlements"];
+  /** Continuation: live continuation work on the child session holds its archive. */
+  shouldDeferArchive: (entry: SubagentRunRecord) => boolean;
   callGateway: typeof callGateway;
   cleanupCollectorLaunchResources: (entry: SubagentRunRecord) => Promise<boolean>;
   runContextEngineSubagentEnded: (params: ContextEngineSubagentEndedParams) => Promise<void>;
@@ -69,6 +93,7 @@ export function createSubagentRegistrySweeper(params: {
   warn: (message: string, meta?: Record<string, unknown>) => void;
 }) {
   const { runs } = params;
+  let acceptedSpawnRollbackCursor: string | undefined;
   let intervalStarted = false;
   let scheduled: { timer: NodeJS.Timeout; at: number } | undefined;
   let sweepInProgress = false;
@@ -212,7 +237,9 @@ export function createSubagentRegistrySweeper(params: {
   }
 
   async function sweepOnce() {
-    if (sweepInProgress) {
+    // Restore can schedule a zero-delay tick before activation has settled continuation
+    // ownership and missing lineage. Every activation re-arms this gate.
+    if (!params.isContinuationCustodyReady() || sweepInProgress) {
       return;
     }
     sweepInProgress = true;
@@ -233,6 +260,10 @@ export function createSubagentRegistrySweeper(params: {
         drainSignal,
       );
       readScope.prepareCleanup(runEntries);
+      const acceptedSpawnRollbackCandidates: Array<{
+        runId: string;
+        entry: SubagentRunRecord;
+      }> = [];
       let yieldAt = performance.now() + 4;
       let visited = 0;
       for (const [runId, snapshot] of runEntries) {
@@ -250,6 +281,22 @@ export function createSubagentRegistrySweeper(params: {
             continue;
           }
           readScope.assertRunCurrent(selected);
+          // Decide accepted spawn custody before ordinary reservation settlement.
+          if (
+            getRecordedSubagentChildAuthority(selected).status !== "mismatch" &&
+            isAcceptedSpawnCustodyRow(selected)
+          ) {
+            const candidate = await decideAcceptedSpawnCustodyRow({
+              runId,
+              entry: selected,
+              runs,
+              now,
+            });
+            if (candidate) {
+              acceptedSpawnRollbackCandidates.push({ runId, entry: candidate });
+            }
+            continue;
+          }
           if (
             selected.killReconciliation &&
             (await reconcileRetiredSubagentCancellation(selected, now)) === false
@@ -261,6 +308,10 @@ export function createSubagentRegistrySweeper(params: {
             continue;
           }
           const entry = reconciled;
+          if (entry.acceptedSpawnRollback || isSubagentSpawnArmed(entry)) {
+            // Reconciliation can publish custody or an arm; decide it on the next pass.
+            continue;
+          }
           const correction = entry.lateExecCompletion;
           if (correction && !correction.settled && params.deliverLateExecCompletion) {
             const deliver = params.deliverLateExecCompletion;
@@ -277,6 +328,39 @@ export function createSubagentRegistrySweeper(params: {
               detachRequester: params.detachRequester,
             }))
           ) {
+            continue;
+          }
+          if (isDeliverySuspendedUnbound(entry)) {
+            // No session owns this outcome. Retain it for seven days, then discard quietly.
+            if (
+              typeof entry.delivery?.suspendedAt === "number" &&
+              now - entry.delivery.suspendedAt >= CONTINUATION_UNBOUND_SUSPENDED_RETENTION_MS
+            ) {
+              const discarded = await mutateSubagentRuns(
+                [runId],
+                (rows) => {
+                  const current = rows.get(runId);
+                  if (
+                    !current ||
+                    !isSameSubagentRunOwner(current, entry) ||
+                    !isDeliverySuspendedUnbound(current) ||
+                    typeof current.delivery?.suspendedAt !== "number" ||
+                    now - current.delivery.suspendedAt < CONTINUATION_UNBOUND_SUSPENDED_RETENTION_MS
+                  ) {
+                    return { value: false };
+                  }
+                  return {
+                    value: true,
+                    postimages: new Map([[runId, null]]),
+                    removalReason: "retention" as const,
+                  };
+                },
+                { runs, deleteOnly: true, assertCurrent: readScope.assertCurrent },
+              );
+              if (discarded) {
+                params.clearPendingLifecycleError(runId);
+              }
+            }
             continue;
           }
           if (isDeliverySuspended(entry)) {
@@ -344,6 +428,24 @@ export function createSubagentRegistrySweeper(params: {
       }
       params.sweepPendingLifecycle(now);
 
+      const acceptedSpawnRollbackCandidate = selectNextAcceptedSpawnRollbackCandidate(
+        acceptedSpawnRollbackCandidates,
+        acceptedSpawnRollbackCursor,
+      );
+      if (acceptedSpawnRollbackCandidate) {
+        acceptedSpawnRollbackCursor = acceptedSpawnRollbackCandidate.runId;
+        await reconcileAcceptedSpawnRollback({
+          ...acceptedSpawnRollbackCandidate,
+          runs,
+          callGateway: params.callGateway,
+          recordAcceptedSubagentSpawnRollback: params.recordAcceptedSubagentSpawnRollback,
+          releaseAcceptedSubagentSpawnRollback: params.releaseAcceptedSubagentSpawnRollback,
+          rollbackSubagentRunRegistration: params.rollbackSubagentRunRegistration,
+          settleFailedQueuedSubagentLaunch: params.settleFailedQueuedSubagentLaunch,
+          warn: params.warn,
+        });
+        schedule({ delayMs: 1_000 });
+      }
       stopIfIdle();
     } catch (error) {
       if (!isStateDatabaseAdmissionClosedError(error)) {
@@ -364,6 +466,7 @@ export function createSubagentRegistrySweeper(params: {
     runTick: () => trackWork(runTick),
     async reset() {
       stop();
+      acceptedSpawnRollbackCursor = undefined;
       while (pendingWork.size > 0) {
         await Promise.allSettled(pendingWork);
       }

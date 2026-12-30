@@ -234,6 +234,37 @@ describe("resolveCommandsSystemPromptBundle", () => {
     });
   });
 
+  it("threads requestCompactionOpts when continuation.enabled is true", async () => {
+    const params = makeParams();
+    params.cfg = {
+      agents: { defaults: { continuation: { enabled: true } } },
+    } as HandleCommandsParams["cfg"];
+
+    await resolveCommandsSystemPromptBundle(params);
+
+    expect(vi.mocked(createOpenClawCodingToolsAsync)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        continueWorkOpts: expect.objectContaining({
+          requestContinuation: expect.any(Function),
+        }),
+        requestCompactionOpts: expect.objectContaining({
+          getContextUsage: expect.any(Function),
+          triggerCompaction: expect.any(Function),
+        }),
+      }),
+    );
+  });
+
+  it("omits continuation tool opts when continuation.enabled is not true", async () => {
+    const params = makeParams();
+
+    await resolveCommandsSystemPromptBundle(params);
+
+    const call = vi.mocked(createOpenClawCodingToolsAsync).mock.calls.at(-1)?.[0];
+    expect(call?.requestCompactionOpts).toBeUndefined();
+    expect(call?.continueWorkOpts).toBeUndefined();
+  });
+
   it("uses the resolved session key and forwards full-access block reasons", async () => {
     const params = makeParams({
       cfg: { agents: { defaults: { sandbox: { mode: "all" } } } },

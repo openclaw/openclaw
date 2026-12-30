@@ -23,6 +23,7 @@ import {
 } from "../../config/sessions/session-store-read-candidates.js";
 import { startSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import { withContinuationTurnState } from "../../config/sessions/transcript-write-context-store.js";
 import {
   getOwnedSessionTranscriptActor,
   SessionTranscriptWriterClaimReboundError,
@@ -33,6 +34,7 @@ import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { isSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import type { Message } from "../../llm/types.js";
+import { assertActiveContinuationTurnNotFenced } from "../../state/continuation-turn-context.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import { openOpenClawAgentSqliteWorkerStore } from "../../state/openclaw-agent-worker-store.js";
@@ -148,6 +150,7 @@ async function appendOwnedActorTranscriptMessage(
   const databasePath = options.path;
   const assertCurrent = () => {
     input.assertCurrent();
+    assertActiveContinuationTurnNotFenced();
     if (input.candidate) {
       assertSessionStoreReadCandidate(databasePath, [input.candidate]);
     }
@@ -206,6 +209,7 @@ async function appendUnboundSdkTranscriptMessage(
   const databasePath = resolveOpenClawAgentSqlitePath(options);
   const assertCurrent = () => {
     input.assertCurrent();
+    assertActiveContinuationTurnNotFenced();
     assertSessionStoreReadCandidate(databasePath, [input.candidate]);
   };
   assertCurrent();
@@ -243,12 +247,12 @@ async function appendUnboundSdkTranscriptMessage(
     const reply = await worker.execute(
       {
         type: "session.transcript.appendMessage",
-        input: {
+        input: withContinuationTurnState({
           scope: { ...writeTarget, storePath: execution.path },
           messageJson: prepared.messageJson,
           cwd: input.cwd,
           ...admission.control,
-        },
+        }),
       },
       assertCurrent,
     );

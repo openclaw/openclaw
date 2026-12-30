@@ -1571,6 +1571,7 @@ CREATE TABLE IF NOT EXISTS delivery_queue_entries (
   enqueued_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   failed_at INTEGER,
+  owner_lineage_id TEXT,
   PRIMARY KEY (queue_name, id)
 ) STRICT;
 
@@ -1645,7 +1646,8 @@ CREATE TABLE IF NOT EXISTS subagent_runs (
   requester_store_path TEXT,
   maintenance_protected INTEGER,
   created_at INTEGER NOT NULL,
-  payload_json TEXT NOT NULL DEFAULT '{}'
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  owner_lineage_id TEXT
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_subagent_runs_child_session_key
@@ -1728,6 +1730,79 @@ CREATE TABLE IF NOT EXISTS flow_runs (
 CREATE INDEX IF NOT EXISTS idx_flow_runs_status ON flow_runs(status);
 CREATE INDEX IF NOT EXISTS idx_flow_runs_owner_key ON flow_runs(owner_key);
 CREATE INDEX IF NOT EXISTS idx_flow_runs_updated_at ON flow_runs(updated_at);
+
+-- Continuation custody (RFC docs/design/continue-work-signal-v2.md §5.4). Only
+-- the continuation custody worker operations write it. revision is the CAS
+-- token; due_at is a derived recovery-scan copy of the clocks in state_json.
+-- spawn_attempts_json is append-only attempt evidence kept after terminal writes.
+CREATE TABLE IF NOT EXISTS continuation_records (
+  record_id TEXT NOT NULL PRIMARY KEY CHECK (length(record_id) > 0),
+  kind TEXT NOT NULL CHECK (kind IN ('work', 'delegate', 'post_compaction')),
+  owner_session_key TEXT NOT NULL CHECK (length(owner_session_key) > 0),
+  chain_id TEXT CHECK (chain_id IS NULL OR kind = 'work'),
+  revision INTEGER NOT NULL CHECK (revision >= 0),
+  status TEXT NOT NULL CHECK (
+    status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')
+  ),
+  phase TEXT,
+  failure_reason TEXT,
+  cancel_requested_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  due_at INTEGER,
+  state_json TEXT NOT NULL,
+  spawn_attempts_json TEXT NOT NULL DEFAULT '[]',
+  handoff_json TEXT,
+  rollback_of TEXT,
+  attachment_id TEXT,
+  terminal_notice_pending TEXT CHECK (
+    terminal_notice_pending IS NULL OR terminal_notice_pending IN (
+      'retry-exhausted', 'delegate-spawn-interrupted'
+    )
+  ),
+  owner_lineage_id TEXT,
+  obligation_state TEXT,
+  CHECK ((status IN ('succeeded', 'failed', 'cancelled')) = (ended_at IS NOT NULL)),
+  CHECK (attachment_id IS NULL OR status IN ('queued', 'running'))
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_continuation_records_owner
+  ON continuation_records(owner_session_key, kind, status);
+
+CREATE INDEX IF NOT EXISTS idx_continuation_records_due
+  ON continuation_records(status, kind, due_at);
+
+CREATE TABLE IF NOT EXISTS continuation_fold_cohorts (
+  cohort_id TEXT NOT NULL PRIMARY KEY CHECK (length(cohort_id) > 0),
+  owner_session_key TEXT NOT NULL CHECK (length(owner_session_key) > 0),
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  origin TEXT NOT NULL CHECK (origin IN ('event', 'unidentified')),
+  state TEXT NOT NULL CHECK (state IN ('unpaid', 'paying', 'held', 'paid')),
+  payer TEXT,
+  target_session_id TEXT,
+  target_chain_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  CHECK ((state = 'unpaid') = (payer IS NULL))
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS continuation_fold_cohort_members (
+  record_id TEXT NOT NULL REFERENCES continuation_records(record_id) ON DELETE CASCADE,
+  cohort_id TEXT NOT NULL REFERENCES continuation_fold_cohorts(cohort_id) ON DELETE CASCADE,
+  record_revision INTEGER NOT NULL CHECK (record_revision >= 0),
+  PRIMARY KEY (record_id, cohort_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_continuation_fold_cohort_members_cohort
+  ON continuation_fold_cohort_members(cohort_id, record_id);
+
+CREATE TABLE IF NOT EXISTS continuation_fold_cohort_targets (
+  cohort_id TEXT NOT NULL PRIMARY KEY REFERENCES continuation_fold_cohorts(cohort_id) ON DELETE CASCADE,
+  target_lifecycle_revision TEXT,
+  amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1)),
+  target_agent_id TEXT
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS meeting_transcript_sessions (
   started_at_ms INTEGER,
@@ -2740,3 +2815,82 @@ CREATE TABLE IF NOT EXISTS secret_store_entries (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS secret_store_entries_live_idx
   ON secret_store_entries (scope_kind, scope_id, name) WHERE deleted_at_ms IS NULL;
+
+-- BEGIN CONTINUATION LINEAGE STATE
+CREATE TABLE IF NOT EXISTS session_owner_heads (
+  agent_id TEXT NOT NULL,
+  session_key TEXT NOT NULL,
+  owner_lineage_id TEXT NOT NULL,
+  authority_epoch INTEGER NOT NULL DEFAULT 1,
+  current_session_id TEXT NOT NULL,
+  current_lifecycle_revision TEXT NOT NULL,
+  agent_recipient_epoch TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (agent_id, session_key)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS session_owner_lineage_members (
+  agent_id TEXT NOT NULL,
+  session_key TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  lifecycle_revision TEXT NOT NULL,
+  owner_lineage_id TEXT NOT NULL,
+  authority_epoch INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (agent_id, session_key, session_id, lifecycle_revision)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_session_owner_lineage_members_owner
+  ON session_owner_lineage_members(agent_id, session_key, owner_lineage_id);
+
+CREATE TABLE IF NOT EXISTS session_owner_transition_intents (
+  agent_id TEXT NOT NULL,
+  session_key TEXT NOT NULL,
+  intent_id TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK (kind IN ('compaction', 'runtime_swap', 'handover', 'reset', 'delete')),
+  predecessor_lineage_id TEXT NOT NULL,
+  predecessor_session_id TEXT NOT NULL,
+  predecessor_lifecycle_revision TEXT NOT NULL,
+  predecessor_authority_epoch INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (agent_id, session_key)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS session_owner_lineage_edges (
+  edge_id TEXT NOT NULL PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  session_key TEXT NOT NULL,
+  from_session_id TEXT NOT NULL,
+  from_lifecycle_revision TEXT NOT NULL,
+  to_session_id TEXT NOT NULL,
+  to_lifecycle_revision TEXT NOT NULL,
+  owner_lineage_id TEXT NOT NULL,
+  authority_epoch INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('compaction', 'runtime_swap', 'handover', 'reset', 'delete')),
+  created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS delivery_adoption_receipts (
+  entry_id TEXT NOT NULL PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  session_key TEXT NOT NULL,
+  owner_lineage_id TEXT NOT NULL,
+  authority_epoch INTEGER NOT NULL,
+  adopted_session_id TEXT NOT NULL,
+  adopted_lifecycle_revision TEXT NOT NULL,
+  adopted_by_run_id TEXT NOT NULL,
+  adopted_at INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_delivery_adoption_receipts_owner
+  ON delivery_adoption_receipts(agent_id, session_key, owner_lineage_id, adopted_at);
+
+CREATE TABLE IF NOT EXISTS continuation_payload_transfers (
+  attachment_id TEXT NOT NULL PRIMARY KEY,
+  transfer_intent_id TEXT NOT NULL,
+  owner_key TEXT NOT NULL,
+  authorized_holder_ids_json TEXT NOT NULL,
+  target_record_id TEXT,
+  updated_at INTEGER NOT NULL
+) STRICT;
+-- END CONTINUATION LINEAGE STATE

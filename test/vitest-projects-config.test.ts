@@ -55,7 +55,7 @@ const defaultPool = process.platform === "win32" ? "forks" : "threads";
 const patternFiles = createPatternFileHelper("openclaw-vitest-projects-config-");
 const scopedGatewayMethodsIsolatedTestFiles = `chat-metadata-runtime.cache agent
   agent.visitor-access board.runtime-boundaries chat.reset-visible-yield
-  environments.pairing-snapshot health.owner-routing sessions.send-yield-resume
+  environments.pairing-snapshot health.owner-routing question.recovery sessions.send-yield-resume
   system-agent-nested-inference.integration system-agent-setup-control-ui transcripts
   users-preferences users-role.worker usage usage.sessions-usage usage.row-attribution`
   .split(/\s+/u)

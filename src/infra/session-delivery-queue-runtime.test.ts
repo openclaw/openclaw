@@ -14,6 +14,7 @@ import {
 import {
   enqueueClaimedSessionDelivery as enqueueClaimed,
   releaseSessionDeliveryClaim as releaseClaim,
+  SessionDeliveryDeferredError,
 } from "./session-delivery-queue-storage.js";
 import * as storage from "./session-delivery-queue-storage.js";
 import {
@@ -425,5 +426,87 @@ describe("session delivery queue runtime", () => {
     await r.idleFor(499);
     await r.time.advanceBy(1);
     await r.finish(stop);
+  });
+
+  // Lane Q2 (🕯 1556920142292717691, 🌊 1556913420945854596): capacity
+  // deferrals retry without a cap at a bounded, jittered rate.
+  async function capacityRetryGaps(random: () => number, totalMs: number) {
+    const times: number[] = [];
+    const warnings: string[] = [];
+    // Each bound needs a fresh queue and clock, so this builds the runtime fixture directly.
+    await withSessionDeliveryQueue(async (_stateDir, context) => {
+      const r = runtimeFixture(context);
+      try {
+        const id = await enqueue(
+          {
+            kind: "systemEvent",
+            sessionKey: "agent:main:main",
+            agentId: "main",
+            text: "held return",
+            idempotencyKey: "continuation-return:jitter:agent:main:main",
+            awaitPromptAdoption: true,
+          },
+          r.context,
+        );
+        r.start({
+          random,
+          deliver: async () => {
+            times.push(r.time.clock.clock.now());
+            throw new SessionDeliveryDeferredError("system event queue is full", {
+              capacity: { sessionKey: "agent:main:main", continuationReturn: true },
+            });
+          },
+        });
+        await r.schedule(id);
+        for (let elapsed = 0; elapsed <= totalMs; elapsed += 1_000) {
+          await r.time.advanceBy(elapsed === 0 ? 0 : 1_000);
+          for (let index = 0; index < 50; index += 1) {
+            const armedAt = r.time.clock.armedAtMs;
+            if (armedAt === null || armedAt > r.time.clock.clock.now()) {
+              break;
+            }
+            await r.time.clock.wake();
+          }
+        }
+        expect(await r.pending(id)).not.toBeNull();
+        warnings.push(...r.logger.warn.mock.calls.map(([message]) => String(message)));
+      } finally {
+        await r.close();
+        await r.time.scheduler.stop();
+        vi.restoreAllMocks();
+      }
+    });
+    return { gaps: times.slice(1).map((at, index) => at - (times[index] as number)), warnings };
+  }
+
+  it("backs capacity-deferred rows off with equal jitter: 1s first, then [d/2, d] toward a 30s ceiling, never stopping", async () => {
+    // Lower bound: every draw at 0.
+    const lower = await capacityRetryGaps(() => 0, 120_000);
+    expect(lower.gaps).toEqual([
+      1_000, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000, 15_000, 15_000, 15_000,
+    ]);
+    // Upper bound: every draw just below 1 (the delay fires on the next whole second).
+    const upper = await capacityRetryGaps(() => 0.999_999, 160_000);
+    expect(upper.gaps).toEqual([
+      1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000, 30_000,
+    ]);
+    // Any draw stays inside the bounds.
+    let seed = 7;
+    const seeded = () => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed / 2_147_483_647;
+    };
+    const { gaps, warnings } = await capacityRetryGaps(seeded, 300_000);
+    expect(gaps[0]).toBe(1_000);
+    for (const [index, gap] of gaps.entries()) {
+      // The delay after the (index + 1)-th consecutive refusal.
+      const ceiling = Math.min(30_000, 1_000 * 2 ** index);
+      expect(gap).toBeGreaterThanOrEqual(Math.max(1_000, ceiling / 2));
+      expect(gap).toBeLessThanOrEqual(ceiling);
+    }
+    expect(gaps.length).toBeGreaterThanOrEqual(10);
+    expect([...lower.warnings, ...upper.warnings, ...warnings]).toEqual(
+      expect.arrayContaining([expect.stringMatching(/row age \d+s, \d+ attempts/)]),
+    );
   });
 });

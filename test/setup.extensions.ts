@@ -3,7 +3,13 @@ import { drainTestDatabases, useRemovedDatabaseCleanup } from "./setup-removed-d
 import { installSharedTestSetup } from "./setup.shared.js";
 
 const codexAppServerTestPattern = /\/extensions\/codex\/src\/app-server\/.*\.test\.ts$/;
-if (codexAppServerTestPattern.test(expect.getState().testPath?.replaceAll("\\", "/") ?? "")) {
+// The continuation-origin export test drives the Codex attempt harness
+// from diagnostics-otel, so it needs the same runtime fixture.
+const codexContinuationOriginTestPattern =
+  /\/extensions\/diagnostics-otel\/src\/codex-dynamic-tool-origin\.integration\.test\.ts$/;
+const usesCodexAttemptRuntime = (testPath: string) =>
+  codexAppServerTestPattern.test(testPath) || codexContinuationOriginTestPattern.test(testPath);
+if (usesCodexAttemptRuntime(expect.getState().testPath?.replaceAll("\\", "/") ?? "")) {
   await import("../src/test-utils/prepare-compiled-subprocesses.js");
 }
 
@@ -14,7 +20,7 @@ let restoreUpstreamLinks: (() => void) | undefined;
 beforeEach(async (context) => {
   vi.useRealTimers();
   const testPath = expect.getState().testPath?.replaceAll("\\", "/");
-  if (codexAppServerTestPattern.test(testPath ?? "")) {
+  if (usesCodexAttemptRuntime(testPath ?? "")) {
     const { getTrackedWorkerPoolSnapshot } = await vi.importActual<
       typeof import("../src/infra/worker-cpu.js")
     >("../src/infra/worker-cpu.js");

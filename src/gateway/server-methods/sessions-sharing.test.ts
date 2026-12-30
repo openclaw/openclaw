@@ -7,12 +7,14 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import {
+  captureSessionRecipientAuthority,
   loadSessionEntry,
   replaceSessionEntrySync,
   loadTranscriptEvents,
   patchSessionEntryCore,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { isSessionRecipientAuthorityCurrentInWorker } from "../../config/sessions/session-recipient-authority-current.js";
 import { readSessionMembersInWorker } from "../../config/sessions/session-sharing-store.js";
 import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import * as sharingLifecycle from "../../sessions/session-controller.lifecycle.js";
@@ -136,6 +138,28 @@ function sharingEvidenceEvents(broadcast: ReturnType<typeof vi.fn>) {
 }
 
 const withState = createSharingState(() => captureRuntimeConfigAsyncReader()());
+
+it("revokes recipient authority only when visibility becomes more restrictive", () =>
+  withState(async () => {
+    const sessionKey = "agent:main:visibility-authority";
+    const scope = { agentId: "main", sessionKey };
+    await seed(sessionKey, "session-visibility-authority", { visibility: "shared" });
+    const requestContext = context(vi.fn());
+    let authority = await captureSessionRecipientAuthority(scope);
+
+    for (const visibility of ["suggest", "read-only", "draft"] as const) {
+      expect(
+        await call("session.visibility.set", { sessionKey, visibility }, requestContext),
+      ).toMatchObject([[true, { ok: true, sessionKey, visibility }, undefined]]);
+      expect(await isSessionRecipientAuthorityCurrentInWorker(scope, authority)).toBe(false);
+      authority = await captureSessionRecipientAuthority(scope);
+    }
+
+    expect(
+      await call("session.visibility.set", { sessionKey, visibility: "shared" }, requestContext),
+    ).toMatchObject([[true, { ok: true, sessionKey, visibility: "shared" }, undefined]]);
+    expect(await isSessionRecipientAuthorityCurrentInWorker(scope, authority)).toBe(true);
+  }));
 
 it("preserves profile actors and distinguishes unknown from absent profileless evidence", () =>
   withState(async () => {

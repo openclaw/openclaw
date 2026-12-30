@@ -1,11 +1,13 @@
 import { execFile } from "node:child_process";
-import { copyFile, link, writeFile } from "node:fs/promises";
+import { copyFile, link, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { build } from "esbuild";
 import { describe, expect, it, vi } from "vitest";
+import { isNodeCompilerArg } from "../../node-runtime-env.mjs";
 import "../test-utils/prepare-compiled-subprocesses.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import {
   resolveExternalPackageRuntimeEntrypointUrl as external,
@@ -34,7 +36,7 @@ function expectRuntimeArgs(extension: string, runtime: string | undefined, node:
     ? ["--import", expect.stringMatching(/^file:.*\/infra\/runtime-worker-loader\.(?:mjs|js)$/)]
     : [];
   expect(resolveRuntimeWorkerArgv(url, runtime)).toEqual([
-    ...(node ? [] : ["--no-install"]),
+    ...(node ? process.execArgv.filter(isNodeCompilerArg) : ["--no-install"]),
     ...preload,
     fileURLToPath(url),
   ]);
@@ -162,6 +164,7 @@ describe("resolveRuntimeWorkerArgv", () => {
     const currentExecutable = path.resolve("current-runtime-fixture", executable);
     try {
       Object.defineProperties(process, {
+        execArgv: { configurable: true, value: ["--no-opt", "--inspect"] },
         execPath: { configurable: true, value: currentExecutable },
         versions: { configurable: true, value: { ...process.versions, bun } },
       });
@@ -177,6 +180,7 @@ describe("resolveRuntimeWorkerArgv", () => {
       }
     } finally {
       Object.defineProperties(process, {
+        execArgv: descriptors.execArgv,
         execPath: descriptors.execPath,
         versions: descriptors.versions,
       });
@@ -230,6 +234,133 @@ describe("resolveRuntimeWorkerArgv", () => {
       });
     },
   );
+});
+
+describe("parent compiler policy in OpenClaw-owned children", () => {
+  // Each child records its own execArgv through a preload, as the broker fixtures do.
+  const observer = `import { appendFileSync } from "node:fs";
+import { isMainThread } from "node:worker_threads";
+if (isMainThread) appendFileSync(process.env.EXEC_ARGV_LOG, JSON.stringify([process.argv[1], process.execArgv]) + "\\n");`;
+  const thread = `import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
+const { resolveRuntimeWorkerArgv } = await import(pathToFileURL(workerData.src + "/infra/runtime-worker-url.ts").href);
+execFileSync(process.execPath, resolveRuntimeWorkerArgv(pathToFileURL(workerData.dir + "/" + workerData.child)));`;
+  const driver = `import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
+const [dir, src] = process.argv.slice(1);
+const load = (file) => import(pathToFileURL(src + "/" + file).href);
+const { resolveRuntimeWorkerArgv } = await load("infra/runtime-worker-url.ts");
+execFileSync(process.execPath, resolveRuntimeWorkerArgv(pathToFileURL(dir + "/child.mjs")));
+const outputs = [resolveRuntimeWorkerArgv(pathToFileURL(dir + "/child.mjs"), "/opt/bun")];
+const threadUrl = pathToFileURL(dir + "/thread.mts");
+const { createCpuTrackedWorker } = await load("infra/worker-cpu.ts");
+const worker = createCpuTrackedWorker(threadUrl, {
+  execArgv: resolveRuntimeWorkerArgv(threadUrl).slice(0, -1),
+  workerData: { dir, src, child: "thread-child.mjs" },
+});
+await new Promise((resolve, reject) => worker.once("exit", resolve).once("error", reject));
+// An updater's process generation moves the launch to its retained copy; the policy follows it.
+const { setProcessRuntimeWorkerResolver } = await load("infra/runtime-worker-process-generation.ts");
+const installedUrl = pathToFileURL(dir + "/installed/thread.mts");
+setProcessRuntimeWorkerResolver((url) => (url.href === installedUrl.href ? threadUrl : url));
+const retained = createCpuTrackedWorker(installedUrl, {
+  execArgv: resolveRuntimeWorkerArgv(installedUrl).slice(0, -1),
+  workerData: { dir, src, child: "retained-thread-child.mjs" },
+});
+await new Promise((resolve, reject) => retained.once("exit", resolve).once("error", reject));
+setProcessRuntimeWorkerResolver(undefined);
+// The SDK's documented thread execArgv for workspace workers must stay free of V8 flags.
+const { resolveWorkspaceWorkerExecArgv } = await load("agents/workspace-worker.ts");
+const { Worker } = await import("node:worker_threads");
+await new Worker("", { eval: true, execArgv: resolveWorkspaceWorkerExecArgv("memory") }).terminate();
+const broker = (await load("process/spawn-broker/host.ts")).createSpawnBrokerHost();
+await broker.ready();
+await broker.close();
+new DatabaseSync(dir + "/state.sqlite").exec("CREATE TABLE t (x)");
+const sqlite = await load("infra/sqlite-readonly-worker.ts");
+sqlite.runSqliteReadOnlyWorkerSync(dir + "/state.sqlite", dir);
+const session = sqlite.createScopedSqliteReadOnlyWorker({ ...sqlite.captureSqliteReadOnlyWorkerLaunch(), retainLifetime: false });
+await session.run(dir + "/state.sqlite", { mode: "sync" });
+await session.close();
+const cli = await load("cli/update-cli/update-command-cli-options.ts");
+await cli.readUpdateTargetCliOptions({ nodeRunner: process.execPath, entryPath: dir + "/cli.mjs", command: "doctor" }, {});
+const { prepareRuntimeProcessScriptInvocation } = await load("infra/runtime-process-url.ts");
+for (const name of ["updateStateSizes", "daemonRuntimeProbe"]) {
+  const script = prepareRuntimeProcessScriptInvocation(name, process.execPath);
+  outputs.push(JSON.parse(execFileSync(script.argv[0], script.argv.slice(1), { input: '{"files":[]}' })));
+  script.dispose();
+}
+console.log(JSON.stringify(outputs));`;
+
+  it("children observe the parent's flags; the probe's report does not change", async () => {
+    const reports: unknown[] = [];
+    for (const flags of [["--no-opt"], []]) {
+      await withTempDir("openclaw-compiler-policy-", async (dir) => {
+        for (const [name, source] of Object.entries({
+          "observer.mjs": observer,
+          "thread.mts": thread,
+          "child.mjs": "",
+          "thread-child.mjs": "",
+          "retained-thread-child.mjs": "",
+          "cli.mjs": "",
+        })) {
+          await writeFile(path.join(dir, name), source);
+        }
+        const log = path.join(dir, "exec-argv.jsonl");
+        // The suite may run on Bun; the parent under test is a real Node process.
+        const { stdout } = await promisify(execFile)(
+          resolveTestNodeExecPath(),
+          [
+            ...flags,
+            "--no-warnings",
+            "--import",
+            import.meta.resolve("tsx"),
+            "--input-type=module",
+            "-e",
+            driver,
+            dir,
+            fileURLToPath(new URL("..", import.meta.url)),
+          ],
+          {
+            env: {
+              ...process.env,
+              EXEC_ARGV_LOG: log,
+              NODE_OPTIONS: `--import=${pathToFileURL(path.join(dir, "observer.mjs")).href}`,
+            },
+          },
+        );
+        const [bunChildArgv, , report] = JSON.parse(stdout);
+        expect(bunChildArgv).toEqual(["--no-install", path.join(dir, "child.mjs")]);
+        reports.push(report);
+        const logged = (await readFile(log, "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as [string, string[]])
+          .map(([entry, execArgv]) => [path.basename(entry ?? ""), execArgv] as const);
+        const children = new Map(logged);
+        // Exact for plain children: --no-warnings and the parent's loader stay behind.
+        expect(children.get("child.mjs")).toEqual(flags);
+        expect(children.get("thread-child.mjs")).toEqual(flags);
+        expect(children.get("retained-thread-child.mjs")).toEqual(flags);
+        expect(children.get("cli.mjs")).toEqual(flags);
+        expect(children.get("update-state-sizes.mjs")).toEqual(flags);
+        expect(children.get("daemon-runtime-probe.mjs")).toEqual(flags);
+        // Source workers also carry their loader; only the reviewed flags must match the parent.
+        // The one-shot and session readers each carry them once.
+        const workerFlags = (worker: RegExp) =>
+          logged
+            .filter(([name]) => worker.test(name))
+            .map(([, execArgv]) => execArgv.filter(isNodeCompilerArg));
+        expect(workerFlags(/^worker\.[jt]s$/)).toEqual([flags]);
+        expect(workerFlags(/^sqlite-readonly-location\.worker\.[jt]s$/)).toEqual([flags, flags]);
+      });
+    }
+    // The probe reports the same runtime version and SQLite capability under either parent.
+    expect(reports[0]).toEqual(reports[1]);
+    expect(reports[0]).toMatchObject({ sqliteProbe: { available: true, text: true } });
+  });
 });
 
 describe("resolveRuntimeProcessEntrypointUrl", () => {

@@ -34,12 +34,36 @@ function withoutDedupeText<T extends object>(options: T): T {
   return rest;
 }
 
+/**
+ * SDK consumers are untrusted by construction: force `trusted: false` so a plugin
+ * cannot attach trusted-only session or recipient-authority provenance, and strip
+ * caller-supplied trace ancestry plus the session-delivery ack fields
+ * (`sessionDeliveryAckId` / `sessionDeliveryAckStateDir`), which on drain trigger a
+ * blind `deleteDeliveryQueueEntry` at the caller-supplied state dir. Trusted internal
+ * producers (continuation returns, post-compaction) enqueue through the direct
+ * `infra/system-events` import, never this facade.
+ */
+function sanitizeSdkSystemEventOptions<T extends SdkSystemEventOptions>(
+  options: T,
+): Omit<T, "sessionDeliveryAckId" | "sessionDeliveryAckStateDir" | "traceparent" | "trusted"> & {
+  trusted: false;
+} {
+  const {
+    sessionDeliveryAckId: _ackId,
+    sessionDeliveryAckStateDir: _ackStateDir,
+    traceparent: _traceparent,
+    trusted: _trusted,
+    ...rest
+  } = withoutDedupeText(options);
+  return { ...rest, trusted: false };
+}
+
 export const enqueueSystemEventFromSdk = (
   text: string,
   { agentId, ...options }: SdkSystemEventOptions & { agentId?: string },
 ) =>
   events.enqueueSystemEvent(text, {
-    ...withoutDedupeText(options),
+    ...sanitizeSdkSystemEventOptions(options),
     sessionKey: resolveSystemEventSessionKey(options.sessionKey, agentId),
   });
 
@@ -48,7 +72,7 @@ export const enqueueSystemEventEntryFromSdk = (
   options: SdkSystemEventEntryOptions,
 ): ReturnType<typeof events.enqueueSystemEventEntry> =>
   events.enqueueSystemEventEntry(text, {
-    ...withoutDedupeText(options),
+    ...sanitizeSdkSystemEventOptions(options),
     sessionKey: resolveSystemEventSessionKey(options.sessionKey),
   });
 

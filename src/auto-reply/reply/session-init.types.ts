@@ -38,6 +38,8 @@ export type InitSessionLifecycleMutation = {
   sessionKey: string;
   lifecycleRevision?: string;
   resetTriggered: boolean;
+  /** Continuation: the successor revision a reset's retention marks already name. */
+  nextLifecycleRevision?: string;
   endReason: NonNullable<import("../../agents/harness/types.js").AgentHarnessResetParams["reason"]>;
 };
 export type InitSessionStateAttemptOutcome =

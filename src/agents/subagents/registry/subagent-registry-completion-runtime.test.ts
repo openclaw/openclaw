@@ -36,8 +36,12 @@ function createHarness() {
     runId: "completion-test",
     generation: 1,
     childSessionKey: "agent:main:subagent:completion-test",
+    expectsCompletionMessage: false,
     createdAt: 0,
     execution: { status: "terminal", endedAt: 1, outcome: { status: "error", error: "failed" } },
+    endedReason: SUBAGENT_ENDED_REASON_ERROR,
+    completion: { required: false, resultText: null, capturedAt: 1 },
+    delivery: { status: "not_required" },
     cleanupHandled: true,
   });
   const runs = new Map([[entry.runId, entry]]);
@@ -160,7 +164,7 @@ describe("subagent completion rejection ownership", () => {
       expect(completionSignal).not.toBe(launch.signal);
       expect(completionSignal?.aborted).toBe(false);
       expect(settled).toBe(false);
-      expect(h.entry.completion?.resultText).toBeUndefined();
+      expect(h.entry.completion?.resultText).toBeNull();
       expect(getActiveGatewayRootWorkCount()).toBe(1);
       capture.release();
       await expect(completion).resolves.toBeUndefined();
@@ -335,4 +339,18 @@ describe("subagent completion rejection ownership", () => {
       h.expectState({ timers: state === "running" ? 1 : 0 });
     },
   );
+
+  it("resumes canonical terminal cleanup after two persistence failures", async () => {
+    h.resumeRun.mockImplementation(() => {});
+
+    await h.runtime.completeSubagentRunWithRecovery(h.request, "orphan-resume");
+
+    expect(h.completeSubagentRun).toHaveBeenCalledTimes(2);
+    expect(h.resumeRun).toHaveBeenCalledExactlyOnceWith(h.entry.runId);
+    // Upstream 14fe10d01c publishes immutable postimages, so the cleanup reset is
+    // observed on the live row (as upstream's sibling recovery case reads it).
+    expect(isSameSubagentRunOwner(h.runs.get(h.entry.runId), h.entry)).toBe(true);
+    expect(h.runs.get(h.entry.runId)?.cleanupHandled).toBe(false);
+    expect(h.resumed.has(getSubagentRunRuntimeKey(h.entry))).toBe(false);
+  });
 });

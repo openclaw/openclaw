@@ -8,6 +8,7 @@ import {
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
+import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import type { ExactSessionEntry, SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import { readExactSessionEntryRowValidated } from "./session-accessor.sqlite-entry-read.js";
 import {
@@ -29,12 +30,23 @@ export type {
   SessionIdentityEvidenceResult,
 } from "./session-entry-read-source.types.js";
 
-type ExactSessionEntryReadOnlyResult =
+export type ExactSessionEntryReadOnlyResult =
   | { found: true; value: ExactSessionEntry | undefined }
   | {
       found: false;
       reason: "database-missing" | "schema-missing" | "row-invalid";
     };
+
+/** History-worker form of the exact probe: the caller's environment crosses the worker boundary. */
+export function readSessionRowAvailability(
+  scope: SessionAccessScope,
+): ExactSessionEntryReadOnlyResult {
+  return loadExactSessionEntryReadOnlyResult({
+    ...scope,
+    env: cloneEnvWithPlatformSemantics(scope.env ?? process.env),
+    clone: false,
+  });
+}
 
 export function loadExactSessionEntryReadOnlyResult(
   scope: SessionAccessScope,

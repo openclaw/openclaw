@@ -36,7 +36,7 @@ To check access before a turn, see [Verify tool access](/plugins/codex-harness/c
 ### Denies that keep native tools
 
 ```text
-agents_list, ask_user, automations, canvas, code_execution, computer, create_goal, dashboard,
+agents_list, ask_user, automations, canvas, code_execution, computer, continue_delegate, create_goal, dashboard,
 dismiss_task, gateway, get_goal, github_identity_status, github_publish,
 image_generate, intent, memory_forget, memory_get, memory_recall, memory_search,
 memory_store, message, mobile_ui, music_generate, nodes, openclaw, plugins,

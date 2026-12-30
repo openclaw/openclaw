@@ -166,7 +166,8 @@ function sanitizeToolCallInputsWithAdapter<Message, Block>(
           !id ||
           seen.has(id) ||
           !isAllowedCall(facts.name, block) ||
-          (Boolean(facts.name?.trim()) && facts.name !== facts.name?.trim())
+          (Boolean(facts.name?.trim()) && facts.name !== facts.name?.trim()) ||
+          facts.continueDelegateSnapshot === "unredacted"
         ) {
           return false;
         }
@@ -213,11 +214,15 @@ function sanitizeToolCallInputsWithAdapter<Message, Block>(
       }
       const name = facts.name?.trim();
       const rename = Boolean(name) && name !== facts.name;
-      if (facts.hasPartialJson || rename) {
+      // Tool payloads are trusted-operator transcript state (SECURITY.md); the only payload
+      // rewrite here is the continue_delegate attachment snapshot the transcript writer redacts.
+      const redact = facts.continueDelegateSnapshot !== undefined;
+      if (facts.hasPartialJson || rename || redact) {
         nextContent.push(
           adapter.withBlock(block, {
             ...(facts.hasPartialJson ? { removePartialJson: true } : {}),
             ...(rename ? { name } : {}),
+            ...(redact ? { redactContinueDelegate: true } : {}),
           }),
         );
         messageChanged = true;

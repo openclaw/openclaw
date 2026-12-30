@@ -1,0 +1,260 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { ContinuationEffectBlockedError } from "./continuation-effect-blocked-error.js";
+import {
+  claimContinuationEffectOperation,
+  computeEffectPayloadDigest,
+  recordContinuationEffectOutcome,
+  recordContinuationEffectTimeoutBarrier,
+  type ContinuationEffectKind,
+} from "./continuation-effect-ledger.js";
+import { reenterApprovedPendingAction } from "./continuation-owner-decisions.js";
+import { hasContinuationRouteBlock } from "./continuation-route-block.js";
+import {
+  getActiveContinuationTurnContext,
+  runWithContinuationTurnContext,
+  type ContinuationTurnExecutionContext,
+} from "./continuation-turn-context-store.js";
+import { agentEngineInput } from "./openclaw-agent-db-engine.js";
+import { openOpenClawAgentDatabase } from "./openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
+
+export type ContinuationRouteHint = {
+  agentId?: string;
+  sessionKey?: string;
+  turnRunId?: string;
+  env?: NodeJS.ProcessEnv;
+};
+
+function tryOpenExistingAgentDb(
+  agentId: string | undefined,
+  env?: NodeJS.ProcessEnv,
+): DatabaseSync | undefined {
+  // Adoption is only ever recorded in a SQLite agent store, so no other store has a turn to fence.
+  if (!agentId || agentEngineInput()) {
+    return undefined;
+  }
+  const effectiveEnv = env ?? process.env;
+  const dbPath = resolveOpenClawAgentSqlitePath({ agentId, env: effectiveEnv });
+  if (!fs.existsSync(dbPath)) {
+    return undefined;
+  }
+  // SAFETY: SQLite continuation custody operates only on SQLite database connections.
+  return openOpenClawAgentDatabase({ agentId, env: effectiveEnv }).db as DatabaseSync;
+}
+
+function resolveAdoptedContinuationTurnContext(
+  hint: ContinuationRouteHint,
+): ContinuationTurnExecutionContext | undefined {
+  const db = tryOpenExistingAgentDb(hint.agentId, hint.env);
+  if (!db) {
+    return undefined;
+  }
+  if (hint.turnRunId) {
+    const rows = db
+      .prepare(
+        `SELECT entry_id, root_entry_id
+         FROM agent_delivery_adoptions
+         WHERE execution_turn_run_id = ?`,
+      )
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
+      .all(hint.turnRunId) as Array<{ entry_id: string; root_entry_id: string }>;
+    if (rows.length > 0) {
+      const entryIds = rows.map((r) => r.entry_id);
+      const rootEntryIds = rows.map((r) => r.root_entry_id);
+      return {
+        db,
+        turnRunId: hint.turnRunId,
+        entryIds,
+        rootEntryIds,
+        frozenContextEntryIds: entryIds,
+      };
+    }
+  }
+  return undefined;
+}
+
+function hasAdoptedEntryOrLiveInventoryWithoutContext(
+  hint: ContinuationRouteHint | undefined,
+): boolean {
+  if (!hint) {
+    return false;
+  }
+  const candidateAgentIds: string[] = [];
+  if (hint.agentId) {
+    candidateAgentIds.push(hint.agentId);
+  } else {
+    const effectiveEnv = hint.env ?? process.env;
+    const samplePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: effectiveEnv });
+    const agentsDir = path.dirname(path.dirname(path.dirname(samplePath)));
+    if (fs.existsSync(agentsDir)) {
+      for (const entry of fs.readdirSync(agentsDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          candidateAgentIds.push(entry.name);
+        }
+      }
+    }
+    if (candidateAgentIds.length === 0) {
+      candidateAgentIds.push("main");
+    }
+  }
+  for (const agentId of candidateAgentIds) {
+    const db = tryOpenExistingAgentDb(agentId, hint.env);
+    if (!db) {
+      continue;
+    }
+    if (
+      hasContinuationRouteBlock(db, {
+        agentId,
+        sessionKey: hint.sessionKey,
+        turnRunId: hint.turnRunId,
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function runWithAdoptedContinuationTurnContext<T>(
+  hint: ContinuationRouteHint,
+  fn: () => T,
+): T {
+  const existing = getActiveContinuationTurnContext();
+  if (existing) {
+    return fn();
+  }
+  const resolved = resolveAdoptedContinuationTurnContext(hint);
+  if (!resolved) {
+    return fn();
+  }
+  return runWithContinuationTurnContext(resolved, fn);
+}
+
+export function claimActiveContinuationEffect(params: {
+  effectKind: ContinuationEffectKind;
+  conflictScopeKey: string;
+  payload: unknown;
+  egressIdempotencyKey?: string | null;
+  invocationHandle?: { invocationKey?: string };
+  routeHint?: ContinuationRouteHint;
+  routeClearance?: { isCurrent: () => boolean };
+  now?: number;
+}): { opId: string; invocationKey: string; db: DatabaseSync } | undefined {
+  const ctx = getActiveContinuationTurnContext();
+  if (!ctx) {
+    if (
+      !params.routeClearance?.isCurrent() &&
+      hasAdoptedEntryOrLiveInventoryWithoutContext(params.routeHint)
+    ) {
+      throw new ContinuationEffectBlockedError({ reason: "missing_continuation_context" });
+    }
+    return undefined;
+  }
+  const payloadJson =
+    typeof params.payload === "string" ? params.payload : JSON.stringify(params.payload ?? {});
+  const payloadDigestSha256 = computeEffectPayloadDigest(payloadJson);
+  const now = params.now ?? Date.now();
+
+  // Proposal-first re-entry for the same live runner: if an identical frozen pending blocked action
+  // exists for this exact (turn_run_id, effect_kind, conflict_scope_key, payload_digest_sha256)
+  // (or caller explicitly supplied pendingActionId), route through reenterApprovedPendingAction!
+  let resolvedPendingActionId = ctx.pendingActionId ?? null;
+  if (!resolvedPendingActionId) {
+    const matchedProposal = ctx.db
+      .prepare(
+        `SELECT pending_action_id
+         FROM agent_pending_blocked_actions
+         WHERE turn_run_id = ?
+           AND effect_kind = ?
+           AND conflict_scope_key = ?
+           AND payload_digest_sha256 = ?
+         ORDER BY created_at ASC
+         LIMIT 1`,
+      )
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
+      .get(ctx.turnRunId, params.effectKind, params.conflictScopeKey, payloadDigestSha256) as
+      | { pending_action_id: string }
+      | undefined;
+    if (matchedProposal) {
+      resolvedPendingActionId = matchedProposal.pending_action_id;
+    }
+  }
+
+  const result = resolvedPendingActionId
+    ? reenterApprovedPendingAction(ctx.db, {
+        pendingActionId: resolvedPendingActionId,
+        expectedTurnRunId: ctx.turnRunId,
+        rootEntryIds: ctx.rootEntryIds,
+        now,
+      })
+    : claimContinuationEffectOperation(ctx.db, {
+        turnRunId: ctx.turnRunId,
+        entryIds: ctx.entryIds,
+        rootEntryIds: ctx.rootEntryIds,
+        frozenContextEntryIds: ctx.frozenContextEntryIds,
+        effectKind: params.effectKind,
+        conflictScopeKey: params.conflictScopeKey,
+        payloadDigestSha256,
+        payloadJson,
+        egressIdempotencyKey: params.egressIdempotencyKey ?? null,
+        existingInvocationKey:
+          ctx.invocationHandle?.invocationKey ??
+          params.invocationHandle?.invocationKey ??
+          ctx.existingInvocationKey ??
+          null,
+        pendingActionId: null,
+        now,
+      });
+  if (!result.admitted) {
+    throw new ContinuationEffectBlockedError(result);
+  }
+  const activeHandle = ctx.invocationHandle ?? params.invocationHandle;
+  if (activeHandle && !activeHandle.invocationKey) {
+    activeHandle.invocationKey = result.invocationKey;
+  }
+  return { opId: result.opId, invocationKey: result.invocationKey, db: ctx.db };
+}
+
+export function completeActiveContinuationEffect(
+  claim: { opId: string; db: DatabaseSync } | undefined,
+  outcome: "confirmed_succeeded" | "confirmed_failed",
+): void {
+  if (!claim) {
+    return;
+  }
+  recordContinuationEffectOutcome(claim.db, {
+    opId: claim.opId,
+    outcome,
+    now: Date.now(),
+  });
+}
+
+export function recordActiveContinuationTimeoutBarrier(
+  claim: { opId: string; db: DatabaseSync } | undefined,
+): { barrierSet: boolean } {
+  if (!claim) {
+    return { barrierSet: false };
+  }
+  return recordContinuationEffectTimeoutBarrier(claim.db, {
+    opId: claim.opId,
+    now: Date.now(),
+  });
+}
+
+export function assertActiveContinuationTurnNotFenced(routeHint?: ContinuationRouteHint): void {
+  const ctx = getActiveContinuationTurnContext();
+  if (!ctx) {
+    if (hasAdoptedEntryOrLiveInventoryWithoutContext(routeHint)) {
+      throw new ContinuationEffectBlockedError({ reason: "missing_continuation_context" });
+    }
+    return;
+  }
+  const fenced = ctx.db
+    .prepare(`SELECT 1 FROM agent_fenced_turns WHERE turn_run_id = ?`)
+    .get(ctx.turnRunId);
+  if (fenced) {
+    throw new ContinuationEffectBlockedError({ reason: "turn_fenced" });
+  }
+}

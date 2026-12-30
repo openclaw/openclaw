@@ -59,7 +59,11 @@ import type { PreparedSessionPermissionPolicy } from "../../tool-fs-policy.types
 import { readToolUsageRankingSnapshot } from "../../tool-usage-ranking.js";
 import { captureSpawnParentLineage } from "./spawn-parent-lineage.js";
 import { withSubagentSessionSource } from "./subagent-session-source.js";
-import type { SpawnSubagentParams } from "./subagent-spawn-contract.js";
+import {
+  isSpawnSubagentAdmissionCancelledError,
+  type SpawnSubagentAdmissionAuthority,
+  type SpawnSubagentParams,
+} from "./subagent-spawn-contract.js";
 import type { resolveSubagentModelAndThinkingPlan } from "./subagent-spawn-plan.js";
 import {
   emitSessionLifecycleEvent,
@@ -114,10 +118,12 @@ export async function createInitialSubagentSession(input: {
       { status: "ok" }
     >["initialSessionPatch"]
   >;
+  continuationPatch?: Partial<SessionEntry>;
   swarmGroupId?: string;
   collect: boolean;
   blind?: boolean;
   outputSchema?: Record<string, unknown>;
+  continuationDelegateAdmission?: SpawnSubagentAdmissionAuthority;
   firstAdmission?: { delivery?: DeliveryContext; group: TrustedGroupMetadata };
 }): Promise<InitialSubagentSession | { status: "error"; error: string }> {
   const params = {
@@ -259,6 +265,7 @@ export async function createInitialSubagentSession(input: {
           const physicalStorePath = params.incognito
             ? storePath
             : await preparePhysicalSessionStorePath(childScope, params.cfg);
+          params.continuationDelegateAdmission?.assertCurrent("child-session");
           params.assertActive?.();
           let preparedWorktree: PreparedGatewaySessionLifecycle | undefined;
           if (params.worktree) {
@@ -327,6 +334,7 @@ export async function createInitialSubagentSession(input: {
                 },
                 {
                   ...initialChildSessionPatch,
+                  ...params.continuationPatch,
                   ...(params.label ? { label: params.label } : {}),
                   ...(params.sessionPermissionPolicy
                     ? {
@@ -414,6 +422,9 @@ export async function createInitialSubagentSession(input: {
       },
     );
   } catch (err) {
+    if (isSpawnSubagentAdmissionCancelledError(err)) {
+      throw err;
+    }
     const message = err instanceof Error ? err.message : typeof err === "string" ? err : "error";
     return { status: "error", error: `child session patch failed: ${message}` };
   }

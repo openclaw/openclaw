@@ -72,6 +72,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import { projectToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
+import { runWithAdoptedContinuationTurnContext } from "../../state/continuation-turn-context.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
@@ -126,6 +127,7 @@ import {
   settleSessionEventAttempt,
   type SessionEventReadmission,
 } from "./session-event-terminal.js";
+import { withReplySystemEventContext } from "./system-event-session-key.js";
 
 export { assertSessionEventTargetCurrent, captureSessionEventTargetForHost };
 export { combineSessionEventTargetsForHost } from "./session-event-target.js";
@@ -884,6 +886,7 @@ export function enqueueSessionEventForHost(
       target,
       assertCurrent,
     });
+    const receivingRunId = options.source === "continuation" ? crypto.randomUUID() : undefined;
     const interaction = readSessionEventInteraction(target);
     if (interaction) {
       checkInteraction = async () => {
@@ -920,7 +923,11 @@ export function enqueueSessionEventForHost(
       ctx,
       dispatcherOptions: {
         deliver: (payload, info) =>
-          info.kind === "tool" ? deliver(payload, info.kind) : deliverReply(payload, info.kind),
+          runWithAdoptedContinuationTurnContext(
+            { agentId, sessionKey, turnRunId: receivingRunId },
+            () =>
+              info.kind === "tool" ? deliver(payload, info.kind) : deliverReply(payload, info.kind),
+          ),
         onError: (error) => {
           failure ??= error instanceof Error ? error : String(error);
         },
@@ -931,6 +938,7 @@ export function enqueueSessionEventForHost(
         },
       },
       replyOptions: {
+        ...(receivingRunId ? { runId: receivingRunId } : {}),
         onModelSelected: options.scheduledAutomation
           ? (selection) => {
               input.configPolicy.selectModel(selection);
@@ -956,6 +964,16 @@ export function enqueueSessionEventForHost(
           },
         ),
         ...resolveSessionEventReplyOptions(options),
+        ...(options.guardedNoticeSelection
+          ? withReplySystemEventContext(
+              {},
+              {
+                sessionKey,
+                events: options.guardedNoticeSelection,
+                requireDelivery: true,
+              },
+            )
+          : {}),
         disableBlockStreaming: exec.marked ? true : undefined,
         operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
         admittedSessionSettings: settings,
@@ -1242,7 +1260,11 @@ export function enqueueSessionEventForHost(
               generationLease = await prepareChatLease(chatRef({ agentId, storePath, sessionKey }));
             }
             await prepareCurrent();
-            await options.onAdopted?.();
+            await options.onAdopted?.({
+              runId: receivingRunId,
+              sessionId: operation.sessionId,
+              lifecycleRevision: preparedBinding?.lifecycleRevision ?? target?.lifecycleRevision,
+            });
             assertCurrent();
             accept();
           },

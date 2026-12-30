@@ -1,3 +1,5 @@
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
+import type { ContinuationRecipientAuthorityBinding } from "../../../config/sessions/session-recipient-authority-types.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { normalizeSubagentRunState } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
@@ -53,6 +55,7 @@ export type RegisterSubagentRunParams = {
   completionTarget?: "parent";
   completionRequesterSessionId?: string;
   completionRequesterLifecycleRevision?: string;
+  completionRequesterContinuationChainId?: string;
   spawnMode?: "run" | "session";
   attachmentId?: string;
   retainAttachmentsOnKeep?: boolean;
@@ -64,7 +67,21 @@ export type RegisterSubagentRunParams = {
   groupId?: string;
   outputSchema?: Record<string, unknown>;
   queued?: boolean;
+  // Continuation-lane fields. createSubagentRegistrationRecord below already reads
+  // all of these; they travelled with the function when upstream relocated
+  // RegisterSubagentRunParams out of subagent-registry.types.ts, but the type
+  // declaration did not, so they are re-declared at the type's new home.
+  silentAnnounce?: boolean;
+  wakeOnReturn?: boolean;
+  drainsContinuationDelegateQueue?: boolean;
+  continuationTargetSessionKey?: string;
+  continuationTargetSessionKeys?: string[];
+  continuationFanoutMode?: "tree" | "all";
+  continuationRecipientAuthorityBinding?: ContinuationRecipientAuthorityBinding;
+  traceparent?: string;
   gatewayContextResolver?: GatewayContextResolver;
+  /** Native accepted child: arm the acceptance intent in the registration write itself. */
+  acceptanceCustody?: Omit<NonNullable<SubagentRunRecord["spawnAcceptance"]>, "armedAt">;
 };
 
 export function createSubagentRegistrationRecord(
@@ -103,6 +120,9 @@ export function createSubagentRegistrationRecord(
       ? {
           sessionId: registerParams.sessionEntry.sessionId,
           lifecycleRevision: registerParams.sessionEntry.lifecycleRevision,
+          ...(registerParams.sessionEntry.continuationChainId
+            ? { continuationChainId: registerParams.sessionEntry.continuationChainId }
+            : {}),
         }
       : undefined,
     controllerSessionKey,
@@ -118,6 +138,14 @@ export function createSubagentRegistrationRecord(
     completionTarget: registerParams.completionTarget,
     completionRequesterSessionId: registerParams.completionRequesterSessionId,
     completionRequesterLifecycleRevision: registerParams.completionRequesterLifecycleRevision,
+    ...(registerParams.completionRequesterContinuationChainId
+      ? {
+          completionRequesterContinuationChainId:
+            registerParams.completionRequesterContinuationChainId,
+        }
+      : {}),
+    continuationCustodyArmed:
+      getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true,
     spawnMode: registerParams.spawnMode === "session" ? "session" : "run",
     label: registerParams.label,
     model: registerParams.model,
@@ -154,5 +182,25 @@ export function createSubagentRegistrationRecord(
     cleanupHandled: false,
     attachmentId: registerParams.attachmentId,
     retainAttachmentsOnKeep: registerParams.retainAttachmentsOnKeep,
+    silentAnnounce: registerParams.silentAnnounce,
+    wakeOnReturn: registerParams.wakeOnReturn,
+    drainsContinuationDelegateQueue: registerParams.drainsContinuationDelegateQueue,
+    continuationTargetSessionKey: registerParams.continuationTargetSessionKey,
+    continuationTargetSessionKeys: registerParams.continuationTargetSessionKeys,
+    continuationFanoutMode: registerParams.continuationFanoutMode,
+    continuationRecipientAuthorityBinding: registerParams.continuationRecipientAuthorityBinding,
+    ...(registerParams.traceparent ? { traceparent: registerParams.traceparent } : {}),
+    ...(!queued && registerParams.acceptanceCustody?.gatewayRunId.trim()
+      ? {
+          spawnAcceptance: {
+            gatewayRunId: registerParams.acceptanceCustody.gatewayRunId.trim(),
+            expectedSessionId:
+              registerParams.acceptanceCustody.expectedSessionId?.trim() || undefined,
+            expectedLifecycleRevision:
+              registerParams.acceptanceCustody.expectedLifecycleRevision?.trim() || undefined,
+            armedAt: now,
+          },
+        }
+      : {}),
   });
 }

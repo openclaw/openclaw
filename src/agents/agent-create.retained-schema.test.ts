@@ -130,7 +130,7 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
     {
       using database = openNodeSqliteDatabase(pathname);
       database.exec(
-        "DROP TABLE agent_tool_usage; DROP TABLE session_pending_inputs; ALTER TABLE session_nodes DROP COLUMN archive_undo_marker; ALTER TABLE session_members DROP COLUMN access;",
+        "DROP TABLE agent_tool_usage; DROP TABLE session_pending_inputs; DROP TABLE session_recipient_authority; ALTER TABLE session_nodes DROP COLUMN archive_undo_marker; ALTER TABLE session_members DROP COLUMN access;",
       );
       stampAgentSchemaForTest(database, agentId, 41);
     }
@@ -159,6 +159,7 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
     });
     {
       using database = openNodeSqliteDatabase(pathname, { readOnly: true });
+      // Continuation (karmaterminal): recipient authority sits above upstream's steps.
       expect(database.prepare("PRAGMA user_version").get()).toEqual({
         user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
       });
@@ -166,10 +167,10 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
     expect(await fs.readFile(pathname)).not.toEqual(original);
     expect(await readAgentDeletionRecoveryHoldsInWorker()).toEqual([]);
     expect(
-      (await fs.readdir(path.dirname(pathname))).some(
-        (name) => name.includes(".pre-startup-migration-") && name.endsWith(".scoped.bak"),
+      (await fs.readdir(path.dirname(pathname))).filter((name) =>
+        name.includes(".pre-startup-migration-"),
       ),
-    ).toBe(true);
+    ).toEqual([expect.stringMatching(/\.pre-startup-migration-[a-f0-9-]{36}\.bak$/u)]);
     expect(
       listSessionEntriesReadOnly({ agentId, env: state.env, storePath: pathname }),
     ).toMatchObject([

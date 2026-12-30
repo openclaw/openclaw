@@ -6,6 +6,7 @@ import {
   createSubagentSpawnTestConfig,
   installSessionStoreCaptureMock,
   loadSubagentSpawnModuleForTest,
+  setupCommittedSubagentRegistrationMock,
 } from "./subagent-spawn.test-helpers.js";
 
 type LoadOptions = Parameters<typeof loadSubagentSpawnModuleForTest>[0];
@@ -75,6 +76,7 @@ describe("spawnSubagentDirect thread binding", () => {
     routable = true;
     callGatewayMock.mockReset();
     registerSubagentRunMock.mockReset();
+    setupCommittedSubagentRegistrationMock(registerSubagentRunMock);
     updateSessionStoreMock.mockReset();
     installAcceptedSubagentGatewayMock(callGatewayMock);
     installSessionStoreCaptureMock(updateSessionStoreMock);

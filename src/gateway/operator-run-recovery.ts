@@ -101,7 +101,7 @@ export async function restoreScheduledAutomationOperator(
       ? "operator.write"
       : (params.requiredStartScope ?? "operator.cron"),
     "run this automation",
-    "operator.cron",
+    { originStartGrant: "operator.cron" },
   );
   try {
     if (params.executionHost === "gateway") {
@@ -126,14 +126,16 @@ async function admitStart(
   params: QueuedRecoveryParams,
   grant: "operator.sessions.write" | "operator.talk" | "operator.cron" | "operator.write",
   action: string,
-  originStartGrant?: "operator.cron",
+  options?: { requireFullStartGrant?: boolean; originStartGrant?: "operator.cron" },
 ): Promise<RestoredOperatorAdmission> {
-  const admitted = await admitQueuedSource(params, originStartGrant);
+  const admitted = await admitQueuedSource(params, options?.originStartGrant);
   const { channelRecoverySource, scopes } = admitted.authority;
   if (
     (!channelRecoverySource || grant === "operator.write") &&
     !operatorScopeSatisfied(
-      admitted.authority.participationCeiling && grant === "operator.sessions.write"
+      !options?.requireFullStartGrant &&
+        admitted.authority.participationCeiling &&
+        grant === "operator.sessions.write"
         ? "operator.sessions.read"
         : grant,
       scopes,
@@ -278,6 +280,7 @@ export async function captureManualWakeRequester(
 
 export async function captureGatewayOperatorContinuation(
   input: GatewayOperatorRunAdmissionInput,
+  options?: { queuedStart?: true },
 ): Promise<PreparedGatewayOperatorRunAuthority | undefined> {
   const inherited = input.client?.internal?.operatorRunAuthority;
   if (!inherited) {
@@ -285,13 +288,19 @@ export async function captureGatewayOperatorContinuation(
   }
   const facts = captureQueuedOperatorRecoverySource(inherited) ?? { kind: "unavailable" };
   const context = input.context.resolveGatewayContext?.() ?? input.context;
-  const restored = await admitQueuedSource({
+  const params = {
     source: facts,
     liveAuthority: inherited,
     agentId: input.agentId,
     context,
     assertCurrent: () => {},
-  });
+  };
+  // A work wake is a new turn; an in-run continuation finishes its existing turn.
+  const restored = options?.queuedStart
+    ? await admitStart(params, "operator.sessions.write", "run your queued request", {
+        requireFullStartGrant: true,
+      })
+    : await admitQueuedSource(params);
   const scopes = intersectOperatorScopes(
     restored.authority.scopes,
     input.client?.connect.scopes ?? [],

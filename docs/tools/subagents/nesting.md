@@ -78,6 +78,8 @@ sub-agents. Child transcripts and unrelated sessions are kept. If a child cannot
 be cancelled, the reset fails before clearing anything. Inspect the remaining
 tasks and retry.
 
+**Interaction with continuation knobs:** when `agents.defaults.continuation.enabled === true`, the per-agent children cap acts as a complementary guard alongside the continuation runaway-safety guards (`maxDelegatesPerTurn`, `maxChainLength`, `costCapTokens`). Token budget (`costCapTokens`) and chain length (`maxChainLength`) remain the primary runaway-safety guards; `maxChildrenPerAgent` provides per-session pressure relief for wide-fanout patterns like large-scale distribution, code-agent fan-out, or batch deployment chains.
+
 ### Cascade stop
 
 Stop also stops hidden sub-agents, at every depth. It does not enter a visible

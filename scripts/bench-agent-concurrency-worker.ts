@@ -506,11 +506,16 @@ async function runSweepSample(childCount: number): Promise<Sample> {
   };
   const sweeper = createSubagentRegistrySweeper({
     runs,
+    isContinuationCustodyReady: () => true,
     isTerminalTailActive: () => false,
     captureChildCleanupSource: unexpectedSessionEffect,
     countPendingDescendantRuns: unexpectedSessionEffect,
     clearPendingLifecycleError: () => {},
     sweepPendingLifecycle: () => {},
+    recordAcceptedSubagentSpawnRollback: async () => ({ status: "persisted" }),
+    releaseAcceptedSubagentSpawnRollback: async () => true,
+    rollbackSubagentRunRegistration: async () => true,
+    settleFailedQueuedSubagentLaunch: async () => true,
     completeSubagentRunWithRecovery: async () => {
       lostContextCompletions += 1;
     },
@@ -532,6 +537,7 @@ async function runSweepSample(childCount: number): Promise<Sample> {
     detachRequester: async () => {},
     getRunsForChildSession: getSubagentRunsForChildSession,
     getRunsForCollectorGroup: () => [],
+    shouldDeferArchive: () => false,
     warn: () => {},
   });
   try {

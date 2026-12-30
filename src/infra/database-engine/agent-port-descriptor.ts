@@ -22,6 +22,10 @@ import {
 import { withoutAgentPostgresColdArchiveChunks } from "../../state/openclaw-agent-cold-archive-chunks-schema.js";
 import { withoutAgentPostgresColdNavigation } from "../../state/openclaw-agent-cold-navigation-schema.js";
 import {
+  AGENT_CONTINUATION_LINEAGE_TABLES,
+  withoutAgentContinuationLineagePostgresSchema,
+} from "../../state/openclaw-agent-continuation-lineage-schema.js";
+import {
   AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
   withoutAgentPostgresCreationOperations,
 } from "../../state/openclaw-agent-creation-operations-schema.js";
@@ -63,6 +67,11 @@ import {
   withoutAgentPostgresPendingInputEndings,
 } from "../../state/openclaw-agent-pending-input-endings-schema.js";
 import { withoutAgentPostgresArchiveUndo } from "../../state/openclaw-agent-postgres-migrations.js";
+import {
+  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+  RECIPIENT_AUTHORITY_TABLE,
+  withoutSessionRecipientAuthorityPostgresSchema,
+} from "../../state/openclaw-agent-recipient-authority-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
 import { SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE } from "../../state/openclaw-agent-session-transcript-archive-schema.js";
@@ -76,9 +85,11 @@ import { TRANSCRIPT_REPORT_RUN_TABLES } from "../../state/openclaw-agent-transcr
 import { withLegacyAgentPostgresWriteLayout } from "../../state/openclaw-agent-write-layout-migration.js";
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
   AGENT_SEARCH_CASE_SCHEMA_VERSION,
   AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
 } from "../../state/openclaw-schema-versions.js";
 import { ensureColumn } from "../../state/openclaw-state-db-schema-helpers.js";
 import metadata from "../../state/postgres-schema.generated/agent-port.json" with { type: "json" };
@@ -251,11 +262,36 @@ export async function loadAgentPortDescriptor(
     if (backup?.version === sourceVersion && backup.id === "agent") {
       return backup;
     }
+    // Continuation adds recipient authority, absent in every upstream schema.
     if (
       backup ||
-      OPENCLAW_AGENT_SCHEMA_VERSION !== 50 ||
+      OPENCLAW_AGENT_SCHEMA_VERSION !== AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION ||
       ![
-        27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47,
+        AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+        AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
+        AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
+        AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
       ].includes(sourceVersion)
     ) {
       throw new DatabasePortDataError(
@@ -279,12 +315,19 @@ export async function loadAgentPortDescriptor(
   const cacheColumn = (table: string, name: string) =>
     table === "cache_entries" && openVoiceColumns.some((c) => c.name === name);
   const legacyArchive = sourceVersion < AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION;
+  const hasRecipientAuthority = sourceVersion >= AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION;
+  const legacyLineage = sourceVersion < AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION;
+  const laterLineageTable = (name: string) =>
+    legacyLineage && AGENT_CONTINUATION_LINEAGE_TABLES.some((table) => table === name);
   const laterArchiveTable = (name: string) =>
     legacyArchive && (name === "trajectory_archive_runs" || name === "trajectory_archive_state");
   const catalog = agentPostgresRuntime.expectedCatalog
     .map((fact) => ({ ...fact }))
     .filter(
       (fact) =>
+        (hasRecipientAuthority || fact.table !== RECIPIENT_AUTHORITY_TABLE) &&
+        !laterLineageTable(fact.table) &&
+        !(legacyLineage && isColumn(fact) && fact.value.name === "owner_lineage_id") &&
         !(legacyCache && isColumn(fact) && cacheColumn(fact.table, fact.value.name)) &&
         !laterArchiveTable(fact.table) &&
         !(
@@ -337,8 +380,10 @@ export async function loadAgentPortDescriptor(
     sqlite: OPENCLAW_AGENT_SCHEMA_SQL.replace(/^INSERT OR IGNORE INTO[^;]+;/gm, ""),
     tables: [
       ...metadata.tables
+        .filter(({ name }) => hasRecipientAuthority || name !== RECIPIENT_AUTHORITY_TABLE)
         .filter(
           ({ name }) =>
+            !laterLineageTable(name) &&
             !laterArchiveTable(name) &&
             !(legacyToolUsage && name === "agent_tool_usage") &&
             !(legacyColdArchive && name === "session_transcript_cold_archive_chunks") &&
@@ -591,6 +636,11 @@ export async function loadAgentPortDescriptor(
     return descriptor;
   }
   const legacyRevision = sourceVersion < AGENT_MEMORY_REVISION_SCHEMA_VERSION;
+  // A source below the authority step has no authority table, matching its expected catalog.
+  const beforeLineage = withoutAgentContinuationLineagePostgresSchema(descriptor.preData);
+  const preData = hasRecipientAuthority
+    ? beforeLineage
+    : withoutSessionRecipientAuthorityPostgresSchema(beforeLineage);
   const withoutLegacyColdArchive = (sql: string) =>
     legacyColdArchive ? withoutAgentPostgresColdArchiveChunks(sql) : sql;
   const withoutLaterSchema = (sql: string) => {
@@ -616,6 +666,7 @@ export async function loadAgentPortDescriptor(
   let postData = legacyRevision
     ? withLegacyAgentPostgresMemoryRevisionTriggers(descriptor.postData)
     : descriptor.postData;
+  postData = withoutAgentContinuationLineagePostgresSchema(postData);
   if (sourceVersion < 36) {
     postData = withLegacyAgentPostgresMemoryPaths(postData);
   }
@@ -623,7 +674,7 @@ export async function loadAgentPortDescriptor(
     postData = withLegacyPostgresIndexOrdering(
       postData,
       sourceVersion === 34 ? "schema-nullability" : "sqlite",
-      descriptor.preData,
+      preData,
     );
   }
   if (legacyTrajectory) {
@@ -654,9 +705,7 @@ export async function loadAgentPortDescriptor(
     ],
     preData: withoutLaterSchema(
       withoutLegacyColdArchive(
-        legacyTrajectory
-          ? withLegacyAgentPostgresTrajectoryStorage(descriptor.preData)
-          : descriptor.preData,
+        legacyTrajectory ? withLegacyAgentPostgresTrajectoryStorage(preData) : preData,
       ),
     ),
     postData: withoutLaterSchema(withoutLegacyColdArchive(postData)),

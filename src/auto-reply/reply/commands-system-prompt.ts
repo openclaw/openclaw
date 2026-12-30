@@ -11,6 +11,7 @@ import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox/context.j
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { sessionProjectGuidanceSource } from "../../agents/session-project-guidance.js";
 import { buildConfiguredAgentSystemPrompt } from "../../agents/system-prompt-config.js";
+import { buildInventoryContinuationToolOpts } from "../../agents/tools/continuation-inventory-opts.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -113,6 +114,7 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
 
     return skillsSnapshot.prompt;
   })();
+  const continuationToolOpts = buildInventoryContinuationToolOpts(params.cfg);
   const tools = await createOpenClawCodingToolsAsync({
     config: params.cfg,
     agentId: sessionAgentId,
@@ -130,6 +132,7 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
     senderE164: params.ctx.SenderE164,
     modelProvider: params.provider,
     modelId: params.model,
+    ...continuationToolOpts,
   });
   const toolNames = tools.map((t) => t.name);
   const promptSurface = resolveAgentPromptSurfaceForSessionKey(params.sessionKey);

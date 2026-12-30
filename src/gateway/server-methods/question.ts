@@ -547,6 +547,7 @@ export function createQuestionHandlers(
             respond(
               true,
               manager.resolve(request.id, request.answers, request.resolvedBy, {
+                client: options.client,
                 resolutionId: request.resolutionId,
               }),
               undefined,
@@ -589,6 +590,7 @@ export function createQuestionHandlers(
                 { answers: { [secretQuestion.questionId]: ["stored"] } },
                 request.resolvedBy,
                 {
+                  client: options.client,
                   resolutionId: request.resolutionId,
                   commit: async (assertQuestionCurrent) => {
                     await storeWriteService.write({

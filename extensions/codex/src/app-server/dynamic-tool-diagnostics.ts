@@ -1,7 +1,11 @@
 import {
+  createDiagnosticTraceContextFromActiveScope,
   emitTrustedDiagnosticEvent,
+  freezeDiagnosticTraceContext,
   hasPendingInternalDiagnosticEvent,
+  runWithDiagnosticTraceContext,
   type DiagnosticEventPayload,
+  type DiagnosticTraceContext,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import type { CodexDynamicToolRuntimeResponse } from "./dynamic-tool-response-state.js";
 import type { CodexDynamicToolCallParams } from "./protocol.js";
@@ -12,6 +16,7 @@ type DynamicToolDiagnosticContext = {
   runId?: string | undefined;
   sessionId?: string | undefined;
   sessionKey?: string | undefined;
+  trace?: DiagnosticTraceContext | undefined;
 };
 
 function diagnosticToolIdentity(params: DynamicToolDiagnosticContext) {
@@ -20,12 +25,16 @@ function diagnosticToolIdentity(params: DynamicToolDiagnosticContext) {
     runId: params.runId,
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
+    trace: params.trace,
     toolName: params.call.tool,
     toolCallId: params.call.callId,
   };
 }
 
 export function createCodexDynamicToolDiagnostics(params: DynamicToolDiagnosticContext) {
+  // A started execution's trace child is shared by its terminal events.
+  let trace = params.trace;
+  const identity = () => diagnosticToolIdentity({ ...params, trace });
   const matchesTerminal = (event: DiagnosticEventPayload): boolean => {
     if (
       (event.type !== "tool.execution.completed" &&
@@ -49,13 +58,19 @@ export function createCodexDynamicToolDiagnostics(params: DynamicToolDiagnosticC
       event.runId === undefined && event.sessionId === undefined && event.sessionKey === undefined
     );
   };
+  const started = () => {
+    emitTrustedDiagnosticEvent({
+      type: "tool.execution.started",
+      ...identity(),
+    });
+  };
   const error = (
     durationMs: number,
     terminalReason: "failed" | "cancelled" | "timed_out" = "failed",
   ) => {
     emitTrustedDiagnosticEvent({
       type: "tool.execution.error",
-      ...diagnosticToolIdentity(params),
+      ...identity(),
       durationMs,
       errorCategory: "codex_dynamic_tool_error",
       terminalReason,
@@ -64,11 +79,12 @@ export function createCodexDynamicToolDiagnostics(params: DynamicToolDiagnosticC
   return {
     matchesTerminal,
     hasPendingTerminal: () => hasPendingInternalDiagnosticEvent(matchesTerminal),
-    started() {
-      emitTrustedDiagnosticEvent({
-        type: "tool.execution.started",
-        ...diagnosticToolIdentity(params),
-      });
+    started,
+    /** Starts one diagnostic child and installs it around the dynamic handler. */
+    startExecution<T>(execute: () => T) {
+      trace = freezeDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope());
+      started();
+      return { trace, execution: runWithDiagnosticTraceContext(trace, execute) };
     },
     error,
     terminal(response: CodexDynamicToolRuntimeResponse, durationMs: number) {
@@ -76,13 +92,13 @@ export function createCodexDynamicToolDiagnostics(params: DynamicToolDiagnosticC
       if (type === "completed") {
         emitTrustedDiagnosticEvent({
           type: "tool.execution.completed",
-          ...diagnosticToolIdentity(params),
+          ...identity(),
           durationMs,
         });
       } else if (type === "blocked") {
         emitTrustedDiagnosticEvent({
           type: "tool.execution.blocked",
-          ...diagnosticToolIdentity(params),
+          ...identity(),
           deniedReason: "plugin-before-tool-call",
           reason: "Tool call blocked",
         });

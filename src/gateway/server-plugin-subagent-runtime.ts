@@ -539,9 +539,18 @@ export function createGatewaySubagentRuntime(
       if (params.disableTools === true && (params.toolsAlsoAllow?.length ?? 0) > 0) {
         throw new Error("Tool-free plugin subagent runs cannot request additive tools.");
       }
-      const pluginSubagentRequester = resolvePluginSubagentCompletionRequester(
+      const rawPluginSubagentRequester = resolvePluginSubagentCompletionRequester(
         params.completionDelivery,
       );
+      const pluginSubagentRequester = rawPluginSubagentRequester
+        ? Object.freeze({
+            ...rawPluginSubagentRequester,
+            capturedIdentity:
+              rawPluginSubagentRequester.capturedIdentity !== undefined
+                ? rawPluginSubagentRequester.capturedIdentity
+                : null,
+          })
+        : undefined;
       const scope = getPluginRuntimeGatewayRequestScope();
       const pluginId = normalizeOptionalString(scope?.pluginId);
       const runtimePluginToolGrant = resolvePluginSubagentToolsAlsoAllow({

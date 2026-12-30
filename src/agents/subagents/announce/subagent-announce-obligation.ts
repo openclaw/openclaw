@@ -242,6 +242,8 @@ export type SubagentAnnounceFlowOutcome =
   | "delivered"
   | "session_queued"
   | "requester_waiting"
+  | "requester_unproven"
+  | "election_unresolved"
   | "undelivered";
 
 export function isDurableAnnounceDelivery(delivery: SubagentAnnounceDeliveryResult): boolean {
@@ -267,6 +269,9 @@ export function resolveAnnounceCleanupOutcome(
   outcome: SubagentAnnounceFlowOutcome,
   facts: { delivered: boolean; handedOff: boolean },
 ): SubagentAnnounceFlowOutcome {
+  if (outcome === "election_unresolved" || outcome === "requester_unproven") {
+    return outcome;
+  }
   return facts.delivered ? "delivered" : facts.handedOff ? "requester_waiting" : outcome;
 }
 
@@ -275,6 +280,7 @@ type AnnounceCleanupAction =
   | "delivered"
   | "requester_waiting"
   | "session_queued"
+  | "retry_election"
   | "inspect_descendants"
   | "history"
   | "wait_for_descendants";
@@ -287,7 +293,14 @@ export function planAnnounceCleanup(params: {
   expired?: boolean;
   activeDescendants?: number;
 }): AnnounceCleanupAction {
-  if (params.expectsCompletionMessage === false || params.skipRequesterDelivery) {
+  if (params.outcome === "election_unresolved") {
+    return "retry_election";
+  }
+  if (
+    params.outcome === "requester_unproven" ||
+    params.expectsCompletionMessage === false ||
+    params.skipRequesterDelivery
+  ) {
     return "not_required";
   }
   if (params.outcome === "delivered") {

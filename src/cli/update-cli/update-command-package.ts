@@ -17,6 +17,7 @@ import { PackageUpdateActivationError } from "../../infra/package-update-swap-co
 import { deferPackageStateVerification } from "../../infra/package-update-verification-step.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import {
+  resolveRuntimeCompilerArgs,
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
 } from "../../infra/runtime-worker-url.js";
@@ -152,10 +153,11 @@ export async function runPackageUpdateDoctor(params: PackageDoctorOptions) {
           { cwd: params.root, baseEnv: doctorEnv, timeoutMs: params.timeoutMs },
         )
       ).has("--full-integrity-check");
+    const nodeRunner = params.nodeRunner ?? resolveNodeRunner();
     const invocation = resolveOpenClawCliInvocation({
-      execPath: params.nodeRunner ?? resolveNodeRunner(),
+      execPath: nodeRunner,
       entryPath,
-      execArgv: [],
+      execArgv: resolveRuntimeCompilerArgs(nodeRunner),
       args: [
         "doctor",
         "--non-interactive",

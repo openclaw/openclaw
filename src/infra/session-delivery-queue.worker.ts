@@ -8,37 +8,63 @@ import type {
 } from "../state/worker-operation-registry.js";
 import {
   type bindDeliveryQueueEntry,
-  loadDeliveryQueueEntryInDatabase,
+  type DeliveryQueueDatabase,
+  deliveryQueueEntriesQuery,
   upsertBoundDeliveryQueueEntryInDatabase,
 } from "./delivery-queue-sqlite-bound.js";
+import {
+  type DeliveryQueueEntryLoadResult,
+  inflateDeliveryQueueEntryResult,
+} from "./delivery-queue-sqlite-codec.js";
 import {
   completeDeliveryQueueEntryInDatabase,
   deliveryQueueEntryNotFoundError,
   getDeliveryQueueEntryOwnersInDatabase,
-  loadDeliveryQueueEntriesInDatabase,
   prepareDeliveryQueueTerminalEntry,
+  terminalizeInvalidDeliveryQueueEntryInDatabase,
   terminalizePendingDeliveryQueueEntryInDatabase,
   updateDeliveryQueueEntryInDatabase,
 } from "./delivery-queue-sqlite.kernel.js";
 import type { DeliveryQueueStoredStatus } from "./delivery-queue-sqlite.kernel.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "./kysely-sync.js";
+import {
+  hasOnlyGenericAttachmentRefs,
+  scrubTerminalQueuedAttachments,
+} from "./session-delivery-queue-attachment-metadata.js";
+import {
+  heldNoticeOperations,
+  holdPendingSessionNoticeInDatabase,
+} from "./session-delivery-queue.held.worker.js";
 import {
   SESSION_DELIVERY_QUEUE_NAME,
   type QueuedSessionDelivery,
   type SessionDeliveryCandidateMedia,
 } from "./session-delivery-queue.records.js";
 
+function readSessionDeliveryResult(
+  database: OpenClawStateDatabase,
+  id: string,
+): DeliveryQueueEntryLoadResult | null {
+  const query = deliveryQueueEntriesQuery(database, [SESSION_DELIVERY_QUEUE_NAME], "pending").where(
+    "id",
+    "=",
+    id,
+  );
+  const row = executeSqliteQueryTakeFirstSync(database.db, query);
+  return row ? inflateDeliveryQueueEntryResult(row) : null;
+}
+
 function readSessionDelivery(
   database: OpenClawStateDatabase,
   id: string,
 ): QueuedSessionDelivery | null {
-  const entry = loadDeliveryQueueEntryInDatabase(
-    database,
-    SESSION_DELIVERY_QUEUE_NAME,
-    id,
-    "pending",
-  );
+  const result = readSessionDeliveryResult(database, id);
   // SAFETY: The session namespace retains the canonical session-delivery payload contract.
-  return entry as QueuedSessionDelivery | null;
+  return result?.status === "loaded" ? (result.entry as QueuedSessionDelivery) : null;
 }
 
 function readStatus(database: OpenClawStateDatabase, id: string) {
@@ -82,10 +108,26 @@ type PreparedMediaResult =
   | { source: "stored"; blocks: Array<Record<string, unknown>> };
 
 export const sessionDeliveryOperations = {
-  "sessionDelivery.enqueue": (input: PreparedEntry, { writeAdmitted }) =>
+  ...heldNoticeOperations,
+  // Stored status is a string column; "unknown" means the row could not be read back.
+  "sessionDelivery.enqueue": (
+    input: PreparedEntry,
+    { writeAdmitted },
+  ): { status: DeliveryQueueStoredStatus; inserted: boolean } =>
     writeAdmitted(
       (database) => {
-        upsertBoundDeliveryQueueEntryInDatabase(input, database);
+        const id = input.row.id;
+        if (upsertBoundDeliveryQueueEntryInDatabase(input, database)) {
+          return { status: "pending", inserted: true };
+        }
+        // Read the settled status here so enqueue callers never touch SQLite on the main thread.
+        let enqueuedStatus: DeliveryQueueStoredStatus;
+        try {
+          enqueuedStatus = readStatus(database, id) ?? "unknown";
+        } catch {
+          enqueuedStatus = "unknown";
+        }
+        return { status: enqueuedStatus, inserted: false };
       },
       { operationLabel: "sessionDelivery.enqueue" },
     ),
@@ -166,7 +208,7 @@ export const sessionDeliveryOperations = {
     const entry = readSessionDelivery(database, input.id);
     if (
       !entry ||
-      entry.kind === "systemEvent" ||
+      (entry.kind !== "agentTurn" && entry.kind !== "mediaCandidate") ||
       entry.sessionKey !== input.sessionKey ||
       (entry.kind === "mediaCandidate" && entry.taskId !== input.taskId)
     ) {
@@ -190,7 +232,7 @@ export const sessionDeliveryOperations = {
       return "not_review_pending";
     }
     update(database, input.id, (current) => {
-      if (current.kind === "systemEvent") {
+      if (current.kind !== "agentTurn" && current.kind !== "mediaCandidate") {
         return current;
       }
       if (input.disposition === "approved") {
@@ -244,14 +286,18 @@ export const sessionDeliveryOperations = {
     const database = open();
     const { id, error, releaseAttemptOwnership } = input;
     update(database, id, (entry) => {
-      const retryCount = entry.retryCount + 1;
+      const safeEntry =
+        entry.kind === "postCompactionDelegate" || hasOnlyGenericAttachmentRefs(entry)
+          ? entry
+          : scrubTerminalQueuedAttachments(entry);
+      const retryCount = safeEntry.retryCount + 1;
       const now = Date.now();
       return {
-        ...entry,
+        ...safeEntry,
         retryCount,
         ...(releaseAttemptOwnership === true ? { deliveryStartedAt: undefined } : {}),
         lastAttemptAt: now,
-        ...(entry.kind === "agentTurn" && entry.owner?.kind === "subagent_completion"
+        ...(safeEntry.kind === "agentTurn" && safeEntry.owner?.kind === "subagent_completion"
           ? {
               availableAt:
                 now +
@@ -265,27 +311,90 @@ export const sessionDeliveryOperations = {
       };
     });
   },
-  "sessionDelivery.load": (input: { id: string }, { open }) =>
-    readSessionDelivery(open(), input.id),
-  "sessionDelivery.list": (_input: undefined, { open }) => {
-    const database = open();
-    const entries = loadDeliveryQueueEntriesInDatabase(database, SESSION_DELIVERY_QUEUE_NAME);
-    // SAFETY: All returned rows belong to the canonical session-delivery namespace.
-    return entries as QueuedSessionDelivery[];
+  "sessionDelivery.failInvalid": (
+    input: {
+      entry: { id: string; enqueuedAt: number; retryCount: number };
+      error: string;
+      entryJson: string;
+    },
+    { open },
+  ): void => {
+    const { entry, error, entryJson } = input;
+    terminalizeInvalidDeliveryQueueEntryInDatabase(open(), {
+      queueName: SESSION_DELIVERY_QUEUE_NAME,
+      id: entry.id,
+      lastError: error,
+      entry: {
+        id: entry.id,
+        enqueuedAt: entry.enqueuedAt,
+        retryCount: entry.retryCount,
+        retainOnFailure: true,
+      },
+      expectedEntryJson: entryJson,
+    });
   },
-  "sessionDelivery.moveToFailed": (input: { id: string }, { open }) => {
+  "sessionDelivery.load": (input: { id: string }, { open }) =>
+    readSessionDeliveryResult(open(), input.id),
+  "sessionDelivery.holdNotice": (
+    { id, expectedEntryJson }: { id: string; expectedEntryJson?: string },
+    { writeAdmitted },
+  ) =>
+    writeAdmitted(
+      (database) => {
+        const notice = readSessionDelivery(database, id);
+        if (!notice) {
+          return;
+        }
+        if (
+          notice.kind !== "systemEvent" ||
+          !notice.idempotencyKey?.startsWith("continuation-spawn-interrupted:")
+        ) {
+          throw new Error("Only an interruption notice can be held.");
+        }
+        holdPendingSessionNoticeInDatabase(database, id, Date.now(), expectedEntryJson);
+      },
+      { operationLabel: "sessionDelivery.holdNotice" },
+    ),
+  "sessionDelivery.countHeldNotices": (_input: undefined, { open }) => {
+    const { db } = open();
+    const row = executeSqliteQueryTakeFirstSync(
+      db,
+      getNodeSqliteKysely<DeliveryQueueDatabase>(db)
+        .selectFrom("delivery_queue_entries")
+        .select((eb) => eb.fn.countAll().as("count"))
+        .where("queue_name", "=", SESSION_DELIVERY_QUEUE_NAME)
+        .where("status", "=", "held"),
+    );
+    return Number(row?.count ?? 0);
+  },
+  "sessionDelivery.list": (_input: undefined, { open }): DeliveryQueueEntryLoadResult[] => {
     const database = open();
-    const { id } = input;
+    return executeSqliteQuerySync(
+      database.db,
+      deliveryQueueEntriesQuery(database, [SESSION_DELIVERY_QUEUE_NAME], "pending")
+        .orderBy("enqueued_at", "asc")
+        .orderBy("id", "asc"),
+    ).rows.map(inflateDeliveryQueueEntryResult);
+  },
+  "sessionDelivery.moveToFailed": (input: { id: string; keepFailedReceipt?: true }, { open }) => {
+    const database = open();
+    const { id, keepFailedReceipt } = input;
     return finalize(database, id, "failed", () => {
-      const entry = readSessionDelivery(database, id);
-      if (!entry) {
+      const result = readSessionDeliveryResult(database, id);
+      if (result?.status !== "loaded") {
         throw deliveryQueueEntryNotFoundError(SESSION_DELIVERY_QUEUE_NAME, id);
       }
-      const result = terminalizePendingDeliveryQueueEntryInDatabase(
+      const entry = result.entry;
+      const terminalized = terminalizePendingDeliveryQueueEntryInDatabase(
         database,
-        prepareDeliveryQueueTerminalEntry({ queueName: SESSION_DELIVERY_QUEUE_NAME, id, entry }),
+        prepareDeliveryQueueTerminalEntry({
+          queueName: SESSION_DELIVERY_QUEUE_NAME,
+          id,
+          entry,
+          keepFailedReceipt,
+        }),
       );
-      if (result.status !== "terminalized") {
+      if (terminalized.status !== "terminalized") {
         throw deliveryQueueEntryNotFoundError(SESSION_DELIVERY_QUEUE_NAME, id);
       }
     });

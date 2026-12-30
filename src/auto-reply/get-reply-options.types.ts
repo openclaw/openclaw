@@ -28,6 +28,8 @@ import type { SourceReplyDeliveryMode } from "./source-reply-delivery-mode.types
 export type { SourceReplyDeliveryMode } from "./source-reply-delivery-mode.types.js";
 export type { FollowupQueueDisposition } from "./reply/queue-policy.js";
 
+export type ContinuationTrigger = "work-wake" | "delegate-return" | "subagent-return";
+
 export type VisibleWorkSession = {
   sessionKey: string;
   url: string;
@@ -208,6 +210,10 @@ export type GetReplyOptions = {
     participant: { agentId: string; name: string },
   ) => string;
   runId?: string;
+  /** Parent run id when this run was spawned by a previous agent turn. */
+  parentRunId?: string;
+  /** Explicit command lane for the embedded run's turn execution. */
+  lane?: string;
   promptCacheKey?: string;
   abortSignal?: AbortSignal;
   isCommandTargetCurrent?: (SessionSourceCheck | AsyncSessionSourceCheck) & {
@@ -251,6 +257,16 @@ export type GetReplyOptions = {
   onTypingCleanup?: () => void;
   onTypingController?: (typing: TypingController) => void;
   typingKeepalive?: boolean;
+  /**
+   * Structured trigger identifying why this turn exists.
+   * Used for wake classification instead of inferring from system-event queue text.
+   * - "work-wake": CONTINUE_WORK timer fired (mid-chain self-continuation step)
+   * - "delegate-return": an in-chain continuation-chain delegate hop
+   *   (`[continuation:chain-hop:N]`) returned (mid-chain step; preserves the chain budget)
+   * - "subagent-return": an ordinary inter-session subagent completed (external
+   *   turn-entry, NOT part of an active continuation chain; resets the chain budget)
+   */
+  continuationTrigger?: ContinuationTrigger;
   typingPolicy?: TypingPolicy;
   suppressTyping?: boolean;
   thinkingLevelOverride?: string;

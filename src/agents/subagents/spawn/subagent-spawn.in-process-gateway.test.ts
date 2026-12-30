@@ -27,12 +27,14 @@ import {
   releaseAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
 } from "../../../infra/agent-run-registry.js";
+import { peekSystemEvents } from "../../../infra/system-events.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import {
   isGatewaySubordinateWorkAdmissionClosed,
   resetGatewayWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
+import { listSessionStateEventsSince } from "../../../sessions/session-state-events.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { createTestRegistry } from "../../../test-utils/channel-plugins.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
@@ -52,6 +54,10 @@ import { markSubagentRunTerminated } from "../registry/subagent-registry.js";
 import { resetSubagentRegistryForTests } from "../registry/subagent-registry.test-helpers.js";
 import { observeSwarmSchedulerWork } from "../swarm/swarm-scheduler.lifecycle.test-support.js";
 import { withParentExecutionIdentity } from "./execution-identity-spawn-context.js";
+import {
+  SpawnSubagentAdmissionCancelledError,
+  type SpawnSubagentAdmissionAuthority,
+} from "./subagent-spawn-contract.js";
 import "./subagent-spawn-model.mocks.shared.js";
 import { makeGatewayContext } from "./subagent-spawn.in-process-gateway.test-support.js";
 import { spawnSubagentDirect } from "./subagent-spawn.js";
@@ -480,6 +486,61 @@ describe("spawnSubagentDirect in-process Gateway collector launch", () => {
     },
   );
 
+  it("carries the delegated fallback deny into the child Gateway identity", async () => {
+    const { parentToken, operationalRunInstance, authority } = parentAuthority();
+    const sessionKey = "agent:main:main";
+    let childIdentity: AgentRuntimeIdentity | undefined;
+    subagentSpawnTesting.setDepsForTest({
+      dispatchGatewayMethodInProcess: async <T>(
+        _method: string,
+        params: Record<string, unknown>,
+        options?: NonNullable<Parameters<typeof dispatchGatewayMethodInProcess>[2]>,
+      ) => {
+        childIdentity = readInProcessAgentRuntimeIdentity(options);
+        return { runId: params.idempotencyKey, status: "accepted" } as T;
+      },
+    });
+    try {
+      const result = await inGateway(() =>
+        withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey,
+            operationalRunInstance,
+            executionIdentityToken: parentToken,
+            receiptAuthority: () => {
+              if (!validateAgentRunDelegatedAuthority(authority)) {
+                throw new Error("parent execution authority is no longer active");
+              }
+            },
+          },
+          () =>
+            spawn(
+              { task: "inspect inherited policy" },
+              {
+                ...withParentExecutionIdentity({ agentSessionKey: sessionKey }, parentToken),
+                inheritedToolDenylist: ["browser"],
+                delegatedToolDenyFloor: {
+                  policyAgentId: "main",
+                  deny: [],
+                  fallbackDeny: ["exec"],
+                  continuation: { requesterSessionKey: sessionKey, targetAgentId: "main" },
+                },
+              },
+            ),
+        ),
+      );
+
+      expect(result.status).toBe("accepted");
+      expect(childIdentity?.sessionSpawnContext?.inheritedToolPolicy?.deny).toEqual([
+        "browser",
+        "exec",
+      ]);
+    } finally {
+      releaseAgentRunDelegatedAuthority(authority);
+    }
+  });
+
   it("aborts a collector cancelled while Gateway acceptance is in flight", async () => {
     const gatewayContext = makeGatewayContext();
     const firstLaunchGate = createDeferredCore();
@@ -569,8 +630,14 @@ describe("spawnSubagentDirect in-process Gateway collector launch", () => {
         ),
       ).toBe(true);
       expect(launchCount).toBe(2);
+      // H1 §3.4: the dispatch marker written before this launch is disarmed when the
+      // failed launch settles; the killed snapshot was taken while it was armed.
+      expect(killedSnapshot.launchDispatch).toMatchObject({
+        idempotencyKey: firstRequest.params.idempotencyKey,
+      });
       expect(subagentRuns.get(firstRunId!)).toEqual({
         ...killedSnapshot,
+        launchDispatch: undefined,
         swarmLaunchPending: false,
         collectorLaunchCleanupPending: false,
         completion: {
@@ -620,5 +687,93 @@ describe("spawnSubagentDirect in-process Gateway collector launch", () => {
     expect(result.status).toBe("error");
     expect(result.error ?? "").toContain("Failed to register subagent run");
     expect(requests.some((request) => request.method === "chat.abort")).toBe(false);
+  });
+
+  // Frond decision (b): the child's "created" state event keeps upstream's place
+  // before child_spawned, but Home only hears of a session whose acceptance is confirmed.
+  function homeNoticesFor(childSessionKey: string): string[] {
+    return peekSystemEvents("agent:main:main").filter(
+      (text) => text.includes("New session created") && text.includes(childSessionKey),
+    );
+  }
+
+  function acceptInProcess() {
+    subagentSpawnTesting.setDepsForTest({
+      dispatchGatewayMethodInProcess: async <T>(_method: string, params: Record<string, unknown>) =>
+        ({ runId: params.idempotencyKey, status: "accepted" }) as T,
+    });
+  }
+
+  function delegateAdmission(resetAfter?: string): SpawnSubagentAdmissionAuthority {
+    const controller = new AbortController();
+    return {
+      signal: controller.signal,
+      source: {
+        ownerSessionKey: "agent:main:main",
+        flowId: "home-notice-flow",
+        expectedRevision: 1,
+      },
+      assertCurrent(boundary) {
+        if (controller.signal.aborted) {
+          throw new SpawnSubagentAdmissionCancelledError("delegate reset");
+        }
+        if (boundary === resetAfter) {
+          controller.abort("session-reset");
+        }
+      },
+    };
+  }
+
+  function spawnInScope(task: string, admission?: SpawnSubagentAdmissionAuthority) {
+    return withPluginRuntimeGatewayRequestScope(
+      { context: makeGatewayContext(), client: externalCliClient(), isWebchatConnect: () => false },
+      () =>
+        spawnSubagentDirect(
+          { task, context: "isolated", lightContext: true },
+          {
+            agentSessionKey: "agent:main:main",
+            ...(admission ? { continuationDelegateAdmission: admission } : {}),
+          },
+        ),
+    );
+  }
+
+  it("announces a deferred-acceptance child to Home exactly once, after confirmation", async () => {
+    acceptInProcess();
+    const result = await spawnInScope("confirmed delegate child", delegateAdmission());
+
+    expect(result.status).toBe("accepted");
+    const childSessionKey = expectDefined(result.childSessionKey, "accepted child session");
+    const events = (await listSessionStateEventsSince(childSessionKey, "main", 0)).events;
+    expect(events.map((event) => event.kind)).toEqual(["created", "child_spawned"]);
+    expect(homeNoticesFor(childSessionKey)).toEqual([]);
+
+    await expect(expectDefined(result.confirmAccepted, "confirm handle")()).resolves.toBe(
+      "confirmed",
+    );
+    expect(homeNoticesFor(childSessionKey)).toHaveLength(1);
+    await result.confirmAccepted?.();
+    expect(homeNoticesFor(childSessionKey)).toHaveLength(1);
+  });
+
+  it("never announces a child to Home when its acceptance is rolled back", async () => {
+    acceptInProcess();
+    const result = await spawnInScope(
+      "rolled back delegate child",
+      delegateAdmission("lifecycle-publication"),
+    );
+
+    expect(result.status).toBe("cancelled");
+    const childSessionKey = expectDefined(result.childSessionKey, "rolled back child session");
+    expect(homeNoticesFor(childSessionKey)).toEqual([]);
+  });
+
+  it("announces a sessions_spawn child to Home exactly once when the pipeline confirms it", async () => {
+    acceptInProcess();
+    const result = await spawnInScope("confirmed tool child");
+
+    expect(result.status).toBe("accepted");
+    const childSessionKey = expectDefined(result.childSessionKey, "accepted child session");
+    expect(homeNoticesFor(childSessionKey)).toHaveLength(1);
   });
 });

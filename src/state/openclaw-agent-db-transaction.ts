@@ -10,6 +10,11 @@ import {
   assertAgentDeletionDatabaseCleanupAccess,
   getAgentDeletionDatabaseCleanup,
 } from "./agent-deletion-cleanup.js";
+import {
+  enterLateSubagentBracketTransactionFrame,
+  exitLateSubagentBracketTransactionFrame,
+  withStagedLateSubagentBracketCommitFence,
+} from "./late-subagent-bracket-fence.js";
 import { retainAgentDatabase } from "./openclaw-agent-db-borrower.js";
 import type {
   OpenClawAgentDatabase,
@@ -32,8 +37,12 @@ export async function runOpenClawAgentWriteWithYieldingAdmission<T>(
   const database = openOpenClawAgentDatabase(captured);
   captured.path = database.path;
   const release = retainAgentDatabase(database.db);
+  const deletionWithCommit = getAgentDeletionDatabaseCleanup(captured)?.withCommit;
+  const ownsOuterTransaction = !isPostgresSqlConnection(database.db) && !database.db.isTransaction;
+  enterLateSubagentBracketTransactionFrame(database.db);
+  let committed = false;
   try {
-    return await runSqliteImmediateTransaction(
+    const result = await runSqliteImmediateTransaction(
       database.db,
       async () => () => {
         assertAgentDeletionDatabaseCleanupAccess(database, captured);
@@ -46,7 +55,17 @@ export async function runOpenClawAgentWriteWithYieldingAdmission<T>(
           : { busyTimeoutMs: readSqliteBusyTimeout(database.db) }),
         databaseLabel: database.path,
         operationLabel: transactionOptions.operationLabel ?? "agent.write",
-        withCommit: getAgentDeletionDatabaseCleanup(captured)?.withCommit,
+        withCommit: ownsOuterTransaction
+          ? (commit) => {
+              if (deletionWithCommit) {
+                deletionWithCommit(() =>
+                  withStagedLateSubagentBracketCommitFence(database.db, commit),
+                );
+              } else {
+                withStagedLateSubagentBracketCommitFence(database.db, commit);
+              }
+            }
+          : deletionWithCommit,
       },
       (write) => {
         if (getOpenClawAgentDatabaseIfOpen(captured) !== database) {
@@ -55,7 +74,10 @@ export async function runOpenClawAgentWriteWithYieldingAdmission<T>(
         return withSqlitePostCommitPublications(database.db, write);
       },
     );
+    committed = true;
+    return result;
   } finally {
+    exitLateSubagentBracketTransactionFrame(database.db, committed);
     release();
   }
 }

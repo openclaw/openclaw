@@ -1,3 +1,4 @@
+import type { ContinuationTrigger } from "../../../auto-reply/get-reply-options.types.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { PreparedSessionRun } from "../../../gateway/in-process-session-run.js";
 import type { AgentRunRequest } from "../../../gateway/server-methods/agent-request-types.js";
@@ -17,6 +18,7 @@ type SubagentAnnounceDeliveryFailureReason =
   | "delivery_suppressed"
   | "gateway_restarting"
   | "requester_abandoned"
+  | "requester_incarnation_mismatch"
   | "requester_turn_pending"
   | "source_owner_changed";
 
@@ -56,6 +58,11 @@ export type SubagentAnnounceDirectParams = {
   preparedRequester?: PreparedAnnounceRequester;
   requesterSessionKey: string;
   requesterAgentId?: string;
+  expectedRequesterTarget?: {
+    sessionId: string;
+    lifecycleRevision?: string;
+    chainId: string;
+  };
   requesterCwd?: string;
   targetRequesterSessionKey: string;
   triggerMessage: string;
@@ -81,6 +88,8 @@ export type SubagentAnnounceDirectParams = {
   isSourceSessionAdmissionAllowed?: () => boolean;
   isCompletionOwnedByRequesterYield?: () => boolean;
   requesterIsSubagent: boolean;
+  continuationTriggerOverride?: ContinuationTrigger;
+  traceparent?: string;
   createUserTurnTranscriptRecorder?: (sessionId: string) => UserTurnTranscriptRecorder;
   onDeliveryResult?: (delivery: SubagentAnnounceDeliveryResult) => void | Promise<void>;
   onDeliveryError?: (error: unknown) => void;

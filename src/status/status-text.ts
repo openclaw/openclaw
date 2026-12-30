@@ -75,8 +75,6 @@ import { findProviderRuntimeRegistrationInRegistry } from "../plugins/provider-r
 import { resolveActiveProviderThinkingProfile } from "../plugins/provider-thinking-active.js";
 import { getActivePluginRegistryWorkspaceDirFromState } from "../plugins/runtime-state.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
-import { normalizeAccountId } from "../routing/account-id.js";
-import { resolveNormalizedAccountEntry } from "../routing/account-lookup.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import {
@@ -85,11 +83,7 @@ import {
 } from "../sessions/session-participant-input.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
 import { prepareTtsPreferences } from "../tts/tts-preferences.js";
-import {
-  deliveryContextFromSession,
-  sessionDeliveryChannel,
-  sessionDeliveryOrigin,
-} from "../utils/delivery-context.read.js";
+import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { formatTokenCount } from "../utils/token-format.js";
 import { estimateAggregateUsageCostAsync, formatUsd } from "../utils/usage-format.js";
 import {
@@ -98,6 +92,8 @@ import {
 } from "./codex-synthetic-usage.js";
 import { resolveActiveFallbackState } from "./fallback-notice-state.js";
 import { readSessionFallbackModelAsync } from "./session-fallback-model.js";
+import { resolveStatusChannelFeatureLine } from "./status-channel-feature-line.js";
+import { resolveStatusTextContinuationLine } from "./status-continuation-line.js";
 import type { StatusMessageParts } from "./status-message.js";
 import {
   createStatusModelResolver,
@@ -578,6 +574,7 @@ export async function buildStatusReplyParts(
       verboseEnabled,
     });
   }
+  const continuationLine = resolveStatusTextContinuationLine(cfg, sessionKey, sessionEntry);
   const groupActivation = isGroup
     ? (normalizeGroupActivation(sessionEntry?.groupActivation) ?? defaultGroupActivation())
     : undefined;
@@ -610,33 +607,7 @@ export async function buildStatusReplyParts(
   const pluginHealthLine = Object.hasOwn(params, "pluginHealthLineOverride")
     ? params.pluginHealthLineOverride
     : await resolveRuntimePluginHealthLine();
-  let channelFeatureLine: string | undefined;
-  if (normalizeOptionalLowercaseString(statusChannel) === "telegram") {
-    const telegramConfig = cfg.channels?.telegram;
-    const accountId = normalizeAccountId(
-      params.statusAccountId ??
-        deliveryContextFromSession(sessionEntry)?.accountId ??
-        sessionDeliveryOrigin(sessionEntry)?.accountId ??
-        telegramConfig?.defaultAccount,
-    );
-    const accountConfig = resolveNormalizedAccountEntry(
-      telegramConfig?.accounts,
-      accountId,
-      normalizeAccountId,
-    );
-    const richMessagesSetting = accountConfig?.richMessages ?? telegramConfig?.richMessages;
-    channelFeatureLine =
-      richMessagesSetting === true
-        ? "Telegram rich messages: on · Bot API 10.3 sendRichMessage enabled"
-        : accountConfig?.richMessages === false
-          ? "Telegram rich messages: off · enable richMessages for this Telegram account"
-          : "Telegram rich messages: off · set channels.telegram.richMessages=true for tables/details/rich media";
-    const widgetsSetting = accountConfig?.widgets ?? telegramConfig?.widgets;
-    channelFeatureLine +=
-      widgetsSetting === true
-        ? "\nTelegram widgets: on · Bot API 10.4 message widgets in private chats"
-        : "\nTelegram widgets: off · set channels.telegram.widgets=true for interactive widgets";
-  }
+  const channelFeatureLine = resolveStatusChannelFeatureLine(params);
   const { buildStatusMessageParts, resolveStatusMessageUsage } = await loadStatusMessageRuntime();
   const configuredThinkingDefault = resolveConfiguredThinkingDefault({
     cfg,
@@ -945,6 +916,7 @@ export async function buildStatusReplyParts(
       showDetails: queueOverrides,
     },
     subagentsLine,
+    continuationLine,
     pluginHealthLine,
     channelFeatureLine,
     mediaDecisions: params.mediaDecisions,

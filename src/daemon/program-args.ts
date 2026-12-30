@@ -12,7 +12,7 @@ import {
   resolveGitReleasePrefix,
   servingGitReleaseSlot,
 } from "../infra/git-release-paths.js";
-import { resolveRuntimeArgs } from "../infra/runtime-worker-url.js";
+import { resolveRuntimeInstallPolicyArgs } from "../infra/runtime-worker-url.js";
 import { hasReleaseUpdateOwner } from "../update/store.js";
 import {
   buildGatewayDistEntrypointCandidates,
@@ -243,7 +243,12 @@ async function resolveCliProgramArguments(params: {
     return {
       programArguments:
         params.runtime === "bun"
-          ? [runtimePath, ...resolveRuntimeArgs(params.runtime), devCliPath, ...params.args]
+          ? [
+              runtimePath,
+              ...resolveRuntimeInstallPolicyArgs(params.runtime),
+              devCliPath,
+              ...params.args,
+            ]
           : [runtimePath, "--import", "tsx", devCliPath, ...params.args],
       workingDirectory: repoRoot,
     };
@@ -274,7 +279,7 @@ async function resolveCliProgramArguments(params: {
   return {
     programArguments: [
       runtimePath,
-      ...resolveRuntimeArgs(params.runtime),
+      ...resolveRuntimeInstallPolicyArgs(params.runtime),
       typeof params.cliEntrypoint === "object"
         ? cliEntrypointPath
         : ((await resolveBrewOpenClawPath(cliEntrypointPath)) ?? cliEntrypointPath),

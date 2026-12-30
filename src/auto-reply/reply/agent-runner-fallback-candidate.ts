@@ -38,7 +38,10 @@ import {
 import { resolveFallbackOriginModel } from "./agent-runner-core.js";
 import { runEmbeddedFallbackCandidate } from "./agent-runner-embedded-candidate.js";
 import type { MessageToolDeliveryState } from "./agent-runner-event-handler.js";
-import type { EmbeddedAgentRunResult } from "./agent-runner-execution.types.js";
+import type {
+  ContinuationWrappedRunResult,
+  EmbeddedAgentRunResult,
+} from "./agent-runner-execution.types.js";
 import { bindReplyFallbackSteeringRoute } from "./agent-runner-fallback-authority.js";
 import type {
   AgentFallbackCandidateCommonParams,
@@ -61,6 +64,47 @@ import {
   readSourceReplyDeliveryRuntime,
   type SourceReplyDeliveryRuntimeOptions,
 } from "./source-reply-delivery-runtime.js";
+
+type FallbackContinuationMetadata = Omit<ContinuationWrappedRunResult, "result">;
+
+type FallbackContinuationRecord = FallbackContinuationMetadata & {
+  result: EmbeddedAgentRunResult;
+};
+
+const continuationMetadataKey = Symbol("fallback-continuation-metadata");
+
+type ResultWithContinuation = EmbeddedAgentRunResult & {
+  [continuationMetadataKey]?: FallbackContinuationMetadata;
+};
+
+export function recordFallbackContinuation(
+  records: FallbackContinuationRecord[],
+  record: FallbackContinuationRecord,
+): void {
+  const { result, ...metadata } = record;
+  Object.assign(result, { [continuationMetadataKey]: metadata });
+  records.push(record);
+}
+
+export function selectFallbackContinuationMetadata(
+  selectedResult: ResultWithContinuation,
+  records: readonly FallbackContinuationRecord[],
+): FallbackContinuationMetadata {
+  const selectedRecord =
+    records.findLast((record) => record.result === selectedResult) ??
+    (selectedResult.payloads
+      ? records.findLast((record) => record.result.payloads === selectedResult.payloads)
+      : undefined) ??
+    (selectedResult.meta.error
+      ? records.findLast((record) => record.result.meta.error === selectedResult.meta.error)
+      : undefined) ??
+    selectedResult[continuationMetadataKey];
+  return {
+    continueWorkRequests: selectedRecord?.continueWorkRequests,
+    compactionTraceparent: selectedRecord?.compactionTraceparent,
+    rawContinuationText: selectedRecord?.rawContinuationText,
+  };
+}
 
 export async function runAgentFallbackCandidates(params: AgentFallbackCycleParams) {
   const turn = params.turn;
@@ -99,6 +143,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     runContext.replyLane = runLane;
   }
   let queuedUserMessagePersistedAcrossFallback = false;
+  const continuationRecords: FallbackContinuationRecord[] = [];
   const messageToolDeliveryState: MessageToolDeliveryState = {
     toolCallIds: new Set(),
     completed: false,
@@ -507,6 +552,15 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               },
             });
             params.state.maintenanceAuthProfile = candidate.maintenanceAuthProfile;
+            params.state.compactionRequestBudget = candidate.compactionRequestBudget;
+            // Continuation metadata is selected per winning candidate after all
+            // candidates settle, so record this attempt's before returning it.
+            recordFallbackContinuation(continuationRecords, {
+              result: candidate.result,
+              continueWorkRequests: candidate.continueWorkRequests,
+              compactionTraceparent: candidate.compactionTraceparent,
+              rawContinuationText: candidate.rawContinuationText,
+            });
             result = candidate.result;
           }
           if (
@@ -529,9 +583,19 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         }
       },
     });
-  return await params.timing.measure("model_fallback", () =>
+  const entryResult = await params.timing.measure("model_fallback", () =>
     withScheduledNoticePrompt(params.runId, beforePrompt, runCandidates),
   );
+  const continuation = selectFallbackContinuationMetadata(entryResult.result, continuationRecords);
+  return {
+    ...entryResult,
+    result: {
+      result: entryResult.result,
+      continueWorkRequests: continuation.continueWorkRequests,
+      compactionTraceparent: continuation.compactionTraceparent,
+      rawContinuationText: continuation.rawContinuationText,
+    } satisfies ContinuationWrappedRunResult,
+  };
 }
 
 export type AgentFallbackCandidatesResult = Awaited<ReturnType<typeof runAgentFallbackCandidates>>;

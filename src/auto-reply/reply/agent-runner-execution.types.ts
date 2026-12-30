@@ -6,6 +6,7 @@ import type {
 import type { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
+import type { ContinueWorkRequest } from "../../agents/tools/continue-work-tool.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -39,6 +40,35 @@ export type RuntimeFallbackAttempt = Pick<
   reason: FailoverReason;
 };
 
+export type ContinuationWrappedRunResult = {
+  result: EmbeddedAgentRunResult;
+  continueWorkRequests?: ContinueWorkRequest[];
+  compactionTraceparent?: string;
+  rawContinuationText?: string;
+};
+
+export function isContinuationWrappedRunResult(
+  result: unknown,
+): result is ContinuationWrappedRunResult {
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    "result" in result &&
+    "continueWorkRequests" in result
+  );
+}
+
+/** The continuation outputs a completed fallback cycle carries into its settled turn. */
+export function settledCycleContinuationFields(
+  cycle: Omit<ContinuationWrappedRunResult, "result">,
+): Omit<ContinuationWrappedRunResult, "result"> {
+  return {
+    compactionTraceparent: cycle.compactionTraceparent,
+    continueWorkRequests: cycle.continueWorkRequests,
+    rawContinuationText: cycle.rawContinuationText,
+  };
+}
+
 export type AgentTurnCompaction = {
   count: number;
   durable: Array<Extract<CompactionAccountingFact, { kind: "durable" }>>;
@@ -70,6 +100,9 @@ export type SettledAgentTurn = RunEntryGoalUsage & {
   sessionWriter?: CompactionAccountingTarget;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
   result: Awaited<ReturnType<typeof runEmbeddedAgent>>;
+  continueWorkRequests?: ContinueWorkRequest[];
+  compactionTraceparent?: string;
+  rawContinuationText?: string;
   resolved: { provider: string; model: string };
   fallback: { exhausted: boolean; attempts: RuntimeFallbackAttempt[]; liveNotice?: string };
   autoCompactionCount: number;
@@ -129,6 +162,8 @@ export type AgentTurnParams = ReplyAgentTurnContext & {
   recoveryMemoryFlushFailed?: boolean;
   implicitChildSettlement?: "turn-end";
   completionSource?: "reply-dispatch";
+  /** Continuation (karmaterminal): get-reply-run's wake marker; queued follow-ups carry none. */
+  isContinuationWake?: boolean;
   replyThreading?: TemplateContext["ReplyThreading"];
   resolveVisibleReplyDelivery?: () => Promise<boolean>;
   typingSignals: TypingSignaler;

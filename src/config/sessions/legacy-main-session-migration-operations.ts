@@ -1,4 +1,5 @@
 import { readSqliteDatabaseWriteRevision } from "../../infra/sqlite-database-admission.js";
+import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import {
   isOpenClawAgentDatabasePathCurrent,
   readOpenClawAgentDatabaseIdentity,
@@ -36,12 +37,16 @@ import {
   deleteLegacySessionEntryRows,
   readExactSessionEntryRow,
 } from "./session-accessor.sqlite-entry-store.js";
-import { deleteSessionEntryLifecycle } from "./session-accessor.sqlite-lifecycle.js";
 import { runExclusiveSqliteSessionWrite } from "./session-accessor.sqlite-scope.js";
 import {
   copySessionClaimForRepair,
   writeSessionClaimForRepair,
 } from "./session-claim-repair-copy.js";
+
+const loadDeleteSessionEntryLifecycle = createLazyRuntimeNamedExport(
+  () => import("./session-accessor.sqlite-lifecycle.js"),
+  "deleteSessionEntryLifecycle",
+);
 
 export function samePhysicalStore(left: PhysicalStore, right: PhysicalStore): boolean {
   return isSameOpenClawAgentDatabasePath(left.path, right.path);
@@ -157,10 +162,13 @@ function migrateClaimsInPlace(params: {
 
 async function deleteExpectedClaim(
   claim: SessionClaim,
+  env: NodeJS.ProcessEnv,
   commitGuard?: () => void,
 ): Promise<boolean> {
+  const deleteSessionEntryLifecycle = await loadDeleteSessionEntryLifecycle();
   const result = await deleteSessionEntryLifecycle({
     commitGuard,
+    env,
     agentId: claim.store.databaseAgentId,
     archiveTranscript: false,
     deleteTranscriptWithoutArchive: true,
@@ -251,7 +259,7 @@ async function deleteCopiedClaims(params: {
     };
     assertCopied();
     for (const claim of sources) {
-      if (!(await deleteExpectedClaim(claim, assertCopied))) {
+      if (!(await deleteExpectedClaim(claim, params.env, assertCopied))) {
         return claim;
       }
     }

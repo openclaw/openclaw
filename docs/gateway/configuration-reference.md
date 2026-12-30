@@ -125,11 +125,12 @@ Use `timeouts` to change how long OpenClaw waits for a particular operation. For
 
 These waits have their own settings in `timeouts`. Raising `session-title` does not extend them.
 
-| Operation key                    | Default  | What it controls                                                                                                  |
-| -------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
-| `gateway.cron-add-naming`        | 5000 ms  | An unnamed automation is saved with its prompt-derived name if the model has not answered.                        |
-| `gateway.discussion-title-wait`  | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                   |
-| `projects.project-checkout-wait` | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out. |
+| Operation key                    | Default  | What it controls                                                                                                        |
+| -------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `continuation.route-clearance`   | 1000 ms  | How long a tool call waits to learn whether a stopped continuation blocks it. After that, the call is checked directly. |
+| `gateway.cron-add-naming`        | 5000 ms  | An unnamed automation is saved with its prompt-derived name if the model has not answered.                              |
+| `gateway.discussion-title-wait`  | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                         |
+| `projects.project-checkout-wait` | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out.       |
 
 For example, with a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.
 

@@ -10,6 +10,11 @@ describe("isNodeRuntime", () => {
   });
 });
 
+it("locates the entry after compiler flags OpenClaw forwards to its children", () => {
+  const argv = ["/usr/bin/node", "--no-maglev", "--no-opt", "/app/dist/index.js", "gateway"];
+  expect(resolveRuntimeScriptPosition(argv).position).toBe(3);
+});
+
 describe("isBunRuntime", () => {
   it("rejects non-bun runtimes", () => {
     expect(isBunRuntime("/usr/bin/node")).toBe(false);

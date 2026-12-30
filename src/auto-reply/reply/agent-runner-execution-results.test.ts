@@ -17,6 +17,7 @@ import {
   type ReplyPayload,
 } from "../reply-payload.js";
 import type { GetReplyOptions } from "../types.js";
+import { createReplyContinuationController } from "./agent-runner-continuation.js";
 import { setupExecutionSuite } from "./agent-runner-execution-suite.test-support.js";
 import {
   createRunAgentTurnParams,
@@ -252,15 +253,28 @@ it.each([
     expect(execution.outcome.terminalFailurePayload).toBe(notice);
   }
 
+  const getActiveSessionEntry = () => undefined;
   const accounting = await accountAgentTurn({
     activeSessionEntry: undefined,
     activeSessionStore: undefined,
     blockReplyPipeline: null,
     cfg: followupRun.run.config,
+    continuation: createReplyContinuationController({
+      cfg: followupRun.run.config,
+      sessionKey: undefined,
+      storePath: undefined,
+      isContinuationWake: false,
+      activeSessionStore: undefined,
+      getActiveSessionEntry,
+      setActiveSessionEntry: () => {},
+    }),
     defaultModel: followupRun.run.model,
     followupRun,
+    getActiveSessionEntry,
+    noOpRearmWakeClass: undefined,
     pendingToolTasks: params.pendingToolTasks,
     preflightCompactionApplied: false,
+    replySessionKey: undefined,
     resolvedVerboseLevel: "off",
     execution: execution.outcome,
     runId: execution.runId,
@@ -464,6 +478,26 @@ it.each(["sent", "buffered"] as const)(
     expect(result.kind).toBe("success");
   },
 );
+
+it("preserves continuation-shaped trailing text in streamed tool results", async () => {
+  const onToolResult = vi.fn();
+  state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+    await params.onToolResult?.({ text: "Literal tool output CONTINUE_WORK" });
+    return { payloads: [{ text: "final" }], meta: {} };
+  });
+  const followupRun = createFollowupRun();
+  followupRun.run.config = { agents: { defaults: { continuation: { enabled: true } } } };
+  const input = createMinimalRunAgentTurnParams({ followupRun, opts: { onToolResult } });
+
+  const result = await runTurn(input);
+  await Promise.all(input.pendingToolTasks);
+
+  expect(result.kind).toBe("success");
+  expect(input.typingSignals.signalTextDelta).toHaveBeenCalledWith(
+    "Literal tool output CONTINUE_WORK",
+  );
+  expect(onToolResult).toHaveBeenCalledWith({ text: "Literal tool output CONTINUE_WORK" });
+});
 
 it("propagates rejected approval notice delivery while preserving later best-effort results", async () => {
   const payload = {

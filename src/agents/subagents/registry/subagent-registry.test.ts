@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
+import { resetContinuationCustodyProjection } from "../../../auto-reply/continuation/custody/custody-projection.js";
+import { hydrateContinuationCustody } from "../../../auto-reply/continuation/custody/custody-store.js";
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import {
@@ -22,7 +24,6 @@ import {
   configureMockSubagentRegistryPersistence,
   createSessionEntry,
   createSubagentRunParams,
-  createSubagentRunRecord,
   mockGatewayMethods,
   waitForFast,
 } from "../../subagent-test-fixtures.test-helpers.js";
@@ -54,6 +55,7 @@ import {
 } from "./subagent-registry.native-settlement.test-support.js";
 import { registerSupersededNativeTimingTest } from "./subagent-registry.native-termination.test-support.js";
 import { registerSubagentRegistrationPersistenceTests } from "./subagent-registry.persistence.test-support.js";
+import { registerRegistryRestoreRetryTest } from "./subagent-registry.restore-retry.test-support.js";
 import {
   makeCompletedCollectorRun,
   updateSubagentRunFixture as updateFixtureRun,
@@ -291,6 +293,9 @@ describe("subagent registry seam flow", () => {
   beforeEach(async () => {
     schedulerWork = observeSwarmSchedulerWork();
     resetGatewayWorkAdmission();
+    // Archive deferral reads the continuation custody projection, which errs
+    // toward retention until hydrated; hydrate it as Gateway boot does.
+    await hydrateContinuationCustody();
     vi.clearAllMocks();
     mocks.callGateway.mockReset();
     mocks.captureSubagentCompletionReply.mockReset().mockResolvedValue("final completion reply");
@@ -372,6 +377,7 @@ describe("subagent registry seam flow", () => {
   afterEach(async () => {
     await schedulerWork.close();
     resetGatewayWorkAdmission();
+    resetContinuationCustodyProjection();
     vi.mocked(cleanupBrowserSessionsForLifecycleEnd).mockReset();
     await mod.resetSubagentRegistryForTests({ persist: false });
     clearRuntimeConfigSnapshot();
@@ -484,38 +490,7 @@ describe("subagent registry seam flow", () => {
     });
   });
 
-  it("reconciles a partial merge on the next explicit restore", async () => {
-    const runId = "run-restore-retry";
-    const restored = createSubagentRunRecord({
-      runId,
-      childSessionIdentity: {
-        sessionId: "sess-child",
-        lifecycleRevision: "revision-child",
-      },
-      pauseReason: "sessions_yield",
-      createdAt: Date.now(),
-    });
-    mocks.restoreSubagentRunsFromDisk
-      .mockImplementationOnce((async (params: { runs: Map<string, SubagentRunRecord> }) => {
-        params.runs.set(runId, restored);
-        throw new Error("transient sqlite read failure");
-      }) as never)
-      .mockResolvedValue(0);
-
-    await mod.initSubagentRegistry();
-    expect(mocks.restoreSubagentRunsFromDisk).toHaveBeenCalledOnce();
-    expect(mocks.onAgentEvent).not.toHaveBeenCalled();
-
-    await mod.initSubagentRegistry();
-
-    expect(mocks.restoreSubagentRunsFromDisk).toHaveBeenCalledTimes(2);
-    expect(mod.getSubagentRunByRunId(runId)?.runId).toBe(runId);
-    await activateRegistry();
-    expect(mocks.onAgentEvent).toHaveBeenCalledOnce();
-
-    await mod.initSubagentRegistry();
-    expect(mocks.restoreSubagentRunsFromDisk).toHaveBeenCalledTimes(2);
-  });
+  registerRegistryRestoreRetryTest({ getRegistry: () => mod, mocks, activateRegistry });
 
   it("does not double-run reentrant registry restore calls", async () => {
     let reentrantRestore: ReturnType<typeof mod.initSubagentRegistry> | undefined;

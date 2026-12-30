@@ -10,6 +10,8 @@ import {
 import { formatErrorMessage } from "./errors.js";
 import {
   completeSessionDelivery,
+  countHeldSessionNotices,
+  holdSessionDeliveryNotice,
   failSessionDelivery,
   loadPendingSessionDelivery,
   loadPendingSessionDeliveries,
@@ -17,6 +19,8 @@ import {
   moveSessionDeliveryToFailed,
 } from "./session-delivery-queue-storage.js";
 import {
+  isContinuationSessionDelivery,
+  isOwnerlessInterruptedNotice,
   isProducedSessionDelivery,
   SessionDeliveryAcknowledgementFinalizeError,
   SessionDeliveryAttemptStartError,
@@ -27,6 +31,7 @@ import {
   type QueuedSessionDelivery,
   type SessionDeliverySettledOutcome,
 } from "./session-delivery-queue.records.js";
+import { releaseSystemEventDeliveryAdoptionClaims } from "./system-event-delivery-claims.js";
 
 export type DeliverSessionDeliveryFn = (
   entry: QueuedSessionDelivery,
@@ -54,15 +59,18 @@ async function finalizeSessionDeliverySettlement(params: {
   onSettled?: SettleSessionDeliveryFn;
   outcome: SessionDeliverySettledOutcome;
   queueContext: OpenClawStateWorkerContext;
+  keepFailedReceipt?: true;
 }): Promise<boolean> {
   let phase = "settled callback";
   try {
     params.queueContext.admission.assertCurrent();
     await params.onSettled?.(params.entry, params.outcome, params.queueContext);
     phase = `${params.outcome} finalization`;
-    const finalize =
-      params.outcome === "recovered" ? completeSessionDelivery : moveSessionDeliveryToFailed;
-    await finalize(params.entry.id, params.queueContext);
+    await (params.outcome === "recovered"
+      ? completeSessionDelivery(params.entry.id, params.queueContext)
+      : moveSessionDeliveryToFailed(params.entry.id, params.queueContext, {
+          keepFailedReceipt: params.keepFailedReceipt,
+        }));
     return true;
   } catch (error) {
     if (error instanceof SessionDeliveryDeferredError) {
@@ -112,7 +120,21 @@ async function processPendingSessionDelivery(opts: {
   onFailed?: (entry: QueuedSessionDelivery, errMsg: string) => void;
 }) {
   const { entry, context } = opts;
+  const maxRetries = entry.maxRetries ?? MAX_SESSION_DELIVERY_RETRIES;
   const pendingSettlementOutcome = resolvePendingSettlementOutcome(entry);
+  if (
+    pendingSettlementOutcome !== "recovered" &&
+    entry.kind === "systemEvent" &&
+    entry.idempotencyKey?.startsWith("continuation-spawn-interrupted:") &&
+    ((!isOwnerlessInterruptedNotice(entry) &&
+      (!entry.recipientAuthority?.noticeTarget ||
+        entry.expectedRequesterOccurrence !== undefined)) ||
+      pendingSettlementOutcome === "moved-to-failed" ||
+      entry.retryCount >= maxRetries)
+  ) {
+    await holdSessionDeliveryNotice(entry.id, context.queueContext);
+    return { status: "deferred" };
+  }
   if (pendingSettlementOutcome) {
     const finalized = await finalizeSessionDeliverySettlement({
       ...context,
@@ -121,7 +143,6 @@ async function processPendingSessionDelivery(opts: {
     });
     return { status: pendingSettlementOutcome, finalized };
   }
-  const maxRetries = entry.maxRetries ?? MAX_SESSION_DELIVERY_RETRIES;
   const canReconcileStartedAgentAttempt =
     entry.kind === "agentTurn" &&
     entry.deliveryStartedAt !== undefined &&
@@ -150,6 +171,7 @@ async function processPendingSessionDelivery(opts: {
   }
 
   let result: SessionDeliverySettledOutcome;
+  let keepFailedReceipt: true | undefined;
   try {
     context.queueContext.admission.assertCurrent();
     await context.deliver(entry, { queueContext: context.queueContext });
@@ -160,8 +182,13 @@ async function processPendingSessionDelivery(opts: {
       context.log.warn(
         `${context.logLabel}: dead-letter decision for entry ${entry.id}: ${formatErrorMessage(err)}`,
       );
+      keepFailedReceipt = err.keepFailedReceipt;
+      // A receipt-keeping decision is not marked: a mark cannot carry the receipt, so an unfinished
+      // settlement leaves the row pending and its replay decides the same way again.
       try {
-        await markSessionDeliverySettlement(entry, "moved-to-failed", context.queueContext);
+        if (!keepFailedReceipt) {
+          await markSessionDeliverySettlement(entry, "moved-to-failed", context.queueContext);
+        }
       } catch (markError) {
         if (markError instanceof SessionDeliveryAcknowledgementFinalizeError) {
           return { status: "deferred" };
@@ -198,8 +225,75 @@ async function processPendingSessionDelivery(opts: {
     ...context,
     entry,
     outcome: result,
+    keepFailedReceipt,
   });
   return { status: result, finalized };
+}
+
+// Shared by the exact drain and the continuation family drain below, so it stays a helper.
+async function processDrainedSessionDelivery(
+  entry: QueuedSessionDelivery,
+  context: SessionDeliveryDrainContext,
+  bypassBackoff?: boolean,
+) {
+  const result = await processPendingSessionDelivery({
+    entry,
+    context,
+    bypassBackoff,
+    onFailed: (failedEntry, errMsg) => {
+      context.log.warn(`${context.logLabel}: retry failed for entry ${failedEntry.id}: ${errMsg}`);
+    },
+  });
+  if (result.status === "max-retries" && result.finalized) {
+    context.log.warn(
+      `${context.logLabel}: entry ${entry.id} exceeded max retries and was moved to failed`,
+    );
+  } else if (result.status === "moved-to-failed" && result.finalized) {
+    context.log.warn(
+      `${context.logLabel}: entry ${entry.id} was dead-lettered and moved to failed`,
+    );
+  } else if (result.status === "backoff") {
+    context.log.info(
+      `${context.logLabel}: entry ${entry.id} not ready for retry yet — backoff ${result.remainingMs}ms remaining`,
+    );
+  }
+  return result;
+}
+
+type DeliveryRecoveryDrainDecision = {
+  match: boolean;
+  bypassBackoff?: boolean;
+};
+
+/** Drain one filtered delivery family without widening ownership to sibling rows. */
+export async function drainPendingSessionDeliveries(
+  opts: SessionDeliveryDrainContext & {
+    drainKey: string;
+    selectEntry: (entry: QueuedSessionDelivery, now: number) => DeliveryRecoveryDrainDecision;
+  },
+): Promise<void> {
+  const drained = await recoveryCoordinator.withDrain(opts.drainKey, async () => {
+    const entries = (await loadPendingSessionDeliveries(opts.queueContext)).filter(
+      (entry) => opts.selectEntry(entry, Date.now()).match,
+    );
+    await recoveryCoordinator.scan({
+      entries,
+      loadEntry: (id) => loadPendingSessionDelivery(id, opts.queueContext),
+      onClaimConflict: (entry) => {
+        opts.log.info(`${opts.logLabel}: entry ${entry.id} is already being recovered`);
+      },
+      onEntry: async (entry) => {
+        const decision = opts.selectEntry(entry, Date.now());
+        if (!decision.match) {
+          return;
+        }
+        await processDrainedSessionDelivery(entry, opts, decision.bypassBackoff);
+      },
+    });
+  });
+  if (!drained) {
+    opts.log.info(`${opts.logLabel}: already in progress for ${opts.drainKey}, skipping`);
+  }
 }
 
 export async function drainPendingSessionDelivery(
@@ -207,28 +301,10 @@ export async function drainPendingSessionDelivery(
 ): Promise<QueuedSessionDelivery | null> {
   const claim = await recoveryCoordinator.withClaim(opts.id, async () => {
     const entry = await loadPendingSessionDelivery(opts.id, opts.queueContext);
-    if (!entry || !isProducedSessionDelivery(entry)) {
+    if (!entry || (!isProducedSessionDelivery(entry) && !isContinuationSessionDelivery(entry))) {
       return null;
     }
-    const result = await processPendingSessionDelivery({
-      entry,
-      context: opts,
-      bypassBackoff: opts.bypassBackoff,
-      onFailed: (failedEntry, errMsg) => {
-        opts.log.warn(`${opts.logLabel}: retry failed for entry ${failedEntry.id}: ${errMsg}`);
-      },
-    });
-    if (result.status === "max-retries" && result.finalized) {
-      opts.log.warn(
-        `${opts.logLabel}: entry ${entry.id} exceeded max retries and was moved to failed`,
-      );
-    } else if (result.status === "moved-to-failed" && result.finalized) {
-      opts.log.warn(`${opts.logLabel}: entry ${entry.id} was dead-lettered and moved to failed`);
-    } else if (result.status === "backoff") {
-      opts.log.info(
-        `${opts.logLabel}: entry ${entry.id} not ready for retry yet — backoff ${result.remainingMs}ms remaining`,
-      );
-    }
+    const result = await processDrainedSessionDelivery(entry, opts, opts.bypassBackoff);
     if (result.status === "already-gone" || ("finalized" in result && result.finalized)) {
       return null;
     }
@@ -250,14 +326,20 @@ export async function recoverPendingSessionDeliveries(opts: {
   queueContext: OpenClawStateWorkerContext;
   maxRecoveryMs?: number;
   maxEnqueuedAt?: number;
-}): Promise<DeliveryRecoverySummary> {
+}): Promise<DeliveryRecoverySummary & { held: number }> {
+  // Turns prepared before this recovery belong to an earlier gateway lifetime;
+  // their adoption claims must not keep replay from re-queueing those rows.
+  releaseSystemEventDeliveryAdoptionClaims(opts.queueContext.environment.OPENCLAW_STATE_DIR);
   const pending = (await loadPendingSessionDeliveries(opts.queueContext)).filter(
     (entry) =>
-      isProducedSessionDelivery(entry) &&
+      (isProducedSessionDelivery(entry) || isContinuationSessionDelivery(entry)) &&
       (opts.maxEnqueuedAt == null || entry.enqueuedAt <= opts.maxEnqueuedAt),
   );
   if (pending.length === 0) {
-    return createEmptyDeliveryRecoverySummary();
+    return {
+      ...createEmptyDeliveryRecoverySummary(),
+      held: await countHeldSessionNotices(opts.queueContext),
+    };
   }
 
   const summary = createEmptyDeliveryRecoverySummary();
@@ -317,5 +399,5 @@ export async function recoverPendingSessionDeliveries(opts: {
     },
   });
 
-  return summary;
+  return { ...summary, held: await countHeldSessionNotices(opts.queueContext) };
 }

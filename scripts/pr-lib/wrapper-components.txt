@@ -568,6 +568,8 @@ src/agents/worktrees/template-registry.worker.ts
 src/auto-reply/commands-args.ts
 src/auto-reply/commands-registry.data.ts
 src/auto-reply/commands-registry.shared.ts
+src/auto-reply/continuation/signal.ts
+src/auto-reply/continuation/targeting-pure.ts
 src/auto-reply/group-activation.ts
 src/auto-reply/heartbeat-filter.ts
 src/auto-reply/heartbeat.ts
@@ -1137,6 +1139,7 @@ src/infra/deferred-plugin-session-transcript-read.worker.ts
 src/infra/delivery-queue-cache.ts
 src/infra/delivery-queue-retention-columns.ts
 src/infra/delivery-queue-sqlite-bound.ts
+src/infra/delivery-queue-sqlite-codec.ts
 src/infra/delivery-queue-sqlite.types.ts
 src/infra/diagnostic-event-listener-presence.ts
 src/infra/diagnostic-event-queue-policy.ts
@@ -2211,6 +2214,7 @@ src/sessions/session-state-notice-text.ts
 src/sessions/session-title-source.ts
 src/sessions/session-upstream-links-publication.ts
 src/sessions/session-upstream-links.kernel.ts
+src/sessions/transcript-delivery-mirror.ts
 src/sessions/transcript-events.ts
 src/sessions/transcript-terminal-model.ts
 src/sessions/user-turn-transcript-admission.ts
@@ -2301,16 +2305,20 @@ src/state/config-machine-state-async.ts
 src/state/config-machine-state-row.ts
 src/state/config-machine-state-write.ts
 src/state/config-machine-state.ts
+src/state/continuation-effect-blocked-error.ts
 src/state/creator-namespace-migration.ts
 src/state/json-predicate-fields.ts
 src/state/openclaw-agent-board-schema.ts
+src/state/continuation-turn-context-store.ts
 src/state/openclaw-agent-cache-projection.ts
 src/state/openclaw-agent-canonical-validation-migration.ts
 src/state/openclaw-agent-canonical-validation-receipt.ts
 src/state/openclaw-agent-canonical-validation-schema.ts
 src/state/openclaw-agent-cold-navigation-schema.ts
+src/state/late-subagent-bracket-fence.ts
 src/state/openclaw-agent-cold-archive-chunks-schema.ts
 src/state/openclaw-agent-context-engine-turn-outbox-schema.ts
+src/state/openclaw-agent-continuation-lineage-schema.ts
 src/state/openclaw-agent-db-additive-columns.ts
 src/state/openclaw-agent-db-admission.ts
 src/state/openclaw-agent-db-borrower.ts
@@ -2383,6 +2391,7 @@ src/state/openclaw-agent-pending-input-endings-schema.ts
 src/state/openclaw-agent-pending-inputs-schema.ts
 src/state/openclaw-agent-postgres-migrations.ts
 src/state/openclaw-agent-progress-card-schema.ts
+src/state/openclaw-agent-recipient-authority-schema.ts
 src/state/openclaw-agent-schema-inspection-response.ts
 src/state/openclaw-agent-schema-inspection-worker.ts
 src/state/openclaw-agent-schema.sql
@@ -2485,6 +2494,7 @@ src/state/openclaw-state-db-schema-v40-lazy-additions.ts
 src/state/openclaw-state-db-schema-v41-approval-profile.ts
 src/state/openclaw-state-db-schema-v42-worker-loss-recovery.ts
 src/state/openclaw-state-db-schema-v43-indexes.ts
+src/state/openclaw-state-db-schema-continuation-lineage.ts
 src/state/openclaw-state-db-schema-v22-columns.ts
 src/state/openclaw-state-db-schema-v24-indexes.ts
 src/state/openclaw-state-db-schema-v26-layout.ts
@@ -3127,6 +3137,7 @@ src/sessions/transcript-record-visibility.ts
 src/sessions/transcript-visible-record.ts
 src/sessions/user-turn-transcript.metadata.ts
 src/sessions/user-turn-transcript.message.ts
+src/shared/assistant-answer-text.ts
 src/shared/assistant-display-content.ts
 src/shared/automation-creation.ts
 src/shared/automation-saved-definition.ts

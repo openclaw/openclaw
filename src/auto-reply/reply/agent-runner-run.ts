@@ -38,6 +38,7 @@ import {
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { createReplyContinuationController } from "./agent-runner-continuation.js";
 import {
   BLOCK_REPLY_SEND_TIMEOUT_MS,
   cleanupReplyAgentRun,
@@ -115,6 +116,7 @@ export async function runReplyAgent(
     sessionCtx,
     typingMode,
     resetTriggered = false,
+    isContinuationWake,
     replyOperation: providedReplyOperation,
   } = params;
   followupRun.run.agentId ??= resolveDefaultAgentId(followupRun.run.config);
@@ -580,6 +582,17 @@ export async function runReplyAgent(
         }
       },
     });
+    const continuation = createReplyContinuationController({
+      cfg,
+      sessionKey,
+      storePath,
+      isContinuationWake: isContinuationWake === true,
+      activeSessionStore,
+      getActiveSessionEntry: () => activeSessionEntry,
+      setActiveSessionEntry: (entry) => {
+        activeSessionEntry = entry;
+      },
+    });
     try {
       if (preparation.kind === "observed") {
         if (replyOperationRunState) {
@@ -615,9 +628,11 @@ export async function runReplyAgent(
           applyReplyToMode,
           blockReplyPipeline,
           cfg,
+          continuation,
           resolveVisibleReplyDelivery,
           activeIsNewSession: isNewSession,
           getActiveSessionEntry: () => activeSessionEntry,
+          isContinuationWake: isContinuationWake === true,
           opts: runOpts,
           onCompactionNoticePayload: (payload) => {
             pendingCompactionNotices.push(payload);
@@ -631,6 +646,9 @@ export async function runReplyAgent(
           returnWithQueuedFollowupDrain,
           runFollowupTurn,
           preflightCompactionApplied: turn.preflightCompactionApplied,
+          setActiveSessionEntry: (entry) => {
+            activeSessionEntry = entry;
+          },
           setRunFollowupTurn: (runner) => {
             runFollowupTurn = runner;
           },
@@ -678,6 +696,7 @@ export async function runReplyAgent(
       try {
         await cleanupReplyAgentRun({
           blockReplyPipeline,
+          postCompactionDelegatesToPreserve: continuation.postCompactionDelegatesToPreserve,
           releaseSourceAdmission: turn.releaseSourceAdmission,
           providedReplyOperation: callerOwnedReplyOperation,
           queueKey,

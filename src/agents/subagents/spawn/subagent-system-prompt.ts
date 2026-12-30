@@ -9,6 +9,7 @@ import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
 } from "../../internal-runtime-context.js";
+import { subagentContinuationSections } from "../../system-prompt-continuation.js";
 
 export type SubagentCompletionMode = "collector" | "quiet" | "thread-direct" | "announce";
 
@@ -103,6 +104,10 @@ export function buildSubagentSpawnEnvelope(params: {
   nativeCommandGuidanceLines?: string[];
   childDepth?: number;
   maxSpawnDepth?: number;
+  /** Tool names available to the child — used to teach tool-primary vs bracket-only continuation. */
+  toolNames?: string[];
+  /** Whether continuation chaining is enabled. Defaults to config value. */
+  continuationEnabled?: boolean;
   blind?: boolean;
 }) {
   const childDepth = params.childDepth ?? 1;
@@ -140,12 +145,20 @@ export function buildSubagentSpawnEnvelope(params: {
     );
   }
 
+  const continuation = params.continuationEnabled
+    ? subagentContinuationSections(
+        params.toolNames?.includes("continue_work") === true,
+        canSpawn ? (params.toolNames?.includes("continue_delegate") ? "tool" : "text") : undefined,
+      )
+    : [];
   const omitAcceptedNote =
     params.completionMode === "announce" &&
     params.spawnMode === "run" &&
     isCronSessionKey(params.requesterSessionKey);
   return {
-    systemPrompt: buildSubagentStandingInstructions(params),
+    systemPrompt: continuation.length
+      ? `${buildSubagentStandingInstructions(params)}\n\n${continuation.join("\n\n")}\n`
+      : buildSubagentStandingInstructions(params),
     message: buildSubagentTaskMessage({
       ...params,
       childDepth,

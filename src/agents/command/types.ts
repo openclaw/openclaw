@@ -9,6 +9,7 @@ import type {
   TaskSuggestionDeliveryMode,
 } from "../../auto-reply/get-reply-options.types.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import type { ContinuationTrigger } from "../../auto-reply/types.js";
 import type { ChannelOutboundTargetMode } from "../../channels/plugins/types.public.js";
 import type { ConversationEntry } from "../../gateway/agent-prompt.js";
 import type { CronCreatorAuthorityCapability } from "../../gateway/cron-creator-authority-grant.types.js";
@@ -129,6 +130,12 @@ export type AgentCommandOpts = {
   lane?: string;
   swarmExecutionLane?: CommandLaneConfiguration;
   runId?: string;
+  /** Structured lifecycle metadata for internally-triggered turns. */
+  continuationTrigger?: ContinuationTrigger;
+  /** When true, the run drains the pending continuation delegate queue after completion. */
+  drainsContinuationDelegateQueue?: boolean;
+  /** Inherited continuation trace context for this run. */
+  traceparent?: string;
   lifecycleGeneration?: string;
   onExecutionStarted?: () => unknown;
   extraSystemPrompt?: string;

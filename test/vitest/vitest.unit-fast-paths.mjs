@@ -85,6 +85,7 @@ export const forcedUnitFastTestFiles = [
   "src/acp/translator.prompt-prefix.test.ts",
   "src/acp/persistent-bindings.test.ts",
   "src/acp/server.startup.test.ts",
+  "src/auto-reply/reply/reply-turn-admission.module-identity.test.ts",
   "src/agents/tools/web-search.clawrouter-perplexity.test.ts",
   "src/browser-lifecycle-cleanup.test.ts",
   "src/system-agent/assistant.configured.test.ts",
@@ -185,10 +186,16 @@ const ownerRoutedUnitTestPatterns = [
   "src/agents/provider-transport-fetch.*.test.ts",
   "src/agents/embedded-agent-runner/run.session-permissions.test.ts",
   "src/agents/embedded-agent-runner/run.shared-integration.test.ts",
+  // Split from subagent-registry-queries.test.ts for the max-lines cap; keep it
+  // in the parent's agents-support lane.
+  "src/agents/subagents/registry/subagent-registry-queries.requester-window.test.ts",
   "src/auto-reply/reply/dispatch-from-config.test.ts",
   "src/auto-reply/reply/dispatch-from-config.delivery.test.ts",
   "src/auto-reply/reply/dispatch-from-config.lifecycle.test.ts",
   "src/auto-reply/reply/dispatch-from-config.tts-stream.test.ts",
+  // Split from reply-utils.test.ts for the max-lines cap; keep it in the
+  // parent's lane.
+  "src/auto-reply/reply/reply-utils.continuation.test.ts",
 ];
 const broadUnitFastCandidateSkipPatterns = prepareGlobPatterns(
   [

@@ -2,7 +2,7 @@ import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { SubagentLifecycleHookRunner } from "../../../plugins/hooks.js";
-import { recordSessionCreated } from "../../../sessions/session-created.js";
+import { recordSessionCreatedStateEvent } from "../../../sessions/session-created.js";
 import { recordSessionParticipantBestEffort } from "../../../sessions/session-participant-recording.js";
 import { recordSubagentSpawned } from "../../../sessions/session-state-events.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
@@ -19,7 +19,9 @@ export async function recordSubagentSessionSetup(params: {
   promptedAt: number;
 }): Promise<() => void> {
   if (params.childEntry) {
-    await recordSessionCreated(params.cfg, {
+    // Home hears of the child only once acceptance is confirmed (H1:
+    // notifyHomeOfAcceptedSubagentSession); setup records the creation state event alone.
+    await recordSessionCreatedStateEvent({
       sessionKey: params.childSessionKey,
       agentId: params.targetAgentId,
       entry: params.childEntry,

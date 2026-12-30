@@ -6,9 +6,11 @@ import type { SubagentLifecycleEndedReason } from "./subagent-lifecycle-events.j
 
 export type PendingFinalDeliveryPayload = {
   requesterSessionKey: string;
+  requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
   requesterDisplayKey: string;
   childSessionKey: string;
+  childAgentId?: string;
   childRunId: string;
   task: string;
   label?: string;
@@ -96,6 +98,8 @@ export type SubagentRunReadRecord = {
   controllerSessionKey?: string;
   requesterSessionKey: string;
   requesterAgentId?: string;
+  /** Validated child-session owner captured at spawn; never supplied by the model. */
+  agentId?: string;
   requesterStorePath?: string;
   controllerStorePath?: string;
   model?: string;
@@ -109,6 +113,15 @@ export type SubagentRunReadRecord = {
   cleanupCompletedAt?: number;
   pendingResult?: "queued" | "stalled" | "unconfirmed";
   delivery?: SubagentCompletionDeliveryState;
+  /**
+   * Continuation: after a Gateway restart ended this delegate, activation found its child session
+   * entry, and so its spawn lineage, missing. Its one outcome says so; `unresolved` records why
+   * no requester binding survived, and then nothing is delivered.
+   */
+  continuationLineageMissing?: {
+    recordedAt: number;
+    unresolved?: "requester-agent-unresolved" | "requester-session-missing";
+  };
   execution: {
     status: "queued" | "running" | "interrupted" | "terminal";
     startedAt?: number;

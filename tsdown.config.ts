@@ -639,6 +639,11 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "agents/provider-runtime-lifecycle": "src/agents/provider-runtime-lifecycle.ts",
     "agents/mcp-auth-profile.runtime": "src/agents/mcp-auth-profile.runtime.ts",
     "agents/auth-profiles.runtime": "src/agents/auth-profiles.runtime.ts",
+    // agent-runner-run is dynamically imported by get-reply-run-helpers.ts. Keep it in
+    // the unified graph so singleton continuation state is shared; otherwise a
+    // split chunk can silently drop continue_work tool calls.
+    "auto-reply/reply/agent-runner-run": "src/auto-reply/reply/agent-runner-run.ts",
+    "auto-reply/continuation/lazy.runtime": "src/auto-reply/continuation/lazy.runtime.ts",
     "agents/model-catalog.runtime": "src/agents/model-catalog.runtime.ts",
     // The catalog publish gate runs each release's own refresh from this file
     // (RELEASED_READER_ENTRIES in scripts/lib/catalog-compare-released-gate.mts).
@@ -664,6 +669,8 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "plugins/memory-state": "src/plugins/memory-state.ts",
     "plugins/synthetic-auth.runtime": "src/plugins/synthetic-auth.runtime.ts",
     "subagent-registry.runtime": "src/agents/subagents/registry/subagent-registry.runtime.ts",
+    "subagent-announce.continuation.runtime":
+      "src/agents/subagent-announce.continuation.runtime.ts",
     "link-understanding/apply.runtime": "src/link-understanding/apply.runtime.ts",
     "media-understanding/apply.runtime": "src/media-understanding/apply.runtime.ts",
     "commands/status.summary.runtime": "src/status/summary.runtime.ts",

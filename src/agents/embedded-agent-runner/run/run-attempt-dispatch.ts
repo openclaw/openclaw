@@ -59,7 +59,7 @@ import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { preparePlacementReplyMedia } from "./placement-reply-media.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import { appendWorkspaceDependencyNotice } from "./runtime-context-prompt.js";
-import { projectEmbeddedMessageContext } from "./shared-run-context.js";
+import { projectEmbeddedAttemptContext } from "./shared-run-context.js";
 import { MAX_BEFORE_AGENT_FINALIZE_REVISIONS } from "./terminal-retry-state.js";
 import type {
   EmbeddedRunAttemptParams,
@@ -516,7 +516,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     spawnedBy: params.spawnedBy,
     toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
     isCanonicalWorkspace,
-    ...projectEmbeddedMessageContext(params),
+    ...projectEmbeddedAttemptContext(params),
     hasRepliedRef: params.hasRepliedRef,
     sessionFile,
     ...(sessionManager ? { sessionManager } : { sessionTarget: resolvedSessionTarget }),

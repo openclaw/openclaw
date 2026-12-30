@@ -1,0 +1,278 @@
+/**
+ * Ensures a light-context post-compaction delegate marker is staged instead of
+ * immediately chain-spawned. This announce-path coverage complements the main
+ * reply staging test.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// --- Mocks that DO intercept the SUT (non-barrel modules) ---
+
+vi.mock("./subagents/announce/subagent-announce.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readSessionMessagesAsync: vi.fn(async () => []),
+}));
+
+// mock-isolation: Gateway calls get scripted replies; no live Gateway is contacted.
+vi.mock("../gateway/call.js", () => ({
+  callGateway: vi.fn(async (request: Record<string, unknown>) => {
+    if (request.method === "chat.history") {
+      return { messages: [] };
+    }
+    return {};
+  }),
+}));
+
+// mock-isolation: Subagent depth is fixed by the test instead of read from the session store.
+vi.mock("./subagents/spawn/subagent-depth.js", () => ({
+  getSubagentDepthFromSessionStore: () => 1,
+  getSubagentDepthFromSessionStoreInWorker: async () => 1,
+}));
+
+// mock-isolation: Embedded agent runs are scripted; no agent session or provider runs.
+vi.mock("./embedded-agent.js", () => ({
+  isEmbeddedAgentRunActive: () => false,
+  queueEmbeddedAgentMessage: () => false,
+  waitForEmbeddedAgentRunEnd: async () => true,
+}));
+
+vi.mock("./subagents/registry/subagent-registry-read.js", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  countActiveDescendantRuns: () => 0,
+  countPendingDescendantRuns: () => 0,
+  countPendingDescendantRunsExcludingRun: () => 0,
+  isSubagentSessionRunActive: () => true,
+  listSubagentRunsForRequester: () => [],
+  replaceSubagentRunAfterSteer: () => true,
+  resolveRequesterForChildSession: () => null,
+  shouldIgnorePostCompletionAnnounceForSession: () => false,
+}));
+// The descendant wake loads the registry module directly (the runtime barrel is
+// gone); only the steer replacement this suite stubbed there is intercepted.
+vi.mock("./subagents/registry/subagent-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./subagents/registry/subagent-registry.js")>()),
+  replaceSubagentRunAfterSteerCore: () => true,
+}));
+
+vi.mock("../auto-reply/continuation/state.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../auto-reply/continuation/state.js")>()),
+  registerContinuationTimerHandle: vi.fn(),
+  retainContinuationTimerRef: vi.fn(),
+  releaseContinuationTimerRef: vi.fn(),
+  unregisterContinuationTimerHandle: vi.fn(),
+}));
+
+vi.mock("../auto-reply/continuation/delegate-store-post-compaction.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../auto-reply/continuation/delegate-store-post-compaction.js")
+    >();
+  return {
+    ...actual,
+    failStagedPostCompactionDelegatesForCleanup: vi.fn(() => 0),
+    stagePostCompactionDelegate: vi.fn(actual.stagePostCompactionDelegate),
+  };
+});
+
+import {
+  listCustodyRecordsForTest,
+  useContinuationCustodyTestState,
+} from "../auto-reply/continuation/custody/custody.test-support.js";
+vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/sessions/session-accessor.js")>()),
+  findTranscriptEvent: (
+    scope: unknown,
+    match:
+      | { kind?: string; runId?: string; excludeMirrors?: boolean }
+      | ((event: unknown) => boolean),
+  ) => findSeededContinuationTranscriptEvent(scope, match),
+}));
+
+import { stagePostCompactionDelegate } from "../auto-reply/continuation/delegate-store-post-compaction.js";
+import { resetDelegateStoreForTests } from "../auto-reply/continuation/delegate-store.js";
+import { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { resolveSessionStorePathCore } from "../config/sessions.js";
+import {
+  applySessionEntryLifecycleMutation,
+  listSessionEntriesCore,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../config/sessions/types.js";
+import { drainSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
+import {
+  findSeededContinuationTranscriptEvent,
+  runSubagentAnnounceWithAuthoritativeTranscript,
+} from "./subagent-announce.continuation-transcript.test-support.js";
+import { runSubagentAnnounceFlow as runSubagentAnnounceFlowCore } from "./subagents/announce/subagent-announce.js";
+import * as subagentSpawn from "./subagents/spawn/subagent-spawn.js";
+
+type AnnounceFlowParams = Parameters<typeof runSubagentAnnounceFlowCore>[0];
+
+async function runSubagentAnnounceFlow(params: AnnounceFlowParams) {
+  const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+  const existingKeys = new Set(
+    listSessionEntriesCore({ agentId: "main", storePath }).map(({ sessionKey }) => sessionKey),
+  );
+  for (const sessionKey of [params.childSessionKey, params.requesterSessionKey]) {
+    if (!existingKeys.has(sessionKey)) {
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey, storePath },
+        {
+          sessionId: `session-${sessionKey}`,
+          lifecycleRevision: `rev-${sessionKey}`,
+          updatedAt: Date.now(),
+        },
+      );
+    }
+  }
+  return await runSubagentAnnounceWithAuthoritativeTranscript(runSubagentAnnounceFlowCore, params);
+}
+
+function makeConfig() {
+  return {
+    session: { mainKey: "main", scope: "per-sender" as const },
+    agents: {
+      defaults: {
+        continuation: {
+          enabled: true,
+          maxChainLength: 10,
+          costCapTokens: 500_000,
+          minDelayMs: 0,
+          maxDelayMs: 0,
+          crossSessionTargeting: "disabled" as const,
+        },
+      },
+    },
+  };
+}
+
+async function writeSessionStore(data: Record<string, unknown>) {
+  const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+  const removals = listSessionEntriesCore({ agentId: "main", storePath }).map(({ sessionKey }) => ({
+    sessionKey,
+  }));
+  if (removals.length > 0) {
+    await applySessionEntryLifecycleMutation({ agentId: "main", storePath, removals });
+  }
+  for (const [sessionKey, entry] of Object.entries(data)) {
+    const record = entry as SessionEntry;
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey, storePath },
+      {
+        ...record,
+        sessionId: record.sessionId ?? `session-${sessionKey}`,
+        lifecycleRevision: record.lifecycleRevision ?? `rev-${sessionKey}`,
+      },
+    );
+  }
+}
+
+function buildLeafParams(bracket: string): AnnounceFlowParams {
+  return {
+    childSessionKey: "agent:main:subagent:postcompaction-route",
+    childRunId: "run-postcompaction-route",
+    requesterSessionKey: "agent:main:discord:dm:test-route",
+    task: "[continuation:chain-hop:1] Delegated task: leaf research",
+    roundOneReply: `Research result.\n${bracket}`,
+    timeoutMs: 30_000,
+    cleanup: "delete",
+    outcome: { status: "ok" as const },
+    silentAnnounce: true,
+    wakeOnReturn: true,
+  };
+}
+
+describe("announce-path post-compaction routing", () => {
+  let spawnSpy: ReturnType<typeof vi.spyOn>;
+  const stageMock = vi.mocked(stagePostCompactionDelegate);
+
+  useContinuationCustodyTestState();
+
+  beforeEach(async () => {
+    resetDelegateStoreForTests();
+    const params = buildLeafParams("");
+    await writeSessionStore({
+      [params.childSessionKey]: { sessionId: "session-child", updatedAt: Date.now() },
+      [params.requesterSessionKey]: { sessionId: "session-requester", updatedAt: Date.now() },
+    });
+    setRuntimeConfigSnapshot(makeConfig() as never);
+    stageMock.mockClear();
+    spawnSpy = vi.spyOn(subagentSpawn, "spawnSubagentDirect").mockResolvedValue({
+      status: "accepted",
+      context: "isolated",
+      childSessionKey: "agent:main:subagent:chain-next",
+      runId: "run-chain-next",
+    });
+  });
+
+  afterEach(() => {
+    spawnSpy.mockRestore();
+    clearRuntimeConfigSnapshot();
+    resetSystemEventsForTest();
+    resetDelegateStoreForTests();
+  });
+
+  it("post-compaction bracket → stagePostCompactionDelegate, NOT chain-spawn (the lifeboat-drop fix)", async () => {
+    const params = buildLeafParams("[[CONTINUE_DELEGATE: lifeboat leaf | post-compaction]]");
+    await runSubagentAnnounceFlow(params);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+
+    // The :995 fix: post-compaction routes to staging...
+    expect(stageMock).toHaveBeenCalledTimes(1);
+    // The staged custody record remains child-owned until the post-compaction seam releases it.
+    const stagedSessionKey = stageMock.mock.calls[0]?.[0];
+    expect(stagedSessionKey).toBe("agent:main:subagent:postcompaction-route");
+    expect(
+      await listCustodyRecordsForTest({
+        ownerSessionKey: "agent:main:subagent:postcompaction-route",
+      }),
+    ).toEqual([expect.objectContaining({ kind: "post_compaction", status: "queued" })]);
+    const stagedArg = stageMock.mock.calls[0]?.[1] as { task?: string };
+    expect(stagedArg.task).toContain("lifeboat leaf");
+    // ...AND the normal chain-spawn is NOT taken (mutual exclusion).
+    expect(spawnSpy).not.toHaveBeenCalled();
+  });
+
+  it("post-compaction + target threads targetSessionKey into the staged payload", async () => {
+    const params = buildLeafParams(
+      "[[CONTINUE_DELEGATE: targeted lifeboat | target=agent:main:other | post-compaction]]",
+    );
+    await runSubagentAnnounceFlow(params);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+
+    expect(stageMock).toHaveBeenCalledTimes(1);
+    const stagedArg = stageMock.mock.calls[0]?.[1] as { targetSessionKey?: string };
+    expect(stagedArg.targetSessionKey).toBe("agent:main:other");
+    expect(spawnSpy).not.toHaveBeenCalled();
+  });
+
+  it("normal bracket (no post-compaction) → chain-spawn, NOT staged (the inverse / mutual-exclusion)", async () => {
+    const params = buildLeafParams("[[CONTINUE_DELEGATE: normal leaf hop]]");
+    await runSubagentAnnounceFlow(params);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+
+    expect(stageMock).not.toHaveBeenCalled();
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("post-compaction bracket enqueues the delegate-staged-post-compaction system event", async () => {
+    const params = buildLeafParams("[[CONTINUE_DELEGATE: event-probe leaf | post-compaction]]");
+    await runSubagentAnnounceFlow(params);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+
+    expect(stageMock).toHaveBeenCalledTimes(1);
+    // The event follows the same child-owned post-compaction queue.
+    const events = drainSystemEventEntries("agent:main:subagent:postcompaction-route");
+    const stagedEvent = events.find((e) =>
+      (e.text ?? "").includes("[continuation:delegate-staged-post-compaction]"),
+    );
+    expect(stagedEvent).toBeDefined();
+  });
+});

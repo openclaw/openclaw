@@ -18,6 +18,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { declareAgentContinuationBackupTablesForTest } from "../state/schema-migration-backup-tables.test-support.js";
 import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import {
   checkDoctorAgentDeletionJournalPending,
@@ -188,6 +189,7 @@ function holdOpen(pathname: string) {
 
 describe("database migrations check", () => {
   it("reports a pending agent schema migration as work until the step migrates it", async () => {
+    declareAgentContinuationBackupTablesForTest();
     const env = { OPENCLAW_STATE_DIR: tempDirs.make("doctor-pending-migrations-") };
     vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
     const statePath = openOpenClawStateDatabase({ env }).path;

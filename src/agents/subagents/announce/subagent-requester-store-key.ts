@@ -25,3 +25,14 @@ export function resolveRequesterStoreKey(
   }
   return `agent:${agentId}:${raw}`;
 }
+
+export function resolveRequesterStorageKey(
+  cfg: OpenClawConfig,
+  requesterSessionKey: string,
+  explicitAgentId?: string,
+): string {
+  const raw = requesterSessionKey.trim();
+  return raw === "main" || raw === normalizeMainKey(cfg.session?.mainKey)
+    ? resolveRequesterStoreKey(cfg, raw, explicitAgentId)
+    : raw;
+}

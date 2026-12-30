@@ -6,6 +6,7 @@ import {
   appendTranscriptEventSnapshotSync,
   appendTranscriptMessageSnapshotSync,
 } from "../../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
+import type { SessionManagerIncognitoDatabase } from "../../config/sessions/session-manager-write-contract.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   assertSessionTranscriptInitialWriter,
@@ -17,6 +18,11 @@ import {
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { readUserTurnMentionInvitation } from "../../sessions/user-turn-transcript-admission.js";
+import {
+  assertActiveContinuationTurnNotFenced,
+  type ContinuationRouteHint,
+} from "../../state/continuation-turn-context.js";
+import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { getSessionCompactionPersistence } from "./session-compaction-persistence.js";
 import { transcriptAppendNeedsReload } from "./session-manager-append-codec.js";
@@ -61,8 +67,36 @@ export class SessionManagerNativePersistence extends SessionManagerHydration {
     }
   }
 
+  /** For synchronous writes: nothing downstream reads the session's adoptions, so read them here. */
   protected assertTranscriptWriteActive(): void {
     this.assertTranscriptViewAvailable();
+    this.#assertTranscriptWriter(
+      this.persistenceTarget
+        ? {
+            agentId: this.persistenceTarget.agentId,
+            sessionKey: this.persistenceTarget.sessionKey,
+          }
+        : undefined,
+    );
+  }
+
+  /**
+   * For worker writes: the worker reads the session's adoptions in its write transaction.
+   * An incognito session's own store holds no adoptions, so those writes keep the full check.
+   */
+  protected assertTranscriptWorkerWriteActive(
+    database?: OpenClawAgentDatabaseExecution | SessionManagerIncognitoDatabase,
+  ): void {
+    if (database && "withMetadata" in database) {
+      this.assertTranscriptWriteActive();
+      return;
+    }
+    this.assertTranscriptViewAvailable();
+    this.#assertTranscriptWriter();
+  }
+
+  #assertTranscriptWriter(continuationRoute?: ContinuationRouteHint): void {
+    assertActiveContinuationTurnNotFenced(continuationRoute);
     if (!this.persistenceTarget) {
       return;
     }

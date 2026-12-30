@@ -6,9 +6,17 @@ import {
   type DeliveryContext,
 } from "../../utils/delivery-context.shared.js";
 
+type PluginSubagentRequesterCapturedIdentity = Readonly<{
+  sessionId: string;
+  lifecycleRevision?: string;
+  continuationChainId?: string;
+}>;
+
 export type PluginSubagentRequesterContext = Readonly<{
   sessionKey: string;
   origin: Readonly<DeliveryContext>;
+  /** Eagerly captured original requester incarnation at selection time (`null` when unavailable). */
+  capturedIdentity?: PluginSubagentRequesterCapturedIdentity | null;
 }>;
 
 type PluginSubagentRequesterScope = {
@@ -27,15 +35,23 @@ const pluginSubagentRequesterScope = resolveGlobalSingleton<
 export function createPluginSubagentRequesterContext(params: {
   sessionKey?: string;
   origin?: DeliveryContext;
+  capturedIdentity?: PluginSubagentRequesterCapturedIdentity | null;
 }): PluginSubagentRequesterContext | undefined {
   const sessionKey = normalizeOptionalString(params.sessionKey);
   const origin = normalizeDeliveryContext(params.origin);
   if (!sessionKey || !origin?.channel || !origin.to) {
     return undefined;
   }
+  const capturedIdentity =
+    params.capturedIdentity === undefined
+      ? undefined
+      : params.capturedIdentity === null
+        ? null
+        : Object.freeze({ ...params.capturedIdentity });
   return Object.freeze({
     sessionKey,
     origin: Object.freeze(origin),
+    ...(capturedIdentity !== undefined ? { capturedIdentity } : {}),
   });
 }
 

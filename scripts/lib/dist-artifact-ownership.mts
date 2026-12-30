@@ -38,8 +38,11 @@ export async function runDistArtifactChild(
   args: string[] = [],
   options: Pick<RunManagedCommandOptions, "cwd" | "env" | "stdio" | "signal" | "onReady"> & {
     native?: boolean;
+    /** Node flags for the child, ahead of its entry; callers own which parent flags it keeps. */
+    execArgv?: readonly string[];
   } = {},
 ): Promise<number> {
+  const execArgv = options.execArgv ?? [];
   return withDistArtifactOwnership(
     rootDir,
     async () => {
@@ -49,7 +52,7 @@ export async function runDistArtifactChild(
           ...options,
           shell: false,
           cwd: options.cwd ?? rootDir,
-          args: distArtifactEntryArgs(script, args, options),
+          args: [...execArgv, ...distArtifactEntryArgs(script, args, options)],
         });
       }
       const claim = `child-${randomUUID()}`;
@@ -57,7 +60,7 @@ export async function runDistArtifactChild(
       fs.writeFileSync(claimPath, "Awaiting managed child completion.\n", { flag: "wx" });
       let joined = true;
       try {
-        const entryArgs = distArtifactEntryArgs(script, args, options);
+        const entryArgs = [...execArgv, ...distArtifactEntryArgs(script, args, options)];
         const entryIndex = entryArgs.indexOf(fileURLToPath(import.meta.url));
         entryArgs.splice(entryIndex + 1, 0, "--parent-claim", claim);
         return await runManagedCommand({

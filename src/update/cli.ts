@@ -29,6 +29,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { resolveRuntimeCompilerArgs } from "../infra/runtime-worker-url.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
@@ -246,6 +247,7 @@ async function delegateInstalledPackageUpdate(
   const tag = installedTarget ?? opts.tag;
   const argv = [
     process.execPath,
+    ...resolveRuntimeCompilerArgs(),
     launcher,
     "update",
     ...(tag ? ["--tag", tag] : []),
@@ -263,9 +265,7 @@ async function delegateInstalledPackageUpdate(
     timeoutMs: opts.timeoutMs ?? RUN_DEADLINE_MS,
     stdinFileDescriptor: process.stdin.fd,
     outputCapture: preparationJson ? { stdout: "head", stderr: "discard" } : "discard",
-    onOutputChunk: (chunk, stream) => {
-      process[preparationJson ? "stderr" : stream].write(chunk);
-    },
+    onOutputChunk: (chunk, to) => void process[preparationJson ? "stderr" : to].write(chunk),
     killProcessTree: true,
   });
   process.exitCode = result.code ?? 1;

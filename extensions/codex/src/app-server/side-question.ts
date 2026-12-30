@@ -54,11 +54,9 @@ import {
   shouldEnableCodexAppServerNativeToolSurface,
   shouldRequireCodexSandboxExecServerEnvironment,
 } from "./dynamic-tool-build.js";
-import { createCodexDynamicToolDiagnostics } from "./dynamic-tool-diagnostics.js";
 import {
   handleDynamicToolCallWithTimeout,
   resolveDynamicToolCallTimeoutMs,
-  toCodexDynamicToolProtocolResponse,
 } from "./dynamic-tool-execution.js";
 import { resolveCodexDynamicToolsLoading } from "./dynamic-tool-profile.js";
 import { createCodexDynamicToolBridge } from "./dynamic-tools.js";
@@ -110,6 +108,7 @@ import {
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
 import { cleanupCodexSideQuestion } from "./side-question-cleanup.js";
+import { runCodexSideQuestionDynamicToolCall } from "./side-question-dynamic-tool-call.js";
 import { buildCodexSideForkThreadConfig } from "./side-question-fork-config.js";
 import {
   acquireCodexSideQuestionClient,
@@ -137,7 +136,6 @@ import {
   CodexThreadPolicyHandoffError,
   refreshCodexThreadPolicy,
 } from "./thread-policy.js";
-import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
 import { buildCodexTemporalAdditionalContext } from "./turn-params.js";
 import type { CodexAppServerServerRequest, CodexThreadRouteScope } from "./turn-router.js";
 import { buildCodexUserInput } from "./user-input.js";
@@ -463,6 +461,8 @@ export async function runCodexAppServerSideQuestion(
         effectiveWorkspace: cwd,
         sandboxSessionKey,
         sandbox,
+        // Side questions never own continuation work; the parent turn does.
+        disableContinuationTools: true,
         nativeToolSurfaceEnabled,
         hostedWebSearchSurfaceEnabled: nativeToolSurfaceEnabled,
         nativeExecutionPolicy,
@@ -617,35 +617,27 @@ export async function runCodexAppServerSideQuestion(
         });
         setExecutionTimeoutMs?.(timeoutMs);
         const toolStartedAt = Date.now();
-        const diagnostics = createCodexDynamicToolDiagnostics({
+        const diagnosticContext = {
           call,
           agentId: sessionAgentId,
           runId: sideRunParams.runId,
           sessionId: params.sessionId,
           sessionKey: params.sessionKey,
-        });
-        diagnostics.started();
-        const toolCall = handleDynamicToolCallWithTimeout({
-          call,
-          toolBridge,
+        };
+        return (await runCodexSideQuestionDynamicToolCall({
+          diagnosticContext,
+          toolStartedAt,
+          activeDynamicToolCalls,
           signal,
-          timeoutMs,
-          observeToolTerminal: sideRunParams.observeToolTerminal,
-        });
-        activeDynamicToolCalls.add(toolCall);
-        try {
-          const response = await toolCall;
-          diagnostics.terminal(response, Math.max(0, Date.now() - toolStartedAt));
-          return toCodexDynamicToolProtocolResponse(response) as JsonValue;
-        } catch (error) {
-          diagnostics.error(
-            Math.max(0, Date.now() - toolStartedAt),
-            signal.aborted ? resolveCodexToolAbortTerminalReason(signal) : "failed",
-          );
-          throw error;
-        } finally {
-          activeDynamicToolCalls.delete(toolCall);
-        }
+          execute: () =>
+            handleDynamicToolCallWithTimeout({
+              call,
+              toolBridge,
+              signal,
+              timeoutMs,
+              observeToolTerminal: sideRunParams.observeToolTerminal,
+            }),
+        })) as JsonValue;
       };
 
       const serviceTier = binding.serviceTier ?? appServer.serviceTier;

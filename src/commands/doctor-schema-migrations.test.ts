@@ -33,6 +33,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { restorePreTemplateStateIdentifiersForTest } from "../state/openclaw-state-schema.test-support.js";
 import { resolveSchemaMigrationBackupTables } from "../state/schema-migration-backup-scope.js";
+import { declareAgentContinuationBackupTablesForTest } from "../state/schema-migration-backup-tables.test-support.js";
 import { assertSqliteMigrationScopePreserved } from "../state/sqlite-migration-scope.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { assertDoctorMaintenanceReady } from "./doctor-maintenance-inspection.js";
@@ -135,6 +136,9 @@ it("attributes version and additive schema preparation before admitting retained
 it.each(["committed", "failed", "restored"] as const)(
   "carries no prior full verification across a Doctor version step (%s)",
   async (source) => {
+    if (source === "restored") {
+      declareAgentContinuationBackupTablesForTest();
+    }
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       openOpenClawAgentDatabase({ agentId: "donor", env: state.env });
       closeOpenClawAgentDatabasesForTest();
@@ -160,6 +164,28 @@ it.each(["committed", "failed", "restored"] as const)(
         }
       }
       await withMaintenance(async () => {
+        if (source === "failed") {
+          expect(resolveSchemaMigrationBackupTables(migration)).toBeUndefined();
+          const preparedDiscovery = prepareAgentDatabaseMigrationDiscovery({
+            env: state.env,
+            configuredAgentDatabaseTargets: [{ agentId: migration.agentId, path: migration.path }],
+          });
+          const prepared = await prepareDoctorDatabaseMigrations(
+            migrationParams(state.env, migrations),
+          );
+          expect(prepared.warnings).toEqual([]);
+          expect(prepared.versionMigrations).toBeUndefined();
+          preparedDiscovery.versionMigrations = prepared.versionMigrations;
+          await expect(
+            migrateLegacyMediaPersistence({ env: state.env, preparedDiscovery }),
+          ).resolves.toMatchObject({
+            changes: [],
+            warnings: [
+              expect.stringContaining("column definitions differ for context_engine_turn_outbox"),
+            ],
+          });
+          return;
+        }
         const prepared = prepareDoctorDatabaseMigrations(migrationParams(state.env, migrations));
         if (source === "committed") {
           expect((await prepared).warnings).toEqual([]);
@@ -167,6 +193,15 @@ it.each(["committed", "failed", "restored"] as const)(
           await expect(prepared).rejects.toThrow(/context_engine_turn_outbox|last_error/);
         }
       });
+      if (source === "failed") {
+        expect(
+          fs
+            .readdirSync(path.dirname(migration.path))
+            .filter((name) => name.includes(".pre-startup-migration-")),
+        ).toEqual([expect.stringMatching(/\.pre-startup-migration-[a-f0-9-]{36}\.bak$/u)]);
+        using database = new DatabaseSync(migration.path, { readOnly: true });
+        expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(26);
+      }
       if (source === "restored") {
         const archive = fs
           .readdirSync(path.dirname(migration.path))
@@ -269,6 +304,9 @@ it.each([
 ] as const)(
   "carries only full upgrade verification into runtime admission ($check, update=$update)",
   async ({ check, update }) => {
+    if (!update) {
+      declareAgentContinuationBackupTablesForTest();
+    }
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       if (update) {
         state.env.OPENCLAW_UPDATE_IN_PROGRESS = "1";
@@ -376,6 +414,7 @@ it.each([
 );
 
 it("excludes an older database that is both pending and indeterminate from version receipts", async () => {
+  declareAgentContinuationBackupTablesForTest();
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     openOpenClawStateDatabase({ env: state.env });
     const targets = ["indeterminate"].map((agentId) => ({
@@ -422,6 +461,7 @@ it("excludes an older database that is both pending and indeterminate from versi
 });
 
 it("bounds the version phase and restores a committed member when a later migration fails", async () => {
+  declareAgentContinuationBackupTablesForTest();
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const pathname = state.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
     using database = openLegacyDatabase(pathname);
@@ -548,6 +588,7 @@ it("bounds the version phase and restores a committed member when a later migrat
 });
 
 it("preserves orphan history before admitting a group of scoped version migrations", async () => {
+  declareAgentContinuationBackupTablesForTest();
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     openOpenClawStateDatabase({ env: state.env });
     const migrations = ["healthy", "main"].map((agentId) => ({
@@ -646,6 +687,9 @@ it.each([
 ])(
   "prepares shared state before agent writes (versionPhase=$versionPhase, drift=$drift)",
   async ({ versionPhase, drift }) => {
+    if (versionPhase) {
+      declareAgentContinuationBackupTablesForTest();
+    }
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const shared = openOpenClawStateDatabase({ env: state.env });
       ensureGitHubPublicationSchema(shared.db);

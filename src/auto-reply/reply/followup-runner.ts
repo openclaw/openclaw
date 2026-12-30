@@ -358,6 +358,7 @@ export function createFollowupRunner(
             opts: deliveryOpts,
           });
           await turnCompletion?.complete();
+          await accounting?.scheduleContinuation();
           return { decision: resolved, accounting };
         },
       );

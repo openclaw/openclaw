@@ -197,7 +197,7 @@ export function createUpdateCliFixture(fixtureOptions: { databaseEngines?: strin
       "gateway install failure fixture",
     );
     vi.mocked(update.runCommandWithTimeout).mockImplementation((argv, options) =>
-      argv[1] === entrypoint && argv[2] === "gateway" && argv[3] === "install"
+      assert.isCliCommand(argv, entrypoint, "gateway", "install")
         ? runFailure(argv, options)
         : runPrevious(argv, options),
     );
@@ -223,7 +223,9 @@ export function createUpdateCliFixture(fixtureOptions: { databaseEngines?: strin
         "command fixture",
       );
       vi.mocked(update.runCommandWithTimeout).mockImplementation(async (argv, options) =>
-        argv[2] === "completion" ? createCommandResult(result) : run(argv, options),
+        assert.isCliCommand(argv, undefined, "completion")
+          ? createCommandResult(result)
+          : run(argv, options),
       );
     },
     expectFailedManagedGitRestart: (message: string) => {
@@ -241,10 +243,11 @@ export function createUpdateCliFixture(fixtureOptions: { databaseEngines?: strin
       const calls = vi
         .mocked(update.runExec)
         .mock.calls.filter(
-          ([, args]) => args[0] === FRESH_POST_UPDATE_ENTRYPOINT && args[1] === "doctor",
+          ([, args]) => args[args.indexOf(FRESH_POST_UPDATE_ENTRYPOINT) + 1] === "doctor",
         );
       expect(calls).toHaveLength(1);
       expect(calls[0]?.[1]).toEqual([
+        ...assert.compilerArgs,
         FRESH_POST_UPDATE_ENTRYPOINT,
         "doctor",
         "--repair",
@@ -327,11 +330,11 @@ export function createUpdateCliFixture(fixtureOptions: { databaseEngines?: strin
       );
       vi.mocked(update.runCommandWithTimeout).mockImplementation(async (argv, options) => {
         const result = await runPrevious(argv, options);
-        if (argv[1] === entrypoint && argv[2] === "gateway" && result.code === 0) {
-          if (argv[3] === "install") {
+        if (assert.isCliCommand(argv, entrypoint, "gateway") && result.code === 0) {
+          if (assert.isGatewayCommand(argv, "install")) {
             primeServiceCommand([argv[0], entrypoint, "gateway", "run"]);
           }
-          if (argv[3] === "restart") {
+          if (assert.isGatewayCommand(argv, "restart")) {
             mockGatewayHealth(VERSION, "updated-gateway", "fixture-original-build");
           }
         }

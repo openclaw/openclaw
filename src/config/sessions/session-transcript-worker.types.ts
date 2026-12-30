@@ -52,6 +52,7 @@ import type {
   SessionTranscriptVisibleMessageDeltaResult,
 } from "./session-accessor.sqlite-contract.js";
 import type {
+  ExactSessionEntryReadOnlyResult,
   SessionIdentityEvidenceIdentity,
   SessionIdentityEvidenceResult,
 } from "./session-accessor.sqlite-entry-availability.js";
@@ -108,6 +109,8 @@ import type {
   SessionRetirementReadWorkerInput,
 } from "./session-retirement-read.types.js";
 import type {
+  ContinuationRouteBlockWorkerInput,
+  SessionRowAvailabilityWorkerInput,
   SessionRowFactsWorkerInput,
   SessionRowFactsWorkerResult,
   SessionRowPresenceWorkerInput,
@@ -398,6 +401,8 @@ export type SessionHistoryWorkerInput =
   | SessionTranscriptAnchorsWorkerInput
   | SessionActivitySummarySourceWorkerInput
   | SessionRowPresenceWorkerInput
+  | SessionRowAvailabilityWorkerInput
+  | ContinuationRouteBlockWorkerInput
   | SessionProjectionScanWorkerInput
   | SessionProjectionStatusWorkerInput
   | SessionMembersWorkerInput
@@ -558,6 +563,14 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
       source: SessionActivitySummaryBatchResult;
     };
     "session-row-presence": boolean;
+    "session-row-availability": {
+      kind: "session-row-availability";
+      result: ExactSessionEntryReadOnlyResult;
+    };
+    "continuation-route-block": {
+      kind: "continuation-route-block";
+      blocked: boolean | undefined;
+    };
     "projection-scan": { kind: "projection-scan"; page: TranscriptIndexScanPage };
     "projection-status": boolean;
     "session-members": { kind: "session-members" } & SessionMembersSnapshot;
@@ -728,6 +741,12 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readStats: SessionHistoryReader<"transcript-stats", "stats">;
     readActivitySummarySource: SessionHistoryReader<"session-activity-summary-source", "source">;
     readEntryPresence: (scope: SessionRowPresenceWorkerInput["scope"]) => Promise<boolean>;
+    readEntryAvailability: (
+      scope: SessionRowAvailabilityWorkerInput["scope"],
+    ) => Promise<ExactSessionEntryReadOnlyResult>;
+    readContinuationRouteBlock: (
+      scope: ContinuationRouteBlockWorkerInput["scope"],
+    ) => Promise<boolean | undefined>;
     scanProjections: CancellableSessionHistoryReader<"projection-scan", "page">;
     readProjectionStatus: CancellableSessionHistoryReader<"projection-status">;
     readIdentityEvidence: CancellableSessionHistoryReader<"session-identity-evidence", "evidence">;

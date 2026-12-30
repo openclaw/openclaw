@@ -13,6 +13,7 @@ import { runBeforeAgentReplyForTurn } from "../../plugins/before-agent-reply.js"
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createReplyContinuationController } from "./agent-runner-continuation.js";
 import { executePreparedReplyAgentRun } from "./agent-runner-execute.js";
 import { executeAgentTurn } from "./agent-runner-execution.js";
 import { createTestFollowupRun } from "./agent-runner.test-fixtures.js";
@@ -119,9 +120,24 @@ it("keeps a cron context prefix readable while an inbound turn waits for actor a
     });
     const typing = createMockTypingController();
     followupRun.turnAdoptionLifecycle = { onAdopted: adopted };
+    const getActiveSessionEntry = () => entry;
+    const setActiveSessionEntry = (next: InternalSessionEntry | undefined) => {
+      if (next) {
+        entry = next;
+      }
+    };
     const inbound = executePreparedReplyAgentRun({
       ...target,
       ...inputAdmission,
+      continuation: createReplyContinuationController({
+        cfg: {},
+        sessionKey: target.sessionKey,
+        storePath: undefined,
+        isContinuationWake: false,
+        activeSessionStore: undefined,
+        getActiveSessionEntry,
+        setActiveSessionEntry,
+      }),
       followupRun,
       replyOperation,
       activeIsNewSession: false,
@@ -129,7 +145,7 @@ it("keeps a cron context prefix readable while an inbound turn waits for actor a
       cfg: {},
       commandBody: "incoming DM",
       defaultModel: "test",
-
+      isContinuationWake: false,
       queueKey: target.sessionKey,
       resolvedQueue: { mode: "followup" },
       sessionCtx: { Provider: "telegram" },
@@ -147,7 +163,8 @@ it("keeps a cron context prefix readable while an inbound turn waits for actor a
       typingMode: "never",
       typingSignals: createTypingSignaler({ typing, mode: "never" }),
       applyReplyToMode: (payload) => payload,
-      getActiveSessionEntry: () => entry,
+      getActiveSessionEntry,
+      setActiveSessionEntry,
       onCompactionNoticePayload: () => {},
       resolveVisibleReplyDelivery: async () => false,
       returnWithQueuedFollowupDrain: (value) => value,

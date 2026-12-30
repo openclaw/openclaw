@@ -13,7 +13,7 @@ import type {
   recordSessionParticipant,
   listSessionParticipantsReadOnly,
 } from "../../config/sessions/session-accessor.js";
-import type { resetSessionEntryLifecycle } from "../../config/sessions/session-accessor.lifecycle.js";
+import type { resetSessionEntryLifecyclePinned } from "../../config/sessions/session-accessor.lifecycle.js";
 import type { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import type { readTranscriptMutationStateInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-state.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -27,7 +27,7 @@ const mocks = vi.hoisted(() => ({
   updateSessionStore: vi.fn(),
   applySessionEntryReplacements: vi.fn(),
   patchSessionEntryTarget: vi.fn(),
-  resetSessionEntryLifecycle: vi.fn<typeof resetSessionEntryLifecycle>(),
+  resetSessionEntryLifecycle: vi.fn<typeof resetSessionEntryLifecyclePinned>(),
   persistSessionTranscriptTurn: vi.fn(),
   stageSessionPendingInput: vi.fn<typeof stageSessionPendingInput>(),
   recordSessionParticipant: vi.fn<typeof recordSessionParticipant>(async () => "inserted"),
@@ -225,7 +225,7 @@ vi.mock("../../config/sessions/session-accessor.lifecycle.js", async () => ({
   ...(await vi.importActual<typeof import("../../config/sessions/session-accessor.lifecycle.js")>(
     "../../config/sessions/session-accessor.lifecycle.js",
   )),
-  resetSessionEntryLifecycle: mocks.resetSessionEntryLifecycle,
+  resetSessionEntryLifecyclePinned: mocks.resetSessionEntryLifecycle,
 }));
 
 vi.mock("../../config/sessions/session-accessor.pending-inputs.js", async () => {

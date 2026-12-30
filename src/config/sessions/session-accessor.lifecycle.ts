@@ -1,6 +1,10 @@
+import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
+import { INCOGNITO_AGENT_SQLITE_BASENAME } from "../../state/openclaw-agent-db.paths.js";
+import { resolveStateDir } from "../paths.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import {
   clearPluginHostCleanupTarget,
@@ -24,13 +28,72 @@ import {
   resolveProjectionExistingEntry,
   SessionLabelOwnerIndex,
 } from "./session-entry-selection.js";
+
+type SqliteLifecycleRuntime = typeof import("./session-accessor.sqlite-lifecycle.js");
+
+const loadSqliteLifecycleRuntime = createLazyRuntimeModule<SqliteLifecycleRuntime>(
+  () => import("./session-accessor.sqlite-lifecycle.js"),
+);
+
+/**
+ * Pins the state owner for one lifecycle call.
+ *
+ * Must run in the caller's synchronous frame. The lazy runtime load below is an
+ * await, so a caller that mutates `OPENCLAW_STATE_DIR` after calling would
+ * otherwise redirect work whose owner was already selected — the static import
+ * this replaced resolved the owner before any suspension. An explicit
+ * incognito sentinel already names its physical root, and pinning ambient
+ * state onto it would retarget it, so it passes through unchanged.
+ */
+function captureLifecycleParams<T extends { env?: NodeJS.ProcessEnv; storePath?: string }>(
+  params: T,
+): T {
+  if (
+    !params.env &&
+    params.storePath &&
+    path.basename(params.storePath) === INCOGNITO_AGENT_SQLITE_BASENAME
+  ) {
+    return params;
+  }
+  const env = { ...(params.env ?? process.env) };
+  env.OPENCLAW_STATE_DIR = resolveStateDir(env);
+  return { ...params, env };
+}
+
+// Artifact cleanup moved to its own worker-planned owner; it does not load the
+// SQLite lifecycle module, so a static re-export keeps the lazy boundary intact.
 export { cleanupSessionLifecycleArtifactsCore } from "./session-accessor.sqlite-artifact-cleanup.js";
-export {
-  deleteSessionEntryLifecycle,
-  rollbackAgentHarnessSessionEntryLifecycle,
-  rollbackPluginOwnedSessionEntryLifecycle,
-  resetSessionEntryLifecycle,
-} from "./session-accessor.sqlite-lifecycle.js";
+
+export const deleteSessionEntryLifecyclePinned: SqliteLifecycleRuntime["deleteSessionEntryLifecycle"] =
+  async (params) => {
+    const captured = captureLifecycleParams(params);
+    const runtime = await loadSqliteLifecycleRuntime();
+    return await runtime.deleteSessionEntryLifecycle(captured);
+  };
+
+export const resetSessionEntryLifecyclePinned: SqliteLifecycleRuntime["resetSessionEntryLifecycle"] =
+  async (params) => {
+    const captured = captureLifecycleParams(params);
+    const runtime = await loadSqliteLifecycleRuntime();
+    return await runtime.resetSessionEntryLifecycle(captured);
+  };
+
+export const rollbackAgentHarnessSessionEntryLifecyclePinned: SqliteLifecycleRuntime["rollbackAgentHarnessSessionEntryLifecycle"] =
+  async (params) => {
+    const captured = captureLifecycleParams(params);
+    const runtime = await loadSqliteLifecycleRuntime();
+    return await runtime.rollbackAgentHarnessSessionEntryLifecycle(captured);
+  };
+
+export const rollbackPluginOwnedSessionEntryLifecyclePinned: SqliteLifecycleRuntime["rollbackPluginOwnedSessionEntryLifecycle"] =
+  async (params) => {
+    const captured = captureLifecycleParams(params);
+    const runtime = await loadSqliteLifecycleRuntime();
+    return await runtime.rollbackPluginOwnedSessionEntryLifecycle(captured);
+  };
+
+// Session lifecycle storage is canonical SQLite; projection exports remain on
+// their actual transaction owner while row-lifecycle work is loaded on demand.
 export {
   applySessionEntryLifecycleMutation,
   applySessionEntryReplacements,

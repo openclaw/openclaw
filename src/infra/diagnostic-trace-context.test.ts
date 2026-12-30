@@ -12,6 +12,7 @@ import {
   isValidDiagnosticSpanId as isSpanId,
   isValidDiagnosticTraceId as isTraceId,
   parseDiagnosticTraceparent as parse,
+  resetDiagnosticTraceContextForTest,
   runWithDiagnosticTraceContext as withTrace,
 } from "./diagnostic-trace-context.js";
 
@@ -39,7 +40,10 @@ it("creates a normalized context from explicit fields or traceparent", () => {
   expect(
     create({ traceId: TRACE_ID.toUpperCase(), spanId: SPAN_ID.toUpperCase(), traceFlags: "00" }),
   ).toEqual({ ...ROOT, traceFlags: "00" });
-  expect(create({ traceparent: `00-${TRACE_ID}-${SPAN_ID}-01` })).toEqual(ROOT);
+  expect(create({ traceparent: `00-${TRACE_ID}-${SPAN_ID}-01` })).toEqual({
+    ...ROOT,
+    spanIdSource: "remote",
+  });
 });
 
 it("generates valid non-zero ids for fallback contexts", () => {
@@ -102,6 +106,17 @@ it("carries active trace context across async work and restores outer scopes", a
     expect(active()).toEqual(outer);
   });
 
+  expect(active()).toBeUndefined();
+});
+
+it("resets the process-global trace scope used by test isolation", () => {
+  const trace = create({ traceId: TRACE_ID, spanId: SPAN_ID });
+
+  withTrace(trace, () => {
+    expect(active()).toEqual(trace);
+    resetDiagnosticTraceContextForTest();
+    expect(active()).toBeUndefined();
+  });
   expect(active()).toBeUndefined();
 });
 

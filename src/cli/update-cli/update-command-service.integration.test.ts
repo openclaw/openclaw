@@ -63,6 +63,7 @@ import {
   maybeRestartService,
   maybeStopManagedServiceBeforeMutableUpdate,
 } from "./update-command-service.js";
+import { compilerArgs, isGatewayCommand } from "./update-command-transport.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   launchctl: vi.fn<typeof import("../../daemon/launchd-exec.js").execLaunchctl>(),
@@ -456,7 +457,9 @@ describe("preserved update activation with real version guards", () => {
         "ok",
       );
       expect(startupReads).toBe(1);
-      expect(mocks.child.mock.calls.map(([argv]) => argv[3])).toEqual(["install"]);
+      expect(mocks.child.mock.calls.map(([argv]) => argv[compilerArgs.length + 3])).toEqual([
+        "install",
+      ]);
       expect(mocks.restart).not.toHaveBeenCalled();
       expect(completeUpdateCommandRun(result, run)).toMatchObject({
         status: "ok",
@@ -591,7 +594,7 @@ describe("preserved update activation with real version guards", () => {
       const before = await stopForUpdate(mode === "git" ? "git" : "package");
       const repair = vi.spyOn(startRepair, "repairLoadedGatewayServiceForStart");
       mocks.child.mockImplementation(async (args) => {
-        if (args.includes("install")) {
+        if (isGatewayCommand(args, "install")) {
           mocks.capability.mockResolvedValue({
             kind: denial,
             reason: denial === "sealed" ? "foreign-owner" : "inspection-failed",
@@ -625,7 +628,7 @@ describe("preserved update activation with real version guards", () => {
         }
         const program = new Command().exitOverride();
         addGatewayServiceCommands(program.command("gateway"));
-        await program.parseAsync(args.slice(2), { from: "user" });
+        await program.parseAsync(args.slice(compilerArgs.length + 2), { from: "user" });
         return commandResult({
           stdout: JSON.stringify(mocks.writeJson.mock.lastCall?.[0]),
         });
@@ -734,7 +737,7 @@ describe("preserved update activation with real version guards", () => {
           await runDaemonRestart(opts);
         });
       try {
-        await program.parseAsync(args.slice(2), { from: "user" });
+        await program.parseAsync(args.slice(compilerArgs.length + 2), { from: "user" });
         return commandResult({ stderr });
       } catch (error) {
         if (!(error instanceof Error) || !error.message.includes("unknown option")) {
@@ -749,8 +752,9 @@ describe("preserved update activation with real version guards", () => {
       serviceEnv: before.serviceEnv,
     });
     expect(activated).toBe("failed");
-    expect(mocks.error.mock.calls.flat().join("\n")).toContain("unknown option");
-    expect(mocks.error.mock.calls.flat().join("\n")).toContain("stopped");
+    const errors = mocks.error.mock.calls.flat().join("\n");
+    expect(errors).toContain("unknown option '--preserve-definition'");
+    expect(errors).toContain("stopped");
     expectUncalled(repair, mocks.restart, mocks.health);
   });
 

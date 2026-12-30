@@ -243,13 +243,20 @@ export function captureOperatorToolGatewayContinuationContextInternal(
         signal: lifetime.signal,
         release,
         run: runInScope,
-        async runWithRequester<T>(run: () => Promise<T>, agentId?: string): Promise<T> {
+        async runWithRequester<T>(
+          run: () => Promise<T>,
+          agentId?: string,
+          admissionOptions?: { queuedStart?: true },
+        ): Promise<T> {
           assertCurrent();
-          const admitted = await captureGatewayOperatorContinuation({
-            agentId: agentId ?? target?.agentId,
-            client: continuationScope.client ?? null,
-            context: resolved.context,
-          });
+          const admitted = await captureGatewayOperatorContinuation(
+            {
+              agentId: agentId ?? target?.agentId,
+              client: continuationScope.client ?? null,
+              context: resolved.context,
+            },
+            admissionOptions,
+          );
           try {
             return await runInScope(() =>
               withPluginRuntimeGatewayRequestScope(

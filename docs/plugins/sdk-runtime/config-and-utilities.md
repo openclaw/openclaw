@@ -115,6 +115,12 @@ module; do not pass source with `eval: true`.
 | Dependency-owned child program        | `resolveRuntimeDependencyEntrypointUrl(name, import.meta.url)`, launched with `resolveRuntimeWorkerEnv(url, env)`. Its dependencies are not embedded in a standalone executable. |
 | Copied program asset                  | `resolvePluginRuntimeProcessAssetUrl(name, packageRoot)`. Keep the package `staticAssets` declaration in line with the runtime manifest.                                         |
 
+`resolveRuntimeWorkerArgv` applies the host's Node/Bun loader policy, including
+the explicit Node compiler flags (`--no-opt`, `--[no-]maglev`,
+`--[no-]concurrent-sparkplug`) the host was started with. Worker threads already
+share those process-wide flags, so `createCpuTrackedWorker` removes them from a
+Worker's `execArgv`.
+
 **Worker pools.** Construct `WorkerTaskPool` with a `workerClass` or a numeric
 `maxWorkers`; `workerClass` wins when both are set, so a published plugin can keep
 a numeric limit for older hosts.

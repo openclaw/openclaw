@@ -9,6 +9,7 @@ export async function withSubagentStandingInstructions(params: {
   config?: OpenClawConfig;
   spawnDepth?: number;
   persistent?: string;
+  launchRemainder?: (persistent: string | undefined, standing: string) => string | undefined;
 }): Promise<string | undefined> {
   const { sessionKey, persistent } = params;
   if (!sessionKey || !isSubagentSessionKey(sessionKey)) {
@@ -26,8 +27,10 @@ export async function withSubagentStandingInstructions(params: {
   }).trimEnd();
   const supplied =
     persistent?.trimEnd() === instructions || persistent?.startsWith(`${instructions}\n\n`);
-  return joinPresentTextSegments([
-    instructions,
-    supplied ? persistent?.slice(instructions.length).trim() : persistent,
-  ]);
+  const remainder = !supplied
+    ? persistent
+    : params.launchRemainder
+      ? params.launchRemainder(persistent, instructions)
+      : persistent?.slice(instructions.length).trim();
+  return joinPresentTextSegments([instructions, remainder]);
 }

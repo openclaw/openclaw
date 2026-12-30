@@ -239,16 +239,18 @@ export function handleMessageUpdate(
     const isResponsesCommentary = isResponsesTextEvent;
     const hadResponsesCommentaryText = isResponsesCommentary && Boolean(ctx.state.deltaBuffer);
     const hasCompletedText = evtType === "text_end" && typeof assistantRecord?.content === "string";
-    if (isResponsesCommentary && (chunk || hasCompletedText)) {
+    // Every commentary transport accumulates its raw chunks so continuation markers can
+    // span deltas and message_end can dedupe against the buffer. Only Responses displays
+    // from that buffer; other transports re-extract an already-cumulative snapshot.
+    if (isResponsesCommentary && hasCompletedText) {
       ctx.state.deltaBufferIsCommentary = true;
-      if (hasCompletedText) {
-        // Responses can replace earlier deltas when the item completes.
-        ctx.state.streamBlockText = content;
-        ctx.state.deltaBuffer = content;
-      } else {
-        ctx.state.deltaBuffer += chunk;
-        ctx.state.commentaryDelta = (ctx.state.commentaryDelta ?? "") + chunk;
-      }
+      // Responses can replace earlier deltas when the item completes.
+      ctx.state.streamBlockText = content;
+      ctx.state.deltaBuffer = content;
+    } else if (chunk) {
+      ctx.state.deltaBuffer += chunk;
+      ctx.state.deltaBufferIsCommentary = true;
+      ctx.state.commentaryDelta = (ctx.state.commentaryDelta ?? "") + chunk;
     }
     if (textDelta && Date.now() < (ctx.state.nextCommentaryAt ?? 0)) {
       return undefined;

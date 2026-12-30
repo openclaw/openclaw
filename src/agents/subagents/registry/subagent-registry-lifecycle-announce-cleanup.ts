@@ -4,6 +4,7 @@ import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-requ
 import { defaultRuntime } from "../../../runtime.js";
 import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
+import { isContinuationFoldHoldPersistenceError } from "../../subagent-announce.continuation.accounting.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import { reserveSubagentCompletionControllerSource } from "../announce/subagent-announce-controller-source.js";
 import {
@@ -29,12 +30,14 @@ import {
   resolveRequesterDeliveryOutcome,
 } from "./subagent-delivery-state.js";
 import { resolveAnnounceDeliveryDeadline } from "./subagent-registry-cleanup.js";
+import { MIN_ANNOUNCE_RETRY_DELAY_MS } from "./subagent-registry-helpers.js";
 import {
   retireSupersededCleanupIfNeeded,
   beginSubagentCleanup,
   runDetachedCleanupAttempt,
   runWithSubagentCleanupWorkAdmission,
   isSubagentCompletionDeliveryAllowed,
+  scheduleResumeSubagentRun,
 } from "./subagent-registry-lifecycle-cleanup.js";
 import type { SubagentLifecycleAnnounceCleanupContext } from "./subagent-registry-lifecycle-context.js";
 import {
@@ -42,7 +45,11 @@ import {
   hasPriorRequesterDeliveryMirror,
   recordAnnounceDeliveryResult,
 } from "./subagent-registry-lifecycle-delivery.js";
-import { finalizeSubagentCleanup } from "./subagent-registry-lifecycle-finalize-cleanup.js";
+import {
+  finalizeSubagentCleanup,
+  hasUnresolvedContinuationElection,
+  needsContinuationElectionCheck,
+} from "./subagent-registry-lifecycle-finalize-cleanup.js";
 import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
 import { createSubagentChildSessionCleanup } from "./subagent-registry-lifecycle-session-cleanup.js";
 import { scheduleRequesterSettleWakes } from "./subagent-registry-lifecycle-wake.js";
@@ -55,6 +62,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   assertSubagentRegistryWriteOutcomeKnown,
 } from "./subagent-registry-persistence.js";
+import { isSubagentSpawnArmed } from "./subagent-registry-spawn-acceptance.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { observeSubagentRequesterDelivery } from "./subagent-requester-delivery.js";
 import { hasRequesterCompletionCohort } from "./subagent-requester-settle-identity.js";
@@ -124,7 +132,9 @@ export const resumeAncestorCleanup = (
       entry.cleanupHandled ||
       context.cleanupFailureCounts.has(getSubagentRunRuntimeKey(entry)) ||
       isDeliverySuspended(entry) ||
-      params.suppressAnnounceForSteerRestart(entry)
+      params.suppressAnnounceForSteerRestart(entry) ||
+      // F5 (H1): an armed ancestor is not given up or resumed by the walk.
+      isSubagentSpawnArmed(entry)
     ) {
       continue;
     }
@@ -146,6 +156,11 @@ export const startSubagentAnnounceCleanupFlow = (
   let runId = entry.runId;
   const runtimeKey = getSubagentRunRuntimeKey(observedEntry);
   if (entry.killReconciliation) {
+    return false;
+  }
+  if (entry.spawnAcceptance) {
+    // G1 (H1): no delivery while the spawn's acceptance is unconfirmed; the
+    // confirmation flush re-enters here, and a rollback suppresses delivery.
     return false;
   }
   const cleanup = entry.cleanup;
@@ -212,7 +227,13 @@ export const startSubagentAnnounceCleanupFlow = (
   );
   const { childSessionEffectsAllowed, prepareChildSessionEffects, cleanupChildSession } =
     childSessionCleanup;
-  if (!awaitsDescendants() && alreadyDelivered()) {
+  const continuationEnabled =
+    params.getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
+  if (
+    !awaitsDescendants() &&
+    alreadyDelivered() &&
+    !needsContinuationElectionCheck(entry, continuationEnabled)
+  ) {
     runCleanup(async () => {
       if (!isSubagentDeliveryClosed(entry) && !(await cleanupChildSession())) {
         return;
@@ -245,7 +266,11 @@ export const startSubagentAnnounceCleanupFlow = (
       }
       return;
     }
-    if (awaitsDescendants() && alreadyDelivered()) {
+    if (
+      awaitsDescendants() &&
+      alreadyDelivered() &&
+      !needsContinuationElectionCheck(entry, continuationEnabled)
+    ) {
       if (!isSubagentDeliveryClosed(entry) && !(await cleanupChildSession())) {
         return;
       }
@@ -264,7 +289,10 @@ export const startSubagentAnnounceCleanupFlow = (
       skipRequesterDelivery: entry.suppressCompletionDelivery === true,
     });
   };
-  if (entry.expectsCompletionMessage === false || skipRequesterDelivery) {
+  if (
+    (entry.expectsCompletionMessage === false || skipRequesterDelivery) &&
+    !needsContinuationElectionCheck(entry, continuationEnabled)
+  ) {
     runCleanup(finishWithoutDelivery);
     return true;
   }
@@ -285,7 +313,12 @@ export const startSubagentAnnounceCleanupFlow = (
   let waitForRequesterDelivery: (() => Promise<void> | undefined) | undefined;
   let childCleanupPending = false;
   let childCleanupFailure: { error: unknown } | undefined;
-  const finalizeAnnounceCleanup = async (announceOutcome: SubagentAnnounceFlowOutcome) => {
+  const finalizeAnnounceCleanup = async (
+    announceOutcome: SubagentAnnounceFlowOutcome,
+    continuationElectionResolved = false,
+    durableBracketDecision = false,
+    requesterIdentityUnproven = false,
+  ) => {
     assertPersistenceCurrent();
     if (!context.isCleanupAttemptCurrent(entry, cleanupGeneration)) {
       await retireSupersededCleanupIfNeeded(context, entry, cleanupGeneration);
@@ -330,16 +363,22 @@ export const startSubagentAnnounceCleanupFlow = (
         }
       });
     }
+    const identityUnproven = requesterIdentityUnproven || announceOutcome === "requester_unproven";
     await finalizeSubagentCleanup(
       context,
       entry,
-      cleanup,
+      identityUnproven ? "keep" : cleanup,
       resolveAnnounceCleanupOutcome(announceOutcome, {
         delivered: shouldCreditPriorDelivery,
         handedOff,
       }),
       cleanupGeneration,
       stateContext,
+      {
+        continuationElectionResolved,
+        durableBracketDecision,
+        ...(identityUnproven ? { skipRequesterDelivery: true } : {}),
+      },
     );
   };
 
@@ -354,7 +393,10 @@ export const startSubagentAnnounceCleanupFlow = (
   const announceParams: Parameters<RunSubagentAnnounceFlow>[0] = {
     ...pendingPayload,
     runTimeoutSeconds: entry.runTimeoutSeconds,
-    requesterAgentId: resolveSubagentRequesterAgentId(params.getRuntimeConfig(), entry),
+    // Legacy rows predate requesterAgentId; derive the durable owner as upstream does.
+    requesterAgentId:
+      pendingPayload.requesterAgentId ??
+      resolveSubagentRequesterAgentId(params.getRuntimeConfig(), entry),
     requesterOrigin,
     timeoutMs: params.subagentAnnounceTimeoutMs,
     cleanup: childSessionCleanup.suppressSessionEffects ? "keep" : cleanup,
@@ -467,11 +509,16 @@ export const startSubagentAnnounceCleanupFlow = (
     return entry.suppressCompletionDelivery === true;
   };
   runCleanup(async (releasePreparation) => {
-    if (deliveryDropped()) {
+    if (deliveryDropped() && !needsContinuationElectionCheck(entry, continuationEnabled)) {
       await finishWithoutDelivery();
       return;
     }
-    let announceOutcome: SubagentAnnounceFlowOutcome = "undelivered";
+    let continuationElectionResolved = false;
+    let durableBracketDecision = false;
+    let requesterIdentityUnproven = false;
+    let announceOutcome: SubagentAnnounceFlowOutcome = hasUnresolvedContinuationElection(entry)
+      ? "election_unresolved"
+      : "undelivered";
     const deadline = new AbortController();
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     let controllerInput: Awaited<ReturnType<typeof reserveSubagentCompletionControllerSource>>;
@@ -511,7 +558,7 @@ export const startSubagentAnnounceCleanupFlow = (
           await commit((draft) => recordRequesterHandoff(draft, blockingRunId));
         }
       }
-      if (!deliveryDropped()) {
+      if (!deliveryDropped() || needsContinuationElectionCheck(entry, continuationEnabled)) {
         announceOutcome = await subagentRuns.runWithCompletionAuthority(entry, (authority) => {
           const deliver = () =>
             params.runSubagentAnnounceFlow({
@@ -519,6 +566,44 @@ export const startSubagentAnnounceCleanupFlow = (
               controllerInput,
               childAgentId: entry.childAgentId,
               childSessionIdentity: entry.childSessionIdentity,
+              ...(() => {
+                if (entry.completion?.usageAbsentAtTerminal) {
+                  return { childUsageAbsentAtTerminal: true };
+                }
+                const recordedUsage = entry.completion?.usage ?? entry.collectorCompletion?.usage;
+                return recordedUsage
+                  ? {
+                      childUsageTokens: recordedUsage.inputTokens + recordedUsage.outputTokens,
+                    }
+                  : {};
+              })(),
+              ...(hasUnresolvedContinuationElection(entry)
+                ? { hasPendingContinuationElection: true }
+                : {}),
+              ...(alreadyDelivered() ||
+              entry.expectsCompletionMessage === false ||
+              entry.suppressCompletionDelivery === true
+                ? { suppressRequesterPost: true }
+                : {}),
+              onContinuationElectionUnresolved: async () => {
+                announceOutcome = "election_unresolved";
+                await commit((draft) => {
+                  if (draft.continuationElectionPending === true) {
+                    return false;
+                  }
+                  draft.continuationElectionPending = true;
+                  return undefined;
+                });
+              },
+              onContinuationElectionResolved: (info) => {
+                continuationElectionResolved = true;
+                if (info?.durableBracketDecision) {
+                  durableBracketDecision = true;
+                }
+              },
+              onRequesterIdentityUnproven: () => {
+                requesterIdentityUnproven = true;
+              },
               signal: deadline.signal,
               onAccepted: releasePreparation,
               onExecutionStarted: () => {
@@ -535,6 +620,31 @@ export const startSubagentAnnounceCleanupFlow = (
       if (childCleanupFailure?.error === error || hasSqliteWorkerOutcomeUnknown(error)) {
         throw error;
       }
+      if (isContinuationFoldHoldPersistenceError(error)) {
+        defaultRuntime.log(
+          `[warn] Subagent continuation fold hold persistence failed during cleanup for run ${runId}; leaving cleanup incomplete and retryable: ${String(error)}`,
+        );
+        await commit(
+          (draft) => {
+            const deliveryState = ensureDeliveryState(draft);
+            if (deliveryState.status !== "in_progress") {
+              deliveryState.status = "pending";
+            }
+            deliveryState.lastAttemptAt = Date.now();
+            deliveryState.lastError = String(error);
+            draft.cleanupHandled = false;
+          },
+          () => params.resumedRuns.delete(runtimeKey),
+        );
+        scheduleResumeSubagentRun(
+          context,
+          entry,
+          MIN_ANNOUNCE_RETRY_DELAY_MS,
+          cleanupGeneration,
+          stateContext,
+        );
+        return;
+      }
       defaultRuntime.log(
         `[warn] Subagent announce flow failed during cleanup for run ${runId}: ${String(error)}`,
       );
@@ -549,7 +659,12 @@ export const startSubagentAnnounceCleanupFlow = (
       return;
     }
     assertPersistenceCurrent();
-    await finalizeAnnounceCleanup(announceOutcome);
+    await finalizeAnnounceCleanup(
+      announceOutcome,
+      continuationElectionResolved,
+      durableBracketDecision,
+      requesterIdentityUnproven,
+    );
   });
   return true;
 };

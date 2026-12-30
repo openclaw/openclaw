@@ -4,6 +4,11 @@ import { subagentRuns } from "../agents/subagents/registry/subagent-registry-mem
 import { restoreSubagentRunsFromDisk } from "../agents/subagents/registry/subagent-registry-persistence.js";
 import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/subagent-registry-state.js";
 import { writeSubagentRunValuesInDatabase } from "../agents/subagents/registry/subagent-registry.store.kernel.js";
+import { handleContinuationsCommand } from "../auto-reply/reply/commands-continuations.js";
+import {
+  baseCommandTestConfig,
+  buildCommandTestParams,
+} from "../auto-reply/reply/commands.test-harness.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -65,6 +70,7 @@ it.for(["message", "interrupted", "shared-message"] as const)(
                 requester_store_path: storePath ?? null,
                 controller_store_path: null,
                 created_at: 105,
+                owner_lineage_id: null,
                 payload_json: JSON.stringify({
                   parentCompletion: {
                     runId: childRunId,
@@ -157,8 +163,19 @@ it.for(["message", "interrupted", "shared-message"] as const)(
               event.content ===
                 "OpenClaw did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
           );
-          expect(notices).toHaveLength(1);
-          expect(JSON.stringify(notices[0])).not.toContain(completion.resultText);
+          expect(notices).toHaveLength(0);
+          expect(warn).toHaveBeenCalledWith(
+            expect.stringContaining("original requester incarnation could not be proven"),
+          );
+          const cmdParams = buildCommandTestParams("/continuations", baseCommandTestConfig);
+          cmdParams.sessionKey = target.sessionKey;
+          cmdParams.agentId = agentId;
+          cmdParams.command.senderIsOwner = true;
+          const listing = (await handleContinuationsCommand(cmdParams, true))?.reply?.text ?? "";
+          expect(listing).toContain(childRunId);
+          expect(listing).toContain("held: completion refused");
+          expect(listing).not.toContain(completion.resultText);
+          expect(listing).not.toContain("Preserve the synthetic stable task");
         } finally {
           resume.mockRestore();
           subagentRuns.delete(childRunId);

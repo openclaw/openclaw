@@ -30,7 +30,6 @@ import {
   resolveLocalModelLeanPreserveToolNames,
 } from "../agents/local-model-lean.js";
 import { resolveCapturedOpenClawToolsFsPolicy } from "../agents/openclaw-tools.fs-policy.js";
-import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
 import { sessionSandboxToolOptions } from "../agents/openclaw-tools.plugin-context.js";
 import {
   createSwarmCollectorWriteAuthority,
@@ -94,6 +93,7 @@ import {
   resolveGatewayRequesterToolPolicies,
   resolveGatewaySenderAuthority,
 } from "./tool-resolution-authority.js";
+import { createCatalogToolsAsync } from "./tool-resolution-continuation.js";
 
 type GatewayScopedToolSurface = "http" | "loopback";
 
@@ -397,7 +397,7 @@ export async function resolveGatewayScopedTools(
     model: { provider: params.modelProvider, id: params.modelId },
   });
   let messageToolAvailable = true;
-  const openClawToolOptions: Parameters<typeof createOpenClawToolsAsync>[0] = {
+  const openClawToolOptions: Parameters<typeof createCatalogToolsAsync>[0] = {
     ...commonToolOptions(),
     fsPolicy: resolveCapturedOpenClawToolsFsPolicy(
       {
@@ -517,7 +517,7 @@ export async function resolveGatewayScopedTools(
     inheritedToolPolicySource: requesterPolicies.inheritedToolPolicySource,
     delegatedToolPolicyUnavailable: Boolean(requesterPolicies.delegatedToolPolicy),
   };
-  const openClawTools = await createOpenClawToolsAsync(openClawToolOptions, { assertCurrent });
+  const openClawTools = await createCatalogToolsAsync(openClawToolOptions, { assertCurrent });
   assertCurrent();
   const execDefaults =
     nodeExecSurface || mediatedToolNames.size > 0

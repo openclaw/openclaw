@@ -37,6 +37,7 @@ import {
 import { writeOpenClawPackageFixture } from "./update-cli/update-cli-package.test-support.js";
 import * as channelConfig from "./update-cli/update-command-config.js";
 import * as legacyTarget from "./update-cli/update-command-target.js";
+import { isCliCommand } from "./update-cli/update-command-transport.test-support.js";
 
 await vi.hoisted(() => import("./update-cli-mocks.test-support.js"));
 
@@ -250,7 +251,7 @@ describe("update-cli", () => {
           ),
         );
       }
-      if (argv[1] !== entryPath || argv[2] !== "doctor") {
+      if (!isCliCommand(argv, entryPath, "doctor")) {
         return undefined;
       }
       doctorStarted = true;

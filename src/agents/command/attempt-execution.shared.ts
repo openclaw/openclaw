@@ -1,7 +1,7 @@
 import { createSessionWorkStartChangedError } from "../../config/sessions/lifecycle.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { SessionResetBoundaryWrite } from "../../config/sessions/session-accessor.lifecycle-types.js";
-import { resetSessionEntryLifecycle } from "../../config/sessions/session-accessor.lifecycle.js";
+import { resetSessionEntryLifecyclePinned } from "../../config/sessions/session-accessor.lifecycle.js";
 import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import { mergeSessionSnapshotChanges } from "../../config/sessions/session-snapshot-merge.js";
 import {
@@ -55,7 +55,7 @@ export async function persistAgentSession(
   };
   const persisted = params.resetBoundary
     ? (
-        await resetSessionEntryLifecycle({
+        await resetSessionEntryLifecyclePinned({
           agentId: params.agentId,
           storePath: params.storePath,
           target: {

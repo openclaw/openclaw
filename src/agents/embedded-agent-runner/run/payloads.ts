@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { TOOL_REPEAT_LIMIT_CODE } from "../../../../packages/agent-core/src/tool-repeat-guard.js";
+import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
 import type { SourceReplyDeliveryMode } from "../../../auto-reply/get-reply-options.types.js";
 import { buildProviderLoginRecovery } from "../../../auto-reply/provider-login-recovery.js";
 import {
@@ -18,7 +19,10 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { readAgentAssistantSource } from "../../../infra/agent-events.js";
 import { hasReplyPayloadContent } from "../../../interactive/payload.js";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
-import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
+import {
+  resolveRawAssistantAnswerParts,
+  resolveRawAssistantAnswerText,
+} from "../../../shared/assistant-answer-text.js";
 import { readAssistantTextBlocksForPhase } from "../../../shared/chat-message-content.js";
 import { resolveProviderFailure } from "../../../shared/provider-failure-notice.js";
 import { stripProviderErrorDetails } from "../../../shared/provider-run-failure-presentation.js";
@@ -158,6 +162,8 @@ export function buildEmbeddedRunPayloads(params: {
   const replyItems = ordinarySourceReplies.replyItems;
   let selectedProviderErrorPayload: ReplyPayload | undefined;
   const pendingAuthoredReplies = new Set(sourceReplies.filter((payload) => payload.toolAuthored));
+  // Multi-hop continuation items keep their own whitespace; the final trim pass skips them.
+  const whitespacePreservedReplyItems = new WeakSet<ReplyPayload>();
   const useMarkdown = params.toolResultFormat === "markdown";
   let suppressFailureArtifacts = false;
   let hasUserFacingReply = false;
@@ -349,12 +355,20 @@ export function buildEmbeddedRunPayloads(params: {
         ? extractAssistantVisibleText(assistantForPayload)
         : "";
       const fallbackRawAnswerText = resolveRawAssistantAnswerText(assistantForPayload);
+      // Raw items are verbatim since #170534, so per-item continuation hops keep their bytes.
+      const fallbackRawAnswerParts = resolveRawAssistantAnswerParts(assistantForPayload);
       const rawAnswerDirectiveState = fallbackRawAnswerText
         ? parseReplyDirectives(fallbackRawAnswerText)
         : null;
       const rawAnswerHasMedia =
         (rawAnswerDirectiveState?.mediaUrls?.length ?? 0) > 0 ||
         rawAnswerDirectiveState?.audioAsVoice;
+      const rawAnswerHasContinuation = fallbackRawAnswerParts.some(
+        (part) => stripContinuationSignal(part).signal !== null,
+      );
+      const rawAnswerHasEarlierContinuation = fallbackRawAnswerParts
+        .slice(0, -1)
+        .some((part) => stripContinuationSignal(part).signal !== null);
       const normalizedAssistantTexts =
         rawAnswerHasMedia &&
         nonEmptyAssistantTexts.length > 0 &&
@@ -365,11 +379,13 @@ export function buildEmbeddedRunPayloads(params: {
           ? normalizeTextForComparison(nonEmptyAssistantTexts.join("\n\n"))
           : "";
       const shouldPreferRawAnswerText =
-        rawAnswerHasMedia &&
-        (!nonEmptyAssistantTexts.length ||
-          (normalizedAssistantTexts.length > 0 &&
-            normalizedAssistantTexts ===
-              normalizeTextForComparison(rawAnswerDirectiveState?.text ?? "")));
+        rawAnswerHasContinuation ||
+        (rawAnswerHasMedia &&
+          (!nonEmptyAssistantTexts.length ||
+            (normalizedAssistantTexts.length > 0 &&
+              normalizedAssistantTexts ===
+                normalizeTextForComparison(rawAnswerDirectiveState?.text ?? ""))));
+      // Continuation markers likewise must reach the post-run extractor.
       const fallbackAnswerSourceText =
         shouldPreferRawAnswerText && fallbackRawAnswerText
           ? fallbackRawAnswerText
@@ -386,9 +402,18 @@ export function buildEmbeddedRunPayloads(params: {
             fallbackAnswerDirectiveState.mediaUrls?.length)) ||
         storedDelivery?.tts?.text?.trim(),
       );
+      // An earlier continuation signal means the raw answer holds several
+      // hops; emit each as its own item instead of one joined blob.
+      const preserveCanonicalItemWhitespace =
+        rawAnswerHasEarlierContinuation && shouldPreferRawAnswerText;
+      const rawAnswerHopParts = preserveCanonicalItemWhitespace
+        ? fallbackRawAnswerParts.filter((part) => part.trim().length > 0)
+        : [];
       const answerDirectives =
         shouldUseCanonicalFinalAnswer || shouldPreferRawAnswerText
-          ? [fallbackAnswerDirectiveState ?? parseReplyDirectives(fallbackAnswerSourceText)]
+          ? rawAnswerHopParts.length > 1
+            ? rawAnswerHopParts.map((part) => parseReplyDirectives(part))
+            : [fallbackAnswerDirectiveState ?? parseReplyDirectives(fallbackAnswerSourceText)]
           : !assistantForPayload && nonEmptyAssistantTexts.length > 0
             ? nonEmptyAssistantTexts.map((text) => parseReplyDirectives(text))
             : fallbackAnswerDirectiveState
@@ -425,9 +450,13 @@ export function buildEmbeddedRunPayloads(params: {
                   errorContext: false,
                 }));
         const ttsFacts = shouldUseCanonicalFinalAnswer ? storedDelivery?.tts : undefined;
-        const cleanedText = parseReplyDirectives(
-          ttsFacts ? extractTtsDirectiveFacts(renderedText).cleanedText : renderedText,
-        ).text;
+        // Continuation markers must reach the post-run extractor, and the visible
+        // projection strips them, so a continuation answer keeps each raw hop's text.
+        const cleanedText = rawAnswerHasContinuation
+          ? directives.text
+          : parseReplyDirectives(
+              ttsFacts ? extractTtsDirectiveFacts(renderedText).cleanedText : renderedText,
+            ).text;
         hasIntentionalSilentFinal = prepared.terminalReply.disposition === "silent";
         const delivery = shouldUseCanonicalFinalAnswer
           ? {
@@ -466,6 +495,9 @@ export function buildEmbeddedRunPayloads(params: {
           },
           storedDelivery?.sourceMessageId,
         );
+        if (preserveCanonicalItemWhitespace) {
+          whitespacePreservedReplyItems.add(replyPayload);
+        }
         addReplyPayloadMediaFailures(replyPayload, mediaFailures);
         const assistantTranscriptSource =
           mediaUrls?.length || mediaFailures?.length
@@ -538,7 +570,11 @@ export function buildEmbeddedRunPayloads(params: {
         getReplyPayloadMetadata(item)?.assistantMessageIndex ?? params.assistantMessageIndex;
       const payload: ReplyPayload = copyReplyPayloadMetadata(item, {
         ...item,
-        text: trimTextPreservingCode(item.text ?? "") || undefined,
+        text: whitespacePreservedReplyItems.has(item)
+          ? (item.text ?? "").trim().length > 0
+            ? item.text
+            : undefined
+          : trimTextPreservingCode(item.text ?? "") || undefined,
       });
       if (
         item.isError === true &&

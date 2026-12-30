@@ -43,6 +43,7 @@ import {
   isBootstrapContextFile,
   prepareContextFilesForPrompt,
 } from "./system-prompt-context-files.js";
+import { buildContinuationLines, delegateToolHint } from "./system-prompt-continuation.js";
 import type {
   ProviderSystemPromptContribution,
   ProviderSystemPromptSectionId,
@@ -197,6 +198,8 @@ export type AgentSystemPromptParams = {
   promptSurface?: AgentPromptSurfaceKind;
   nativeCommandNames?: string[];
   nativeCommandGuidanceLines?: string[];
+  /** Whether the continuation feature is enabled for this agent. */
+  continuationEnabled?: boolean;
   runtimeInfo?: SystemPromptRuntimeInfo;
   messageToolHints?: string[];
   toolSchemaDirectoryPrompt?: string;
@@ -508,6 +511,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         ],
       ],
       nativeCommandGuidanceLines,
+      params.continuationEnabled && delegateToolHint(presentationTools),
       acpHarnessSpawnAllowed && [
         'Work "in Claude Code/Cursor/Gemini/OpenCode" means ACP: `sessions_spawn(runtime:"acp")`, with `agentId` unless `acp.defaultAgent` is set. Without a thread-capable channel, use one-shot `mode:"run"` and claim no binding. Never use a local subagent or PTY for it.',
       ],
@@ -684,6 +688,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     },
     provider_dynamic_suffix: () => providerDynamicSuffix,
     watched_sessions: () => buildWatchedSessionsPromptLines(params.preparedWatchedSessions),
+    continuation: () => buildContinuationLines(params, isMinimal, presentationTools),
     automations: () => !isMinimal && hasAutomations && params.automationsPrompt,
     runtime: () => [
       "## Runtime",

@@ -1,107 +1,60 @@
-import type { ReplyMediaAttachment } from "../auto-reply/reply-payload.js";
-import type { SourceReplyDeliveryMode } from "../auto-reply/source-reply-delivery-mode.types.js";
-import type { ChatType } from "../channels/chat-type.js";
-import type { InputProvenance } from "../sessions/input-provenance.js";
-import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import { sha256Hex } from "./crypto-digest.js";
-import type { DeliveryQueueCompletionRetention } from "./delivery-queue-sqlite.types.js";
 import { generateSecureUuid } from "./secure-random.js";
+import type {
+  QueuedSessionDelivery as CoreQueuedSessionDelivery,
+  QueuedSessionDeliveryPayload as CoreQueuedSessionDeliveryPayload,
+} from "./session-delivery-queue-codec.js";
 
 export const SESSION_DELIVERY_QUEUE_NAME = "session";
 
-type SessionDeliveryOwnerReference = {
-  kind: "subagent_completion";
-  runId: string;
-  taskId: string;
-  generation: number;
-  deadlineAt: number;
-};
-
-type SessionDeliveryContext = Pick<DeliveryContext, "channel" | "to" | "accountId" | "threadId">;
-
-type SessionDeliveryRetryPolicy = {
-  maxRetries?: number;
-  completionRetention?: DeliveryQueueCompletionRetention;
-};
-
-export type SessionDeliveryRoute = {
-  channel: string;
-  to: string;
-  accountId?: string;
-  replyToId?: string;
-  threadId?: string;
-  chatType: ChatType;
-};
-
-export type SessionDeliverySettledOutcome = "recovered" | "moved-to-failed";
-
-export type SessionDeliveryRequesterBinding = Readonly<{
-  agentId: string;
-  sessionKey: string;
-  storePath: string;
-  sessionId: string;
-  lifecycleRevision: string | null;
-}>;
-
-type ProducedSessionDeliveryPayload = {
-  sessionKey: string;
-  message?: string;
-  messageId: string;
-  expectedSessionId?: string;
-  requesterBinding?: SessionDeliveryRequesterBinding;
-  route?: SessionDeliveryRoute;
-  deliveryContext?: SessionDeliveryContext;
-  inputProvenance?: InputProvenance;
-  sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
-  expectedMediaUrls?: string[];
-  expectedMediaAttachments?: Record<string, ReplyMediaAttachment>;
-  preparedMediaBlocks?: Record<string, Array<Record<string, unknown>>>;
-  suppressTextDelivery?: true;
-  idempotencyKey?: string;
-  owner?: SessionDeliveryOwnerReference;
-} & SessionDeliveryRetryPolicy;
+export type {
+  SessionDeliveryCandidateMedia,
+  SessionDeliveryRequesterBinding,
+  SessionDeliveryRoute,
+  SessionDeliverySettledOutcome,
+} from "./session-delivery-queue-codec.js";
 
 export type QueuedSessionDeliveryPayload =
-  | ({
-      kind: "systemEvent";
-      sessionKey: string;
+  | (Extract<CoreQueuedSessionDeliveryPayload, { kind: "systemEvent" }> & {
+      /** Preserves ownership when a durable event targets the literal global session. */
       agentId?: string;
-      text: string;
-      deliveryContext?: SessionDeliveryContext;
-      idempotencyKey?: string;
-    } & SessionDeliveryRetryPolicy)
-  | ({ kind: "agentTurn"; reviewedTaskId?: string } & ProducedSessionDeliveryPayload)
-  | ({
-      kind: "mediaCandidate";
-      taskId: string;
-      disposition: "review_pending" | "superseded";
-      inspectionContext?: string;
-    } & ProducedSessionDeliveryPayload);
+    })
+  | Exclude<CoreQueuedSessionDeliveryPayload, { kind: "systemEvent" }>;
 
-export type SessionDeliveryCandidateMedia = {
-  expectedMediaUrls: string[];
-  expectedMediaAttachments?: Extract<
-    QueuedSessionDeliveryPayload,
-    { kind: "agentTurn" }
-  >["expectedMediaAttachments"];
-};
+type SessionDeliveryStorageFields = { retainOnFailure?: true };
 
-export type QueuedSessionDelivery = QueuedSessionDeliveryPayload & {
-  id: string;
-  enqueuedAt: number;
-  agentRunAttempt?: number;
-  retryCount: number;
-  lastAttemptAt?: number;
-  lastError?: string;
-  deliveryStartedAt?: number;
-  acknowledgedAt?: number;
-  settlementOutcome?: SessionDeliverySettledOutcome;
-  availableAt?: number;
-  retainOnFailure?: true;
-};
+export type QueuedSessionDelivery =
+  | (Extract<CoreQueuedSessionDelivery, { kind: "systemEvent" }> &
+      SessionDeliveryStorageFields & { agentId?: string })
+  | (Exclude<CoreQueuedSessionDelivery, { kind: "systemEvent" }> & SessionDeliveryStorageFields);
 
 export function isProducedSessionDelivery(entry: QueuedSessionDelivery): boolean {
   return entry.kind === "agentTurn" && (entry.expectedMediaUrls?.length ?? 0) > 0;
+}
+
+/**
+ * Continuation-owned rows keep their durable delivery: post-compaction delegates, and system
+ * events that settle only on prompt adoption (continuation returns written before that rule are
+ * keyed `continuation-return:`). Every other legacy row stays inert like old queued inference.
+ */
+export function isContinuationSessionDelivery(entry: QueuedSessionDelivery): boolean {
+  return (
+    entry.kind === "postCompactionDelegate" ||
+    (entry.kind === "systemEvent" &&
+      (entry.awaitPromptAdoption === true ||
+        entry.idempotencyKey?.startsWith("continuation-return:") === true ||
+        entry.idempotencyKey?.startsWith("continuation-spawn-interrupted:") === true))
+  );
+}
+
+export function isOwnerlessInterruptedNotice(entry: QueuedSessionDelivery): boolean {
+  return (
+    entry.kind === "systemEvent" &&
+    entry.idempotencyKey?.startsWith("continuation-spawn-interrupted:") === true &&
+    entry.awaitPromptAdoption === true &&
+    entry.recipientAuthority === undefined &&
+    entry.expectedRequesterOccurrence?.ownerAbsent === true
+  );
 }
 
 export function prepareClaimedSessionDelivery(
@@ -119,8 +72,47 @@ export function prepareClaimedSessionDelivery(
   };
 }
 
+/** The target session's system-event queue refused the replay; the row waits for capacity. */
+export type SessionDeliveryCapacityDeferral = {
+  sessionKey: string;
+  continuationReturn: boolean;
+};
+
 export class SessionDeliveryDeferredError extends Error {
   override name = "SessionDeliveryDeferredError";
+  /** Set only for a capacity refusal, so the retry runtime can back off and report saturation. */
+  readonly capacity?: SessionDeliveryCapacityDeferral;
+  /**
+   * The row's event is queued in memory (or a prepared turn is adopting it):
+   * delivery is done and only adoption is outstanding, so the retry runtime
+   * leaves the row to its periodic pending sweep instead of polling it.
+   */
+  readonly awaitingAdoptionInMemory?: true;
+  /**
+   * Continuation: the row's owner holds it and schedules it on release, so the retry runtime
+   * leaves it to the periodic pending sweep instead of polling it.
+   */
+  readonly heldByOwner?: true;
+
+  constructor(
+    message?: string,
+    options?: {
+      capacity?: SessionDeliveryCapacityDeferral;
+      awaitingAdoptionInMemory?: true;
+      heldByOwner?: true;
+    },
+  ) {
+    super(message);
+    if (options?.capacity) {
+      this.capacity = options.capacity;
+    }
+    if (options?.awaitingAdoptionInMemory) {
+      this.awaitingAdoptionInMemory = true;
+    }
+    if (options?.heldByOwner) {
+      this.heldByOwner = true;
+    }
+  }
 }
 
 export class SessionDeliveryRetryChargedError extends Error {
@@ -137,6 +129,19 @@ export class SessionDeliverySafeRetryError extends Error {
 
 export class SessionDeliveryDeadLetteredError extends Error {
   override name = "SessionDeliveryDeadLetteredError";
+  /**
+   * The row settles as a bounded `failed` receipt for its id instead of being removed. Only for a
+   * decision with no side effect whose cause never reverts: recovery records no settlement first,
+   * so a row whose terminal write is lost stays pending and the next replay decides it again.
+   */
+  readonly keepFailedReceipt?: true;
+
+  constructor(message?: string, options?: { keepFailedReceipt?: true }) {
+    super(message);
+    if (options?.keepFailedReceipt) {
+      this.keepFailedReceipt = true;
+    }
+  }
 }
 
 function buildEntryId(idempotencyKey?: string): string {

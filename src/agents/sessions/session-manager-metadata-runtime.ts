@@ -5,6 +5,7 @@ import type {
   SessionManagerIncognitoDatabase,
 } from "../../config/sessions/session-manager-write-contract.js";
 import { createSessionWorkerExecutionSource } from "../../config/sessions/session-worker-execution-source.js";
+import { withContinuationTurnState } from "../../config/sessions/transcript-write-context-store.js";
 import {
   SessionTranscriptWriterClaimReboundError,
   type InitialSessionTranscriptWriter,
@@ -77,6 +78,11 @@ export async function withSessionMetadataWorker<T>(
     const value = await operation({
       execute: async (command, commandOptions) => {
         prepareSessionManagerMetadataCommand(command, admission.control);
+        Object.assign(command.input, withContinuationTurnState(command.input));
+        if ("prepared" in command.input) {
+          const { prepared } = command.input;
+          Object.assign(prepared, withContinuationTurnState(prepared));
+        }
         assertMetadataCurrent();
         const reply = await worker.execute(command, assertMetadataCurrent, commandOptions);
         if (!reply.ok) {

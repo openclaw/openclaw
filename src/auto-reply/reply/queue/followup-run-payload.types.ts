@@ -72,6 +72,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   transcriptPrompt?: string;
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   currentInboundEventKind?: InboundEventKind;
+  /** Native inbound event timestamp in epoch milliseconds, when the transport provides one. */
+  currentInboundEventTimestampMs?: number;
   currentInboundAudio?: boolean;
   channelAdmissionEvidence?: ChannelAdmissionEvidence;
   gatewayLocalUserIngress?: GatewayLocalUserIngress;
@@ -166,5 +168,9 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
     extraSystemPromptStatic?: string;
     cliSessionBindingFacts?: CliSessionBindingFacts;
     skipProviderRuntimeHints?: boolean;
+    /** Continuation: this run drains the session continuation-delegate queue. */
+    drainsContinuationDelegateQueue?: boolean;
+    /** Continuation: W3C trace parent carried from the originating turn. */
+    traceparent?: string;
   };
 };

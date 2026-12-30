@@ -81,6 +81,10 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   } | null;
   timestamp?: number;
   idempotencyKey?: string;
+  /** Private durable receipts for managed system events adopted by this turn. */
+  sessionDeliveryAckIds?: readonly string[];
+  /** Continuation (karmaterminal): the returns an event turn consumes, each with its producing run. */
+  inputDeliveries?: readonly { deliveryId: string; sourceRunId?: string }[];
   externalReply?: ExternalReplyReference;
   replyToId?: string;
   replyToPreview?: { text: string; senderLabel?: string | null } | null;

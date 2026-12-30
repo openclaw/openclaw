@@ -30,8 +30,15 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
 } from "./subagent-registry-persistence.js";
+import { annotateSubagentRunRollbackCustody } from "./subagent-registry-rollback-custody.js";
 import { SubagentLaunchManager } from "./subagent-registry-run-launch.js";
+import type { SubagentRegistrationIdentity } from "./subagent-registry-run-launch.js";
 import type { SubagentManagerOptions } from "./subagent-registry-run-wait.js";
+import {
+  armSubagentLaunchDispatchWrite,
+  confirmSubagentSpawnAcceptanceWrite,
+  matchesRegistrationIdentity,
+} from "./subagent-registry-spawn-acceptance-writes.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -40,6 +47,154 @@ import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects
 const log = createSubsystemLogger("agents/subagent-registry");
 
 class SubagentRunManager extends SubagentLaunchManager {
+  readonly recordAcceptedSubagentSpawnRollback = async (params: {
+    runId: string;
+    childSessionKey: string;
+    gatewayRunId: string;
+    reason: string;
+    expectedSessionId?: string;
+    expectedLifecycleRevision?: string;
+    expectedRegistration?: SubagentRegistrationIdentity;
+  }): Promise<
+    | { status: "persisted" }
+    | { status: "pending-persistence"; error: unknown }
+    | { status: "rejected" }
+  > => {
+    const runId = params.runId.trim();
+    const gatewayRunId = params.gatewayRunId.trim();
+    const reason = params.reason.trim() || "Accepted subagent rollback pending.";
+    try {
+      // Custody is written through the registry writer, so it is planned in FIFO order
+      // with any staged owner write on the row instead of superseding it.
+      const recorded = await mutateSubagentRuns(
+        [runId],
+        (rows) => {
+          const entry = rows.get(runId);
+          if (
+            !entry ||
+            entry.childSessionKey !== params.childSessionKey ||
+            !gatewayRunId ||
+            !matchesRegistrationIdentity(entry, params.expectedRegistration)
+          ) {
+            return { value: false };
+          }
+          const existing = entry.acceptedSpawnRollback;
+          if (existing && existing.gatewayRunId !== gatewayRunId) {
+            return { value: false };
+          }
+          const rollback = existing ?? {
+            gatewayRunId,
+            requestedAt: Date.now(),
+            reason,
+            expectedSessionId: params.expectedSessionId?.trim() || undefined,
+            expectedLifecycleRevision: params.expectedLifecycleRevision?.trim() || undefined,
+            // Durable, so a release after restart still restores the row's own delivery.
+            ...(entry.suppressCompletionDelivery === true
+              ? {}
+              : { suppressedCompletionDelivery: true as const }),
+          };
+          const next = { ...entry };
+          annotateSubagentRunRollbackCustody(next, rollback);
+          // Custody supersedes the acceptance intent in one write: armed -> custody.
+          delete next.spawnAcceptance;
+          delete next.launchDispatch;
+          return { value: true, postimages: new Map([[runId, next]]) };
+        },
+        { runs: this.options.runs },
+      );
+      return recorded ? { status: "persisted" } : { status: "rejected" };
+    } catch (error) {
+      this.options.startSweeper();
+      this.options.scheduleSweep({ delayMs: 1_000 });
+      return { status: "pending-persistence", error };
+    }
+  };
+
+  readonly confirmSubagentSpawnAcceptance = (params: {
+    runId: string;
+    childSessionKey: string;
+    expectedRegistration?: SubagentRegistrationIdentity;
+  }) => confirmSubagentSpawnAcceptanceWrite(this.options.runs, params);
+
+  readonly armSubagentLaunchDispatch = (params: {
+    runId: string;
+    childSessionKey: string;
+    idempotencyKey: string;
+  }) => armSubagentLaunchDispatchWrite(this.options.runs, params);
+
+  /**
+   * Releases accepted-spawn rollback custody once the launch owner has confirmed
+   * the accepted child stopped. Only the exact marker for that gateway run is
+   * cleared; if the release cannot persist, the marker stays for the sweeper.
+   */
+  readonly releaseAcceptedSubagentSpawnRollback = async (params: {
+    runId: string;
+    childSessionKey: string;
+    gatewayRunId: string;
+  }): Promise<boolean> => {
+    const runId = params.runId.trim();
+    const gatewayRunId = params.gatewayRunId.trim();
+    try {
+      return await mutateSubagentRuns(
+        [runId],
+        (rows) => {
+          const entry = rows.get(runId);
+          const rollback = entry?.acceptedSpawnRollback;
+          if (
+            !entry ||
+            !rollback ||
+            entry.childSessionKey !== params.childSessionKey ||
+            rollback.gatewayRunId !== gatewayRunId
+          ) {
+            return { value: false };
+          }
+          const restoreDelivery =
+            rollback.suppressedCompletionDelivery === true &&
+            entry.suppressCompletionDelivery === true;
+          const next = { ...entry };
+          delete next.acceptedSpawnRollback;
+          if (restoreDelivery) {
+            delete next.suppressCompletionDelivery;
+          }
+          return { value: true, postimages: new Map([[runId, next]]) };
+        },
+        { runs: this.options.runs },
+      );
+    } catch (error) {
+      log.warn("failed to persist accepted spawn rollback release", { runId, error });
+      return false;
+    }
+  };
+
+  readonly rollbackSubagentRunRegistration = async (params: {
+    runId: string;
+    childSessionKey: string;
+    expectedRegistration?: SubagentRegistrationIdentity;
+  }): Promise<boolean> => {
+    const runId = params.runId.trim();
+    const entry = await mutateSubagentRuns(
+      [runId],
+      (rows) => {
+        const current = rows.get(runId);
+        return current &&
+          current.childSessionKey === params.childSessionKey &&
+          matchesRegistrationIdentity(current, params.expectedRegistration)
+          ? { value: current, postimages: new Map([[runId, null]]) }
+          : { value: undefined };
+      },
+      { runs: this.options.runs },
+    );
+    if (!entry) {
+      return false;
+    }
+    this.options.clearPendingLifecycleError(runId);
+    retireSubagentGatewayBinding(entry);
+    if (this.options.runs.size === 0) {
+      this.options.stopSweeper();
+    }
+    return true;
+  };
+
   readonly releaseSubagentRun = async (runId: string): Promise<void> => {
     const selected = this.options.runs.get(runId);
     if (!selected || resolveSubagentChildAuthority(selected).status === "mismatch") {

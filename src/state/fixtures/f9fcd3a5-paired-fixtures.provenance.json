@@ -1,0 +1,19 @@
+{
+  "writerSha": "f9fcd3a5dd9c1c0eb6ad55c5b8e09fe62b0de306",
+  "schemaVersions": {
+    "state": 39,
+    "agent": 42
+  },
+  "generationCommand": "git worktree add --detach /tmp/oc-f9fcd3a5-writer f9fcd3a5dd9c1c0eb6ad55c5b8e09fe62b0de306 && ln -s <repo>/node_modules /tmp/oc-f9fcd3a5-writer/node_modules && cd /tmp/oc-f9fcd3a5-writer && node --import ./scripts/tsx.mjs -e \"openOpenClawStateDatabase + openOpenClawAgentDatabase + upsertSessionEntryCore(agent:main:f9-legacy, owner=actor-f9) + captureSessionRecipientAuthorityInTransaction + insert continuation_elections + PRAGMA wal_checkpoint(TRUNCATE) + PRAGMA journal_mode = DELETE\"",
+  "neverRegenerateSilently": true,
+  "files": {
+    "f9fcd3a5-state-v39.sqlite": {
+      "sha256": "cde25d92fb50d3a0e94f1a39fbf90b0c371c05332b193ccd2e17a22ca3258598",
+      "bytes": 1421312
+    },
+    "f9fcd3a5-agent-v42.sqlite": {
+      "sha256": "65b42eb7c6b44dd06dac518a39e3c8de5239d78a84ef4c8dd2f2da0fa3e9c2de",
+      "bytes": 704512
+    }
+  }
+}

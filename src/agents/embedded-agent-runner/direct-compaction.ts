@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { runWithDiagnosticTraceparent } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   AsyncWorkScope,
@@ -65,7 +66,9 @@ export async function compactEmbeddedAgentSessionDirectOnce(
       closeWork();
     }
     try {
-      callerResult.resolve(await work.track(runAttempt));
+      callerResult.resolve(
+        await runWithDiagnosticTraceparent(params.traceparent, () => work.track(runAttempt)),
+      );
     } catch (error) {
       callerResult.reject(error);
     } finally {

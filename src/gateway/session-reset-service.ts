@@ -18,7 +18,6 @@ import { captureWorktreeRunEndContext } from "../agents/worktrees/run-end-lifecy
 import {
   prepareSessionResetCleanupGuard,
   SessionResetCleanupError,
-  stopSessionResetSubagents,
 } from "../auto-reply/reply/session-reset-cleanup.js";
 import { getRuntimeConfig } from "../config/io.js";
 import {
@@ -100,9 +99,9 @@ import {
   prepareSessionResetPermissionAuthorization,
   resolveSessionResetAuthorizationError,
 } from "./session-reset-authorization.js";
+import { prepareGatewayResetRetention } from "./session-reset-continuation-retention.js";
 import { deleteIncognitoSessionForReset } from "./session-reset-incognito.js";
 import { notifyGatewaySessionReset } from "./session-reset-notifications.js";
-import { ensureSessionRuntimeCleanup } from "./session-reset-runtime-cleanup.js";
 import { resolveSessionResetTarget } from "./session-reset-target.js";
 import { readGatewayBeforeResetPluginHookMessages } from "./session-reset-transcript.js";
 import { buildResetWorkspaceFields } from "./session-reset-workspace.js";
@@ -312,6 +311,8 @@ async function performPreparedGatewaySessionReset({
   let preparedResetEntry: SessionEntry | undefined;
   let preparedLifecycle: SessionLifecycle.PreparedGatewaySessionLifecycle | undefined;
   let lifecyclePreparationCommitted = false;
+  // Continuation: the reset keeps its continuation-elected delegate tree.
+  const retention = prepareGatewayResetRetention(resetTarget);
   try {
     return await runSessionMutation({
       diagnosticLabel: "reset",
@@ -339,7 +340,7 @@ async function performPreparedGatewaySessionReset({
             assertCurrent: assertReadAuthorized,
           });
           try {
-            return await stopSessionResetSubagents({
+            return await retention.stopSubagents(preparedResetEntry?.lifecycleRevision, {
               cfg: resetTarget.cfg,
               sessionKey: resetTarget.target.canonicalKey,
               agentId: resetTarget.target.agentId,
@@ -473,18 +474,20 @@ async function performPreparedGatewaySessionReset({
           }
         };
         assertPermissionAuthorized();
+        // Cleanup can fail before rotation when continuation cancellation cannot persist.
         const assertCompletionAuthorized = hadExistingEntry
           ? undefined
           : () => {
               params.assertCurrent?.();
               params.assertAuthorizedInstance?.();
             };
-        const runtimeCleanupError = await ensureSessionRuntimeCleanup({
+        // This second reset kill honors the marks the preemption's kill wrote.
+        const runtimeCleanupError = await retention.runtimeCleanup({
           cfg,
           key: params.key,
           target,
-          sessionId: entry?.sessionId,
-          sessionLifecycleRevision: resetLifecycleRevision,
+          entry,
+          reason: incognito ? "delete" : params.reason,
         });
         if (runtimeCleanupError) {
           return { ok: false, error: runtimeCleanupError };
@@ -753,7 +756,7 @@ async function performPreparedGatewaySessionReset({
             const nextEntry: InternalSessionEntry = {
               sessionId: nextSessionId,
               previousSessionId: currentEntry?.previousSessionId,
-              lifecycleRevision: randomUUID(),
+              lifecycleRevision: retention.successorRevision,
               updatedAt: now,
               sessionStartedAt: now,
               systemSent: false,
@@ -987,14 +990,14 @@ async function performPreparedGatewaySessionReset({
           storePath,
         };
       },
-      finalize: async () => {
+      finalize: retention.finalizing(async () => {
         if (!lifecyclePreparationCommitted) {
           await rollbackGatewaySessionPreparation({
             prepared: preparedLifecycle,
             onError: reportLifecycleCleanupError,
           });
         }
-      },
+      }),
     });
   } catch (error) {
     if (

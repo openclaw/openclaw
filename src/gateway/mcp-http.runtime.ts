@@ -63,11 +63,15 @@ import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { assertCompletionGrantLineage } from "./tool-resolution-completion.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
-const NATIVE_TOOL_EXCLUDE = new Set(
-  listCoreToolFactoryDescriptors()
+const NATIVE_TOOL_EXCLUDE = new Set([
+  ...listCoreToolFactoryDescriptors()
     .map(({ name }) => name)
     .filter(isCoreCodingSurfaceToolName),
-);
+  // Continuation primitives stay in the gateway catalog for local agents, but
+  // external CLI callers must not drive another session's continuation state.
+  "continue_work",
+  "request_compaction",
+]);
 
 export type McpLoopbackScopedTools = {
   agentId: string | undefined;

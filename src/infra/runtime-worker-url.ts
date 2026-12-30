@@ -3,6 +3,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { readRootJsonObjectSync } from "@openclaw/fs-safe/json";
 import { isEmbeddedStandaloneModule, resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
 import { resolveRuntimeProcessDistRoot } from "../../runtime-process-bootstrap.generated.mjs";
+import { resolveForwardedNodeCompilerArgs } from "../bootstrap/node-compiler-args.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 
@@ -48,8 +49,19 @@ function isBunTargetRuntime(execPath: string): boolean {
   return execPath === process.execPath ? Boolean(process.versions.bun) : isBunRuntime(execPath);
 }
 
-export function resolveRuntimeArgs(execPath = process.execPath): string[] {
+/** Disable implicit package installation in OpenClaw-owned Bun processes, including service definitions. */
+export function resolveRuntimeInstallPolicyArgs(execPath = process.execPath): string[] {
   return isBunTargetRuntime(execPath) ? ["--no-install"] : [];
+}
+
+/** The parent's reviewed compiler flags for an OpenClaw-owned Node child started now. */
+export function resolveRuntimeCompilerArgs(execPath = process.execPath): string[] {
+  return isBunTargetRuntime(execPath) ? [] : resolveForwardedNodeCompilerArgs();
+}
+
+/** Both launch policies for an OpenClaw-owned child started now. */
+export function resolveRuntimeArgs(execPath = process.execPath): string[] {
+  return [...resolveRuntimeInstallPolicyArgs(execPath), ...resolveRuntimeCompilerArgs(execPath)];
 }
 
 export function runtimeNeedsTypeScriptLoader(modulePath: string, execPath = process.execPath) {
@@ -62,10 +74,8 @@ function sourceWorkerPreload(): string[] {
 
 export function resolveRuntimeWorkerArgv(url: URL, execPath = process.execPath): string[] {
   const entry = fileURLToPath(url);
-  const args = runtimeNeedsTypeScriptLoader(entry, execPath)
-    ? sourceWorkerPreload()
-    : resolveRuntimeArgs(execPath);
-  return [...args, entry];
+  const preload = runtimeNeedsTypeScriptLoader(entry, execPath) ? sourceWorkerPreload() : [];
+  return [...resolveRuntimeArgs(execPath), ...preload, entry];
 }
 
 export function resolveRuntimeWorkerEnv<Env extends NodeJS.ProcessEnv>(

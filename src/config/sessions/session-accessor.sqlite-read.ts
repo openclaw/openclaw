@@ -11,6 +11,7 @@ import {
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import {
@@ -194,15 +195,54 @@ export function readTranscriptEventAtSeqSync(
   });
 }
 
+function readCurrentSessionOwnerLineageId(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+): string | null {
+  const read = () => {
+    const row = database.db // sqlite-allow-raw -- One-row lineage lookup on the caller's connection.
+      .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE current_session_id = ? LIMIT 1`)
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
+      .get(sessionId) as { owner_lineage_id?: string | null } | undefined;
+    return typeof row?.owner_lineage_id === "string" && row.owner_lineage_id.length > 0
+      ? row.owner_lineage_id
+      : null;
+  };
+  // An admitted PostgreSQL store always has the column, and a failed query ends its transaction.
+  if (isPostgresSqlConnection(database.db)) {
+    return read();
+  }
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}
+
 export function prepareTranscriptEventReadQuery(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   options: Omit<TranscriptEventReadOptions, "projection"> = {},
 ) {
   assertTranscriptEventReadBudget(database, sessionId, options);
+  const currentOwnerLineageId = readCurrentSessionOwnerLineageId(database, sessionId);
   return getSessionKysely(database.db)
     .selectFrom("transcript_events")
     .where("session_id", "=", sessionId)
+    .$if(currentOwnerLineageId !== null, (query) =>
+      query.where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("transcript_event_owner_lineage as lineage")
+              .select("lineage.seq")
+              .whereRef("lineage.session_id", "=", "transcript_events.session_id")
+              .whereRef("lineage.seq", "=", "transcript_events.seq")
+              .where("lineage.owner_lineage_id", "!=", currentOwnerLineageId!),
+          ),
+        ),
+      ),
+    )
     .$if(options.afterEventSeq !== undefined, (query) =>
       query.where("seq", ">", options.afterEventSeq!),
     )
@@ -474,11 +514,13 @@ export function findTranscriptEventInDatabase(
     malformed = "skip",
     diagnostics,
     afterSeq,
+    order = "desc",
     eventType,
   }: {
     malformed?: "skip" | "throw";
     diagnostics?: SessionTranscriptMatchDiagnostics;
     afterSeq?: number;
+    order?: "asc" | "desc";
     eventType?: string;
   } = {},
 ): { event: TranscriptEvent } | undefined {
@@ -503,7 +545,7 @@ export function findTranscriptEventInDatabase(
         ]),
       );
     }
-    for (const row of iterateSqliteQuerySync(database.db, query.orderBy("seq", "desc"))) {
+    for (const row of iterateSqliteQuerySync(database.db, query.orderBy("seq", order))) {
       if (diagnostics) {
         diagnostics.rowsVisited++;
         if (row.projected) {

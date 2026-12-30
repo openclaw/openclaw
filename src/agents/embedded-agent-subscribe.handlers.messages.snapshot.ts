@@ -15,6 +15,7 @@ import { sanitizeUserFacingText } from "./embedded-agent-helpers/sanitize-user-f
 import {
   resolveAssistantStreamBlockIndex,
   resolveAssistantStreamItemId,
+  stripContinuationSignalFromDisplayText,
 } from "./embedded-agent-subscribe.handlers.messages.stream.js";
 import type {
   EmbeddedAgentSubscribeContext,
@@ -73,10 +74,17 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
     const preparedPart = protocol.sourceText.slice(preparedStart);
     const preparedFinal = phase === "final_answer" && !ctx.params.enforceFinalTag;
     const hidden = index !== undefined && nativeToolMarkerBlocks.has(index);
+    // A continuation marker that terminates an *earlier* final-answer item ends
+    // up mid-string once the parts are joined, where the trailing-oriented
+    // display strip can no longer see it. Per part it is still trailing, so
+    // strip here rather than widening the matcher to hunt markers mid-text.
+    const displayPart = preparedFinal
+      ? stripContinuationSignalFromDisplayText(preparedPart)
+      : preparedPart;
     const visible = hidden
       ? ""
       : preparedFinal
-        ? `${separator}${preparedPart}`
+        ? `${separator}${displayPart}`
         : ctx.stripBlockTags(`${separator}${preparedPart}`, state, {
             final: final && options?.final !== false,
           });

@@ -12,7 +12,6 @@ import {
   MODEL_SELECTION_LOCK_REMOVAL_MESSAGE,
   resolveAgentHarnessSessionStoreEntryError,
 } from "../../sessions/agent-harness-session-key.js";
-import { runWithSessionControllerCleanup } from "../../sessions/session-controller.cleanup-context.js";
 import { collectSessionControllerTargets } from "../../sessions/session-controller.lifecycle.js";
 import { emitSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
 import { retainAgentDatabase } from "../../state/openclaw-agent-db-borrower.js";
@@ -22,14 +21,13 @@ import {
 } from "../../state/openclaw-agent-db-identity.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import {
-  deferOpenClawAgentPostCommitPublication,
   getOpenClawAgentDatabaseIfOpen,
   openOpenClawAgentDatabase,
   type OpenClawAgentDatabase,
-  type OpenClawAgentDatabaseOptions,
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
 import {
+  assertOpenClawAgentDatabaseExecutionAdmitted,
   captureOpenClawAgentDatabaseExecution,
   supportsOpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution.js";
@@ -37,6 +35,7 @@ import { trajectoryLogQueue } from "../../trajectory/runtime-log.js";
 import type { ResetSessionEntryLifecycleMutation } from "./session-accessor.lifecycle-types.js";
 import {
   deleteMemorySessionEntryLifecycle,
+  isMemorySessionLifecycle,
   resetMemorySessionEntryLifecycle,
 } from "./session-accessor.memory-lifecycle.js";
 import { withSqliteTranscriptArchiveSession } from "./session-accessor.sqlite-archive-session.js";
@@ -60,6 +59,10 @@ import {
 } from "./session-accessor.sqlite-entry-store.js";
 import { emitArchivedTranscriptUpdates } from "./session-accessor.sqlite-events.js";
 import { publishCommittedSessionEntryRemoval } from "./session-accessor.sqlite-identity.js";
+import {
+  type DetachedSessionStates,
+  withCommittedHistoryMaintenance,
+} from "./session-accessor.sqlite-lifecycle-maintenance.js";
 import type { SqliteSessionReclamationPlan } from "./session-accessor.sqlite-lifecycle-types.js";
 import {
   runSessionDeletionPlanning,
@@ -87,7 +90,6 @@ import { finishDeletedSessionState } from "./session-deleted-state.js";
 import { exceedsInlineSessionStateDeletion } from "./session-deleted-state.kernel.js";
 import { deleteSessionEntryInWorker } from "./session-entry-deletion.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
-import { kickSessionHistoryDiskBudgetMaintenance } from "./session-history-eviction.js";
 import { prepareMessageCutLocalWorkspace } from "./session-message-cut-local-workspace.js";
 import { resetSessionEntryInWorker } from "./session-reset.js";
 import { applySessionResetInDatabase } from "./session-reset.kernel.js";
@@ -97,73 +99,30 @@ function collectControllerIdentities(storePath: string): string[] {
   return [...(collectSessionControllerTargets(undefined, storePath).get(storePath) ?? [])];
 }
 
-type DetachedSessionStates = {
-  databaseOptions: OpenClawAgentDatabaseOptions;
-  sessionIds: Set<string>;
-  background?: boolean;
-  failed?: true;
-};
-
-async function finishDetachedSessionStates(detached: DetachedSessionStates): Promise<void> {
-  for (const sessionId of detached.sessionIds) {
-    await finishDeletedSessionState(detached.databaseOptions, { sessionId }).catch(
-      (error: unknown) => {
-        detached.failed = true;
-        createSubsystemLogger("session-sqlite").warn(
-          `deleted session cleanup stopped early; it finishes after the next restart: ${String(error)}`,
-        );
-      },
-    );
-  }
-}
-
-async function withCommittedHistoryMaintenance<T>(
-  { agentId, env, storePath }: { agentId?: string; env?: NodeJS.ProcessEnv; storePath: string },
-  run: (
-    recordCommit: (database: OpenClawAgentDatabase) => void,
-    markCommitted: () => void,
-  ) => Promise<T>,
-  options: { scheduleNext?: boolean; detached?: DetachedSessionStates } = {},
-): Promise<T> {
-  let committed = false;
-  try {
-    return await run(
-      (database) => {
-        deferOpenClawAgentPostCommitPublication(database, () => {
-          committed = true;
-        });
-      },
-      () => {
-        committed = true;
-      },
-    );
-  } finally {
-    const finish = async () => {
-      if (options.detached) {
-        await finishDetachedSessionStates(options.detached);
-      }
-      if (committed && options.scheduleNext !== false) {
-        kickSessionHistoryDiskBudgetMaintenance({ agentId, env, storePath, force: true });
-      }
-    };
-    if (options.detached?.background && options.detached.sessionIds.size > 0) {
-      void runWithSessionControllerCleanup(finish).catch((error: unknown) =>
-        createSubsystemLogger("session-sqlite").warn(
-          `background history cleanup failed: ${String(error)}`,
-        ),
-      );
-    } else {
-      await finish();
-    }
-  }
-}
-
 export async function resetSessionEntryLifecycle(
   params: ResetSessionEntryLifecycleParams,
 ): Promise<ResetSessionEntryLifecycleResult> {
   const agentId = params.agentId ?? parseAgentSessionKey(params.target.canonicalKey)?.agentId;
-  const scope = { agentId, sessionKey: params.target.canonicalKey, storePath: params.storePath };
-  const current = await readSessionEntryReadOnlyInWorker(scope, () => params.commitGuard?.());
+  // The fork's pinned env, not the ambient one, names the store this read and the reset share.
+  const scope = {
+    agentId,
+    env: params.env,
+    sessionKey: params.target.canonicalKey,
+    storePath: params.storePath,
+  };
+  const readCurrent = () => readSessionEntryReadOnlyInWorker(scope, () => params.commitGuard?.());
+  const current = isMemorySessionLifecycle(params)
+    ? await readCurrent()
+    : await withPreparedSqliteScope({ ...scope, sessionKey: "" }, (prepared) => {
+        const resolved = captureLifecycleDatabaseScope(prepared);
+        const databaseOptions = { ...toDatabaseOptions(resolved), path: resolved.path };
+        // A store the live owner refuses must not supply this read's entry first. With no live
+        // owner an explicit path names the store for this read and the reset alike.
+        if (isMainThread && supportsOpenClawAgentDatabaseExecution(databaseOptions)) {
+          assertOpenClawAgentDatabaseExecutionAdmitted(databaseOptions);
+        }
+        return readCurrent();
+      });
   if (current?.localWorkspaceHandoff) {
     if (!agentId) {
       throw new Error("Local workspace handoff requires its original agent before reset");
@@ -177,7 +136,7 @@ export async function resetSessionEntryLifecycle(
     return memory;
   }
   return withPreparedSqliteScope(
-    { agentId, sessionKey: "", storePath: params.storePath },
+    { agentId, env: params.env, sessionKey: "", storePath: params.storePath },
     (prepared) => {
       const resolved = captureLifecycleDatabaseScope(prepared);
       const databaseOptions = { ...toDatabaseOptions(resolved), path: resolved.path };
@@ -214,7 +173,7 @@ async function resetSessionEntryLifecycleForMaintenance(
     }
   }
   return await withCommittedHistoryMaintenance(
-    { agentId: resolved.agentId, storePath: params.storePath },
+    { agentId: resolved.agentId, env: resolved.env, storePath: params.storePath },
     async (recordCommit) =>
       runExclusiveSqliteSessionWrite(
         resolved,

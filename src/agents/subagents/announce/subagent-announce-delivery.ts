@@ -1,5 +1,7 @@
 import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply/completion-delivery-policy.js";
+import { isContinuationHeartbeatEquivalent } from "../../../auto-reply/reply/run-provenance.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
+import { normalizeDiagnosticTraceparent } from "../../../infra/diagnostic-trace-context.js";
 import { scheduleSessionDelivery } from "../../../infra/session-delivery-queue-runtime.js";
 import {
   enqueueClaimedSessionDelivery,
@@ -116,6 +118,12 @@ async function deliverSubagentAnnouncementBound(
     | undefined;
   if (durableGeneratedMediaHandoff) {
     try {
+      const continuationTrigger = isContinuationHeartbeatEquivalent(
+        params.continuationTriggerOverride,
+      )
+        ? params.continuationTriggerOverride
+        : undefined;
+      const traceparent = normalizeDiagnosticTraceparent(params.traceparent);
       const cfg = getSubagentAnnounceRuntimeConfig();
       const canonicalSessionKey =
         params.preparedRequester?.binding.sessionKey ??
@@ -157,6 +165,8 @@ async function deliverSubagentAnnouncementBound(
         },
         sourceReplyDeliveryMode,
         ...expectedMedia,
+        ...(continuationTrigger ? { continuationTrigger } : {}),
+        ...(traceparent ? { traceparent, traceparentProvenance: "internal" as const } : {}),
         idempotencyKey: `${params.directIdempotencyKey}:agent-loop`,
         ...(params.preparedRequester ? { requesterBinding: params.preparedRequester.binding } : {}),
       } as const;

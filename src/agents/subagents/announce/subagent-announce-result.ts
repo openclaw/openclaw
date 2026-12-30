@@ -1,7 +1,9 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
-import { readTerminalSourceReplyDeliveryMirror } from "../../../shared/chat-message-content.js";
+import { isMirroredAssistantTranscriptMessage } from "../../../sessions/transcript-delivery-mirror.js";
+import { resolveRawAssistantAnswerParts } from "../../../shared/assistant-answer-text.js";
 import { truncateUtf16WithEllipsis } from "../../../shared/text-truncate.js";
 import {
   parseInlineDirectives,
@@ -39,8 +41,15 @@ type SubagentAnnounceResultDeps = Pick<
 
 export type PreparedAnnounceResult = {
   text: string | undefined;
-  turnTainted?: true;
   isCurrent: () => boolean;
+  /**
+   * Continuation (karmaterminal): the recorded raw answer items behind a rendered `text`.
+   * Rendering drops continuation brackets, which the announce continuation owner still parses.
+   */
+  continuationParts?: string[];
+  turnTainted?: true;
+  /** True when the durable transcript could not be read; distinct from a verified bracket-free reply. */
+  authoritativeSourceUnavailable?: true;
 };
 
 type SubagentFinalAnswerDeps = Omit<SubagentAnnounceResultDeps, "readSubagentRun">;
@@ -70,43 +79,79 @@ export async function readSubagentRunAnnounceResultUsing(
   const terminalReply = child.completion?.terminalReply;
   const capturedResult = resolveSubagentCompletionResultText(child);
   const joinedResult = readJoinedSubagentReplyText(child.completion);
-  if (
-    !capturedResult ||
-    joinedResult ||
-    terminalReply?.disposition !== "visible" ||
-    child.execution.outcome?.status !== "ok"
-  ) {
-    const unverified = capturedResult && (!terminalReply || joinedResult);
-    return { text: capturedResult, ...(unverified ? { turnTainted: true } : {}), isCurrent };
+  const captured = {
+    text: capturedResult,
+    ...(capturedResult && (!terminalReply || joinedResult) ? { turnTainted: true as const } : {}),
+  };
+  const holdsCapturedResult = !terminalReply && Boolean(capturedResult);
+  const isNonVisibleDisposition =
+    terminalReply?.disposition === "silent" || terminalReply?.disposition === "empty";
+  const continuationCustodyRequired =
+    getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true ||
+    child.continuationElectionPending === true ||
+    child.continuationBracketPresence === "present" ||
+    child.continuationCustodyArmed !== false;
+  const inspectRawReply =
+    child.execution.outcome?.status === "ok" &&
+    ((terminalReply?.disposition === "visible" && !joinedResult) || continuationCustodyRequired);
+  if (!inspectRawReply) {
+    return { ...captured, isCurrent };
   }
   if (!resolveSubagentChildAgentId(child)) {
-    return { text: capturedResult, isCurrent };
+    return { ...captured, isCurrent, authoritativeSourceUnavailable: true };
   }
-  const answer = await readSubagentRunFinalAnswerUsing(child, deps, () => {
-    if (!isCurrent()) {
-      throw new SubagentAnnouncePreparationConflictError(
-        "The completed child run's transcript identity changed during announcement.",
-      );
-    }
-  });
-  if (!answer) {
+  const { answer, continuationParts } = await readSubagentRunFinalMessageUsing(
+    child,
+    deps,
+    () => {
+      if (!isCurrent()) {
+        throw new SubagentAnnouncePreparationConflictError(
+          "The completed child run's transcript identity changed during announcement.",
+        );
+      }
+    },
+    { inspectContinuationBrackets: continuationCustodyRequired },
+  );
+  if (!answer && !continuationParts?.length) {
     return {
-      text: `[truncated-by-retention: complete child answer unavailable]\n${terminalReply.text}`,
+      ...(terminalReply?.disposition === "visible" && !joinedResult
+        ? {
+            text: `[truncated-by-retention: complete child answer unavailable]\n${terminalReply.text}`,
+          }
+        : captured),
       isCurrent,
+      authoritativeSourceUnavailable: true,
     };
   }
-  return { text: answer.text, turnTainted: answer.turnTainted, isCurrent };
+  return {
+    ...(isNonVisibleDisposition || joinedResult || holdsCapturedResult || !answer
+      ? captured
+      : { text: answer.text, turnTainted: answer.turnTainted }),
+    isCurrent,
+    ...(continuationParts?.length ? { continuationParts } : {}),
+  };
 }
 
 export async function readSubagentRunFinalAnswerUsing(
   child: SubagentRunRecord,
   deps: SubagentFinalAnswerDeps,
   assertCurrent?: () => void,
-): Promise<{ text: string; completedAt?: number; turnTainted?: true } | undefined> {
+): Promise<SubagentRunFinalAnswer | undefined> {
+  return (await readSubagentRunFinalMessageUsing(child, deps, assertCurrent)).answer;
+}
+
+type SubagentRunFinalAnswer = { text: string; completedAt?: number; turnTainted?: true };
+
+async function readSubagentRunFinalMessageUsing(
+  child: SubagentRunRecord,
+  deps: SubagentFinalAnswerDeps,
+  assertCurrent?: () => void,
+  options?: { inspectContinuationBrackets?: boolean },
+): Promise<{ answer?: SubagentRunFinalAnswer; continuationParts?: string[] }> {
   const runId = child.runId;
   const childAgentId = resolveSubagentChildAgentId(child);
   if (!childAgentId) {
-    return undefined;
+    return {};
   }
   const target = child.execution.transcriptTarget;
   const agentId = target?.agentId ?? childAgentId;
@@ -136,31 +181,112 @@ export async function readSubagentRunFinalAnswerUsing(
     }
     assertCurrent?.();
     const message = isRecord(event) ? asOptionalObjectRecord(event.message) : undefined;
-    const answer =
-      message?.display === true || readTerminalSourceReplyDeliveryMirror(message)
-        ? extractStoredAssistantText(message)
-        : stripInlineDirectiveTagsForDelivery(
-            parseInlineDirectives(
-              prepareTerminalAssistantReply(
-                message && {
-                  content: typeof message.text === "string" ? message.text : message.content,
-                  stopReason: message.stopReason,
-                  phase: message.phase,
-                },
-              ).text,
-            ).text,
-          ).text;
+    // An ordinary stop can be a checkpoint or a CLI diagnostic, not the run's final.
     const metadata = asOptionalObjectRecord(message?.["__openclaw"]);
-    return answer
-      ? {
-          text: answer,
-          ...(metadata?.turnTainted === true ? { turnTainted: true as const } : {}),
-          completedAt:
-            message?.stopReason === "stop" && metadata?.runTerminal === true
-              ? asFiniteNumber(message.timestamp)
-              : undefined,
+    const completedAt =
+      message?.stopReason === "stop" && metadata?.runTerminal === true
+        ? asFiniteNumber(message.timestamp)
+        : undefined;
+    const final = (text: string | undefined) =>
+      text
+        ? {
+            text,
+            completedAt,
+            ...(metadata?.turnTainted === true ? { turnTainted: true as const } : {}),
+          }
+        : undefined;
+    const findEarliestRawBracketParts = async (): Promise<string[] | undefined> => {
+      let bracketEvent: unknown =
+        sessionId && (source || !isIncognitoSessionKey(sessionKey))
+          ? (
+              await deps.findTranscriptEvent(
+                { ...scope, sessionId },
+                { kind: "earliest-raw-bracket", runId },
+                undefined,
+                "subagent-final-answer",
+              )
+            )?.event
+          : undefined;
+      if (!bracketEvent && !isIncognitoSessionKey(sessionKey)) {
+        bracketEvent = (
+          await deps.findSessionTranscriptArchiveEventReadOnly({ ...scope, sessionId }, runId, {
+            earliestRawBracket: true,
+          })
+        )?.event;
+      }
+      assertCurrent?.();
+      const bracketMessage = isRecord(bracketEvent)
+        ? asOptionalObjectRecord(bracketEvent.message)
+        : undefined;
+      if (!bracketMessage || isMirroredAssistantTranscriptMessage(bracketMessage)) {
+        return undefined;
+      }
+      const parts = resolveRawAssistantAnswerParts({
+        content:
+          typeof bracketMessage.text === "string" ? bracketMessage.text : bracketMessage.content,
+        stopReason: bracketMessage.stopReason,
+        phase: bracketMessage.phase,
+      });
+      return parts.length ? parts : undefined;
+    };
+    const earliestBracketParts =
+      options?.inspectContinuationBrackets === false
+        ? undefined
+        : await findEarliestRawBracketParts();
+    if (isMirroredAssistantTranscriptMessage(message)) {
+      // Delivery mirrors supply display text only, never continuationParts. Use the earliest
+      // eligible raw bracket when present; otherwise look past the mirror for genuine raw parts.
+      let rawParts = earliestBracketParts;
+      if (!rawParts) {
+        let rawEvent: unknown =
+          sessionId && (source || !isIncognitoSessionKey(sessionKey))
+            ? (
+                await deps.findTranscriptEvent(
+                  { ...scope, sessionId },
+                  { kind: "visible-final", runId, excludeMirrors: true },
+                  undefined,
+                  "subagent-final-answer",
+                )
+              )?.event
+            : undefined;
+        if (!rawEvent && !isIncognitoSessionKey(sessionKey)) {
+          rawEvent = (
+            await deps.findSessionTranscriptArchiveEventReadOnly({ ...scope, sessionId }, runId, {
+              excludeMirrors: true,
+            })
+          )?.event;
         }
-      : undefined;
+        assertCurrent?.();
+        const rawMessage = isRecord(rawEvent)
+          ? asOptionalObjectRecord(rawEvent.message)
+          : undefined;
+        const rawAssistant =
+          rawMessage && !isMirroredAssistantTranscriptMessage(rawMessage)
+            ? {
+                content: typeof rawMessage.text === "string" ? rawMessage.text : rawMessage.content,
+                stopReason: rawMessage.stopReason,
+                phase: rawMessage.phase,
+              }
+            : undefined;
+        rawParts = rawAssistant ? resolveRawAssistantAnswerParts(rawAssistant) : undefined;
+      }
+      return {
+        answer: final(extractStoredAssistantText(message)),
+        ...(rawParts?.length ? { continuationParts: rawParts } : {}),
+      };
+    }
+    const assistant = message && {
+      content: typeof message.text === "string" ? message.text : message.content,
+      stopReason: message.stopReason,
+      phase: message.phase,
+    };
+    const answer = stripInlineDirectiveTagsForDelivery(
+      parseInlineDirectives(prepareTerminalAssistantReply(assistant).text).text,
+    ).text;
+    return {
+      answer: final(answer),
+      continuationParts: earliestBracketParts ?? resolveRawAssistantAnswerParts(assistant),
+    };
   });
 }
 

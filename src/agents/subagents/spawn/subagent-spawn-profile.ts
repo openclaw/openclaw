@@ -1,6 +1,9 @@
 import type { SpawnSubagentContext, SpawnSubagentParams } from "./subagent-spawn-contract.js";
 
-export function applySubagentProfile(input: SpawnSubagentParams, context: SpawnSubagentContext) {
+export function applySubagentProfile<Params extends SpawnSubagentParams>(
+  input: Params,
+  context: SpawnSubagentContext,
+) {
   const profile = context.subagentProfile;
   const ctx = profile
     ? {

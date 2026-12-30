@@ -410,6 +410,22 @@ const GATEWAY_STARTUP_HEALTH_RUNTIME_ENV = {
 const AGENTS_EMBEDDED_AGENT_ENV = {
   OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS: "660000",
 };
+// Continuation (karmaterminal): the fork's embedded-runner tests get their own owner in each
+// config that collects them, so upstream's measured stripes keep upstream's files.
+const CONTINUATION_EMBEDDED_RUNNER_TEST_FILES = new Set([
+  "src/agents/embedded-agent-runner/cli-backend-dispatch-transcript.persistence.test.ts",
+  "src/agents/embedded-agent-runner/compact.hooks.continuation.test.ts",
+  "src/agents/embedded-agent-runner/compact.traceparent.test.ts",
+  "src/agents/embedded-agent-runner/continuation-route-runner-entry.test.ts",
+  "src/agents/embedded-agent-runner/run.continuation-integration.test.ts",
+  "src/agents/embedded-agent-runner/run.continuation-opts-forward.test.ts",
+  "src/agents/embedded-agent-runner/run/attempt.continuation-tools.test.ts",
+  "src/agents/embedded-agent-runner/run/payloads.continuation.test.ts",
+  "src/agents/embedded-agent-runner/run/shared-run-context.continuation.test.ts",
+]);
+const CONTINUATION_EMBEDDED_GROUP_NAME = "agentic-agents-embedded-continuation";
+const CONTINUATION_INFRA_GROUP_NAME = "core-runtime-infra-storage-state-continuation";
+const CONTINUATION_UNIT_FAST_GROUP_NAME = "core-unit-fast-continuation";
 const COMPACT_EMBEDDED_GROUP_NAMES = [
   COMPACT_EMBEDDED_BASE_GROUP_NAME,
   "agentic-agents-embedded-incomplete-turn",
@@ -468,6 +484,7 @@ const COMPACT_NODE_TEST_OWNER_RUNNERS = new Map([
       ["agentic-control-plane-runtime-ui-tools", DEFAULT_NODE_TEST_RUNNER],
       ["auto-reply-reply-agent-runner", DEFAULT_NODE_TEST_RUNNER],
       ["core-runtime-infra-storage-state", DEFAULT_NODE_TEST_RUNNER],
+      [CONTINUATION_INFRA_GROUP_NAME, DEFAULT_NODE_TEST_RUNNER],
       ["core-runtime-infra-system-runtime", DEFAULT_NODE_TEST_RUNNER],
     ]),
   ],
@@ -487,6 +504,7 @@ const COMPACT_NODE_TEST_OWNER_RUNNERS = new Map([
       ["agentic-agents-tools", DEFAULT_NODE_TEST_RUNNER],
       ["core-runtime-cron-parallel-service", DEFAULT_NODE_TEST_RUNNER],
       ["core-runtime-infra-storage-state", DEFAULT_NODE_TEST_RUNNER],
+      [CONTINUATION_INFRA_GROUP_NAME, DEFAULT_NODE_TEST_RUNNER],
     ]),
   ],
 ]);
@@ -1305,8 +1323,23 @@ function expandCompactGroup(
       });
       continue;
     }
+    const continuationFiles = configFiles.filter((file) =>
+      CONTINUATION_EMBEDDED_RUNNER_TEST_FILES.has(file),
+    );
+    const continuationIncludes = selectedFiles
+      ? continuationFiles.filter((file) => selectedFiles.has(file))
+      : continuationFiles;
+    if (continuationIncludes.length > 0) {
+      expandedGroups.push({
+        ...group,
+        configs: [config],
+        includePatterns: continuationIncludes,
+        ...(selectedFiles ? { timing_key: `changed-${CONTINUATION_EMBEDDED_GROUP_NAME}` } : {}),
+        shard_name: CONTINUATION_EMBEDDED_GROUP_NAME,
+      });
+    }
     const stripes = createStripedBatches(
-      configFiles,
+      configFiles.filter((file) => !CONTINUATION_EMBEDDED_RUNNER_TEST_FILES.has(file)),
       EMBEDDED_BASE_NODE_TEST_STRIPES,
       stripeFileWeight,
     );
@@ -1339,6 +1372,7 @@ const TOOLING_ISOLATED_CONFIG = "test/vitest/vitest.tooling-isolated.config.ts";
 const FULL_NODE_TEST_ADMISSION_PRIORITY = new Map([
   ["core-unit-fast-1", 0],
   ["core-unit-fast-2", 0],
+  [CONTINUATION_UNIT_FAST_GROUP_NAME, 0],
   ...Array.from(
     { length: COMPACT_TOOLING_NODE_TEST_GROUPS },
     (_, index) => [`core-tooling-${index + 1}`, 1] as const,
@@ -1378,6 +1412,7 @@ const KEEP_LARGE_NODE_TEST_RUNNER = new Set([
   "core-runtime-media-ui-support",
   "core-unit-fast-1",
   "core-unit-fast-2",
+  CONTINUATION_UNIT_FAST_GROUP_NAME,
   "core-unit-fast-isolated",
   "core-unit-src-security-1",
   "core-unit-src-security-2",
@@ -1549,6 +1584,15 @@ function createAutoReplyReplySplitShards(): NodeTestSplitShard[] {
     "auto-reply-reply-dispatch-lifecycle": [] as string[],
     "auto-reply-reply-session": [] as string[],
     "auto-reply-reply-state-routing": [] as string[],
+    // Continuation (karmaterminal): the reply config also collects the continuation
+    // subtree. Claim exactly the files it collects there (unit-fast and database-worker
+    // owners keep theirs), so each runs once and the reply split covers its config.
+    // Only files inside that subtree, whatever the inventory returns.
+    "auto-reply-reply-continuation": listScopedOwnerTestFiles({
+      root: "src/auto-reply/continuation",
+      include: autoReplyReplySubtreeTestInclude,
+      exclude: databaseWorkerCoreTestFiles,
+    }).filter((file) => file.startsWith("src/auto-reply/continuation/")),
   };
   const namedEntrypoints = new Map<string, keyof typeof groups>([
     ["dispatch-from-config.test.ts", "auto-reply-reply-dispatch-core"],
@@ -1755,7 +1799,7 @@ const INFRA_SHARD_PREFIXES = [
   ["gateway-processes", ["gateway-processes"]],
   ["gateway-watch", ["gateway-watch"]],
   ["network-node", ["node", "bonjour", "network"]],
-  ["diagnostics-state", ["archive", "backup", "diagnostic"]],
+  ["diagnostics-state", ["archive", "backup", "continuation-tracer", "diagnostic"]],
   [
     "files-commands",
     [
@@ -1863,10 +1907,18 @@ function createInfraSplitShards(): NodeTestSplitShard[] {
     }),
     resolveInfraShardName,
   );
-  groups.set("core-runtime-infra-storage-state", [
+  const storageStateFiles = [
     ...(groups.get("core-runtime-infra-storage-state") ?? []),
     ...databaseWorkerCoreTestFiles,
-  ]);
+  ];
+  groups.set(
+    "core-runtime-infra-storage-state",
+    storageStateFiles.filter((file) => !CONTINUATION_EMBEDDED_RUNNER_TEST_FILES.has(file)),
+  );
+  groups.set(
+    CONTINUATION_INFRA_GROUP_NAME,
+    storageStateFiles.filter((file) => CONTINUATION_EMBEDDED_RUNNER_TEST_FILES.has(file)),
+  );
 
   return [
     "core-runtime-infra-approval-exec",
@@ -1895,6 +1947,7 @@ function createInfraSplitShards(): NodeTestSplitShard[] {
     "core-runtime-infra-provider-push",
     "core-runtime-infra-repo-tooling",
     "core-runtime-infra-storage-state",
+    CONTINUATION_INFRA_GROUP_NAME,
     "core-runtime-infra-system-runtime",
   ]
     .map((shardName) => ({
@@ -1913,14 +1966,26 @@ function createUnitFastSplitShards(): NodeTestSplitShard[] {
   const stripeFiles = getUnitFastTestFiles().filter(
     (file) => !timerTestFiles.has(file) && !isolatedTestFiles.has(file),
   );
-  return createStripedBatches(stripeFiles, UNIT_FAST_NODE_TEST_STRIPES, stripeFileWeight).map(
-    (includePatterns, index) => ({
+  return [
+    ...createStripedBatches(
+      stripeFiles.filter((file) => !CONTINUATION_EMBEDDED_RUNNER_TEST_FILES.has(file)),
+      UNIT_FAST_NODE_TEST_STRIPES,
+      stripeFileWeight,
+    ).map((includePatterns, index) => ({
       shardName: `core-unit-fast-${index + 1}`,
       configs: ["test/vitest/vitest.unit-fast.config.ts"],
       includePatterns,
       requiresDist: false,
-    }),
-  );
+    })),
+    {
+      shardName: CONTINUATION_UNIT_FAST_GROUP_NAME,
+      configs: ["test/vitest/vitest.unit-fast.config.ts"],
+      includePatterns: stripeFiles.filter((file) =>
+        CONTINUATION_EMBEDDED_RUNNER_TEST_FILES.has(file),
+      ),
+      requiresDist: false,
+    },
+  ].filter((shard) => shard.includePatterns.length > 0);
 }
 
 function createToolingSplitShards(): NodeTestSplitShard[] {

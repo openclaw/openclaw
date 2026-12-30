@@ -68,6 +68,7 @@ vi.mock("../../sessions/background-session-result.js", () => ({
   commitBackgroundResultToSession: commitBackgroundResultToSessionMock,
 }));
 
+// mock-isolation: Outbound send deps are scripted; no channel send runs.
 vi.mock("../../cli/outbound-send-deps.js", () => ({
   createOutboundSendDeps: vi.fn().mockReturnValue({}),
 }));
@@ -81,9 +82,10 @@ vi.mock("../../logger.js", () => ({
   logError: vi.fn(),
 }));
 
-vi.mock("../../infra/system-events.js", () => ({
-  enqueueSystemEvent: vi.fn(),
-}));
+// mock-isolation: System events are captured instead of entering the process-wide event queue.
+vi.mock("../../infra/system-events.js", async () =>
+  (await import("../../infra/system-events.enqueue-mock.test-support.js")).mockSystemEventEnqueue(),
+);
 
 vi.mock("../../tts/tts.runtime.js", () => ({
   maybeApplyTtsToPayload: maybeApplyTtsToPayloadMock,

@@ -16,6 +16,7 @@ export type SessionResetBoundaryWrite = SessionResetBoundaryRequest & {
 
 export type SessionLifecycleArtifactCleanupParams = {
   agentId?: string;
+  /** Captured caller environment for state-owner resolution across async lazy loading. */
   env?: NodeJS.ProcessEnv;
   storePath: string;
   archiveRemovedEntryTranscripts?: boolean;
@@ -63,6 +64,8 @@ export type SessionResetCommitContext = SessionEntryCommitContext & {
 export type ResetSessionEntryLifecycleParams = {
   creationOperation?: SessionCreationOperation;
   commitGuard?: () => void;
+  /** Captured caller environment for state-owner resolution across async lazy loading. */
+  env?: NodeJS.ProcessEnv;
   archivePreviousTranscript?: boolean;
   afterEntryMutation?: (
     mutation: ResetSessionEntryLifecycleMutation,

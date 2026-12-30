@@ -6,6 +6,10 @@ import {
 import { withoutAgentColdArchiveChunks } from "./openclaw-agent-cold-archive-chunks-schema.js";
 import { withoutAgentColdNavigation } from "./openclaw-agent-cold-navigation-schema.js";
 import {
+  AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+  withoutAgentContinuationLineageSchema,
+} from "./openclaw-agent-continuation-lineage-schema.js";
+import {
   AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
   withoutAgentCreationOperations,
 } from "./openclaw-agent-creation-operations-schema.js";
@@ -33,6 +37,10 @@ import {
   AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
   withoutAgentPendingInputEndings,
 } from "./openclaw-agent-pending-input-endings-schema.js";
+import {
+  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+  withoutSessionRecipientAuthoritySchema,
+} from "./openclaw-agent-recipient-authority-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import {
   SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION,
@@ -338,8 +346,8 @@ export const AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX = withoutAgentOptiona
   AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS,
 );
 const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX.replace(
-  ",\n  archive_undo_marker TEXT\n",
-  "\n",
+  ",\n  archive_undo_marker TEXT",
+  "",
 );
 const AGENT_SCHEMA_BEFORE_MEMBER_ACCESS = withoutAgentMemberAccess(
   AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO,
@@ -384,10 +392,20 @@ export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
                     : targetVersion < AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION
                       ? AGENT_SCHEMA_BEFORE_TRANSCRIPT_REPORT_RUNS
                       : OPENCLAW_AGENT_SCHEMA_SQL;
+  const lineageSchemaSql =
+    targetVersion < AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
+      ? withoutAgentContinuationLineageSchema(schemaSql)
+      : schemaSql;
+  // Continuation's recipient authority (AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION) sits above every
+  // upstream step.
+  const authoritySchemaSql =
+    targetVersion < AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION
+      ? withoutSessionRecipientAuthoritySchema(lineageSchemaSql)
+      : lineageSchemaSql;
   const navigationSchemaSql =
     targetVersion < AGENT_COLD_NAVIGATION_SCHEMA_VERSION
-      ? withoutAgentColdNavigation(schemaSql)
-      : schemaSql;
+      ? withoutAgentColdNavigation(authoritySchemaSql)
+      : authoritySchemaSql;
   const coldArchiveSchemaSql =
     targetVersion < AGENT_COLD_ARCHIVE_CHUNKS_SCHEMA_VERSION
       ? withoutAgentColdArchiveChunks(navigationSchemaSql)
@@ -500,7 +518,11 @@ export const AGENT_V14_CORE_SCHEMA_SQL = withLegacySessionParticipantsSchema(
       withoutAgentJsonPredicateColumns(
         withoutOutboxEnqueueSequence(
           withLegacyAgentWriteLayout(
-            AGENT_SCHEMA_WITHOUT_PROGRESS_CARD_SQL.replace(sessionSharingSchema, ""),
+            withoutSessionRecipientAuthoritySchema(
+              withoutAgentContinuationLineageSchema(
+                AGENT_SCHEMA_WITHOUT_PROGRESS_CARD_SQL.replace(sessionSharingSchema, ""),
+              ),
+            ),
           ),
         ),
       ),

@@ -84,7 +84,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
     Worker: class extends actual.Worker {
       constructor(...args: ConstructorParameters<typeof actual.Worker>) {
         runtime.launches += 1;
-        if (!runtime.selectedPath || runtime.environment.size === 0) {
+        if (!runtime.selectedPath || !runtime.environment.has(inheritedKeys[0])) {
           throw new Error("Worker started before its SQLite library owner completed selection");
         }
         super(...args);

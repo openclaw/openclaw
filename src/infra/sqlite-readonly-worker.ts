@@ -3,7 +3,6 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { formatByteSize } from "@openclaw/normalization-core";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
-import { resolveForwardedNodeCompilerArgs } from "../bootstrap/node-compiler-args.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
@@ -217,12 +216,7 @@ function sqliteReadOnlyWorkerArgv(args: string[]) {
   );
   return {
     runtimeGeneration,
-    argv: [
-      ...resolveForwardedNodeCompilerArgs(),
-      ...resolveRuntimeWorkerArgv(moduleUrl),
-      SQLITE_READONLY_CHILD_ARG,
-      ...args,
-    ],
+    argv: [...resolveRuntimeWorkerArgv(moduleUrl), SQLITE_READONLY_CHILD_ARG, ...args],
   };
 }
 
@@ -256,7 +250,6 @@ export function createScopedSqliteReadOnlyWorker(
     createSqliteReadOnlyWorkerSession({
       ...launch,
       argv: [
-        ...resolveForwardedNodeCompilerArgs(),
         ...resolveRuntimeWorkerArgv(
           resolveRuntimeWorkerGenerationUrl(workerUrl, launch.runtimeGeneration),
         ),

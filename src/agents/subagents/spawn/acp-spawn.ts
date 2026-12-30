@@ -8,6 +8,7 @@ import {
   withAcpResumeSessionAuthorization,
 } from "../../../acp/runtime/session-meta-resume-authorization.js";
 import { isExecutionIdentityCollectionEnabled } from "../../../audit/audit-config.js";
+import { resolveCompletionRequesterContinuationChainId } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { captureSessionEventTargetForHost as captureSessionEventTarget } from "../../../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
@@ -35,6 +36,11 @@ import { isIncognitoSessionKey, normalizeOptionalAgentId } from "../../../routin
 import { recordSessionCreated } from "../../../sessions/session-created.js";
 import { waitForSessionParticipantRecording } from "../../../sessions/session-participant-recording.js";
 import { recordSubagentSpawned } from "../../../sessions/session-state-events.js";
+import {
+  claimActiveContinuationEffect,
+  completeActiveContinuationEffect,
+  recordActiveContinuationTimeoutBarrier,
+} from "../../../state/continuation-turn-context.js";
 import { resolveConfiguredAcpSubagentTargetIds } from "../../agent-roster.js";
 import { resolveSessionAgentId } from "../../agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "../../agent-tool-source-execution-guard.js";
@@ -303,6 +309,8 @@ export async function spawnAcpDirect(
   const requesterEntry = requesterTarget.store[requesterTarget.canonicalKey];
   const completionRequesterSessionId = requesterEntry?.sessionId;
   const completionRequesterLifecycleRevision = requesterEntry?.lifecycleRevision;
+  const completionRequesterContinuationChainId =
+    resolveCompletionRequesterContinuationChainId(requesterEntry);
   const hasSubagentEnvelope = await withPreparedSessionCapabilityRead(() =>
     isSubagentEnvelopeSession(requesterInternalKey, { cfg, store: subagentStore }),
   );
@@ -500,75 +508,96 @@ export async function spawnAcpDirect(
           }
         : {};
       ctx.assertActive?.();
-      childCreationEntry =
-        (await upsertSessionEntryCore(
-          { storePath, sessionKey, agentId: ownerAgentId },
-          {
-            ...creation.stamp,
-            ...(spawnMode === "run" && !requestThreadBinding && !admission.childSessionPatch
-              ? { lifecycleRevision: crypto.randomUUID() }
-              : {}),
-            spawnedBy: requesterInternalKey,
-            completionOwnerSessionKey: ownership.completionRequesterSessionKey,
-            parentSessionKey: requesterInternalKey,
-            ...childSessionPatch,
-            inheritedToolPolicyVersion: 1,
-            ...(ctx.inheritedToolPolicySource
-              ? { inheritedToolPolicySource: ctx.inheritedToolPolicySource }
-              : {}),
-            ...inheritedToolAllowPatch(ctx.inheritedToolAllowlist),
-            ...inheritedToolDenyPatch(ctx.inheritedToolDenylist),
-            ...(senderRestricted
-              ? {
-                  spawnedWorkspaceDir: ctx.workspaceDir ?? requesterRoot,
-                  spawnedCwd: runtimeCwd,
-                  sessionRoot: requesterRoot,
-                  permissionMode: ctx.sessionPermissionPolicy?.mode,
-                }
-              : {}),
-            ...(params.label ? { label: params.label } : {}),
-            ...creation.parentPatch,
-          },
-          sessionEntryCommitGuardOptions(creation.assertCurrent),
-        )) ?? undefined;
-      const initializedSession = await withAcpResumeSessionAuthorization(
-        resumeOwnership,
-        (revalidateResume) =>
-          runWithAgentToolSourceExecutionScope(ctx.assertActive, () =>
-            initializeAcpSpawnRuntime({
-              assertActive: ctx.assertActive,
-              revalidateResume,
-              cfg,
-              sessionKey,
-              ownerAgentId,
-              runtimeAgentId: targetAgentId,
-              runtimeMode: spawnMode === "session" ? "persistent" : "oneshot",
-              backendId,
-              resumeSessionId: params.resumeSessionId,
-              runtimeOptions: runtimeOptionsResult.runtimeOptions,
-              modelExplicit: runtimeOptionsResult.modelExplicit,
-              thinkingExplicit: runtimeOptionsResult.thinkingExplicit,
-              cwd: runtimeCwd,
-            }),
-          ),
-      );
-      closeRuntimeOnFailure = initializedSession.initialized.closeRuntimeOnFailure;
-      ctx.assertActive?.();
-      const binding = preparedBinding
-        ? await runWithAgentToolSourceExecutionScope(ctx.assertActive, () => {
-            ctx.assertActive?.();
-            return bindPreparedAcpThread({
-              assertActive: ctx.assertActive,
-              cfg,
-              sessionKey,
-              targetAgentId: ownerAgentId,
-              label: params.label,
-              preparedBinding,
-              initializedRuntime: initializedSession,
-            });
-          })
-        : null;
-      return { initializedSession, binding };
+      const continuationClaim = claimActiveContinuationEffect({
+        effectKind: "child_spawn",
+        conflictScopeKey: `acp:${sessionKey}`,
+        payload: {
+          sessionKey,
+          ownerAgentId,
+          targetAgentId,
+          spawnMode,
+          task: params.task,
+        },
+        routeHint: {
+          agentId: ownerAgentId,
+          sessionKey: requesterInternalKey,
+        },
+      });
+      try {
+        childCreationEntry =
+          (await upsertSessionEntryCore(
+            { storePath, sessionKey, agentId: ownerAgentId },
+            {
+              ...creation.stamp,
+              ...(spawnMode === "run" && !requestThreadBinding && !admission.childSessionPatch
+                ? { lifecycleRevision: crypto.randomUUID() }
+                : {}),
+              spawnedBy: requesterInternalKey,
+              completionOwnerSessionKey: ownership.completionRequesterSessionKey,
+              parentSessionKey: requesterInternalKey,
+              ...childSessionPatch,
+              inheritedToolPolicyVersion: 1,
+              ...(ctx.inheritedToolPolicySource
+                ? { inheritedToolPolicySource: ctx.inheritedToolPolicySource }
+                : {}),
+              ...inheritedToolAllowPatch(ctx.inheritedToolAllowlist),
+              ...inheritedToolDenyPatch(ctx.inheritedToolDenylist),
+              ...(senderRestricted
+                ? {
+                    spawnedWorkspaceDir: ctx.workspaceDir ?? requesterRoot,
+                    spawnedCwd: runtimeCwd,
+                    sessionRoot: requesterRoot,
+                    permissionMode: ctx.sessionPermissionPolicy?.mode,
+                  }
+                : {}),
+              ...(params.label ? { label: params.label } : {}),
+              ...creation.parentPatch,
+            },
+            sessionEntryCommitGuardOptions(creation.assertCurrent),
+          )) ?? undefined;
+        const initializedSession = await withAcpResumeSessionAuthorization(
+          resumeOwnership,
+          (revalidateResume) =>
+            runWithAgentToolSourceExecutionScope(ctx.assertActive, () =>
+              initializeAcpSpawnRuntime({
+                assertActive: ctx.assertActive,
+                revalidateResume,
+                cfg,
+                sessionKey,
+                ownerAgentId,
+                runtimeAgentId: targetAgentId,
+                runtimeMode: spawnMode === "session" ? "persistent" : "oneshot",
+                backendId,
+                resumeSessionId: params.resumeSessionId,
+                runtimeOptions: runtimeOptionsResult.runtimeOptions,
+                modelExplicit: runtimeOptionsResult.modelExplicit,
+                thinkingExplicit: runtimeOptionsResult.thinkingExplicit,
+                cwd: runtimeCwd,
+              }),
+            ),
+        );
+        closeRuntimeOnFailure = initializedSession.initialized.closeRuntimeOnFailure;
+        ctx.assertActive?.();
+        const binding = preparedBinding
+          ? await runWithAgentToolSourceExecutionScope(ctx.assertActive, () => {
+              ctx.assertActive?.();
+              return bindPreparedAcpThread({
+                assertActive: ctx.assertActive,
+                cfg,
+                sessionKey,
+                targetAgentId: ownerAgentId,
+                label: params.label,
+                preparedBinding,
+                initializedRuntime: initializedSession,
+              });
+            })
+          : null;
+        completeActiveContinuationEffect(continuationClaim, "confirmed_succeeded");
+        return { initializedSession, binding };
+      } catch (err) {
+        recordActiveContinuationTimeoutBarrier(continuationClaim);
+        throw err;
+      }
     },
     async dispatchTurn(state) {
       const deliveryPlan = resolveAcpSpawnBootstrapDeliveryPlan({
@@ -680,6 +709,7 @@ export async function spawnAcpDirect(
         requesterSessionKey: ownership.completionRequesterSessionKey,
         completionRequesterSessionId,
         completionRequesterLifecycleRevision,
+        completionRequesterContinuationChainId,
         requesterOrigin,
         progressOrigin,
         requesterDisplayKey: ownership.completionRequesterDisplayKey,

@@ -190,6 +190,12 @@ async function capturePluginSubagentSessionEffects(params: {
   return effects;
 }
 
+export type CapturedPluginSubagentRequesterIdentity = {
+  sessionId: string;
+  lifecycleRevision?: string;
+  continuationChainId?: string;
+};
+
 export async function registerPluginSubagentRunFromGateway(params: {
   runId: string;
   childSessionKey: string;
@@ -198,6 +204,8 @@ export async function registerPluginSubagentRunFromGateway(params: {
   workspaceDir: string;
   task: string;
   requester?: PluginSubagentRequesterContext;
+  /** Eagerly captured original requester identity (required; null means absent/unprovable — no late fallback lookup). */
+  capturedRequesterIdentity: CapturedPluginSubagentRequesterIdentity | null;
   pluginId?: string;
   gatewayContextResolver?: GatewayContextResolver;
   assertCurrent: () => SessionEntry | undefined;
@@ -243,6 +251,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
   ) {
     return;
   }
+  const capturedRequester = params.capturedRequesterIdentity ?? undefined;
   await registerSubagentRun(
     {
       runId: params.runId,
@@ -251,6 +260,17 @@ export async function registerPluginSubagentRunFromGateway(params: {
       sessionEntry,
       controllerSessionKey: requesterSessionKey,
       requesterSessionKey,
+      ...(capturedRequester?.sessionId
+        ? {
+            completionRequesterSessionId: capturedRequester.sessionId,
+            ...(capturedRequester.lifecycleRevision
+              ? { completionRequesterLifecycleRevision: capturedRequester.lifecycleRevision }
+              : {}),
+            ...(capturedRequester.continuationChainId
+              ? { completionRequesterContinuationChainId: capturedRequester.continuationChainId }
+              : {}),
+          }
+        : {}),
       ...(independentWake ? { requesterAgentId: params.childAgentId } : {}),
       requesterOrigin: params.requester?.origin,
       requesterDisplayKey: requesterSessionKey,

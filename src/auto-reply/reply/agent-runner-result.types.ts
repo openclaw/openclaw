@@ -5,9 +5,11 @@ import type { SessionActivitySummaryCompletion } from "../../gateway/session-act
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import type { OriginatingChannelType } from "../templating.js";
 import type { AgentTurnCompletion } from "./agent-runner-completion.types.js";
+import type { ReplyContinuationController } from "./agent-runner-continuation.js";
 import type { RunReplyAgentParams } from "./agent-runner-core.js";
 import type { SettledAgentTurn } from "./agent-runner-execution.types.js";
 import type { BlockReplyPipeline } from "./block-reply-pipeline.js";
+import type { NoOpRearmWakeClass } from "./no-op-rearm-guard.js";
 import type { FollowupRun } from "./queue.js";
 import type { ReplyMediaContext } from "./reply-media-paths.js";
 import type { resolveReplyToMode } from "./reply-threading.js";
@@ -40,11 +42,15 @@ export type FinalizeReplyAgentRunInput = Pick<
   activitySummaryCompletion?: SessionActivitySummaryCompletion;
   blockReplyPipeline: BlockReplyPipeline | null;
   cfg: OpenClawConfig;
+  continuation: ReplyContinuationController;
+  getActiveSessionEntry: () => SessionEntry | undefined;
+  noOpRearmWakeClass: NoOpRearmWakeClass | undefined;
   pendingToolTasks: Set<Promise<void>>;
   preflightCompactionApplied: boolean | undefined;
   replyMediaContext: ReplyMediaContext;
   replyOperation: ReplyOperation;
   replyRouteThreadId: ReturnType<typeof resolveRoutedDeliveryThreadId>;
+  replySessionKey: string | undefined;
   replyToChannel: OriginatingChannelType | undefined;
   replyToMode: ReturnType<typeof resolveReplyToMode>;
   returnWithQueuedFollowupDrain: <T>(value: T) => T;
@@ -52,5 +58,6 @@ export type FinalizeReplyAgentRunInput = Pick<
   execution: SettledAgentTurn;
   runId: string;
   runStartedAt: number;
+  setActiveSessionEntry: (entry: SessionEntry | undefined) => void;
   typingSignals: TypingSignaler;
 };

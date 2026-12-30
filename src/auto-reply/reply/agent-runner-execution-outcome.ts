@@ -22,6 +22,7 @@ import { getSessionControllerSourceIdentity } from "../../sessions/session-contr
 import { hasSteeredReplyInput } from "../../sessions/session-controller.original-reply.js";
 import { getRpcSourceForSignal } from "../../sessions/session-controller.rpc-sources.js";
 import { getReplyOperationSessionTarget } from "../../sessions/session-controller.session-reader.js";
+import { bindUserTurnInputRunId } from "../../sessions/user-turn-transcript-input-run.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { prepareReplyTurnRunSource } from "./agent-runner-admission.js";
 import { resolveAgentTurnExecutionStatus } from "./agent-runner-execution-status.js";
@@ -266,6 +267,10 @@ export async function runAgentTurnWithOutcome(
   let terminalRecorded = false;
   try {
     if (eventExecution) {
+      // Continuation (karmaterminal): the event's input staged before this run; its commit names it.
+      if (params.followupRun.userTurnTranscriptRecorder) {
+        bindUserTurnInputRunId(params.followupRun.userTurnTranscriptRecorder, runId);
+      }
       eventExecution.assertCurrent?.();
       await eventExecution.beforeStart?.();
       if (eventExecution.readInteractionSenderName) {

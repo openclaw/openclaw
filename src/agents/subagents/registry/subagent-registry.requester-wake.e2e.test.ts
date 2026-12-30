@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { resetContinuationCustodyProjection } from "../../../auto-reply/continuation/custody/custody-projection.js";
+import { hydrateContinuationCustody } from "../../../auto-reply/continuation/custody/custody-store.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import {
@@ -15,8 +17,6 @@ import {
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
-import type { deliverAgentCommandResult } from "../../command/delivery.js";
-import type { EmbeddedAgentRunResult } from "../../embedded-agent-runner/types.js";
 import { createRequesterYieldCallback } from "../../openclaw-tools.requester-yield.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import "../spawn/subagent-spawn-model.mocks.shared.js";
@@ -41,6 +41,7 @@ import {
   type SessionStoreEntry,
 } from "./subagent-registry.lifecycle-fixture.test-support.js";
 import { createLifecycleWaits } from "./subagent-registry.lifecycle-waits.test-support.js";
+import type { RequesterWakeGatewayResponse as GatewayResponse } from "./subagent-registry.requester-wake-gateway.test-support.js";
 import {
   createRequesterYieldTool,
   registerRequesterWakeReceiptBoundaryTests,
@@ -58,17 +59,6 @@ import * as registry from "./subagent-registry.test-helpers.js";
 import { holdLiveRequesterTurns } from "./subagent-requester-turn-liveness.test-support.js";
 
 const MAIN_REQUESTER_SESSION_KEY = "agent:main:main";
-
-type GatewayDeliveryStatus = NonNullable<
-  Awaited<ReturnType<typeof deliverAgentCommandResult>>["deliveryStatus"]
->;
-
-type GatewayResponse = {
-  status?: string;
-  runId?: string;
-  messages?: Array<Record<string, unknown>>;
-  result?: Partial<EmbeddedAgentRunResult> & { deliveryStatus?: Partial<GatewayDeliveryStatus> };
-};
 
 let lifecycleHandler: Parameters<typeof onAgentEvent>[0] | undefined;
 let agentCallGates = new Map<string, Promise<void>>();
@@ -203,6 +193,9 @@ describe("requester settle wake product flow", () => {
   beforeEach(async () => {
     testState = await createOpenClawTestState({ scenario: "minimal", applyEnv: true });
     sessionStorePath = testState.statePath("agents", "main", "sessions", "sessions.json");
+    // Gateway boot hydrates the continuation custody projection before the
+    // registry activates; archive deferral reads it and defers while unknown.
+    await hydrateContinuationCustody();
     previousFastTestEnv = process.env.OPENCLAW_TEST_FAST;
     process.env.OPENCLAW_TEST_FAST = "1";
     const config: OpenClawConfig = {
@@ -302,6 +295,7 @@ describe("requester settle wake product flow", () => {
       subagentAnnounceOutputTesting.setDepsForTest();
       subagentAnnounceTesting.setDepsForTest();
       await registry.resetSubagentRegistryForTests({ persist: false });
+      resetContinuationCustodyProjection();
       vi.useRealTimers();
       vi.restoreAllMocks();
       if (previousFastTestEnv === undefined) {

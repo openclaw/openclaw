@@ -83,6 +83,7 @@ export type MediaGenerationTaskHandle = {
     "release" | "runWithRequester"
   >;
   taskLabel: string;
+  traceparent?: string;
 };
 
 export function hasMediaGenerationCustodyObligation(handle: MediaGenerationTaskHandle): boolean {
@@ -278,7 +279,7 @@ async function retainMediaGenerationCandidate(
   );
   if (existing) {
     candidateId = existing.id;
-    if (existing.kind !== "systemEvent") {
+    if (existing.kind === "agentTurn" || existing.kind === "mediaCandidate") {
       mediaUrls = existing.expectedMediaUrls ?? [];
     }
   } else {
@@ -654,6 +655,8 @@ async function wakeMediaGenerationTaskCompletionOnce(
     expectsCompletionMessage: true,
     bestEffortDeliver: true,
     directIdempotencyKey: announceId,
+    continuationTriggerOverride: "work-wake",
+    ...(handle.traceparent ? { traceparent: handle.traceparent } : {}),
   } satisfies Parameters<typeof deliverSubagentAnnouncement>[0];
   const deliver = () => deliverSubagentAnnouncement(announcement);
   const delivery = await (handle.steeringOrigin

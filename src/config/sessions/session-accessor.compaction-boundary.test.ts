@@ -41,6 +41,7 @@ import type {
   PreparedCompactionAppend,
 } from "./session-compaction-persistence.types.js";
 import type { SessionMetadataWorkerOperations } from "./session-manager-write-contract.js";
+import { withContinuationTurnState } from "./transcript-write-context-store.js";
 import { withOwnedSessionTranscriptWrites } from "./transcript-write-context.js";
 import type { SessionEntry } from "./types.js";
 
@@ -273,7 +274,12 @@ it("recovers both transcript and accounting after a worker crash before compacti
       worker.execute(
         {
           type: "session.transcript.compactionBoundary",
-          input: { scope: target, prepared, tokensAfter: 45, transcriptByteCompactionLatch: null },
+          input: withContinuationTurnState({
+            scope: target,
+            prepared: withContinuationTurnState(prepared),
+            tokensAfter: 45,
+            transcriptByteCompactionLatch: null,
+          }),
         },
         () => {},
       ),

@@ -8,6 +8,11 @@ import {
   type DiagnosticMemoryPressureMetrics,
 } from "../infra/diagnostic-process-types.js";
 import {
+  assignContinuationQueueSummary,
+  resolveDiagnosticLivenessRecordLevel,
+  type DiagnosticStabilityContinuationQueueSummary,
+} from "./diagnostic-stability-liveness.js";
+import {
   DEFAULT_DIAGNOSTIC_STABILITY_CAPACITY,
   normalizeDiagnosticStabilityQuery,
 } from "./diagnostic-stability-query.js";
@@ -18,7 +23,6 @@ export {
 } from "./diagnostic-stability-query.js";
 
 const MAX_DIAGNOSTIC_EXPORTER_STATES = 16;
-const LIVENESS_EVENT_LOOP_DELAY_WARN_MS = 1_000;
 
 const SAFE_REASON_CODE = /^[A-Za-z0-9_.:-]{1,120}$/u;
 const SAFE_EXPORTER_CODE = /^[A-Za-z0-9_-]{1,120}$/u;
@@ -83,6 +87,8 @@ export type DiagnosticStabilityEventRecord = DiagnosticMemoryPressureMetrics & {
   droppedPriorityEvents?: number;
   maxQueueLength?: number;
   drainBatchSize?: number;
+  fireReason?: string;
+  continuationQueue?: DiagnosticStabilityContinuationQueueSummary;
   webhooks?: {
     received: number;
     processed: number;
@@ -212,19 +218,6 @@ function assignReasonCode(
   if (reasonCode) {
     record.reason = reasonCode;
   }
-}
-
-function resolveDiagnosticLivenessRecordLevel(
-  event: Extract<PublicDiagnosticEventPayload, { type: "diagnostic.liveness.warning" }>,
-): "warning" | "info" {
-  const hasBlockingWork = event.waiting > 0 || event.queued > 0;
-  const hasSustainedEventLoopDelay =
-    (event.eventLoopDelayP99Ms ?? 0) >= LIVENESS_EVENT_LOOP_DELAY_WARN_MS;
-  return event.degradedSinceMs !== undefined ||
-    hasBlockingWork ||
-    (event.active > 0 && hasSustainedEventLoopDelay)
-    ? "warning"
-    : "info";
 }
 
 function sanitizeDiagnosticEvent(
@@ -366,6 +359,10 @@ function sanitizeDiagnosticEvent(
       record.webhooks = { ...event.webhooks };
       copy(event, "active", "waiting", "queued");
       break;
+    case "diagnostic.continuation_queue.sample":
+      record.count = event.continuationQueue.totalQueued;
+      assignContinuationQueueSummary(record, event);
+      break;
     case "diagnostic.liveness.warning":
       record.level = resolveDiagnosticLivenessRecordLevel(event);
       record.durationMs = event.degradedSinceMs ?? event.intervalMs;
@@ -387,6 +384,7 @@ function sanitizeDiagnosticEvent(
       } else if (event.queuedWorkLabels?.length) {
         record.source = event.queuedWorkLabels[0];
       }
+      assignContinuationQueueSummary(record, event);
       break;
     case "diagnostic.phase.completed":
       record.phase = event.name;

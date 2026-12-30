@@ -29,6 +29,11 @@ import {
 } from "../process/linux-exec-cgroup.js";
 import { startSessionUpstreamMonitor } from "../sessions/session-upstream-monitor.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import {
+  beginContinuationBootFenceGate,
+  completeContinuationBootFenceGate,
+  waitForContinuationBootFenceReady,
+} from "../state/continuation-settlement-boot.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { withAuthorizedQueuedConversationDelivery } from "./conversation-route-ownership.js";
 import {
@@ -320,8 +325,10 @@ function startPendingOutboundDeliveryRecovery(params: {
         shouldContinue: () => !signal.aborted,
         onPending: schedule,
       };
+      // Persistent startup-failure gate: EVERY recovery pass (initial AND retry drain passes)
+      // MUST await continuation boot readiness before outbound delivery recovery can proceed.
+      await waitForContinuationBootFenceReady();
       if (initialPass) {
-        initialPass = false;
         const { countPendingDeliveryQueueEntries } =
           await import("../infra/delivery-queue-sqlite.js");
         const {
@@ -349,6 +356,10 @@ function startPendingOutboundDeliveryRecovery(params: {
           diagnoseLegacy(),
           recoverPendingDeliveries(options, deliver, recoveryContext),
         ]);
+        const recoveryResult = settled[1];
+        if (recoveryResult?.status === "fulfilled") {
+          initialPass = false;
+        }
         for (const result of settled) {
           if (result.status === "rejected") {
             schedule();
@@ -469,7 +480,7 @@ function startPendingSessionDeliveryRuntime(params: {
             onSettled: settleQueuedSessionDelivery,
           });
           try {
-            await runDelivery(() =>
+            const summary = await runDelivery(() =>
               recoverPendingProducedSessionDeliveries({
                 deps: params.deps,
                 queueContext,
@@ -478,6 +489,11 @@ function startPendingSessionDeliveryRuntime(params: {
                 resolveGatewayContext: params.resolveGatewayContext,
               }),
             );
+            if (summary?.held) {
+              logRecovery.warn(
+                `Session delivery drain blocked: ${summary.held} held interruption ${summary.held === 1 ? "notice" : "notices"}. Use /continuations drain before cutover.`,
+              );
+            }
           } finally {
             if (!signal.aborted) {
               await schedulePendingSessionDeliveries();
@@ -497,6 +513,124 @@ function startPendingSessionDeliveryRuntime(params: {
   });
   return () => {
     stopPromise ??= Promise.all([scheduler.stop(), stopRuntime?.()]).then(() => {});
+    return stopPromise;
+  };
+}
+
+/**
+ * Custody retention and the orphan reaper run at boot and then on this
+ * interval (RFC §5.4.6, #1469).
+ */
+const CONTINUATION_CUSTODY_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+function startPendingContinuationRecovery(params: {
+  log: GatewayRuntimeServiceLogger;
+  resolveGatewayContext?: GatewayContextResolver;
+}): () => Promise<void> {
+  // Captured BEFORE the deferred timer as the boot-time cutoff: only records
+  // claimed at or before it belonged to the previous process, so a live
+  // dispatch claiming a record during the startup window is never mistaken for
+  // an abandoned claim.
+  const recoveryArmedAt = Date.now();
+  let stopped = false;
+  let recovery: Promise<void> | undefined;
+  let stopPromise: Promise<void> | undefined;
+  let pruneTimer: ReturnType<typeof setInterval> | undefined;
+  let releaseStopWait: () => void = () => {};
+  const stopWait = new Promise<void>((resolve) => {
+    releaseStopWait = resolve;
+  });
+  beginContinuationBootFenceGate();
+  const timer = setTimeout(() => {
+    if (stopped) {
+      completeContinuationBootFenceGate();
+      return;
+    }
+    recovery = (async () => {
+      const [{ runContinuationCustodyBoot, maintainContinuationCustody }, registry] =
+        await Promise.all([
+          import("../auto-reply/continuation/custody-boot.js"),
+          import("../agents/subagents/registry/subagent-registry.js"),
+        ]);
+      const bootLog = params.log.child("continuation-recovery");
+      // Custody readiness, then registry activation, then custody recovery.
+      // Only the custody steps run admitted; the activation wait does not.
+      const summary = await runContinuationCustodyBoot({
+        armedAt: recoveryArmedAt,
+        resolveGatewayContext: params.resolveGatewayContext,
+        admit: (step) =>
+          runWithGatewayIndependentRootWorkAdmission(step, "runtime:continuation-recovery"),
+        // Stop must not wait on an activation that will never come.
+        whenSubagentRegistryActivated: async () => {
+          await Promise.race([registry.whenSubagentRegistryActivated(), stopWait]);
+          if (stopped) {
+            throw new Error("continuation recovery stopped before registry activation");
+          }
+        },
+      });
+      const { delegates, postCompaction, work } = summary;
+      if (
+        delegates.sessions > 0 ||
+        postCompaction.sessions > 0 ||
+        work.sessions > 0 ||
+        work.terminalNotices > 0 ||
+        summary.awaitingNextCompactionRequeued > 0 ||
+        summary.pruned > 0 ||
+        summary.orphansReaped > 0
+      ) {
+        bootLog.info(
+          `recovered delegates sessions=${delegates.sessions} dispatched=${delegates.dispatched} rejected=${delegates.rejected} postCompaction sessions=${postCompaction.sessions} released=${postCompaction.dispatched} failed=${postCompaction.failed} requeued=${summary.awaitingNextCompactionRequeued} work sessions=${work.sessions} dispatched=${work.dispatched} failed=${work.failed} reaped=${work.reaped} terminalNotices=${work.terminalNotices} pruned=${summary.pruned} orphansReaped=${summary.orphansReaped}`,
+        );
+      }
+      if (stopped) {
+        return;
+      }
+      // Continuation: settle reset-retention marks a previous process left pending (a reset
+      // that died between its kill and its resolution), then release or terminalize their results.
+      await runWithGatewayIndependentRootWorkAdmission(async () => {
+        const { resolveContinuationResetRetentions } =
+          await import("../auto-reply/continuation/session-reset-retention-resolve.js");
+        await resolveContinuationResetRetentions({
+          cfg: getRuntimeConfig(),
+          markedBefore: recoveryArmedAt,
+        });
+      }, "runtime:continuation-recovery").catch((err: unknown) =>
+        bootLog.warn(`Continuation reset-retention recovery failed: ${String(err)}`),
+      );
+      if (stopped) {
+        return;
+      }
+      pruneTimer = setInterval(() => {
+        void runWithGatewayIndependentRootWorkAdmission(
+          async () => void (await maintainContinuationCustody({ aliveSince: recoveryArmedAt })),
+          "runtime:continuation-custody-prune",
+        ).catch((err: unknown) =>
+          bootLog.warn(`Continuation custody retention and orphan reap failed: ${String(err)}`),
+        );
+      }, CONTINUATION_CUSTODY_PRUNE_INTERVAL_MS);
+      pruneTimer.unref?.();
+    })().catch((err: unknown) => {
+      if (!stopped) {
+        params.log.error(`Continuation recovery failed: ${String(err)}`);
+      }
+    });
+  }, 1_400);
+  timer.unref?.();
+  return () => {
+    stopped = true;
+    releaseStopWait();
+    clearTimeout(timer);
+    if (!recovery) {
+      completeContinuationBootFenceGate();
+    }
+    if (pruneTimer) {
+      clearInterval(pruneTimer);
+    }
+    stopPromise ??= (recovery ?? Promise.resolve()).then(() => {
+      if (pruneTimer) {
+        clearInterval(pruneTimer);
+      }
+    });
     return stopPromise;
   };
 }
@@ -532,11 +666,17 @@ export function activateGatewayScheduledServices(params: {
     cfg: params.cfgAtStart,
     log: params.log,
   });
+  const stopContinuationRecovery = startPendingContinuationRecovery({
+    log: params.log,
+    resolveGatewayContext: params.resolveGatewayContext,
+  });
   let deliveryRecoveryStopPromise: Promise<void> | undefined;
   const stopDeliveryRecovery = () => {
+    // All recovery owners fence synchronously before teardown awaits them.
     deliveryRecoveryStopPromise ??= Promise.all([
       stopOutboundDeliveryRecovery(),
       stopSessionDeliveryRuntime(),
+      stopContinuationRecovery(),
     ]).then(() => {});
     return deliveryRecoveryStopPromise;
   };

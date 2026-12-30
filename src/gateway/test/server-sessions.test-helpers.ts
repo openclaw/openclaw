@@ -12,6 +12,7 @@ import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gate
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { flushPendingSessionsChangedEvents } from "../server-methods/session-change-event.js";
+import { bindInProcessRequestMutationAuthority } from "../server-methods/session-mutation-guards.js";
 import {
   disposeSessionReadContexts,
   initializeSessionReadContext,
@@ -504,6 +505,8 @@ export async function directSessionReq<TPayload = unknown>(
     sessionMutationAuthorization?: SessionsHandlerOptions["sessionMutationAuthorization"];
     hasCurrentClientAuthority?: SessionsHandlerOptions["hasCurrentClientAuthority"];
     coercePayload?: (payload: unknown) => TPayload;
+    /** Bind prepared in-process request authority, as dispatch owners do for worker mutations. */
+    inProcessRequestAuthority?: boolean;
     onResponse?: (response: SessionResponse<TPayload>) => void;
   },
 ): Promise<SessionResponse<TPayload>> {
@@ -548,8 +551,10 @@ export async function directSessionReq<TPayload = unknown>(
   }
   const client = opts?.client ?? null;
   const isWebchatConnect = opts?.isWebchatConnect ?? (() => false);
-  const request: SessionsHandlerOptions = {
-    req: { type: "req", id: "direct", method },
+  const options: SessionsHandlerOptions = {
+    req: (opts?.inProcessRequestAuthority
+      ? { type: "req", id: method, method, params }
+      : { type: "req", id: "direct", method }) as SessionsHandlerOptions["req"],
     params,
     respond: (ok, payload, error) => {
       result = {
@@ -570,6 +575,9 @@ export async function directSessionReq<TPayload = unknown>(
     sessionMutationAuthorization: opts?.sessionMutationAuthorization,
     hasCurrentClientAuthority: opts?.hasCurrentClientAuthority,
   };
+  const request = opts?.inProcessRequestAuthority
+    ? bindInProcessRequestMutationAuthority(options, undefined, undefined)
+    : options;
   if (opts?.gatewayScope) {
     const resolveGatewayContext = (context.resolveGatewayContext ??= () => context);
     await withPluginRuntimeGatewayRequestScope(

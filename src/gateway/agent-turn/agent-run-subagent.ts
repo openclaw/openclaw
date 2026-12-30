@@ -145,6 +145,10 @@ export async function prepareGatewaySubagentRun(params: {
       : internalOwner === "plugin_subagent"),
   );
   params.assertResumeAdmissionCurrent();
+  // Consume only the incarnation captured when the requester context was created/selected; never fall back to a live lookup.
+  const pluginRequesterCtx = params.client?.internal?.pluginSubagentRequester;
+  const capturedRequesterIdentity =
+    pluginSubagent && sessionKey ? (pluginRequesterCtx?.capturedIdentity ?? null) : undefined;
   const registerPluginSubagent =
     pluginSubagent && sessionKey
       ? async () => {
@@ -157,6 +161,7 @@ export async function prepareGatewaySubagentRun(params: {
               workspaceDir: params.workspaceDir,
               task: params.request.message.trim(),
               requester: params.client?.internal?.pluginSubagentRequester,
+              capturedRequesterIdentity: capturedRequesterIdentity ?? null,
               pluginId: normalizeOptionalString(params.client?.internal?.pluginRuntimeOwnerId),
               assertCurrent: params.assertResumeAdmissionCurrent,
               retainAdmission: params.retainPluginSubagentAdmission,

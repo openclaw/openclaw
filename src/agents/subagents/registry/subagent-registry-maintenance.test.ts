@@ -1,14 +1,25 @@
+import fs from "node:fs";
 import path from "node:path";
 import { StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import * as custodyStore from "../../../auto-reply/continuation/custody/custody-store.js";
+import {
+  createContinuationRecord,
+  newContinuationRecordId,
+} from "../../../auto-reply/continuation/custody/custody-store.js";
 import { prepareSessionMaintenancePreservation } from "../../../config/sessions/store-maintenance-preserve.js";
+import * as deliveryRows from "../../../infra/session-delivery-queue-storage.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import * as stateReads from "../../../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../../../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import {
@@ -45,13 +56,21 @@ function createRun(overrides: Partial<SubagentRunRecord> = {}): SubagentRunRecor
   };
 }
 
-async function protectedKeys() {
-  const prepared = await prepareSessionMaintenancePreservation(storePath);
+async function protectedKeys(store = storePath, env?: NodeJS.ProcessEnv) {
+  const prepared = await prepareSessionMaintenancePreservation(store, { env });
   try {
     return prepared.capture().providerKeys;
   } finally {
     prepared.dispose();
   }
+}
+
+/** A pending continuation row addressed to `sessionKey`, in the state root `env` names. */
+async function enqueueContinuationRow(sessionKey: string, env?: NodeJS.ProcessEnv) {
+  await deliveryRows.enqueuePostCompactionDelegateDelivery(
+    { sessionKey, delegate: { task: "carry state", createdAt: Date.now() }, sequence: 0 },
+    captureOpenClawStateWorkerContext({ env }),
+  );
 }
 
 beforeEach(() => {
@@ -67,6 +86,7 @@ afterEach(async () => {
   subagentRuns.clear();
   clearSubagentRunsReadCacheForTest();
   await closeOpenClawStateDatabaseAsync();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.useRealTimers();
 });
@@ -98,6 +118,26 @@ describe("subagent maintenance protection", () => {
       expect(await protectedKeys()).toEqual([]);
     },
   );
+
+  it("protects no session for a suspended outcome restart custody left unbound", async () => {
+    // Continuation (karmaterminal, 🌊's T1): restored or live, its child entry is gone and nothing
+    // at its requester key is owed it. A bound suspended outcome keeps both.
+    const run = createRun({
+      delivery: { status: "suspended", suspendedAt: 3 },
+      continuationRecipientAuthorityBinding: {
+        version: 1,
+        selection: "pending",
+        fanoutMode: "all",
+      },
+      continuationLineageMissing: { recordedAt: 3, unresolved: "requester-session-missing" },
+    });
+    saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
+    expect(await protectedKeys()).toEqual([]);
+    subagentRuns.set(run.runId, run);
+    expect(await protectedKeys()).toEqual([]);
+    subagentRuns.set(run.runId, { ...run, continuationLineageMissing: undefined });
+    expect(await protectedKeys()).toEqual([run.requesterSessionKey, run.childSessionKey]);
+  });
 
   it("does not revisit settled live facts while capturing current protection", async () => {
     const pending = createRun();
@@ -132,6 +172,92 @@ describe("subagent maintenance protection", () => {
     } finally {
       prepared.dispose();
     }
+  });
+
+  it("reads continuation custody without creating a missing state database", async () => {
+    const run = createRun();
+    subagentRuns.set(run.runId, run);
+    expect(await protectedKeys()).toEqual([run.childSessionKey]);
+    expect(fs.existsSync(resolveOpenClawStateSqlitePath())).toBe(false);
+  });
+
+  it("keeps one preparation's captures equal while custody changes; the next one keeps the elector", async () => {
+    openOpenClawStateDatabase();
+    const elector = "agent:main:subagent:elector";
+    const prepared = await prepareSessionMaintenancePreservation(storePath);
+    try {
+      const before = prepared.capture().providerKeys;
+      await createContinuationRecord({
+        recordId: newContinuationRecordId(),
+        kind: "delegate",
+        ownerSessionKey: elector,
+        status: "queued",
+        createdAt: Date.now(),
+        stateJson: "{}",
+      });
+      // A replacement commits only while its captures are deep-equal.
+      expect(prepared.capture().providerKeys).toEqual(before);
+    } finally {
+      prepared.dispose();
+    }
+    expect(await protectedKeys()).toEqual([elector]);
+  });
+
+  it("reads continuation rows from the maintained store's state root, never the ambient one", async () => {
+    const env = { OPENCLAW_STATE_DIR: tempDirs.make("subagent-maintenance-store-") };
+    await enqueueContinuationRow("agent:main:ambient-row");
+    await enqueueContinuationRow("agent:main:store-row", env);
+    expect(await protectedKeys(storePath, env)).toEqual(["agent:main:store-row"]);
+    expect(await protectedKeys()).toEqual(["agent:main:ambient-row"]);
+  });
+
+  it("keeps a memory store's live custody owners without reading rows or awaiting readiness", async () => {
+    const elector = "agent:main:subagent:elector";
+    await enqueueContinuationRow("agent:main:row");
+    await createContinuationRecord({
+      recordId: newContinuationRecordId(),
+      kind: "delegate",
+      ownerSessionKey: elector,
+      status: "queued",
+      createdAt: Date.now(),
+      stateJson: "{}",
+    });
+    const rows = vi.spyOn(deliveryRows, "listPendingContinuationSessionDeliveryKeys");
+    const readiness = vi.spyOn(custodyStore, "whenContinuationCustodyReady");
+    // The incognito store shares the Gateway's state root, whose database holds the row.
+    const memoryStore = resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main" });
+    expect(await protectedKeys(memoryStore)).toEqual([elector]);
+    expect([rows.mock.calls.length, readiness.mock.calls.length]).toEqual([0, 0]);
+    expect(await protectedKeys()).toEqual(["agent:main:row", elector]);
+    expect([rows.mock.calls.length, readiness.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it("prepares a durable store holding no rows or custody without the state worker", async () => {
+    openOpenClawStateDatabase();
+    const run = createRun();
+    subagentRuns.set(run.runId, run);
+    const worker = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
+    const readiness = vi.spyOn(custodyStore, "whenContinuationCustodyReady");
+    expect(await protectedKeys()).toEqual([run.childSessionKey]);
+    expect([worker.mock.calls.length, readiness.mock.calls.length]).toEqual([0, 0]);
+  });
+
+  it("waits for custody readiness when this process has not hydrated live custody", async () => {
+    openOpenClawStateDatabase();
+    const elector = "agent:main:subagent:elector";
+    await createContinuationRecord({
+      recordId: newContinuationRecordId(),
+      kind: "delegate",
+      ownerSessionKey: elector,
+      status: "queued",
+      createdAt: Date.now(),
+      stateJson: "{}",
+    });
+    // Closing the state database retires this process's custody projection.
+    await closeOpenClawStateDatabaseAsync();
+    const readiness = vi.spyOn(custodyStore, "whenContinuationCustodyReady");
+    expect(await protectedKeys()).toEqual([elector]);
+    expect(readiness).toHaveBeenCalledOnce();
   });
 
   it("loads protection once without decoding retained task and reply text", async () => {

@@ -2743,16 +2743,18 @@ describe("diagnostics-otel service", () => {
     const newestRunSpan = telemetryState.spans.findLast((span) => span.name === "openclaw.run");
     telemetryState.tracer.startSpan.mockClear();
 
+    const evictedRunChild = createTestTrace(MODEL_USAGE_SPAN_ID, numberedSpanId(0));
     emitTrustedEvent("model.usage", {
-      trace: createTestTrace(GRANDCHILD_SPAN_ID, newestRunSpanId),
+      trace: { ...createTestTrace(GRANDCHILD_SPAN_ID, newestRunSpanId), parentKind: "local" },
     });
-    emitTrustedEvent("model.usage", {
-      trace: createTestTrace(MODEL_USAGE_SPAN_ID, numberedSpanId(0)),
-    });
+    emitTrustedEvent("model.usage", { trace: { ...evictedRunChild, parentKind: "local" } });
+    emitTrustedEvent("model.usage", { trace: evictedRunChild });
 
     const usageParents = startedSpanParentContexts("openclaw.model.usage");
     expect(usageParents[0]?.spanId).toBe(newestRunSpan?.spanContext().spanId);
     expect(usageParents[1]).toBeUndefined();
+    // An untyped parent falls back to the trace's remembered root span.
+    expect(usageParents[2]?.spanId).toBe(toolParent.spanId);
     expect(bridge.resolveTraceContext(owner)).toBeUndefined();
     const poll = start(
       createTestTrace(GRANDCHILD_SPAN_ID, TOOL_SPAN_ID),
@@ -2762,6 +2764,63 @@ describe("diagnostics-otel service", () => {
     expect(startedSpanParentContexts("tasks/get")[0]?.spanId).toBe(toolParent.spanId);
     poll?.();
   });
+
+  test("bounds the root spans kept by trace id by evicting the oldest traces", async () => {
+    await startServiceFixture(["traces", "metrics"]);
+    const traceIdAt = (index: number) => (index + 1).toString(16).padStart(32, "0");
+
+    for (let index = 0; index <= MAX_RETAINED_TRUSTED_SPAN_CONTEXTS; index += 1) {
+      const runId = `run-${index}`;
+      const trace = { ...createTestTrace(numberedSpanId(index)), traceId: traceIdAt(index) };
+      emitTrustedEvent("run.started", { runId, trace });
+      emitTrustedEvent("run.completed", { runId, trace });
+    }
+    const runSpans = telemetryState.spans.filter((span) => span.name === "openclaw.run");
+    telemetryState.tracer.startSpan.mockClear();
+
+    for (const index of [MAX_RETAINED_TRUSTED_SPAN_CONTEXTS, 1, 0]) {
+      emitTrustedEvent("model.usage", {
+        trace: { ...createTestTrace(GRANDCHILD_SPAN_ID, CHILD_SPAN_ID), traceId: traceIdAt(index) },
+      });
+    }
+
+    const usageParents = startedSpanParentContexts("openclaw.model.usage");
+    expect(usageParents.map((parent) => parent?.spanId)).toEqual([
+      runSpans.at(-1)?.spanContext().spanId,
+      runSpans[1]?.spanContext().spanId,
+      undefined,
+    ]);
+  });
+
+  test.each(["local", "http"] as const)(
+    "keeps a missing %s parent missing when the trace has a remembered root",
+    async (parentKind) => {
+      await startServiceFixture(["traces", "metrics"]);
+      const runId = "run-root";
+      const rootTrace = createTestTrace(SPAN_ID);
+      emitTrustedEvent("run.started", { runId, trace: rootTrace });
+      emitTrustedEvent("run.completed", { runId, trace: rootTrace });
+      const runSpan = telemetryState.spans.find((span) => span.name === "openclaw.run");
+
+      const untypedTrace = createTestTrace(GRANDCHILD_SPAN_ID, CHILD_SPAN_ID);
+      emitTrustedEvent("model.usage", { trace: untypedTrace });
+      emitTrustedEvent("model.usage", { trace: { ...untypedTrace, parentKind } });
+
+      const usageParents = startedSpanParentContexts("openclaw.model.usage");
+      expect(usageParents.map((parent) => parent?.spanId)).toEqual([
+        runSpan?.spanContext().spanId,
+        undefined,
+      ]);
+      expect(
+        [0, 1].map(
+          (index) =>
+            startedSpanOptions("openclaw.model.usage", index)?.attributes?.[
+              "openclaw.parent_missing"
+            ],
+        ),
+      ).toEqual([undefined, true]);
+    },
+  );
 
   test("does not create live started spans for untrusted lifecycle diagnostics", async () => {
     await startServiceFixture(["traces", "metrics"]);

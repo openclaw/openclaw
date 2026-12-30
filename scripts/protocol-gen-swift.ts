@@ -1,5 +1,6 @@
 import { CronDeclarativeAddResultSchema } from "../packages/gateway-protocol/src/schema/cron.js";
 import { ErrorCodes } from "../packages/gateway-protocol/src/schema/error-codes.js";
+import { stripInternalProtocolFields } from "../packages/gateway-protocol/src/schema/internal-fields.js";
 import { ProtocolSchemas } from "../packages/gateway-protocol/src/schema/protocol-schemas.js";
 import {
   MIN_CLIENT_PROTOCOL_VERSION,
@@ -837,7 +838,10 @@ export function generateSwiftProtocol(): string {
   schemaNameByObject.clear();
   schemaNameBySignature.clear();
   schemaNamesByIdentity.clear();
-  const definitions = Object.entries(ProtocolSchemas) as Array<[string, JsonSchema]>;
+  const definitions = Object.entries(ProtocolSchemas).flatMap(([name, schema]) => {
+    const publicSchema = stripInternalProtocolFields(schema);
+    return publicSchema === undefined ? [] : ([[name, publicSchema as JsonSchema]] as const);
+  }) as Array<[string, JsonSchema]>;
   const objectAliases = resolveSchemaObjectAliases(definitions);
 
   for (const [name, schema] of definitions) {

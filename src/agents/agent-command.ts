@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
-import { clearCommittedSessionResetRuntimeState } from "../auto-reply/reply/session-reset-cleanup.js";
+import { clearReplacedSessionRuntimeState } from "../auto-reply/reply/session-init-reset-cleanup.js";
 import type { VerboseLevel } from "../auto-reply/thinking.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { captureSessionGoalBudget } from "../config/sessions/goals-transitions.js";
@@ -366,14 +366,14 @@ async function agentCommandInternalOwned(
         });
         sessionEntry = persisted;
         if (automaticReset && persisted) {
-          clearCommittedSessionResetRuntimeState({
+          // Continuation: the reply-session reset owner also settles continuation authority.
+          await clearReplacedSessionRuntimeState({
             previousSessionEntry: initialEntry,
+            previousSessionEndReason: automaticReset.reason,
             agentId: sessionAgentId,
             sessionKey,
             storePath,
             signal: opts.abortSignal,
-            onError: (error) =>
-              log.warn(`Failed to clear reset runtime state: ${diagnosticError(error)}`),
           });
         }
         if (operatorSession && (!persisted || persisted.sessionId !== sessionId)) {

@@ -624,7 +624,10 @@ describe("pending input read boundary", () => {
       fs.renameSync(`${filename}.previous`, filename);
       {
         using old = new DatabaseSync(filename);
+        // Continuation (karmaterminal): upstream's 42 has no recipient-authority table
+        // (AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION).
         old.exec(`
+          DROP TABLE session_recipient_authority;
           ALTER TABLE session_members DROP COLUMN access;
           ALTER TABLE session_pending_inputs DROP COLUMN end_cause;
           ALTER TABLE session_pending_inputs DROP COLUMN origin_source_json;

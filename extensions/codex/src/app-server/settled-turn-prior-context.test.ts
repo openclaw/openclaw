@@ -77,7 +77,16 @@ it.each([
 
 it.each([
   ["assistant block", "unsupported_content", [oversizedMessage("assistant")]],
-  ["user image", "unsupported_user_image", [oversizedMessage("user", { type: "image" })]],
+  [
+    "user block",
+    "unsupported_content",
+    [
+      {
+        role: "user",
+        content: [oversizedText(), { type: "image", data: "image" }, { type: "future-block" }],
+      },
+    ],
+  ],
   [
     "tool-result block",
     "invalid_content",

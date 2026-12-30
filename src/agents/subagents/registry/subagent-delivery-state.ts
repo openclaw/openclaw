@@ -83,10 +83,15 @@ export function projectSubagentRunForSessionList(entry: SubagentRunRecord): Suba
       disposition: entry.delivery.disposition || undefined,
       suspendedAt: entry.delivery.suspendedAt,
     },
+    continuationLineageMissing: entry.continuationLineageMissing,
   };
 }
 
 export function shouldPreserveSubagentForMaintenance(entry: SubagentRunMaintenanceRecord): boolean {
+  if (isDeliverySuspendedUnbound(entry)) {
+    // Continuation: its child session entry is gone and nothing at its requester key is owed it.
+    return false;
+  }
   if (
     entry.killReconciliation ||
     entry.killIntent ||
@@ -129,6 +134,12 @@ export function projectSubagentRunForMaintenance(
     delivery: entry.delivery
       ? { status: entry.delivery.status, suspendedAt: entry.delivery.suspendedAt }
       : undefined,
+    ...(entry.continuationRecipientAuthorityBinding
+      ? { continuationRecipientAuthorityBinding: entry.continuationRecipientAuthorityBinding }
+      : {}),
+    ...(entry.continuationLineageMissing
+      ? { continuationLineageMissing: entry.continuationLineageMissing }
+      : {}),
   };
 }
 
@@ -332,6 +343,22 @@ export function isDeliverySuspended(
   );
 }
 
+/**
+ * Continuation: a suspended outcome that restart custody recorded with no requester binding
+ * (subagent-registry-restart-custody.ts). A session at its recorded requester key is not its
+ * requester: no runtime fact, pending-descendant count, reset retention or maintenance protection
+ * includes it, and the sweeper never settles it into that session's history. Explicit inspection
+ * (`/subagents`, the subagents tool) shows it until the fork's seven-day retention expires.
+ */
+export function isDeliverySuspendedUnbound(
+  entry: Pick<SubagentRunReadRecord, "delivery" | "continuationLineageMissing">,
+): boolean {
+  return (
+    entry.delivery?.status === "suspended" &&
+    entry.continuationLineageMissing?.unresolved !== undefined
+  );
+}
+
 type SubagentDeliverySuppressionFacts = Pick<
   SubagentRunRecord,
   "suppressCompletionDelivery" | "killIntent" | "killReconciliation"
@@ -456,9 +483,12 @@ export const loadPendingFinalDeliveryPayload = (
 ): PendingFinalDeliveryPayload => {
   return {
     requesterSessionKey: entry.delivery?.payload?.requesterSessionKey ?? entry.requesterSessionKey,
+    // Continuation announce routes by these owner agents; keep them on retry payloads.
+    requesterAgentId: entry.delivery?.payload?.requesterAgentId ?? entry.requesterAgentId,
     requesterOrigin: entry.delivery?.payload?.requesterOrigin ?? entry.requesterOrigin,
     requesterDisplayKey: entry.delivery?.payload?.requesterDisplayKey ?? entry.requesterDisplayKey,
     childSessionKey: entry.delivery?.payload?.childSessionKey ?? entry.childSessionKey,
+    childAgentId: entry.delivery?.payload?.childAgentId ?? entry.agentId,
     childRunId: entry.delivery?.payload?.childRunId ?? entry.runId,
     task: entry.delivery?.payload?.task ?? entry.task,
     label: entry.delivery?.payload?.label ?? entry.label,

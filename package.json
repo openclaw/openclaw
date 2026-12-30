@@ -18,8 +18,8 @@
       "team-reports"
     ],
     "schemaVersions": {
-      "state": 43,
-      "agent": 50
+      "state": 44,
+      "agent": 52
     }
   },
   "description": "Multi-channel AI gateway with extensible messaging integrations",
@@ -138,6 +138,8 @@
     "!dist/plugin-sdk/command-status-runtime.d.ts",
     "!dist/plugin-sdk/command-surface.d.ts",
     "!dist/plugin-sdk/concurrency-runtime.d.ts",
+    "!dist/plugin-sdk/continuation-test-runtime.js",
+    "!dist/plugin-sdk/continuation-test-runtime.d.ts",
     "!dist/plugin-sdk/context-visibility-runtime.d.ts",
     "!dist/plugin-sdk/conversation-binding-runtime.d.ts",
     "!dist/plugin-sdk/cron-store-runtime.d.ts",
@@ -532,6 +534,7 @@
     "!dist/plugin-sdk/skill-workshop-host-cli.d.ts",
     "!dist/plugin-sdk/meeting-plugin-entry.d.ts",
     "!dist/plugin-sdk/agent-control-runtime.d.ts",
+    "!dist/plugin-sdk/continuation-tracer-runtime.d.ts",
     "!dist/plugin-sdk/status-page.d.ts"
   ],
   "type": "module",
@@ -794,6 +797,9 @@
     },
     "./plugin-sdk/concurrency-runtime": {
       "default": "./dist/plugin-sdk/concurrency-runtime.js"
+    },
+    "./plugin-sdk/continuation-tracer-runtime": {
+      "default": "./dist/plugin-sdk/continuation-tracer-runtime.js"
     },
     "./plugin-sdk/dedupe-runtime": {
       "types": "./dist/plugin-sdk/dedupe-runtime.d.ts",

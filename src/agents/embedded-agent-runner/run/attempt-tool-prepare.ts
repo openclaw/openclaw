@@ -532,6 +532,11 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         onToolOutcome: attempt.onToolOutcome,
         isTurnTainted: attempt.isTurnTainted,
         allocateToolOutcomeOrdinal: attempt.allocateToolOutcomeOrdinal,
+        skillsSnapshot: params.skillsSnapshot,
+        disableContinuationTools: attempt.disableContinuationTools,
+        continueWorkOpts: attempt.continueWorkOpts,
+        requestCompactionOpts: attempt.requestCompactionOpts,
+        drainsContinuationDelegateQueue: attempt.drainsContinuationDelegateQueue,
         skillUsagePaths: params.skillUsagePaths,
         conversationCapabilityProfile: runtimeCapabilityProfile,
         onProgressCardPlanSaved: completionCheck

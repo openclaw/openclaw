@@ -35,6 +35,13 @@ import {
 } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
+import {
+  deriveEmbeddedRunTerminalOutcome,
+  promoteAdoptedTurnStagedInputsToUncertain,
+  settleAdoptedContinuationTurnOnFinish,
+} from "../../state/continuation-settlement-boot.js";
+import { getActiveContinuationTurnContext } from "../../state/continuation-turn-context-store.js";
+import { runWithAdoptedContinuationTurnContext } from "../../state/continuation-turn-context.js";
 import { resolveUserPath } from "../../utils.js";
 import { readRunExecutionGrant } from "../admitted-run-context.js";
 import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
@@ -79,6 +86,7 @@ import { createEmbeddedAgentPluginRuntimeRefresh } from "./plugin-runtime-refres
 import { runPreparedEmbeddedLoop } from "./run-loop.js";
 import { createEmbeddedRunStageSummaryEmitter } from "./run/attempt-stage-timing.js";
 import { publishClaimedSessionWriter } from "./run/compaction-accounting-bridge.js";
+import { withContinueDelegateTurnBudget } from "./run/continue-delegate-turn-budget.js";
 import { withExecutionPhaseDiagnostics } from "./run/execution-phase-diagnostics.js";
 import type {
   RunEmbeddedAgentInternalParams,
@@ -150,9 +158,43 @@ export function runEmbeddedAgent(
             signal: prepared.params.abortSignal,
           },
           () =>
-            runEmbeddedAgentForSession(
-              prepared,
-              internalParamsInput.pluginGeneration ? undefined : pluginGeneration,
+            runWithAdoptedContinuationTurnContext(
+              {
+                agentId: prepared.contextEngineAgentId,
+                sessionKey: prepared.params.sessionKey,
+                turnRunId: prepared.params.runId,
+              },
+              async () => {
+                const activeCtx = getActiveContinuationTurnContext();
+                try {
+                  if (activeCtx) {
+                    promoteAdoptedTurnStagedInputsToUncertain(activeCtx.db, {
+                      turnRunId: activeCtx.turnRunId,
+                    });
+                  }
+                  const res = await runEmbeddedAgentForSession(
+                    prepared,
+                    internalParamsInput.pluginGeneration ? undefined : pluginGeneration,
+                  );
+                  if (activeCtx) {
+                    const outcome = deriveEmbeddedRunTerminalOutcome(res);
+                    settleAdoptedContinuationTurnOnFinish(activeCtx.db, {
+                      turnRunId: activeCtx.turnRunId,
+                      runTerminal: outcome.runTerminal,
+                      terminalError: outcome.terminalError,
+                    });
+                  }
+                  return res;
+                } catch (err) {
+                  if (activeCtx) {
+                    settleAdoptedContinuationTurnOnFinish(activeCtx.db, {
+                      turnRunId: activeCtx.turnRunId,
+                      runTerminal: false,
+                    });
+                  }
+                  throw err;
+                }
+              },
             ),
         );
       }),
@@ -735,7 +777,7 @@ async function runEmbeddedAgentForSession(
         owners: requestOwners,
         abortSignal: params.abortSignal,
       },
-      runSession,
+      withContinueDelegateTurnBudget(params.sessionKey, runSession),
     ),
   ).finally(() => {
     revokeMessageActionTurnCapability(recoveryMessageActionTurnCapability);

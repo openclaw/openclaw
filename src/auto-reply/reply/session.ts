@@ -119,6 +119,8 @@ import {
   ReplySessionInitConflictError,
   runWithSessionInitConflictRetry,
 } from "./session-init-conflict-retry.js";
+import { clearReplacedSessionRuntimeState } from "./session-init-reset-cleanup.js";
+import { prepareResetRetention, resetSuccessorRevision } from "./session-init-reset-retention.js";
 import type {
   InitSessionLifecycleMutation,
   InitSessionStateAttemptOutcome,
@@ -135,10 +137,8 @@ import {
 } from "./session-initialization-admission.js";
 import { prepareReplySessionParentFork } from "./session-parent-fork-prepare.js";
 import {
-  clearCommittedSessionResetRuntimeState,
   prepareSessionResetCleanupGuard,
   SessionResetCleanupConflictError,
-  stopSessionResetWork,
 } from "./session-reset-cleanup.js";
 import { resolveAuthorizedSessionResetCommand } from "./session-reset-command.js";
 import { runReplySessionRolloverMutation, type StopChildren } from "./session-rollover-mutation.js";
@@ -200,6 +200,8 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
       await applyParentStop();
       return { stopped: 0, failed: 0 };
     };
+    // Continuation: an explicit reset keeps its continuation-elected delegate tree.
+    const retention = prepareResetRetention(params.cfg, candidate, attemptContext);
     rollover = await runReplySessionRolloverMutation<InitSessionStateAttemptOutcome>({
       storePath: attemptContext.storePath,
       sessionKey: candidate.sessionKey,
@@ -242,7 +244,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
               assertCurrent: () => params.signal?.throwIfAborted(),
             });
             try {
-              return await stopSessionResetWork({
+              return await retention.stopSubagents(current.lifecycleRevision, {
                 cfg: params.cfg,
                 sessionKey: candidate.sessionKey,
                 agentId: attemptContext.agentId,
@@ -300,11 +302,12 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
             reason: current.endReason,
           });
           cleanup.assertCurrent();
-          return await runLockedAttempt(current);
+          return await runLockedAttempt(retention.withSuccessor(current));
         } finally {
           cleanup.release();
         }
       },
+      finalize: retention.resolve,
     });
   }
   return rollover.result;
@@ -630,7 +633,9 @@ async function initSessionStateAttemptLocked(
     ...(creationSandbox ? { sandbox: creationSandbox } : {}),
     sessionId,
     previousSessionId: retainedTranscript?.previousSessionId,
-    lifecycleRevision: isNewSession ? crypto.randomUUID() : baseEntry?.lifecycleRevision,
+    lifecycleRevision: isNewSession
+      ? resetSuccessorRevision(lifecycleMutationMatches, lifecycleMutationIdentity)
+      : baseEntry?.lifecycleRevision,
     updatedAt: retainPendingResetMarker
       ? 0
       : recordedActivity
@@ -827,13 +832,11 @@ async function initSessionStateAttemptLocked(
     { previous: entry, current: committed.sessionEntry },
     !isSystemEvent && !isInterSession,
   );
-  clearCommittedSessionResetRuntimeState({
-    ...sessionTarget,
-    previousSessionEntry,
-    signal: params.signal,
-    onError: (error) =>
-      log.warn(`failed to clear reset runtime state for session ${sessionKey}: ${String(error)}`),
-  });
+  // Durable continuation cleanup is awaited; the controller target is captured from storePath.
+  if (previousSessionEntry) {
+    const cleanup = { sessionKey, agentId, previousSessionEntry, previousSessionEndReason };
+    await clearReplacedSessionRuntimeState({ ...cleanup, storePath, signal: params.signal });
+  }
   sessionEntry = committed.sessionEntry;
   sessionId = sessionEntry.sessionId;
   const createdByAdmission =

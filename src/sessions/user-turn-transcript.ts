@@ -31,6 +31,7 @@ import {
   inheritUserTurnPromptReactionSource,
   projectUserTurnRequesterOrigin,
 } from "./user-turn-transcript-admission.js";
+import * as inputRun from "./user-turn-transcript-input-run.js";
 import { persistUserTurnInput, stageUserTurnPendingInput } from "./user-turn-transcript-media.js";
 import { createUserTurnProcessingCompletion } from "./user-turn-transcript-processing.js";
 import {
@@ -40,6 +41,7 @@ import {
   confirmPersistedSteerTargetRunId,
   preparePersistedModelPromptProjection,
 } from "./user-turn-transcript-updates.js";
+import { createSessionDeliveryAckReplacement } from "./user-turn-transcript.delivery-acks.js";
 import {
   applyUserTurnReplacementText,
   buildLateResolvedMediaMessage,
@@ -54,6 +56,7 @@ import {
 } from "./user-turn-transcript.metadata.js";
 import {
   admittedUserTurnResult,
+  reportUserTurnPersistenceError,
   resolveCommittedUserTurnTranscript,
   resolveUserTurnTranscriptTarget,
   type CommittedUserTurnTranscript,
@@ -148,6 +151,18 @@ export function createUserTurnTranscriptRecorder(
       }
     },
   );
+  // Relinquishing an accepted input drops its receipt and staging; the retained ID
+  // still means committed bytes, which a reattaching retry must match.
+  const deliveryAcks = createSessionDeliveryAckReplacement(
+    message,
+    () =>
+      acceptedPendingInputId ||
+      pendingInput ||
+      staging ||
+      selfPersistencePromise ||
+      runtimePersistencePromise ||
+      recorder.hasPersisted(),
+  );
 
   const adoptPendingInput = (receipt: NonNullable<typeof pendingInput>) => {
     pendingInput = receipt;
@@ -160,9 +175,9 @@ export function createUserTurnTranscriptRecorder(
   };
 
   const applyMessageOverrides = (candidate: PersistedUserTurnMessage | undefined) => {
-    const replacement = applyUserTurnReplacementText(candidate, replacementText);
+    const replaced = applyUserTurnReplacementText(candidate, replacementText);
     const next = rewritePersistedSteerTargetRunId(
-      projectUserTurnRequesterOrigin(replacement, requesterOrigin),
+      projectUserTurnRequesterOrigin(deliveryAcks.apply(replaced), requesterOrigin),
       confirmedSteerTargetRunId,
     );
     return next && !next.idempotencyKey
@@ -170,21 +185,7 @@ export function createUserTurnTranscriptRecorder(
       : next;
   };
 
-  const handlePersistenceError = (error: unknown) => {
-    if (params.onPersistenceError) {
-      try {
-        params.onPersistenceError(error);
-      } catch {}
-      return;
-    }
-    void import("../globals.js")
-      .then(({ logVerbose }) => {
-        logVerbose(
-          `failed to persist ${params.errorContext ?? "user turn transcript"}: ${String(error)}`,
-        );
-      })
-      .catch(() => undefined);
-  };
+  const handlePersistenceError = (error: unknown) => reportUserTurnPersistenceError(params, error);
 
   const resolveMessageForPersistence = async (): Promise<PersistedUserTurnMessage | undefined> => {
     if (!params.message && params.resolveInput && !resolvedMessagePromise) {
@@ -370,7 +371,7 @@ export function createUserTurnTranscriptRecorder(
         handlePersistenceError(error);
       }
     }
-    await admissionWrite;
+    await inputRun.settleUserTurnInputAdmission(recorder, admissionWrite);
   };
 
   const prepareProjectionParams = async (text: string, assertCurrent: () => void) => {
@@ -670,6 +671,7 @@ export function createUserTurnTranscriptRecorder(
     get validateCommittedReplay() {
       return pendingInput?.validateCommittedReplay;
     },
+    replaceSessionDeliveryAckIds: (deliveryIds) => deliveryAcks.replace(deliveryIds),
     replaceTextBeforePersistence: (text) => {
       if (pendingInput || persistedResult || runtimePersisted || sentToProvider) {
         return;
@@ -797,6 +799,8 @@ export function createUserTurnTranscriptRecorder(
   registerUserTurnInputActor(recorder, (binding) => {
     inputActorBinding = binding;
   });
+  // Continuation (karmaterminal): a run consumed this input once its sent request was accepted.
+  inputRun.registerUserTurnInputDispatch(recorder, () => admissionWrite, handlePersistenceError);
   deferredAdmissionBinders.set(recorder, (admission) => {
     deferredAdmission = admission;
   });

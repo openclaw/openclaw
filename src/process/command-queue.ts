@@ -24,6 +24,7 @@ import {
   installCommandLaneGroup,
   validateCommandLaneGroupSpec,
 } from "./command-queue.capacity-groups.js";
+import { notifyCommandLaneIdleWaiters, waitForCommandLaneIdle } from "./command-queue.lane-idle.js";
 import {
   dequeueLaneQueue,
   enqueueLaneQueue,
@@ -50,6 +51,7 @@ export {
   isGatewayWorkAdmissionClosed as isGatewayDraining,
   markGatewayRestartDraining as markGatewayDraining,
 } from "./gateway-work-admission.js";
+export { waitForCommandLaneIdle };
 export type { CommandLaneSnapshot } from "./command-queue.types.js";
 export class CommandLaneTaskTimeoutError extends Error {
   constructor(
@@ -226,6 +228,7 @@ function drainLane(
           if (taskGeneration === state.generation) {
             state.activeTasks.delete(taskId);
             drainReadyCommandLane(lane, state);
+            notifyCommandLaneIdleWaiters(lane);
           }
         }
       })()
@@ -370,6 +373,7 @@ export function setCommandLaneConcurrency(lane: string, maxConcurrent: number) {
       drainReadyCommandLane(state.lane);
     }
   }
+  notifyCommandLaneIdleWaiters(cleaned);
 }
 
 export function enqueueCommandInLane<T>(
@@ -503,4 +507,5 @@ export function resetAllLanes(): void {
   for (const lane of lanesToDrain) {
     drainReadyCommandLane(lane);
   }
+  notifyCommandLaneIdleWaiters();
 }

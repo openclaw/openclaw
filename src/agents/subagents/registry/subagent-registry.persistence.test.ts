@@ -5,6 +5,7 @@ import "./subagent-registry.persistence.mocks.test-support.js";
 
 // oxfmt-ignore
 import { announceSpy, createSubagentPersistenceRuntime, useSubagentPersistenceFixture } from "./subagent-registry.persistence-fixture.test-support.js";
+import { hydrateContinuationCustody } from "../../../auto-reply/continuation/custody/custody-store.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../../config/config.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "../../../config/sessions/session-entry-current-check.js";
@@ -291,6 +292,9 @@ describe("subagent registry persistence", () => {
 
     await resetSubagentRegistryForTests({ persist: false });
     await initSubagentRegistry();
+    // Archive deferral reads the continuation custody projection, which errs toward
+    // retention until hydrated; Gateway boot hydrates it before the registry activates.
+    await hydrateContinuationCustody();
     const gateway = {
       localEmbedded: true,
       lifecycleRuntime: createSubagentPersistenceRuntime(callGateway),
@@ -397,6 +401,8 @@ describe("subagent registry persistence", () => {
       expect(readPersistedRun(run.runId)?.cleanupCompletedAt).toBeUndefined();
       await resetSubagentRegistryForTests({ persist: false });
       await initSubagentRegistry();
+      // Gateway boot hydrates continuation custody before the registry activates.
+      await hydrateContinuationCustody();
       const gateway = createGatewayContext([], getRuntimeConfig);
       gateway.localEmbedded = true;
       gateway.lifecycleRuntime = createSubagentPersistenceRuntime(callGateway);

@@ -219,6 +219,7 @@ describe("sqlite hot query plans", () => {
       expect(reads).toHaveLength(1);
       const read = expectDefined(reads[0], "failed delivery count statement");
       const countPlan = explainQueryPlan(db, read.sql, read.params);
+      // Still the failed range alone; each failed row's recovery_state comes from the table.
       expect(countPlan).toContain(
         "SEARCH delivery_queue_entries USING INDEX idx_delivery_queue_failed (status=?)",
       );

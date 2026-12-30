@@ -1,3 +1,4 @@
+// "RFC §" references herein cite docs/design/continue-work-signal-v2.md (Agent Self-Elected Turn Continuation / CONTINUE_WORK).
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveIsNixMode } from "../config/paths.js";
@@ -135,6 +136,8 @@ export function buildStatusCommandOverviewRows(params: {
   pluginCompatibility: PluginCompatibilityNotice[];
   updateValue?: string;
   updateRows?: Array<{ Item: string; Value: string }>;
+  /** Continuation telemetry value (RFC §6.3). */
+  continuationValue?: string;
 }) {
   const pending =
     params.agentStatus.bootstrapPendingCount > 0
@@ -336,6 +339,9 @@ export function buildStatusCommandOverviewRows(params: {
         : []),
       { Item: "Heartbeat", Value: heartbeatValue },
       ...(lastHeartbeatValue ? [{ Item: "Last heartbeat", Value: lastHeartbeatValue }] : []),
+      ...(params.continuationValue
+        ? [{ Item: "Continuation", Value: params.continuationValue }]
+        : []),
       {
         Item: "Sessions",
         Value: `${sessions.count} stored · default ${sessions.defaults.model ?? "unknown"}${defaultCtx} · ${storeLabel}`,

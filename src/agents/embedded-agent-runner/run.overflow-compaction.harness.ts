@@ -254,7 +254,7 @@ const mockedDescribeFailoverError = vi.fn<MockDescribeFailoverError>(
 );
 const mockedResolveFailoverStatus = vi.fn<MockResolveFailoverStatus>();
 
-const mockedLog: {
+export const mockedLog: {
   debug: Mock<(...args: unknown[]) => void>;
   info: Mock<(...args: unknown[]) => void>;
   warn: Mock<(...args: unknown[]) => void>;
@@ -415,7 +415,7 @@ function resetMockAgentHarness(): void {
   });
 }
 
-function resetRunOverflowCompactionHarnessMocks(): void {
+export function resetRunOverflowCompactionHarnessMocks(): void {
   resetCommandQueueStateForTest();
   resetMockAgentHarness();
   mockedGlobalHookRunner.hasHooks.mockReset();

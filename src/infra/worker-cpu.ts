@@ -4,6 +4,7 @@ import { isMainThread, MessagePort, receiveMessageOnPort, Worker } from "node:wo
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WorkerRetirementReason } from "@openclaw/worker-runtime";
 import { createRetainedOperation } from "@openclaw/worker-runtime/lifecycle";
+import { prepareWorkerCompilerPolicy } from "../bootstrap/node-compiler-args.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { DiagnosticMemoryUsage, WorkerMemorySample } from "./diagnostic-process-types.js";
 import { freezeOwnedDiagnosticSnapshot } from "./diagnostic-value-snapshot.js";
@@ -90,10 +91,11 @@ export function createCpuTrackedWorker(
 ): Worker {
   const worker = runWithMainThreadTask(
     `worker:${workerScriptName(filename, options?.eval)}`,
+    // Plugins pass resolveRuntimeWorkerArgv's child launch prefix as thread execArgv.
     () =>
       new Worker(
         options?.eval ? filename : resolveProcessRuntimeWorkerFile(filename),
-        withWorkerRoleName(filename, options),
+        withWorkerRoleName(filename, prepareWorkerCompilerPolicy(options)),
       ),
   );
   trackNativeWorkerForCpu(worker, filename, options?.eval);

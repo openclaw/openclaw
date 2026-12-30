@@ -20,6 +20,7 @@ import type { ResolvedConversationCapabilityProfile } from "./conversation-capab
 import type { DelegationCapability } from "./delegation-capability.js";
 import type { HostFileMutationPreparer } from "./host-file-write.js";
 import type { ModelAuthMode } from "./model-auth.js";
+import type { ContinuationRunToolOptions } from "./openclaw-tools.continuation.types.js";
 import type { ModelAwareToolContext } from "./openclaw-tools.model-context.js";
 import type { OpenClawToolsOptions, OpenClawSharedToolsOptions } from "./openclaw-tools.types.js";
 import type { SandboxContext } from "./sandbox/types.js";
@@ -91,6 +92,7 @@ export type OpenClawCodingToolsOptions = {
   inputProvenance?: InputProvenance;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
 } & OpenClawSharedToolsOptions &
+  ContinuationRunToolOptions &
   Omit<ModelAwareToolContext, "requesterAgentIdOverride"> &
   AgentRunClientContext &
   AgentRunMessageContext &
@@ -133,3 +135,29 @@ export type PluginCodingToolsOptions = Omit<
   | "sessionEventSteerNarrowed"
   | "runWaitsForJobs"
 >;
+
+/**
+ * Adds the continuation tool options forwarded to createOpenClawTools.
+ * Memory-flush runs cannot schedule post-turn continuation work. Detached cron-runner jobs
+ * (isolated scheduled, hook and join-intro turns) own their retry lifecycle: same-session
+ * continuation dispatch is an auto-reply turn contract and would strand work from that lane. A
+ * job that runs as a turn of a shared session (main or session:<key>, such as a room heartbeat)
+ * runs through that contract, whose host passes continueWorkOpts, so it keeps the tools.
+ */
+export function withContinuationOpts<T extends object>(
+  options: OpenClawCodingToolsOptions | undefined,
+  base: T,
+) {
+  const cronRunnerJob =
+    (options?.trigger === "cron" || options?.trigger === "event") &&
+    Boolean(options.jobId?.trim()) &&
+    !options.continueWorkOpts;
+  return {
+    ...base,
+    drainsContinuationDelegateQueue: options?.drainsContinuationDelegateQueue,
+    disableContinuationTools:
+      options?.disableContinuationTools === true || options?.trigger === "memory" || cronRunnerJob,
+    continueWorkOpts: options?.continueWorkOpts,
+    requestCompactionOpts: options?.requestCompactionOpts,
+  };
+}

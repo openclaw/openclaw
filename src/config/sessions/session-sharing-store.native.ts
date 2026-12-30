@@ -12,6 +12,7 @@ import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import { publishSessionSharingMemberChange } from "./session-accessor.sqlite-entry-cache.js";
 import { readSessionEntryInstanceId } from "./session-accessor.sqlite-entry-identity.js";
 import { readExactSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
+import { advanceSessionRecipientAuthorityInTransaction } from "./session-accessor.sqlite-recipient-authority.js";
 import {
   resolveSqliteScope,
   toDatabaseOptions,
@@ -293,6 +294,9 @@ export function removeSessionMember(
       if (!row) {
         return null;
       }
+      // Removal revokes access, so advance recipient authority before observers
+      // are notified of the membership change.
+      advanceSessionRecipientAuthorityInTransaction(database, sessionKey);
       for (const profileId of new Set([
         normalizedIdentityId,
         revokedProfileId ?? normalizedIdentityId,

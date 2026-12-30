@@ -103,7 +103,9 @@ const { registry } = vi.hoisted(() => ({
     shouldIgnorePostCompletionAnnounceForSession: vi.fn(
       (_sessionKey: string, _childAgentId?: string) => false,
     ),
-    countPendingDescendantRuns: vi.fn((_key: string, _assert?: unknown, _options?: unknown) => 0),
+    countPendingDescendantRuns: vi.fn(
+      (_key: string, _assert?: unknown, _options?: { excludeSettledDelivery?: boolean }) => 0,
+    ),
     listSubagentRunsForRequester: vi.fn(
       (_sessionKey: string, _scope?: { requesterRunId?: string }): MockSubagentRun[] => [],
     ),
@@ -503,8 +505,9 @@ describe("subagent announce formatting", () => {
       const message = getAgentCallContext(call);
       if (name === "top-level parent") {
         expect(message).toContain(
-          "If the user's request was already answered and this result changes nothing they need to know (a duplicate or superseded child, for example), reply with exactly NO_REPLY: that settles this completion quietly.",
+          "If you already used this result or a newer one supersedes it, don't repeat the review.",
         );
+        expect(message).toContain("reply with exactly NO_REPLY instead of sending another update");
       } else {
         expect(message).not.toContain(SILENT_REPLY_TOKEN);
       }
@@ -887,7 +890,9 @@ describe("subagent announce formatting", () => {
     registry.shouldIgnorePostCompletionAnnounceForSession.mockReturnValue(
       mode === "completed parent",
     );
-    registry.countPendingDescendantRuns.mockImplementation((_k, _a, opts) => (opts ? 0 : 1));
+    registry.countPendingDescendantRuns.mockImplementation((_k, _a, opts) =>
+      opts?.excludeSettledDelivery ? 0 : 1,
+    );
     if (destination) {
       registry.resolveRequesterForChildSession.mockReturnValue({
         requesterSessionKey: destination,

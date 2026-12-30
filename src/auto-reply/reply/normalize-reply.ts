@@ -12,6 +12,7 @@ import {
 } from "../reply-payload.js";
 import { HEARTBEAT_TOKEN, isInternalFormattingArtifact } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
+import { hasCotFramePrefix } from "./cot-frame.js";
 import type {
   NormalizeReplyOutcome as PayloadNormalizationOutcome,
   NormalizeReplySkipReason,
@@ -94,6 +95,12 @@ export function normalizeReplyPayloadOutcome(
     return suppress("empty");
   }
 
+  if (text && hasCotFramePrefix(text)) {
+    if (!hasContent("")) {
+      return suppress("silent");
+    }
+    text = "";
+  }
   if (getReplyPayloadMetadata(payload)?.silentReply === true) {
     if (!hasContent("") && !hasSpeechContent) {
       return suppress("silent");

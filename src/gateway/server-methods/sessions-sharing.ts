@@ -622,6 +622,8 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
         };
         let inspected = false;
         let changed = false;
+        // Narrowing visibility advances recipient authority inside the same
+        // write transaction (session-accessor.sqlite-entry-mutation.ts).
         const commitGuard = composeSessionSourceAssertion(
           [access.assertCurrent],
           (assertSources) => {

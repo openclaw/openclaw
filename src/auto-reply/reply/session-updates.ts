@@ -207,6 +207,8 @@ export async function incrementCompactionCount(
           compactionKind: params.compactionKind,
           now: params.now,
           tokensAfter: params.tokensAfter,
+          newSessionId: params.newSessionId,
+          sessionKey,
           transcriptByteCompactionLatch: params.transcriptByteCompactionLatch,
         },
       },

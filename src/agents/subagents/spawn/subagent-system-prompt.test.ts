@@ -1,6 +1,9 @@
 import { expect, it } from "vitest";
 import { stripInternalRuntimeContext } from "../../internal-runtime-context.js";
-import { buildSubagentSpawnEnvelope } from "./subagent-system-prompt.js";
+import {
+  buildSubagentSpawnEnvelope,
+  buildSubagentStandingInstructions,
+} from "./subagent-system-prompt.js";
 
 const task = "UNIQUE_TASK\n  preserve indentation";
 function buildEnvelope(overrides: Partial<Parameters<typeof buildSubagentSpawnEnvelope>[0]> = {}) {
@@ -108,6 +111,25 @@ it("keeps per-spawn identity out of the system prompt so prompts stay cacheable"
     expect(stripInternalRuntimeContext(envelope.message)).toBe(task);
     expect(envelope.systemPrompt).toBe(stablePrompt);
   }
+});
+
+it("teaches continuation after the standing policy the runner rebuilds on later turns", () => {
+  const options = { childDepth: 1, maxSpawnDepth: 2 };
+  const standing = buildSubagentStandingInstructions(options);
+  const { systemPrompt } = buildEnvelope({
+    ...options,
+    continuationEnabled: true,
+    toolNames: ["continue_work", "continue_delegate"],
+  });
+  // attempt-system-prompt-prepare strips exactly this prefix before re-adding standing policy.
+  expect(systemPrompt.startsWith(`${standing}\n\n`)).toBe(true);
+  expect(systemPrompt).toContain(
+    "You can hand a separate check to another delegate with `continue_delegate`",
+  );
+  expect(systemPrompt).toContain(
+    "If your task may need another turn, `continue_work` lets you ask for it in this session.",
+  );
+  expect(buildEnvelope(options).systemPrompt).toBe(standing);
 });
 
 it("promises continuation only to announced children of a non-subagent requester", () => {

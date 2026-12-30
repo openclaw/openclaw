@@ -13,6 +13,7 @@ import { createAgentsCoreVitestConfig } from "./vitest/vitest.agents-core.config
 import { agentVitestProjectOwners } from "./vitest/vitest.agents-paths.mjs";
 import { createAgentsSpawnProductionBoundaryVitestConfig } from "./vitest/vitest.agents-spawn-production-boundary.config.ts";
 import { createAgentsVitestConfig } from "./vitest/vitest.agents.config.ts";
+import { createAutoReplyReplyVitestConfig } from "./vitest/vitest.auto-reply-reply.config.ts";
 import { cliProcessTestFiles } from "./vitest/vitest.cli-process-paths.mjs";
 import { createCliProcessVitestConfig } from "./vitest/vitest.cli-process.config.ts";
 import { createCliVitestConfig } from "./vitest/vitest.cli.config.ts";
@@ -259,6 +260,15 @@ describe("scoped vitest configs", () => {
 
   it("keeps native SQLite runtime config tests in forked workers", () => {
     expectForkedNonIsolatedRunner(defaultRuntimeConfig);
+  });
+
+  it("routes the continuation subtree into the auto-reply reply bucket", () => {
+    // The continuation feature's tests live under src/auto-reply/continuation
+    // and share the reply bucket rather than a dedicated shard.
+    expect(requireTestConfig(createAutoReplyReplyVitestConfig({})).include).toEqual([
+      "reply/**/*.test.ts",
+      "continuation/**/*.test.ts",
+    ]);
   });
 
   it("keeps agents lanes on the shared worker schedule", () => {

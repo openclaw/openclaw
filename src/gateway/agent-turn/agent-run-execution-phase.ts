@@ -68,8 +68,10 @@ import { createAgentRunDiagnostics } from "./agent-run-diagnostics.js";
 import { withAgentRunDispatchExecutionIdentity } from "./agent-run-dispatch-execution-identity.js";
 import { projectWithdrawnAgentInput } from "./agent-run-dispatch-outcome.js";
 import { prepareAgentRunExecutionIdentityFacts } from "./agent-run-execution-lineage.js";
+import { resolveAgentRunContinuationHandoff } from "./agent-run-execution-phase.continuation.js";
 import type { StartAgentRunExecutionParams } from "./agent-run-execution-types.js";
 import { dispatchAgentRunWithMedia } from "./agent-run-media.js";
+import { emitAgentRunSessionChanges } from "./agent-run-session-effects.js";
 import {
   resolveGatewayPluginSubagentToolPolicy,
   settleUnstartedGatewayFollowup,
@@ -80,7 +82,16 @@ import {
   releasePreparedAgentRunUserTurn,
 } from "./agent-run-user-turn.js";
 
-export async function startAgentRunExecution(params: StartAgentRunExecutionParams): Promise<void> {
+type StartAgentRunExecutionWithContinuationParams = StartAgentRunExecutionParams & {
+  /** Durable session-level continuation traceparent the session persist phase consumed. */
+  consumedContinuationTraceparent?: string;
+  /** Continuation: only an internal runtime handoff may carry continuation queue ownership. */
+  canUseInternalRuntimeHandoff: boolean;
+};
+
+export async function startAgentRunExecution(
+  params: StartAgentRunExecutionWithContinuationParams,
+): Promise<void> {
   const input = params.prepared.activeRunAbort.entry?.input;
   const cleanup = createDeferredCore();
   if (input) {
@@ -97,7 +108,7 @@ export async function startAgentRunExecution(params: StartAgentRunExecutionParam
 }
 
 async function executeAgentRun(
-  params: StartAgentRunExecutionParams,
+  params: StartAgentRunExecutionWithContinuationParams,
   acknowledgeCleanup: () => void,
 ): Promise<void> {
   const { prepared } = params;
@@ -404,29 +415,7 @@ async function executeAgentRun(
             session: params,
           });
         }
-        if (
-          !params.suppressVisibleSessionEffects &&
-          params.requestedSessionKey &&
-          params.resolvedSessionKey &&
-          params.isNewSession
-        ) {
-          emitSessionsChanged(params.context, {
-            sessionKey: params.resolvedSessionKey,
-            agentId: params.activeSessionAgentId,
-            reason: "create",
-          });
-        }
-        if (!params.suppressVisibleSessionEffects && params.resolvedSessionKey) {
-          emitSessionsChanged(
-            params.context,
-            {
-              sessionKey: params.resolvedSessionKey,
-              agentId: params.activeSessionAgentId,
-              reason: "send",
-            },
-            { accessChanged: false },
-          );
-        }
+        emitAgentRunSessionChanges(params);
 
         if (!params.isRawModelRun) {
           ({ message, execApprovalContinuationPromptRange } = annotateAgentRunUserTurnPrompt({
@@ -438,6 +427,7 @@ async function executeAgentRun(
         const ingressAgentId = params.resolvedSessionKey
           ? params.activeSessionAgentId
           : params.agentId;
+        const continuationHandoff = resolveAgentRunContinuationHandoff(params);
         const { runtimePluginToolGrant, pluginSubagentToolsAllow } =
           resolveGatewayPluginSubagentToolPolicy(params.client);
         const runContext = {
@@ -605,6 +595,7 @@ async function executeAgentRun(
                 suppressPromptPersistence: prepared.userTurn.suppressPromptPersistence,
                 userTurnTranscriptRecorder: prepared.userTurn.recorder,
                 cleanupBundleMcpOnRunEnd: params.request.cleanupBundleMcpOnRunEnd,
+                ...continuationHandoff,
                 abortSignal: prepared.activeRunAbort.controller.signal,
                 lifecycleGeneration: params.lifecycleGeneration,
                 onExecutionStarted: () => {

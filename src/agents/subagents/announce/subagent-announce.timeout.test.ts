@@ -81,10 +81,17 @@ vi.mock("./subagent-announce-delivery.js", () => ({
 }));
 vi.mock("./subagent-announce.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./subagent-announce.runtime.js")>()),
+  callGateway: (request: unknown) => callGateway(request),
   callSubagentLifecycleGateway: (request: unknown) => callGateway(request),
   getRuntimeConfig: () => configOverride,
   readSessionMessagesAsync: vi.fn(async () => []),
   readSubagentSessionEntry: (_storePath: string, sessionKey: string) => sessionStore[sessionKey],
+  resolveContinuationRuntimeConfig: () => ({
+    maxChainLength: 10,
+    costCapTokens: 500_000,
+    minDelayMs: 5_000,
+    maxDelayMs: 300_000,
+  }),
   resolveSessionStorePathCore: () => "/tmp/sessions-main.json",
 }));
 // mock-isolation: Timeout scenarios use synthetic requester state instead of the live subagent registry.
@@ -94,6 +101,7 @@ vi.mock("../registry/subagent-registry-read.js", () => ({
     _assert: unknown,
     options?: { childSessionKeys?: readonly string[] },
   ) => pendingDescendants(options),
+  getLatestLiveSubagentRunByChildSessionKey: () => undefined,
   getLatestSubagentRunByChildSessionKey: () => undefined,
   listSubagentRunsForRequester: () => ownChildren(),
   isSubagentSessionRunActive: () => true,
@@ -103,7 +111,9 @@ vi.mock("../registry/subagent-registry-read.js", () => ({
 vi.mock("../registry/subagent-registry.js", () => ({
   replaceSubagentRunAfterSteerCore: () => true,
 }));
+import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { textAssistant } from "../../test-helpers/sparse-transcript.test-support.js";
+import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { runSubagentAnnounceFlow } from "./subagent-announce.js";
 type AnnounceFlowParams = Parameters<typeof runSubagentAnnounceFlow>[0];
 
@@ -231,6 +241,25 @@ describe("subagent announce timeout config", () => {
 
     ownChildren.mockReturnValue([{ childSessionKey: "agent:main:subagent:own" }]);
     await expect(announce("own-descendant")).resolves.toBe("undelivered");
+  });
+
+  it("does not hold a reviewed final answer for a delete-mode child's pending descendants", async () => {
+    sessionStore["agent:main:subagent:worker"] = { sessionId: "child-session" };
+    pendingDescendants.mockResolvedValue(1);
+    subagentRuns.set(
+      "reviewed-final",
+      createSubagentRunRecord({
+        runId: "reviewed-final",
+        childSessionKey: "agent:main:subagent:worker",
+        cleanup: "delete",
+        completion: { required: false, reviewedFinal: true },
+      }),
+    );
+    try {
+      await expect(announce("reviewed-final", { cleanup: "delete" })).resolves.toBe("delivered");
+    } finally {
+      subagentRuns.delete("reviewed-final");
+    }
   });
 
   it("does not announce cached reply text when the child run terminally failed", async () => {

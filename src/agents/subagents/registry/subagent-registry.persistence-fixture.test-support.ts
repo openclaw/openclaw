@@ -18,8 +18,14 @@ import { observeRootWork } from "./subagent-registry.browser-cleanup.test-suppor
 import { settleSubagentRegistryPersistenceWork } from "./subagent-registry.persistence.test-support.js";
 import { resetSubagentRegistryForTests } from "./subagent-registry.test-helpers.js";
 
+type AnnounceParams = Parameters<
+  typeof import("../announce/subagent-announce.js").runSubagentAnnounceFlow
+>[0];
+
 const { announceSpy } = vi.hoisted(() => ({
-  announceSpy: vi.fn(async (): Promise<"delivered" | "undelivered"> => "delivered"),
+  announceSpy: vi.fn<(params: AnnounceParams) => Promise<"delivered" | "undelivered">>(
+    async () => "delivered",
+  ),
 }));
 
 vi.mock("../announce/subagent-announce.js", async (importOriginal) => ({

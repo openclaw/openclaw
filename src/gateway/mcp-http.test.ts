@@ -37,6 +37,7 @@ import {
 } from "../infra/system-events.js";
 import { expectCollected } from "../test-utils/retention.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
+import { LOOPBACK_EXCLUDED_TOOL_NAMES } from "./mcp-http.loopback-exclusions.test-support.js";
 import type { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 const activeAdmissions: PreparedAgentRunAdmission[] = [];
@@ -799,9 +800,7 @@ describe("mcp loopback server", () => {
     expect(call.senderIsOwner).toBe(true);
     expect(call.surface).toBe("loopback");
     expect(call.includeNodeExecTool).toBe(false);
-    expect(new Set(call.excludeToolNames)).toEqual(
-      new Set(["read", "write", "edit", "ls", "apply_patch", "exec", "process"]),
-    );
+    expect(new Set(call.excludeToolNames)).toEqual(LOOPBACK_EXCLUDED_TOOL_NAMES);
   });
 
   it("binds an attach grant's session owner and ignores ALL spoofed context headers", async () => {

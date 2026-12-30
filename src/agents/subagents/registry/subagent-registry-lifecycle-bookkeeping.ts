@@ -1,3 +1,4 @@
+import { hasLiveContinuationCustody } from "../../../auto-reply/continuation/work-store.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../../process/gateway-work-admission.js";
 import { defaultRuntime } from "../../../runtime.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
@@ -10,6 +11,7 @@ import type {
   CleanupBookkeepingParams,
   SubagentLifecycleWakeContext,
 } from "./subagent-registry-lifecycle-context.js";
+import { isContinuationCustodyApplicable } from "./subagent-registry-lifecycle-finalize-cleanup.js";
 import { buildSafeLifecycleErrorMeta } from "./subagent-registry-lifecycle-log.js";
 import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
 import { scheduleRequesterSettleWake } from "./subagent-registry-lifecycle-wake.js";
@@ -117,6 +119,17 @@ export async function completeCleanupBookkeeping(
     scheduleCleanupTails(subagentTerminalTransition.cleanup(entry, cleanupParams, false));
     return;
   }
+  // Continuation (karmaterminal): live continuation custody owns same-session re-entry, and the
+  // session cleanup guard keeps a delete-mode child for it. Keep the row as well, so the work's
+  // wake turn can reactivate the completed child and announce its answer. A run that leaves no
+  // live custody retires at settle as before; a kept row falls to the archive sweep, which also
+  // waits while continuation work is live.
+  const continuationRetainsRow =
+    cleanupParams.cleanup === "delete" &&
+    ((entry.execution.outcome?.status === "ok" &&
+      entry.continuationBracketResolvedAt === undefined &&
+      isContinuationCustodyApplicable(entry)) ||
+      (await hasLiveContinuationCustody(entry.childSessionKey)));
   let decision!: ReturnType<typeof subagentTerminalTransition.cleanup>;
   const assertPublishedOwner = () => {
     assertSubagentRegistryWriteSourceCurrent(stateContext);
@@ -138,7 +151,12 @@ export async function completeCleanupBookkeeping(
     mutate: (draft, current) => {
       const suppressSessionEffects = !context.sessionEffectsHostCurrent(current);
       cleanupParams.finalizeDelivery?.(draft);
-      decision = subagentTerminalTransition.cleanup(draft, cleanupParams, suppressSessionEffects);
+      decision = subagentTerminalTransition.cleanup(
+        draft,
+        cleanupParams,
+        suppressSessionEffects,
+        continuationRetainsRow,
+      );
     },
   });
   assertPublishedOwner();

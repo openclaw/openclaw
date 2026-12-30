@@ -4,6 +4,10 @@ import {
   withSqliteDatabaseWriteScope,
   withoutSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
+import {
+  stageLateSubagentBracketRunIdsForAgentDb,
+  withLateSubagentBracketRunIdsStateFence,
+} from "../../state/late-subagent-bracket-fence.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { preserveSessionEntryCacheAcrossWrite } from "./session-accessor.sqlite-entry-cache.js";
@@ -46,6 +50,7 @@ export function createTranscriptAppendBatch(
     identities: new Map(),
     knownEventIds: new Set(),
     keyOwners: new Map(),
+    lateBracketRunIds: new Set(),
     identitiesComplete: Array.isArray(events),
     bytes: 0,
   };
@@ -71,31 +76,37 @@ export function createTranscriptAppendBatch(
     }
   }
   const cursor: TranscriptAppendCursor & { batch: typeof batch } = { deferWrites: true, batch };
-  const flushRows = (flushProjectionRows: boolean) =>
-    withSqliteDatabaseWriteScope(
-      database.db,
-      [scope.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],
-      () =>
-        preserveSessionEntryCacheAcrossWrite(database, () => {
-          const identities = [...batch.identities.values()];
-          if (cursor.insertEvent?.batchWithIdentities) {
-            cursor.insertEvent.batchWithIdentities(batch.events, identities);
-          } else {
-            cursor.insertEvent?.batch(batch.events);
-            cursor.insertIdentity?.batch(identities);
-          }
-          if (flushProjectionRows) {
-            cursor.appendToIndex?.flushRows();
-          }
-          batch.events.length = 0;
-          batch.identities.clear();
-          batch.bytes = 0;
-          if (!batch.identitiesComplete) {
-            batch.knownEventIds.clear();
-            batch.keyOwners.clear();
-          }
-        }),
+  const flushRows = (flushProjectionRows: boolean) => {
+    const stagedRunIds = batch.lateBracketRunIds ?? [];
+    stageLateSubagentBracketRunIdsForAgentDb(database.db, stagedRunIds);
+    return withLateSubagentBracketRunIdsStateFence(stagedRunIds, () =>
+      withSqliteDatabaseWriteScope(
+        database.db,
+        [scope.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],
+        () =>
+          preserveSessionEntryCacheAcrossWrite(database, () => {
+            const identities = [...batch.identities.values()];
+            if (cursor.insertEvent?.batchWithIdentities) {
+              cursor.insertEvent.batchWithIdentities(batch.events, identities);
+            } else {
+              cursor.insertEvent?.batch(batch.events);
+              cursor.insertIdentity?.batch(identities);
+            }
+            if (flushProjectionRows) {
+              cursor.appendToIndex?.flushRows();
+            }
+            batch.events.length = 0;
+            batch.identities.clear();
+            batch.lateBracketRunIds?.clear();
+            batch.bytes = 0;
+            if (!batch.identitiesComplete) {
+              batch.knownEventIds.clear();
+              batch.keyOwners.clear();
+            }
+          }),
+      ),
     );
+  };
   return {
     cursor,
     flushFullChunk() {

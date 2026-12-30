@@ -17,6 +17,7 @@ import {
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
+import { getActiveContinuationTurnContext } from "../../state/continuation-turn-context-store.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import { findSessionTranscriptHeader } from "./session-entry-codec.js";
@@ -101,9 +102,91 @@ export const TRANSCRIPT_PAYLOAD_COLUMNS = [
   "created_at",
 ] as const;
 
+function eventBelongsToContinuationTurnRun(
+  eventJson: string,
+  parsedEvent: unknown,
+  turnRunId: string,
+): boolean {
+  if (!eventJson.includes(turnRunId)) {
+    return false;
+  }
+  try {
+    // SAFETY: JSON payload is written by the canonical SQLite owner and validated before use.
+    const parsed = (parsedEvent ?? JSON.parse(eventJson)) as {
+      runId?: unknown;
+      __openclaw?: { runId?: unknown; inputRunId?: unknown };
+      message?: {
+        runId?: unknown;
+        __openclaw?: { runId?: unknown; inputRunId?: unknown };
+      };
+    };
+    const topMeta = parsed["__openclaw"];
+    const msgMeta = parsed.message?.["__openclaw"];
+    return (
+      parsed.runId === turnRunId ||
+      topMeta?.runId === turnRunId ||
+      topMeta?.inputRunId === turnRunId ||
+      parsed.message?.runId === turnRunId ||
+      msgMeta?.runId === turnRunId ||
+      msgMeta?.inputRunId === turnRunId
+    );
+  } catch {
+    return false;
+  }
+}
+
+function readActiveContinuationTurnLineageContext(
+  database: EngineConnection,
+  sessionId: string,
+): { turnRunId: string; ownerLineageId: string } | null {
+  const activeCtx = getActiveContinuationTurnContext();
+  if (!activeCtx) {
+    return null;
+  }
+  try {
+    const row = database // sqlite-allow-raw -- One-row lineage lookup on the caller's connection.
+      .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE current_session_id = ? LIMIT 1`)
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
+      .get(sessionId) as { owner_lineage_id?: string | null } | undefined;
+    if (typeof row?.owner_lineage_id === "string" && row.owner_lineage_id.length > 0) {
+      return { turnRunId: activeCtx.turnRunId, ownerLineageId: row.owner_lineage_id };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function createTranscriptEventInserter(database: EngineConnection, sessionId: string) {
   const kysely =
-    getNodeSqliteKysely<Pick<DB, "transcript_events" | "transcript_event_identities">>(database);
+    getNodeSqliteKysely<
+      Pick<
+        DB,
+        "transcript_events" | "transcript_event_identities" | "transcript_event_owner_lineage"
+      >
+    >(database);
+  const continuationTurn = readActiveContinuationTurnLineageContext(database, sessionId);
+  let insertLineage: ReturnType<typeof prepareLineageInsert> | undefined;
+  const prepareLineageInsert = () =>
+    prepareSqliteQuerySync<{ seq: number; ownerLineageId: string }>(database, (parameter) =>
+      kysely.insertInto("transcript_event_owner_lineage").values({
+        session_id: sessionId,
+        seq: parameter((row) => row.seq),
+        owner_lineage_id: parameter((row) => row.ownerLineageId),
+      }),
+    );
+  const insertOwnerLineage = (rows: readonly TranscriptEventInsertRow[]): void => {
+    if (!continuationTurn) {
+      return;
+    }
+    const { ownerLineageId, turnRunId } = continuationTurn;
+    for (const row of rows) {
+      if (eventBelongsToContinuationTurnRun(row.eventJson, row.parsedEvent, turnRunId)) {
+        insertLineage ??= prepareLineageInsert();
+        insertLineage({ seq: row.seq, ownerLineageId });
+      }
+    }
+  };
   const prepare = (row: TranscriptEventInsertRow): PreparedTranscriptPayload => {
     const prepared = row.preparedPayload;
     return prepared?.eventJson === row.eventJson &&
@@ -200,13 +283,15 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
   const batchInserts = new Map<number, ReturnType<typeof createBatchInsert>>();
   const batch = (rows: readonly TranscriptEventInsertRow[]) => {
     for (let offset = 0; offset < rows.length; offset += TRANSCRIPT_INSERT_BATCH_SIZE) {
-      const prepared = rows.slice(offset, offset + TRANSCRIPT_INSERT_BATCH_SIZE).map(prepareRow);
+      const events = rows.slice(offset, offset + TRANSCRIPT_INSERT_BATCH_SIZE);
+      const prepared = events.map(prepareRow);
       let insert = batchInserts.get(prepared.length);
       if (!insert) {
         insert = createBatchInsert(prepared.length);
         batchInserts.set(prepared.length, insert);
       }
       insert({ events: prepared, identities: [] });
+      insertOwnerLineage(events);
     }
   };
   const identityBatchInserts = new Map<string, ReturnType<typeof createBatchInsert>>();
@@ -229,6 +314,7 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
             identityBatchInserts.set(key, insert);
           }
           insert({ events: events.map(prepareRow), identities: selected });
+          insertOwnerLineage(events);
         }
       }
     : undefined;
@@ -312,7 +398,12 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
           insert = createSingleInsert(checkEventId, true);
           fusedInserts.set(checkEventId, insert);
         }
-        return insert({ ...prepareRow(row), eventId: row.eventId, identity }) !== undefined;
+        const inserted =
+          insert({ ...prepareRow(row), eventId: row.eventId, identity }) !== undefined;
+        if (inserted) {
+          insertOwnerLineage([row]);
+        }
+        return inserted;
       }
     : undefined;
   return Object.assign(
@@ -322,7 +413,11 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
         return true;
       }
       insertIdentity ??= createSingleInsert(true, false);
-      return insertIdentity({ ...prepareRow(row), eventId: row.eventId }) !== undefined;
+      const inserted = insertIdentity({ ...prepareRow(row), eventId: row.eventId }) !== undefined;
+      if (inserted) {
+        insertOwnerLineage([row]);
+      }
+      return inserted;
     },
     { batch, withIdentity, batchWithIdentities, prepare },
   );

@@ -32,6 +32,8 @@ import {
   prepareSessionToolListingClientCaps,
   resolveSessionToolListingClientCaps,
 } from "./openclaw-tools.client-caps.js";
+import { resolveOpenClawContinuationToolParamsForRun } from "./openclaw-tools.continuation-run.js";
+import { createOpenClawContinuationTools } from "./openclaw-tools.continuation.js";
 import { finalizeOpenClawTools } from "./openclaw-tools.finalize.js";
 import { resolveCapturedOpenClawToolsFsPolicy } from "./openclaw-tools.fs-policy.js";
 import { createHostedGatewayTools } from "./openclaw-tools.gateway.js";
@@ -786,6 +788,9 @@ function* createOpenClawToolsSteps(
     webFetchTool,
     imageTool,
     pdfTool,
+    ...createOpenClawContinuationTools(
+      resolveOpenClawContinuationToolParamsForRun({ resolvedConfig, options }),
+    ),
   ].filter((tool): tool is AnyAgentTool => tool !== null && tool !== undefined);
   options?.recordToolPrepStage?.("openclaw-tools:core-tool-list");
   if (!options?.disablePluginTools) {

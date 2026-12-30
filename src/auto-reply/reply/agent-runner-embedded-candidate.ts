@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import type {
   CompactionAccountingFact,
   SourceReplyRunParams,
@@ -6,12 +7,15 @@ import type {
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
+import type { CompactionRequestBudget } from "../../agents/sessions/compaction/preparation.types.js";
+import type { ContinueWorkRequest } from "../../agents/tools/continue-work-tool.js";
 import { resolveGroupSessionKey } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { logVerbose } from "../../globals.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { markReplyOperationGlobalLaneWaitProgress } from "../../sessions/session-controller.js";
+import { sanitizeAssistantVisibleTextWithProfile } from "../../shared/text/assistant-visible-text.js";
 import {
   isMarkdownCapableMessageChannel,
   resolveMessageChannel,
@@ -27,11 +31,16 @@ import {
 import type { CompletedAgentAuthSelection } from "./agent-runner-execution.types.js";
 import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback-cycle.types.js";
 import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
+import {
+  computeRequestCompactionContextUsage,
+  releaseQueuedCompactionTolerant,
+} from "./agent-runner-post-compaction-release.js";
 import { buildFallbackCandidateTurnParams } from "./agent-runner-run-params.js";
 import { buildEmbeddedRunExecutionParams } from "./agent-runner-utils.js";
 import { shouldBridgePreambleEvents } from "./get-reply.types.js";
 import type { DirectBlockDelivery } from "./reply-delivery.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
+import { resolveOperationalRunCompactionCount } from "./run-compaction-count.js";
 import {
   bindSourceReplyDeliveryRuntime,
   readSourceReplyDeliveryRuntime,
@@ -55,6 +64,10 @@ export async function runEmbeddedFallbackCandidate(
 ): Promise<{
   result: Awaited<ReturnType<typeof runEmbeddedAgent>>;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
+  compactionRequestBudget?: CompactionRequestBudget;
+  continueWorkRequests: ContinueWorkRequest[];
+  compactionTraceparent?: string;
+  rawContinuationText?: string;
 }> {
   const turn = params.turn;
   const resolveReplyDeliveryFacts: NonNullable<
@@ -79,6 +92,7 @@ export async function runEmbeddedFallbackCandidate(
     return { source, terminal };
   };
   let maintenanceAuthProfile: CompletedAgentAuthSelection | undefined;
+  let compactionRequestBudget: CompactionRequestBudget | undefined;
   const sourceReplyDeliveryRuntime = readSourceReplyDeliveryRuntime(params.candidateRun);
   const candidateRun = {
     ...params.candidateRun,
@@ -111,11 +125,15 @@ export async function runEmbeddedFallbackCandidate(
         sessionKey: turn.followupRun.run.runtimePolicySessionKey ?? turn.sessionKey,
       });
   let attemptCompactionCount = 0;
+  const attemptContinueWorkRequests: ContinueWorkRequest[] = [];
+  let attemptCompactionTraceparent: string | undefined;
+  const continuationEnabled = params.runtimeConfig.agents?.defaults?.continuation?.enabled === true;
   let postCompactionModelAttempted = false;
   let compactionAccounting: CompactionAccountingFact | undefined;
   const lifecycleBackstop = createAgentLifecycleTerminalBackstop({
     runId: params.runId,
     sessionKey: turn.sessionKey,
+    isContinuationWake: turn.isContinuationWake,
     onTerminalEvent: turn.followupRun.run.internalEventExecution?.onTerminalEvent,
     getLifecycleGeneration: params.getLifecycleGeneration,
     resolveTerminationFields: (error) =>
@@ -208,6 +226,89 @@ export async function runEmbeddedFallbackCandidate(
           turn.followupRun.run.suppressTranscriptOnlyAssistantPersistence,
         assistantErrorTranscript: params.assistantErrorTranscript,
         authProfileFailurePolicy: params.authProfileFailurePolicy,
+        drainsContinuationDelegateQueue: turn.followupRun.run.drainsContinuationDelegateQueue,
+        continueWorkOpts: continuationEnabled
+          ? {
+              requestContinuation: (request) => {
+                attemptContinueWorkRequests.push(request);
+              },
+            }
+          : undefined,
+        requestCompactionOpts: continuationEnabled
+          ? {
+              sessionId: turn.followupRun.run.sessionId,
+              ownerAgentId: turn.followupRun.run.agentId,
+              contextUsageOrigin: "live_runner" as const,
+              getContextUsage: () =>
+                computeRequestCompactionContextUsage({
+                  entry: turn.getActiveSessionEntry(),
+                  cfg: params.runtimeConfig,
+                  provider: params.provider,
+                  model: params.model,
+                }),
+              triggerCompaction: async (request) => {
+                attemptCompactionTraceparent = request.traceparent;
+                const operatorAuthority = turn.followupRun.operatorAuthority;
+                // A started run finishes: only its abort ends a requested compaction (#204155).
+                const assertCompactionSourceActive = () => params.runAbortSignal?.throwIfAborted();
+                try {
+                  const { compactQueuedEmbeddedAgentSession: compactEmbeddedAgentSession } =
+                    await import("../../agents/embedded-agent-runner/compact.queued.js");
+                  const compactionResult = await compactEmbeddedAgentSession(
+                    {
+                      sessionId: turn.followupRun.run.sessionId ?? "",
+                      runId: request.runId ?? params.runId,
+                      sessionKey: turn.sessionKey,
+                      sessionFile: turn.followupRun.run.sessionFile ?? "",
+                      workspaceDir: turn.followupRun.run.workspaceDir ?? process.cwd(),
+                      config: params.runtimeConfig,
+                      messageProvider: runBaseParams.messageProvider,
+                      provider: params.provider,
+                      model: params.model,
+                      authProfileId: runBaseParams.authProfileId,
+                      customInstructions: request.customInstructions,
+                      trigger: request.trigger,
+                      diagId: request.diagId,
+                      traceparent: request.traceparent,
+                    },
+                    {
+                      // The requesting turn's own admission is the compaction source.
+                      assertActive: assertCompactionSourceActive,
+                      sourceAuthority: {
+                        assertActive: assertCompactionSourceActive,
+                        operatorAuthority,
+                      },
+                    },
+                  );
+                  if (compactionResult.ok && compactionResult.compacted) {
+                    await releaseQueuedCompactionTolerant({
+                      activeSessionStore: turn.activeSessionStore,
+                      compactionResult,
+                      followupRun: turn.followupRun,
+                      getActiveSessionEntry: turn.getActiveSessionEntry,
+                      sessionKey: turn.sessionKey,
+                      storePath: turn.storePath,
+                      traceparent: request.traceparent,
+                    });
+                  }
+                  return {
+                    ok: compactionResult.ok,
+                    compacted: compactionResult.compacted,
+                    reason: compactionResult.reason,
+                    ...(parseCompactionDetails(compactionResult.result?.details)?.qualityDegraded
+                      ? { qualityDegraded: true }
+                      : {}),
+                  };
+                } catch (error) {
+                  return {
+                    ok: false,
+                    compacted: false,
+                    reason: error instanceof Error ? error.message : String(error),
+                  };
+                }
+              },
+            }
+          : undefined,
         ...(params.cyberAccessProgram ? { cyberAccessProgram: params.cyberAccessProgram } : {}),
         ...(params.authProfileId &&
         (params.cyberAccessProgram || runBaseParams.authProfileIdSource !== "user")
@@ -227,6 +328,9 @@ export async function runEmbeddedFallbackCandidate(
         onAttemptTerminalReplaced: lifecycleBackstop.replaceAttemptTerminal,
         onCompactionAccounting: (fact) => {
           compactionAccounting = fact;
+        },
+        onCompactionRequestBudget: (budget) => {
+          compactionRequestBudget = budget;
         },
         onDeferredLifecycleOwner: params.deferredLifecycle.adopt,
         onDeferredLifecycleAbort: params.deferredLifecycle.abort,
@@ -381,11 +485,25 @@ export async function runEmbeddedFallbackCandidate(
       };
       return runEmbeddedAgent(embeddedRunParams);
     });
-    const resultCompactionCount = Math.max(0, result.meta?.agentMeta?.compactionCount ?? 0);
+    const resultCompactionCount = resolveOperationalRunCompactionCount(result.meta);
     attemptCompactionCount = Math.max(attemptCompactionCount, resultCompactionCount);
     return {
       result,
       maintenanceAuthProfile,
+      compactionRequestBudget,
+      continueWorkRequests: attemptContinueWorkRequests,
+      compactionTraceparent: attemptCompactionTraceparent,
+      ...(!(result.meta?.error?.kind === "incomplete_turn" && result.meta.replayInvalid === true) &&
+      result.meta?.finalAssistantRawText
+        ? {
+            rawContinuationText: normalizeOptionalString(
+              sanitizeAssistantVisibleTextWithProfile(
+                result.meta.finalAssistantRawText,
+                "final-answer-delivery",
+              ),
+            ),
+          }
+        : {}),
     };
   } finally {
     const accounting: CompactionAccountingFact | undefined =

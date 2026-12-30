@@ -44,6 +44,7 @@ import { withSessionActorStorage } from "./session-actor-storage-acquisition.js"
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import type { SessionCollaborationScope } from "./session-collaboration-scope.js";
 import type { SessionEntryMetadataFact } from "./session-entry-metadata-receipt.js";
+import type { SessionRecipientAuthority } from "./session-recipient-authority-types.js";
 import type {
   addSessionMember,
   removeSessionMember,
@@ -56,12 +57,19 @@ import type {
   SessionSharingCommitReceipt,
 } from "./session-sharing-store.types.js";
 
+const MEMORY_RECIPIENT_AUTHORITY_REFUSAL =
+  "Incognito collaboration command requires its dedicated owner";
+
 function toMemoryCollaborationCommand(
   command: SqliteWorkerCommand<SessionSharingWorkerOperations>,
   scope: SessionCollaborationScope,
 ): SessionActorMemoryCollaborationCommand {
   if (command.type === "category.prepare" || command.type === "category.apply") {
     throw new Error("Memory categories require the category owner composition");
+  }
+  if (command.type === "authority.capture" || command.type === "authority.read") {
+    // Memory-owned (incognito) sessions have no recipient-authority owner; refuse both.
+    throw new Error(MEMORY_RECIPIENT_AUTHORITY_REFUSAL);
   }
   const { scope: _scope, ...input } = command.input;
   const profileAliases =
@@ -611,5 +619,20 @@ export function recordSessionParticipantInWorker(
       }
       return result.value;
     },
+  );
+}
+
+/** Insert-if-absent recipient authority through the canonical agent database writer. */
+export async function captureSessionRecipientAuthority(
+  scope: SessionAccessScope,
+  options?: { includeNoticeTarget: true },
+): Promise<SessionRecipientAuthority> {
+  return await runSessionCollaborationWrite(
+    scope,
+    {
+      type: "authority.capture",
+      input: { scope, ...(options?.includeNoticeTarget ? { noticeTarget: true } : {}) },
+    },
+    (authority) => authority,
   );
 }

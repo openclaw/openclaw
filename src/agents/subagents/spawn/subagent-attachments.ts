@@ -5,6 +5,17 @@ import { resolveNonNegativeIntegerOption } from "@openclaw/normalization-core/nu
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { privateFileStore } from "../../../infra/private-file-store.js";
+import {
+  DEFAULT_INLINE_ATTACHMENT_SNAPSHOT_LIMITS,
+  MAX_INLINE_ATTACHMENT_BASENAME_BYTES,
+  MAX_INLINE_ATTACHMENT_MIME_TYPE_BYTES,
+  normalizeInlineAttachmentBase64,
+  prepareInlineAttachmentSnapshots,
+  validateInlineAttachmentSnapshots,
+  type InlineAttachment,
+  type InlineAttachmentSnapshotLimits,
+  type PreparedInlineAttachmentSnapshot,
+} from "../../../shared/inline-attachments.js";
 import { getSandboxBackendCapabilities } from "../../sandbox/backend.js";
 import { resolveSandboxConfigForAgent } from "../../sandbox/config.js";
 import { hasPromptUnsafeControlCharacter, wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
@@ -13,37 +24,16 @@ import {
   resolveSubagentSessionAttachmentRootDir,
   SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT,
 } from "../subagent-attachment-paths.js";
-import type { SpawnSubagentParams, SpawnSubagentResult } from "./subagent-spawn-contract.js";
+import type { SpawnSubagentResult } from "./subagent-spawn-contract.js";
 
 export { cleanupMaterializedSubagentAttachments } from "../subagent-attachment-cleanup.js";
 
 const SUBAGENT_ATTACHMENT_PATH_BLOCK_MAX_CHARS = 4096;
 
-function decodeStrictBase64(value: string, maxDecodedBytes: number): Buffer | null {
-  const maxEncodedBytes = Math.ceil(maxDecodedBytes / 3) * 4;
-  if (value.length > maxEncodedBytes * 2) {
-    return null;
-  }
-  const normalized = value.replace(/\s+/g, "");
-  if (
-    !normalized ||
-    normalized.length % 4 !== 0 ||
-    !/^[A-Za-z0-9+/]+={0,2}$/.test(normalized) ||
-    normalized.length > maxEncodedBytes
-  ) {
-    return null;
-  }
-  const decoded = Buffer.from(normalized, "base64");
-  return decoded.byteLength > maxDecodedBytes ? null : decoded;
-}
+type SubagentInlineAttachment = InlineAttachment;
 
-type SubagentInlineAttachment = NonNullable<SpawnSubagentParams["attachments"]>[number];
-
-type AttachmentLimits = {
+type AttachmentLimits = InlineAttachmentSnapshotLimits & {
   enabled: boolean;
-  maxTotalBytes: number;
-  maxFiles: number;
-  maxFileBytes: number;
   retainOnSessionKeep: boolean;
 };
 
@@ -60,22 +50,24 @@ type MaterializeSubagentAttachmentsResult =
   | { status: "forbidden"; error: string }
   | { status: "error"; error: string };
 
-type PreparedSubagentAttachment = {
-  name: string;
-  mimeType: string;
-  buf: Buffer;
-};
+type PreparedSubagentAttachment = PreparedInlineAttachmentSnapshot;
 
-function resolveSubagentAttachmentRequest(params: {
+type SubagentAttachmentRequestParams = {
   config: OpenClawConfig;
   attachments?: SubagentInlineAttachment[];
-}) {
-  const requestedAttachments = params.attachments ?? [];
-  if (requestedAttachments.length === 0) {
-    return null;
-  }
+  /**
+   * Continuation delegate input. It persists as a durable inline snapshot, so
+   * configured limits may tighten, never widen, the snapshot ceilings, and
+   * model-visible errors are redacted.
+   */
+  continuationDelegateSnapshot?: boolean;
+};
 
-  const attachmentsCfg = params.config.tools?.sessions_spawn?.attachments;
+function resolveAttachmentLimits(
+  config: OpenClawConfig,
+  continuationDelegateSnapshot: boolean,
+): AttachmentLimits {
+  const attachmentsCfg = config.tools?.sessions_spawn?.attachments;
   const limits: AttachmentLimits = {
     enabled: attachmentsCfg?.enabled === true,
     maxTotalBytes: resolveNonNegativeIntegerOption(attachmentsCfg?.maxTotalBytes, 5 * 1024 * 1024),
@@ -83,6 +75,28 @@ function resolveSubagentAttachmentRequest(params: {
     maxFileBytes: resolveNonNegativeIntegerOption(attachmentsCfg?.maxFileBytes, 1024 * 1024),
     retainOnSessionKeep: attachmentsCfg?.retainOnSessionKeep === true,
   };
+  if (!continuationDelegateSnapshot) {
+    return limits;
+  }
+  const ceilings = DEFAULT_INLINE_ATTACHMENT_SNAPSHOT_LIMITS;
+  return {
+    ...limits,
+    maxTotalBytes: Math.min(limits.maxTotalBytes, ceilings.maxTotalBytes),
+    maxFiles: Math.min(limits.maxFiles, ceilings.maxFiles),
+    maxFileBytes: Math.min(limits.maxFileBytes, ceilings.maxFileBytes),
+  };
+}
+
+function resolveSubagentAttachmentRequest(params: SubagentAttachmentRequestParams) {
+  const requestedAttachments = params.attachments ?? [];
+  if (requestedAttachments.length === 0) {
+    return null;
+  }
+
+  const limits = resolveAttachmentLimits(
+    params.config,
+    params.continuationDelegateSnapshot === true,
+  );
   if (!limits.enabled) {
     return {
       status: "forbidden" as const,
@@ -97,7 +111,11 @@ function resolveSubagentAttachmentRequest(params: {
     };
   }
 
-  return { status: "ok" as const, attachments: requestedAttachments, limits };
+  return {
+    status: "ok" as const,
+    attachments: normalizeInlineAttachmentBase64(requestedAttachments, limits.maxFileBytes),
+    limits,
+  };
 }
 
 function sanitizeMountPathHint(value?: string): string | undefined {
@@ -125,81 +143,100 @@ function renderStagedAttachmentPathBlock(relDir: string, names: readonly string[
   return rendered;
 }
 
-function validateAttachmentName(name: string, opts?: { promptSafe?: boolean }): void {
-  if (!name) {
-    throw new Error("attachments_invalid_name (empty)");
-  }
-  if (name.includes("/") || name.includes("\\")) {
-    throw new Error("attachments_invalid_name");
-  }
-  if (opts?.promptSafe) {
-    if (hasPromptUnsafeControlCharacter(name)) {
-      throw new Error("attachments_invalid_name");
-    }
-    if (/[<>]/.test(name)) {
-      throw new Error(`attachments_invalid_name (${name})`);
-    }
-  }
-  if (name === "." || name === ".." || name === ".manifest.json") {
-    throw new Error(`attachments_invalid_name (${name})`);
-  }
-}
-
 function prepareSubagentAttachments(params: {
   attachments: SubagentInlineAttachment[];
   limits: AttachmentLimits;
+  nameUsage?: "portable-file" | "transport-only";
   requireImageMime?: boolean;
-  promptSafeNames?: boolean;
 }): { attachments: PreparedSubagentAttachment[]; totalBytes: number } {
-  const seen = new Set<string>();
-  const attachments: PreparedSubagentAttachment[] = [];
-  let totalBytes = 0;
+  return prepareInlineAttachmentSnapshots(params);
+}
 
-  for (const raw of params.attachments) {
-    const name = normalizeOptionalString(raw?.name) ?? "";
-    const content = typeof raw?.content === "string" ? raw.content : "";
-    const encoding = normalizeOptionalString(raw?.encoding) ?? "utf8";
-    const mimeType = normalizeOptionalString(raw?.mimeType) ?? "";
-
-    validateAttachmentName(name, { promptSafe: params.promptSafeNames === true });
-    if (seen.has(name)) {
-      throw new Error(`attachments_duplicate_name (${name})`);
-    }
-    seen.add(name);
-
-    if (params.requireImageMime && !mimeType.startsWith("image/")) {
-      throw new Error(
-        `attachments_unsupported_for_acp (name=${name} mimeType=${mimeType || "unknown"})`,
-      );
-    }
-
-    let buf: Buffer;
-    if (encoding === "base64") {
-      const decoded = decodeStrictBase64(content, params.limits.maxFileBytes);
-      if (decoded === null) {
-        throw new Error("attachments_invalid_base64_or_too_large");
-      }
-      buf = decoded;
-    } else {
-      const estimatedBytes = Buffer.byteLength(content, "utf8");
-      if (estimatedBytes > params.limits.maxFileBytes) {
-        throw new Error(
-          `attachments_file_bytes_exceeded (name=${name} bytes=${estimatedBytes} maxFileBytes=${params.limits.maxFileBytes})`,
-        );
-      }
-      buf = Buffer.from(content, "utf8");
-    }
-    totalBytes += buf.byteLength;
-    if (totalBytes > params.limits.maxTotalBytes) {
-      throw new Error(
-        `attachments_total_bytes_exceeded (totalBytes=${totalBytes} maxTotalBytes=${params.limits.maxTotalBytes})`,
-      );
-    }
-
-    attachments.push({ name, mimeType, buf });
+/**
+ * Delegate input is private parent-to-child state. Its model-visible errors
+ * retain safe structural discriminators but never interpolate caller metadata.
+ */
+function redactContinuationAttachmentValidationError(params: {
+  error: unknown;
+  limits: AttachmentLimits;
+}): string {
+  const { error, limits } = params;
+  const message = typeof error === "string" ? error : error instanceof Error ? error.message : "";
+  const code = message.match(/^(attachments_[a-z0-9_]+)/)?.[1];
+  if (!code) {
+    return "attachments_validation_failed";
   }
+  const basenameLimit = message.match(
+    /^attachments_invalid_name \(attachmentIndex=(\d+) basenameBytes=(\d+) maxBasenameBytes=(\d+)\)$/,
+  );
+  if (basenameLimit) {
+    const [, attachmentIndex, rawBasenameBytes, rawMaxBasenameBytes] = basenameLimit;
+    const basenameBytes = Number(rawBasenameBytes);
+    const maxBasenameBytes = Number(rawMaxBasenameBytes);
+    if (
+      Number.isSafeInteger(basenameBytes) &&
+      basenameBytes > maxBasenameBytes &&
+      maxBasenameBytes === MAX_INLINE_ATTACHMENT_BASENAME_BYTES
+    ) {
+      return `${code} (attachmentIndex=${attachmentIndex} basenameBytes=${basenameBytes} maxBasenameBytes=${MAX_INLINE_ATTACHMENT_BASENAME_BYTES})`;
+    }
+  }
+  const mimeTypeValidation = message.match(
+    /^attachments_invalid_member \(attachmentIndex=(\d+) reason=(mime_type_not_string|mime_type_too_long|mime_type_whitespace|mime_type_control_characters|mime_type_invalid_unicode)(?: maxMimeTypeBytes=(\d+))?\)$/,
+  );
+  if (mimeTypeValidation) {
+    const [, attachmentIndex, reason, rawMaxMimeTypeBytes] = mimeTypeValidation;
+    if (reason === "mime_type_too_long") {
+      if (Number(rawMaxMimeTypeBytes) === MAX_INLINE_ATTACHMENT_MIME_TYPE_BYTES) {
+        return `${code} (attachmentIndex=${attachmentIndex} reason=${reason} maxMimeTypeBytes=${MAX_INLINE_ATTACHMENT_MIME_TYPE_BYTES})`;
+      }
+    } else if (rawMaxMimeTypeBytes === undefined) {
+      return `${code} (attachmentIndex=${attachmentIndex} reason=${reason})`;
+    }
+  }
+  const contentValidation = message.match(
+    /^attachments_invalid_content \(attachmentIndex=(\d+) reason=(invalid_unicode)\)$/,
+  );
+  if (contentValidation) {
+    const [, attachmentIndex, reason] = contentValidation;
+    return `${code} (attachmentIndex=${attachmentIndex} reason=${reason})`;
+  }
+  if (code === "attachments_file_count_exceeded") {
+    return `${code} (maxFiles=${limits.maxFiles})`;
+  }
+  const attachmentIndex = message.match(/\battachmentIndex=(\d+)\b/)?.[1];
+  const fields = attachmentIndex === undefined ? [] : [`attachmentIndex=${attachmentIndex}`];
+  if (
+    code === "attachments_file_bytes_exceeded" ||
+    code === "attachments_invalid_base64_or_too_large"
+  ) {
+    fields.push(`maxFileBytes=${limits.maxFileBytes}`);
+  } else if (code === "attachments_total_bytes_exceeded") {
+    fields.push(`maxTotalBytes=${limits.maxTotalBytes}`);
+  }
+  return fields.length > 0 ? `${code} (${fields.join(" ")})` : code;
+}
 
-  return { attachments, totalBytes };
+export function validateSubagentAttachments(
+  params: SubagentAttachmentRequestParams,
+): string | undefined {
+  const request = resolveSubagentAttachmentRequest(params);
+  if (!request) {
+    return undefined;
+  }
+  if (request.status !== "ok") {
+    return request.error;
+  }
+  const error = validateInlineAttachmentSnapshots({
+    attachments: request.attachments,
+    limits: request.limits,
+  });
+  return params.continuationDelegateSnapshot && error
+    ? redactContinuationAttachmentValidationError({
+        error,
+        limits: request.limits,
+      })
+    : error;
 }
 
 export function resolveAcpSessionsSpawnImageAttachments(params: {
@@ -216,7 +253,12 @@ export function resolveAcpSessionsSpawnImageAttachments(params: {
   }
 
   try {
-    const prepared = prepareSubagentAttachments({ ...request, requireImageMime: true });
+    const prepared = prepareSubagentAttachments({
+      attachments: request.attachments,
+      limits: request.limits,
+      nameUsage: "transport-only",
+      requireImageMime: true,
+    });
     return {
       status: "ok",
       attachments: prepared.attachments.map((attachment) => ({
@@ -232,15 +274,15 @@ export function resolveAcpSessionsSpawnImageAttachments(params: {
   }
 }
 
-export async function materializeSubagentAttachments(params: {
-  assertActive?: () => void;
-  config: OpenClawConfig;
-  childSessionKey: string;
-  targetAgentId: string;
-  sandboxed: boolean;
-  attachments?: SubagentInlineAttachment[];
-  mountPathHint?: string;
-}): Promise<MaterializeSubagentAttachmentsResult | null> {
+export async function materializeSubagentAttachments(
+  params: SubagentAttachmentRequestParams & {
+    assertActive?: () => void;
+    childSessionKey: string;
+    targetAgentId: string;
+    sandboxed: boolean;
+    mountPathHint?: string;
+  },
+): Promise<MaterializeSubagentAttachmentsResult | null> {
   const request = resolveSubagentAttachmentRequest(params);
   if (!request || request.status !== "ok") {
     return request;
@@ -269,15 +311,42 @@ export async function materializeSubagentAttachments(params: {
   });
   const relDir = path.posix.join(".openclaw", "attachments", attachmentId);
   const absDir = path.join(absRootDir, attachmentId);
+
+  let prepared: ReturnType<typeof prepareSubagentAttachments>;
+  let pathBlock: string;
   try {
-    const prepared = prepareSubagentAttachments({ ...request, promptSafeNames: true });
+    prepared = prepareSubagentAttachments({
+      attachments: request.attachments,
+      limits: request.limits,
+    });
+    for (const [attachmentIndex, attachment] of prepared.attachments.entries()) {
+      if (hasPromptUnsafeControlCharacter(attachment.name)) {
+        throw new Error(`attachments_invalid_name (attachmentIndex=${attachmentIndex})`);
+      }
+    }
     const exposedDir = params.sandboxed
       ? path.posix.join(SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT, attachmentId)
       : absDir;
-    const pathBlock = renderStagedAttachmentPathBlock(
+    pathBlock = renderStagedAttachmentPathBlock(
       exposedDir,
       prepared.attachments.map((attachment) => attachment.name),
     );
+  } catch (err) {
+    // Validation errors have stable structural categories and are filename-free.
+    return {
+      status: "error",
+      error: params.continuationDelegateSnapshot
+        ? redactContinuationAttachmentValidationError({
+            error: err,
+            limits: request.limits,
+          })
+        : err instanceof Error
+          ? err.message
+          : "attachments_validation_failed",
+    };
+  }
+
+  try {
     const mountPathHint = sanitizeMountPathHint(params.mountPathHint);
     params.assertActive?.();
     const attachmentStore = privateFileStore(absRootDir);
@@ -317,7 +386,11 @@ export async function materializeSubagentAttachments(params: {
     } catch {}
     return {
       status: "error",
-      error: err instanceof Error ? err.message : "attachments_materialization_failed",
+      error: params.continuationDelegateSnapshot
+        ? "attachments_materialization_failed"
+        : err instanceof Error
+          ? err.message
+          : "attachments_materialization_failed",
     };
   }
 }

@@ -246,6 +246,7 @@ export function buildSessionEventContext(params: {
     | "completedToolCall"
     | "mcpTask"
     | "scheduledAutomation"
+    | "replyExpectation"
     | "memoryImport"
     | "recoverScriptWake"
     | "recoverQueuedInput"
@@ -274,6 +275,7 @@ export function buildSessionEventContext(params: {
     Body: text,
     BodyForAgent: text,
     InternalTurnSource: "event",
+    InternalEventReplyExpectation: options.replyExpectation,
     GatewayRunToolBindings:
       options.source === "restart" && options.memoryImport
         ? { knowledge_scribe: options.memoryImport }

@@ -117,7 +117,7 @@ it("retains registered cleanup admission behind a durable write while a successo
           rowToSubagentRunRecord(row)?.label === "queued before cleanup",
       ),
   );
-  let registration: Promise<void> | undefined;
+  let registration: Promise<unknown> | undefined;
   try {
     completeRegistered(run);
     await ready.promise;

@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveCompletionRequesterContinuationChainId } from "../../../auto-reply/continuation/delegate-fold-payment.js";
+import { resolveSpawnRecipientAuthorityBinding } from "../../../auto-reply/continuation/recipient-authority-binding.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { deriveGatewayOperatorAuthorityForDelegation } from "../../../gateway/operator-run-invocation.js";
 import type { SubagentLifecycleHookRunner } from "../../../plugins/hooks.js";
@@ -11,6 +13,8 @@ import { reserveChildAdmissionSlot } from "../../child-admission.js";
 import { summarizeSpawnError } from "../../spawn-pipeline.js";
 import { createSpawnAdmission, resolveSpawnMode } from "../../spawn-plan.js";
 import { validateName } from "../../worktrees/name.js";
+import type { ContinuationSpawnParams } from "../announce/subagent-announce.runtime.js";
+import { listAncestorSessionKeys } from "../registry/subagent-registry-read.js";
 import { prepareSubagentSessionListReadCache } from "../registry/subagent-registry-state.js";
 import { listSwarmRunsForGroup } from "../registry/subagent-registry.js";
 import { resolveSwarmConfig } from "../swarm/swarm-config.js";
@@ -20,6 +24,7 @@ import { getSubagentDepthFromSessionStoreInWorker } from "./subagent-depth.js";
 import { createSubagentSessionStore } from "./subagent-session-store.js";
 import { resolveSubagentChildPlan } from "./subagent-spawn-child-plan.js";
 import { resolveSubagentContextMode } from "./subagent-spawn-context.js";
+import { resolveSubagentContinuationLaunchError } from "./subagent-spawn-continuation.js";
 import {
   rejectSubagentSpawnRequest,
   type SpawnSubagentContext,
@@ -41,7 +46,7 @@ const BLIND_FORK_ERROR =
   'Blind spawns require context="isolated"; a forked transcript carries the requester conversation.';
 
 export async function resolveSubagentSpawnRequest(
-  params: SpawnSubagentParams,
+  params: SpawnSubagentParams & ContinuationSpawnParams,
   inputContext: SpawnSubagentContext,
 ) {
   const gateway = captureSubagentSpawnGatewayContext();
@@ -65,6 +70,12 @@ export async function resolveSubagentSpawnRequest(
     );
   }
   ctx.assertActive?.();
+  // Continuation: refuse invalid or already-registered delegate launch ids after the Gateway
+  // binding above is captured, before any spawn preparation or admission.
+  const continuationLaunchError = await resolveSubagentContinuationLaunchError(params);
+  if (continuationLaunchError) {
+    return { ok: false as const, result: continuationLaunchError };
+  }
   if (params.worktreeName !== undefined) {
     try {
       validateName(params.worktreeName);
@@ -192,6 +203,12 @@ export async function resolveSubagentSpawnRequest(
         requesterEntry,
         completionRequesterSessionId: completionEntry?.sessionId,
         completionRequesterLifecycleRevision: completionEntry?.lifecycleRevision,
+        completionRequesterContinuationChainId: resolveCompletionRequesterContinuationChainId(
+          completionEntry,
+          ownership.completionRequesterSessionKey === requesterInternalKey
+            ? ctx.plannedRequesterChainId
+            : undefined,
+        ),
       };
     } catch (error) {
       return rejectSubagentSpawnRequest(
@@ -408,6 +425,20 @@ export async function resolveSubagentSpawnRequest(
             : admission.error,
         );
       }
+      // Tree membership is an admission fact. Freeze it before async spawn work can
+      // retire registry ancestry and strand a completed grandchild.
+      const continuationTargetSessionKeys =
+        params.continuationFanoutMode === "tree"
+          ? listAncestorSessionKeys(ownership.completionRequesterSessionKey)
+          : params.continuationTargetSessionKeys;
+      const continuationRecipientAuthorityBinding = await resolveSpawnRecipientAuthorityBinding({
+        binding: params.continuationRecipientAuthorityBinding,
+        requesterSessionKey: ownership.completionRequesterSessionKey,
+        targetSessionKey: params.continuationTargetSessionKey,
+        targetSessionKeys: params.continuationTargetSessionKeys,
+        fanoutMode: params.continuationFanoutMode,
+        treeSessionKeys: continuationTargetSessionKeys,
+      });
       const childDepth = admission.childSessionPatch?.spawnDepth ?? 1;
       const maxSpawnDepth = admission.maxSpawnDepth ?? childDepth;
       const requester = earlyRequester ?? (await captureRequester());
@@ -424,6 +455,7 @@ export async function resolveSubagentSpawnRequest(
           expectsCompletionMessage,
           completionRequesterSessionId: requester.completionRequesterSessionId,
           completionRequesterLifecycleRevision: requester.completionRequesterLifecycleRevision,
+          completionRequesterContinuationChainId: requester.completionRequesterContinuationChainId,
           hookRunner,
           cfg,
           runTimeoutSeconds,
@@ -448,6 +480,8 @@ export async function resolveSubagentSpawnRequest(
           admissionReservation: admissionReservation?.ok ? admissionReservation : undefined,
           childDepth,
           maxSpawnDepth,
+          continuationTargetSessionKeys,
+          continuationRecipientAuthorityBinding,
           childIdem,
         },
       };

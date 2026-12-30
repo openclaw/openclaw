@@ -179,10 +179,10 @@ describe.skipIf(!configuredConnection)("agent database port", () => {
   });
 
   it.each([
-    { recorded: 43, published: 43 },
+    { recorded: OPENCLAW_AGENT_SCHEMA_VERSION, published: null },
     { recorded: undefined, published: null },
   ])(
-    "keeps the source reader floor ($recorded) through a port to PostgreSQL and back",
+    "keeps the effective current reader floor ($recorded) through a port to PostgreSQL and back",
     async ({ recorded, published }) => {
       const descriptor = await agentPortProvider.loadDescriptor();
       using source = openNodeSqliteDatabase(":memory:");
@@ -444,7 +444,7 @@ describe.skipIf(!configuredConnection)("agent database port", () => {
     );
   }, 120_000);
 
-  it.each([27, 28, 29, 30, 32])(
+  it.each([27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43])(
     "round-trips version %s with its historical trajectory layout and revision triggers",
     async (version) => {
       const descriptor = await agentPortProvider.loadDescriptor(undefined, version);
@@ -465,6 +465,9 @@ describe.skipIf(!configuredConnection)("agent database port", () => {
       const namespace = `agent_legacy_${randomUUID().replaceAll("-", "")}`;
       const storeId = randomUUID();
       await port(sqlite(source), pg(namespace), descriptor, storeId);
+      // Continuation: a historical source sits below the schema-46 authority step, so its port
+      // must not create the authority table; the port's exact catalog check covers the store.
+      expect(descriptor.preData).not.toContain('CREATE TABLE "session_recipient_authority"');
       const trajectoryColumns =
         version < 30
           ? {}
