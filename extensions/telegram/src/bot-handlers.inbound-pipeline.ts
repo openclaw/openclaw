@@ -317,12 +317,25 @@ export function createTelegramInboundPipeline({
           })
         : 0;
 
+      const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
+      const debounceSenderId =
+        senderId || (normalizedMsg.from?.id != null ? String(normalizedMsg.from.id) : "");
+      const debounceKey = debounceSenderId
+        ? buildTelegramInboundDebounceKey({
+            accountId,
+            conversationKey,
+            senderId: debounceSenderId,
+          })
+        : null;
       if (
         handleMediaGroup({
           ...mediaInput,
           channelIngressResolvers: [gate.resolveChannelIngress],
         })
       ) {
+        if (debounceKey) {
+          void inboundDebouncer.flushKey(debounceKey);
+        }
         return { kind: "buffered", buffer: "media-group" };
       }
 
@@ -431,17 +444,7 @@ export function createTelegramInboundPipeline({
           : [];
         return { kind: "ready", allMedia };
       };
-      const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
       const debounceLane = resolveTelegramDebounceLane(normalizedMsg);
-      const debounceSenderId =
-        senderId || (normalizedMsg.from?.id != null ? String(normalizedMsg.from.id) : "");
-      const debounceKey = debounceSenderId
-        ? buildTelegramInboundDebounceKey({
-            accountId,
-            conversationKey,
-            senderId: debounceSenderId,
-          })
-        : null;
       const createDebounceEntry = (allMedia: TelegramMediaRef[]): TelegramDebounceEntry => ({
         commandContext,
         ctx: syntheticContext,

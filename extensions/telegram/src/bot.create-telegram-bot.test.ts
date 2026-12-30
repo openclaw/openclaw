@@ -1184,6 +1184,41 @@ describe("createTelegramBot", () => {
     }
   });
 
+  it("answers a waiting comment and forward before the album sent after them", async () => {
+    configureOpenDm({ debounceMs: INBOUND_DEBOUNCE_MS, userTimezone: "UTC" });
+    const resolveMedia = vi
+      .spyOn(telegramMediaResolver, "resolveMedia")
+      .mockResolvedValue(writeSavedPhoto());
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    replySpy.mockResolvedValue(undefined);
+    try {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const messageHandler = getMessageHandler();
+      const send = (id: number, text: string, message: Record<string, unknown> = {}) =>
+        dispatchPrivateText(messageHandler, { updateId: id, messageId: id, text, message });
+      await send(474, "what is this?");
+      await send(475, "forwarded post", {
+        forward_origin: { type: "hidden_user", date: 500, sender_user_name: "Original A" },
+      });
+      await send(476, "", {
+        text: undefined,
+        media_group_id: "later-album",
+        photo: [{ file_id: "photo-476", file_unique_id: "unique-476", width: 1, height: 1 }],
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      await vi.waitFor(() => expect(replySpy).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+      const [question, album] = replySpy.mock.calls.map(([ctx]) => ctx);
+      expect(question?.BodyForAgent).toMatch(
+        /what is this\?\n\[Forwarded from [^\]]*\]\nforwarded/,
+      );
+      expect(album?.media).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      resolveMedia.mockRestore();
+    }
+  });
+
   it("native stop cancels pending input before configured binding preparation finishes", async () => {
     installTelegramTopicStateForTest();
     const topic = {
